@@ -508,6 +508,11 @@ security or architecture.
     - Codex couldn't run: the ChatGPT plan's Codex usage limit is reached until 2026-12-16. Aura showed
       Codex's own message, as it should. This also explains run 2 of the local check 2 above: Codex
       finishing without a change was the same limit.
+  - **Decided (Aura and the user, 2026-11-28): 75% is the baseline for check 1.** When the model plans,
+    the plans are good. The misses are the model choosing not to plan, and further tuning (a
+    system-prompt rule) risks other tasks. Skipping a plan skips no card: every write still asks. For
+    Sprint 7: a "Plan this" control in the app, or other cue words. The local model with the cue stays
+    unmeasured until Aura can be quit for a few minutes.
   - **Found and fixed during the run (03459c2):** the reply cap never reached Ollama. langchain-openai
     sends `max_completion_tokens`, which Ollama ignores, so a looping reply ran for 15 minutes. Two local
     models loaded at once (Aura's own and the test's) also don't fit in this Mac's 24 GB: the live test
