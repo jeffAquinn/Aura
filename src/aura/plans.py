@@ -404,10 +404,13 @@ def make(goal: Any, steps: Any, available: Iterable[str], plan_id: str | None = 
             reasons.append(f"{where}: {tool} can't be a step of a plan (name the tool the step itself uses)")
         elif tool not in tools and tool not in BUILT_IN:
             # A local model often guesses a short name ("write" for write_file): suggest the closest one.
-            close = difflib.get_close_matches(tool, sorted(tools), n=1, cutoff=0.5) if tool else []
+            # The tools with the same verb ("list_files": list_vault, list_voices…), else the closest spellings.
+            verb = tool.split("_")[0]
+            close = ([t for t in sorted(tools) if t.split("_")[0] == verb][:4]
+                     or difflib.get_close_matches(tool, sorted(tools), n=3, cutoff=0.5)) if tool else []
             unknown_tool = True
-            reasons.append(f"{where}: no tool {tool!r} is available" + (f" (did you mean {close[0]}?)" if close else "")
-                           if tool else f"{where} needs a 'tool'")
+            reasons.append(f"{where}: no tool {tool!r} is available"
+                           + (f" (did you mean {' or '.join(close)}?)" if close else "") if tool else f"{where} needs a 'tool'")
         after_raw = raw.get("after", [])
         if isinstance(after_raw, str | int):
             after_raw = [after_raw]

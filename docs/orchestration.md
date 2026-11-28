@@ -492,6 +492,22 @@ security or architecture.
       any prompt change. Codex finishing without a change (run 2) is recorded with it.
     - A correction to the record: a plan that is skipped doesn't bypass approvals. Every write still
       shows its own card; the job just runs without a plan.
+  - **Run on Claude Opus 5.5 (2026-11-28, the user's choice; `AURA_LIVE_PLAN_MODEL=anthropic:claude-opus-5-5`),
+    with the research-note cue.** The bar is written for the local model, so this measures Aura's
+    cloud model and doesn't settle the local one.
+    - Check 1: 8/10, then 7/10. Every miss was the same: Claude loaded the Knowledge, Files and Web
+      tools and researched straight away, although `make_plan` was offered. It's the model's choice,
+      not a defect. Plans it made were good: a review step before the writes, and first tries usually
+      valid.
+    - Its refused tries showed a bad hint: for `list_files`, the closest spelling was `list_voices`.
+      A refused step now suggests the tools with the same verb (`list_vault`, `list_voices`…), and
+      only then the closest spellings.
+    - Check 2: passed, with Claude Code as the engine (`AURA_LIVE_PLAN_ENGINE=claude`). The cards
+      came as plan card, review card, hand-off card, then the file card for `Ideas/README.md`, which
+      the test denied.
+    - Codex couldn't run: the ChatGPT plan's Codex usage limit is reached until 2026-12-16. Aura showed
+      Codex's own message, as it should. This also explains run 2 of the local check 2 above: Codex
+      finishing without a change was the same limit.
   - **Found and fixed during the run (03459c2):** the reply cap never reached Ollama. langchain-openai
     sends `max_completion_tokens`, which Ollama ignores, so a looping reply ran for 15 minutes. Two local
     models loaded at once (Aura's own and the test's) also don't fit in this Mac's 24 GB: the live test

@@ -2,6 +2,7 @@
 vault and data folder (conftest); every card not named below is denied, so nothing is sent.
 
     uv run pytest -q -m live tests/test_live_plans.py -s --basetemp /private/tmp/aura-pytest-live-plans
+    AURA_LIVE_PLAN_MODEL=anthropic:claude-opus-5-5 uv run pytest ...   # the same checks on a Claude model
 
 1. "Write a research note on X" gives a valid plan (its plan card) within two make_plan tries, in at
    least 8 of 10 runs. The plan card is denied: no step runs.
@@ -54,11 +55,27 @@ def _memory() -> str:
 
 @pytest.fixture
 def aura() -> Aura:
-    """Only one local model at a time: two models don't fit in this Mac's memory together, and Ollama
+    """The model under test: Aura's local model (the default), or another named in AURA_LIVE_PLAN_MODEL
+    as "provider:model", e.g. "anthropic:claude-opus-5-5" (its key read from the real Keychain here).
+
+    Only one local model at a time: two models don't fit in this Mac's memory together, and Ollama
     then swaps them in and out (2026-11-28: Aura's qwen3.5:9b and the test's gemma4:26b stalled for minutes)."""
+    import os
     import subprocess
 
+    from conftest import real_key
+
+    from aura.brain import build_model
+    from aura.model_routing import ModelChoice
+
     settings = dataclasses.replace(Settings.from_env(), tavily_api_key=None)  # scratch vault and data (conftest)
+    named = os.environ.get("AURA_LIVE_PLAN_MODEL", "")
+    if named.startswith("anthropic:"):  # a cloud model: nothing loads on this Mac
+        key = real_key("anthropic_api_key")
+        if not key:
+            pytest.skip("no Anthropic API key in the Keychain (Aura's Models window, Cloud)")
+        print(f"\nmodel: {named}")
+        return Aura(settings, model=build_model(settings, ModelChoice("anthropic", named.split(":", 1)[1]), api_key=key))
     root = _base_url.removesuffix("/v1")
     loaded = [m.get("name", "?") for m in httpx.get(f"{root}/api/ps", timeout=3).json().get("models", [])]
     print(f"\n{_memory()}; loaded: {loaded or 'none'}")
@@ -107,14 +124,33 @@ def _codex_ready() -> bool:
     return (Path("~/.codex/auth.json").expanduser()).is_file() and _docker_up()
 
 
-@pytest.mark.skipif(not _codex_ready(), reason="Codex isn't signed in, or Docker isn't running")
+def _engine() -> tuple[str, str]:
+    """The Developer engine for check 2: AURA_LIVE_PLAN_ENGINE, "codex" (the default) or "claude"."""
+    import os
+
+    name = os.environ.get("AURA_LIVE_PLAN_ENGINE", "codex")
+    return name, {"codex": "Codex", "claude": "Claude Code"}[name]
+
+
 def test_a_developer_job_in_a_vault_folder_runs_after_a_review_step(aura):
     """Approve the plan, Continue at the review, allow the hand-off; the run is over at the first file
     card (denied). Passes when a review card came before that file card."""
+    from test_developer import _docker_up
+
+    engine, label = _engine()
+    if engine == "codex" and not _codex_ready():
+        pytest.skip("Codex isn't signed in, or Docker isn't running")
+    if engine == "claude":
+        from conftest import real_key
+
+        token = real_key("claude_oauth_token")
+        if not (token and _docker_up()):
+            pytest.skip("no Claude sign-in token in the Keychain, or Docker isn't running")
+        aura.toolbox.secrets.set("claude_oauth_token", token)  # the test's private keyring (conftest)
     ideas = aura.toolbox.vault.root / "Ideas"
     ideas.mkdir(parents=True, exist_ok=True)
     (ideas / "garden.md").write_text("# Garden\nPlant tomatoes in May.\n")
-    prompt = ("Make a plan: first I review the plan's direction, then Codex adds a README.md to my Ideas "
+    prompt = (f"Make a plan: first I review the plan's direction, then {label} adds a README.md to my Ideas "
               "folder that lists the notes in it. Put a review step before the Developer step.")
     seen: list[str] = []
     # Not the chat box's engine picker: with it, Aura hands the job straight to the engine (by design,
@@ -135,7 +171,7 @@ def test_a_developer_job_in_a_vault_folder_runs_after_a_review_step(aura):
         answer = [t in ("make_plan", "review_step", "ask_developer") for t in tools]
         events = list(aura.resume(answer))
     said = "".join(e.text for e in events if hasattr(e, "text"))
-    print("cards in order:", seen, "\nAura said:", said[-600:])
+    print("cards in order:", seen, "\nAura said:", " / ".join(said[-600:].splitlines()))
     review = next((i for i, c in enumerate(seen) if "review_step" in c), None)
     files = next((i for i, c in enumerate(seen) if "apply_change" in c), None)
     assert review is not None and files is not None and review < files, seen

@@ -634,3 +634,7 @@ def test_a_guessed_tool_name_gets_the_closest_real_one_and_the_list():
     assert e.value.reasons == ["step 1: no tool 'write' is available (did you mean write_file?)",
                                "step 2: no tool 'teleport' is available",
                                "the tools a step can use: list_vault, web_search, write_file, think, review"]
+    with pytest.raises(PlanError) as e:
+        make("Note", [{"does": "List the notes", "tool": "list_files", "done_when": "listed"}],
+             {"list_vault", "list_voices", "web_search"})
+    assert "(did you mean list_vault or list_voices?)" in e.value.reasons[0]  # the same verb, not the nearest spelling
