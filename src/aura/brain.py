@@ -296,6 +296,7 @@ class _LocalPerformanceRecorder(BaseCallbackHandler):
     def __init__(self) -> None:
         self._starts: dict[uuid.UUID, float] = {}
         self._first_tokens: dict[uuid.UUID, float] = {}
+        self._chunks: dict[uuid.UUID, int] = {}
         self._finished: list[dict[str, int | float]] = []
         self._lock = threading.Lock()
 
@@ -313,16 +314,19 @@ class _LocalPerformanceRecorder(BaseCallbackHandler):
         with self._lock:
             if run_id in self._starts:
                 self._first_tokens.setdefault(run_id, time.perf_counter())
+                self._chunks[run_id] = self._chunks.get(run_id, 0) + 1
 
     def on_llm_error(self, error: BaseException, *, run_id: uuid.UUID, **kwargs: Any) -> None:
         with self._lock:
             self._starts.pop(run_id, None)
             self._first_tokens.pop(run_id, None)
+            self._chunks.pop(run_id, None)
 
     def on_llm_end(self, response: LLMResult, *, run_id: uuid.UUID, **kwargs: Any) -> None:
         with self._lock:
             started = self._starts.pop(run_id, None)
             first_token = self._first_tokens.pop(run_id, None)
+            chunks = self._chunks.pop(run_id, 0)
         if started is None or not response.generations or not response.generations[0]:
             return
         message = response.generations[0][0].message
@@ -333,7 +337,10 @@ class _LocalPerformanceRecorder(BaseCallbackHandler):
         finished = time.perf_counter()
         # The first generated token arrives after prompt evaluation. This is the closest
         # observable equivalent of Ollama's native eval rate on the OpenAI-compatible route.
-        first_token = first_token or finished
+        # With fewer than two chunks (a reply that arrived at once, often a tool call alone) there is
+        # no generation window to see: the rate is over the whole call, never over a near-zero gap.
+        streamed = first_token is not None and chunks >= 2
+        first_token = first_token if streamed else started
         prefill_seconds = max(0.0, first_token - started)
         generation_seconds = max(0.001, finished - first_token)
         with self._lock:

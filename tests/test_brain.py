@@ -42,11 +42,12 @@ def history(aura: Aura) -> list[BaseMessage]:
 
 
 def test_local_performance_uses_reported_tokens_and_the_observed_model_stream(monkeypatch):
-    ticks = iter([10.0, 11.0, 13.0])
+    ticks = iter([10.0, 11.0, 12.0, 13.0])
     monkeypatch.setattr(brain.time, "perf_counter", lambda: next(ticks))
     recorder, run_id = _LocalPerformanceRecorder(), uuid.uuid4()
     recorder.on_chat_model_start({}, [[]], run_id=run_id)
-    recorder.on_llm_new_token("answer", run_id=run_id)
+    recorder.on_llm_new_token("ans", run_id=run_id)
+    recorder.on_llm_new_token("wer", run_id=run_id)
     reply = AIMessage(content="answer", usage_metadata={"input_tokens": 34, "output_tokens": 8, "total_tokens": 42})
     recorder.on_llm_end(LLMResult(generations=[[ChatGeneration(message=reply)]]), run_id=run_id)
 
@@ -59,6 +60,21 @@ def test_local_performance_uses_reported_tokens_and_the_observed_model_stream(mo
         "output_tokens": 8,
         "output_tokens_per_second": 4.0,
     }]
+
+
+def test_local_performance_without_a_streamed_generation_uses_the_whole_call(monkeypatch):
+    # A tool-call-only reply often arrives as one chunk at the end: no generation window to measure.
+    ticks = iter([10.0, 14.0, 14.0001])
+    monkeypatch.setattr(brain.time, "perf_counter", lambda: next(ticks))
+    recorder, run_id = _LocalPerformanceRecorder(), uuid.uuid4()
+    recorder.on_chat_model_start({}, [[]], run_id=run_id)
+    recorder.on_llm_new_token("", run_id=run_id)
+    reply = AIMessage(content="", usage_metadata={"input_tokens": 500, "output_tokens": 104, "total_tokens": 604})
+    recorder.on_llm_end(LLMResult(generations=[[ChatGeneration(message=reply)]]), run_id=run_id)
+
+    [measured] = recorder.drain()
+    assert measured["output_tokens_per_second"] == pytest.approx(104 / 4.0001)
+    assert measured["generation_duration"] == pytest.approx(4.0001)
 
 
 def test_only_plainly_requested_tool_schemas_are_visible_to_a_local_turn():

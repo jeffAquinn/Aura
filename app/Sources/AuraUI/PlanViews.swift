@@ -186,7 +186,8 @@ struct PlanProgressLine: View {
                     .help("Stop the plan: the steps not finished are skipped")
             }
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.bordered)  // the same buttons as the cards, at the line's size
+        .controlSize(.small)
         .font(.caption)
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
