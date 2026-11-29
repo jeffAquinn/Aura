@@ -490,8 +490,8 @@ def test_stop_from_the_app_skips_the_rest_and_the_next_step_is_refused(settings)
     assert client.get("/v1/plans/active", headers=AUTH).json() == {"plan": None}
     plan = running_plan(aura)
     assert plan.stopped and [s.status for s in plan.steps.values()] == ["skipped"] * 3
-    list(aura.stream("Go on."))  # a stopped plan's tools aren't offered: the step is refused, nothing changes
-    assert "finish_step isn't available" in results(aura, "finish_step")[-1]
+    list(aura.stream("Go on."))  # a stopped plan's tools aren't offered; a late call finds no plan, and nothing changes
+    assert results(aura, "finish_step")[-1] == "No plan is running."
     assert [s.status for s in running_plan(aura).steps.values()] == ["skipped"] * 3
 
 

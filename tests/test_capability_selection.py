@@ -145,12 +145,15 @@ def test_the_model_sees_only_the_selected_schemas(settings):
     assert {t.name for t in aura._tools} > aura._visible_tool_names  # everything stays registered
 
 
-def test_a_tool_not_shown_this_turn_is_refused(settings):
+def test_a_registered_tool_not_shown_this_turn_loads_its_family_and_runs(settings):
+    # Until 2026-11-28 this call was refused (F4). The model can reach any registered tool through
+    # find_capabilities anyway, so running it grants nothing new; its card, floor and egress still apply.
     aura, _ = make_aura(settings, tool_turn(call("list_vault")), AIMessage("OK."))
     list(aura.stream("Tell me a joke."))
     msgs = aura._agent.get_state(aura._config).values["messages"]
-    (refused,) = [m for m in msgs if isinstance(m, ToolMessage)]
-    assert refused.status == "error" and refused.text.startswith("Error: list_vault isn't available in this turn")
+    (ran,) = [m for m in msgs if isinstance(m, ToolMessage)]
+    assert ran.status != "error" and "isn't available" not in ran.text
+    assert "read_file" in aura._visible_tool_names  # the Files family is loaded for the rest of the turn
 
 
 def test_an_approval_continuation_and_a_developer_handoff_keep_their_menus(settings):
@@ -189,6 +192,32 @@ def test_find_capabilities_lists_then_loads_a_family_and_its_tool_runs(settings)
     # The next turn starts narrow again.
     list(aura.stream("Tell me a joke."))
     assert aura._visible_tool_names == {"find_capabilities"}
+
+
+def test_a_registered_tool_called_in_a_later_turn_loads_and_runs(settings):
+    # Seen 2026-11-28 (F4): a tool loaded in one turn was refused in the next ("isn't available in this
+    # turn") because each turn starts narrow, though the history showed it in use; a local model then
+    # gave up. A registered tool the model calls now loads its family and runs: showing a tool never
+    # granted anything (cards, floors and egress apply inside it). Each turn still starts narrow.
+    aura, _ = make_aura(settings,
+                        tool_turn(call("find_capabilities", family="voice")), tool_turn(call("list_voices")),
+                        AIMessage("Here they are."),
+                        tool_turn(call("list_voices")), AIMessage("Done."))  # fmt: skip
+    list(aura.stream("Which accents can you do?"))
+    list(aura.stream("Did you call the tool?"))  # no cue: the turn starts with find_capabilities only
+
+    msgs = aura._agent.get_state(aura._config).values["messages"]
+    last = [m for m in msgs if isinstance(m, ToolMessage)][-1]
+    assert last.name == "list_voices" and last.status != "error" and "isn't available" not in last.text
+    assert {"list_voices", "set_voice"} <= aura._visible_tool_names  # its family is loaded for the rest of the turn
+
+
+def test_a_tool_that_isnt_registered_is_still_refused(settings):
+    aura, _ = make_aura(settings, tool_turn(call("teleport", to="Mars")), AIMessage("I can't."))
+    list(aura.stream("Go to Mars."))
+    msgs = aura._agent.get_state(aura._config).values["messages"]
+    refused = [m for m in msgs if isinstance(m, ToolMessage)][-1]
+    assert refused.status == "error"
 
 
 def test_find_capabilities_cant_load_what_isnt_connected_or_doesnt_exist(settings):

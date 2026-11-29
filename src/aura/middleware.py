@@ -188,16 +188,20 @@ class CapabilitySelection(AgentMiddleware):
     """Which tool schemas the model sees this turn (the Capability Registry's cues: capabilities.py).
 
     Every permitted tool stays registered; this only narrows what each model call is shown, so a
-    local model's prompt stays small. A call to a tool not shown this turn is refused, as before.
-    It grants and removes no authority: floors, cards and egress grants apply inside each tool.
+    local model's prompt stays small. A call to a registered tool not shown this turn loads its
+    family (as find_capabilities would) and runs: a model that used a tool in an earlier turn calls
+    it again from the history, and each turn starts narrow (F4, 2026-11-28). A call to a tool that
+    isn't registered is refused. It grants and removes no authority: floors, cards and egress grants
+    apply inside each tool.
     """
 
-    def __init__(self, extra: Callable[[], set[str]] = set) -> None:
+    def __init__(self, extra: Callable[[], set[str]] = set, load: Callable[[str], bool] = lambda name: False) -> None:
         super().__init__()
         self.visible: frozenset[str] | None = None  # None: every registered tool
         # Shown on top of `visible`, re-read on every call: a running plan's tools, so the steps of a
         # plan approved mid-turn can run in that same turn (docs/orchestration.md T4).
         self.extra = extra
+        self.load = load  # loads a registered tool's family for the rest of the turn; False: not registered
 
     def _shown(self) -> frozenset[str] | None:
         return None if self.visible is None else self.visible | self.extra()
@@ -213,7 +217,7 @@ class CapabilitySelection(AgentMiddleware):
 
     def wrap_tool_call(self, request: ToolCallRequest, handler: Callable) -> Any:
         name = request.tool_call["name"]
-        if (visible := self._shown()) is not None and name not in visible:
+        if (visible := self._shown()) is not None and name not in visible and not self.load(name):
             shown = ", ".join(sorted(visible)) or "none"
             return ToolMessage(f"Error: {name} isn't available in this turn. Tools available now: {shown}.",
                                tool_call_id=request.tool_call["id"], name=name, status="error")  # fmt: skip

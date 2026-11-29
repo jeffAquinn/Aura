@@ -606,7 +606,8 @@ class Aura:
         self._plan_steps = PlanSteps(self.toolbox.plans)  # cards and tool calls -> the running plan's steps
         self._resuming_calls: frozenset[str] = frozenset()  # the answered card's calls (R2, T8)
         # Shared by every rebuild of the agent. A running plan's tools are shown on top of each turn's.
-        self._selection = CapabilitySelection(lambda: steps_in_use(self.toolbox.plans) & self.toolbox.registered)
+        self._selection = CapabilitySelection(lambda: steps_in_use(self.toolbox.plans) & self.toolbox.registered,
+                                              load=self._load_family_of)
         self._finder = finder_tool(self._families, self._load)
         self.reload_tools()
         if primary:
@@ -671,6 +672,17 @@ class Aura:
             if (row := known.get(tool.name)) is not None:
                 families.setdefault(row.family, []).append(tool.name)
         return families
+
+    def _load_family_of(self, name: str) -> bool:
+        """A registered tool called while not shown: load its family for the rest of the turn.
+        False if no registered tool has that name (the call is refused)."""
+        family = next((names for names in self._families().values() if name in names), None)
+        if family is None:
+            family = [name] if any(tool.name == name for tool in self._tools) else None
+        if family is None:
+            return False
+        self._load(family)
+        return True
 
     def _load(self, names: list[str]) -> None:
         if self._selection.visible is not None:  # the full menu needs nothing loaded
