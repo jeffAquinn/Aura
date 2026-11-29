@@ -176,6 +176,31 @@ public struct HOLCapabilityEvent: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// The Security Governor's Phase 3A-2 decision boundary.  This is a pure validator seam: it
+/// cannot actuate, persist, contact a service, or approve a transition on behalf of a human.
+public enum HOLCapabilityDecision: Sendable, Equatable {
+    case allowed
+    case denied(reason: String)
+}
+
+public protocol HOLSecurityGovernor: Sendable {
+    func validateHOLCapabilityTransition(from: HOLCapabilityState, to: HOLCapabilityState) -> HOLCapabilityDecision
+}
+
+/// Local read-only policy used until a later phase supplies the real Governor authority.
+public struct HOLReadOnlySecurityGovernor: HOLSecurityGovernor {
+    public init() {}
+
+    public func validateHOLCapabilityTransition(from: HOLCapabilityState, to: HOLCapabilityState) -> HOLCapabilityDecision {
+        let allowed: Bool = switch (from, to) {
+        case (.unavailable, .requested), (.requested, .approved), (.requested, .unavailable),
+             (.approved, .revoked), (.revoked, .unavailable): true
+        default: false
+        }
+        return allowed ? .allowed : .denied(reason: "Transition is outside the read-only HOL capability policy.")
+    }
+}
+
 /// A bounded, explicitly forwarded Reviewer message.  The Lead receives this as untrusted
 /// context; it is never confused with an ordinary ChatView turn or an authorization.
 public struct HOLReviewerFeedback: Codable, Sendable, Equatable {
@@ -269,6 +294,7 @@ public final class HOLStore {
     public private(set) var capabilityGate = HOLCapabilityGate()
 
     @ObservationIgnored private let transport: () -> (any AuraTransport)?
+    @ObservationIgnored private let securityGovernor: any HOLSecurityGovernor
     @ObservationIgnored private var terminalPoll: Task<Void, Never>?
     /// Only the newest refresh may publish state; refreshes can overlap after a deployment.
     @ObservationIgnored private var refreshGeneration = 0
@@ -278,7 +304,11 @@ public final class HOLStore {
     @ObservationIgnored public var onSessionStateChange: (Bool) -> Void = { _ in }
     @ObservationIgnored public var onCapabilityEvent: (HOLCapabilityEvent) -> Void = { _ in }
 
-    public init(transport: @escaping () -> (any AuraTransport)?) { self.transport = transport }
+    public init(transport: @escaping () -> (any AuraTransport)?,
+                securityGovernor: any HOLSecurityGovernor = HOLReadOnlySecurityGovernor()) {
+        self.transport = transport
+        self.securityGovernor = securityGovernor
+    }
 
     /// Explicit human action: request the read-only capability state for review.
     @discardableResult
@@ -313,6 +343,12 @@ public final class HOLStore {
     @discardableResult
     private func transitionCapability(to next: HOLCapabilityState, kind: HOLCapabilityEvent.Kind, at: Date,
                                       reason: String? = nil) -> Bool {
+        let current = capabilityGate.state
+        if case let .denied(governorReason) = securityGovernor.validateHOLCapabilityTransition(from: current, to: next) {
+            onCapabilityEvent(HOLCapabilityEvent(kind: .denied, state: current, at: at,
+                                                 reason: "Security Governor: \(governorReason)"))
+            return false
+        }
         guard capabilityGate.transition(to: next, at: at, reason: reason) == .accepted else { return false }
         onCapabilityEvent(HOLCapabilityEvent(kind: kind, state: next, at: at, reason: reason))
         return true

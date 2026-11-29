@@ -68,6 +68,13 @@ private final class OutOfOrderHOLTransport: AuraTransport, @unchecked Sendable {
     }
 }
 
+private struct DenyApprovalGovernor: HOLSecurityGovernor {
+    func validateHOLCapabilityTransition(from: HOLCapabilityState, to: HOLCapabilityState) -> HOLCapabilityDecision {
+        if to == .approved { return .denied(reason: "Approval requires the later Governor authority.") }
+        return HOLReadOnlySecurityGovernor().validateHOLCapabilityTransition(from: from, to: to)
+    }
+}
+
 @MainActor
 struct HOLStoreTests {
     @Test func refreshPublishesOneAtomicSessionAndModelSnapshot() async {
@@ -209,5 +216,19 @@ struct HOLStoreTests {
         #expect(events.map(\.state) == [.requested, .approved, .revoked, .unavailable])
         #expect(events[2].reason == "Human stopped capability")
         #expect(!store.approveCapability(at: reset))
+    }
+
+    @Test func securityGovernorCanVetoApprovalAndTheVetoIsAudited() {
+        let store = HOLStore(transport: { HOLMutableTransport(nextOverview: overview()) }, securityGovernor: DenyApprovalGovernor())
+        var events: [HOLCapabilityEvent] = []
+        store.onCapabilityEvent = { events.append($0) }
+        let now = Date(timeIntervalSince1970: 1_700_000_030)
+
+        #expect(store.requestCapability(at: now))
+        #expect(!store.approveCapability(at: now.addingTimeInterval(1)))
+        #expect(store.capabilityGate.state == .requested)
+        #expect(events.map(\.kind) == [.requested, .denied])
+        #expect(events.last?.state == .requested)
+        #expect(events.last?.reason?.contains("Security Governor") == true)
     }
 }
