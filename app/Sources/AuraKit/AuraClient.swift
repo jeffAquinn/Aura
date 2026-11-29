@@ -83,6 +83,8 @@ public protocol AuraTransport: Sendable {
     /// One model's settings, and saving them (empty: back to its recommended values or defaults).
     func modelSettings(_ choice: ModelChoice) async throws -> ModelSettingsInfo
     func updateModelSettings(_ choice: ModelChoice, _ values: [String: JSONValue]) async throws -> ModelSettingsInfo
+    /// Free the Mac's memory: unload every local model (POST /v1/models/unload). Returns their names.
+    func unloadModels() async throws -> [String]
     /// The saved chats (vault Chats/), newest first, and which is open.
     func chats() async throws -> SavedChats
     /// The running plan, if any (docs/orchestration.md T5).
@@ -180,6 +182,7 @@ extension AuraTransport {
         throw AuraClientError.badResponse
     }
     public func openChat(_ id: String) async throws -> ConversationInfo { throw AuraClientError.badResponse }
+    public func unloadModels() async throws -> [String] { [] }
     public func retryBuild(_ id: String) async throws -> BuildInfo { throw AuraClientError.badResponse }
     public func dismissRecovery(_ id: String) async throws {}
     public func hol() async throws -> HOLOverview { throw AuraClientError.badResponse }
@@ -305,6 +308,11 @@ public final class AuraClient: AuraTransport {
         r.url = r.url?.appending(queryItems: [URLQueryItem(name: "provider", value: choice.provider),
                                               URLQueryItem(name: "model", value: choice.model)])
         return try JSONDecoder().decode(ModelSettingsInfo.self, from: await send(r))
+    }
+
+    public func unloadModels() async throws -> [String] {
+        struct Unloaded: Decodable { let unloaded: [String] }
+        return try JSONDecoder().decode(Unloaded.self, from: await send(request("/v1/models/unload", body: [String: String]()))).unloaded
     }
 
     public func updateModelSettings(_ choice: ModelChoice, _ values: [String: JSONValue]) async throws -> ModelSettingsInfo {

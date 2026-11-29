@@ -197,6 +197,16 @@ struct HeaderView: View {
     private var controls: some View {
         HStack(spacing: 10) {
             Button {
+                Task { await store.unloadModels() }
+            } label: {
+                HeaderIcon(symbol: "memorychip")
+                    .symbolEffect(.pulse, isActive: store.isUnloading)
+            }
+            .buttonStyle(.plain)
+            .help("Unload the models in memory to free it. Nothing else changes; the next message loads its model again.")
+            .disabled(store.transport == nil || !store.canSend || store.isUnloading)
+            .accessibilityLabel("Unload models from memory")
+            Button {
                 if speaking { store.speech?.stop() }
                 Task { await store.updateVoice(VoicePatch(speak: !store.voice.speak)) }
             } label: {

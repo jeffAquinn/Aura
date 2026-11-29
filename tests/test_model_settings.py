@@ -156,9 +156,10 @@ def test_llama_server_is_started_with_the_model_s_own_window(settings):
 
 
 def test_the_settings_endpoints(settings):
-    from aura.server import create_app
     from conftest import make_aura
     from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura.server import create_app
 
     aura, _ = make_aura(settings)
     client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
@@ -192,9 +193,10 @@ def test_ollama_names_match_with_or_without_latest(settings, monkeypatch):
 
 
 def test_saving_the_model_in_use_during_a_turn_changes_nothing(settings):
-    from aura.server import create_app
     from conftest import make_aura
     from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura.server import create_app
 
     aura, _ = make_aura(settings)
     app = create_app(aura, TOKEN, NoopKeeper())
@@ -252,3 +254,51 @@ def test_live_an_ollama_reload_keeps_its_window_for_openai_requests(settings):
         assert ms.ollama_window(settings, model) == 32768
     finally:
         ms.reload_ollama(settings, model, before)
+
+
+def test_the_unload_endpoint_frees_memory_and_changes_nothing_else(settings, monkeypatch):
+    from conftest import make_aura
+    from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura import server as server_module
+    from aura.server import create_app
+
+    aura, _ = make_aura(settings)
+    unloaded, stopped = [], []
+
+    class Keeper:
+        def __init__(self, url, model, keep_alive):
+            self.model, self.keep_alive = model, keep_alive
+
+        def warm(self):
+            unloaded.append((self.model, self.keep_alive))
+            return True
+
+    monkeypatch.setattr(server_module, "loaded_ollama_models", lambda s: ["gemma4:26b"])
+    monkeypatch.setattr(server_module, "ModelKeeper", Keeper)
+
+    class Llama:
+        model = "Ternary-Bonsai-2.5-27B-Q2_0"
+
+        def stop(self, reason):
+            stopped.append(reason)
+
+    aura.toolbox.local_server = Llama()
+    app = create_app(aura, TOKEN, NoopKeeper())
+    client = TestClient(app, base_url="http://127.0.0.1")
+    from aura.model_routing import ModelRouting
+
+    roles_before = ModelRouting(aura.settings).public()
+
+    answer = client.post("/v1/models/unload", json={}, headers=AUTH)
+    assert answer.status_code == 200
+    assert answer.json()["unloaded"] == ["gemma4:26b", "Ternary-Bonsai-2.5-27B-Q2_0"]
+    assert unloaded == [("gemma4:26b", 0)] and stopped == ["the user freed memory"]
+    assert ModelRouting(aura.settings).public() == roles_before  # roles untouched: only memory is freed
+
+    app.state.turn.acquire()  # a turn is running: unloading now would break it
+    try:
+        busy = client.post("/v1/models/unload", json={}, headers=AUTH)
+    finally:
+        app.state.turn.release()
+    assert busy.status_code == 409 and "finishes" in busy.json()["error"]

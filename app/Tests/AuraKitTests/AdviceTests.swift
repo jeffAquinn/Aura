@@ -35,3 +35,36 @@ import Testing
         #expect(store.conversationText().contains("[Model advice: gemma4:26b with a \(65536.formatted(.number.grouping(.automatic)))-token window, effort low]"))
     }
 }
+
+private final class UnloadTransport: AuraTransport, @unchecked Sendable {
+    var names = ["gemma4:26b"]
+    var refuse = false
+    func chat(_ text: String) -> AsyncThrowingStream<AuraEvent, Error> { AsyncThrowingStream { $0.finish() } }
+    func approve(_ approvals: [Bool]) -> AsyncThrowingStream<AuraEvent, Error> { AsyncThrowingStream { $0.finish() } }
+    func newConversation() async throws {}
+    func warmup() async throws {}
+    func health() async throws -> Health { throw URLError(.notConnectedToInternet) }
+    func unloadModels() async throws -> [String] {
+        if refuse { throw AuraClientError.http(status: 409, message: "Aura is answering: unload the models once it finishes.") }
+        return names
+    }
+}
+
+/// The header's memory button: unloads the models in memory and says which (nothing else changes).
+@MainActor @Suite struct UnloadTests {
+    @Test func unloadingSaysWhatWasFreedOrWhy() async {
+        let transport = UnloadTransport()
+        let store = ChatStore(items: [])
+        store.transport = transport
+
+        await store.unloadModels()
+        #expect(store.items.last?.text == "Freed memory: unloaded gemma4:26b. The next message loads its model again.")
+        transport.names = []
+        await store.unloadModels()
+        #expect(store.items.last?.text == "No model was loaded: nothing to unload.")
+        transport.refuse = true
+        await store.unloadModels()
+        #expect(store.items.last?.role == .error && store.items.last?.text.contains("finishes") == true)
+        #expect(!store.isUnloading)
+    }
+}

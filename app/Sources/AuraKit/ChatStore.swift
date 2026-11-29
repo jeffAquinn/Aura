@@ -579,6 +579,26 @@ public final class ChatStore {
         if let catalog = try? await transport?.models() { adopt(catalog) }
     }
 
+    /// The header's memory button is at work (one unload at a time).
+    public private(set) var isUnloading = false
+
+    /// Free the Mac's memory: unload every local model, and say which in the chat. Nothing else
+    /// changes; the next message loads its model again.
+    public func unloadModels() async {
+        guard let transport, !isUnloading, canSend else { return }
+        isUnloading = true
+        defer { isUnloading = false }
+        do {
+            let names = try await transport.unloadModels()
+            items.append(Item(role: .status, text: names.isEmpty ? "No model was loaded: nothing to unload."
+                              : "Freed memory: unloaded \(names.joined(separator: " and ")). The next message loads its model again."))
+        } catch let AuraClientError.http(_, message) {
+            items.append(Item(role: .error, text: message))
+        } catch {
+            items.append(Item(role: .error, text: FriendlyMessage.describe(error)))
+        }
+    }
+
     /// One model's settings for the Model settings page, or why they couldn't be read.
     public func modelSettings(_ choice: ModelChoice) async -> Result<ModelSettingsInfo, ModelSettingsError> {
         guard let transport else { return .failure(ModelSettingsError(message: FriendlyMessage.offline)) }

@@ -1444,6 +1444,28 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
         return local_state(aura.settings, lambda: llama.model if llama is not None else None)
 
+    @app.post("/v1/models/unload")
+    def unload_models() -> Response:
+        """Free the Mac's memory (the chat's header button): unload every model Ollama holds and stop
+        llama-server's. Nothing else changes: roles, settings and Sleep Mode stay as they are, and the
+        next turn loads its model again. Refused while a turn runs, which would lose its reply."""
+        if turn.locked():
+            return _error(409, "Aura is answering: unload the models once it finishes.")
+        unloaded = []
+        for name in loaded_ollama_models(aura.settings):
+            if ModelKeeper(aura.settings.base_url, name, 0).warm():
+                unloaded.append(name)
+                aura.toolbox.audit.record("local_model_unloaded", model=name, provider="ollama",
+                                          reason="the user freed memory")
+        local = aura.toolbox.local_server
+        if local is not None and getattr(local, "model", None):
+            name = local.model
+            local.stop("the user freed memory")
+            unloaded.append(name)
+            aura.toolbox.audit.record("local_model_unloaded", model=name, provider="llamacpp",
+                                      reason="the user freed memory")
+        return JSONResponse({"unloaded": unloaded})
+
     @app.post("/v1/models/pull")
     def pull_local_model(body: LocalModelPullIn) -> Response:
         """Download one explicitly selected Ollama model, then refresh the local catalog.
