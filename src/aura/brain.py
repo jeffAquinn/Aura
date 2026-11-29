@@ -31,7 +31,7 @@ from langchain.agents.middleware import (
 )
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import LLMResult
 from langchain_core.runnables import RunnableConfig
 from langchain_anthropic import ChatAnthropic
@@ -42,6 +42,7 @@ from langgraph.types import Command, Interrupt
 from aura.config import Settings
 from aura.model_routing import LOCAL_PROVIDERS, ModelChoice, llamacpp_root
 from aura.llama_server import API_KEY as LLAMA_API_KEY, LocalModelError
+from aura.model_advice import FitRecord
 from aura.model_settings import PROVIDERS, ModelSettingsStore, ollama_window, request_options
 from aura.model_settings import budget as model_budget
 from aura.middleware import (
@@ -114,10 +115,18 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
     FULL = 0.9  # the share of the room at which the history is compacted whatever is new
     MIN_ROOM = 0.25  # a fixed prompt leaving less than this share of the budget: summaries can't help
 
-    def __init__(self, *args: Any, budget: int | None = None, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, budget: int | None = None,
+                 on_compact: Callable[[int | None, int | None, int], None] | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.budget = budget
+        self.on_compact = on_compact  # (room, fixed prompt, summary tokens): for model advice
         self._warned = False
+
+    def _compacted(self, update: dict[str, Any] | None, room: int | None, overhead: int | None) -> dict[str, Any] | None:
+        if update and self.on_compact is not None:
+            summary = [m for m in update["messages"] if self._is_summary(m)]
+            self.on_compact(room, overhead, self._partial_token_counter(summary))
+        return update
 
     def _trigger_tokens(self) -> int | None:
         return next((int(clause["tokens"]) for clause in self._trigger_clauses if "tokens" in clause), None)
@@ -161,7 +170,7 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
     def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
         messages = state["messages"]
         if (known := self._room(messages)) is None:
-            return super().before_model(state, runtime)
+            return self._compacted(super().before_model(state, runtime), None, None)
         budget, room = known
         history = self._partial_token_counter(messages)
         trigger, keep = room * self._trigger_tokens() // budget, room * self.keep[1] // budget
@@ -183,13 +192,13 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
             return None
         self._ensure_message_ids(messages)
         summary = self._create_summary(messages[:cutoff])
-        return {
+        return self._compacted({
             "messages": [
                 RemoveMessage(id=REMOVE_ALL_MESSAGES),
                 *self._build_new_messages(summary),
                 *messages[cutoff:],
             ]
-        }
+        }, room, budget - room)
 
 # Layer 1, the Soul: Aura's constitutional directive (Gemma's mandate, verbatim). It is the very
 # first thing the model reads in every conversation. No tool, setting or persona change can
@@ -308,10 +317,15 @@ class _LocalPerformanceRecorder(BaseCallbackHandler):
         self._starts: dict[uuid.UUID, float] = {}
         self._first_tokens: dict[uuid.UUID, float] = {}
         self._chunks: dict[uuid.UUID, int] = {}
-        self._finished: list[dict[str, int | float]] = []
+        self._kinds: dict[uuid.UUID, str] = {}
+        self._finished: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 
     def on_chat_model_start(self, serialized: dict, messages: list, *, run_id: uuid.UUID, **kwargs: Any) -> None:
+        # Aura's own calls start with its system prompt; the memory summarizer's don't.
+        first = messages[0][0] if messages and messages[0] else None
+        with self._lock:
+            self._kinds[run_id] = "agent" if isinstance(first, SystemMessage) else "summary"
         self._start(run_id)
 
     def on_llm_start(self, serialized: dict, prompts: list[str], *, run_id: uuid.UUID, **kwargs: Any) -> None:
@@ -338,6 +352,7 @@ class _LocalPerformanceRecorder(BaseCallbackHandler):
             started = self._starts.pop(run_id, None)
             first_token = self._first_tokens.pop(run_id, None)
             chunks = self._chunks.pop(run_id, 0)
+            kind = self._kinds.pop(run_id, "agent")
         if started is None or not response.generations or not response.generations[0]:
             return
         message = response.generations[0][0].message
@@ -356,6 +371,7 @@ class _LocalPerformanceRecorder(BaseCallbackHandler):
         generation_seconds = max(0.001, finished - first_token)
         with self._lock:
             self._finished.append({
+                "kind": kind,
                 "total_duration": max(0.0, finished - started),
                 "prompt_duration": prefill_seconds,
                 "prompt_tokens": prompt_tokens,
@@ -365,7 +381,7 @@ class _LocalPerformanceRecorder(BaseCallbackHandler):
                 "output_tokens_per_second": output_tokens / generation_seconds,
             })
 
-    def drain(self) -> list[dict[str, int | float]]:
+    def drain(self) -> list[dict[str, Any]]:
         with self._lock:
             finished, self._finished = self._finished, []
         return finished
@@ -436,6 +452,7 @@ class Aura:
         self._capped: tuple[str, int] | None = None  # the last budget cap recorded (once per change)
         self._windows: dict[str, tuple[float, int | None]] = {}  # Ollama's window per model, briefly kept
         self._budget = self._context_budget(self.active_model)
+        self.fit = FitRecord(f"{self.active_model.provider}:{self.active_model.model}", self._budget)
         self.llm = model or build_model(self.settings, self.active_model, context=self._budget)
         # This guard is reset only for a new user turn. It survives an approval/resume within that
         # turn so an agent cannot evade the retry limit by splitting the same failed work in two.
@@ -549,6 +566,7 @@ class Aura:
                 # whole slice is summarized; it is ~30% of the budget in practice.
                 trim_tokens_to_summarize=int(budget * 0.6),
                 budget=budget,
+                on_compact=lambda room, overhead, summary: self.fit.compacted(room, overhead, summary),
             )
             return create_agent(
                 model=self.llm,
@@ -662,10 +680,12 @@ class Aura:
             # Test and embedding callers deliberately supplied a model object. Do not replace it
             # with a network model behind their back; retain the visible choice for the prompt.
             self.active_model = choice
+            self._new_fit()
             self.reload_tools()
             return
         self._build_llm(choice)
         self.active_model = choice
+        self._new_fit()
         self.reload_tools()
 
     def refresh_model(self) -> None:
@@ -674,7 +694,21 @@ class Aura:
             self._budget = self._context_budget(self.active_model)
         else:
             self._build_llm(self.active_model)
+        self._new_fit()
         self.reload_tools()
+
+    def _new_fit(self) -> None:
+        """A new model or budget: a new record of how it fits (docs/model-advice.md T3)."""
+        name = f"{self.active_model.provider}:{self.active_model.model}"
+        if (self.fit.model, self.fit.budget) != (name, self._budget):
+            self.fit = FitRecord(name, self._budget)
+
+    def _measured(self, performance: _LocalPerformanceRecorder) -> Iterator[Event]:
+        """Each finished model call goes to the fit record; the app is shown only Aura's own replies."""
+        for measured in performance.drain():
+            self.fit.called(measured)
+            if measured.get("kind") == "agent":
+                yield Changed("performance", measured)
 
     def _build_llm(self, choice: ModelChoice) -> None:
         """The model's client, with its settings and memory budget (worked out once, here)."""
@@ -1173,8 +1207,7 @@ class Aura:
                     return
                 yield from self._event(mode, data)
                 if performance is not None:
-                    for measured in performance.drain():
-                        yield Changed("performance", measured)
+                    yield from self._measured(performance)
         except TurnCancelled:
             return
         finally:
@@ -1183,8 +1216,7 @@ class Aura:
             except TurnCancelled:
                 pass
         if performance is not None:
-            for measured in performance.drain():
-                yield Changed("performance", measured)
+            yield from self._measured(performance)
         if cancel is not None and cancel.is_set():
             return
         if answering:  # the approved continuation ran to the end

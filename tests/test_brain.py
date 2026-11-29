@@ -46,13 +46,14 @@ def test_local_performance_uses_reported_tokens_and_the_observed_model_stream(mo
     ticks = iter([10.0, 11.0, 12.0, 13.0])
     monkeypatch.setattr(brain.time, "perf_counter", lambda: next(ticks))
     recorder, run_id = _LocalPerformanceRecorder(), uuid.uuid4()
-    recorder.on_chat_model_start({}, [[]], run_id=run_id)
+    recorder.on_chat_model_start({}, [[SystemMessage("You are Aura.")]], run_id=run_id)  # Aura's own call
     recorder.on_llm_new_token("ans", run_id=run_id)
     recorder.on_llm_new_token("wer", run_id=run_id)
     reply = AIMessage(content="answer", usage_metadata={"input_tokens": 34, "output_tokens": 8, "total_tokens": 42})
     recorder.on_llm_end(LLMResult(generations=[[ChatGeneration(message=reply)]]), run_id=run_id)
 
     assert recorder.drain() == [{
+        "kind": "agent",
         "total_duration": 3.0,
         "prompt_duration": 1.0,
         "prompt_tokens": 34,
