@@ -198,6 +198,8 @@ public enum AuraEvent: Sendable, Equatable {
     case persona(name: String)
     /// Aura proposed a skill: its audit has started (review it in the Workshop).
     case task(id: String, skill: String)
+    /// Aura found the model in use will bottleneck the task it is about to start (docs/model-advice.md).
+    case advice(ModelAdvice)
     /// A Developer build started (after the Specification Approval card); it continues in the Workshop.
     case build(id: String, skill: String)
     /// The turn was stopped (POST /v1/stop) after its cleanup; `partial`: something already ran.
@@ -502,6 +504,42 @@ public enum ModelProviders {
     }
 }
 
+/// Model advice (SSE `advice`, docs/model-advice.md): the bottleneck in plain words, and the model,
+/// window and settings Aura recommends instead of the ones in use.
+public struct ModelAdvice: Codable, Sendable, Equatable {
+    public struct Current: Codable, Sendable, Equatable {
+        public let provider: String
+        public let model: String
+        public let window: Int
+    }
+
+    public let id: String
+    public let problem: String
+    public let model: ModelChoice
+    public let window: Int?  // nil: the model's own (a cloud model's isn't Aura's to set)
+    public let settings: [String: JSONValue]
+    public let summariesNow: Int
+    public let summariesAfter: Int
+    public let leavesMac: Bool  // a cloud model: the conversation goes to its provider
+    public let current: Current
+    public let reload: Bool  // Aura unloads the model in use and loads the recommended one
+    /// R2: the private read this conversation holds, when the recommendation is a cloud model.
+    public let `private`: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, problem, model, window, settings, current, reload, `private`
+        case summariesNow = "summaries_now", summariesAfter = "summaries_after", leavesMac = "leaves_mac"
+    }
+
+    /// The recommendation in one line: "gemma4:26b with a 65,536-token window, effort low".
+    public var recommendation: String {
+        var text = model.model
+        if let window { text += " with a \(window.formatted(.number.grouping(.automatic)))-token window" }
+        let extras = settings.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value.text)" }
+        return extras.isEmpty ? text : text + ", " + extras.joined(separator: ", ")
+    }
+}
+
 /// A model is selected by job role, not globally. Provider credentials stay on the server.
 public struct ModelChoice: Codable, Sendable, Equatable {
     public var provider: String  // "ollama" | "llamacpp" | "anthropic"
@@ -637,6 +675,7 @@ public struct SSEParser: LineParser {
             struct StoppedBody: Decodable { let partial: Bool? }
             return .stopped(partial: (try? json.decode(StoppedBody.self, from: data))?.partial ?? false)
         case "voice": return (try? json.decode(VoiceProfile.self, from: data)).map { .voice($0) }
+        case "advice": return (try? json.decode(ModelAdvice.self, from: data)).map { .advice($0) }
         case "task":
             struct TaskBody: Decodable { let id: String; let skill: String; let kind: String? }
             return (try? json.decode(TaskBody.self, from: data)).map {

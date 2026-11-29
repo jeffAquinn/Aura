@@ -32,6 +32,7 @@ from langchain.agents.middleware import (
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import LLMResult
 from langchain_core.runnables import RunnableConfig
 from langchain_anthropic import ChatAnthropic
@@ -42,7 +43,8 @@ from langgraph.types import Command, Interrupt
 from aura.config import Settings
 from aura.model_routing import LOCAL_PROVIDERS, ModelChoice, llamacpp_root
 from aura.llama_server import API_KEY as LLAMA_API_KEY, LocalModelError
-from aura.model_advice import FitRecord
+from aura.model_advice import ESTIMATED_OVERHEAD, Advice, FitRecord, TaskNeed
+from aura.model_advice import payload as advice_payload
 from aura.model_settings import PROVIDERS, ModelSettingsStore, ollama_window, request_options
 from aura.model_settings import budget as model_budget
 from aura.middleware import (
@@ -453,6 +455,9 @@ class Aura:
         self._windows: dict[str, tuple[float, int | None]] = {}  # Ollama's window per model, briefly kept
         self._budget = self._context_budget(self.active_model)
         self.fit = FitRecord(f"{self.active_model.provider}:{self.active_model.model}", self._budget)
+        # Model advice (docs/model-advice.md): set by the server, which knows the installed models.
+        self.advisor: Callable[[TaskNeed], Advice | None] | None = None
+        self.advice: dict[str, Advice] = {}  # advice shown, by its id, for the card's answer
         self.llm = model or build_model(self.settings, self.active_model, context=self._budget)
         # This guard is reset only for a new user turn. It survives an approval/resume within that
         # turn so an agent cannot evade the retry limit by splitting the same failed work in two.
@@ -703,6 +708,43 @@ class Aura:
         if (self.fit.model, self.fit.budget) != (name, self._budget):
             self.fit = FitRecord(name, self._budget)
 
+    def _advise(self, pending: Any) -> Iterator[Event]:
+        """Advice to show with a plan card, if the advisor finds the model in use will bottleneck the
+        plan. Advice never stops a card: a failure is logged and the card shows alone."""
+        if self.advisor is None:
+            return
+        request = next((r for r in pending.value["action_requests"] if r["name"] == "make_plan"), None)
+        if request is None:
+            return
+        try:
+            steps = request["args"].get("steps") or []
+            tools = [str((s.get("tool") if isinstance(s, dict) else getattr(s, "tool", "")) or "") for s in steps]
+            advice = self.advisor(self._task_need(tools))
+        except Exception:  # advice never stops a card
+            log.warning("couldn't work out model advice for the plan", exc_info=True)
+            return
+        if advice is None:
+            return
+        ident = uuid.uuid4().hex[:12]
+        self.advice = {**dict(list(self.advice.items())[-4:]), ident: advice}  # the latest few, for their answers
+        private = self._conversation_taint() if advice.leaves_mac else None
+        yield Changed("advice", advice_payload(advice, ident, self.active_model, self._budget, private))
+
+    def _task_need(self, tools: list[str]) -> TaskNeed:
+        """Where the memory stands now, for a task with these steps' tools."""
+        messages = self._agent.get_state(self._config).values.get("messages", [])
+        summaries = [m for m in messages if isinstance(m, HumanMessage)
+                     and m.additional_kwargs.get("lc_source") == "summarization"]
+        summary = count_tokens_approximately(summaries) if summaries else 0
+        history = count_tokens_approximately(messages) - summary
+        overhead = self.fit.overhead
+        if overhead is None:  # the server's last count, less the history it held
+            last = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage)), None)
+            reported = (messages[last].usage_metadata or {}).get("input_tokens") if last is not None else None
+            overhead = (max(0, int(reported) - count_tokens_approximately(messages[:last]))
+                        if isinstance(reported, int) and reported > 0 else ESTIMATED_OVERHEAD)
+        return TaskNeed(tools=tools, overhead=overhead, summary=summary, history=history)
+
     def _measured(self, performance: _LocalPerformanceRecorder) -> Iterator[Event]:
         """Each finished model call goes to the fit record; the app is shown only Aura's own replies."""
         for measured in performance.drain():
@@ -743,6 +785,7 @@ class Aura:
         """A fresh conversation. `end_plan` (the app's New Chat): the running plan's context stays in the
         old conversation, so the plan ends with it (T7). Opening a saved chat leaves it running."""
         old = getattr(self, "thread_id", None)
+        self.advice = {}  # advice belongs to its conversation's plans
         if old:  # an approval card of the old conversation can no longer be answered
             if self._pending is not None:  # e.g. a vault review: its working copy is dropped
                 self._settle("The user started a new conversation before answering; nothing was carried out.")
@@ -1229,6 +1272,7 @@ class Aura:
                 self._plan_steps.carded(request["name"], request["args"])  # the step waits for this card
             actions = self._actions(self._pending)
             self.approval_id = self._register(self._pending, actions)
+            yield from self._advise(self._pending)  # model advice comes with a plan card (docs/model-advice.md)
             yield ApprovalNeeded(actions, self.approval_id)
 
     def _event(self, mode: str, data: Any) -> Iterator[Event]:

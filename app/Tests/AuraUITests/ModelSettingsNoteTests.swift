@@ -39,3 +39,19 @@ struct ModelSettingsNoteTests {
         #expect(row("temperature", info).inEffectNote == nil)
     }
 }
+
+/// The advice card's one-line effect (docs/model-advice.md T6).
+@MainActor
+struct AdviceCardTests {
+    @Test func theEffectSaysWhatChangesAndAnyReload() throws {
+        let json = #"""
+        {"id": "a1", "problem": "p", "model": {"provider": "ollama", "model": "gemma4:12b"}, "window": 65536,
+         "settings": {}, "summaries_now": 4, "summaries_after": 0, "leaves_mac": false,
+         "current": {"provider": "ollama", "model": "gemma4:26b", "window": 16384}, "reload": true}
+        """#
+        let advice = try JSONDecoder().decode(ModelAdvice.self, from: Data(json.utf8))
+
+        #expect(AdviceCard.effect(advice) == "Aura wouldn't need to summarize its memory during this task (now: about 4 times)."
+                + " Using it unloads gemma4:26b and loads gemma4:12b: a few seconds.")
+    }
+}

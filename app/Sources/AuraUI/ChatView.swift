@@ -801,6 +801,10 @@ struct ItemView: View {
             } else {
                 ApprovalCard(item: item, store: store)
             }
+        case .advice:
+            if let advice = item.advice {
+                AdviceCard(item: item, advice: advice, store: store)
+            }
         case .error:
             Label(item.text, systemImage: "exclamationmark.triangle.fill")
                 .font(chat.font(0.92))

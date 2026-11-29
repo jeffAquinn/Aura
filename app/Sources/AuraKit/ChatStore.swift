@@ -14,7 +14,7 @@ public final class ChatStore {
     }
 
     public struct Item: Identifiable, Equatable, Sendable {
-        public enum Role: Sendable { case user, aura, status, approval, error, task, build, incoming, hol }
+        public enum Role: Sendable { case user, aura, status, approval, error, task, build, incoming, hol, advice }
         public let id = UUID()
         public let role: Role
         public var text: String
@@ -25,6 +25,8 @@ public final class ChatStore {
         public var developer: String?  // the user's message went to this Developer ("claude", "codex")
         public var origin: String?  // the user wrote it somewhere else ("slack"): shown with a badge
         public var answeredElsewhere: String?  // an approval card answered from there ("slack")
+        public var advice: ModelAdvice?  // an advice card's advice
+        public var adviceAnswer: String?  // how the user answered it ("keep"); nil until answered
 
         public init(role: Role, text: String, actions: [PendingAction] = [], decisions: [Bool]? = nil, edited: Bool = false,
                     incoming: IncomingMessage? = nil, developer: String? = nil, origin: String? = nil) {
@@ -157,6 +159,7 @@ public final class ChatStore {
             case .task, .build: "  [\(item.role == .build ? "Building" : "Auditing") the \(item.text) skill]"
             case .incoming: "  [\(item.text)]"
             case .hol: "  [HOL session]\n\(item.text)"
+            case .advice: "  [Model advice: \(item.advice?.recommendation ?? "")]"
             }
         }
         .joined(separator: "\n\n")
@@ -647,6 +650,12 @@ public final class ChatStore {
         await loadChats()
     }
 
+    /// "Keep current" on an advice card: nothing changes, and the card says so.
+    public func keepCurrent(advice id: String) {
+        guard let index = items.firstIndex(where: { $0.advice?.id == id }) else { return }
+        items[index].adviceAnswer = "keep"
+    }
+
     // MARK: - events
 
     private func run(_ events: AsyncThrowingStream<AuraEvent, Error>) {
@@ -707,6 +716,10 @@ public final class ChatStore {
             speech?.warmUp()  // e.g. "talk to me" just switched spoken replies on
         case let .persona(name):
             persona.name = name
+        case let .advice(advice):
+            var item = Item(role: .advice, text: advice.problem)
+            item.advice = advice
+            items.append(item)
         case let .task(id, skill):
             items.append(Item(role: .task, text: skill, actions: [PendingAction(tool: "task", description: id)]))
         case let .build(id, skill):

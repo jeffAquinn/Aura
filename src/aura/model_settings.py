@@ -294,6 +294,29 @@ def ollama_window(settings: Settings, model: str) -> int | None:
     return None
 
 
+_MAX_WINDOWS: dict[str, tuple[float, int | None]] = {}
+MAX_WINDOW_TTL = 3600.0  # a model's largest window never changes; an hour keeps plan cards from waiting
+
+
+def ollama_max_window(settings: Settings, model: str) -> int | None:
+    """The largest window an Ollama model takes (its `model_info` context_length, from /api/show);
+    None if Ollama can't say. Read-only, and kept for an hour."""
+    import time
+
+    seen = _MAX_WINDOWS.get(model)
+    if seen is not None and time.monotonic() - seen[0] < MAX_WINDOW_TTL:
+        return seen[1]
+    found: int | None = None
+    try:
+        info = httpx.post(f"{local_root(settings.base_url)}/api/show", json={"model": model}, timeout=2).json()
+        found = next((int(v) for k, v in (info.get("model_info") or {}).items()
+                      if k.endswith(".context_length") and isinstance(v, int)), None)
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+        found = None
+    _MAX_WINDOWS[model] = (time.monotonic(), found)
+    return found
+
+
 def reload_ollama(settings: Settings, model: str, window: int, keep_alive: str = "10m") -> int | None:
     """Reload an Ollama model with this context window, for model advice (docs/model-advice.md T5).
     Ollama 0.40 (MLX runner) ignores num_ctx on a model already loaded (measured 2026-11-28), so it is

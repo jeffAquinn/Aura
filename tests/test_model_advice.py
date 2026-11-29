@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from conftest import make_aura
+from conftest import call, make_aura, tool_turn
+from langchain_core.messages import AIMessage
 
-from aura.brain import Changed
-from aura.model_advice import FitRecord, ModelOption, TaskNeed, advise
+from aura.brain import ApprovalNeeded, Changed
+from aura.model_advice import Advice, FitRecord, ModelOption, TaskNeed, advise, options
 from aura.model_routing import ModelChoice
 
 
@@ -106,3 +107,89 @@ def test_cloud_is_offered_only_when_nothing_local_fits_and_says_it_leaves_the_ma
 
     assert advice is not None and advice.choice == CLAUDE.choice and advice.leaves_mac
     assert advice.window is None  # a cloud model's window isn't Aura's to set
+
+
+# ── T6: the advice card, before a plan ─────────────────────────────────────────────────────
+
+
+
+STEPS = [{"does": "Find notes", "tool": "search_vault", "done_when": "listed"},
+         {"does": "Draft", "tool": "think", "after": [1], "done_when": "a draft"},
+         {"does": "Save it", "tool": "write_file", "after": [2], "done_when": "written"}]
+ADVICE = Advice("This task needs more memory.", ModelChoice("ollama", "gemma4:26b"), 65_536, {"effort": "low"},
+                summaries_now=3, summaries_after=0, leaves_mac=False)
+
+
+def plan_turn(settings, advisor):
+    aura, _ = make_aura(settings, tool_turn(call("make_plan", goal="A tides note", steps=STEPS)), AIMessage("ok"))
+    asked = []
+    aura.advisor = (lambda need: asked.append(need) or advisor(need)) if advisor else None
+    return aura, list(aura.stream("Plan a note on tides.")), asked
+
+
+def test_a_plan_card_comes_with_advice_when_the_model_will_struggle(settings):
+    aura, events, asked = plan_turn(settings, lambda need: ADVICE)
+
+    (need,) = asked
+    assert need.tools == ["search_vault", "think", "write_file"] and need.overhead > 0
+    advice = next(e for e in events if isinstance(e, Changed) and e.kind == "advice")
+    assert events.index(advice) == len(events) - 2 and isinstance(events[-1], ApprovalNeeded)  # just before the card
+    data = advice.data
+    assert data["problem"] == ADVICE.problem and data["model"] == {"provider": "ollama", "model": "gemma4:26b"}
+    assert data["window"] == 65_536 and data["settings"] == {"effort": "low"} and data["leaves_mac"] is False
+    assert data["current"]["model"] == aura.active_model.model and data["id"] in aura.advice
+
+
+def test_no_advice_when_the_task_fits_or_no_advisor_is_set(settings):
+    _, events, _ = plan_turn(settings, lambda need: None)
+    assert not any(isinstance(e, Changed) and e.kind == "advice" for e in events)
+    _, events, _ = plan_turn(settings, None)
+    assert not any(isinstance(e, Changed) and e.kind == "advice" for e in events)
+
+
+def test_a_failing_advisor_never_stops_the_plan_card(settings):
+    def broken(need):
+        raise RuntimeError("Ollama is down")
+
+    _, events, _ = plan_turn(settings, broken)
+    assert isinstance(events[-1], ApprovalNeeded)
+    assert not any(isinstance(e, Changed) and e.kind == "advice" for e in events)
+
+
+def test_options_come_from_what_the_servers_report():
+    current = ModelChoice("ollama", "gemma4:26b")
+    found = options(current, 16_384, {"gemma4:26b": 16 * GB, "gemma4:12b": 8 * GB},
+                    loaded=[{"name": "gemma4:26b", "context_length": 16_384, "size_vram": 16 * GB + 16_384 * 1_000}],
+                    max_windows={"gemma4:26b": 262_144}, ggufs={"Ternary-Bonsai-2.5-27B-Q2_0": 7 * GB},
+                    llamacpp_window=32_768, efforts={"ollama:gemma4:26b": "high"}, cloud=["claude-sonnet-5-5"])
+    by = {o.choice.model: o for o in found}
+
+    assert by["gemma4:26b"].kv_bytes_per_token == 1_000  # measured: its size in memory less its file
+    assert by["gemma4:26b"].max_window == 262_144 and by["gemma4:26b"].effort == "high"
+    assert by["gemma4:12b"].kv_bytes_per_token is None  # not loaded: the cautious estimate applies
+    assert by["Ternary-Bonsai-2.5-27B-Q2_0"].choice.provider == "llamacpp"
+    assert not by["claude-sonnet-5-5"].local
+
+
+def test_review_fixes_unknown_cost_tagless_names_split_files_and_the_cheap_check(tmp_path):
+    from aura.model_advice import bottleneck, payload
+    from aura.server import gguf_bytes
+
+    current = ModelChoice("ollama", "gemma4")  # no tag: Ollama lists it as gemma4:latest
+    found = options(current, 16_384, {"gemma4:latest": 16 * GB},
+                    loaded=[{"name": "gemma4:latest", "context_length": 16_384, "size_vram": 15 * GB}],  # partial offload
+                    max_windows={}, ggufs={"m": 7 * GB}, llamacpp_window=32_768, efforts={}, cloud=[])
+    gemma = next(o for o in found if o.choice.provider == "ollama")
+    assert gemma.choice == current and gemma.window == 16_384  # matched to the model in use, by its full name
+    assert gemma.kv_bytes_per_token is None  # less in memory than its file: unknown, never free
+    assert next(o for o in found if o.choice.provider == "llamacpp").max_window == 32_768  # not a guessed 131k
+
+    for n in (1, 2, 3):
+        (tmp_path / f"big-0000{n}-of-00003.gguf").write_bytes(b"x" * 10)
+    assert gguf_bytes(tmp_path / "big-00001-of-00003.gguf") == 30  # every part
+
+    assert not bottleneck(TaskNeed(["search_vault"], 3_000, 0, 500), 16_384)
+    assert bottleneck(TIDES, 16_384)
+    cloud = Advice("p", ModelChoice("anthropic", "claude-sonnet-5-5"), None, {}, 4, 0, leaves_mac=True)
+    assert payload(cloud, "x", current, 16_384, private="read_file")["private"] == "read_file"  # R2 named
+    assert payload(ADVICE, "x", current, 16_384, private="read_file")["private"] is None  # local: nothing leaves

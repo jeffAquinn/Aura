@@ -139,14 +139,26 @@ def summaries(need: TaskNeed, window: int) -> int:
     return count
 
 
+def bottleneck(need: TaskNeed, window: int) -> bool:
+    """Will the task make Aura summarize its memory on half its steps or more, or at least twice?
+    Cheap: the advisor checks it before asking the servers about other models."""
+    now = summaries(need, window)
+    return now >= 2 or now * 2 >= len(need.tools) > 0
+
+
+def ollama_name(name: str) -> str:
+    """An Ollama model's full name: "gemma4" is "gemma4:latest"."""
+    return name if ":" in name else f"{name}:latest"
+
+
 def advise(need: TaskNeed, current: ModelOption, options: list[ModelOption], memory_bytes: int) -> Advice | None:
     """Advice when the current model will bottleneck the task (the memory summarized on half its steps
     or more, or at least twice), recommending the closest option that keeps summaries to one at most:
     the same model with a larger window, then another local model that fits memory, then a cloud model.
     None when the task fits, or nothing would do better."""
-    now = summaries(need, current.window)
-    if now < 2 and now * 2 < len(need.tools):
+    if not bottleneck(need, current.window):
         return None
+    now = summaries(need, current.window)
     usable = memory_bytes * MEMORY_SHARE
 
     def candidates():
@@ -171,3 +183,64 @@ def advise(need: TaskNeed, current: ModelOption, options: list[ModelOption], mem
             return Advice(problem, option.choice, window if option.local else None, settings, now, after,
                           leaves_mac=not option.local)
     return None
+
+
+# ── T6: advice on the wire ─────────────────────────────────────────────────────────────────
+
+ESTIMATED_OVERHEAD = 4_000  # the fixed prompt, when no server has reported it yet (a cautious guess)
+
+
+def payload(advice: Advice, ident: str, current: Any, window: int, private: str | None = None) -> dict[str, Any]:
+    """What the app's advice card shows (SSE `advice`): the problem, the recommendation, the model
+    and window in use now, and (R2) the private read this conversation holds, if any, for a cloud
+    recommendation to name."""
+    def named(choice: Any) -> dict[str, str]:
+        return {"provider": choice.provider, "model": choice.model}
+
+    return {"id": ident, "problem": advice.problem, "model": named(advice.choice), "window": advice.window,
+            "settings": dict(advice.settings), "summaries_now": advice.summaries_now,
+            "summaries_after": advice.summaries_after, "leaves_mac": advice.leaves_mac,
+            "current": {**named(current), "window": window},
+            "reload": advice.window is not None and (advice.choice != current or advice.window != window),
+            "private": private if advice.leaves_mac else None}
+
+
+CLOUD_PICKS = ("claude-sonnet-5-5", "claude-opus-5-5")  # the cloud model advice offers first, if listed
+
+
+def options(current: Any, budget: int, ollama_sizes: dict[str, int], loaded: list[dict[str, Any]],
+            max_windows: dict[str, int], ggufs: dict[str, int], llamacpp_window: int,
+            efforts: dict[str, str | None], cloud: list[str]) -> list[ModelOption]:
+    """The models advice may offer, from what the servers report: installed Ollama models (their
+    size, the largest window they take, and a window's memory cost when one is loaded: its size in
+    memory less its file, per token of window), llama.cpp's model files, and one cloud model if a
+    key is set. `efforts`: each model's effort in effect, by "provider:model"."""
+    from aura.model_routing import ModelChoice
+
+    found: list[ModelOption] = []
+    in_use = (current.provider, ollama_name(current.model) if current.provider == "ollama" else current.model)
+    for name, size in sorted(ollama_sizes.items()):
+        full = ollama_name(name)
+        info = next((m for m in loaded if full in {ollama_name(str(m.get("name", ""))), ollama_name(str(m.get("model", "")))}), None)
+        window = int(info["context_length"]) if info and info.get("context_length") else 16_384
+        in_memory = (info.get("size_vram") or info.get("size")) if info else None
+        # A window's measured cost: its size in memory less its file. Not more than the file (a partial
+        # offload, or an unknown size) means unknown, never free.
+        kv = (int(in_memory) - size) // window if in_memory and int(in_memory) > size else None
+        choice = ModelChoice("ollama", name)
+        mine = ("ollama", full) == in_use
+        found.append(ModelOption(current if mine else choice, weights_bytes=size,
+                                 max_window=max_windows.get(name, window), window=budget if mine else window,
+                                 kv_bytes_per_token=kv, effort=efforts.get(f"ollama:{name}")))
+    for name, size in sorted(ggufs.items()):
+        choice = ModelChoice("llamacpp", name)
+        mine = ("llamacpp", name) == in_use
+        # llama-server's window is Aura's to set; a model's trained length isn't known without loading
+        # it, so advice never goes past the window Aura already uses for llama.cpp models.
+        found.append(ModelOption(choice, weights_bytes=size, max_window=max(llamacpp_window, budget if mine else 0),
+                                 window=budget if mine else llamacpp_window, effort=efforts.get(f"llamacpp:{name}")))
+    pick = next((m for m in CLOUD_PICKS if m in cloud), cloud[0] if cloud else None)
+    if pick is not None:
+        found.append(ModelOption(ModelChoice("anthropic", pick), weights_bytes=0, max_window=200_000,
+                                 window=200_000, local=False))
+    return found

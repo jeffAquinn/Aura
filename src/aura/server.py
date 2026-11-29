@@ -16,6 +16,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -41,7 +42,7 @@ from aura.citations import verify_citations, warning as citation_warning
 from aura.agents import AgentError
 from aura.chats import ChatArchive
 from aura.lifecycle import Lifecycle, Turn
-from aura.llama_server import LlamaServer, LocalModelError, keep_alive_seconds, llamacpp_models
+from aura.llama_server import LlamaServer, LocalModelError, gguf_models, keep_alive_seconds, llamacpp_models
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.config import Settings
 from aura.model_routing import (
@@ -314,6 +315,14 @@ def ollama_root(settings: Settings) -> str:
         return local_root(settings.base_url)
     except ValueError:
         raise OllamaModelError("Local model downloads require Aura to use a local Ollama endpoint.") from None
+
+
+def gguf_bytes(path: Path) -> int:
+    """A GGUF model's size on disk: every part of a split model ("-00001-of-00004"), not just its first."""
+    if not (part := re.search(r"-(\d{5})-of-(\d{5})\.gguf$", path.name)):
+        return path.stat().st_size
+    stem = path.name[: part.start()]
+    return sum(p.stat().st_size for p in path.parent.glob(f"{stem}-*-of-{part.group(2)}.gguf") if p.is_file())
 
 
 def installed_ollama_models(settings: Settings) -> list[str]:
@@ -889,6 +898,35 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         if aura._injected_model:
             return {choice.model for role in ROLES if (choice := routing.choice(role)).provider == provider}
         return usable_ollama_models(aura.settings) if provider == "ollama" else set(llamacpp_models(aura.settings))
+
+    def plan_advice(need):
+        """Model advice for a plan (docs/model-advice.md T6): the options, from what the model servers
+        report, and the Mac's memory. Runs only for a real model (never in tests' injected ones)."""
+        from aura import model_advice as ma
+        from aura import model_settings as ms
+
+        settings = aura.settings
+        if not ma.bottleneck(need, aura._budget):  # cheap, and most plans fit: no server is asked
+            return None
+        sizes = usable_ollama_model_sizes(settings)
+        ggufs = ({name: gguf_bytes(path) for name, path in gguf_models(settings).items()}
+                 if llamacpp_models(settings) else {})
+        store = ms.ModelSettingsStore(settings)
+        efforts = {f"{provider}:{name}": store.get(ModelChoice(provider, name)).get("effort", settings.reasoning_effort)
+                   for provider, names in (("ollama", sizes), ("llamacpp", ggufs)) for name in names}
+        unavailable = cloud_availability.unavailable_models()
+        cloud = ([m for m in routing.anthropic_models() if m not in unavailable]
+                 if aura.toolbox.secrets.get("anthropic_api_key") is not None else [])
+        found = ma.options(aura.active_model, aura._budget, sizes, ms.ollama_loaded(settings) or [],
+                           {name: w for name in sizes if (w := ms.ollama_max_window(settings, name))},
+                           ggufs, settings.llamacpp_context_tokens, efforts, cloud)
+        current = next((o for o in found if o.choice == aura.active_model), None)  # options() keeps its name
+        if current is None:  # a cloud model in use: advice is about local bottlenecks
+            return None
+        return ma.advise(need, current, found, os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+
+    if not aura._injected_model:
+        aura.advisor = plan_advice
 
     def startup_route() -> ModelChoice:
         choice, _ = automatic_model_choice(
