@@ -21,6 +21,7 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
 
     private func play(_ events: [AuraEvent]) -> AsyncThrowingStream<AuraEvent, Error> {
         let (stream, continuation) = AsyncThrowingStream<AuraEvent, Error>.makeStream()
+        activeContinuation = continuation
         events.forEach { continuation.yield($0) }
         if let failChat { continuation.finish(throwing: failChat) }
         else if !hangChat { continuation.finish() }
@@ -63,6 +64,10 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
     func activity(limit: Int) async throws -> ActivityPage { activityPage }
     private(set) var mirrorAfters: [Int] = []
     private(set) var stoppedTurns: [String] = []
+    var stopResult = true
+    var holdStop = false
+    private var activeContinuation: AsyncThrowingStream<AuraEvent, Error>.Continuation?
+    private var stopContinuation: CheckedContinuation<Void, Never>?
 
     func mirror(after: Int) -> AsyncThrowingStream<MirrorFrame, Error> {
         mirrorAfters.append(after)
@@ -75,7 +80,28 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
 
     func stopTurn(id: String) async throws -> Bool {
         stoppedTurns.append(id)
-        return true
+        if holdStop {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                stopContinuation = continuation
+            }
+        }
+        activeContinuation?.finish()
+        activeContinuation = nil
+        return stopResult
+    }
+
+    func stopTurn() async throws -> Bool {
+        try await stopTurn(id: "mac")
+    }
+
+    func finishChat() {
+        activeContinuation?.finish()
+        activeContinuation = nil
+    }
+
+    func releaseStop() {
+        stopContinuation?.resume()
+        stopContinuation = nil
     }
 }
 
@@ -283,6 +309,27 @@ struct ChatStoreTests {
         #expect(s.phase == .idle)
     }
 
+    @Test func stopKeepsSendingLockedUntilServerCleanupCompletes() async throws {
+        let fake = FakeTransport(chat: [[.thinking, .text("partial")]])
+        fake.hangChat = true
+        fake.holdStop = true
+        let s = store(fake)
+        s.send("First request")
+        #expect(await eventually { s.phase == .streaming })
+
+        s.stop()
+        #expect(s.phase == .stopping)
+        #expect(await eventually { fake.stoppedTurns.count == 1 })
+        s.send("Retry before cleanup")
+        #expect(fake.sent == ["First request"])
+
+        fake.finishChat()
+        await s.turnTask?.value
+        #expect(s.phase == .stopping)
+        fake.releaseStop()
+        #expect(await eventually { s.phase == .idle })
+    }
+
     @Test func nothingIsSentWithoutAConnectionOrText() {
         let s = ChatStore()
         s.send("Hi")  // no transport yet
@@ -333,6 +380,27 @@ struct ChatStoreTests {
         s.mirrorHOLTranscript([String(repeating: "x", count: 25_000)])
         #expect(s.items[0].text.hasPrefix("… earlier HOL output omitted …\n"))
         #expect(s.items[0].text.count <= 24_034)
+    }
+
+    @Test func ordinaryChatDoesNotForwardAndExplicitReviewerActionForwardsOnce() async {
+        let fake = FakeTransport(chat: [[.thinking, .done]])
+        let s = store(fake)
+        s.mirrorHOLTranscript(["Lead output"])
+        s.setHOLSessionActive(true)
+        var forwarded: [(String, String)] = []
+        s.onForwardHOLFeedback = { transcript, annotation in
+            forwarded.append((transcript, annotation))
+            return true
+        }
+
+        s.send("Ordinary ChatView message")
+        await s.turnTask?.value
+        #expect(forwarded.isEmpty)
+
+        s.forwardHOLFeedback(annotation: "Please refine this.")
+        _ = await eventually { !s.forwardingHOLFeedback }
+        #expect(forwarded.count == 1)
+        #expect(forwarded[0].0.contains("Lead output") && forwarded[0].1 == "Please refine this.")
     }
 
     // MARK: - live messages

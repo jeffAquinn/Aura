@@ -101,6 +101,12 @@ public final class ChatStore {
     @ObservationIgnored private var speakingItem: UUID?
     /// A Developer build started from the chat (the app then follows it, to say when it's ready).
     @ObservationIgnored public var onBuildStarted: (String) -> Void = { _ in }
+    /// Installed by the desktop host when the HOL Terminal is available.  ChatView can invoke it
+    /// only from its explicit Reviewer action; ordinary chat sends never consult this callback.
+    @ObservationIgnored public var onForwardHOLFeedback: (@MainActor (String, String) async -> Bool)?
+    public private(set) var holSessionActive = false
+    public private(set) var forwardingHOLFeedback = false
+    public private(set) var reviewerFeedbackError: String?
 
     /// The running (or last) turn; tests and the smoke tool await it.
     @ObservationIgnored public private(set) var turnTask: Task<Void, Never>?
@@ -109,10 +115,17 @@ public final class ChatStore {
     /// token makes a long response repeatedly reparse its entire bubble on the main actor.
     @ObservationIgnored private var pendingText = ""
     @ObservationIgnored private var textFlushTask: Task<Void, Never>?
+    /// The server's stop endpoint waits for turn cleanup. Keep the composer locked until it
+    /// returns, otherwise an immediate retry can race the server's turn lock and receive 409.
+    @ObservationIgnored private var stopCleanupTask: Task<Void, Never>?
+    @ObservationIgnored private var stopCleanupPending = false
 
     public init() {}
 
-    deinit { healthPolling?.cancel() }
+    deinit {
+        healthPolling?.cancel()
+        stopCleanupTask?.cancel()
+    }
 
     private func startHealthPolling() {
         healthPolling = Task { [weak self] in
@@ -177,6 +190,35 @@ public final class ChatStore {
         }
     }
 
+    /// The latest bounded, read-only Lead transcript mirrored from the HOL terminal.
+    public var holTranscript: String? {
+        items.last(where: { $0.role == .hol })?.text
+    }
+
+    public var canForwardHOLFeedback: Bool {
+        holSessionActive && onForwardHOLFeedback != nil && holTranscript != nil && !forwardingHOLFeedback
+    }
+
+    public func setHOLSessionActive(_ active: Bool) {
+        holSessionActive = active
+        if !active { reviewerFeedbackError = nil }
+    }
+
+    /// Explicitly forwards the current read-only Lead transcript plus the user's annotation.
+    /// This is intentionally a separate action from `send(_:)`.
+    public func forwardHOLFeedback(annotation: String) {
+        guard holSessionActive, !forwardingHOLFeedback, let transcript = holTranscript,
+              let sender = onForwardHOLFeedback else { return }
+        forwardingHOLFeedback = true
+        reviewerFeedbackError = nil
+        Task { @MainActor [weak self] in
+            let sent = await sender(transcript, annotation)
+            guard let self else { return }
+            if !sent { reviewerFeedbackError = "Reviewer feedback was not forwarded. Check the active HOL session." }
+            forwardingHOLFeedback = false
+        }
+    }
+
     /// A busy terminal must not turn the conversation into an unbounded in-memory log.
     private func boundedHOLTranscript(_ text: String) -> String {
         let maximum = 24_000
@@ -235,7 +277,11 @@ public final class ChatStore {
         guard !isStopping else { return }
         if let remote = remoteTurn, let transport {  // a Slack command: the feed's `done` ends it here
             phase = .stopping
-            Task { _ = try? await transport.stopTurn(id: remote) }
+            stopCleanupPending = true
+            stopCleanupTask = Task { [weak self] in
+                _ = try? await transport.stopTurn(id: remote)
+                self?.finishStopCleanup()
+            }
             return
         }
         guard let transport, let task = turnTask else {
@@ -243,10 +289,18 @@ public final class ChatStore {
             return
         }
         phase = .stopping
-        Task {
+        stopCleanupPending = true
+        stopCleanupTask = Task { [weak self] in
             let stopped = (try? await transport.stopTurn()) ?? false
             if !stopped { task.cancel() }
+            self?.finishStopCleanup()
         }
+    }
+
+    private func finishStopCleanup() {
+        stopCleanupPending = false
+        stopCleanupTask = nil
+        if phase == .stopping { phase = .idle }
     }
 
     /// Close the stream at once (the server is gone, or the conversation is being replaced).
@@ -843,7 +897,7 @@ public final class ChatStore {
             await loadActivePlan()  // a plan may have started, moved on or ended
         }
         flushPendingText()
-        if phase != .awaitingApproval {
+        if phase != .awaitingApproval && !stopCleanupPending {
             finishSpokenSegment()
             phase = .idle
         }

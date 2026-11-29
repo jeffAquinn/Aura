@@ -70,6 +70,9 @@ public struct ChatView: View {
             if let plan = store.activePlan {
                 PlanProgressLine(plan: plan, store: store).transition(.opacity)
             }
+            if store.canForwardHOLFeedback || store.forwardingHOLFeedback {
+                ReviewerFeedbackCard(store: store).transition(.opacity)
+            }
             InputBar(store: store)
         }
         .frame(minWidth: 360, minHeight: 440)
@@ -831,49 +834,118 @@ struct ItemView: View {
                     .contextMenu { MessageMenu(item: item, store: store) }
             }
         case .hol:
-            HOLTranscriptCard(text: item.text)
+            HOLTranscriptCard(text: item.text, avatar: avatar)
                 .contextMenu { MessageMenu(item: item, store: store) }
         }
     }
 }
 
-/// Read-only, bounded observability from a Human-Out-of-Loop session.  It intentionally has no
-/// reply affordance, so the user's ordinary chat messages cannot reach the isolated container.
+/// Read-only, bounded observability from a Human-Out-of-Loop session. It uses the same bubble
+/// language as Aura replies while keeping the lead's terminal role explicit. It intentionally has
+/// no reply affordance, so the user's ordinary chat messages cannot reach the isolated container.
 struct HOLTranscriptCard: View {
     let text: String
+    let avatar: Image?
     @Environment(\.chatText) private var chat
-    @AppStorage(ChatAppearance.holBubbleKey) private var holBubble = ChatAppearance.defaultAura
-    @AppStorage(ChatAppearance.holTextKey) private var holText = ""
-    @AppStorage(ChatAppearance.holBubbleTransparencyKey) private var holBubbleTransparency = 0.0
-    @AppStorage(ChatAppearance.holTextTransparencyKey) private var holTextTransparency = 0.0
-    @AppStorage(ChatAppearance.holBubbleBorderKey) private var holBubbleBorder = ""
-    @AppStorage(ChatAppearance.holBubbleBorderTransparencyKey) private var holBubbleBorderTransparency = 1.0
+    @Environment(\.bubbles) private var bubbles
+    @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = "small"
+    @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
+    @State private var hovering = false
+    @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Label("HOL session", systemImage: "terminal.fill")
-                .font(chat.font(0.82, weight: .semibold))
+        HStack(alignment: .bottom, spacing: 6) {
+            HStack(alignment: .center, spacing: 10) {
+                AvatarView(image: avatar, size: ChatAppearance.avatarSize(avatarSize))
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Human Out of the Loop · lead output", systemImage: "terminal.fill")
+                        .font(chat.font(0.78, weight: .semibold))
+                        .foregroundStyle(bubbles.auraText.opacity(0.78))
+                    ParsedMarkdown(text: text, vaultRoot: nil).equatable()
+                        .foregroundStyle(bubbles.auraText)
+                        .tint(bubbles.auraText)
+                        .textSelection(.enabled)
+                }
+                .padding(.horizontal, ChatAppearance.textPadding(textPadding))
+                .padding(.vertical, ChatAppearance.verticalTextPadding(textPadding))
+                .background(bubbles.auraBackground, in: .rect(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(bubbles.auraBorder, lineWidth: 1))
+                .contextMenu {
+                    Button("Copy Message") { Clipboard.copy(text) }
+                }
+            }
+            Button {
+                Clipboard.copy(text)
+                copied = true
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.caption)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Copy HOL lead output")
+            .opacity(hovering || copied ? 1 : 0)
+            Spacer(minLength: 8)
+        }
+        .onHover { hovering = $0; if !$0 { copied = false } }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Human Out of the Loop lead output mirrored for Aura review: \(text)")
+    }
+}
+
+/// The only ChatView affordance that can send context back to the isolated HOL Lead.  The Lead
+/// transcript remains read-only, and forwarding requires this deliberate human action.
+struct ReviewerFeedbackCard: View {
+    let store: ChatStore
+    @State private var annotation = ""
+    @Environment(\.chatText) private var chat
+    @Environment(\.bubbles) private var bubbles
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Review the HOL Lead", systemImage: "arrowshape.turn.up.right.fill")
+                .font(chat.font(0.86, weight: .semibold))
+            Text("Lead output is read-only here. Add an optional note, then explicitly forward it as untrusted Reviewer feedback.")
+                .font(chat.font(0.78))
                 .foregroundStyle(.secondary)
-            Text(text)
-                .font(chat.code(0.84))
-                .foregroundStyle(colors.auraText)
-                .textSelection(.enabled)
-                .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
+            if let transcript = store.holTranscript {
+                Text(transcript)
+                    .font(chat.font(0.76))
+                    .foregroundStyle(bubbles.auraText.opacity(0.82))
+                    .lineLimit(6)
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(bubbles.auraBackground.opacity(0.5), in: .rect(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(bubbles.auraBorder.opacity(0.7), lineWidth: 1))
+            }
+            TextField("Reviewer note (optional)", text: $annotation, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(2...5)
+            HStack {
+                if let error = store.reviewerFeedbackError {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(chat.font(0.72))
+                        .foregroundStyle(.orange)
+                }
+                Spacer()
+                Button {
+                    store.forwardHOLFeedback(annotation: annotation)
+                    annotation = ""
+                } label: {
+                    Label(store.forwardingHOLFeedback ? "Forwarding…" : "Forward to HOL Lead", systemImage: "paperplane.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!store.canForwardHOLFeedback || store.forwardingHOLFeedback)
+            }
         }
         .padding(12)
-        .background(colors.auraBackground, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(colors.auraBorder, lineWidth: 1))
-        .padding(.leading, 32)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Human Out of Loop session output: \(text)")
-    }
-
-    private var colors: BubbleColors {
-        ChatAppearance.bubbles(user: "", aura: holBubble, userText: "", auraText: holText,
-                               bubbleTransparency: holBubbleTransparency, textTransparency: holTextTransparency,
-                               userBorder: "", auraBorder: holBubbleBorder,
-                               auraBubbleBorderTransparency: holBubbleBorderTransparency)
+        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Reviewer feedback card. HOL Lead output is read-only. Forwarding requires an explicit action.")
     }
 }
 

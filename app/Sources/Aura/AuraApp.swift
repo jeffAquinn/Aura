@@ -30,6 +30,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hol.onOutput = { [weak self] lines in
             self?.store.mirrorHOLTranscript(lines)
         }
+        hol.onSessionStateChange = { [weak self] active in
+            self?.store.setHOLSessionActive(active)
+        }
+        store.onForwardHOLFeedback = { [weak hol] transcript, annotation in
+            guard let hol else { return false }
+            return await hol.sendReviewFeedback(transcriptSnippet: transcript, annotation: annotation)
+        }
         return hol
     }()
     private var holWindow: NSWindow?

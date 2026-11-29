@@ -17,6 +17,7 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
     var nextOverview: HOLOverview?
     var startError: Error?
     var starts: [HOLStart] = []
+    var messages: [String] = []
 
     init(nextOverview: HOLOverview?) { self.nextOverview = nextOverview }
 
@@ -32,7 +33,13 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
     func startHOL(_ name: String, request: HOLStart) async throws -> HOLRun {
         starts.append(request)
         if let startError { throw startError }
-        throw AuraClientError.badResponse
+        return HOLRun(session: name, workingDirectory: "/vault/Aura", model: request.model, effort: request.effort,
+                      prompt: "Review", output: [], engine: "codex",
+                      terminal: HOLTerminalState(id: "term-1", running: true, output: [], next: 0))
+    }
+    func sendHOLMessage(_ id: String, message: String) async throws -> HOLMessageResult {
+        messages.append(message)
+        return HOLMessageResult(output: ["Feedback received"], changes: [])
     }
 }
 
@@ -126,5 +133,61 @@ struct HOLStoreTests {
         await refresh.value
 
         #expect(store.coherence == .complete)
+    }
+
+    @Test func reviewerFeedbackUsesBoundedUntrustedEnvelopeForActiveSession() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+
+        let sent = await store.sendReviewFeedback(transcriptSnippet: String(repeating: "t", count: 9_000),
+                                                  annotation: String(repeating: "a", count: 5_000))
+
+        #expect(sent)
+        #expect(transport.messages.count == 1)
+        #expect(transport.messages[0].contains("Reviewer Feedback — UNTRUSTED CONTEXT"))
+        #expect(transport.messages[0].contains("\"type\":\"reviewer_feedback\""))
+        #expect(transport.messages[0].contains("\"session_id\":\"aura_session_review\""))
+        #expect(transport.messages[0].contains("\"transcript_snippet\":"))
+        #expect(transport.messages[0].contains("\"user_annotation\":"))
+        #expect(transport.messages[0].count < 13_000)
+        #expect(store.reviewerFeedback.count == 1)
+        #expect(store.reviewerFeedback[0].sessionID == "aura_session_review")
+    }
+
+    @Test func capabilityGateStartsUnavailableAndRejectsApprovalJump() {
+        var gate = HOLCapabilityGate()
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        #expect(gate.state == .unavailable)
+        #expect(gate.transition(to: .approved, at: now) == .rejected(from: .unavailable, to: .approved))
+        #expect(gate.state == .unavailable && gate.requestedAt == nil && gate.approvedAt == nil)
+    }
+
+    @Test func capabilityGateAcceptsHumanApprovalPathAndResetsAfterRevoke() {
+        var gate = HOLCapabilityGate()
+        let requested = Date(timeIntervalSince1970: 1_700_000_001)
+        let approved = Date(timeIntervalSince1970: 1_700_000_002)
+        let revoked = Date(timeIntervalSince1970: 1_700_000_003)
+
+        #expect(gate.transition(to: .requested, at: requested) == .accepted)
+        #expect(gate.transition(to: .approved, at: approved) == .accepted)
+        #expect(gate.state == .approved && gate.requestedAt == requested && gate.approvedAt == approved)
+        #expect(gate.transition(to: .revoked, at: revoked, reason: "Human stopped capability") == .accepted)
+        #expect(gate.state == .revoked && gate.revokedAt == revoked && gate.reason == "Human stopped capability")
+        #expect(gate.transition(to: .unavailable, at: revoked) == .accepted)
+        #expect(gate.state == .unavailable && gate.requestedAt == nil && gate.approvedAt == nil && gate.revokedAt == nil && gate.reason == nil)
+    }
+
+    @Test func capabilityGateRejectsReapprovalAndInvalidTransitionsWithoutMutation() {
+        var gate = HOLCapabilityGate()
+        let now = Date(timeIntervalSince1970: 1_700_000_004)
+        _ = gate.transition(to: .requested, at: now)
+        _ = gate.transition(to: .approved, at: now)
+        let before = gate
+
+        #expect(gate.transition(to: .requested, at: now) == .rejected(from: .approved, to: .requested))
+        #expect(gate == before)
     }
 }
