@@ -207,3 +207,48 @@ def test_saving_the_model_in_use_during_a_turn_changes_nothing(settings):
     finally:
         app.state.turn.release()
     assert busy.status_code == 409 and ModelSettingsStore(settings).stored(active) is None
+
+
+def test_an_ollama_model_is_reloaded_with_a_window_unloading_it_first(settings, monkeypatch):
+    # Ollama 0.40 (MLX runner) ignores num_ctx on a model already loaded (2026-11-28, live): the
+    # window applies only when the model loads, so the reload unloads it first.
+    from aura import model_settings as ms
+
+    sent = []
+
+    class Reply:
+        status_code = 200
+
+        def json(self):
+            return {"models": [{"name": "qwen3.5:9b", "context_length": 32768}]}
+
+    monkeypatch.setattr(ms.httpx, "post", lambda url, json, timeout: sent.append(json) or Reply())
+    monkeypatch.setattr(ms.httpx, "get", lambda url, timeout: Reply())
+
+    assert ms.reload_ollama(settings, "qwen3.5:9b", 32768) == 32768  # the window Ollama reports
+    assert sent[0] == {"model": "qwen3.5:9b", "keep_alive": 0}  # unloaded first
+    assert sent[1]["options"] == {"num_ctx": 32768} and sent[1]["prompt"] == ""
+
+
+@pytest.mark.live
+def test_live_an_ollama_reload_keeps_its_window_for_openai_requests(settings):
+    """Live (uses the user's Ollama; unloads and reloads a model): the window set at load time holds
+    for a request on the OpenAI endpoint, which is how Aura's turns reach Ollama. Restores the window."""
+    import httpx
+
+    from aura import model_settings as ms
+
+    loaded = [m.get("name") for m in ms.ollama_loaded(settings) or []]
+    installed = ms.httpx.get(f"{ms.local_root(settings.base_url)}/api/tags", timeout=5).text
+    # The model already in memory, so a second one never loads beside it (one local model at a time).
+    model = loaded[0] if loaded else next((m for m in ("qwen3.5:9b", "gemma4:12b") if m in installed), None)
+    if model is None:
+        pytest.skip("no Ollama model installed")
+    before = ms.ollama_window(settings, model) or 16384
+    try:
+        assert ms.reload_ollama(settings, model, 32768) == 32768
+        httpx.post(f"{ms.local_root(settings.base_url)}/v1/chat/completions", timeout=300,
+                   json={"model": model, "messages": [{"role": "user", "content": "Say OK."}], "max_tokens": 5})
+        assert ms.ollama_window(settings, model) == 32768
+    finally:
+        ms.reload_ollama(settings, model, before)

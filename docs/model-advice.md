@@ -52,9 +52,11 @@ and settings Aura recommends. One action switches to them for the task.
    - **Another local model:** installed, fitting free memory, with the room the task needs.
    - **Settings:** effort, context budget and reply length.
    - **A larger window, by reloading:** Aura reloads an Ollama model with a larger window when memory
-     allows (`num_ctx` on Ollama's native load call). The first ticket checks that Ollama's
-     OpenAI-style endpoint then keeps that window. If it doesn't, the advice tells the user how to set
-     Ollama's context length instead. llama-server's window is already Aura's to set.
+     allows (`num_ctx` on Ollama's native load call). Checked live on 2026-11-28 (Ollama 0.40.19,
+     MLX runner): `num_ctx` is ignored by a model already loaded, so the reload unloads it first.
+     Loaded that way, gemma4:26b took a 64k window in 4 s, stayed at 15 GB, and kept the window for a
+     request on the OpenAI-style endpoint (`model_settings.reload_ollama`; the `live` test
+     `test_live_an_ollama_reload_keeps_its_window_for_openai_requests`). llama-server's window is already Aura's to set.
    - **A cloud model:** Claude, with the user's key. The card says plainly that the conversation leaves
      this Mac. R2 applies: a conversation holding private data shows that on the card, as R2 cards do
      today. It is never chosen automatically, and automatic routing still never turns a local request

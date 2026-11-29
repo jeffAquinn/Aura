@@ -294,6 +294,22 @@ def ollama_window(settings: Settings, model: str) -> int | None:
     return None
 
 
+def reload_ollama(settings: Settings, model: str, window: int, keep_alive: str = "10m") -> int | None:
+    """Reload an Ollama model with this context window, for model advice (docs/model-advice.md T5).
+    Ollama 0.40 (MLX runner) ignores num_ctx on a model already loaded (measured 2026-11-28), so it is
+    unloaded first; the window set at load time then holds for requests on the OpenAI endpoint.
+    Returns the window Ollama reports afterwards (None if it can't say), never the one asked for."""
+    root = local_root(settings.base_url)
+    try:
+        httpx.post(f"{root}/api/generate", json={"model": model, "keep_alive": 0}, timeout=60)
+        httpx.post(f"{root}/api/generate", timeout=300,
+                   json={"model": model, "prompt": "", "stream": False, "keep_alive": keep_alive,
+                         "options": {"num_ctx": int(window)}})
+    except httpx.HTTPError:
+        return None
+    return ollama_window(settings, model)
+
+
 def request_options(settings: Settings, choice: ModelChoice, values: dict[str, Any], context: int) -> dict[str, Any]:
     """What a model's settings add to its client: each provider is sent only what it accepts."""
     profile = PROVIDERS[choice.provider]
