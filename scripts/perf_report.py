@@ -7,8 +7,9 @@ took. Then a summary: the slowest requests, the replies that ran to their cap, a
     uv run python scripts/perf_report.py llama   [--since HH:MM] [--until HH:MM]
     uv run python scripts/perf_report.py ollama  [--since HH:MM] [--until HH:MM]   (today's date)
 
-llama-server's log (~/Library/Logs/Aura/llama-server.log) stamps lines with minutes.seconds since
-it started, so --since and --until apply to Ollama only.
+llama-server's log (~/Library/Logs/Aura/llama-server.log) keeps every run of the server and stamps
+lines with minutes.seconds since that run started: the report shows the latest run (--sessions N
+for more), and --since and --until apply to Ollama only.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ OLLAMA_LOG = Path.home() / ".ollama/logs/server.log"
 
 _TIMING = re.compile(r"^(\S+) I slot print_timing: id +\d+ \| task (\d+) \| +(prompt eval|eval|total) time = +([\d.]+) ms / +(\d+) tokens")
 _RELEASE = re.compile(r"^(\S+) I slot +release: .* task (\d+) \| stop processing: n_tokens = (\d+)")
+_LOAD = re.compile(r"srv +load_model: loading model")
 _SELECT = re.compile(r"selected slot by (LCP similarity|LRU)")
 _GIN = re.compile(r"\[GIN\] (\S+) - (\S+) \| (\d+) \| +(\S+) \| .*POST +\"(/v1/chat/completions|/api/chat)\"")
 _CACHE = re.compile(r"time=(\S+) .*msg=\"cache (hit|miss)\" total=(\d+) matched=(\d+) cached=(\d+) left=(\d+)")
@@ -36,10 +38,24 @@ def _seconds(text: str) -> float:
     return total
 
 
-def llama(cap: int) -> list[dict]:
+def llama(cap: int, sessions: int = 1) -> list[dict]:
+    """The requests of the last `sessions` server runs (the log keeps every run, and task numbers
+    start again at each one)."""
+    runs: list[list[str]] = [[]]
+    for line in LLAMA_LOG.read_text(errors="replace").splitlines():
+        if _LOAD.search(line):
+            runs.append([])
+        runs[-1].append(line)
+    out: list[dict] = []
+    for number, lines in enumerate(runs[-sessions:], start=max(1, len(runs) - sessions)):
+        out += [{**row, "run": number} for row in _llama_run(lines, cap)]
+    return out
+
+
+def _llama_run(lines: list[str], cap: int) -> list[dict]:
     rows: dict[str, dict] = {}
     how = "?"
-    for line in LLAMA_LOG.read_text(errors="replace").splitlines():
+    for line in lines:
         if m := _SELECT.search(line):
             how = "reused" if m.group(1).startswith("LCP") else "cold"
         elif m := _TIMING.match(line):
@@ -81,9 +97,10 @@ def main() -> None:
     parser.add_argument("--since", default="00:00")
     parser.add_argument("--until", default="23:59:59")
     parser.add_argument("--cap", type=int, default=8192, help="the reply cap, to flag replies that hit it")
+    parser.add_argument("--sessions", type=int, default=1, help="llama: how many of the latest server runs")
     args = parser.parse_args()
     if args.server == "llama":
-        rows = llama(args.cap)
+        rows = llama(args.cap, args.sessions)
         print(f"{'at':>12} {'task':>6} {'cache':>6} {'new prompt':>10} {'prompt s':>8} {'generated':>9} {'gen s':>7} {'total s':>7} {'context':>7}")
         for r in rows:
             print(f"{r['at']:>12} {r['task']:>6} {r['cache']:>6} {r.get('prompt_tokens', 0):>10} {r.get('prompt_s', 0):>8.1f} "
