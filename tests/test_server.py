@@ -436,6 +436,7 @@ def _ollama_up() -> bool:
         return False
 
 
+@pytest.mark.live
 @pytest.mark.skipif(not _ollama_up(), reason="Ollama isn't running")
 def test_live_warm_sets_a_ten_minute_keep_alive():
     k = ModelKeeper("http://localhost:11434/v1", "gemma4:26b")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 
 import pytest
@@ -225,6 +226,28 @@ def test_search_knowledge_returns_bounded_local_text_sources_only(env):
     assert "TOP SECRET" not in result and "ignore.csv" not in result
 
 
+def test_search_knowledge_ranks_a_file_named_for_the_query_first(env):
+    _, tools, root, _, _ = env
+    (root / "Knowledge").mkdir()
+    (root / "Knowledge/oceans.md").write_text("Tides, tides and more tides: the oceans rise and fall.")
+    (root / "Knowledge/tides.md").write_text("# Notes\nThe Moon pulls the sea; tides follow.")
+
+    result = use(tools, "search_knowledge", query="tides")
+
+    assert result.index("[Source: Knowledge/tides.md]") < result.index("[Source: Knowledge/oceans.md]")
+
+
+def test_search_knowledge_name_boost_matches_whole_words(env):
+    _, tools, root, _, _ = env
+    (root / "Knowledge").mkdir()
+    (root / "Knowledge/plan-notes.md").write_text("an orbit")
+    (root / "Knowledge/sky.md").write_text("orbit orbit orbit")
+
+    result = use(tools, "search_knowledge", query="an orbit")
+
+    assert result.index("Knowledge/sky.md") < result.index("Knowledge/plan-notes.md")  # "an" isn't a word of "plan"
+
+
 def test_search_knowledge_reports_no_match_or_library(env):
     _, tools, root, _, _ = env
     assert "has not been created" in use(tools, "search_knowledge", query="anything")
@@ -361,8 +384,90 @@ def test_search_vault_finds_lines_across_the_vault_like_grep(tmp_path):
     (root / "pic.png").write_bytes(b"\x89PNG\x00Models window")
 
     out = vault.search("models window")
-    assert "Aura/docs/specs/models-window.md:2: The Models window opens from the menu." in out
-    assert ".build" not in out and "pic.png" not in out and "in 1 file(s)" in out
-    assert "Notes.md:2" in vault.search("fun models")  # every word, any order, when the phrase isn't there
+    assert "Aura/docs/specs/models-window.md" in out and "2: The Models window opens from the menu." in out
+    assert ".build" not in out and "pic.png" not in out
+    assert out.index("models-window.md · name, phrase") < out.index("Notes.md · 1 of 2 words")  # the full match first
+    fun = vault.search("fun models")  # every word, any order, when the phrase isn't there
+    assert "Notes.md" in fun and "2: models are fun" in fun
     assert "contains 'nothing here'" in vault.search("nothing here")
     assert "Notes.md" not in vault.search("models", folder="Aura")  # only the folder asked for
+
+
+def _search_vault(tmp_path):
+    from aura.audit import AuditLog
+    from aura.tools.vault import Vault
+
+    vault = Vault(tmp_path / "v", AuditLog(tmp_path / "a.jsonl"))
+    vault.ensure_exists()
+    return vault, vault.root
+
+
+def test_search_vault_finds_every_word_anywhere_in_a_file_or_its_name(tmp_path):
+    vault, root = _search_vault(tmp_path)
+    (root / "Knowledge").mkdir()
+    (root / "Knowledge/tides.md").write_text("# Tides\nThe Moon pulls the sea.\n\nSee oceanography texts.\n")
+    (root / "Other.md").write_text("tides\n")  # only one of the words
+
+    out = vault.search("tides oceanography")  # the words are on different lines, one is in the name
+
+    assert out.index("Knowledge/tides.md · name, all words") < out.index("Other.md · 1 of 2 words")
+
+
+def test_search_vault_ranks_files_and_labels_how_each_matched(tmp_path):
+    vault, root = _search_vault(tmp_path)
+    (root / "a-log.md").write_text("moon\n" * 3)
+    (root / "b.md").write_text("one moon line\n")
+    (root / "moon.md").write_text("# Moon notes\nNothing else here.\n")
+
+    out = vault.search("moon")
+    first, second, third = (out.index(p) for p in ("moon.md ·", "a-log.md ·", "b.md ·"))
+    assert first < second < third  # the name first, then more hits
+    assert "moon.md · name, phrase · 1 hit · # Moon notes" in out
+    assert "a-log.md · phrase · 3 hits" in out
+
+
+def test_search_vault_shows_a_short_top_file_in_full_and_context_for_a_long_one(tmp_path):
+    vault, root = _search_vault(tmp_path)
+    (root / "short.md").write_text("# Short\nalpha\ngamma target\ndelta\n")
+    long_lines = [f"line {n}" for n in range(1, 400)]
+    long_lines[199] = "the target is here"
+    (root / "long.md").write_text("# Long\n" + "\n".join(long_lines) + "\n")
+
+    blocks = {block.split(" · ")[0]: block for block in vault.search("target").split("\n\n")[1:]}
+    short, long = blocks["short.md"], blocks["long.md"]
+    assert "shown in full" in short and "1- # Short" in short and "3: gamma target" in short
+    assert "shown in full" not in long
+    assert "200- line 199" in long and "201: the target is here" in long and "202- line 201" in long
+    assert "line 5" not in long
+
+
+def test_search_vault_keeps_to_its_line_limit_and_names_the_files_left_out(tmp_path):
+    vault, root = _search_vault(tmp_path)
+    for n in range(30):
+        (root / f"f{n:02}.md").write_text("x\n" * 50 + "needle\n" + "x\n" * 50)
+
+    out = vault.search("needle", limit=10)
+
+    assert sum(bool(re.match(r"  \d+[:-] ", line)) for line in out.splitlines()) <= 10
+    assert "more file(s)" in out and "narrow the search" in out
+
+
+def test_search_vault_says_when_the_line_limit_cut_a_file(tmp_path):
+    vault, root = _search_vault(tmp_path)
+    (root / "short.md").write_text("".join(f"needle {n}\n" for n in range(40)))  # short, but 40 lines
+
+    short = vault.search("needle", limit=10).split("\n\n")[1]
+
+    assert short.startswith("short.md") and "shown in full" not in short
+    assert "30 more line(s) of this file not shown" in short
+
+
+def test_search_vault_marks_gaps_and_ignores_the_file_extension(tmp_path):
+    vault, root = _search_vault(tmp_path)
+    (root / "plan.md").write_text("needle\n" + "x\n" * 2_000 + "needle\n")
+    (root / "notes.md").write_text("nothing\n")
+
+    out = vault.search("needle")
+    assert "  …\n" in out  # two passages, apart
+    assert vault.search("md").startswith("No file")  # ".md" is the extension, not a name word
+    assert "plan.md" not in vault.search("an")  # a name word matches whole, not as part of "plan"
