@@ -244,3 +244,15 @@ def options(current: Any, budget: int, ollama_sizes: dict[str, int], loaded: lis
         found.append(ModelOption(ModelChoice("anthropic", pick), weights_bytes=0, max_window=200_000,
                                  window=200_000, local=False))
     return found
+
+
+# ── T7: advice accepted for a task ─────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class TaskOverride:
+    """Model advice accepted "for this task": the model it switched from, and the one in use. Ends
+    (and switches back) at the end of a turn with no plan running and no card waiting."""
+
+    previous: Any  # ModelChoice
+    choice: Any  # ModelChoice

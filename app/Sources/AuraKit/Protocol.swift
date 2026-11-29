@@ -200,6 +200,8 @@ public enum AuraEvent: Sendable, Equatable {
     case task(id: String, skill: String)
     /// Aura found the model in use will bottleneck the task it is about to start (docs/model-advice.md).
     case advice(ModelAdvice)
+    /// Advice used for a task ended with it: Aura is back on this model (docs/model-advice.md T7).
+    case adviceEnded(ModelChoice)
     /// A Developer build started (after the Specification Approval card); it continues in the Workshop.
     case build(id: String, skill: String)
     /// The turn was stopped (POST /v1/stop) after its cleanup; `partial`: something already ran.
@@ -676,6 +678,9 @@ public struct SSEParser: LineParser {
             return .stopped(partial: (try? json.decode(StoppedBody.self, from: data))?.partial ?? false)
         case "voice": return (try? json.decode(VoiceProfile.self, from: data)).map { .voice($0) }
         case "advice": return (try? json.decode(ModelAdvice.self, from: data)).map { .advice($0) }
+        case "advice_ended":
+            struct Ended: Decodable { let model: ModelChoice }
+            return (try? json.decode(Ended.self, from: data)).map { .adviceEnded($0.model) }
         case "task":
             struct TaskBody: Decodable { let id: String; let skill: String; let kind: String? }
             return (try? json.decode(TaskBody.self, from: data)).map {

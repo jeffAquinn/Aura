@@ -317,6 +317,15 @@ def ollama_root(settings: Settings) -> str:
         raise OllamaModelError("Local model downloads require Aura to use a local Ollama endpoint.") from None
 
 
+def _valid(ms: Any, choice: ModelChoice, name: str, value: Any) -> bool:
+    """Does one stored setting pass its checks? (A hand-edited bad value is left out, not saved again.)"""
+    try:
+        ms.validate(choice, {name: value})
+        return True
+    except ValueError:
+        return False
+
+
 def gguf_bytes(path: Path) -> int:
     """A GGUF model's size on disk: every part of a split model ("-00001-of-00004"), not just its first."""
     if not (part := re.search(r"-(\d{5})-of-(\d{5})\.gguf$", path.name)):
@@ -807,6 +816,11 @@ class ApprovalsIn(BaseModel):
     approval_id: str | None = Field(default=None, max_length=64)  # binds the answer to the card it answers
 
 
+class AdviceIn(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    scope: Literal["task", "role"]
+
+
 class ModelSettingsIn(BaseModel):
     provider: Provider
     model: str = Field(min_length=1, max_length=200)
@@ -1138,6 +1152,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         Aura and returns (chosen, the notice to show, the Developer if any)."""
         route_notice: str | None = None
         developer = developer_choice
+        if aura.task_override is not None and not aura._plan_running() and aura._pending is None:
+            aura.end_task("the task ended")  # e.g. its plan was stopped from the progress line
         if model is not None:
             if developer_choice is not None:
                 raise ValueError("Choose either an Aura chat model or a Developer, not both.")
@@ -1147,7 +1163,17 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             if chosen.provider == "llamacpp" and chosen.model not in local_models("llamacpp"):
                 raise ValueError(f"Aura can't find the llama.cpp model {chosen.model} in "
                                  f"{aura.settings.llamacpp_models_dir}, or llama.cpp isn't installed.")
+            override = aura.task_override
+            if override is not None and chosen in (override.choice, override.previous):
+                # The chat box still shows the model it had before the advice (or the advised one):
+                # not a new pick, so the task's model answers until the task ends (T7).
+                return aura.active_model, None, None
+            if override is not None:
+                aura.end_task("the user picked another model")  # the user's own pick wins
             aura.select_model(chosen)
+        elif (aura.task_override is not None and developer_choice is None
+              and infer_role(text, None) != "coding"):  # a code request still goes to the Developer
+            return aura.active_model, None, None
         else:
             role = infer_role(text, developer_choice)
             # A code request is delegated through the user's preferred Developer harness.
@@ -1443,6 +1469,56 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         from aura.tools.models import local_state
 
         return local_state(aura.settings, lambda: llama.model if llama is not None else None)
+
+    @app.post("/v1/advice")
+    def use_advice(body: AdviceIn) -> Response:
+        """The advice card's "Use for this task" or "Use for Chat from now on" (docs/model-advice.md
+        T7). Applies the recommended model, window and settings: for this task (in memory, undone when
+        the task ends) or saved to the Chat role and the model's settings. Between turns only."""
+        from aura import model_settings as ms
+
+        advice = aura.advice.get(body.id)
+        if advice is None:
+            return _error(404, "This advice is no longer current. Ask again to see Aura's advice.")
+        choice = advice.choice
+        if choice.provider == "anthropic" and aura.toolbox.secrets.get("anthropic_api_key") is None:
+            return _error(422, "Add an Anthropic API key in the Models window before using a cloud model.")
+        store = ms.ModelSettingsStore(aura.settings)
+        settings = dict(advice.settings)
+        if advice.window is not None:
+            settings["context_budget"] = advice.window
+        try:  # check every value first: a bad one changes nothing (no reload, no task ended)
+            ms.validate(choice, settings)
+            if body.scope == "role":
+                saved = {k: v for k, v in (store.stored(choice) or {}).items() if _valid(ms, choice, k, v)}
+                ms.validate(choice, {**saved, **settings})
+        except ValueError as e:
+            return _error(422, str(e))
+        if not turn.acquire(blocking=False):  # no turn may start while the model changes
+            return _error(409, "Aura is answering: choose once it finishes.")
+        try:
+            if advice.window is not None and choice.provider == "ollama" and not aura._injected_model:
+                got = ms.reload_ollama(aura.settings, choice.model, advice.window)
+                if got is None:
+                    return _error(502, f"Ollama didn't load {choice.model}. Nothing was changed.")
+                settings["context_budget"] = got  # what Ollama really allocated
+            if body.scope == "task":
+                aura.use_for_task(choice, settings)
+            else:
+                store.put(choice, {**saved, **settings})
+                routing.replace({**{role: routing.choice(role) for role in ROLES}, "chat": choice})
+                aura.end_task("the advice was saved as the default")
+                if choice == aura.active_model:
+                    aura.refresh_model()
+                else:
+                    aura.select_model(choice)
+                aura.toolbox.audit.record("model_advice_used", scope="role", role="chat",
+                                          model=f"{choice.provider}:{choice.model}", settings=settings)
+        finally:
+            turn.release()
+        aura.advice.pop(body.id, None)
+        return JSONResponse({"scope": body.scope, "model": choice.public(),
+                             "window": settings.get("context_budget"), "settings": settings})
 
     @app.post("/v1/models/unload")
     def unload_models() -> Response:

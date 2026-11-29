@@ -43,10 +43,18 @@ from langgraph.types import Command, Interrupt
 from aura.config import Settings
 from aura.model_routing import LOCAL_PROVIDERS, ModelChoice, llamacpp_root
 from aura.llama_server import API_KEY as LLAMA_API_KEY, LocalModelError
-from aura.model_advice import ESTIMATED_OVERHEAD, Advice, FitRecord, TaskNeed
+from aura.model_advice import ESTIMATED_OVERHEAD, Advice, FitRecord, TaskNeed, TaskOverride
 from aura.model_advice import payload as advice_payload
-from aura.model_settings import PROVIDERS, ModelSettingsStore, ollama_window, request_options
+from aura.model_settings import (
+    PROVIDERS,
+    ModelSettingsStore,
+    clear_task_settings,
+    ollama_window,
+    request_options,
+    set_task_settings,
+)
 from aura.model_settings import budget as model_budget
+from aura.model_settings import validate as validate_settings
 from aura.middleware import (
     REJECTION_NOTE,
     CapabilitySelection,
@@ -458,6 +466,7 @@ class Aura:
         # Model advice (docs/model-advice.md): set by the server, which knows the installed models.
         self.advisor: Callable[[TaskNeed], Advice | None] | None = None
         self.advice: dict[str, Advice] = {}  # advice shown, by its id, for the card's answer
+        self.task_override: TaskOverride | None = None  # advice accepted for this task (T7)
         self.llm = model or build_model(self.settings, self.active_model, context=self._budget)
         # This guard is reset only for a new user turn. It survives an approval/resume within that
         # turn so an agent cannot evade the retry limit by splitting the same failed work in two.
@@ -742,6 +751,45 @@ class Aura:
         private = self._conversation_taint() if advice.leaves_mac else None
         yield Changed("advice", advice_payload(advice, ident, self.active_model, self._budget, private))
 
+    def use_for_task(self, choice: ModelChoice, settings: dict[str, Any]) -> None:
+        """Model advice accepted "for this task" (T7): this model, with these settings in memory only,
+        until the task ends. Between turns only (the server checks)."""
+        previous = self.task_override.previous if self.task_override else self.active_model
+        checked = validate_settings(choice, settings)  # first: a bad value changes nothing
+        clear_task_settings()
+        if checked:
+            set_task_settings(choice, checked)
+        self.task_override = TaskOverride(previous, choice)
+        if choice == self.active_model:
+            self.refresh_model()  # the same model, new settings (its budget, its effort)
+        else:
+            self.select_model(choice)
+        self.toolbox.audit.record("model_advice_used", scope="task", model=f"{choice.provider}:{choice.model}",
+                                  settings=settings)
+
+    def end_task_if_done(self, reason: str = "the task ended") -> Iterator[Event]:
+        """Advice accepted for a task ends when a turn ends with no plan running and no card waiting
+        (a plan that finished, was stopped or was never approved): the previous model comes back, and
+        the task's settings are forgotten. The app is told, so its model picker follows."""
+        override = self.task_override
+        if override is None or self._plan_running():
+            return
+        self.end_task(reason)
+        yield Changed("advice_ended", {"model": override.previous.public()})
+
+    def end_task(self, reason: str) -> None:
+        """End advice accepted for a task now (the task ended, or the user picked another model)."""
+        override, self.task_override = self.task_override, None
+        if override is None:
+            return
+        clear_task_settings()
+        if override.previous == self.active_model:
+            self.refresh_model()
+        else:
+            self.select_model(override.previous)
+        self.toolbox.audit.record("model_advice_ended", reason=reason,
+                                  model=f"{override.previous.provider}:{override.previous.model}")
+
     def _task_need(self, tools: list[str]) -> TaskNeed:
         """Where the memory stands now, for a task with these steps' tools."""
         messages = self._agent.get_state(self._config).values.get("messages", [])
@@ -798,6 +846,7 @@ class Aura:
         old conversation, so the plan ends with it (T7). Opening a saved chat leaves it running."""
         old = getattr(self, "thread_id", None)
         self.advice = {}  # advice belongs to its conversation's plans
+        self.end_task("a new conversation")  # and advice used for a task ends with its conversation
         if old:  # an approval card of the old conversation can no longer be answered
             if self._pending is not None:  # e.g. a vault review: its working copy is dropped
                 self._settle("The user started a new conversation before answering; nothing was carried out.")
@@ -1227,6 +1276,21 @@ class Aura:
         return "".join(said)
 
     def _run(self, payload: Any, answering: str | None = None, cancel: threading.Event | None = None) -> Iterator[Event]:
+        """One run of the agent. Advice used for a task also ends when a turn stops or fails early
+        with no plan left running (the normal end says so to the app, in _run_once)."""
+        carded = False
+        try:
+            for event in self._run_once(payload, answering, cancel):
+                carded = carded or isinstance(event, ApprovalNeeded)
+                yield event
+        finally:
+            if not carded and self.task_override is not None and not self._plan_running():
+                self.end_task("the turn ended early")
+
+    def _plan_running(self) -> bool:
+        return bool(self.toolbox.plans is not None and self.toolbox.plans.active())
+
+    def _run_once(self, payload: Any, answering: str | None = None, cancel: threading.Event | None = None) -> Iterator[Event]:
         """`cancel`: the turn's token. Checked at every chunk (a model writing a long tool call
         streams no text), so a stop ends the run at the next chunk; the step's open tool calls are
         settled before the next message (_settle), and no approval is raised by a stopped run."""
@@ -1286,6 +1350,8 @@ class Aura:
             self.approval_id = self._register(self._pending, actions)
             yield from self._advise(self._pending)  # model advice comes with a plan card (docs/model-advice.md)
             yield ApprovalNeeded(actions, self.approval_id)
+        else:
+            yield from self.end_task_if_done()
 
     def _event(self, mode: str, data: Any) -> Iterator[Event]:
         """One item of the agent's stream, as what interfaces receive (often nothing)."""

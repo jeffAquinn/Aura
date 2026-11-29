@@ -31,18 +31,30 @@ struct AdviceCard: View {
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if item.adviceAnswer != nil {
-                Label("Kept the current model", systemImage: "checkmark.circle")
+            if let answer = item.adviceAnswer {
+                Label(Self.answered(answer, advice), systemImage: "checkmark.circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
                 HStack(spacing: 8) {
-                    Spacer()
-                    Button("Open Model settings") { openModels(.settings, model: advice.model) }
+                    Button("Model settings…") { openModels(.settings, model: advice.model) }
+                        .buttonStyle(.link)
+                        .font(.caption)
                         .help("Shows \(advice.model.model)'s settings; nothing changes until you save.")
+                    Spacer()
+                    if store.usingAdvice == advice.id { ProgressView().controlSize(.small) }
                     Button("Keep current") { store.keepCurrent(advice: advice.id) }
+                    Button("Use from now on") { Task { await store.useAdvice(advice.id, scope: "role") } }
+                        .help("Chat uses this model and these settings from now on (saved).")
+                    // A cloud model sends this conversation off the Mac (R2): never the highlighted choice.
+                    if advice.leavesMac {
+                        useForTask.buttonStyle(.bordered)
+                    } else {
+                        useForTask.buttonStyle(.borderedProminent)
+                    }
                 }
                 .controlSize(.regular)
+                .disabled(store.usingAdvice != nil || !store.canAnswerAdvice)
             }
         }
         .padding(12)
@@ -51,6 +63,19 @@ struct AdviceCard: View {
         .padding(.leading, 32)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Model advice")
+    }
+
+    private var useForTask: some View {
+        Button("Use for this task") { Task { await store.useAdvice(advice.id, scope: "task") } }
+            .help("Only for this task: Aura goes back to \(advice.current.model) when it's done.")
+    }
+
+    static func answered(_ answer: String, _ advice: ModelAdvice) -> String {
+        switch answer {
+        case "task": "Used for this task"
+        case "role": "Chat uses \(advice.model.model) from now on"
+        default: "Kept the current model"
+        }
     }
 
     /// What the advice changes, in one line: the summaries saved, and a reload if it needs one.

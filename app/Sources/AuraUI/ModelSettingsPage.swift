@@ -204,6 +204,7 @@ struct SettingRow: View {
         guard let shown = info.inEffect?[field.name] else { return nil }
         let value = shown.value.flatMap { ModelSettingsPage.texts([field.name: $0]).values.first }
         let source = switch shown.source {
+        case "task": "for this task (model advice)"
         case "saved": "saved by you"
         case "recommended": "recommended for this model"
         case "aura": "Aura's default"

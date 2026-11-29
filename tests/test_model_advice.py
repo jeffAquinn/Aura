@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
 from conftest import call, make_aura, tool_turn
+from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
+from aura import model_settings as ms
 from aura.brain import ApprovalNeeded, Changed
 from aura.model_advice import Advice, FitRecord, ModelOption, TaskNeed, advise, options
 from aura.model_routing import ModelChoice
@@ -193,3 +196,146 @@ def test_review_fixes_unknown_cost_tagless_names_split_files_and_the_cheap_check
     cloud = Advice("p", ModelChoice("anthropic", "claude-sonnet-5-5"), None, {}, 4, 0, leaves_mac=True)
     assert payload(cloud, "x", current, 16_384, private="read_file")["private"] == "read_file"  # R2 named
     assert payload(ADVICE, "x", current, 16_384, private="read_file")["private"] is None  # local: nothing leaves
+
+
+# ── T7: using advice for this task, or from now on ─────────────────────────────────────────
+
+
+
+
+@pytest.fixture(autouse=True)
+def _no_task_settings():
+    ms.clear_task_settings()
+    yield
+    ms.clear_task_settings()
+
+
+def test_advice_for_this_task_applies_in_memory_and_ends_with_the_task(settings):
+    aura, _ = make_aura(settings, AIMessage("ok"))
+    before = aura.active_model
+    smaller = ModelChoice("ollama", "gemma4:12b")
+
+    aura.use_for_task(smaller, {"effort": "low", "context_budget": 65_536})
+    assert aura.active_model == smaller and aura.task_override.previous == before
+    assert ms.ModelSettingsStore(settings).get(smaller)["effort"] == "low"  # in effect...
+    assert ms.ModelSettingsStore(settings).stored(smaller) is None  # ...and never saved
+
+    events = list(aura.stream("Thanks."))  # a turn ends with no plan and no card: the task is over
+    ended = [e for e in events if isinstance(e, Changed) and e.kind == "advice_ended"]
+    assert ended and ended[0].data["model"] == before.public()
+    assert aura.active_model == before and aura.task_override is None
+    assert "effort" not in ms.ModelSettingsStore(settings).get(smaller)
+
+
+def test_advice_for_a_task_holds_while_its_plan_runs(settings):
+    aura, _ = make_aura(settings, tool_turn(call("make_plan", goal="A tides note", steps=STEPS)), AIMessage("ok"),
+                        AIMessage("on it"))
+    smaller = ModelChoice("ollama", "gemma4:12b")
+    list(aura.stream("Plan a note on tides."))  # the plan card waits
+    aura.use_for_task(smaller, {})
+    list(aura.resume([True]))  # approved: the plan runs, and stops between steps
+    assert aura.toolbox.plans.active() and aura.active_model == smaller and aura.task_override is not None
+
+
+def test_the_advice_endpoint_for_this_task_and_from_now_on(settings):
+    from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura.model_routing import ModelRouting
+    from aura.server import create_app
+
+    aura, _ = make_aura(settings, AIMessage("ok"))
+    app = create_app(aura, TOKEN, NoopKeeper())
+    client = TestClient(app, base_url="http://127.0.0.1")
+    smaller = ModelChoice("ollama", "gemma4:12b")
+    advice = Advice("p", smaller, 65_536, {"effort": "low"}, 4, 0, leaves_mac=False)
+
+    assert client.post("/v1/advice", json={"id": "nope", "scope": "task"}, headers=AUTH).status_code == 404
+    aura.advice["a1"] = advice
+    app.state.turn.acquire()
+    try:
+        assert client.post("/v1/advice", json={"id": "a1", "scope": "task"}, headers=AUTH).status_code == 409
+    finally:
+        app.state.turn.release()
+
+    used = client.post("/v1/advice", json={"id": "a1", "scope": "task"}, headers=AUTH)
+    assert used.status_code == 200 and used.json()["settings"] == {"effort": "low", "context_budget": 65_536}
+    assert aura.active_model == smaller and "a1" not in aura.advice
+    assert ModelRouting(settings).choice("chat") != smaller  # for this task: nothing saved
+
+    aura.advice["a2"] = advice
+    saved = client.post("/v1/advice", json={"id": "a2", "scope": "role"}, headers=AUTH)
+    assert saved.status_code == 200 and aura.task_override is None
+    assert ModelRouting(settings).choice("chat") == smaller
+    assert ms.ModelSettingsStore(settings).stored(smaller) == {"effort": "low", "context_budget": 65_536}
+
+
+def test_a_turn_keeps_the_task_model_unless_the_user_picks_another(settings):
+    from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura.server import create_app
+
+    aura, _ = make_aura(settings, AIMessage("one"), AIMessage("two"))
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    smaller = ModelChoice("ollama", "gemma4:12b")
+    aura.toolbox.plans.active = lambda: [object()]  # a plan runs: the task goes on
+    aura.use_for_task(smaller, {})
+
+    client.post("/v1/chat", json={"text": "Go on."}, headers=AUTH)  # automatic: the task's model answers
+    assert aura.active_model == smaller and aura.task_override is not None
+    client.post("/v1/chat", json={"text": "Go on.", "model": {"provider": "ollama", "model": "qwen3.5:9b"}},
+                headers=AUTH)  # the user's own pick wins, and the task's advice ends
+    assert aura.task_override is None and aura.active_model.model == "qwen3.5:9b"
+
+
+def test_review_fixes_for_using_advice(settings):
+    from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura.server import create_app
+
+    smaller = ModelChoice("ollama", "gemma4:12b")
+    # A failed turn with no plan running ends the task, too (not only a turn that finishes).
+    aura, model = make_aura(settings)
+    app = create_app(aura, TOKEN, NoopKeeper())  # as at server start: it selects the Startup model
+    client = TestClient(app, base_url="http://127.0.0.1")
+    before = aura.active_model
+    aura.use_for_task(smaller, {"effort": "low"})
+    model.script = []
+    original = aura._run_once
+
+    def failing(*args, **kwargs):
+        yield from ()
+        raise RuntimeError("the model server went away")
+
+    aura._run_once = failing
+    with pytest.raises(RuntimeError):
+        list(aura.stream("Hello"))
+    aura._run_once = original
+    assert aura.task_override is None and aura.active_model == before and not ms.TASK
+
+    # A new conversation ends it.
+    aura.use_for_task(smaller, {})
+    aura.new_conversation()
+    assert aura.task_override is None and aura.active_model == before
+
+    # A bad value changes nothing: the running task keeps its settings.
+    aura.use_for_task(smaller, {"effort": "low"})
+    with pytest.raises(ValueError):
+        aura.use_for_task(smaller, {"effort": "extreme"})
+    assert ms.TASK and aura.task_override is not None
+
+    # The chat box still showing the earlier model is no new pick; a code request goes to the Developer.
+    aura.toolbox.plans.active = lambda: [object()]
+    model.script = [AIMessage("ok")]
+    client.post("/v1/chat", json={"text": "Go on.", "model": before.public()}, headers=AUTH)
+    assert aura.task_override is not None and aura.active_model == smaller
+
+    # The endpoint checks values before it changes anything.
+    aura.advice["bad"] = Advice("p", smaller, None, {"effort": "extreme"}, 4, 0, leaves_mac=False)
+    refused = client.post("/v1/advice", json={"id": "bad", "scope": "role"}, headers=AUTH)
+    assert refused.status_code == 422 and aura.task_override is not None  # the task wasn't ended
+
+    # A task whose plan is gone (stopped from the progress line) ends when the next message is routed.
+    aura.toolbox.plans.active = list
+    model.script = [AIMessage("ok")]
+    client.post("/v1/chat", json={"text": "Hello."}, headers=AUTH)
+    assert aura.task_override is None

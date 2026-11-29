@@ -77,6 +77,19 @@ RECOMMENDED: dict[str, dict[str, Any]] = {
 }
 
 
+# Model advice accepted "for this task" (docs/model-advice.md T7): settings in memory only, by model,
+# cleared when the task ends. Validated when set; never written to model_settings.json.
+TASK: dict[str, dict[str, Any]] = {}
+
+
+def set_task_settings(choice: ModelChoice, values: dict[str, Any]) -> None:
+    TASK[key(choice)] = validate(choice, values)
+
+
+def clear_task_settings() -> None:
+    TASK.clear()
+
+
 def key(choice: ModelChoice) -> str:
     return f"{choice.provider}:{choice.model}"
 
@@ -151,14 +164,16 @@ class ModelSettingsStore:
 
     def get(self, choice: ModelChoice) -> dict[str, Any]:
         """The settings in effect: the model's recommended values, each overridden by a saved value
-        for the same field (docs/model-advice.md item 7). Saving one field never drops the others:
-        Bonsai once lost its sampling values when only its context budget was saved."""
+        for the same field (docs/model-advice.md item 7), then by this task's values (model advice
+        accepted "for this task", never saved). Saving one field never drops the others: Bonsai once
+        lost its sampling values when only its context budget was saved."""
         good = recommended(choice)
         for name, value in (self.stored(choice) or {}).items():  # a hand-edited bad value drops only itself
             try:
                 good.update(validate(choice, {name: value}))
             except ValueError:
                 continue
+        good.update(TASK.get(key(choice), {}))
         return good
 
     def put(self, choice: ModelChoice, values: dict[str, Any]) -> dict[str, Any]:
@@ -211,7 +226,8 @@ def in_effect(settings: Settings, choice: ModelChoice, store: ModelSettingsStore
     profile = PROVIDERS[choice.provider]
     shown: dict[str, dict[str, Any]] = {}
     for name in sorted(ACCEPTED[choice.provider]):
-        source = "saved" if name in saved else "recommended" if name in rec else None
+        task = TASK.get(key(choice), {})
+        source = "task" if name in task else "saved" if name in saved else "recommended" if name in rec else None
         if name == "max_reply_tokens":  # what is sent: a local model's reply is capped at half its window
             shown[name] = {"value": reply_tokens(settings, choice, values, budget(settings, choice, values)),
                            "source": source or "aura"}

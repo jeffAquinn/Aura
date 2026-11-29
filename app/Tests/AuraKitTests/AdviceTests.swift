@@ -68,3 +68,49 @@ private final class UnloadTransport: AuraTransport, @unchecked Sendable {
         #expect(!store.isUnloading)
     }
 }
+
+private final class AdviceTransport: AuraTransport, @unchecked Sendable {
+    private(set) var used: [(String, String)] = []
+    func chat(_ text: String) -> AsyncThrowingStream<AuraEvent, Error> { AsyncThrowingStream { $0.finish() } }
+    func approve(_ approvals: [Bool]) -> AsyncThrowingStream<AuraEvent, Error> { AsyncThrowingStream { $0.finish() } }
+    func newConversation() async throws {}
+    func warmup() async throws {}
+    func health() async throws -> Health { throw URLError(.notConnectedToInternet) }
+    func useAdvice(id: String, scope: String) async throws { used.append((id, scope)) }
+}
+
+/// T7: "Use for this task" puts the advised model in the chat box until the task ends, then goes back.
+@MainActor @Suite struct UseAdviceTests {
+    @Test func usingAdviceForATaskThenItsEnd() async throws {
+        var parser = SSEParser()
+        let lines = ["event: advice", "data: \(AdviceTests.json)", "event: advice_ended",
+                     #"data: {"model": {"provider": "ollama", "model": "gemma4:26b"}}"#]
+        let events = lines.compactMap { parser.feed($0) }
+        guard case let .advice(advice)? = events.first, case let .adviceEnded(back)? = events.last else {
+            Issue.record("events: \(events)"); return
+        }
+        let transport = AdviceTransport()
+        let store = ChatStore(items: [])
+        store.transport = transport
+        let before = ModelChoice(provider: "ollama", model: "qwen3.5:9b")
+        store.chatModel = before
+        store.apply(.advice(advice))
+
+        await store.useAdvice(advice.id, scope: "task")
+        #expect(transport.used.map(\.1) == ["task"])
+        #expect(store.items.first(where: { $0.role == .advice })?.adviceAnswer == "task")
+        #expect(store.chatModel == before)  // the chat box keeps its pick: the server reads it as no new pick
+        #expect(store.items.last?.text.hasPrefix("Using gemma4:26b") == true)
+
+        store.apply(.adviceEnded(back))
+        #expect(store.chatModel == before)
+        #expect(store.items.last?.text == "The task is done: Aura is back on gemma4:26b.")
+
+        // Advice comes with a plan card: it can be answered while that card waits.
+        let waiting = ChatStore(items: [], phase: .awaitingApproval)
+        waiting.transport = transport
+        waiting.apply(.advice(advice))
+        await waiting.useAdvice(advice.id, scope: "task")
+        #expect(waiting.items.first(where: { $0.role == .advice })?.adviceAnswer == "task")
+    }
+}

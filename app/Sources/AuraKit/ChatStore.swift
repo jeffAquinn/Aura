@@ -676,6 +676,34 @@ public final class ChatStore {
         items[index].adviceAnswer = "keep"
     }
 
+    /// Advice comes with a plan card, so it can be answered while that card waits, never mid-reply.
+    public var canAnswerAdvice: Bool { transport != nil && (phase == .idle || phase == .awaitingApproval) }
+
+    /// An advice card's answer is being applied (a reload can take a few seconds).
+    public private(set) var usingAdvice: String?
+    /// "Use for this task" (scope "task") or "Use for Chat from now on" ("role") on an advice card.
+    public func useAdvice(_ id: String, scope: String) async {
+        guard let transport, usingAdvice == nil, canAnswerAdvice,
+              let advice = items.first(where: { $0.advice?.id == id })?.advice else { return }
+        usingAdvice = id
+        defer { usingAdvice = nil }
+        do {
+            try await transport.useAdvice(id: id, scope: scope)
+            // The chat box keeps its pick: the server treats it as no new pick while the task runs.
+            // Found again after the wait: a new chat may have replaced the items meanwhile.
+            guard let index = items.firstIndex(where: { $0.advice?.id == id }) else { return }
+            items[index].adviceAnswer = scope
+            if scope == "role", chatModel != nil { chatModel = advice.model }  // Chat's model from now on
+            items.append(Item(role: .status, text: scope == "task"
+                              ? "Using \(advice.recommendation) for this task. Aura goes back to \(advice.current.model) when it's done."
+                              : "Chat now uses \(advice.recommendation)."))
+        } catch let AuraClientError.http(_, message) {
+            items.append(Item(role: .error, text: message))
+        } catch {
+            items.append(Item(role: .error, text: FriendlyMessage.describe(error)))
+        }
+    }
+
     // MARK: - events
 
     private func run(_ events: AsyncThrowingStream<AuraEvent, Error>) {
@@ -740,6 +768,8 @@ public final class ChatStore {
             var item = Item(role: .advice, text: advice.problem)
             item.advice = advice
             items.append(item)
+        case let .adviceEnded(model):
+            items.append(Item(role: .status, text: "The task is done: Aura is back on \(model.model)."))
         case let .task(id, skill):
             items.append(Item(role: .task, text: skill, actions: [PendingAction(tool: "task", description: id)]))
         case let .build(id, skill):
