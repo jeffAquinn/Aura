@@ -33,6 +33,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hol.onSessionStateChange = { [weak self] active in
             self?.store.setHOLSessionActive(active)
         }
+        hol.onCapabilityEvent = { [weak self] event in
+            self?.store.recordHOLCapabilityEvent(event)
+        }
         store.onForwardHOLFeedback = { [weak hol] transcript, annotation in
             guard let hol else { return false }
             return await hol.sendReviewFeedback(transcriptSnippet: transcript, annotation: annotation)

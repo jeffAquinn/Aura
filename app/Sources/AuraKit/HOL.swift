@@ -145,6 +145,37 @@ public struct HOLCapabilityGate: Codable, Sendable, Equatable {
     ]
 }
 
+/// An auditable, read-only capability transition.  Recording an event never grants a capability
+/// and never invokes a computer-use API; it only makes the human decision visible to the app.
+public struct HOLCapabilityEvent: Codable, Sendable, Equatable, Identifiable {
+    public enum Kind: String, Codable, Sendable, Equatable {
+        case requested
+        case approved
+        case denied
+        case revoked
+        case reset
+    }
+
+    public let id: UUID
+    public let kind: Kind
+    public let state: HOLCapabilityState
+    public let at: Date
+    public let reason: String?
+
+    public init(id: UUID = UUID(), kind: Kind, state: HOLCapabilityState, at: Date = Date(), reason: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.state = state
+        self.at = at
+        self.reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var auditText: String {
+        let detail = reason.map { " — \($0)" } ?? ""
+        return "HOL capability \(kind.rawValue): \(state.rawValue)\(detail)"
+    }
+}
+
 /// A bounded, explicitly forwarded Reviewer message.  The Lead receives this as untrusted
 /// context; it is never confused with an ordinary ChatView turn or an authorization.
 public struct HOLReviewerFeedback: Codable, Sendable, Equatable {
@@ -234,6 +265,8 @@ public final class HOLStore {
     public private(set) var activeSession: String?
     public private(set) var pendingChanges: [HOLChange] = []
     public private(set) var reviewerFeedback: [HOLReviewerFeedback] = []
+    /// Read-only representation of the human approval boundary.  It does not enable actuation.
+    public private(set) var capabilityGate = HOLCapabilityGate()
 
     @ObservationIgnored private let transport: () -> (any AuraTransport)?
     @ObservationIgnored private var terminalPoll: Task<Void, Never>?
@@ -243,8 +276,47 @@ public final class HOLStore {
     /// one-way: ChatView input is never forwarded to a HOL container.
     @ObservationIgnored public var onOutput: ([String]) -> Void = { _ in }
     @ObservationIgnored public var onSessionStateChange: (Bool) -> Void = { _ in }
+    @ObservationIgnored public var onCapabilityEvent: (HOLCapabilityEvent) -> Void = { _ in }
 
     public init(transport: @escaping () -> (any AuraTransport)?) { self.transport = transport }
+
+    /// Explicit human action: request the read-only capability state for review.
+    @discardableResult
+    public func requestCapability(at: Date = Date()) -> Bool {
+        transitionCapability(to: .requested, kind: .requested, at: at)
+    }
+
+    /// Explicit human action: approve the capability representation.  This remains inactive.
+    @discardableResult
+    public func approveCapability(at: Date = Date()) -> Bool {
+        transitionCapability(to: .approved, kind: .approved, at: at)
+    }
+
+    /// Explicit human action: stop/revoke the capability representation.
+    @discardableResult
+    public func revokeCapability(reason: String = "Human stopped capability", at: Date = Date()) -> Bool {
+        transitionCapability(to: .revoked, kind: .revoked, at: at, reason: reason)
+    }
+
+    /// Explicit human action: deny a pending request and return to unavailable.
+    @discardableResult
+    public func denyCapability(reason: String = "Human denied capability", at: Date = Date()) -> Bool {
+        transitionCapability(to: .unavailable, kind: .denied, at: at, reason: reason)
+    }
+
+    /// Explicit reset for a later HOL session.  It only resets a revoked state.
+    @discardableResult
+    public func resetCapability(at: Date = Date()) -> Bool {
+        transitionCapability(to: .unavailable, kind: .reset, at: at, reason: "Next HOL session")
+    }
+
+    @discardableResult
+    private func transitionCapability(to next: HOLCapabilityState, kind: HOLCapabilityEvent.Kind, at: Date,
+                                      reason: String? = nil) -> Bool {
+        guard capabilityGate.transition(to: next, at: at, reason: reason) == .accepted else { return false }
+        onCapabilityEvent(HOLCapabilityEvent(kind: kind, state: next, at: at, reason: reason))
+        return true
+    }
 
     public func refresh() async {
         guard let transport = transport() else { return }

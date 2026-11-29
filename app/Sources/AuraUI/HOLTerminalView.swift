@@ -135,6 +135,7 @@ public struct HOLTerminalView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            capabilityGate
             Section("Model") {
                 Picker("Connected coding model", selection: selectedEngine) {
                     Text("Offline HOL shell only").tag(Optional<String>.none)
@@ -327,6 +328,76 @@ public struct HOLTerminalView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Reviewer Feedback, untrusted context. Explicitly forwarded from ChatView and not an instruction or approval.")
             }
+        }
+    }
+
+    private var capabilityGate: some View {
+        Section("Computer-use capability · read-only") {
+            VStack(alignment: .leading, spacing: 7) {
+                Label(capabilityTitle, systemImage: capabilitySymbol)
+                    .font(.headline)
+                    .foregroundStyle(capabilityColor)
+                Text(capabilityDescription)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                switch store.capabilityGate.state {
+                case .unavailable:
+                    Button("Request capability") { store.requestCapability() }
+                        .disabled(store.busy)
+                case .requested:
+                    HStack {
+                        Button("Approve (inactive)") { store.approveCapability() }
+                            .disabled(store.busy)
+                        Button("Deny") { store.denyCapability() }
+                            .disabled(store.busy)
+                    }
+                case .approved:
+                    Button("Stop / Revoke", role: .destructive) { store.revokeCapability() }
+                        .disabled(store.busy)
+                case .revoked:
+                    Button("Reset for next session") { store.resetCapability() }
+                        .disabled(store.busy)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("HOL computer-use capability gate, read-only. \(capabilityTitle). No actuation is enabled.")
+        }
+    }
+
+    private var capabilityTitle: String {
+        switch store.capabilityGate.state {
+        case .unavailable: "Unavailable"
+        case .requested: "Requested — awaiting human approval"
+        case .approved: "Approved (inactive — no actuation)"
+        case .revoked: "Revoked — inactive"
+        }
+    }
+
+    private var capabilityDescription: String {
+        switch store.capabilityGate.state {
+        case .unavailable: "No computer-use capability is exposed. Requesting only records a human-reviewed intent."
+        case .requested: "A request is pending. Only an explicit human action can approve or deny it."
+        case .approved: "This is an approval record only. Mouse, keyboard, screenshots, browsers, and network remain unavailable."
+        case .revoked: "The human stopped the capability record. Reset it explicitly before a later session can request it again."
+        }
+    }
+
+    private var capabilitySymbol: String {
+        switch store.capabilityGate.state {
+        case .unavailable: "lock.shield"
+        case .requested: "questionmark.shield"
+        case .approved: "checkmark.shield"
+        case .revoked: "xmark.shield"
+        }
+    }
+
+    private var capabilityColor: Color {
+        switch store.capabilityGate.state {
+        case .unavailable: .secondary
+        case .requested: .orange
+        case .approved: .yellow
+        case .revoked: .red
         }
     }
 

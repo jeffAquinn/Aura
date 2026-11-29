@@ -190,4 +190,24 @@ struct HOLStoreTests {
         #expect(gate.transition(to: .requested, at: now) == .rejected(from: .approved, to: .requested))
         #expect(gate == before)
     }
+
+    @Test func capabilityActionsEmitHumanAuditEventsWithoutActuation() {
+        let store = HOLStore { HOLMutableTransport(nextOverview: overview()) }
+        var events: [HOLCapabilityEvent] = []
+        store.onCapabilityEvent = { events.append($0) }
+        let requested = Date(timeIntervalSince1970: 1_700_000_010)
+        let approved = Date(timeIntervalSince1970: 1_700_000_011)
+        let revoked = Date(timeIntervalSince1970: 1_700_000_012)
+        let reset = Date(timeIntervalSince1970: 1_700_000_013)
+
+        #expect(store.requestCapability(at: requested))
+        #expect(store.approveCapability(at: approved))
+        #expect(store.revokeCapability(at: revoked))
+        #expect(store.resetCapability(at: reset))
+        #expect(store.capabilityGate.state == .unavailable)
+        #expect(events.map(\.kind) == [.requested, .approved, .revoked, .reset])
+        #expect(events.map(\.state) == [.requested, .approved, .revoked, .unavailable])
+        #expect(events[2].reason == "Human stopped capability")
+        #expect(!store.approveCapability(at: reset))
+    }
 }

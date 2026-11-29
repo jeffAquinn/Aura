@@ -403,6 +403,22 @@ struct ChatStoreTests {
         #expect(forwarded[0].0.contains("Lead output") && forwarded[0].1 == "Please refine this.")
     }
 
+    @Test func holCapabilityEventsAreVisibleAndQueryableInTheAuditStream() {
+        let s = store(FakeTransport())
+        let requested = HOLCapabilityEvent(kind: .requested, state: .requested,
+                                           at: Date(timeIntervalSince1970: 1_700_000_020))
+        let approved = HOLCapabilityEvent(kind: .approved, state: .approved,
+                                          at: Date(timeIntervalSince1970: 1_700_000_021))
+        s.recordHOLCapabilityEvent(requested)
+        s.recordHOLCapabilityEvent(approved)
+
+        #expect(s.holCapabilityEvents == [requested, approved])
+        #expect(s.holCapabilityAudit(state: .approved) == [approved])
+        #expect(s.holCapabilityAudit(since: requested.at) == [requested, approved])
+        #expect(s.items.last?.role == .hol)
+        #expect(s.items.last?.text.contains("HOL Capability Audit") == true)
+    }
+
     // MARK: - live messages
 
     @Test func liveMessagesBecomeCardsButNeverSplitAReply() async {

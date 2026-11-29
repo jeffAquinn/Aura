@@ -106,6 +106,8 @@ public final class ChatStore {
     @ObservationIgnored public var onForwardHOLFeedback: (@MainActor (String, String) async -> Bool)?
     public private(set) var holSessionActive = false
     public private(set) var forwardingHOLFeedback = false
+    /// Read-only HOL capability decisions mirrored into the ChatView audit stream.
+    public private(set) var holCapabilityEvents: [HOLCapabilityEvent] = []
     public private(set) var reviewerFeedbackError: String?
 
     /// The running (or last) turn; tests and the smoke tool await it.
@@ -197,6 +199,19 @@ public final class ChatStore {
 
     public var canForwardHOLFeedback: Bool {
         holSessionActive && onForwardHOLFeedback != nil && holTranscript != nil && !forwardingHOLFeedback
+    }
+
+    /// Records a capability transition without granting or invoking any capability.
+    public func recordHOLCapabilityEvent(_ event: HOLCapabilityEvent) {
+        holCapabilityEvents.append(event)
+        items.append(Item(role: .hol, text: "[HOL Capability Audit] \(event.auditText)"))
+    }
+
+    /// Query the in-memory audit stream by time and/or resulting state.
+    public func holCapabilityAudit(since: Date? = nil, state: HOLCapabilityState? = nil) -> [HOLCapabilityEvent] {
+        holCapabilityEvents.filter { event in
+            (since == nil || event.at >= since!) && (state == nil || event.state == state)
+        }
     }
 
     public func setHOLSessionActive(_ active: Bool) {
