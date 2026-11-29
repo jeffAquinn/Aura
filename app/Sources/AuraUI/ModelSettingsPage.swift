@@ -51,7 +51,7 @@ struct ModelSettingsPage: View {
                     }
                 }
                 .labelsHidden()
-                Text("Settings belong to a model, so every role that uses it shares them. A blank field isn't sent: the model's own default applies.")
+                Text("Settings belong to a model, so every role that uses it shares them. A blank field uses the value shown under it: the recommended value, Aura's default, or the model's own.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let info {
@@ -193,8 +193,23 @@ struct SettingRow: View {
     private var accepted: Bool { info.accepted.contains(field.name) }
 
     private var placeholder: String {
-        if let value = info.effective[field.name] { return ModelSettingsPage.texts([field.name: value]).values.first ?? "" }
+        if let value = info.inEffect?[field.name]?.value ?? info.effective[field.name] {
+            return ModelSettingsPage.texts([field.name: value]).values.first ?? "Default"
+        }
         return "Default"
+    }
+
+    /// Where the value in effect comes from, in a few words ("0.7 · recommended"); nil from an older server.
+    var inEffectNote: String? {
+        guard let shown = info.inEffect?[field.name] else { return nil }
+        let value = shown.value.flatMap { ModelSettingsPage.texts([field.name: $0]).values.first }
+        let source = switch shown.source {
+        case "saved": "saved by you"
+        case "recommended": "recommended for this model"
+        case "aura": "Aura's default"
+        default: value == nil ? "not sent: the model's own default" : "the model's own default, not sent"
+        }
+        return value.map { "In effect: \($0) · \(source)" } ?? "In effect: \(source)"
     }
 
     var body: some View {
@@ -203,6 +218,9 @@ struct SettingRow: View {
                 Text(field.label).font(.callout.weight(.medium))
                 Text(accepted ? field.help : "Not accepted by \(ModelProviders.name(info.provider)) models.")
                     .font(.caption).foregroundStyle(.secondary)
+                if accepted, let inEffectNote {
+                    Text(inEffectNote).font(.caption2).foregroundStyle(.tertiary)
+                }
             }
             Spacer()
             if let range = info.ranges[field.name], accepted {

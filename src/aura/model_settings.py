@@ -6,8 +6,10 @@ model_settings.json beside model_routing.json. Every field is optional: one that
 sent, so the model's own default (or Aura's global value, for effort, context and reply length)
 applies. The file holds no secrets.
 
-A model with nothing saved uses its recommended values, if it has any (Bonsai's, measured on its
-Q2_0 build); saving settings for it replaces them, and clearing them brings them back.
+A model uses its recommended values, if it has any (Bonsai's, measured on its Q2_0 build), and each
+saved value overrides only its own field (since 2026-11-28: saving one field used to drop them all).
+So a model saved before then with a few values of its own now also gets the recommended values for
+the fields it left blank. Clearing the settings brings back the recommended values alone.
 """
 
 from __future__ import annotations
@@ -15,12 +17,13 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
 
 from aura.config import Settings
-from aura.model_routing import ModelChoice, local_root
+from aura.model_routing import ModelChoice, llamacpp_root, local_root
 
 # name: (lowest, highest, type)
 RANGES: dict[str, tuple[float, float, type]] = {
@@ -147,12 +150,11 @@ class ModelSettingsStore:
         return self.all().get(key(choice))
 
     def get(self, choice: ModelChoice) -> dict[str, Any]:
-        """The settings in effect: what's saved, or the model's recommended values."""
-        saved = self.stored(choice)
-        if saved is None:
-            return recommended(choice)
-        good: dict[str, Any] = {}
-        for name, value in saved.items():  # a hand-edited bad value drops only itself
+        """The settings in effect: the model's recommended values, each overridden by a saved value
+        for the same field (docs/model-advice.md item 7). Saving one field never drops the others:
+        Bonsai once lost its sampling values when only its context budget was saved."""
+        good = recommended(choice)
+        for name, value in (self.stored(choice) or {}).items():  # a hand-edited bad value drops only itself
             try:
                 good.update(validate(choice, {name: value}))
             except ValueError:
@@ -191,6 +193,85 @@ def reply_tokens(settings: Settings, choice: ModelChoice, values: dict[str, Any]
     """The reply limit: the model's own or the global one; a local model's is at most half its window."""
     limit = int(values.get("max_reply_tokens", settings.max_reply_tokens))
     return min(limit, context // 2) if PROVIDERS[choice.provider].reply_capped else limit
+
+
+def in_effect(settings: Settings, choice: ModelChoice, store: ModelSettingsStore,
+              model_defaults: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    """Every setting the provider accepts, with the value in effect and where it comes from: saved by
+    the user, Aura's recommended value for the family, Aura's own default (sent), or the model's or
+    server's own default (not sent; its value when the server says, else None)."""
+    rec, values = recommended(choice), store.get(choice)
+    saved = set()
+    for name, value in (store.stored(choice) or {}).items():  # only a saved value that passes its checks
+        try:
+            validate(choice, {name: value})
+            saved.add(name)
+        except ValueError:
+            continue
+    profile = PROVIDERS[choice.provider]
+    shown: dict[str, dict[str, Any]] = {}
+    for name in sorted(ACCEPTED[choice.provider]):
+        source = "saved" if name in saved else "recommended" if name in rec else None
+        if name == "max_reply_tokens":  # what is sent: a local model's reply is capped at half its window
+            shown[name] = {"value": reply_tokens(settings, choice, values, budget(settings, choice, values)),
+                           "source": source or "aura"}
+        elif source:
+            shown[name] = {"value": values[name], "source": source}
+        elif name == "effort" and profile.effort_as == "reasoning_effort" and settings.reasoning_effort:
+            shown[name] = {"value": settings.reasoning_effort, "source": "aura"}
+        elif name == "context_budget":
+            shown[name] = {"value": budget(settings, choice, values), "source": "aura"}
+        else:
+            shown[name] = {"value": (model_defaults or {}).get(name), "source": "model"}
+    return shown
+
+
+_OLLAMA_NAMES = {"temperature": "temperature", "top_p": "top_p", "top_k": "top_k", "min_p": "min_p",
+                 "presence_penalty": "presence_penalty", "repeat_penalty": "repeat_penalty"}
+
+
+_DEFAULTS_SEEN: dict[str, tuple[float, dict[str, Any]]] = {}
+DEFAULTS_TTL = 60.0  # seconds: a server's defaults change only when it loads another model
+
+
+def server_defaults(settings: Settings, choice: ModelChoice) -> dict[str, Any]:
+    """The sampling values a model runs with when Aura sends none, as its server reports them, for
+    the settings its provider accepts; {} when it can't say (not loaded, another model loaded, or the
+    server is down). Read-only, and kept for a minute so a settings view never waits on the server."""
+    import time
+
+    seen = _DEFAULTS_SEEN.get(key(choice))
+    if seen is not None and time.monotonic() - seen[0] < DEFAULTS_TTL:
+        return dict(seen[1])
+    found = {name: value for name, value in _ask_server(settings, choice).items() if name in ACCEPTED[choice.provider]}
+    _DEFAULTS_SEEN[key(choice)] = (time.monotonic(), found)
+    return dict(found)
+
+
+def _ask_server(settings: Settings, choice: ModelChoice) -> dict[str, Any]:
+    try:
+        if choice.provider == "ollama":
+            r = httpx.post(f"{local_root(settings.base_url)}/api/show", json={"model": choice.model}, timeout=2)
+            found: dict[str, Any] = {}
+            for line in str(r.json().get("parameters", "")).splitlines():
+                name, _, value = line.strip().partition(" ")
+                if name in _OLLAMA_NAMES:
+                    try:  # one odd line drops only itself
+                        found[_OLLAMA_NAMES[name]] = float(value.strip().strip('"'))
+                    except ValueError:
+                        continue
+            return found
+        if choice.provider == "llamacpp":
+            from aura.llama_server import API_KEY  # Aura's own server, its own key
+            props = httpx.get(f"{llamacpp_root(settings)}/props", timeout=2,
+                              headers={"Authorization": f"Bearer {API_KEY}"}).json()
+            if choice.model not in (str(props.get("model_alias", "")), Path(str(props.get("model_path", ""))).stem):
+                return {}  # another model is loaded: its defaults aren't this one's
+            params = (props.get("default_generation_settings") or {}).get("params") or {}
+            return {name: params[name] for name in _OLLAMA_NAMES if isinstance(params.get(name), (int, float))}
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+        return {}
+    return {}
 
 
 def ollama_loaded(settings: Settings) -> list[dict[str, Any]] | None:

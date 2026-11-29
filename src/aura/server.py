@@ -1357,6 +1357,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         store = ms.ModelSettingsStore(aura.settings)
         return {"provider": choice.provider, "model": choice.model, "saved": store.stored(choice) or {},
                 "effective": store.get(choice), "recommended": ms.recommended(choice),
+                "in_effect": ms.in_effect(aura.settings, choice, store,
+                                          {} if aura._injected_model else ms.server_defaults(aura.settings, choice)),
                 "accepted": sorted(ms.ACCEPTED.get(choice.provider, ())), "efforts": list(ms.EFFORTS[choice.provider]),
                 "ranges": {name: [low, high] for name, (low, high, _) in ms.RANGES.items()}}
 

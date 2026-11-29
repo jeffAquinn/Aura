@@ -238,9 +238,18 @@ public struct ModelSettingsInfo: Codable, Sendable, Equatable {
     public let accepted: [String]
     public let efforts: [String]
     public let ranges: [String: [Double]]
+    /// Every setting the provider accepts: its value in effect and where it comes from (docs/model-advice.md
+    /// item 7). Absent from an older server.
+    public let inEffect: [String: SettingInEffect]?
+
+    enum CodingKeys: String, CodingKey {
+        case provider, model, saved, effective, recommended, accepted, efforts, ranges
+        case inEffect = "in_effect"
+    }
 
     public init(provider: String, model: String, saved: [String: JSONValue], effective: [String: JSONValue],
-                recommended: [String: JSONValue], accepted: [String], efforts: [String], ranges: [String: [Double]]) {
+                recommended: [String: JSONValue], accepted: [String], efforts: [String], ranges: [String: [Double]],
+                inEffect: [String: SettingInEffect]? = nil) {
         self.provider = provider
         self.model = model
         self.saved = saved
@@ -249,6 +258,20 @@ public struct ModelSettingsInfo: Codable, Sendable, Equatable {
         self.accepted = accepted
         self.efforts = efforts
         self.ranges = ranges
+        self.inEffect = inEffect
+    }
+}
+
+/// One setting's value in effect, and its source: "saved" (by the user), "recommended" (Aura's value for
+/// the model's family), "aura" (Aura's own default, sent), or "model" (not sent: the model's or server's
+/// own default; its value when the server says).
+public struct SettingInEffect: Codable, Sendable, Equatable {
+    public let value: JSONValue?
+    public let source: String
+
+    public init(value: JSONValue?, source: String) {
+        self.value = value
+        self.source = source
     }
 }
 

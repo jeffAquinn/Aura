@@ -36,9 +36,73 @@ def test_recommended_values_are_the_default_until_settings_are_saved(settings):
     store = ModelSettingsStore(settings)
     assert store.get(BONSAI)["top_k"] == 20 and store.get(QWEN) == {}
     store.put(BONSAI, {"temperature": 0.2})
-    assert store.get(BONSAI) == {"temperature": 0.2}  # saved settings replace the recommended ones
+    assert store.get(BONSAI)["temperature"] == 0.2  # a saved value overrides its own field...
+    assert store.get(BONSAI)["top_k"] == 20  # ...and the other recommended values still apply
     store.put(BONSAI, {})
     assert store.get(BONSAI)["temperature"] == 0.7  # cleared: recommended again
+
+
+def test_saving_only_a_context_budget_keeps_the_recommended_sampling(settings):
+    # Seen 2026-11-28 (docs/perf-baseline.md item 3): Bonsai with only context_budget saved was sent
+    # no sampling values and ran on its file's thinking-mode defaults (temperature 1.0).
+    store = ModelSettingsStore(settings)
+    store.put(BONSAI, {"context_budget": 32768})
+
+    sent = request_options(settings, BONSAI, store.get(BONSAI), 32768)
+
+    assert sent["temperature"] == 0.7 and sent["top_p"] == 0.8
+    assert sent["extra_body"]["top_k"] == 20 and sent["extra_body"]["min_p"] == 0.0
+
+
+def test_every_setting_says_where_its_value_comes_from(settings):
+    from aura.model_settings import in_effect
+
+    store = ModelSettingsStore(settings)
+    store.put(BONSAI, {"context_budget": 32768, "temperature": 0.5})
+    shown = in_effect(settings, BONSAI, store, model_defaults={"repeat_penalty": 1.0, "presence_penalty": 0.0,
+                                                               "temperature": 1.0})
+
+    assert shown["temperature"] == {"value": 0.5, "source": "saved"}
+    assert shown["top_k"] == {"value": 20, "source": "recommended"}
+    assert shown["context_budget"] == {"value": 32768, "source": "saved"}
+    assert shown["effort"] == {"value": "none", "source": "aura"}  # Aura's global default, sent
+    assert shown["max_reply_tokens"]["source"] == "aura"
+    qwen = in_effect(settings, QWEN, store, model_defaults={"temperature": 1.0})
+    assert qwen["temperature"] == {"value": 1.0, "source": "model"}  # not sent: the model's own default
+    assert qwen["top_p"] == {"value": None, "source": "model"}  # not sent, and the server didn't say
+
+
+def test_in_effect_reports_what_is_sent_even_for_odd_saved_values(settings):
+    from aura.model_settings import in_effect
+
+    store = ModelSettingsStore(settings)
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.path.write_text('{"llamacpp:Ternary-Bonsai-2.5-27B-Q2_0": {"top_k": 500, "temperature": 0.7, '
+                          '"max_reply_tokens": 32768, "context_budget": 32768}, '
+                          '"ollama:qwen3.5:9b": {"temperature": 5}}')
+
+    bonsai = in_effect(settings, BONSAI, store)
+    assert bonsai["top_k"] == {"value": 20, "source": "recommended"}  # the bad saved value isn't in effect
+    assert bonsai["temperature"] == {"value": 0.7, "source": "saved"}  # saved, even if it equals the recommended
+    assert bonsai["max_reply_tokens"] == {"value": 16384, "source": "saved"}  # what is sent: half the window
+    assert in_effect(settings, QWEN, store)["temperature"] == {"value": None, "source": "model"}  # no crash
+
+
+def test_server_defaults_keep_good_lines_and_are_cached(settings, monkeypatch):
+    from aura import model_settings as ms
+
+    asked = []
+
+    class Reply:
+        def json(self):
+            return {"parameters": "temperature 0.6\ntop_p oops\nstop \"<eos>\"\nrepeat_penalty 1.3"}
+
+    monkeypatch.setattr(ms.httpx, "post", lambda *a, **k: asked.append(1) or Reply())
+    ms._DEFAULTS_SEEN.clear()
+
+    assert ms.server_defaults(settings, QWEN) == {"temperature": 0.6}  # top_p unparsable; repeat_penalty not accepted
+    ms.server_defaults(settings, QWEN)
+    assert len(asked) == 1  # cached
 
 
 def test_each_provider_is_sent_only_its_own_settings(settings):
@@ -100,6 +164,7 @@ def test_the_settings_endpoints(settings):
     client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
     view = client.get("/v1/models/settings", params={"provider": "llamacpp", "model": BONSAI.model}, headers=AUTH).json()
     assert view["saved"] == {} and view["effective"]["top_k"] == 20 and view["recommended"]["top_p"] == 0.8
+    assert view["in_effect"]["top_k"] == {"value": 20, "source": "recommended"}
     assert "top_k" in view["accepted"] and view["ranges"]["temperature"] == [0, 2]
     saved = client.put("/v1/models/settings", json={"provider": "ollama", "model": "qwen3.5:9b",
                                                    "settings": {"temperature": 0.4}}, headers=AUTH)
@@ -116,7 +181,7 @@ def test_whole_numbers_and_hand_edited_values(settings):
     store = ModelSettingsStore(settings)
     store.put(BONSAI, {"temperature": 0.7})
     store.path.write_text('{"llamacpp:Ternary-Bonsai-2.5-27B-Q2_0": {"temperature": 0.7, "top_k": 500}}')
-    assert store.get(BONSAI) == {"temperature": 0.7}  # only the bad value is dropped
+    assert store.get(BONSAI)["top_k"] == 20  # only the bad value is dropped: the recommended one applies
 
 
 def test_ollama_names_match_with_or_without_latest(settings, monkeypatch):
