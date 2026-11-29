@@ -74,3 +74,100 @@ class FitRecord:
     def summary_seconds(self) -> float:
         """The time the recent summaries took."""
         return sum(c.seconds for c in self.calls if c.kind == "summary")
+
+
+# ── T4: the advice rules ───────────────────────────────────────────────────────────────────
+
+# A typical result per step, in tokens, by its tool (from 2026-11-28's runs; docs/perf-baseline.md),
+# plus each step's two model calls (its tool call and finish_step).
+STEP_TOKENS = {"search_vault": 1_500, "read_file": 3_000, "search_knowledge": 600, "web_search": 2_000,
+               "write_file": 1_000, "think": 1_200, "review": 400}
+CALL_TOKENS = 300
+WINDOWS = (16_384, 32_768, 65_536, 131_072)  # the windows advice chooses from
+MEMORY_SHARE = 0.75  # of the Mac's memory a model may use (macOS, the app and the rest need the rest)
+DEFAULT_KV = 100_000  # bytes per token of window when the server hasn't shown a model's own cost
+TRIGGER, KEEP, MIN_ROOM = 0.6, 0.3, 0.25  # as brain.UsageAwareSummarizationMiddleware
+
+
+@dataclass(frozen=True)
+class TaskNeed:
+    """What a task will add to the conversation: its steps' tools, and where the memory stands now."""
+
+    tools: list[str]
+    overhead: int  # the fixed prompt (system prompt, tool schemas, skills)
+    summary: int  # the newest summary's size (0: none yet)
+    history: int  # the rest of the conversation now
+
+
+@dataclass(frozen=True)
+class ModelOption:
+    choice: Any  # ModelChoice
+    weights_bytes: int
+    max_window: int  # the largest window the model takes
+    window: int  # its window now
+    kv_bytes_per_token: int | None = None  # memory per token of window; None: unknown (DEFAULT_KV)
+    local: bool = True
+    effort: str | None = None
+
+    def memory_at(self, window: int) -> int:
+        per_token = DEFAULT_KV if self.kv_bytes_per_token is None else self.kv_bytes_per_token
+        return self.weights_bytes + per_token * window
+
+
+@dataclass(frozen=True)
+class Advice:
+    problem: str  # the bottleneck, in plain words
+    choice: Any  # the ModelChoice recommended
+    window: int | None  # the window to load it with; None: keep its own (a cloud model's isn't Aura's)
+    settings: dict[str, Any]
+    summaries_now: int  # memory summaries the task needs as things are
+    summaries_after: int  # with the advice
+    leaves_mac: bool  # a cloud model: the conversation goes to its provider
+
+
+def summaries(need: TaskNeed, window: int) -> int:
+    """How many times the memory would be summarized during the task, with this window (the same
+    arithmetic as the compaction middleware: summarize at 60% of the room, down to 30% plus the summary)."""
+    room = max(window - need.overhead, int(window * MIN_ROOM))
+    history, count = need.history + need.summary, 0
+    summary = need.summary or int(room * 0.1)
+    for tool in need.tools:
+        history += STEP_TOKENS.get(tool, 800) + 2 * CALL_TOKENS
+        if history >= room * TRIGGER:
+            count += 1
+            history = int(room * KEEP) + summary
+    return count
+
+
+def advise(need: TaskNeed, current: ModelOption, options: list[ModelOption], memory_bytes: int) -> Advice | None:
+    """Advice when the current model will bottleneck the task (the memory summarized on half its steps
+    or more, or at least twice), recommending the closest option that keeps summaries to one at most:
+    the same model with a larger window, then another local model that fits memory, then a cloud model.
+    None when the task fits, or nothing would do better."""
+    now = summaries(need, current.window)
+    if now < 2 and now * 2 < len(need.tools):
+        return None
+    usable = memory_bytes * MEMORY_SHARE
+
+    def candidates():
+        same = [o for o in options if o.choice == current.choice]
+        others = sorted((o for o in options if o.local and o.choice != current.choice), key=lambda o: -o.weights_bytes)
+        for option in [*same, *others]:
+            for window in (w for w in WINDOWS if option.window <= w <= option.max_window):
+                if option.memory_at(window) <= usable:
+                    yield option, window
+        for option in (o for o in options if not o.local):
+            yield option, None
+
+    for option, window in candidates():
+        after = summaries(need, window or option.window)
+        if after <= 1:
+            settings = {"effort": "low"} if option.effort == "high" else {}
+            name = getattr(current.choice, "model", str(current.choice))
+            problem = (f"This task needs more memory than {name}'s {current.window:,}-token window leaves. The "
+                       f"fixed prompt takes {need.overhead:,} tokens and the conversation's summary {need.summary:,}, "
+                       f"so Aura would summarize its memory about {now} times in {len(need.tools)} steps, and "
+                       "each summary is a slow model call.")
+            return Advice(problem, option.choice, window if option.local else None, settings, now, after,
+                          leaves_mac=not option.local)
+    return None

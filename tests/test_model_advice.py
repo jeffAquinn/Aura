@@ -5,7 +5,8 @@ from __future__ import annotations
 from conftest import make_aura
 
 from aura.brain import Changed
-from aura.model_advice import FitRecord
+from aura.model_advice import FitRecord, ModelOption, TaskNeed, advise
+from aura.model_routing import ModelChoice
 
 
 def measured(prompt: int, output: int = 40, seconds: float = 2.0, kind: str = "agent") -> dict:
@@ -52,11 +53,56 @@ def test_a_turn_fills_the_record_and_the_app_sees_only_agent_calls(settings):
 
 
 def test_switching_models_starts_a_new_record(settings):
-    from aura.model_routing import ModelChoice
-
     aura, _ = make_aura(settings, report_usage=True)
     aura.chat("hi")
     assert aura.fit.calls
     aura.select_model(ModelChoice("ollama", "qwen3.5:9b"))
 
     assert aura.fit.model == "ollama:qwen3.5:9b" and not aura.fit.calls
+
+
+# ── T4: the advice rules ───────────────────────────────────────────────────────────────────
+
+
+GB = 1 << 30
+GEMMA26 = ModelOption(ModelChoice("ollama", "gemma4:26b"), weights_bytes=16 * GB, max_window=131_072,
+                      window=16_384, kv_bytes_per_token=0, effort="high")
+GEMMA12 = ModelOption(ModelChoice("ollama", "gemma4:12b"), weights_bytes=8 * GB, max_window=131_072, window=16_384)
+CLAUDE = ModelOption(ModelChoice("anthropic", "claude-sonnet-5-5"), weights_bytes=0, max_window=200_000,
+                     window=200_000, local=False)
+TIDES = TaskNeed(tools=["search_vault", "think", "review", "write_file"], overhead=8_800, summary=5_900, history=4_000)
+
+
+def test_todays_case_gets_a_larger_window_for_the_same_model_and_lower_effort():
+    advice = advise(TIDES, GEMMA26, [GEMMA26, GEMMA12, CLAUDE], memory_bytes=24 * GB)
+
+    assert advice is not None
+    # A larger window for the same model: 64k, since the 5.9k summary stays in the history and 32k
+    # would still summarize twice in four steps (gemma4:26b's window costs almost no memory).
+    assert advice.choice == GEMMA26.choice and advice.window == 65_536
+    assert advice.settings == {"effort": "low"}  # summaries at high effort cost minutes each
+    assert advice.summaries_now > advice.summaries_after <= 1
+    assert not advice.leaves_mac
+    assert "memory" in advice.problem and "16,384" in advice.problem
+
+
+def test_a_task_that_fits_gets_no_advice():
+    small = TaskNeed(tools=["search_vault"], overhead=3_000, summary=0, history=500)
+    assert advise(small, GEMMA26, [GEMMA26, GEMMA12], memory_bytes=24 * GB) is None
+
+
+def test_a_model_that_doesnt_fit_memory_is_never_offered():
+    dense = ModelOption(ModelChoice("ollama", "gemma4:26b"), weights_bytes=16 * GB, max_window=131_072,
+                        window=16_384, kv_bytes_per_token=400_000)  # 32k would need about 12 GB more
+    advice = advise(TIDES, dense, [dense, GEMMA12], memory_bytes=24 * GB)
+
+    assert advice is not None and advice.choice == GEMMA12.choice  # the smaller model, with room
+    assert advice.window is not None and advice.window >= 32_768
+
+
+def test_cloud_is_offered_only_when_nothing_local_fits_and_says_it_leaves_the_mac():
+    tiny = ModelOption(ModelChoice("ollama", "gemma4:26b"), weights_bytes=16 * GB, max_window=16_384, window=16_384)
+    advice = advise(TIDES, tiny, [tiny, CLAUDE], memory_bytes=24 * GB)
+
+    assert advice is not None and advice.choice == CLAUDE.choice and advice.leaves_mac
+    assert advice.window is None  # a cloud model's window isn't Aura's to set
