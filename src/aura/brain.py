@@ -20,6 +20,7 @@ from datetime import date
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware.summarization import _provider_matches
 from langchain.agents.middleware import (
     HumanInTheLoopMiddleware,
     InterruptOnConfig,
@@ -98,80 +99,90 @@ DIRECT_FOLDER = re.compile(r"(?im)^\s*folder:\s*(\.|[A-Za-z0-9][A-Za-z0-9._/-]{0
 
 
 class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
-    """Retain the configured fraction of context when a provider reports prompt usage.
+    """Compact the conversation within the room the fixed prompt leaves.
 
-    LangChain uses reported usage to decide *when* to summarize, but its normal cutoff is based
-    only on conversation messages. System prompts and tool schemas can make the provider's count
-    reach the trigger while those messages still fit inside the local keep budget, yielding a
-    zero-length summary. Reserve the provider-reported fixed overhead from the whole-prompt keep
-    budget before choosing a local-message cutoff instead.
+    The server's reported prompt count includes the system prompt, tool schemas and skills, which
+    no summary can shrink. Measured against the whole budget, that fixed part alone can sit just
+    under the trigger (seen 2026-11-28: ~8.8k of a 16k budget), so any short history fired it and
+    a summarizer call ran before nearly every model call. So when the server reports usage, the
+    trigger and the kept history are shares of the room left after the fixed part: the history is
+    compacted at 60% of that room down to 30% of it, which frees a worthwhile amount each time.
+    With no fixed part this is the budget's own 60% and 30%. Without reported usage, LangChain's
+    local count decides, as before.
     """
+
+    FULL = 0.9  # the share of the room at which the history is compacted whatever is new
+    MIN_ROOM = 0.25  # a fixed prompt leaving less than this share of the budget: summaries can't help
+
+    def __init__(self, *args: Any, budget: int | None = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.budget = budget
+        self._warned = False
 
     def _trigger_tokens(self) -> int | None:
         return next((int(clause["tokens"]) for clause in self._trigger_clauses if "tokens" in clause), None)
 
-    @staticmethod
-    def _reported_input_tokens(messages: Sequence[Any]) -> int | None:
-        last_ai = next((message for message in reversed(messages) if isinstance(message, AIMessage)), None)
-        reported = (last_ai.usage_metadata or {}).get("input_tokens") if last_ai else None
-        return reported if isinstance(reported, int) and reported > 0 else None
+    def _last_reported(self, messages: Sequence[Any]) -> tuple[int, int] | None:
+        """The last AI message's index and the prompt size its server reported, if that server is
+        the one answering now (after a model switch, another model's count means nothing here)."""
+        index = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage)), None)
+        if index is None:
+            return None
+        message = messages[index]
+        reported = (message.usage_metadata or {}).get("input_tokens")
+        provider = message.response_metadata.get("model_provider")
+        if not (isinstance(reported, int) and reported > 0 and provider
+                and _provider_matches(provider, self.model._get_ls_params().get("ls_provider"))):
+            return None
+        return index, reported
 
     @staticmethod
-    def _has_new_history(messages: Sequence[Any]) -> bool:
-        """A reported-usage fallback may not summarize a previous summary by itself."""
-        return any(
-            not (
-                isinstance(message, HumanMessage)
-                and message.additional_kwargs.get("lc_source") == "summarization"
-            )
-            for message in messages
-        )
+    def _is_summary(message: Any) -> bool:
+        return isinstance(message, HumanMessage) and message.additional_kwargs.get("lc_source") == "summarization"
 
-    def _reported_cutoff(self, messages: Sequence[Any]) -> int:
-        if self.keep[0] != "tokens":
-            return 0
-        reported = self._reported_input_tokens(messages)
-        if reported is None:
-            return 0
-        local_total = self._partial_token_counter(messages)
-        if local_total <= 0:
-            return 0
-        trigger = self._trigger_tokens()
-        overhead = max(0, reported - local_total)
-        # Compaction cannot solve a prompt whose fixed system/tool overhead already reaches the
-        # trigger. Let the normal local-history path govern that case instead of re-summarizing
-        # every turn from a provider count that no amount of history trimming can reduce.
-        if trigger is None or overhead >= trigger:
-            return 0
-        # The configured keep budget is a whole-prompt budget. Reserve its fixed system/tool
-        # portion first; scaling the whole local history would incorrectly assume that overhead
-        # shrinks along with the conversation.
-        local_keep = max(0, self.keep[1] - overhead)
-        for index in range(1, len(messages)):
-            if self._partial_token_counter(messages[index:]) <= local_keep:
-                cutoff = self._find_safe_cutoff_point(messages, index)
-                if cutoff > 0:
-                    return cutoff
-        if local_keep == 0 and len(messages) > 1:
-            # Keep the current message (or its complete tool-call group) so it can still be
-            # answered; the prior conversation is represented by the summary.
-            return self._find_safe_cutoff_point(messages, len(messages) - 1)
-        return 0
+    def _room(self, messages: Sequence[Any]) -> tuple[int, int] | None:
+        """(the budget, the tokens the history may use: the budget less the fixed prompt). The fixed
+        prompt is what the server reported for the last AI message's request, less the history that
+        request held (the messages before it). None when that isn't known, or when the fixed prompt
+        leaves too little room for summaries to help."""
+        budget, last = self.budget, self._last_reported(messages)
+        if budget is None or last is None or self.keep[0] != "tokens" or self._trigger_tokens() is None:
+            return None
+        index, reported = last
+        room = budget - max(0, reported - self._partial_token_counter(messages[:index]))
+        if room < budget * self.MIN_ROOM:
+            if not self._warned:
+                log.warning("the fixed prompt (system prompt, tools, skills) leaves %d of %d tokens: "
+                            "compaction can't make room; using the conversation's own count", room, budget)
+                self._warned = True
+            return None
+        return budget, room
 
     def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
         messages = state["messages"]
-        # Preserve LangChain's normal path, including local-only compaction when usage is absent.
-        if update := super().before_model(state, runtime):
-            return update
-        if not self._should_summarize(messages, self.token_counter(messages)):
+        if (known := self._room(messages)) is None:
+            return super().before_model(state, runtime)
+        budget, room = known
+        history = self._partial_token_counter(messages)
+        trigger, keep = room * self._trigger_tokens() // budget, room * self.keep[1] // budget
+        last_summary = next((i for i in range(len(messages) - 1, -1, -1) if self._is_summary(messages[i])), -1)
+        fresh = self._partial_token_counter(messages[last_summary + 1:])
+        # Compact when the history reaches the trigger, and only once enough is new since the last
+        # summary (it stays in the history, so a large one must not re-fire at once), unless the
+        # history is close to overflowing the window anyway.
+        if history < trigger or (fresh < trigger - keep and history < room * self.FULL):
             return None
-        cutoff = self._reported_cutoff(messages)
-        if cutoff <= 0:
+        cutoff = next((cut for index in range(1, len(messages))
+                       if self._partial_token_counter(messages[index:]) <= keep
+                       and (cut := self._find_safe_cutoff_point(messages, index)) > 0), 0)
+        if cutoff <= 0 and len(messages) > 1:
+            # Even the newest message alone is over the keep: keep it (or its whole tool-call
+            # group) so it can still be answered; the rest is represented by the summary.
+            cutoff = self._find_safe_cutoff_point(messages, len(messages) - 1)
+        if cutoff <= 0 or all(self._is_summary(m) for m in messages[:cutoff]):
             return None
-        messages_to_summarize = messages[:cutoff]
-        if not self._has_new_history(messages_to_summarize):
-            return None
-        summary = self._create_summary(messages_to_summarize)
+        self._ensure_message_ids(messages)
+        summary = self._create_summary(messages[:cutoff])
         return {
             "messages": [
                 RemoveMessage(id=REMOVE_ALL_MESSAGES),
@@ -537,6 +548,7 @@ class Aura:
                 # (every fact so far) before re-summarizing. Size it to the budget so the
                 # whole slice is summarized; it is ~30% of the budget in practice.
                 trim_tokens_to_summarize=int(budget * 0.6),
+                budget=budget,
             )
             return create_agent(
                 model=self.llm,

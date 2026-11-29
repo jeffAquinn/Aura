@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import itertools
 import shutil
 import uuid
 from pathlib import Path
@@ -340,19 +341,21 @@ def test_compaction_triggers_at_60_percent_of_context_budget(settings):
 
 def test_compaction_counts_tokens_the_local_estimate_cannot_see(settings):
     # The local estimate counts only the conversation. The server's reported usage also counts
-    # the system prompt and tool schemas, so compaction must start earlier. The budget is twice the
-    # system prompt (at least 2000), so the trigger (60%) sits just above the system prompt alone.
+    # the system prompt and tool schemas, so compaction must start earlier: at 60% of the room the
+    # fixed prompt leaves. The budget is twice the system prompt (at least 2000), so that room is
+    # about half the budget.
     probe, probe_model = make_aura(settings)
     probe.chat("hi")
     system = count_tokens_approximately(probe_model.agent_calls()[0][:1])
     budget = max(2000, 2 * system)
     aura, model = make_aura(dataclasses.replace(settings, data_dir=settings.data_dir / "2"),
                             context_tokens=budget, report_usage=True)  # fmt: skip
-    turns = run_turns(aura, model, 25)
+    turns = run_turns(aura, model, 60)
 
     first = next(i for i, (_, compacted) in enumerate(turns) if compacted)
     assert turns[first][0] < budget * 0.6  # the conversation-only estimate alone would not have fired
-    assert count_tokens_approximately(model.agent_calls()[first]) < budget * 0.6
+    room = budget - count_tokens_approximately(model.agent_calls()[0][:1])
+    assert count_tokens_approximately(model.agent_calls()[first][1:]) < room * 0.6  # the history, after
     for c in model.agent_calls():
         assert count_tokens_approximately(c) < budget  # whole prompt, system prompt included
 
@@ -364,10 +367,90 @@ def test_reported_usage_does_not_recompact_on_the_next_turn(settings):
     aura, model = make_aura(dataclasses.replace(settings, data_dir=settings.data_dir / "2"),
                             context_tokens=budget, report_usage=True)  # fmt: skip
 
-    turns = run_turns(aura, model, 15)
-    first = next(i for i, (_, compacted) in enumerate(turns) if compacted)
+    turns = run_turns(aura, model, 45)
+    compactions = [i for i, (_, compacted) in enumerate(turns) if compacted]
+    assert compactions  # it fired
+    assert all(b - a >= 10 for a, b in itertools.pairwise(compactions)), compactions  # stale usage never re-fires it soon
 
-    assert not any(compacted for _, compacted in turns[first + 1:])  # no stale usage re-compacts this window
+
+def _plan_memory(budget: int, summary_tokens: int):
+    """The compaction middleware, as Aura builds it, with a summarizer that answers at once."""
+    from langchain_core.outputs import ChatResult
+    from langchain_openai import ChatOpenAI
+
+    class Summarizer(ChatOpenAI):
+        calls: int = 0
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            self.calls += 1
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="fact " * summary_tokens))])
+
+    model = Summarizer(model="m", api_key="k", base_url="http://127.0.0.1:9")
+    return brain.UsageAwareSummarizationMiddleware(
+        model=model, trigger=("tokens", int(budget * 0.6)), keep=("tokens", int(budget * 0.3)),
+        summary_prompt=brain.MEMORY_PROMPT, trim_tokens_to_summarize=int(budget * 0.6), budget=budget)
+
+
+def _run_plan(memory, overhead: int, results: list[int]) -> list[bool]:
+    """Model calls of a plan, one per tool result (its size in words). Each AI message reports what
+    a server would: the fixed prompt plus the history it was sent. Returns whether each call
+    compacted first, and checks that every prompt really fits the window."""
+    messages: list[BaseMessage] = [HumanMessage("Write a research note on tides.")]
+    compacted = []
+    for step, words in enumerate(results):
+        update = memory.before_model({"messages": messages}, None)
+        compacted.append(update is not None)
+        if update:
+            messages = [m for m in update["messages"] if m.type != "remove"]
+        sent = count_tokens_approximately(messages)
+        assert overhead + sent < memory.budget, f"call {step}: the prompt overflows the window"
+        messages += [AIMessage("", tool_calls=[{"name": "search_vault", "args": {}, "id": f"c{step}"}],
+                               usage_metadata={"input_tokens": overhead + sent, "output_tokens": 40,
+                                               "total_tokens": overhead + sent + 40},
+                               response_metadata={"model_provider": "openai"}),
+                     ToolMessage("result " * words, tool_call_id=f"c{step}", name="search_vault")]
+    return compacted
+
+
+def test_a_large_fixed_prompt_does_not_compact_before_every_model_call():
+    # Seen 2026-11-28 (gemma4:26b, Ollama's 16k budget): the system prompt, tool schemas and skills
+    # took ~8.8k of the ~16.2k tokens the server reported, so the whole-prompt trigger (60% = 9.8k)
+    # fired whenever the history passed ~1k tokens, and a two-minute summarizer call ran before
+    # nearly every model call of a plan. The trigger and the kept history now come from the room
+    # the fixed prompt leaves, so a summary frees a worthwhile amount and then holds.
+    small = _run_plan(_plan_memory(16_384, summary_tokens=600), overhead=8_800, results=[800] * 12)
+    assert sum(small) <= 4 and not any(a and b for a, b in itertools.pairwise(small)), small  # was 10 of 12
+    # A larger summary leaves this window little room, so compaction stays frequent (and every
+    # prompt still fits); a 32k window is what makes it rare.
+    assert sum(_run_plan(_plan_memory(16_384, summary_tokens=1_500), overhead=8_800, results=[800] * 12)) <= 8
+    assert sum(_run_plan(_plan_memory(32_768, summary_tokens=1_500), overhead=8_800, results=[800] * 12)) <= 1
+
+
+def test_a_large_result_after_the_last_call_still_compacts_in_time():
+    # The server's count covers the prompt sent before the last AI message; a big tool result
+    # after it must not be mistaken for room (the fixed prompt is measured without it).
+    memory = _plan_memory(16_384, summary_tokens=1_500)
+
+    _run_plan(memory, overhead=8_800, results=[300, 300, 1_500, 300, 1_500, 300, 1_500])  # asserts every prompt fits
+
+
+def test_a_fixed_prompt_that_fills_the_window_falls_back_to_the_conversation_count(caplog):
+    memory = _plan_memory(16_384, summary_tokens=200)
+    messages = [HumanMessage("hi"),
+                AIMessage("ok", usage_metadata={"input_tokens": 14_000, "output_tokens": 2, "total_tokens": 14_002},
+                          response_metadata={"model_provider": "openai"})]
+
+    assert memory._room(messages) is None
+    assert "leaves" in caplog.text  # said once, in the log
+
+
+def test_another_providers_count_is_ignored():
+    memory = _plan_memory(16_384, summary_tokens=200)
+    messages = [HumanMessage("hi"),
+                AIMessage("ok", usage_metadata={"input_tokens": 40_000, "output_tokens": 2, "total_tokens": 40_002},
+                          response_metadata={"model_provider": "anthropic"})]
+
+    assert memory._room(messages) is None  # a cloud model's count before a switch measures nothing here
 
 
 def test_compaction_folds_old_turns_into_a_summary(settings):
