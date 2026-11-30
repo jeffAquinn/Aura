@@ -46,6 +46,36 @@ def test_graph_records_sequential_role_events_and_reviewer_boundary():
     assert state["agents"][-1]["status"] == "completed"
 
 
+def test_thread_primitive_tracks_identity_scope_budget_and_lifecycle_without_execution():
+    graph = NeoOrchestration(session_budget_usd=1.25)
+    thread = graph.spawn_thread("Neo", "codex", ("workspace_read", "workspace_write"))
+
+    graph.begin_thread_turn(thread.id, 42)
+    graph.finish_thread_turn(thread.id, "result received", cost_usd=0.40)
+    state = graph.state()
+
+    assert state["budget"] == {"limit_usd": 1.25, "used_usd": 0.4, "remaining_usd": 0.85}
+    assert state["threads"][0]["id"] == thread.id
+    assert state["threads"][0]["tool_scope"] == ["workspace_read", "workspace_write"]
+    assert state["threads"][0]["turns"] == 1 and state["threads"][0]["status"] == "idle"
+    assert {event["event_type"] for event in state["events"]} >= {
+        "thread_created", "thread_status_running", "thread_message_sent",
+        "thread_message_received", "thread_status_idle",
+    }
+
+
+def test_thread_primitive_blocks_new_work_after_shared_budget_is_exhausted():
+    graph = NeoOrchestration(session_budget_usd=0.5)
+    thread = graph.spawn_thread("Neo", "codex")
+    graph.begin_thread_turn(thread.id, 10)
+    graph.finish_thread_turn(thread.id, "done", cost_usd=0.5)
+
+    with pytest.raises(NeoGraphError, match="shared session budget is exhausted"):
+        graph.begin_thread_turn(thread.id, 10)
+
+    assert graph.state()["threads"][0]["status"] == "blocked"
+
+
 def test_reviewer_envelope_runs_smith_jones_then_queues_lead_response():
     graph = NeoOrchestration()
     graph.preflight()

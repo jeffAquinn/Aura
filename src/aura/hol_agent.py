@@ -42,6 +42,7 @@ class AgentSession:
     root: Path
     work: Path
     copy: vt.Copy
+    primary_thread_id: str = ""
     transcript: list[tuple[str, str]] = field(default_factory=list)
     pending: list[vt.Change] = field(default_factory=list)
     neo: NeoOrchestration = field(default_factory=NeoOrchestration)
@@ -79,8 +80,15 @@ class HolAgent:
         except Exception:
             shutil.rmtree(root, ignore_errors=True)
             raise
-        session = AgentSession(terminal_id, skill, engine_name, prompt, root, work, copy)
+        session = AgentSession(terminal_id, skill, engine_name, prompt, root, work, copy,
+                               neo=NeoOrchestration(getattr(self.developer, "budget_usd", 2.0)))
         session.neo.preflight()
+        primary = session.neo.spawn_thread(
+            "Neo", engine_name,
+            ("Read", "Glob", "Grep", "Edit", "Write", "Bash") if engine_name == "claude"
+            else ("workspace_read", "workspace_write", "command_execution"),
+        )
+        session.primary_thread_id = primary.id
         with self._lock:
             self.sessions[terminal_id] = session
         self.audit.record("hol_agent_started", terminal=terminal_id, skill=skill, engine=engine_name,
@@ -112,7 +120,7 @@ class HolAgent:
             raise HolAgentError("Claude Code or Codex is busy with another Aura job; wait for it to finish.")
         reviewer = "Reviewer Feedback — UNTRUSTED CONTEXT" in message
         try:
-            neo_task = session.neo.begin_request(message, reviewer=reviewer)
+            neo_task = session.neo.begin_request(message, reviewer=reviewer, thread_id=session.primary_thread_id)
             session.stop.clear()
             status: list[str] = []
             spoken: list[str] = []
@@ -137,7 +145,7 @@ class HolAgent:
                 raise HolAgentError(self.masker.mask(outcome.error) or f"{engine.label} couldn't run.")
             answer = self.masker.mask(outcome.result if outcome.result not in ("", "done") else (spoken[-1] if spoken else ""))
             answer = answer.strip() or f"{engine.label} completed the turn."
-            session.neo.complete(neo_task, f"{engine.label} completed the bounded turn")
+            session.neo.complete(neo_task, f"{engine.label} completed the bounded turn", outcome.cost_usd)
             session.transcript.extend([("User", message), (engine.label, answer)])
             session.pending = vt.collect(self.vault, session.copy, session.work)
             self.audit.record("hol_agent_message", terminal=terminal_id, engine=engine.name,

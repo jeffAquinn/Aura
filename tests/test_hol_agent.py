@@ -80,6 +80,9 @@ def test_hol_agent_never_writes_until_each_change_is_allowed(settings):
     assert result["changes"] and (project / "answer.txt").read_text() == "original"
     lead = {row["name"]: row for row in agent.neo_state("terminal")["agents"]}["Neo"]
     assert lead["status"] == "completed" and "Codex" in lead["detail"]
+    thread = agent.neo_state("terminal")["threads"][0]
+    assert thread["agent_name"] == "Neo" and thread["engine"] == "codex"
+    assert thread["status"] == "idle" and thread["turns"] == 1
 
     decided = agent.decide("terminal", [True])
     assert "Updated 'Aura/answer.txt'" in decided["output"]

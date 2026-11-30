@@ -123,7 +123,29 @@ public struct NeoEvent: Codable, Sendable, Equatable, Identifiable {
     public let assignedAgent: String
     public let timestamp: String
     public let details: String
+    public let threadID: String?
     public var id: String { "\(timestamp):\(taskID):\(eventType)" }
+}
+
+public struct NeoBudgetState: Codable, Sendable, Equatable {
+    public let limitUsd: Double
+    public let usedUsd: Double
+    public let remainingUsd: Double
+}
+
+public struct NeoThreadState: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let parentID: String?
+    public let agentName: String
+    public let engine: String
+    public let toolScope: [String]
+    public let budgetLimitUsd: Double
+    public let budgetUsedUsd: Double
+    public let turns: Int
+    public let status: String
+    public let detail: String
+    public let createdAt: String
+    public let updatedAt: String
 }
 
 /// Logical Neo roles are displayed for accountability; they are not executable identities or permissions.
@@ -131,6 +153,8 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     public let dispatchPolicy: String
     public let humanApprovalRequired: Bool
     public let mandate: String
+    public let budget: NeoBudgetState?
+    public let threads: [NeoThreadState]?
     public let agents: [NeoAgentStatus]
     public let tasks: [NeoTaskStatusRow]
     public let events: [NeoEvent]

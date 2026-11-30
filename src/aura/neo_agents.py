@@ -53,6 +53,29 @@ class NeoTask:
     dependencies: list[str] = field(default_factory=list)
     status: str = "queued"
     detail: str = ""
+    thread_id: str | None = None
+
+
+@dataclass
+class NeoSubagentThread:
+    """A governed execution identity for a future Neo subagent.
+
+    Phase 1 keeps execution single-threaded: this records the identity, scope, lifecycle, and
+    shared budget that a later runner will use. It is deliberately not an executable permission.
+    """
+
+    id: str
+    parent_id: str | None
+    agent_name: str
+    engine: str
+    tool_scope: tuple[str, ...]
+    budget_limit_usd: float
+    budget_used_usd: float = 0.0
+    turns: int = 0
+    status: str = "idle"
+    detail: str = ""
+    created_at: str = ""
+    updated_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -62,6 +85,7 @@ class NeoEvent:
     assigned_agent: str
     timestamp: str
     details: str = ""
+    thread_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -132,25 +156,94 @@ class NeoGraphError(ValueError):
 class NeoOrchestration:
     """A bounded, sequential task graph overlay for one HOL session."""
 
-    def __init__(self) -> None:
+    def __init__(self, session_budget_usd: float = 2.0) -> None:
         self.tasks: list[NeoTask] = []
         self.events: list[NeoEvent] = []
+        self.threads: list[NeoSubagentThread] = []
+        self.session_budget_limit_usd = max(float(session_budget_usd), 0.0)
+        self.session_budget_used_usd = 0.0
         self._counter = 0
+        self._thread_counter = 0
+        self._active_thread_id: str | None = None
 
     def _now(self) -> str:
         return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    def _task(self, description: str, agent: str, *, prefix: str, dependencies: list[str] | None = None) -> NeoTask:
+    def _task(self, description: str, agent: str, *, prefix: str, dependencies: list[str] | None = None,
+              thread_id: str | None = None) -> NeoTask:
         if agent not in ROLE_BY_NAME:
             raise NeoGraphError(f"Unknown Neo agent role: {agent}.")
         self._counter += 1
-        task = NeoTask(f"{prefix}-{self._counter:03d}", description[:500], agent, dependencies or [])
+        task = NeoTask(f"{prefix}-{self._counter:03d}", description[:500], agent, dependencies or [],
+                       thread_id=thread_id if thread_id is not None else self._active_thread_id)
         self.tasks.append(task)
         self._validate()
         return task
 
     def _emit(self, event_type: str, task: NeoTask, details: str = "") -> None:
-        self.events.append(NeoEvent(event_type, task.id, task.assigned_agent, self._now(), details[:500]))
+        self.events.append(NeoEvent(event_type, task.id, task.assigned_agent, self._now(), details[:500], task.thread_id))
+
+    def _emit_thread(self, event_type: str, thread: NeoSubagentThread, details: str = "") -> None:
+        self.events.append(NeoEvent(event_type, "", thread.agent_name, self._now(), details[:500], thread.id))
+
+    def spawn_thread(self, agent: str, engine: str, tool_scope: tuple[str, ...] = (),
+                     parent_id: str | None = None, budget_limit_usd: float | None = None) -> NeoSubagentThread:
+        """Create a bounded logical thread; no model or process is started by this method."""
+        if agent not in ROLE_BY_NAME:
+            raise NeoGraphError(f"Unknown Neo agent role: {agent}.")
+        if parent_id is not None and not any(thread.id == parent_id for thread in self.threads):
+            raise NeoGraphError(f"Unknown Neo parent thread: {parent_id}.")
+        self._thread_counter += 1
+        now = self._now()
+        thread = NeoSubagentThread(
+            id=f"thread-{self._thread_counter:03d}", parent_id=parent_id, agent_name=agent, engine=engine,
+            tool_scope=tuple(tool_scope), budget_limit_usd=(self.session_budget_limit_usd if budget_limit_usd is None
+                                                            else max(float(budget_limit_usd), 0.0)),
+            created_at=now, updated_at=now,
+        )
+        self.threads.append(thread)
+        self._emit_thread("thread_created", thread, "logical thread created; execution remains single-threaded")
+        return thread
+
+    def _thread(self, thread_id: str) -> NeoSubagentThread:
+        try:
+            return next(thread for thread in self.threads if thread.id == thread_id)
+        except StopIteration as error:
+            raise NeoGraphError(f"Unknown Neo thread: {thread_id}.") from error
+
+    def _ensure_thread(self, thread_id: str | None = None) -> NeoSubagentThread:
+        if thread_id is not None:
+            return self._thread(thread_id)
+        if self._active_thread_id is not None:
+            return self._thread(self._active_thread_id)
+        thread = self.spawn_thread("Neo", "logical", ("read", "write-review", "human-approval"))
+        self._active_thread_id = thread.id
+        return thread
+
+    def begin_thread_turn(self, thread_id: str, message_length: int) -> None:
+        thread = self._thread(thread_id)
+        if self.session_budget_used_usd >= self.session_budget_limit_usd > 0:
+            thread.status, thread.detail = "blocked", "shared session budget exhausted"
+            thread.updated_at = self._now()
+            self._emit_thread("thread_status_blocked", thread, thread.detail)
+            raise NeoGraphError("Neo's shared session budget is exhausted.")
+        if thread.status in {"stopped", "blocked"}:
+            raise NeoGraphError(f"Neo thread {thread.id} is {thread.status} and cannot receive a turn.")
+        thread.status, thread.turns, thread.detail = "running", thread.turns + 1, f"received {message_length} characters"
+        thread.updated_at = self._now()
+        self._active_thread_id = thread.id
+        self._emit_thread("thread_status_running", thread, thread.detail)
+        self._emit_thread("thread_message_sent", thread, "message dispatched to the selected engine")
+
+    def finish_thread_turn(self, thread_id: str, detail: str, cost_usd: float = 0.0) -> None:
+        thread = self._thread(thread_id)
+        cost = max(float(cost_usd), 0.0)
+        self.session_budget_used_usd += cost
+        thread.budget_used_usd += cost
+        thread.status, thread.detail = "idle", detail[:500]
+        thread.updated_at = self._now()
+        self._emit_thread("thread_message_received", thread, "engine result received")
+        self._emit_thread("thread_status_idle", thread, thread.detail)
 
     def _validate(self) -> None:
         ids = {task.id for task in self.tasks}
@@ -194,7 +287,9 @@ class NeoOrchestration:
             self._emit("completed", task, detail)
             previous = task.id
 
-    def begin_request(self, message: str, *, reviewer: bool = False) -> NeoTask:
+    def begin_request(self, message: str, *, reviewer: bool = False, thread_id: str | None = None) -> NeoTask:
+        thread = self._ensure_thread(thread_id)
+        self.begin_thread_turn(thread.id, len(message))
         if reviewer:
             envelope = ReviewEnvelope.from_forwarded_message(message)
             return self.accept_review_envelope(envelope)
@@ -204,7 +299,7 @@ class NeoOrchestration:
             "Review forwarded context" if reviewer else "Coordinate HOL Lead request",
             agent,
             prefix=prefix,
-            dependencies=[self.tasks[-1].id] if self.tasks else None,
+            dependencies=[self.tasks[-1].id] if self.tasks else None, thread_id=thread.id,
         )
         task.status = "active"
         task.detail = "using the single approved Developer engine"
@@ -257,15 +352,22 @@ class NeoOrchestration:
         self._emit("dispatched", lead, lead.detail)
         return lead
 
-    def complete(self, task: NeoTask, detail: str) -> None:
+    def complete(self, task: NeoTask, detail: str, cost_usd: float = 0.0) -> None:
         task.status, task.detail = "completed", detail[:500]
         self._emit("completed", task, task.detail)
+        if task.thread_id is not None:
+            self.finish_thread_turn(task.thread_id, detail, cost_usd)
 
     def stop_active(self, detail: str) -> None:
         for task in self.tasks:
             if task.status == "active":
                 task.status, task.detail = "stopped", detail[:500]
                 self._emit("stopped", task, task.detail)
+        for thread in self.threads:
+            if thread.status == "running":
+                thread.status, thread.detail = "stopped", detail[:500]
+                thread.updated_at = self._now()
+                self._emit_thread("thread_status_terminated", thread, thread.detail)
 
     def review_changes(self, count: int, allowed: int) -> None:
         trinity = self._task("Present pending file changes for human review", "Trinity", prefix="review",
@@ -281,6 +383,11 @@ class NeoOrchestration:
         latest: dict[str, NeoTask] = {}
         for task in self.tasks:
             latest[task.assigned_agent] = task
+        threads = []
+        for thread in self.threads[-40:]:
+            row = asdict(thread)
+            row["tool_scope"] = list(thread.tool_scope)
+            threads.append(row)
         agents = []
         for role in ROLES:
             task = latest.get(role.name)
@@ -298,6 +405,12 @@ class NeoOrchestration:
             "dispatch_policy": "sequential",
             "human_approval_required": True,
             "mandate": SHARED_MANDATE,
+            "budget": {
+                "limit_usd": round(self.session_budget_limit_usd, 4),
+                "used_usd": round(self.session_budget_used_usd, 4),
+                "remaining_usd": round(max(self.session_budget_limit_usd - self.session_budget_used_usd, 0.0), 4),
+            },
+            "threads": threads,
             "agents": agents,
             "tasks": [asdict(task) for task in self.tasks[-40:]],
             "events": [asdict(event) for event in self.events[-80:]],

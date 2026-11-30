@@ -348,6 +348,12 @@ public struct HOLTerminalView: View {
                     Text("Roles are governed UI labels, not permissions. One isolated Developer engine runs tasks sequentially; no role can self-authorize.")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.78))
+                    if let budget = neo.budget {
+                        let budgetText = String(format: "$%.2f / $%.2f", budget.usedUsd, budget.limitUsd)
+                        Text("Shared session budget · \(budgetText) · \(neo.threads?.count ?? 0) governed thread(s)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.white.opacity(0.65))
+                    }
                     if let handoff = neo.tasks.last(where: { $0.id.hasPrefix("handoff-") }) {
                         Label("Reviewer → Lead handoff · human-forwarded", systemImage: "arrow.right.circle")
                             .font(.caption.weight(.semibold))
@@ -401,6 +407,24 @@ public struct HOLTerminalView: View {
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.white.opacity(0.72))
                                 .lineLimit(2)
+                        }
+                    }
+                    if let threads = neo.threads, !threads.isEmpty {
+                        Divider().overlay(.white.opacity(0.15))
+                        Text("Agent threads · lifecycle foundation").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.78))
+                        ForEach(threads) { thread in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text(thread.agentName).font(.caption2.weight(.semibold))
+                                    Text(thread.id).font(.caption2.monospaced()).foregroundStyle(.white.opacity(0.55))
+                                    Spacer()
+                                    Text(thread.status.capitalized).font(.caption2.weight(.semibold))
+                                }
+                                Text("\(thread.engine) · \(thread.turns) turn(s) · \(thread.toolScope.joined(separator: ", "))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.62))
+                                    .lineLimit(2)
+                            }
                         }
                     }
                 }
