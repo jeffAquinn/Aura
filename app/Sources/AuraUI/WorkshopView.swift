@@ -76,6 +76,10 @@ struct WorkshopSidebar: View {
                 })
     }
 
+    private var installedSkills: [SkillInfo] {
+        store.skills.filter { $0.status == "approved" }
+    }
+
     var body: some View {
         List(selection: selection) {
             if !store.recovery.isEmpty {
@@ -98,9 +102,14 @@ struct WorkshopSidebar: View {
                 ForEach(store.visibleTasks) { task in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(task.skill).font(.body.weight(.medium))
+                            Text(task.kind == "skill_edit" ? "Edited: \(task.skill)" : task.skill)
+                                .font(.body.weight(.medium))
                             Text(task.isRunning ? (task.phase ?? task.message) : stageLabel(task))
                                 .font(.caption).foregroundStyle(.secondary)
+                            if task.kind == "skill_edit" {
+                                Text("Installed copy changed; candidate is in the Governor audit")
+                                    .font(.caption2).foregroundStyle(.orange).lineLimit(2)
+                            }
                             if task.isRunning, let progress = task.progress {
                                 ProgressView(value: Double(progress), total: 100).controlSize(.small)
                             }
@@ -128,8 +137,8 @@ struct WorkshopSidebar: View {
                 }
             }
             Section("Installed skills") {
-                if store.skills.isEmpty { Text("None").foregroundStyle(.secondary) }
-                ForEach(store.skills) { skill in
+                if installedSkills.isEmpty { Text("None").foregroundStyle(.secondary) }
+                ForEach(installedSkills) { skill in
                     if let flag = skill.flag {
                         HStack {
                             Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.red)

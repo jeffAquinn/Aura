@@ -59,11 +59,14 @@ from aura.middleware import (
     REJECTION_NOTE,
     CapabilitySelection,
     DenialMiddleware,
+    FilesystemReviewBudget,
+    FilesystemReviewLimitMiddleware,
     PlanStepMiddleware,
     ProviderThinkingSanitizer,
     RecursionCircuitBreaker,
     RecursionMiddleware,
     ToolStatusMiddleware,
+    filesystem_call_limit,
 )
 from aura.persona import MEMORY_PROMPT, system_prompt
 from aura.tools.plans import card as plan_card
@@ -471,6 +474,9 @@ class Aura:
         # This guard is reset only for a new user turn. It survives an approval/resume within that
         # turn so an agent cannot evade the retry limit by splitting the same failed work in two.
         self._circuit_breaker = RecursionCircuitBreaker()
+        # Filesystem exploration has its own model-window-aware budget. It is reset only for a
+        # new user turn and survives approval/resume, just like the recursion breaker.
+        self._filesystem_budget = FilesystemReviewBudget()
         vault = self.toolbox.vault
         identity = self.toolbox.identity
 
@@ -480,10 +486,17 @@ class Aura:
             # a stale date. Date only, not time: the prompt prefix stays stable between turns,
             # so the server's prompt cache stays warm.
             # The persona is re-read every turn, so an approved change applies on the next reply.
+            review_limit = filesystem_call_limit(self._budget)
             return system_prompt(
                 date.today(), engine_name(self.active_model), vault.root, identity.load(), SOUL_DIRECTIVE,
                 project_sandbox=self.settings.project_sandbox_dir,
-            ) + "\n\n" + self._live_skill_context()
+            ) + "\n\n" + self._live_skill_context() + (
+                "\n\nReview limit for this turn: this model has a "
+                f"{self._budget:,}-token context window, so filesystem tools are limited to "
+                f"{review_limit} operations. Prefer targeted searches and relevant reads. "
+                "When Aura reports that the review limit is reached, summarize the evidence "
+                "already gathered and continue in a new turn only with a narrower target."
+            )
 
         def describe(tool_call: dict, state: Any, runtime: Any) -> str:
             args = tool_call["args"]
@@ -595,7 +608,10 @@ class Aura:
                     # Short-term memory compaction: when the history nears the server's context
                     # window, older turns are folded into a summary instead of silently falling off.
                     self._summarization,
-                    ToolCallLimitMiddleware(run_limit=TOOL_CALLS_PER_TURN),
+                    # Stop the graph at the hard ceiling. "continue" would return an error to the
+                    # model and let a looping model keep trying different paths.
+                    ToolCallLimitMiddleware(run_limit=TOOL_CALLS_PER_TURN, exit_behavior="end"),
+                    FilesystemReviewLimitMiddleware(self._filesystem_budget, self.toolbox.audit),
                     ToolStatusMiddleware(self.toolbox.masker, self._circuit_breaker, self.toolbox.audit),
                     # Which schemas the model sees this turn. Inside the status line and circuit breaker,
                     # so a refused call still counts towards the recursion halt, as before.
@@ -1156,6 +1172,10 @@ class Aura:
         self.turn_id = turn_id
         self.origin, self.reply_to = origin, reply_to
         self._circuit_breaker.reset()
+        self._filesystem_budget.begin(
+            self._budget,
+            f"{self.active_model.provider}:{self.active_model.model}",
+        )
         self._settle()  # the last turn was stopped mid-way: give its open tool calls a result
         self._turn_notices: set[str] = set()  # each notice is said once per turn
         self._select_turn_tools(text, developer)

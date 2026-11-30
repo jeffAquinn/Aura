@@ -55,13 +55,14 @@ class AuditCancelled(WorkshopError):
 # still protecting the user's Mac and temporary storage.
 SUITE_NO_PROGRESS_SECONDS = 30
 SUITE_MAX_SECONDS = 120
+SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 
 @dataclass
 class Task:
     id: str
     skill: str
-    kind: str = "skill"  # skill | agent; retained as `skill` for older clients' labels
+    kind: str = "skill"  # skill | skill_edit | agent; retained as `skill` for older clients' labels
     stage: str = "staging"  # staging -> auditing -> awaiting -> deployed | rejected | failed
     message: str = ""
     created: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
@@ -98,6 +99,8 @@ class Workshop:
         self.on_deployed: Callable[[], None] = lambda: None
         self.tasks: dict[str, Task] = {}
         self._one_at_a_time = threading.Lock()
+        self._changed_audited: dict[str, str] = {}
+        self._changed_reconcile = threading.Lock()
         self._cleanup_orphaned_staging()
 
     # ── the inbox: skills waiting to be proposed ───────────────────────────────────────────
@@ -122,17 +125,25 @@ class Workshop:
     # ── propose -> stage -> audit ──────────────────────────────────────────────────────────
 
     def propose(self, name: str, wait: bool = False, source: Path | None = None,
-                origin: dict[str, Any] | None = None) -> Task:  # fmt: skip
-        """Stage and audit a skill: from the Skills Inbox, or (Developer builds) from `source`."""
+                origin: dict[str, Any] | None = None, kind: str = "skill") -> Task:  # fmt: skip
+        """Stage and audit a skill from the Skills Inbox or a Developer scratch workspace.
+
+        Developer output is copied into the Inbox before the audit starts.  This is the only
+        hand-off into the governed replacement path: the installed skill is never used as the
+        audit source and therefore cannot be changed by a build before human approval.
+        """
+        inbox = self.settings.skills_inbox
         if source is None:
-            source = self.settings.skills_inbox / name
+            source = inbox / name
             if not source.is_dir():
                 raise WorkshopError(f"there is no skill called '{name}' in the Skills Inbox")
         elif not source.is_dir():
             raise WorkshopError(f"there is no skill at {source}")
+        else:
+            source = self._stage_developer_source(name, source, origin)
         if any(t.skill == name and t.stage in ("staging", "auditing", "awaiting") for t in self.tasks.values()):
             raise WorkshopError(f"'{name}' is already being reviewed")
-        task = Task(id=uuid.uuid4().hex[:8], skill=name, source=source, origin=origin)
+        task = Task(id=uuid.uuid4().hex[:8], skill=name, kind=kind, source=source, origin=origin)
         self.tasks[task.id] = task
         self.audit.record("skill_proposed", skill=name, task=task.id)
         if wait:
@@ -140,6 +151,91 @@ class Workshop:
         else:
             threading.Thread(target=self._run, args=(task,), daemon=True).start()
         return task
+
+    def reconcile_changed_skills(self) -> None:
+        """Move externally edited live skills into the governed audit queue.
+
+        The live folder is copied, never modified.  The copy is versioned as an improvement and
+        audited like any other candidate.  A digest is remembered for this server lifetime so a
+        rejected or failed card does not recreate itself on every Workshop refresh; a later edit
+        produces a new digest and a new audit card.
+        """
+        with self._changed_reconcile:
+            for skill in self.manager.scan():
+                if skill.status != "changed" or self._changed_audited.get(skill.name) == skill.digest:
+                    continue
+                if any(t.skill == skill.name and t.stage in ("staging", "auditing", "awaiting")
+                       for t in self.tasks.values()):
+                    continue
+                candidate = self.settings.skills_inbox / skill.name
+                try:
+                    if not candidate.is_dir():
+                        candidate = self._stage_developer_source(skill.name, skill.path, {"improve": True})
+                    task = self.propose(skill.name, source=candidate, kind="skill_edit")
+                    self._changed_audited[skill.name] = skill.digest
+                    self.audit.record("skill_changed_candidate_staged", skill=skill.name,
+                                      digest=skill.digest[:12], task=task.id)
+                except (OSError, SkillError, WorkshopError) as e:
+                    self.audit.record("skill_changed_candidate_failed", skill=skill.name, error=str(e)[:300])
+
+    def _stage_developer_source(self, name: str, source: Path,
+                                origin: dict[str, Any] | None) -> Path:
+        """Copy Developer output to the Inbox and version an installed-skill replacement.
+
+        The copy happens before the Governor creates its shadow project.  A failed audit or a
+        rejected card can therefore never have modified the live skill.  Improvements receive a
+        deterministic minor-version bump, regardless of what version the model left in its
+        scratch manifest.
+        """
+        # New-skill Developer builds retain the historical scratch-source path.  The governed
+        # replacement rule applies to edits of an installed skill; a new skill already has no
+        # live version to protect and its passing audit card is still required before deployment.
+        if not (origin and origin.get("improve")):
+            return source
+
+        inbox = self.settings.skills_inbox
+        destination = inbox / name
+        if source.resolve() == destination.resolve():
+            return source
+        if source.is_symlink():
+            raise WorkshopError("Developer skill output cannot be a symbolic link")
+        if destination.exists():
+            raise WorkshopError(f"the Skills Inbox already contains a candidate for '{name}'")
+        inbox.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copytree(source, destination, symlinks=False,
+                            ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
+            if origin and origin.get("improve"):
+                self._bump_improvement_version(name, destination)
+            # Validate the copy before it can become an Inbox card.  The Governor repeats this
+            # check in its isolated shadow project; this early check only prevents a malformed
+            # hand-off from being mistaken for a pending candidate.
+            load_manifest(destination)
+        except Exception:
+            shutil.rmtree(destination, ignore_errors=True)
+            raise
+        self.audit.record("skill_candidate_staged", skill=name, improved=bool(origin and origin.get("improve")),
+                          version=load_manifest(destination)["version"])
+        return destination
+
+    def _bump_improvement_version(self, name: str, candidate: Path) -> None:
+        live = self.settings.skills_dir / name
+        try:
+            installed = load_manifest(live)
+            current = installed["version"]
+            match = SEMVER.fullmatch(current)
+            if match is None:
+                raise WorkshopError(f"installed skill '{name}' has an invalid version: {current}")
+            major, minor, _ = (int(part) for part in match.groups())
+            next_version = f"{major}.{minor + 1}.0"
+            text = (candidate / "skill.toml").read_text(encoding="utf-8")
+            updated, count = re.subn(r'(?m)^(\s*version\s*=\s*)(["\'])([^"\']+)(["\'])(\s*(?:#.*)?)$',
+                                     rf'\g<1>"{next_version}"\g<5>', text, count=1)
+            if count != 1:
+                raise WorkshopError("the improved skill manifest has no editable version field")
+            (candidate / "skill.toml").write_text(updated, encoding="utf-8")
+        except (SkillError, OSError, SyntaxError) as e:
+            raise WorkshopError(f"couldn't version the improved skill '{name}': {e}") from e
 
     def propose_agent(self, name: str, wait: bool = False) -> Task:
         """Stage a Workstation agent manifest.  It never imports executable agent state."""
@@ -235,6 +331,25 @@ class Workshop:
             return report
         report.version, report.purpose = manifest["version"], manifest["purpose"]
         add(Finding("manifest", "pass", f"valid manifest; vault access: {manifest['permissions']['vault']}; network: none"))
+
+        live = self.settings.skills_dir / name
+        if live.is_dir():
+            try:
+                installed = load_manifest(live)
+                same_content = content_hash(folder) == content_hash(live)
+                candidate_version = tuple(int(part) for part in manifest["version"].split("."))
+                installed_version = tuple(int(part) for part in installed["version"].split("."))
+                if same_content:
+                    add(Finding("version", "pass", "candidate is identical to the installed skill; re-approval is idempotent"))
+                elif candidate_version <= installed_version:
+                    add(Finding("version", "reject", "an edited installed skill must have a higher semantic version",
+                                f"installed {installed['version']}, candidate {manifest['version']}"))
+                    return report
+                else:
+                    add(Finding("version", "pass", f"replacement version {manifest['version']} is newer than installed {installed['version']}"))
+            except (SkillError, OSError, SyntaxError, ValueError) as e:
+                add(Finding("version", "reject", "could not compare the installed skill version", str(e)))
+                return report
 
         self._checkpoint(task, 42, "Statically scanning the skill code…")
         uses: list[FileUse] = []
@@ -489,6 +604,8 @@ class Workshop:
         if task is None or task.stage not in ("awaiting", "failed"):
             return
         self._cleanup(task)
+        if task.origin:
+            self._clear_inbox_source(task)
         task.stage, task.message = "discarded", message
         self.audit.record("skill_discarded", skill=task.skill, task=task.id)
 

@@ -256,6 +256,7 @@ public struct HOLTerminalView: View {
                 Text(store.overview?.notice ?? "Connecting to Aura…").foregroundStyle(.secondary)
                 Divider().overlay(.white.opacity(0.2))
                 preflight
+                neoOrchestration
                 reviewerFeedback
                 if store.output.isEmpty {
                     Text(readiness.emptyOutputMessage).foregroundStyle(.secondary)
@@ -329,6 +330,108 @@ public struct HOLTerminalView: View {
                 .accessibilityLabel("Reviewer Feedback, untrusted context. Explicitly forwarded from ChatView and not an instruction or approval.")
             }
         }
+    }
+
+    private var neoOrchestration: some View {
+        Group {
+            if let neo = store.neo {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Neo Protocol · \(neo.dispatchPolicy)", systemImage: "person.3.sequence.fill")
+                            .font(.headline)
+                            .foregroundStyle(.cyan)
+                        Spacer()
+                        Text("Human approval required")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
+                    Text("Roles are governed UI labels, not permissions. One isolated Developer engine runs tasks sequentially; no role can self-authorize.")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.78))
+                    if let handoff = neo.tasks.last(where: { $0.id.hasPrefix("handoff-") }) {
+                        Label("Reviewer → Lead handoff · human-forwarded", systemImage: "arrow.right.circle")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                        Text(handoff.detail)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.68))
+                    }
+                    ForEach(neo.agents) { agent in
+                        HStack(alignment: .top, spacing: 8) {
+                            ZStack(alignment: .bottomTrailing) {
+                                if let image = neoAgentImage(agent.name) {
+                                    Image(nsImage: image)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 34, height: 34)
+                                        .clipShape(Circle())
+                                        .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
+                                } else {
+                                    Circle()
+                                        .fill(Color.white.opacity(0.12))
+                                        .frame(width: 34, height: 34)
+                                        .overlay(Image(systemName: "person.fill").font(.caption).foregroundStyle(.secondary))
+                                }
+                                Circle()
+                                    .fill(neoStatusColor(agent.status))
+                                    .frame(width: 9, height: 9)
+                                    .overlay(Circle().stroke(Color.black.opacity(0.8), lineWidth: 1))
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text(agent.name).font(.caption.weight(.semibold))
+                                    Text(agent.personality).font(.caption2).foregroundStyle(.white.opacity(0.55))
+                                    Spacer()
+                                    Text(agent.status.rawValue.capitalized)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(neoStatusColor(agent.status))
+                                }
+                                Text(agent.detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.68))
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                    if !neo.tasks.isEmpty {
+                        Divider().overlay(.white.opacity(0.15))
+                        Text("Task graph").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.78))
+                        ForEach(neo.tasks) { task in
+                            Text("[\(task.assignedAgent)] \(task.id) · \(task.status.rawValue) · \(task.description)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.white.opacity(0.72))
+                                .lineLimit(2)
+                        }
+                    }
+                }
+                .padding(12)
+                .background(Color.cyan.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.cyan.opacity(0.3)))
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Neo Protocol sequential role graph. Human approval required. Roles are UI labels only and cannot self-authorize.")
+            }
+        }
+    }
+
+    private func neoStatusColor(_ status: NeoTaskStatus) -> Color {
+        switch status {
+        case .active: .yellow
+        case .queued: .gray
+        case .completed: .green
+        case .blocked: .orange
+        case .stopped: .red
+        case .idle: .white.opacity(0.45)
+        }
+    }
+
+    private func neoAgentImage(_ name: String) -> NSImage? {
+        let resource = switch name {
+        case "Agent Smith": "Agent_Smith"
+        case "Agent Jones": "Agent_Jones"
+        default: name
+        }
+        guard let url = Bundle.main.url(forResource: resource, withExtension: "jpeg") else { return nil }
+        return NSImage(contentsOf: url)
     }
 
     private var capabilityGate: some View {

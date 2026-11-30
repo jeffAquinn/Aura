@@ -21,7 +21,13 @@ from aura.tools import Toolbox
 from aura import brain
 from aura.brain import ApprovalNeeded, Aura, Event, Status, Text, _LocalPerformanceRecorder, relevant_turn_tools
 from aura.config import Settings
-from aura.middleware import DENIAL, RETRY_LIMIT, ProviderThinkingSanitizer, without_provider_thinking
+from aura.middleware import (
+    DENIAL,
+    RETRY_LIMIT,
+    ProviderThinkingSanitizer,
+    filesystem_call_limit,
+    without_provider_thinking,
+)
 from aura.skills import content_hash
 from aura.tools.web import FALLBACK_NOTICE, Hit, WebSearch
 
@@ -227,6 +233,31 @@ def test_repeated_identical_tool_result_halts_the_turn_after_three_attempts(sett
     # The guard ends the graph before it can ask the model to issue another command.
     assert len(model.agent_calls()) == RETRY_LIMIT
     assert aura.toolbox.audit.entries()[-1]["event"] == "recursion_halted"
+
+
+def test_filesystem_review_budget_stops_varying_path_exploration(settings):
+    limit = filesystem_call_limit(settings.context_tokens)
+    calls = [tool_turn(call("list_vault", path=f"candidate-{i}")) for i in range(limit)]
+    calls.append(tool_turn(call("list_vault", path="candidate-after-limit")))
+    calls.append(AIMessage("This reply must not run after the limit report."))
+    aura, model = make_aura(settings, *calls)
+
+    reply = aura.chat("Review the vault and keep trying every candidate path until it works.")
+
+    assert reply.startswith("HALT: MODEL REVIEW LIMIT REACHED")
+    assert f"after {limit} filesystem operations" in reply
+    assert len(model.agent_calls()) == limit + 1  # one model call produced the blocked next attempt
+    assert aura.toolbox.audit.entries()[-1]["event"] == "model_limit_halted"
+
+
+def test_model_prompt_explains_the_filesystem_limit(settings):
+    aura, model = make_aura(settings, AIMessage("Done."))
+
+    aura.chat("Review one file.")
+
+    prompt = model.agent_calls()[0][0].text
+    assert f"{filesystem_call_limit(settings.context_tokens)} operations" in prompt
+    assert "continue in a new turn only with a narrower target" in prompt
 
 
 # ── Sprint 1 · Robustness: .env configuration flows into the logic ─────────────────────────

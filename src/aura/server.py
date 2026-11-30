@@ -1721,7 +1721,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             except Exception:
                 hol_terminal.stop(terminal["id"])
                 raise
-            return JSONResponse({**prepared, "engine": body.engine, "terminal": terminal})
+            neo = hol_agent.neo_state(terminal["id"]) if body.engine is not None else None
+            return JSONResponse({**prepared, "engine": body.engine, "terminal": terminal, "neo": neo})
         except (HolError, HolTerminalError, HolAgentError, ValueError) as e:
             return _error(409, str(e))
 
@@ -1745,7 +1746,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             if not hol_terminal.status(terminal_id, 0)["running"]:
                 hol_agent.stop(terminal_id)
                 return _error(409, "This HOL terminal has stopped.")
-            return JSONResponse(hol_agent.send(terminal_id, body.message))
+            result = hol_agent.send(terminal_id, body.message)
+            return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))
 
@@ -1755,7 +1757,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             if not hol_terminal.status(terminal_id, 0)["running"]:
                 hol_agent.stop(terminal_id)
                 return _error(409, "This HOL terminal has stopped.")
-            return JSONResponse(hol_agent.decide(terminal_id, body.allowed))
+            result = hol_agent.decide(terminal_id, body.allowed)
+            return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))
 
@@ -1797,7 +1800,9 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     @app.get("/v1/skills")
     def get_skills() -> dict:
-        return {"installed": [s.public() for s in skills.scan()], "inbox": workshop.inbox()}
+        workshop.reconcile_changed_skills()
+        installed = [s.public() for s in skills.scan() if s.status == "approved"]
+        return {"installed": installed, "inbox": workshop.inbox()}
 
     @app.get("/v1/agents")
     def get_agents() -> dict:
@@ -2186,7 +2191,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             docker = subprocess.run([find_docker(), "info"], capture_output=True, timeout=5).returncode == 0
         except Exception:  # noqa: BLE001
             docker = False
-        installed = skills.scan()
+        installed = [s for s in skills.scan() if s.status == "approved"]
         return {
             "model": aura.settings.model,
             "model_loaded": keeper.loaded(),

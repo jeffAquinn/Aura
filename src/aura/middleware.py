@@ -23,7 +23,30 @@ REJECTION_NOTE = "The user declined this action. Do not retry it unless they ask
 MAX_TOOL_OUTPUT = 24_000  # characters of one tool result the model reads (about 6k tokens)
 RETRY_LIMIT = 3
 RECURSION_MARKER = "aura_recursion_breaker"
+MODEL_LIMIT_MARKER = "aura_model_limit"
 _PROVIDER_THINKING_BLOCKS = {"thinking", "redacted_thinking", "reasoning"}
+
+# A filesystem-heavy review is unusually easy for a local model to turn into a path-by-path
+# exploration loop. The limit follows the active context window: a smaller window gets fewer
+# observations before Aura requires a report, while a larger one gets room for a bounded review.
+FILESYSTEM_TOOLS = frozenset({
+    "list_vault", "read_file", "search_vault", "search_knowledge", "find_clutter",
+    "write_file", "create_folder", "delete_path", "tidy_vault",
+})
+
+
+def filesystem_call_limit(context_budget: int) -> int:
+    """Return the maximum filesystem operations for one model turn.
+
+    This is deliberately a small, explainable policy rather than a model-quality guess. Tool
+    results consume the same context window as the conversation, so the review must yield to a
+    concise evidence report before a small-window model can spend the turn exploring paths.
+    """
+    if context_budget <= 16_384:
+        return 8
+    if context_budget <= 32_768:
+        return 12
+    return 16
 
 
 def bound(text: str, limit: int = MAX_TOOL_OUTPUT) -> str:
@@ -106,6 +129,64 @@ class RecursionCircuitBreaker:
             return CircuitBreak(tool, command, state, tuple(self._attempts[-self.limit:]), self.limit)
 
 
+@dataclass(frozen=True)
+class ModelLimitBreak:
+    """A user-facing stop when filesystem work has used the model's review budget."""
+
+    limit: int
+    context_budget: int
+    model: str
+    attempts: tuple[str, ...]
+
+    @property
+    def message(self) -> str:
+        recent = "\n".join(f"{i}. {attempt}" for i, attempt in enumerate(self.attempts, start=1))
+        return (
+            "HALT: MODEL REVIEW LIMIT REACHED\n\n"
+            f"Aura stopped after {self.limit} filesystem operations for {self.model}. "
+            f"This model has a {self.context_budget:,}-token context window, so continuing to "
+            "explore paths would risk losing the evidence already collected.\n\n"
+            "Recent filesystem operations:\n"
+            f"{recent or '(none)'}\n\n"
+            "No further filesystem calls will run in this turn. Summarize the evidence gathered "
+            "or continue the review in a new turn with a narrower target."
+        )
+
+
+class FilesystemReviewBudget:
+    """Per-turn guard that makes filesystem exploration yield to the active model's limits."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.begin(16_384, "unknown model")
+
+    def begin(self, context_budget: int, model: str) -> None:
+        with self._lock:
+            self.context_budget = context_budget
+            self.model = model
+            self.limit = filesystem_call_limit(context_budget)
+            self._calls = 0
+            self._attempts: list[str] = []
+            self._tripped = False
+
+    def observe(self, tool: str, args: dict[str, Any]) -> ModelLimitBreak | None:
+        """Count a filesystem call, returning a halt before the call beyond the budget runs."""
+        if tool not in FILESYSTEM_TOOLS:
+            return None
+        command_args = _normalise(args)
+        command = f"{tool}({command_args})" if command_args else f"{tool}()"
+        with self._lock:
+            if self._tripped:
+                return None
+            if self._calls < self.limit:
+                self._calls += 1
+                self._attempts.append(command)
+                return None
+            self._tripped = True
+            return ModelLimitBreak(self.limit, self.context_budget, self.model,
+                                   tuple(self._attempts[-5:]))
+
+
 def _is_rejection(m: BaseMessage) -> bool:
     return (
         isinstance(m, ToolMessage)
@@ -175,7 +256,8 @@ class RecursionMiddleware(AgentMiddleware):
         for message in reversed(state["messages"]):
             if not isinstance(message, ToolMessage):
                 break
-            stopped = message.additional_kwargs.get(RECURSION_MARKER)
+            stopped = (message.additional_kwargs.get(RECURSION_MARKER)
+                       or message.additional_kwargs.get(MODEL_LIMIT_MARKER))
             if stopped:
                 # A custom event makes the exact halt report visible to every interface. Jumping
                 # to end prevents another model pass from rationalising its way into a fourth try.
@@ -244,6 +326,37 @@ class PlanStepMiddleware(AgentMiddleware):
                                "private data, so it won't read any.", tool_call_id=request.tool_call["id"],
                                name=name, status="error")  # fmt: skip
         self.started(name)
+        return handler(request)
+
+
+class FilesystemReviewLimitMiddleware(AgentMiddleware):
+    """Stop filesystem exploration once the active model's bounded review budget is used."""
+
+    def __init__(self, budget: FilesystemReviewBudget, audit: Any = None):
+        super().__init__()
+        self.budget = budget
+        self.audit = audit
+
+    def wrap_tool_call(self, request: ToolCallRequest, handler: Callable) -> Any:
+        call = request.tool_call
+        if stopped := self.budget.observe(call["name"], call["args"]):
+            if self.audit:
+                self.audit.record(
+                    "model_limit_halted",
+                    limit=stopped.limit,
+                    context_budget=stopped.context_budget,
+                    model=stopped.model,
+                    tool=call["name"],
+                    attempts=list(stopped.attempts),
+                )
+            result = ToolMessage(
+                stopped.message,
+                tool_call_id=call["id"],
+                name=call["name"],
+                status="error",
+            )
+            result.additional_kwargs[MODEL_LIMIT_MARKER] = stopped.message
+            return result
         return handler(request)
 
 

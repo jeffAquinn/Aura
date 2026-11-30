@@ -26,6 +26,12 @@ sips -s format jpeg -s formatOptions 85 -Z 900 "$ROOT/assets/Welcome.jpeg" --out
 # 480 px wide is enough for its ~80 pt width at 2x; the alpha channel is kept.
 sips -s format png -Z 480 "$ROOT/assets/Header.png" --out "$OUT/Header.png" >/dev/null
 
+# Neo Protocol role portraits. Keep the user-provided source images intact; the HOL Terminal
+# clips them into compact circles at runtime. Missing roles intentionally fall back to a glyph.
+if [ -d "$ROOT/assets/agents" ]; then
+  cp "$ROOT/assets/agents"/*.jpeg "$OUT/"
+fi
+
 # App icon (Finder, permission prompts, Activity Monitor).
 ICONSET="$TMP/AppIcon.iconset"
 mkdir "$ICONSET"

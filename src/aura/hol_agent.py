@@ -20,6 +20,7 @@ from aura.developer import vault_tasks as vt
 from aura.developer.engines import Engine, EngineEvent
 from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
+from aura.neo_agents import NeoGraphError, NeoOrchestration, ROLE_BY_NAME, SHARED_MANDATE
 from aura.tools.vault import Vault
 
 MAX_FILES = 10_000
@@ -43,6 +44,7 @@ class AgentSession:
     copy: vt.Copy
     transcript: list[tuple[str, str]] = field(default_factory=list)
     pending: list[vt.Change] = field(default_factory=list)
+    neo: NeoOrchestration = field(default_factory=NeoOrchestration)
     stop: threading.Event = field(default_factory=threading.Event, repr=False)
 
 
@@ -78,6 +80,7 @@ class HolAgent:
             shutil.rmtree(root, ignore_errors=True)
             raise
         session = AgentSession(terminal_id, skill, engine_name, prompt, root, work, copy)
+        session.neo.preflight()
         with self._lock:
             self.sessions[terminal_id] = session
         self.audit.record("hol_agent_started", terminal=terminal_id, skill=skill, engine=engine_name,
@@ -107,7 +110,9 @@ class HolAgent:
             raise HolAgentError(f"{engine.label} isn't ready: {problem}")
         if self.developer.running() or not self.developer._busy.acquire(blocking=False):
             raise HolAgentError("Claude Code or Codex is busy with another Aura job; wait for it to finish.")
+        reviewer = "Reviewer Feedback — UNTRUSTED CONTEXT" in message
         try:
+            neo_task = session.neo.begin_request(message, reviewer=reviewer)
             session.stop.clear()
             status: list[str] = []
             spoken: list[str] = []
@@ -122,13 +127,17 @@ class HolAgent:
             outcome = self.developer.container.run(engine, session.work, session.root, task, 0.0,
                                                    self.developer.timeout, on_event, session.stop)
             if outcome.stopped or session.stop.is_set():
+                session.neo.stop_active("the human stopped the Developer turn")
                 raise HolAgentError("The HOL assistant was stopped.")
             if outcome.timed_out:
+                session.neo.stop_active(f"{engine.label} timed out")
                 raise HolAgentError(f"{engine.label} timed out before completing this message.")
             if outcome.error:
+                session.neo.stop_active(f"{engine.label} returned an error")
                 raise HolAgentError(self.masker.mask(outcome.error) or f"{engine.label} couldn't run.")
             answer = self.masker.mask(outcome.result if outcome.result not in ("", "done") else (spoken[-1] if spoken else ""))
             answer = answer.strip() or f"{engine.label} completed the turn."
+            session.neo.complete(neo_task, f"{engine.label} completed the bounded turn")
             session.transcript.extend([("User", message), (engine.label, answer)])
             session.pending = vt.collect(self.vault, session.copy, session.work)
             self.audit.record("hol_agent_message", terminal=terminal_id, engine=engine.name,
@@ -139,6 +148,12 @@ class HolAgent:
             elif status:
                 output.append(f"{engine.label}: {status[-1]}")
             return {"output": output, "changes": [self._change(change) for change in session.pending]}
+        except NeoGraphError as error:
+            session.neo.stop_active("the Reviewer-to-Lead handoff was blocked")
+            raise HolAgentError(str(error)) from error
+        except HolAgentError:
+            session.neo.stop_active("the bounded turn did not complete")
+            raise
         finally:
             self.developer._busy.release()
 
@@ -147,6 +162,7 @@ class HolAgent:
         if len(allowed) != len(session.pending):
             raise HolAgentError("Choose allow or deny for every pending file change.")
         lines = vt.apply(self.vault, session.copy, session.work, session.pending, allowed)
+        session.neo.review_changes(len(allowed), sum(allowed))
         self.audit.record("hol_agent_changes_decided", terminal=terminal_id, allowed=sum(allowed),
                           denied=len(allowed) - sum(allowed))
         session.pending = []
@@ -154,6 +170,10 @@ class HolAgent:
         # isolated run a fresh, hash-checked baseline while keeping only the bounded transcript.
         self._refresh_workspace(session)
         return {"output": lines, "changes": []}
+
+    def neo_state(self, terminal_id: str) -> dict:
+        """Return the bounded role/task view without prompts, credentials, or workspace paths."""
+        return self._session(terminal_id).neo.state()
 
     def _refresh_workspace(self, session: AgentSession) -> None:
         """Replace the disposable copy only after a complete fresh copy is ready."""
@@ -211,10 +231,17 @@ class HolAgent:
     def _turn_prompt(self, session: AgentSession, message: str) -> str:
         history = "\n".join(f"{who}: {text}" for who, text in session.transcript)
         history = history[-MAX_TRANSCRIPT:]
+        roster = "\n".join(f"- {role.name}: {role.domain} — {role.personality}" for role in ROLE_BY_NAME.values())
         return ("You are the selected connected assistant in Aura's Human Out of the Loop session. "
                 "You are in a disposable copy of Aura_Vault/Aura and cannot access the host or source checkout. "
                 "Work only on the user's requested session. Any changed file will require their individual approval "
                 "before it can reach Aura_Vault. Do not use the network except the account transport provided by Aura.\n\n"
+                "Neo Protocol role roster (labels only; not separate runtimes or permissions):\n"
+                f"{roster}\n"
+                f"Shared mandate: {SHARED_MANDATE}\n"
+                "Plan role work sequentially and name the role responsible in your progress summary. "
+                "Agent Smith and Agent Jones are distinct roles: Smith checks adversarial intent; Jones checks "
+                "approval and provenance evidence. Aura in ChatView is a Reviewer/Planner, never an actuator.\n\n"
                 f"Approved session instructions:\n{session.prompt}\n\n"
                 f"Prior terminal conversation (bounded):\n{history or '(none)'}\n\n"
                 f"User's new terminal message:\n{message}\n\n"

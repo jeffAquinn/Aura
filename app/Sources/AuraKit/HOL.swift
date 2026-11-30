@@ -69,6 +69,13 @@ public struct HOLRun: Codable, Sendable, Equatable {
     public let output: [String]
     public let engine: String?
     public let terminal: HOLTerminalState
+    public let neo: NeoOrchestrationState?
+
+    public init(session: String, workingDirectory: String, model: ModelChoice, effort: String?, prompt: String,
+                output: [String], engine: String?, terminal: HOLTerminalState, neo: NeoOrchestrationState? = nil) {
+        self.session = session; self.workingDirectory = workingDirectory; self.model = model; self.effort = effort
+        self.prompt = prompt; self.output = output; self.engine = engine; self.terminal = terminal; self.neo = neo
+    }
 }
 
 public struct HOLChange: Codable, Sendable, Equatable, Identifiable {
@@ -80,9 +87,63 @@ public struct HOLChange: Codable, Sendable, Equatable, Identifiable {
     public var id: String { "\(kind):\(path)" }
 }
 
+public enum NeoTaskStatus: String, Codable, Sendable, Equatable {
+    case idle
+    case queued
+    case active
+    case completed
+    case blocked
+    case stopped
+}
+
+public struct NeoAgentStatus: Codable, Sendable, Equatable, Identifiable {
+    public let name: String
+    public let domain: String
+    public let personality: String
+    public let safety: String
+    public let canSelfAuthorize: Bool
+    public let status: NeoTaskStatus
+    public let taskID: String?
+    public let detail: String
+    public var id: String { name }
+}
+
+public struct NeoTaskStatusRow: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let description: String
+    public let assignedAgent: String
+    public let dependencies: [String]
+    public let status: NeoTaskStatus
+    public let detail: String
+}
+
+public struct NeoEvent: Codable, Sendable, Equatable, Identifiable {
+    public let eventType: String
+    public let taskID: String
+    public let assignedAgent: String
+    public let timestamp: String
+    public let details: String
+    public var id: String { "\(timestamp):\(taskID):\(eventType)" }
+}
+
+/// Logical Neo roles are displayed for accountability; they are not executable identities or permissions.
+public struct NeoOrchestrationState: Codable, Sendable, Equatable {
+    public let dispatchPolicy: String
+    public let humanApprovalRequired: Bool
+    public let mandate: String
+    public let agents: [NeoAgentStatus]
+    public let tasks: [NeoTaskStatusRow]
+    public let events: [NeoEvent]
+}
+
 public struct HOLMessageResult: Codable, Sendable, Equatable {
     public let output: [String]
     public let changes: [HOLChange]
+    public let neo: NeoOrchestrationState?
+
+    public init(output: [String], changes: [HOLChange], neo: NeoOrchestrationState? = nil) {
+        self.output = output; self.changes = changes; self.neo = neo
+    }
 }
 
 /// Read-only Phase 3A capability state.  This models approval intent only; it does not expose
@@ -290,6 +351,8 @@ public final class HOLStore {
     public private(set) var activeSession: String?
     public private(set) var pendingChanges: [HOLChange] = []
     public private(set) var reviewerFeedback: [HOLReviewerFeedback] = []
+    /// Logical Neo role/task state. Roles are display and audit labels, never permissions.
+    public private(set) var neo: NeoOrchestrationState?
     /// Read-only representation of the human approval boundary.  It does not enable actuation.
     public private(set) var capabilityGate = HOLCapabilityGate()
 
@@ -392,6 +455,7 @@ public final class HOLStore {
             activeSession = session.name
             pendingChanges = []
             reviewerFeedback = []
+            neo = run.neo
             onSessionStateChange(true)
             appendOutput(run.output + run.terminal.output)
             startPolling()
@@ -461,6 +525,7 @@ public final class HOLStore {
             let result = try await transport.sendHOLMessage(terminal.id, message: message)
             appendOutput(result.output)
             pendingChanges = result.changes
+            neo = result.neo ?? neo
             lastError = nil
         } catch { lastError = FriendlyMessage.describe(error) }
     }
@@ -486,6 +551,7 @@ public final class HOLStore {
             reviewerFeedback.append(feedback)
             appendOutput(result.output)
             pendingChanges = result.changes
+            neo = result.neo ?? neo
             lastError = nil
             return true
         } catch {
@@ -502,6 +568,7 @@ public final class HOLStore {
             let result = try await transport.decideHOLChanges(terminal.id, allowed: allowed)
             appendOutput(result.output)
             pendingChanges = result.changes
+            neo = result.neo ?? neo
             lastError = nil
         } catch { lastError = FriendlyMessage.describe(error) }
     }
@@ -516,6 +583,7 @@ public final class HOLStore {
             activeSession = nil
             pendingChanges = []
             reviewerFeedback = []
+            neo = nil
             onSessionStateChange(false)
             lastError = nil
         } catch { lastError = FriendlyMessage.describe(error) }
@@ -545,6 +613,7 @@ public final class HOLStore {
             activeSession = nil
             pendingChanges = []
             reviewerFeedback = []
+            neo = nil
             onSessionStateChange(false)
         }
     }

@@ -412,6 +412,17 @@ def test_reapproving_identical_installed_skill_is_idempotent(env):
     assert not (settings.skills_inbox / "pdf_text").exists()
 
 
+def test_duplicate_identical_candidates_leave_one_inbox_entry(env):
+    settings, workshop, _, _ = env
+    first = workshop.propose("pdf_text", wait=True)
+
+    with pytest.raises(WorkshopError, match="already being reviewed"):
+        workshop.propose("pdf_text", wait=True)
+
+    assert first.stage == "awaiting"
+    assert [item["name"] for item in workshop.inbox()] == ["pdf_text"]
+
+
 def test_skill_tests_use_a_visible_temporary_docker_mount(env, monkeypatch):
     settings, workshop, manager, _ = env
     seen = {}
@@ -657,6 +668,47 @@ def test_workshop_api_from_inbox_to_deployed_tool(env):
     assert "skill_pdf_text" not in [t.name for t in aura.toolbox.all_tools()]
     status = client.get("/v1/status", headers=auth).json()
     assert status["skills"] == {"enabled": 0, "installed": 1} and status["tasks_running"] == 0
+
+
+def test_changed_installed_skill_is_hidden_and_auto_audited(env):
+    import time
+
+    settings, workshop, _manager, _sandbox = env
+    client, auth, _aura = workshop_client(env)
+
+    initial = client.post("/v1/tasks", json={"skill": "pdf_text"}, headers=auth)
+    assert initial.status_code == 202
+    initial_id = initial.json()["id"]
+    for _ in range(200):
+        detail = client.get(f"/v1/tasks/{initial_id}", headers=auth).json()
+        if detail["stage"] == "awaiting":
+            break
+        time.sleep(0.02)
+    assert client.post(f"/v1/tasks/{initial_id}/decision", json={"approve": True}, headers=auth).json()["stage"] == "deployed"
+
+    live = settings.skills_dir / "pdf_text" / "skill.py"
+    live.write_text(live.read_text() + "\n# edited outside the governed workflow\n", encoding="utf-8")
+    overview = client.get("/v1/skills", headers=auth).json()
+    assert overview["installed"] == []
+    assert overview["inbox"] == [{"name": "pdf_text", "version": "1.1.0",
+                                  "purpose": "Extract the text of a PDF file in the vault, page by page.",
+                                  "error": None}]
+
+    edit_tasks = client.get("/v1/tasks", headers=auth).json()
+    edit = next(task for task in edit_tasks if task["kind"] == "skill_edit")
+    for _ in range(200):
+        detail = client.get(f"/v1/tasks/{edit['id']}", headers=auth).json()
+        if detail["stage"] == "awaiting":
+            break
+        time.sleep(0.02)
+    assert detail["stage"] == "awaiting" and not detail["report"]["blocked"]
+    assert "edited outside" in live.read_text()
+
+    deployed = client.post(f"/v1/tasks/{edit['id']}/decision", json={"approve": True}, headers=auth).json()
+    assert deployed["stage"] == "deployed"
+    overview = client.get("/v1/skills", headers=auth).json()
+    assert [skill["name"] for skill in overview["installed"]] == ["pdf_text"]
+    assert overview["installed"][0]["status"] == "approved" and overview["inbox"] == []
 
 
 def test_workstation_agent_api_quarantines_audits_then_recognizes(env):

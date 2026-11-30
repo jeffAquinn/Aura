@@ -28,6 +28,7 @@ from aura.developer.engines import ClaudeCode, Codex, Engine, EngineEvent
 from aura.developer.workflow import Developer, DeveloperError, describe_build
 from aura.secrets import SecretError, Secrets
 from aura.server import encode
+from aura.skills import load_manifest
 
 SPEC = """\
 ## Goal
@@ -269,6 +270,7 @@ def test_improving_a_skill_shows_a_real_before_and_after(env):  # noqa: F811
     settings, workshop, _, _ = env
     deployed = workshop.propose("pdf_text", wait=True)
     workshop.decide(deployed.id, approve=True)
+    installed_version = load_manifest(settings.skills_dir / "pdf_text")["version"]
 
     def improve(skill):
         text = (skill / "skill.py").read_text()
@@ -281,6 +283,16 @@ def test_improving_a_skill_shows_a_real_before_and_after(env):  # noqa: F811
     diff = {d["file"]: d for d in workshop.diff(build.task_id)}
     assert diff["skill.py"]["status"] == "modified"
     assert {"left": None, "right": "LIMIT = 50_000", "kind": "added"} in diff["skill.py"]["rows"]
+    # An improvement is an Inbox candidate with a deterministic higher version.  The live
+    # version remains untouched until the human approves the Audit Card.
+    candidate = settings.skills_inbox / "pdf_text"
+    assert candidate.is_dir()
+    assert load_manifest(candidate)["version"] == "1.1.0"
+    assert load_manifest(settings.skills_dir / "pdf_text")["version"] == installed_version
+
+    workshop.decide(build.task_id, approve=True)
+    assert load_manifest(settings.skills_dir / "pdf_text")["version"] == "1.1.0"
+    assert not candidate.exists()
 
 
 def test_bad_requests_are_refused_before_anything_leaves_the_mac(env):  # noqa: F811

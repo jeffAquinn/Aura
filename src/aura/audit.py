@@ -18,7 +18,7 @@ T = TypeVar("T")
 
 # The Observer's kinds (docs/observer.md), decided here, next to the code that names the events,
 # so the app never keeps its own list. tests/test_observer.py runs every recorded name through it.
-ALERTS = {"skill_flagged", "recursion_halted", "skill_rejected", "approval_unrecoverable", "sandbox_cleanup_failed",
+ALERTS = {"skill_flagged", "recursion_halted", "model_limit_halted", "skill_rejected", "approval_unrecoverable", "sandbox_cleanup_failed",
           "path_blocked", "agent_audit_failed", "capabilities_not_published", "hol_agent_vault_drift",
           "continuous_audit_failed", "connection_sign_in_failed"}  # fmt: skip
 VAULT = {"deleted", "trashed", "scratch_swept", "file_written", "folder_created", "generated_file_kept", "project_sandbox_seeded",

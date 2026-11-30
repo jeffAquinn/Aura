@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
@@ -54,6 +55,15 @@ class DeveloperStub:
     def engines_status(self): return [{"name": "codex", "label": "Codex", "problem": self.engine.current_problem}]
 
 
+def reviewer_message(summary: str = "Tighten the implementation review.") -> str:
+    payload = {
+        "type": "reviewer_feedback",
+        "session_id": "aura_session_review",
+        "payload": {"transcript_snippet": "Lead output", "user_annotation": summary},
+    }
+    return "Reviewer Feedback — UNTRUSTED CONTEXT\n" + json.dumps(payload) + "\nEnd Reviewer Feedback."
+
+
 def test_hol_agent_never_writes_until_each_change_is_allowed(settings):
     project = settings.vault_dir / "Aura"
     project.mkdir(parents=True)
@@ -63,12 +73,36 @@ def test_hol_agent_never_writes_until_each_change_is_allowed(settings):
 
     started = agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
     assert "credentials" in "\n".join(started)
+    initial_roles = {row["name"]: row for row in agent.neo_state("terminal")["agents"]}
+    assert initial_roles["Agent Smith"]["status"] == "completed"
+    assert initial_roles["Agent Jones"]["status"] == "completed"
     result = agent.send("terminal", "Change answer.txt.")
     assert result["changes"] and (project / "answer.txt").read_text() == "original"
+    lead = {row["name"]: row for row in agent.neo_state("terminal")["agents"]}["Neo"]
+    assert lead["status"] == "completed" and "Codex" in lead["detail"]
 
     decided = agent.decide("terminal", [True])
     assert "Updated 'Aura/answer.txt'" in decided["output"]
     assert (project / "answer.txt").read_text() == "changed by the isolated assistant"
+    agent.stop("terminal")
+
+
+def test_hol_agent_routes_reviewer_feedback_through_governed_handoff(settings):
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    agent = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
+
+    result = agent.send("terminal", reviewer_message())
+    assert result["changes"]
+    state = agent.neo_state("terminal")
+    assert any(task["assigned_agent"] == "Morpheus" for task in state["tasks"])
+    assert any(task["assigned_agent"] == "Agent Brown" for task in state["tasks"])
+    assert next(row for row in state["agents"] if row["name"] == "Agent Smith")["status"] == "completed"
+    assert next(row for row in state["agents"] if row["name"] == "Agent Jones")["status"] == "completed"
+    assert next(row for row in state["agents"] if row["name"] == "Neo")["status"] == "completed"
     agent.stop("terminal")
 
 
