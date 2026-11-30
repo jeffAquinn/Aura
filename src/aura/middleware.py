@@ -21,6 +21,9 @@ DENIAL = "[Action Denied by User]. I will not perform that action. How else can 
 # What the model reads in place of the declined tool's result (visible in later turns).
 REJECTION_NOTE = "The user declined this action. Do not retry it unless they ask."
 MAX_TOOL_OUTPUT = 24_000  # characters of one tool result the model reads (about 6k tokens)
+REVIEW_EVIDENCE_RATIO = 0.35  # reserve the rest of the window for instructions, history and reply
+MIN_REVIEW_EVIDENCE_TOKENS = 2_048
+MAX_REVIEW_EVIDENCE_TOKENS = 12_000
 RETRY_LIMIT = 3
 RECURSION_MARKER = "aura_recursion_breaker"
 MODEL_LIMIT_MARKER = "aura_model_limit"
@@ -47,6 +50,19 @@ def filesystem_call_limit(context_budget: int) -> int:
     if context_budget <= 32_768:
         return 12
     return 16
+
+
+def filesystem_evidence_limit(context_budget: int) -> int:
+    """Return the token budget available to filesystem evidence in one model turn.
+
+    Counting calls alone is unsafe: a single large document can consume more context than many
+    tiny searches.  This budget is intentionally conservative and leaves room for the system
+    prompt, conversation history, tool schemas and the model's final answer.
+    """
+    return max(
+        MIN_REVIEW_EVIDENCE_TOKENS,
+        min(MAX_REVIEW_EVIDENCE_TOKENS, int(context_budget * REVIEW_EVIDENCE_RATIO)),
+    )
 
 
 def bound(text: str, limit: int = MAX_TOOL_OUTPUT) -> str:
@@ -137,16 +153,29 @@ class ModelLimitBreak:
     context_budget: int
     model: str
     attempts: tuple[str, ...]
+    evidence_limit: int | None = None
+    evidence_used: int = 0
+    reason: str = "operations"
 
     @property
     def message(self) -> str:
         recent = "\n".join(f"{i}. {attempt}" for i, attempt in enumerate(self.attempts, start=1))
+        if self.reason == "evidence":
+            limit_line = (
+                f"Aura stopped after {self.evidence_used:,} estimated evidence tokens for {self.model}. "
+                f"The per-turn evidence budget is {self.evidence_limit:,} tokens inside this model's "
+                f"{self.context_budget:,}-token context window.\n\n"
+            )
+        else:
+            limit_line = (
+                f"Aura stopped after {self.limit} filesystem operations for {self.model}. "
+                f"This model has a {self.context_budget:,}-token context window, so continuing to "
+                "explore paths would risk losing the evidence already collected.\n\n"
+            )
         return (
             "HALT: MODEL REVIEW LIMIT REACHED\n\n"
-            f"Aura stopped after {self.limit} filesystem operations for {self.model}. "
-            f"This model has a {self.context_budget:,}-token context window, so continuing to "
-            "explore paths would risk losing the evidence already collected.\n\n"
-            "Recent filesystem operations:\n"
+            + limit_line
+            + "Recent filesystem operations:\n"
             f"{recent or '(none)'}\n\n"
             "No further filesystem calls will run in this turn. Summarize the evidence gathered "
             "or continue the review in a new turn with a narrower target."
@@ -165,7 +194,10 @@ class FilesystemReviewBudget:
             self.context_budget = context_budget
             self.model = model
             self.limit = filesystem_call_limit(context_budget)
+            self.evidence_limit = filesystem_evidence_limit(context_budget)
             self._calls = 0
+            self._evidence_tokens = 0
+            self._evidence_exhausted = False
             self._attempts: list[str] = []
             self._tripped = False
 
@@ -178,6 +210,17 @@ class FilesystemReviewBudget:
         with self._lock:
             if self._tripped:
                 return None
+            if self._evidence_exhausted:
+                self._tripped = True
+                return ModelLimitBreak(
+                    self.limit,
+                    self.context_budget,
+                    self.model,
+                    tuple(self._attempts[-5:]),
+                    evidence_limit=self.evidence_limit,
+                    evidence_used=self._evidence_tokens,
+                    reason="evidence",
+                )
             if self._calls < self.limit:
                 self._calls += 1
                 self._attempts.append(command)
@@ -185,6 +228,24 @@ class FilesystemReviewBudget:
             self._tripped = True
             return ModelLimitBreak(self.limit, self.context_budget, self.model,
                                    tuple(self._attempts[-5:]))
+
+    def observe_result(self, tool: str, result: ToolMessage) -> None:
+        """Account for a bounded filesystem result before the model sees another tool call.
+
+        The result is already masked and bounded by ``ToolStatusMiddleware``.  We estimate tokens
+        from UTF-8-safe character count; this is deliberately a guard, not billing telemetry.
+        The current result remains available for synthesis.  A subsequent filesystem call receives
+        the explicit halt report once the evidence budget has been exhausted.
+        """
+        if tool not in FILESYSTEM_TOOLS or not isinstance(result, ToolMessage) or not isinstance(result.content, str):
+            return
+        estimated_tokens = (len(result.content) + 3) // 4
+        with self._lock:
+            if self._tripped:
+                return
+            self._evidence_tokens += estimated_tokens
+            if self._evidence_tokens >= self.evidence_limit:
+                self._evidence_exhausted = True
 
 
 def _is_rejection(m: BaseMessage) -> bool:
@@ -348,6 +409,9 @@ class FilesystemReviewLimitMiddleware(AgentMiddleware):
                     model=stopped.model,
                     tool=call["name"],
                     attempts=list(stopped.attempts),
+                    reason=stopped.reason,
+                    evidence_limit=stopped.evidence_limit,
+                    evidence_used=stopped.evidence_used,
                 )
             result = ToolMessage(
                 stopped.message,
@@ -357,7 +421,9 @@ class FilesystemReviewLimitMiddleware(AgentMiddleware):
             )
             result.additional_kwargs[MODEL_LIMIT_MARKER] = stopped.message
             return result
-        return handler(request)
+        result = handler(request)
+        self.budget.observe_result(call["name"], result)
+        return result
 
 
 class ToolStatusMiddleware(AgentMiddleware):

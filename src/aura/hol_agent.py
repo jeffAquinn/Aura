@@ -148,6 +148,8 @@ class HolAgent:
             session.neo.complete(neo_task, f"{engine.label} completed the bounded turn", outcome.cost_usd)
             session.transcript.extend([("User", message), (engine.label, answer)])
             session.pending = vt.collect(self.vault, session.copy, session.work)
+            if session.pending:
+                session.neo.request_file_review(len(session.pending))
             self.audit.record("hol_agent_message", terminal=terminal_id, engine=engine.name,
                               characters=len(message), changes=len(session.pending))
             output = [f"{engine.label}: {answer}"]
@@ -169,6 +171,7 @@ class HolAgent:
         session = self._session(terminal_id)
         if len(allowed) != len(session.pending):
             raise HolAgentError("Choose allow or deny for every pending file change.")
+        session.neo.resolve_file_review(any(allowed))
         lines = vt.apply(self.vault, session.copy, session.work, session.pending, allowed)
         session.neo.review_changes(len(allowed), sum(allowed))
         self.audit.record("hol_agent_changes_decided", terminal=terminal_id, allowed=sum(allowed),

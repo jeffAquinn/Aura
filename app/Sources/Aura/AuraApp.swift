@@ -33,12 +33,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hol.onSessionStateChange = { [weak self] active in
             self?.store.setHOLSessionActive(active)
         }
+        hol.onNeoStateChange = { [weak self] state in
+            self?.store.mirrorHOLNeo(state)
+        }
         hol.onCapabilityEvent = { [weak self] event in
             self?.store.recordHOLCapabilityEvent(event)
         }
         store.onForwardHOLFeedback = { [weak hol] transcript, annotation in
             guard let hol else { return false }
             return await hol.sendReviewFeedback(transcriptSnippet: transcript, annotation: annotation)
+        }
+        store.onDecideHOLTask = { [weak hol] approvalID, approve in
+            guard let hol else { return false }
+            return await hol.decideNeoTask(approvalID: approvalID, approve: approve)
         }
         return hol
     }()
@@ -59,7 +66,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         let avatar = Bundle.main.image(forResource: "Avatar").map { Image(nsImage: $0) }
         let starfield = Bundle.main.image(forResource: "Starfield").map { Image(nsImage: $0) }
-        let welcome = Bundle.main.image(forResource: "Welcome").map { Image(nsImage: $0) }
         let wordmark = Bundle.main.image(forResource: "Header").map { Image(nsImage: $0) }
         // Aura's neural voices (Kokoro, via the local server) or macOS voices, chosen per voice.
         let neural = NeuralSpeechEngine { [weak self] in
@@ -67,7 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return { text, profile in try await transport.speech(text, voice: profile.voice ?? "", speed: profile.speed) }
         }
         store.speech = SpeechController(engine: RoutingSpeechEngine(system: SystemSpeechEngine(), neural: neural))
-        let chat = ChatView(store: store, avatar: avatar, backdrop: starfield, welcome: welcome, wordmark: wordmark, onRestart: { [weak self] in
+        let chat = ChatView(store: store, avatar: avatar, backdrop: starfield,
+                            wordmark: wordmark, onRestart: { [weak self] in
             self?.restartServer()
         }, onOpenHOLTerminal: { [weak self] in
             self?.openHOLTerminal()

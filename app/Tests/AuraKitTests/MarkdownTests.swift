@@ -122,6 +122,15 @@ struct FriendlyMessageTests {
             == "Aura is still working on your last request.")
     }
 
+    @Test func holDiagnosticsAreShownOnlyWhenTheyAreBoundedAndSanitized() {
+        let diagnostic = "HOL preparation failed at developer-start. Refresh the HOL Terminal and choose a ready connected coding model."
+        #expect(FriendlyMessage.describe(AuraClientError.http(status: 409, message: diagnostic)) == diagnostic)
+
+        let raw = "HOL preparation failed at developer-start. /Users/jeff/secrets/token.txt"
+        #expect(FriendlyMessage.describe(AuraClientError.http(status: 409, message: raw))
+            == "Aura is still working on your last request.")
+    }
+
     @Test func nothingTechnicalEverLeaks() {
         let errors: [Error] = [
             AuraClientError.http(status: 500, message: "Traceback (most recent call last)…"),

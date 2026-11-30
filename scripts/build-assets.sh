@@ -1,6 +1,6 @@
 #!/bin/sh
 # Derive Aura's UI assets from assets/Aura.jpeg (the source of truth, never shipped as is).
-#   scripts/build-assets.sh <output-dir>   ->  Avatar.png, Starfield.png, Welcome.jpg, Header.png, AppIcon.icns
+#   scripts/build-assets.sh <output-dir>   ->  Avatar.png, Starfield.png, Welcome.png, Header.png, AppIcon.icns
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$1"
@@ -16,11 +16,11 @@ sips -s format png -c 760 760 --cropOffset 215 1085 "$ROOT/assets/Aura.jpeg" --o
 sips -Z 256 "$TMP/face.png" --out "$OUT/Avatar.png" >/dev/null
 
 # "Aura Starfield" theme: the starfield at the right of the portrait (no face), blurred in-app.
-sips -s format png -c 1536 752 --cropOffset 0 2000 "$ROOT/assets/Aura.jpeg" --out "$TMP/stars.png" >/dev/null
-sips -Z 900 "$TMP/stars.png" --out "$OUT/Starfield.png" >/dev/null
+# Keep the native 752x1536 crop. SwiftUI sizes it to the live window with high interpolation.
+sips -s format png -c 1536 752 --cropOffset 0 2000 "$ROOT/assets/Aura.jpeg" --out "$OUT/Starfield.png" >/dev/null
 
-# Welcome: shown while Aura starts and whenever the conversation is empty (assets/Welcome.jpeg).
-sips -s format jpeg -s formatOptions 85 -Z 900 "$ROOT/assets/Welcome.jpeg" --out "$OUT/Welcome.jpg" >/dev/null
+# Welcome: shared static background, shown while Aura starts and behind the ChatView.
+cp "$ROOT/assets/Welcome.png" "$OUT/Welcome.png"
 
 # Header: Aura's name written in stars, centered at the top of the panel (assets/Header.png).
 # 480 px wide is enough for its ~80 pt width at 2x; the alpha channel is kept.

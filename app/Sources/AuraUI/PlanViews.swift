@@ -176,6 +176,12 @@ struct PlanProgressLine: View {
                     .foregroundStyle(.secondary)
                     .layoutPriority(-1)
             }
+            if plan.total > 0 {
+                ProgressView(value: Double(min(max(plan.done, 0), plan.total)), total: Double(plan.total))
+                    .progressViewStyle(.linear)
+                    .frame(width: 72)
+                    .help("\(Int((Double(plan.done) / Double(plan.total) * 100).rounded()))% complete")
+            }
             Text("\(plan.done) of \(plan.total) done").monospacedDigit().foregroundStyle(.secondary)
             if store.canSend {
                 Button("Continue") { store.continuePlan() }

@@ -67,6 +67,7 @@ from aura.middleware import (
     RecursionMiddleware,
     ToolStatusMiddleware,
     filesystem_call_limit,
+    filesystem_evidence_limit,
 )
 from aura.persona import MEMORY_PROMPT, system_prompt
 from aura.tools.plans import card as plan_card
@@ -487,13 +488,16 @@ class Aura:
             # so the server's prompt cache stays warm.
             # The persona is re-read every turn, so an approved change applies on the next reply.
             review_limit = filesystem_call_limit(self._budget)
+            evidence_limit = filesystem_evidence_limit(self._budget)
             return system_prompt(
                 date.today(), engine_name(self.active_model), vault.root, identity.load(), SOUL_DIRECTIVE,
                 project_sandbox=self.settings.project_sandbox_dir,
             ) + "\n\n" + self._live_skill_context() + (
                 "\n\nReview limit for this turn: this model has a "
                 f"{self._budget:,}-token context window, so filesystem tools are limited to "
-                f"{review_limit} operations. Prefer targeted searches and relevant reads. "
+                f"{review_limit} operations and about {evidence_limit:,} evidence tokens. "
+                "Apply the model_context_guard policy: choose one target, search narrowly, read only "
+                "the relevant excerpts, and summarize evidence before exploring another path. "
                 "When Aura reports that the review limit is reached, summarize the evidence "
                 "already gathered and continue in a new turn only with a narrower target."
             )

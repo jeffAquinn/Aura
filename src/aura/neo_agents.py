@@ -54,6 +54,9 @@ class NeoTask:
     status: str = "queued"
     detail: str = ""
     thread_id: str | None = None
+    requires_human_approval: bool = False
+    approval_state: str = "none"
+    approval_id: str | None = None
 
 
 @dataclass
@@ -378,6 +381,29 @@ class NeoOrchestration:
                            dependencies=[trinity.id])
         jones.status, jones.detail = "completed", f"{allowed} change(s) allowed; decision recorded"
         self._emit("approved", jones, jones.detail)
+
+    def request_file_review(self, count: int) -> NeoTask:
+        """Expose the existing file-change gate as one explicit, human-owned Neo task."""
+        task = self._task("Review pending file changes", "Trinity", prefix="approval",
+                          dependencies=[self.tasks[-1].id] if self.tasks else None)
+        task.status = "active"
+        task.detail = f"{count} file change(s) await explicit human approval"
+        task.requires_human_approval = True
+        task.approval_state = "pending"
+        task.approval_id = f"{task.id}:human"
+        self._emit("approval_requested", task, task.detail)
+        return task
+
+    def resolve_file_review(self, approved: bool) -> None:
+        """Settle the displayed approval record; the existing file gate still applies the edit."""
+        pending = next((task for task in reversed(self.tasks)
+                        if task.approval_state == "pending" and task.requires_human_approval), None)
+        if pending is None:
+            return
+        pending.approval_state = "approved" if approved else "denied"
+        pending.status = "completed" if approved else "blocked"
+        pending.detail = "human approved pending file changes" if approved else "human denied pending file changes"
+        self._emit("approval_decided", pending, pending.detail)
 
     def state(self) -> dict:
         latest: dict[str, NeoTask] = {}

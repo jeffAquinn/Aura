@@ -6,6 +6,7 @@ import SwiftUI
 struct SettingsView: View {
     let store: ChatStore
     @AppStorage(Theme.key) private var theme = Theme.glass.rawValue
+    @AppStorage(Theme.backgroundTransparencyKey) private var backgroundTransparency = Theme.defaultBackgroundTransparency
     @State private var speed = 1.0
     @State private var pitch = 1.0
     @State private var volume = 0.9
@@ -41,6 +42,18 @@ struct SettingsView: View {
                     ForEach(Theme.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
                 }
                 .pickerStyle(.segmented)
+                LabeledContent("Background transparency") {
+                    HStack {
+                        Slider(value: $backgroundTransparency, in: 0...1, step: 0.05)
+                        Text("\(Int(backgroundTransparency * 100))%")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 40, alignment: .trailing)
+                    }
+                }
+                Text("Controls the Welcome image and image-backed themes. Clean Glass keeps its native translucency.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 ChatAppearanceSettings()
             }
             UserProfileSection()
@@ -218,29 +231,25 @@ struct ModelsSection: View {
 /// The chat's font, text size and bubble colors, with a live preview.
 struct ChatAppearanceSettings: View {
     @AppStorage(ChatAppearance.sizeKey) private var fontSize = ChatAppearance.defaultSize
-    @AppStorage(ChatAppearance.styleKey) private var fontStyle = ChatFontStyle.system.rawValue
-    @AppStorage(ChatAppearance.userBubbleKey) private var userBubble = ""
+    @AppStorage(ChatAppearance.styleKey) private var fontStyle = ChatAppearance.defaultFontStyle.rawValue
+    @AppStorage(ChatAppearance.userBubbleKey) private var userBubble = ChatAppearance.defaultUserBubble
     @AppStorage(ChatAppearance.auraBubbleKey) private var auraBubble = ChatAppearance.defaultAura
-    @AppStorage(ChatAppearance.holBubbleKey) private var holBubble = ChatAppearance.defaultAura
-    @AppStorage(ChatAppearance.userTextKey) private var userText = ""
-    @AppStorage(ChatAppearance.auraTextKey) private var auraText = ""
-    @AppStorage(ChatAppearance.holTextKey) private var holText = ""
-    @AppStorage(ChatAppearance.bubbleTransparencyKey) private var bubbleTransparency = 0.0
-    @AppStorage(ChatAppearance.textTransparencyKey) private var textTransparency = 0.0
-    @AppStorage(ChatAppearance.holBubbleTransparencyKey) private var holBubbleTransparency = 0.0
-    @AppStorage(ChatAppearance.holTextTransparencyKey) private var holTextTransparency = 0.0
+    @AppStorage(ChatAppearance.neoBubbleKey) private var neoBubble = ChatAppearance.defaultNeoBubble
+    @AppStorage(ChatAppearance.neoBubbleTransparencyKey) private var neoBubbleTransparency = ChatAppearance.defaultNeoBubbleTransparency
+    @AppStorage(ChatAppearance.userTextKey) private var userText = ChatAppearance.defaultUserText
+    @AppStorage(ChatAppearance.auraTextKey) private var auraText = ChatAppearance.defaultAuraText
+    @AppStorage(ChatAppearance.bubbleTransparencyKey) private var bubbleTransparency = ChatAppearance.defaultBubbleTransparency
+    @AppStorage(ChatAppearance.textTransparencyKey) private var textTransparency = ChatAppearance.defaultTextTransparency
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
-    @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = "small"
-    @AppStorage(ChatAppearance.userBubbleBorderKey) private var userBubbleBorder = ""
-    @AppStorage(ChatAppearance.auraBubbleBorderKey) private var auraBubbleBorder = ""
-    @AppStorage(ChatAppearance.holBubbleBorderKey) private var holBubbleBorder = ""
+    @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = ChatAppearance.defaultAvatarSize
+    @AppStorage(ChatAppearance.userBubbleBorderKey) private var userBubbleBorder = ChatAppearance.defaultUserBubbleBorder
+    @AppStorage(ChatAppearance.auraBubbleBorderKey) private var auraBubbleBorder = ChatAppearance.defaultAuraBubbleBorder
     @AppStorage(ChatAppearance.userAvatarBorderKey) private var userAvatarBorder = ""
     @AppStorage(ChatAppearance.auraAvatarBorderKey) private var auraAvatarBorder = ""
-    @AppStorage(ChatAppearance.userBubbleBorderTransparencyKey) private var userBubbleBorderTransparency = 1.0
-    @AppStorage(ChatAppearance.auraBubbleBorderTransparencyKey) private var auraBubbleBorderTransparency = 1.0
-    @AppStorage(ChatAppearance.holBubbleBorderTransparencyKey) private var holBubbleBorderTransparency = 1.0
-    @AppStorage(ChatAppearance.userAvatarBorderTransparencyKey) private var userAvatarBorderTransparency = 0.55
-    @AppStorage(ChatAppearance.auraAvatarBorderTransparencyKey) private var auraAvatarBorderTransparency = 0.5
+    @AppStorage(ChatAppearance.userBubbleBorderTransparencyKey) private var userBubbleBorderTransparency = ChatAppearance.defaultUserBubbleBorderTransparency
+    @AppStorage(ChatAppearance.auraBubbleBorderTransparencyKey) private var auraBubbleBorderTransparency = ChatAppearance.defaultAuraBubbleBorderTransparency
+    @AppStorage(ChatAppearance.userAvatarBorderTransparencyKey) private var userAvatarBorderTransparency = ChatAppearance.defaultUserAvatarBorderTransparency
+    @AppStorage(ChatAppearance.auraAvatarBorderTransparencyKey) private var auraAvatarBorderTransparency = ChatAppearance.defaultAuraAvatarBorderTransparency
 
     private var text: ChatTextStyle { ChatAppearance.textStyle(size: fontSize, style: fontStyle) }
     private var colors: BubbleColors {
@@ -276,6 +285,22 @@ struct ChatAppearanceSettings: View {
         BubbleColorRow(title: "Aura's bubbles", hex: $auraBubble)
         BubbleColorRow(title: "Your text color", hex: $userText)
         BubbleColorRow(title: "Aura's text color", hex: $auraText)
+        Picker("Neo agent bubbles", selection: $neoBubble) {
+            ForEach(ChatAppearance.neoBubbleSwatches, id: \.name) { swatch in
+                Text(swatch.name).tag(swatch.hex)
+            }
+        }
+        .pickerStyle(.menu)
+        .help("Change only the fills of Neo agent cards in ChatView. HOL Terminal styling is always Matrix-themed.")
+        LabeledContent("Neo agent bubble transparency") {
+            HStack {
+                Slider(value: $neoBubbleTransparency, in: 0...1, step: 0.05)
+                Text("\(Int(neoBubbleTransparency * 100))%")
+                    .monospacedDigit()
+                    .frame(width: 34, alignment: .trailing)
+            }
+        }
+        .help("Controls the background transparency of Neo agent bubbles in ChatView.")
         LabeledContent("Bubble transparency") {
             HStack { Slider(value: $bubbleTransparency, in: 0...1, step: 0.05); Text("\(Int(bubbleTransparency * 100))%").frame(width: 34, alignment: .trailing) }
         }
@@ -288,13 +313,6 @@ struct ChatAppearanceSettings: View {
         BubbleColorRow(title: "Aura's bubble border", hex: $auraBubbleBorder)
         TransparencyRow(title: "Aura's bubble border transparency", value: $auraBubbleBorderTransparency)
         Divider()
-        Text("HOL session bubble").font(.headline)
-        BubbleColorRow(title: "HOL session bubble", hex: $holBubble)
-        BubbleColorRow(title: "HOL session text color", hex: $holText)
-        TransparencyRow(title: "HOL session bubble transparency", value: $holBubbleTransparency)
-        TransparencyRow(title: "HOL session text transparency", value: $holTextTransparency)
-        BubbleColorRow(title: "HOL session bubble border", hex: $holBubbleBorder)
-        TransparencyRow(title: "HOL session bubble border transparency", value: $holBubbleBorderTransparency)
         BubbleColorRow(title: "Your avatar border", hex: $userAvatarBorder)
         TransparencyRow(title: "Your avatar border transparency", value: $userAvatarBorderTransparency)
         BubbleColorRow(title: "Aura's avatar border", hex: $auraAvatarBorder)
@@ -309,29 +327,25 @@ struct ChatAppearanceSettings: View {
             Spacer()
             Button("Reset Chat Appearance") {
                 fontSize = ChatAppearance.defaultSize
-                fontStyle = ChatFontStyle.system.rawValue
-                userBubble = ""
+                fontStyle = ChatAppearance.defaultFontStyle.rawValue
+                userBubble = ChatAppearance.defaultUserBubble
                 auraBubble = ChatAppearance.defaultAura
-                holBubble = ChatAppearance.defaultAura
-                userText = ""
-                auraText = ""
-                holText = ""
-                bubbleTransparency = 0
-                textTransparency = 0
-                holBubbleTransparency = 0
-                holTextTransparency = 0
+                neoBubble = ChatAppearance.defaultNeoBubble
+                neoBubbleTransparency = ChatAppearance.defaultNeoBubbleTransparency
+                userText = ChatAppearance.defaultUserText
+                auraText = ChatAppearance.defaultAuraText
+                bubbleTransparency = ChatAppearance.defaultBubbleTransparency
+                textTransparency = ChatAppearance.defaultTextTransparency
                 textPadding = ChatAppearance.defaultTextPadding
-                avatarSize = "small"
-                userBubbleBorder = ""
-                auraBubbleBorder = ""
-                holBubbleBorder = ""
+                avatarSize = ChatAppearance.defaultAvatarSize
+                userBubbleBorder = ChatAppearance.defaultUserBubbleBorder
+                auraBubbleBorder = ChatAppearance.defaultAuraBubbleBorder
                 userAvatarBorder = ""
                 auraAvatarBorder = ""
-                userBubbleBorderTransparency = 1
-                auraBubbleBorderTransparency = 1
-                holBubbleBorderTransparency = 1
-                userAvatarBorderTransparency = 0.55
-                auraAvatarBorderTransparency = 0.5
+                userBubbleBorderTransparency = ChatAppearance.defaultUserBubbleBorderTransparency
+                auraBubbleBorderTransparency = ChatAppearance.defaultAuraBubbleBorderTransparency
+                userAvatarBorderTransparency = ChatAppearance.defaultUserAvatarBorderTransparency
+                auraAvatarBorderTransparency = ChatAppearance.defaultAuraAvatarBorderTransparency
             }
             .controlSize(.small)
         }
@@ -385,7 +399,7 @@ struct BubblePreview: View {
     let text: ChatTextStyle
     let colors: BubbleColors
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
-    @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = "small"
+    @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = ChatAppearance.defaultAvatarSize
 
     private var avatarDiameter: CGFloat { ChatAppearance.avatarSize(avatarSize) }
 

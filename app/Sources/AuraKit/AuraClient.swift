@@ -36,6 +36,7 @@ public protocol AuraTransport: Sendable {
     func revalidateAgent(_ name: String) async throws -> TaskInfo
     func retireAgent(_ name: String, reason: String) async throws -> AgentInfo
     func toggleSkill(_ name: String, enabled: Bool) async throws
+    func prepareHOLSession(_ name: String) async throws -> HOLSessionCandidate
     func propose(_ skill: String) async throws -> TaskInfo
     func proposeAgent(_ name: String) async throws -> TaskInfo
     func tasks() async throws -> [TaskInfo]
@@ -135,6 +136,7 @@ extension AuraTransport {
     public func revalidateAgent(_ name: String) async throws -> TaskInfo { throw AuraClientError.badResponse }
     public func retireAgent(_ name: String, reason: String) async throws -> AgentInfo { throw AuraClientError.badResponse }
     public func toggleSkill(_ name: String, enabled: Bool) async throws {}
+    public func prepareHOLSession(_ name: String) async throws -> HOLSessionCandidate { throw AuraClientError.badResponse }
     public func propose(_ skill: String) async throws -> TaskInfo { throw AuraClientError.badResponse }
     public func proposeAgent(_ name: String) async throws -> TaskInfo { throw AuraClientError.badResponse }
     public func tasks() async throws -> [TaskInfo] { [] }
@@ -504,6 +506,10 @@ public final class AuraClient: AuraTransport {
 
     public func propose(_ skill: String) async throws -> TaskInfo {
         try Self.decoder.decode(TaskInfo.self, from: await send(request("/v1/tasks", body: ["skill": skill])))
+    }
+
+    public func prepareHOLSession(_ name: String) async throws -> HOLSessionCandidate {
+        try Self.decoder.decode(HOLSessionCandidate.self, from: await send(request("/v1/hol/sessions/candidate", body: ["name": name])))
     }
 
     public func proposeAgent(_ name: String) async throws -> TaskInfo {

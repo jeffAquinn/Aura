@@ -9,6 +9,34 @@ public struct HOLSession: Codable, Sendable, Equatable, Identifiable {
     public let purpose: String
     public let runner: String
     public let prompt: String
+    /// The version of the approved live skill returned by the server's current registry scan.
+    public let version: String?
+
+    public init(name: String, purpose: String, runner: String, prompt: String, version: String? = nil) {
+        self.name = name
+        self.purpose = purpose
+        self.runner = runner
+        self.prompt = prompt
+        self.version = version
+    }
+
+    private enum CodingKeys: String, CodingKey { case name, purpose, runner, prompt, version }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        name = try values.decode(String.self, forKey: .name)
+        purpose = try values.decode(String.self, forKey: .purpose)
+        runner = try values.decode(String.self, forKey: .runner)
+        prompt = try values.decode(String.self, forKey: .prompt)
+        version = try values.decodeIfPresent(String.self, forKey: .version)
+    }
+}
+
+public struct HOLSessionCandidate: Codable, Sendable, Equatable {
+    public let name: String
+    public let version: String
+    public let purpose: String
+    public let message: String
 }
 
 public struct HOLSavepoint: Codable, Sendable, Equatable, Identifiable {
@@ -96,6 +124,35 @@ public enum NeoTaskStatus: String, Codable, Sendable, Equatable {
     case stopped
 }
 
+/// Stable, display-only identities shared by the HOL Terminal and ChatView.  The raw value is
+/// the server's governed role label; the asset name is kept here so UI code never guesses from
+/// a filename or from a localized display string.
+public enum NeoAgentID: String, Codable, Sendable, Equatable, CaseIterable, Identifiable {
+    case neo = "Neo"
+    case morpheus = "Morpheus"
+    case trinity = "Trinity"
+    case tank = "Tank"
+    case apoc = "Apoc"
+    case mouse = "Mouse"
+    case `switch` = "Switch"
+    case dozer = "Dozer"
+    case agentSmith = "Agent Smith"
+    case agentJones = "Agent Jones"
+    case agentBrown = "Agent Brown"
+
+    public var id: String { rawValue }
+    public var assetName: String {
+        switch self {
+        case .agentSmith: "Agent_Smith"
+        case .agentJones: "Agent_Jones"
+        case .agentBrown: "Agent_Brown"
+        default: rawValue
+        }
+    }
+
+    public static func matching(_ name: String) -> NeoAgentID? { allCases.first { $0.rawValue == name } }
+}
+
 public struct NeoAgentStatus: Codable, Sendable, Equatable, Identifiable {
     public let name: String
     public let domain: String
@@ -106,6 +163,12 @@ public struct NeoAgentStatus: Codable, Sendable, Equatable, Identifiable {
     public let taskID: String?
     public let detail: String
     public var id: String { name }
+    public var agentID: NeoAgentID? { NeoAgentID.matching(name) }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, domain, personality, safety, canSelfAuthorize
+        case status, taskID = "taskId", detail
+    }
 }
 
 public struct NeoTaskStatusRow: Codable, Sendable, Equatable, Identifiable {
@@ -115,6 +178,45 @@ public struct NeoTaskStatusRow: Codable, Sendable, Equatable, Identifiable {
     public let dependencies: [String]
     public let status: NeoTaskStatus
     public let detail: String
+    public let requiresHumanApproval: Bool?
+    public let approvalState: String?
+    public let approvalID: String?
+
+    public var hasPendingHumanApproval: Bool {
+        requiresHumanApproval == true && approvalState == "pending" && approvalID != nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, description, assignedAgent, dependencies, status, detail
+        case requiresHumanApproval, approvalState, approvalID = "approvalId"
+    }
+}
+
+/// A read-only projection used to render one attributed Neo bubble per governed role.
+public struct NeoAgentMessage: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let agentID: NeoAgentID
+    public let text: String
+    public let status: NeoTaskStatus
+    public let taskID: String?
+    public let requiresHumanApproval: Bool
+    public let approvalID: String?
+
+    public init(agentID: NeoAgentID, text: String, status: NeoTaskStatus, taskID: String?,
+                requiresHumanApproval: Bool = false, approvalID: String? = nil) {
+        self.id = agentID.rawValue
+        self.agentID = agentID
+        self.text = text
+        self.status = status
+        self.taskID = taskID
+        self.requiresHumanApproval = requiresHumanApproval
+        self.approvalID = approvalID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, agentID = "agentId", text, status, taskID = "taskId"
+        case requiresHumanApproval, approvalID = "approvalId"
+    }
 }
 
 public struct NeoEvent: Codable, Sendable, Equatable, Identifiable {
@@ -125,6 +227,11 @@ public struct NeoEvent: Codable, Sendable, Equatable, Identifiable {
     public let details: String
     public let threadID: String?
     public var id: String { "\(timestamp):\(taskID):\(eventType)" }
+
+    private enum CodingKeys: String, CodingKey {
+        case eventType, taskID = "taskId", assignedAgent
+        case timestamp, details, threadID = "threadId"
+    }
 }
 
 public struct NeoBudgetState: Codable, Sendable, Equatable {
@@ -146,6 +253,12 @@ public struct NeoThreadState: Codable, Sendable, Equatable, Identifiable {
     public let detail: String
     public let createdAt: String
     public let updatedAt: String
+
+    private enum CodingKeys: String, CodingKey {
+        case id, parentID = "parentId", agentName, engine, toolScope
+        case budgetLimitUsd, budgetUsedUsd, turns, status, detail
+        case createdAt, updatedAt
+    }
 }
 
 /// Logical Neo roles are displayed for accountability; they are not executable identities or permissions.
@@ -362,6 +475,9 @@ public final class HOLStore {
     public private(set) var overview: HOLOverview?
     public private(set) var catalog: ModelCatalog?
     public var selectedModel = ModelChoice(provider: "ollama", model: "")
+    /// The currently selected approved declarative HOL session. Empty means no eligible session
+    /// exists; the first eligible session is selected automatically after refresh.
+    public var selectedSession = ""
     /// nil selects the ordinary offline terminal; a value routes through Aura's isolated
     /// account-backed Developer container rather than exposing credentials to that terminal.
     public var selectedEngine: String?
@@ -390,6 +506,8 @@ public final class HOLStore {
     @ObservationIgnored public var onOutput: ([String]) -> Void = { _ in }
     @ObservationIgnored public var onSessionStateChange: (Bool) -> Void = { _ in }
     @ObservationIgnored public var onCapabilityEvent: (HOLCapabilityEvent) -> Void = { _ in }
+    /// One-way, read-only Neo projection for ChatView attribution.
+    @ObservationIgnored public var onNeoStateChange: (NeoOrchestrationState?) -> Void = { _ in }
 
     public init(transport: @escaping () -> (any AuraTransport)?,
                 securityGovernor: any HOLSecurityGovernor = HOLReadOnlySecurityGovernor()) {
@@ -451,6 +569,7 @@ public final class HOLStore {
             guard generation == refreshGeneration else { return }
             self.overview = overview
             self.catalog = overview.catalog
+            syncSelectedSession(with: overview.sessions)
             if selectedModel.model.isEmpty { selectedModel = overview.defaults.model }
             if let saved = overview.defaults.effort { effort = saved }
             coherence = .complete
@@ -479,7 +598,7 @@ public final class HOLStore {
             activeSession = session.name
             pendingChanges = []
             reviewerFeedback = []
-            neo = run.neo
+            publishNeo(run.neo)
             onSessionStateChange(true)
             appendOutput(run.output + run.terminal.output)
             startPolling()
@@ -549,7 +668,7 @@ public final class HOLStore {
             let result = try await transport.sendHOLMessage(terminal.id, message: message)
             appendOutput(result.output)
             pendingChanges = result.changes
-            neo = result.neo ?? neo
+            publishNeo(result.neo ?? neo)
             lastError = nil
         } catch { lastError = FriendlyMessage.describe(error) }
     }
@@ -575,7 +694,7 @@ public final class HOLStore {
             reviewerFeedback.append(feedback)
             appendOutput(result.output)
             pendingChanges = result.changes
-            neo = result.neo ?? neo
+            publishNeo(result.neo ?? neo)
             lastError = nil
             return true
         } catch {
@@ -592,9 +711,18 @@ public final class HOLStore {
             let result = try await transport.decideHOLChanges(terminal.id, allowed: allowed)
             appendOutput(result.output)
             pendingChanges = result.changes
-            neo = result.neo ?? neo
+            publishNeo(result.neo ?? neo)
             lastError = nil
         } catch { lastError = FriendlyMessage.describe(error) }
+    }
+
+    /// Answers only an explicitly pending Neo task. The existing HOL file-change endpoint remains
+    /// the authority; this is a second, attributed UI entry point, not a new deployment path.
+    public func decideNeoTask(approvalID: String, approve: Bool) async -> Bool {
+        guard let task = neo?.tasks.last(where: { $0.approvalID == approvalID && $0.hasPendingHumanApproval }),
+              task.approvalID == approvalID, !pendingChanges.isEmpty, !busy else { return false }
+        await decideChanges(Array(repeating: approve, count: pendingChanges.count))
+        return true
     }
 
     public func stopTerminal() async {
@@ -607,7 +735,7 @@ public final class HOLStore {
             activeSession = nil
             pendingChanges = []
             reviewerFeedback = []
-            neo = nil
+            publishNeo(nil)
             onSessionStateChange(false)
             lastError = nil
         } catch { lastError = FriendlyMessage.describe(error) }
@@ -637,7 +765,7 @@ public final class HOLStore {
             activeSession = nil
             pendingChanges = []
             reviewerFeedback = []
-            neo = nil
+            publishNeo(nil)
             onSessionStateChange(false)
         }
     }
@@ -646,5 +774,15 @@ public final class HOLStore {
         guard !lines.isEmpty else { return }
         output += lines
         onOutput(lines)
+    }
+
+    private func publishNeo(_ state: NeoOrchestrationState?) {
+        neo = state
+        onNeoStateChange(state)
+    }
+
+    private func syncSelectedSession(with sessions: [HOLSession]) {
+        if sessions.contains(where: { $0.name == selectedSession }) { return }
+        selectedSession = sessions.first?.name ?? ""
     }
 }

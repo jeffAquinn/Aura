@@ -17,7 +17,7 @@ from langchain_core.messages import AIMessage
 
 from aura.middleware import DENIAL
 from aura.brain import Changed
-from aura.server import ModelKeeper, create_app, encode
+from aura.server import ModelKeeper, create_app, encode, hol_start_diagnostic
 
 TOKEN = "t0ken-" + "x" * 40
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -294,6 +294,15 @@ def test_short_tokens_are_rejected(settings):
     aura, _ = make_aura(settings)
     with pytest.raises(ValueError):
         create_app(aura, "short")
+
+
+@pytest.mark.parametrize("stage", ["container-start", "developer-start", "agent-enumeration", "session-start"])
+def test_hol_start_diagnostic_is_fixed_and_actionable(stage):
+    message = hol_start_diagnostic(stage)
+    assert message.startswith(f"HOL preparation failed at {stage}.")
+    assert "refresh the hol terminal" in message.lower()
+    assert "traceback" not in message.lower()
+    assert "/" not in message
 
 
 # ── turn control ────────────────────────────────────────────────────────────────────────────

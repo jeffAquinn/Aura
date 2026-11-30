@@ -1,0 +1,13 @@
+name = "model_context_guard"
+version = "1.0.0"
+purpose = "Plan bounded evidence collection so local-model reviews stay inside their context window."
+dependencies = []
+
+[inputs]
+context_budget = "the model context window in tokens"
+model = "the active model and provider"
+task = "the narrowly scoped review objective"
+
+[permissions]
+network = false
+vault = "none"

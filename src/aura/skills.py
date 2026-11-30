@@ -182,6 +182,7 @@ class Skill:
         return {"name": self.name, "status": self.status, "enabled": self.enabled, "loaded": self.loaded,
                 "error": self.error, "flag": self.flag,
                 "version": m.get("version", ""), "purpose": m.get("purpose", ""),
+                "hol": isinstance(m.get("hol"), dict),
                 "permissions": m.get("permissions", {}), "dependencies": m.get("dependencies", [])}  # fmt: skip
 
 

@@ -7,7 +7,6 @@ import UniformTypeIdentifiers
 public struct HOLTerminalView: View {
     let store: HOLStore
     let openWorkshop: () -> Void
-    @State private var selectedSession = ""
     @State private var command = ""
     @State private var neoSource = ""
     @State private var neoStagedSource: NeoStagedSource?
@@ -18,12 +17,6 @@ public struct HOLTerminalView: View {
     @State private var changeDecisions: [String: Bool] = [:]
     @State private var restoreOriginal = false
     @State private var restoreSavepoint: HOLSavepoint?
-    @AppStorage(ChatAppearance.holBubbleKey) private var holBubble = ChatAppearance.defaultAura
-    @AppStorage(ChatAppearance.holTextKey) private var holText = ""
-    @AppStorage(ChatAppearance.holBubbleTransparencyKey) private var holBubbleTransparency = 0.0
-    @AppStorage(ChatAppearance.holTextTransparencyKey) private var holTextTransparency = 0.0
-    @AppStorage(ChatAppearance.holBubbleBorderKey) private var holBubbleBorder = ""
-    @AppStorage(ChatAppearance.holBubbleBorderTransparencyKey) private var holBubbleBorderTransparency = 1.0
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
 
     public init(store: HOLStore, openWorkshop: @escaping () -> Void) {
@@ -33,12 +26,15 @@ public struct HOLTerminalView: View {
 
     public var body: some View {
         AuraThemedPage {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            HSplitView {
-                controls.frame(minWidth: 290, idealWidth: 330, maxWidth: 380)
-                terminal
+        ZStack {
+            MatrixCodeBackground()
+            VStack(spacing: 0) {
+                header
+                Divider().overlay(MatrixTerminalTheme.green.opacity(0.65))
+                HSplitView {
+                    controls.frame(minWidth: 290, idealWidth: 330, maxWidth: 380)
+                    terminal
+                }
             }
         }
         .frame(minWidth: 840, minHeight: 560)
@@ -69,11 +65,16 @@ public struct HOLTerminalView: View {
 
     private var header: some View {
         HStack {
-            Label("HOL Terminal", systemImage: "terminal.fill").font(.title3.weight(.semibold))
+            Label("HOL Terminal", systemImage: "terminal.fill")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(MatrixTerminalTheme.brightGreen)
             coherenceBadge
             Spacer()
-            Text("Vault-only container").font(.caption.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 4)
-                .background(.green.opacity(0.15), in: Capsule()).foregroundStyle(.green)
+            Text("Vault-only container")
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(MatrixTerminalTheme.green.opacity(0.14), in: Capsule())
+                .foregroundStyle(MatrixTerminalTheme.green)
             if store.terminal?.running == true {
                 Button("Stop session", role: .destructive) { Task { await store.stopTerminal() } }
                     .disabled(store.busy)
@@ -82,6 +83,7 @@ public struct HOLTerminalView: View {
                 .disabled(store.busy)
         }
         .padding()
+        .background(Color.black.opacity(0.84))
     }
 
     @ViewBuilder
@@ -114,24 +116,38 @@ public struct HOLTerminalView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             neoIntake
+            neoAgentRoster
             Section("Session") {
                 if store.overview?.sessions.isEmpty ?? true {
-                    Text("Aura Session Review is waiting in the Workshop Inbox. Review and deploy it before it can run.")
+                    Text("No approved HOL sessions are available.")
+                        .font(.headline)
+                    Text("A session is an approved, enabled Aura skill with a declarative [hol] section. It supplies a reviewed runner and prompt; it is not an arbitrary shell script.")
                         .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("To add an existing skill, improve it in Workshop with a valid [hol] declaration, pass the Governor audit, approve and deploy it, enable it, then refresh this terminal.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Button("Open Workshop…", action: openWorkshop)
                 } else {
-                    Picker("Approved session", selection: $selectedSession) {
-                        Text("Choose a session").tag("")
-                        ForEach(store.overview?.sessions ?? []) { Text($0.name).tag($0.name) }
+                    Text("Sessions are approved, enabled Aura skills with declarative [hol] metadata. Workshop approval and enabling are required before a session can run in the isolated container.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Picker("Approved session", selection: Binding(get: { store.selectedSession }, set: { store.selectedSession = $0 })) {
+                        ForEach(store.overview?.sessions ?? []) { session in
+                            Text(session.version.map { "\(session.name) \($0)" } ?? session.name).tag(session.name)
+                        }
                     }
                     if let session = session {
-                        Text(session.purpose).font(.caption).foregroundStyle(.secondary)
+                        Text("Purpose: \(session.purpose)").font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Runner: \(session.runner) · \(session.version.map { "live version \($0)" } ?? "live version unavailable") · declarative and Governor-gated")
+                            .font(.caption2).foregroundStyle(.secondary)
                         Button("Prepare Session") { Task { await store.start(session) } }
                             .disabled(store.busy || store.coherence != .complete || selectedEngineProblem != nil)
                     }
-                    Button("Create a session in Workshop…", action: openWorkshop)
+                    Button("Add or update a session in Workshop…", action: openWorkshop)
                         .font(.caption)
-                    Text("New sessions are declarative Aura skills. Workshop audit and deployment are required before they appear here.")
+                    Text("After Workshop deploys a session skill, press Refresh if this window was already open.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -181,6 +197,10 @@ public struct HOLTerminalView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(Color.black.opacity(0.82))
+        .tint(MatrixTerminalTheme.green)
+        .foregroundStyle(MatrixTerminalTheme.whiteGreen)
     }
 
     private var neoIntake: some View {
@@ -249,36 +269,73 @@ public struct HOLTerminalView: View {
         }
     }
 
-    private var terminal: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Human Out of Loop").font(.headline).foregroundStyle(.green)
-                Text(store.overview?.notice ?? "Connecting to Aura…").foregroundStyle(.secondary)
-                Divider().overlay(.white.opacity(0.2))
-                preflight
-                neoOrchestration
-                reviewerFeedback
-                if store.output.isEmpty {
-                    Text(readiness.emptyOutputMessage).foregroundStyle(.secondary)
-                } else {
-                    ForEach(Array(store.output.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                            .lineSpacing(3)
-                            .padding(.horizontal, ChatAppearance.textPadding(textPadding))
-                            .padding(.vertical, ChatAppearance.verticalTextPadding(textPadding))
-                            .foregroundStyle(holColors.auraText)
-                            .background(holColors.auraBackground, in: .rect(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(holColors.auraBorder, lineWidth: 1))
+    private var neoAgentRoster: some View {
+        Section("Neo agents") {
+            Text("Governed role labels with read-only activity. Selecting an agent never starts or authorizes work.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(NeoAgentID.allCases) { agentID in
+                let status = store.neo?.agents.first(where: { $0.agentID == agentID })
+                HStack(spacing: 8) {
+                    neoAvatar(agentID, size: 28)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(agentID.rawValue).font(.caption.weight(.semibold))
+                        Text(status?.personality ?? "Available governed role")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let status {
+                        Text(status.status.rawValue.capitalized)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(neoStatusColor(status.status))
+                    } else {
+                        Text("Idle").font(.caption2).foregroundStyle(.secondary)
                     }
                 }
-                if !store.pendingChanges.isEmpty { changes }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Neo agent \(agentID.rawValue), \(status?.status.rawValue ?? "idle")")
             }
-            .font(.system(.body, design: .monospaced))
-            .padding()
         }
-        .background(Color.black.opacity(0.88))
+    }
+
+    private var terminal: some View {
+        ZStack {
+            MatrixCodeBackground()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Human Out of Loop")
+                        .font(.headline)
+                        .foregroundStyle(MatrixTerminalTheme.brightGreen)
+                    Text(store.overview?.notice ?? "Connecting to Aura…")
+                        .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.78))
+                    Divider().overlay(MatrixTerminalTheme.green.opacity(0.55))
+                    preflight
+                    neoOrchestration
+                    reviewerFeedback
+                    if store.output.isEmpty {
+                        Text(readiness.emptyOutputMessage)
+                            .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.68))
+                    } else {
+                        ForEach(Array(store.output.enumerated()), id: \.offset) { _, line in
+                            MatrixTerminalCard {
+                                Text(line)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                                    .lineSpacing(3)
+                                    .padding(.horizontal, ChatAppearance.textPadding(textPadding))
+                                    .padding(.vertical, ChatAppearance.verticalTextPadding(textPadding))
+                                    .foregroundStyle(MatrixTerminalTheme.whiteGreen)
+                            }
+                        }
+                    }
+                    if !store.pendingChanges.isEmpty { changes }
+                }
+                .font(.system(.body, design: .monospaced))
+                .padding()
+            }
+        }
+        .background(Color.black)
         .safeAreaInset(edge: .bottom) { commandBar }
     }
 
@@ -294,7 +351,9 @@ public struct HOLTerminalView: View {
                 .disabled(command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.terminal?.running != true || !store.pendingChanges.isEmpty || store.busy)
         }
         .padding(12)
-        .background(.bar)
+        .background(Color.black.opacity(0.94))
+        .overlay(alignment: .top) { Rectangle().fill(MatrixTerminalTheme.green.opacity(0.65)).frame(height: 1) }
+        .tint(MatrixTerminalTheme.green)
     }
 
     private var reviewerFeedback: some View {
@@ -363,41 +422,9 @@ public struct HOLTerminalView: View {
                             .foregroundStyle(.white.opacity(0.68))
                     }
                     ForEach(neo.agents) { agent in
-                        HStack(alignment: .top, spacing: 8) {
-                            ZStack(alignment: .bottomTrailing) {
-                                if let image = neoAgentImage(agent.name) {
-                                    Image(nsImage: image)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 34, height: 34)
-                                        .clipShape(Circle())
-                                        .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 1))
-                                } else {
-                                    Circle()
-                                        .fill(Color.white.opacity(0.12))
-                                        .frame(width: 34, height: 34)
-                                        .overlay(Image(systemName: "person.fill").font(.caption).foregroundStyle(.secondary))
-                                }
-                                Circle()
-                                    .fill(neoStatusColor(agent.status))
-                                    .frame(width: 9, height: 9)
-                                    .overlay(Circle().stroke(Color.black.opacity(0.8), lineWidth: 1))
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 5) {
-                                    Text(agent.name).font(.caption.weight(.semibold))
-                                    Text(agent.personality).font(.caption2).foregroundStyle(.white.opacity(0.55))
-                                    Spacer()
-                                    Text(agent.status.rawValue.capitalized)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(neoStatusColor(agent.status))
-                                }
-                                Text(agent.detail)
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.68))
-                                    .lineLimit(2)
-                            }
-                        }
+                        MatrixAgentCard(agent: agent,
+                                        avatar: agent.agentID.flatMap(neoAgentImage),
+                                        statusColor: neoStatusColor(agent.status))
                     }
                     if !neo.tasks.isEmpty {
                         Divider().overlay(.white.opacity(0.15))
@@ -429,8 +456,8 @@ public struct HOLTerminalView: View {
                     }
                 }
                 .padding(12)
-                .background(Color.cyan.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.cyan.opacity(0.3)))
+                .background(Color.black.opacity(0.62))
+                .overlay(Rectangle().stroke(MatrixTerminalTheme.green.opacity(0.7), lineWidth: 1))
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Neo Protocol sequential role graph. Human approval required. Roles are UI labels only and cannot self-authorize.")
             }
@@ -449,13 +476,29 @@ public struct HOLTerminalView: View {
     }
 
     private func neoAgentImage(_ name: String) -> NSImage? {
-        let resource = switch name {
-        case "Agent Smith": "Agent_Smith"
-        case "Agent Jones": "Agent_Jones"
-        default: name
-        }
-        guard let url = Bundle.main.url(forResource: resource, withExtension: "jpeg") else { return nil }
+        guard let agentID = NeoAgentID.matching(name) else { return nil }
+        return neoAgentImage(agentID)
+    }
+
+    private func neoAgentImage(_ agentID: NeoAgentID) -> NSImage? {
+        guard let url = Bundle.main.url(forResource: agentID.assetName, withExtension: "jpeg") else { return nil }
         return NSImage(contentsOf: url)
+    }
+
+    @ViewBuilder
+    private func neoAvatar(_ agentID: NeoAgentID, size: CGFloat) -> some View {
+        if let image = neoAgentImage(agentID) {
+            Image(nsImage: image)
+                .resizable().scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(.secondary.opacity(0.35), lineWidth: 1))
+        } else {
+            Circle()
+                .fill(Color.secondary.opacity(0.14))
+                .frame(width: size, height: size)
+                .overlay(Image(systemName: "person.fill").font(.caption).foregroundStyle(.secondary))
+        }
     }
 
     private var capabilityGate: some View {
@@ -684,7 +727,7 @@ public struct HOLTerminalView: View {
     }
 
     private var session: HOLSession? {
-        (store.overview?.sessions ?? []).first { $0.name == selectedSession }
+        (store.overview?.sessions ?? []).first { $0.name == store.selectedSession }
     }
 
     private var models: [String] {
@@ -724,12 +767,6 @@ public struct HOLTerminalView: View {
         HOLTerminalReadiness(overview: store.overview, terminal: store.terminal, busy: store.busy)
     }
 
-    private var holColors: BubbleColors {
-        ChatAppearance.bubbles(user: "", aura: holBubble, userText: "", auraText: holText,
-                               bubbleTransparency: holBubbleTransparency, textTransparency: holTextTransparency,
-                               userBorder: "", auraBorder: holBubbleBorder,
-                               auraBubbleBorderTransparency: holBubbleBorderTransparency)
-    }
 }
 
 /// Presentation-only state for the terminal's pre-flight card.  It intentionally derives from

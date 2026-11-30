@@ -77,6 +77,28 @@ private struct DenyApprovalGovernor: HOLSecurityGovernor {
 
 @MainActor
 struct HOLStoreTests {
+    @Test func neoAgentIdentityUsesStableDisplayAndAssetNames() {
+        #expect(NeoAgentID.allCases.count == 11)
+        #expect(NeoAgentID.agentSmith.assetName == "Agent_Smith")
+        #expect(NeoAgentID.agentJones.assetName == "Agent_Jones")
+        #expect(NeoAgentID.agentBrown.assetName == "Agent_Brown")
+        #expect(NeoAgentID.matching("Neo") == .neo)
+        #expect(NeoAgentID.matching("Agent Jones") == .agentJones)
+        #expect(NeoAgentID.matching("unknown") == nil)
+    }
+
+    @Test func neoServerStateDecodesSnakeCaseIDFields() throws {
+        let json = """
+        {"event_type":"thread_created","task_id":"task-1","assigned_agent":"Neo","timestamp":"2026-11-30T00:00:00+00:00","details":"created","thread_id":"thread-1"}
+        """
+        let data = Data(json.utf8)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let event = try decoder.decode(NeoEvent.self, from: data)
+        #expect(event.taskID == "task-1" && event.threadID == "thread-1")
+        #expect(event.assignedAgent == "Neo")
+    }
+
     @Test func refreshPublishesOneAtomicSessionAndModelSnapshot() async {
         let expected = overview(snapshot: String(repeating: "b", count: 64))
         let store = HOLStore { HOLMutableTransport(nextOverview: expected) }
@@ -85,7 +107,21 @@ struct HOLStoreTests {
 
         #expect(store.overview == expected && store.catalog == expected.catalog)
         #expect(store.selectedModel == expected.defaults.model && store.effort == "medium")
+        #expect(store.selectedSession == expected.sessions[0].name)
         #expect(store.coherence == .complete && store.lastError == nil)
+    }
+
+    @Test func refreshPreservesAnEligibleSessionAndFallsBackWhenItDisappears() async {
+        let first = overview("first", snapshot: String(repeating: "b", count: 64))
+        let second = overview("second", snapshot: String(repeating: "c", count: 64))
+        let transport = HOLMutableTransport(nextOverview: first)
+        let store = HOLStore { transport }
+
+        await store.refresh()
+        #expect(store.selectedSession == "first")
+        transport.nextOverview = second
+        await store.refresh()
+        #expect(store.selectedSession == "second")
     }
 
     @Test func aFailedSnapshotWithholdsPriorModelChoicesAndBlocksNewStarts() async {

@@ -1,0 +1,123 @@
+import AppKit
+import AuraKit
+import SwiftUI
+
+/// Shared visual primitives for the HOL Terminal only. These are presentation components; they
+/// do not participate in session authority, approvals, or computer-use capability decisions.
+public enum MatrixTerminalTheme {
+    public static let green = Color(red: 0.10, green: 0.86, blue: 0.28)
+    public static let brightGreen = Color(red: 0.68, green: 1.0, blue: 0.74)
+    public static let whiteGreen = Color(red: 0.82, green: 1.0, blue: 0.86)
+    public static let panel = Color.black.opacity(0.76)
+    public static let border = green.opacity(0.55)
+}
+
+/// A low-contrast, deterministic code rain texture inspired by the 1999 Matrix terminal.
+/// Timeline-driven drawing keeps it local to the HOL window and avoids any image or network load.
+public struct MatrixCodeBackground: View {
+    private static let glyphs = Array("∆ΩΨ◇⟁⌁⊙☍◈◌◬◭◒◓◩◫◰◱◲◳⟟⟐⟡⟢⟣⟤∴∵≋≡⊕⊗☿☾")
+
+    public init() {}
+
+    public var body: some View {
+        TimelineView(.animation(minimumInterval: 0.12)) { timeline in
+            Canvas(opaque: true, colorMode: .linear, rendersAsynchronously: true) { context, size in
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black))
+                let columnWidth: CGFloat = 15
+                let rowHeight: CGFloat = 15
+                let columns = max(Int(size.width / columnWidth) + 1, 1)
+                let rows = Int(size.height / rowHeight) + 10
+                let cycle = Double(max(size.height + 180, 180))
+                let now = timeline.date.timeIntervalSinceReferenceDate
+
+                for column in 0..<columns {
+                    let speed = 18.0 + Double((column * 13) % 23)
+                    let head = CGFloat((now * speed + Double(column * 47)).truncatingRemainder(dividingBy: cycle)) - 90
+                    let length = 5 + (column * 7) % 11
+                    for row in 0..<rows {
+                        let y = head - CGFloat(row) * rowHeight
+                        guard y >= -rowHeight, y <= size.height + rowHeight else { continue }
+                        let fade = max(0.08, 0.42 - Double(row) * 0.026)
+                        let glyph = String(Self.glyphs[(column * 17 + row * 11) % Self.glyphs.count])
+                        let color = row == 0 ? MatrixTerminalTheme.whiteGreen : MatrixTerminalTheme.green
+                        let opacity = row < length ? fade : fade * 0.35
+                        context.draw(
+                            Text(glyph)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(color.opacity(opacity)),
+                            at: CGPoint(x: CGFloat(column) * columnWidth + 7, y: y)
+                        )
+                    }
+                }
+            }
+            .overlay(Color.black.opacity(0.42))
+        }
+        .background(Color.black)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A square-cornered terminal panel used by HOL output and agent cards.
+public struct MatrixTerminalCard<Content: View>: View {
+    private let content: Content
+
+    public init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    public var body: some View {
+        content
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(MatrixTerminalTheme.panel)
+            .overlay(Rectangle().stroke(MatrixTerminalTheme.border, lineWidth: 1))
+    }
+}
+
+/// One attributed Neo role card in the terminal's agent graph.
+public struct MatrixAgentCard: View {
+    public let agent: NeoAgentStatus
+    public let avatar: NSImage?
+    public let statusColor: Color
+
+    public init(agent: NeoAgentStatus, avatar: NSImage?, statusColor: Color) {
+        self.agent = agent
+        self.avatar = avatar
+        self.statusColor = statusColor
+    }
+
+    public var body: some View {
+        MatrixTerminalCard {
+            HStack(alignment: .top, spacing: 9) {
+                if let avatar {
+                    Image(nsImage: avatar)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 34, height: 34)
+                        .clipShape(Rectangle())
+                        .overlay(Rectangle().stroke(MatrixTerminalTheme.green.opacity(0.8), lineWidth: 1))
+                } else {
+                    Rectangle()
+                        .fill(MatrixTerminalTheme.green.opacity(0.14))
+                        .frame(width: 34, height: 34)
+                        .overlay(Image(systemName: "person.fill").font(.caption).foregroundStyle(MatrixTerminalTheme.green))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(agent.name).font(.caption.weight(.bold)).foregroundStyle(MatrixTerminalTheme.brightGreen)
+                        Text(agent.personality).font(.caption2).foregroundStyle(MatrixTerminalTheme.green.opacity(0.72))
+                        Spacer(minLength: 4)
+                        Text(agent.status.rawValue.uppercased())
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(statusColor)
+                    }
+                    Text(agent.detail)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.78))
+                        .lineLimit(2)
+                }
+            }
+        }
+    }
+}

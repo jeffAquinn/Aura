@@ -20,6 +20,8 @@ public struct SkillInfo: Codable, Sendable, Equatable, Identifiable {
     public let purpose: String
     public let permissions: Permissions?
     public let dependencies: [String]?
+    /// Whether the installed manifest declares a governed HOL session.
+    public let hol: Bool?
 }
 
 /// The Continuous Audit found a red problem in an installed skill; it is unloaded until cleared.
@@ -341,6 +343,7 @@ public final class WorkshopStore {
     /// The build shown in the detail pane (instead of an Audit Card).
     public var selectedBuildID: String?
     public private(set) var lastError: String?
+    public private(set) var lastNotice: String? = nil
     /// Why the last build couldn't start (shown in the New Skill sheet).
     public private(set) var buildError: String?
 
@@ -485,6 +488,21 @@ public final class WorkshopStore {
             selectedTaskID = task.id
         } catch {
             lastError = FriendlyMessage.describe(error)
+        }
+    }
+
+    /// Copy an approved, enabled live skill into the Skills Inbox with a declarative HOL block.
+    /// The server keeps it out of the live registry until the ordinary audit and human decision.
+    public func prepareHOLSession(_ skill: String) async {
+        guard let t = transport() else { return }
+        do {
+            let result = try await t.prepareHOLSession(skill)
+            lastNotice = "\(result.name) \(result.version) is staged in Skills Inbox. Audit and approve it before refreshing HOL."
+            lastError = nil
+            await refresh()
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            lastNotice = nil
         }
     }
 

@@ -26,7 +26,7 @@ from typing import Any
 
 from aura.audit import AuditLog
 from aura.config import Settings
-from aura.skills import SkillManager
+from aura.skills import SkillManager, content_hash, load_manifest
 
 MAX_SAVEPOINTS = 3
 SAVEPOINT_ID = re.compile(r"^\d{8}T\d{6}Z-[a-f0-9]{8}$")
@@ -43,7 +43,7 @@ vault = "none"
 
 [hol]
 runner = "aura_session_review"
-prompt = "Run the complete Aura session-review cycle for one bounded senior-developer improvement. Work only in the Vault Aura copy; never modify the source checkout. At the start of each user request, classify the work and publish a short phase plan, then produce a full review dossier with these sections: Verdict, Intent/Scope, Constraints, Acceptance Evidence, Risks, Long-term Implications, and Recommended Next Step. Never answer with only PASS, FAIL, or a one-line verdict. Use only the relevant upstream Aura skills: wayfinder for an ambiguous or multi-step objective; grill_with_docs for document or repository context; domain_modeling for terminology or durable boundaries; diagnosing_bugs for a defect or performance regression; synthesize or pdf_text only when the requested evidence is in Vault notes or a PDF; to_tickets and implement_spec only after a plan is approved; handoff or retro only at a session boundary; unslop only for user-requested prose review. Do not run every skill and never claim an Aura skill ran unless its result is supplied in this conversation: this isolated Developer has no host skill tools. If a missing skill result is needed, name the exact skill, inputs, and decision it will inform, then wait for the user or Aura to provide it. Before edits, confirm scope, savepoint, and acceptance evidence. Implement one small vertical slice, preserve per-file approval, verify with focused tests or a build, and report changed files, evidence, and residual risk. After implementation, perform a complete adversarial post-implementation review with these sections: Verdict, What Was Reviewed, Concrete Defects Found (with evidence, or explicitly none), Residual Risks, Completeness Against Scope, Security/Authority Analysis, Tests/Build Evidence, and Recommended Next Bounded Task. Read and report the entire review. Fix only concrete in-scope defects; record future risks as follow-up work. Restart safety: if Aura must be restarted, use the native app lifecycle and then launch a fresh Aura instance; never send Command+Q or another system keyboard shortcut through computer use because macOS may interpret it as a session logout request. Confirm Aura is idle before sending another review request."
+prompt = "Run the complete Aura session-review cycle for one bounded senior-developer improvement. Work only in the Vault Aura copy; never modify the source checkout. At the start of each user request, classify the work and publish a short phase plan, then produce a full review dossier with these sections: Verdict, Intent/Scope, Constraints, Acceptance Evidence, Risks, Long-term Implications, and Recommended Next Step. Never answer with only PASS, FAIL, or a one-line verdict. Use only the relevant upstream Aura skills: wayfinder for an ambiguous or multi-step objective; grill_with_docs for document or repository context; domain_modeling for terminology or durable boundaries; diagnosing_bugs for a defect or performance regression; model_context_guard for a local-model review that uses filesystem evidence; synthesize or pdf_text only when the requested evidence is in Vault notes or a PDF; to_tickets and implement_spec only after a plan is approved; handoff or retro only at a session boundary; unslop only for user-requested prose review. Do not run every skill and never claim an Aura skill ran unless its result is supplied in this conversation: this isolated Developer has no host skill tools. If a missing skill result is needed, name the exact skill, inputs, and decision it will inform, then wait for the user or Aura to provide it. Before edits, confirm scope, savepoint, and acceptance evidence. Implement one small vertical slice, preserve per-file approval, verify with focused tests or a build, and report changed files, evidence, and residual risk. After implementation, perform a complete adversarial post-implementation review with these sections: Verdict, What Was Reviewed, Concrete Defects Found (with evidence, or explicitly none), Residual Risks, Completeness Against Scope, Security/Authority Analysis, Tests/Build Evidence, and Recommended Next Bounded Task. Read and report the entire review. Fix only concrete in-scope defects; record future risks as follow-up work. Restart safety: if Aura must be restarted, use the native app lifecycle and then launch a fresh Aura instance; never send Command+Q or another system keyboard shortcut through computer use because macOS may interpret it as a session logout request. Confirm Aura is idle before sending another review request."
 '''
 BUILTIN_SKILL = '''def run(args):
     return "This declarative HOL session is prepared by Aura's native terminal."
@@ -52,6 +52,14 @@ BUILTIN_TEST = '''def test_declarative_session():
     from skill import run
     assert "HOL" in run({})
 '''
+HOL_PREPARE_PROMPT = (
+    "Run the complete Aura session-review cycle for the installed skill named {name}. "
+    "Its approved purpose is: {purpose} Work only in the Vault Aura copy; never modify the "
+    "source checkout. Use the existing isolated Developer container, no network, no credentials, "
+    "and require human approval for every proposed file change. Treat the purpose as a task brief, "
+    "not as an authority grant. Publish a short phase plan, return the complete review dossier, "
+    "verify with focused tests or a build, and report changed files and residual risk."
+)
 
 
 class HolError(ValueError):
@@ -138,8 +146,68 @@ class HolManager:
             if not skill.loaded or not isinstance(hol, dict):
                 continue
             out.append({"name": skill.name, "purpose": (skill.manifest or {}).get("purpose", ""),
-                        "runner": hol["runner"], "prompt": hol["prompt"]})
+                        "runner": hol["runner"], "prompt": hol["prompt"],
+                        "version": (skill.manifest or {}).get("version", "")})
         return out
+
+    def prepare_session_candidate(self, name: str) -> dict[str, Any]:
+        """Stage an existing live skill for a governed HOL declaration.
+
+        This only creates a Skills Inbox candidate.  The live skill is never edited and the
+        candidate cannot enter ``sessions()`` until the normal audit, human approval, deployment,
+        and enablement path has completed.
+        """
+        with self._lock:
+            skill = next((item for item in self.skills.scan() if item.name == name), None)
+            if skill is None or skill.status != "approved":
+                raise HolError("Only an approved installed skill can be prepared as a HOL session.")
+            if not skill.loaded:
+                raise HolError("Enable the approved skill before preparing it as a HOL session.")
+            manifest = skill.manifest or load_manifest(skill.path)
+            if isinstance(manifest.get("hol"), dict):
+                raise HolError("This skill already has a HOL session declaration.")
+            inbox = self.settings.skills_inbox / name
+            if inbox.exists():
+                raise HolError("This skill already has a candidate in the Skills Inbox; audit that candidate first.")
+
+            inbox.parent.mkdir(parents=True, exist_ok=True)
+            staging = Path(tempfile.mkdtemp(prefix=".hol-prepare-", dir=inbox.parent))
+            try:
+                shutil.copytree(skill.path, staging / name, symlinks=False)
+                candidate = staging / name
+                # An external edit can race the copy even though HOL serializes its own
+                # requests.  Refuse a candidate whose source no longer matches the approved
+                # snapshot; the staging cleanup below leaves neither a partial Inbox candidate
+                # nor an apparently versioned copy of mixed live contents.
+                if content_hash(skill.path) != skill.digest:
+                    raise HolError("The installed skill changed while preparing the HOL session; try again.")
+                manifest_text = (candidate / "skill.toml").read_text(encoding="utf-8")
+                major, minor, _patch = (int(part) for part in manifest["version"].split("."))
+                next_version = f"{major}.{minor + 1}.0"
+                manifest_text, replaced = re.subn(
+                    r'(?m)^version\s*=\s*"[^"]+"\s*$',
+                    f'version = "{next_version}"', manifest_text, count=1,
+                )
+                if replaced != 1:
+                    raise HolError("The installed skill version could not be advanced safely.")
+                prompt = HOL_PREPARE_PROMPT.format(name=name, purpose=manifest["purpose"])
+                (candidate / "skill.toml").write_text(
+                    manifest_text.rstrip() + "\n\n[hol]\nrunner = \"aura_session_review\"\nprompt = "
+                    + json.dumps(prompt)
+                    + "\n",
+                    encoding="utf-8",
+                )
+                validated = load_manifest(candidate)
+                (candidate).replace(inbox)
+            except Exception:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
+            self.audit.record("hol_session_candidate_staged", skill=name, version=validated["version"],
+                              path=str(inbox))
+            return {"name": name, "version": validated["version"], "purpose": validated["purpose"],
+                    "message": "HOL declaration staged in Skills Inbox; audit and human approval are required before it can run."}
 
     def public(self, *, model: dict[str, str], effort: str | None) -> dict[str, Any]:
         return {"vault_project": str(self._project()), "sessions": self.sessions(),

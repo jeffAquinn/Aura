@@ -20,6 +20,9 @@ public enum FriendlyMessage {
                 case 401: return "Aura couldn't confirm this session. Choose Restart Aura from the menu bar icon."
                 case 409 where message.localizedCaseInsensitiveContains("approval"):
                     return "Please answer Aura's approval request first."
+                case 409 where message.hasPrefix("HOL preparation failed at ")
+                    && message.count <= 240 && !message.contains("\n") && !message.contains("/"):
+                    return message
                 case 409: return "Aura is still working on your last request."
                 case 422: return "Aura couldn't read that request. Please try again."
                 default: return "Aura ran into a problem. Please try again."

@@ -152,14 +152,34 @@ struct WorkshopSidebar: View {
                                 .controlSize(.small)
                         }
                     } else {
-                        Toggle(isOn: Binding(get: { skill.enabled }, set: { on in Task { await store.setEnabled(skill.name, on) } })) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(skill.name) \(skill.version)")
-                                Text(skill.status == "approved" ? skill.purpose : "Not loaded: \(skill.status)")
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Toggle(isOn: Binding(get: { skill.enabled }, set: { on in Task { await store.setEnabled(skill.name, on) } })) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(skill.name) \(skill.version)")
+                                        Text(skill.status == "approved" ? skill.purpose : "Not loaded: \(skill.status)")
+                                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                    }
+                                }
+                                .disabled(skill.status != "approved")
+                                if skill.hol == true {
+                                    Label("HOL declared", systemImage: "checkmark.shield")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                } else {
+                                    Button("Prepare HOL…") { Task { await store.prepareHOLSession(skill.name) } }
+                                        .controlSize(.small)
+                                        .disabled(skill.status != "approved" || skill.loaded != true)
+                                        .help("Stage this installed skill in Skills Inbox for the normal audit and human approval flow")
+                                }
+                            }
+                            if skill.hol == true {
+                                Text("This live version declares a governed HOL session and will appear in HOL when it is approved, enabled, and unchanged.")
+                                    .font(.caption2).foregroundStyle(.secondary).lineLimit(3)
+                            } else if skill.loaded != true {
+                                Text("Enable this approved skill before preparing it as an HOL session.")
+                                    .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                             }
                         }
-                        .disabled(skill.status != "approved")
                         .contextMenu {
                             Button("Improve with a Developer…") { onBuild(skill.name) }
                                 .disabled(skill.status != "approved")
@@ -181,6 +201,9 @@ struct WorkshopSidebar: View {
             }
             if let error = store.lastError {
                 Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption)
+            }
+            if let notice = store.lastNotice {
+                Label(notice, systemImage: "checkmark.circle").foregroundStyle(.green).font(.caption)
             }
         }
         .listStyle(.sidebar)

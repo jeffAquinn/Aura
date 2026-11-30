@@ -104,11 +104,28 @@ public final class ChatStore {
     /// Installed by the desktop host when the HOL Terminal is available.  ChatView can invoke it
     /// only from its explicit Reviewer action; ordinary chat sends never consult this callback.
     @ObservationIgnored public var onForwardHOLFeedback: (@MainActor (String, String) async -> Bool)?
+    /// Explicit approval callback for a Neo task already marked pending by the HOL Lead. Ordinary
+    /// ChatView messages never invoke this path.
+    @ObservationIgnored public var onDecideHOLTask: (@MainActor (String, Bool) async -> Bool)?
     public private(set) var holSessionActive = false
     public private(set) var forwardingHOLFeedback = false
     /// Read-only HOL capability decisions mirrored into the ChatView audit stream.
     public private(set) var holCapabilityEvents: [HOLCapabilityEvent] = []
     public private(set) var reviewerFeedbackError: String?
+    /// Read-only Neo projection mirrored from the HOL Terminal; it is never used to authorize work.
+    public private(set) var holNeo: NeoOrchestrationState?
+
+    public var holNeoAgentMessages: [NeoAgentMessage] {
+        guard let holNeo else { return [] }
+        return holNeo.agents.compactMap { agent in
+            guard let agentID = agent.agentID else { return nil }
+            let task = holNeo.tasks.last { $0.assignedAgent == agent.name }
+            return NeoAgentMessage(agentID: agentID, text: task?.detail ?? agent.detail,
+                                   status: agent.status, taskID: agent.taskID,
+                                   requiresHumanApproval: task?.hasPendingHumanApproval == true,
+                                   approvalID: task?.approvalID)
+        }
+    }
 
     /// The running (or last) turn; tests and the smoke tool await it.
     @ObservationIgnored public private(set) var turnTask: Task<Void, Never>?
@@ -216,7 +233,21 @@ public final class ChatStore {
 
     public func setHOLSessionActive(_ active: Bool) {
         holSessionActive = active
-        if !active { reviewerFeedbackError = nil }
+        if !active {
+            reviewerFeedbackError = nil
+            holNeo = nil
+        }
+    }
+
+    /// Mirrors Neo state for attribution only. This is intentionally separate from `send(_:)`.
+    public func mirrorHOLNeo(_ state: NeoOrchestrationState?) { holNeo = state }
+
+    /// Explicitly answers a pending Neo task through the HOL file-change approval path.
+    public func decideHOLTask(approvalID: String, approve: Bool) {
+        guard let sender = onDecideHOLTask else { return }
+        Task { @MainActor in
+            _ = await sender(approvalID, approve)
+        }
     }
 
     /// Explicitly forwards the current read-only Lead transcript plus the user's annotation.

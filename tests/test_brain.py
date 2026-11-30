@@ -24,8 +24,10 @@ from aura.config import Settings
 from aura.middleware import (
     DENIAL,
     RETRY_LIMIT,
+    FilesystemReviewBudget,
     ProviderThinkingSanitizer,
     filesystem_call_limit,
+    filesystem_evidence_limit,
     without_provider_thinking,
 )
 from aura.skills import content_hash
@@ -258,6 +260,21 @@ def test_model_prompt_explains_the_filesystem_limit(settings):
     prompt = model.agent_calls()[0][0].text
     assert f"{filesystem_call_limit(settings.context_tokens)} operations" in prompt
     assert "continue in a new turn only with a narrower target" in prompt
+
+
+def test_filesystem_review_budget_accounts_for_large_evidence_results():
+    budget = FilesystemReviewBudget()
+    budget.begin(32_768, "llamacpp:Ternary-Bonsai-2.5-27B-Q2_0")
+    result = ToolMessage("x" * (filesystem_evidence_limit(32_768) * 4), tool_call_id="read")
+
+    assert budget.observe("read_file", {"path": "large.md"}) is None
+    budget.observe_result("read_file", result)
+    stopped = budget.observe("read_file", {"path": "next.md"})
+
+    assert stopped is not None
+    assert stopped.reason == "evidence"
+    assert stopped.evidence_limit == filesystem_evidence_limit(32_768)
+    assert "estimated evidence tokens" in stopped.message
 
 
 # ── Sprint 1 · Robustness: .env configuration flows into the logic ─────────────────────────

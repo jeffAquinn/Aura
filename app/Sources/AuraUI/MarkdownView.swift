@@ -100,35 +100,35 @@ private struct CodeBlockView: View {
     @Environment(\.chatText) private var chat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(language ?? "code")
-                    .font(.caption2.weight(.medium))
+        RichContentContainer {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(language ?? "code")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(code, forType: .string)
+                        copied = true
+                    } label: {
+                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(code, forType: .string)
-                    copied = true
-                } label: {
-                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                        .font(.caption2)
+                    .help("Copy code")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("Copy code")
-            }
-            FitsOrScrolls {
-                // In pieces of 60 lines: one Text taller than a layer can be draws nothing (TextChunks).
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(TextChunks.splitLines(code).enumerated()), id: \.offset) { _, piece in
-                        Text(piece).font(chat.code()).fixedSize().textSelection(.enabled)
+                FitsOrScrolls {
+                    // In pieces of 60 lines: one Text taller than a layer can be draws nothing (TextChunks).
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(TextChunks.splitLines(code).enumerated()), id: \.offset) { _, piece in
+                            Text(piece).font(chat.code()).fixedSize().textSelection(.enabled)
+                        }
                     }
                 }
             }
         }
-        .padding(10)
-        .background(Color.black.opacity(0.16), in: .rect(cornerRadius: 10))  // reads on any bubble color
     }
 }
 
@@ -138,7 +138,7 @@ private struct TableBlockView: View {
     @Environment(\.chatText) private var chat
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        RichContentContainer(axes: [.horizontal, .vertical], maxHeight: 300) {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(header.indices, id: \.self) {
@@ -157,11 +157,42 @@ private struct TableBlockView: View {
             .fixedSize(horizontal: true, vertical: false)
             .padding(6)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.black.opacity(0.12), in: .rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.12), lineWidth: 0.75))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Table with \(header.count) columns and \(rows.count) rows")
+    }
+}
+
+/// A composable rich-content shell. The parent bubble owns the available width while complex
+/// children receive an explicit local viewport instead of escaping into the transcript layout.
+private struct RichContentContainer<Content: View>: View {
+    let axes: Axis.Set
+    let maxHeight: CGFloat?
+    @ViewBuilder let content: Content
+
+    init(axes: Axis.Set = [], maxHeight: CGFloat? = nil, @ViewBuilder content: () -> Content) {
+        self.axes = axes
+        self.maxHeight = maxHeight
+        self.content = content()
+    }
+
+    var body: some View {
+        Group {
+            if axes.isEmpty {
+                content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView(axes, showsIndicators: true) {
+                    content
+                        .frame(maxWidth: axes.contains(.horizontal) ? nil : .infinity,
+                               alignment: .topLeading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: maxHeight, alignment: .topLeading)
+            }
+        }
+        .padding(10)
+        .background(Color.black.opacity(0.12), in: .rect(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.12), lineWidth: 0.75))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -217,22 +248,21 @@ private struct ChartBlockView: View {
     @Environment(\.chatText) private var chat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("Chart", systemImage: "chart.bar.fill")
-                .font(chat.font(0.82, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Chart(chart.points) { point in
-                BarMark(x: .value(chart.labelTitle, point.label), y: .value(chart.valueTitle, point.value))
-                    .foregroundStyle(Color.accentColor.gradient)
-                    .annotation(position: .top) { Text(point.value, format: .number.precision(.fractionLength(0...2))).font(.caption2) }
+        RichContentContainer(axes: [.horizontal, .vertical], maxHeight: 250) {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Chart", systemImage: "chart.bar.fill")
+                    .font(chat.font(0.82, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Chart(chart.points) { point in
+                    BarMark(x: .value(chart.labelTitle, point.label), y: .value(chart.valueTitle, point.value))
+                        .foregroundStyle(Color.accentColor.gradient)
+                        .annotation(position: .top) { Text(point.value, format: .number.precision(.fractionLength(0...2))).font(.caption2) }
+                }
+                .chartXAxisLabel(chart.labelTitle)
+                .chartYAxisLabel(chart.valueTitle)
+                .frame(width: max(320, CGFloat(chart.points.count) * 64), height: 190)
             }
-            .chartXAxisLabel(chart.labelTitle)
-            .chartYAxisLabel(chart.valueTitle)
-            .frame(height: 190)
         }
-        .padding(10)
-        .background(Color.black.opacity(0.12), in: .rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.12), lineWidth: 0.75))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Bar chart of \(chart.valueTitle) by \(chart.labelTitle), \(chart.points.count) values")
     }
@@ -319,18 +349,19 @@ private struct LocalImageCard: View {
 
     var body: some View {
         if let image = NSImage(contentsOf: reference.url) {
-            VStack(alignment: .leading, spacing: 6) {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: 460, maxHeight: 300, alignment: .leading)
-                    .clipShape(.rect(cornerRadius: 9))
-                Label(reference.alt.isEmpty ? reference.url.lastPathComponent : reference.alt, systemImage: "photo")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            RichContentContainer {
+                VStack(alignment: .leading, spacing: 6) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(maxWidth: 560, maxHeight: 420, alignment: .leading)
+                        .clipShape(.rect(cornerRadius: 9))
+                    Label(reference.alt.isEmpty ? reference.url.lastPathComponent : reference.alt, systemImage: "photo")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
-            .padding(8)
-            .background(Color.black.opacity(0.12), in: .rect(cornerRadius: 10))
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Local Vault image: \(reference.alt.isEmpty ? reference.url.lastPathComponent : reference.alt)")
         }
@@ -344,27 +375,31 @@ private struct ExternalLinkCard: View {
     @State private var decision: Decision = .pending
 
     var body: some View {
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: reference.isVideo ? "play.rectangle.fill" : "link")
-                .foregroundStyle(.secondary)
-                .frame(width: 18)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(reference.isVideo ? "External video link" : reference.isSecure ? "External link" : "Unsecured external link")
-                    .font(.caption.weight(.semibold))
+        RichContentContainer {
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: reference.isVideo ? "play.rectangle.fill" : "link")
                     .foregroundStyle(.secondary)
-                Text(reference.label).font(.callout.weight(.medium)).lineLimit(2)
-                Text(reference.url.host ?? reference.url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if !reference.isSecure {
-                    Label("This link does not use HTTPS.", systemImage: "exclamationmark.triangle")
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(reference.isVideo ? "External video link" : reference.isSecure ? "External link" : "Unsecured external link")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(reference.label)
+                        .font(.callout.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(reference.url.host ?? reference.url.absoluteString)
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !reference.isSecure {
+                        Label("This link does not use HTTPS.", systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    controls
                 }
-                controls
             }
         }
-        .padding(10)
-        .background(Color.black.opacity(0.12), in: .rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.12), lineWidth: 0.75))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("External \(reference.isVideo ? "video " : "")link to \(reference.url.host ?? "unknown host")")
     }

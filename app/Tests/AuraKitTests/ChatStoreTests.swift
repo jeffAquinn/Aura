@@ -382,6 +382,29 @@ struct ChatStoreTests {
         #expect(s.items[0].text.count <= 24_034)
     }
 
+    @Test func holNeoProjectionCreatesOneAttributedBubblePerAgentAndGatesApproval() {
+        let agents = NeoAgentID.allCases.map { agent in
+            NeoAgentStatus(name: agent.rawValue, domain: "test", personality: "role", safety: "safe",
+                           canSelfAuthorize: false, status: agent == .trinity ? .active : .idle,
+                           taskID: agent == .trinity ? "approval-001" : nil, detail: "available")
+        }
+        let approval = NeoTaskStatusRow(id: "approval-001", description: "Review changes", assignedAgent: "Trinity",
+                                        dependencies: [], status: .active, detail: "Awaiting human approval",
+                                        requiresHumanApproval: true, approvalState: "pending", approvalID: "approval-001:human")
+        let state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true,
+                                          mandate: "safe", budget: nil, threads: nil, agents: agents,
+                                          tasks: [approval], events: [])
+        let s = ChatStore()
+        s.setHOLSessionActive(true)
+        s.mirrorHOLNeo(state)
+
+        #expect(s.holNeoAgentMessages.count == NeoAgentID.allCases.count)
+        let trinity = s.holNeoAgentMessages.first { $0.agentID == .trinity }
+        #expect(trinity?.requiresHumanApproval == true)
+        #expect(trinity?.approvalID == "approval-001:human")
+        #expect(s.holNeoAgentMessages.filter(\.requiresHumanApproval).count == 1)
+    }
+
     @Test func ordinaryChatDoesNotForwardAndExplicitReviewerActionForwardsOnce() async {
         let fake = FakeTransport(chat: [[.thinking, .done]])
         let s = store(fake)

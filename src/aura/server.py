@@ -548,6 +548,20 @@ def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
 
 
+_HOL_START_ACTIONS = {
+    "container-start": "Confirm Docker is running, then refresh the HOL Terminal and try again.",
+    "developer-start": "Refresh the HOL Terminal and choose a ready connected coding model.",
+    "agent-enumeration": "Refresh the HOL Terminal and retry the approved session.",
+    "session-start": "Verify the approved session is still enabled, then refresh the HOL Terminal.",
+}
+
+
+def hol_start_diagnostic(stage: str) -> str:
+    """Return a bounded UI diagnostic without exposing the underlying exception."""
+    action = _HOL_START_ACTIONS.get(stage, "Refresh the HOL Terminal and try again.")
+    return f"HOL preparation failed at {stage}. {action}"
+
+
 class Guard:
     """ASGI middleware: Host check, bearer token, JSON-only POSTs, before any route runs."""
 
@@ -874,6 +888,10 @@ class HolStartIn(BaseModel):
     model: ModelChoiceIn | None = None
     effort: Literal["none", "low", "medium", "high"] | None = None
     engine: Literal["claude", "codex"] | None = None
+
+
+class HolSessionCandidateIn(BaseModel):
+    name: str = Field(min_length=2, max_length=40, pattern=r"^[a-z][a-z0-9_]{1,39}$")
 
 
 class HolSavepointIn(BaseModel):
@@ -1708,19 +1726,33 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         except HolError as e:
             return _error(409, str(e))
 
+    @app.post("/v1/hol/sessions/candidate", status_code=201)
+    def prepare_hol_session(body: HolSessionCandidateIn) -> Response:
+        try:
+            return JSONResponse(hol.prepare_session_candidate(body.name), status_code=201)
+        except (HolError, ValueError) as e:
+            return _error(409, str(e))
+
     @app.post("/v1/hol/{name}/start")
     def start_hol(name: str, body: HolStartIn) -> Response:
         try:
             model, effort = hol_choice(body)
             prepared = hol.start(name, model=model, effort=effort)
-            terminal = hol_terminal.start(name)
+            try:
+                terminal = hol_terminal.start(name)
+            except Exception as error:  # noqa: BLE001 - the UI receives only the fixed diagnostic
+                aura.toolbox.audit.record("hol_session_start_failed", stage="container-start",
+                                          error_type=type(error).__name__)
+                return _error(409, hol_start_diagnostic("container-start"))
             try:
                 if body.engine is not None:
                     prepared["output"] += hol_agent.start(terminal["id"], name, prepared["prompt"], body.engine,
                                                             Path(prepared["working_directory"]))
-            except Exception:
+            except Exception as error:  # noqa: BLE001 - the UI receives only the fixed diagnostic
                 hol_terminal.stop(terminal["id"])
-                raise
+                aura.toolbox.audit.record("hol_session_start_failed", stage="developer-start",
+                                          error_type=type(error).__name__)
+                return _error(409, hol_start_diagnostic("developer-start"))
             neo = hol_agent.neo_state(terminal["id"]) if body.engine is not None else None
             return JSONResponse({**prepared, "engine": body.engine, "terminal": terminal, "neo": neo})
         except (HolError, HolTerminalError, HolAgentError, ValueError) as e:

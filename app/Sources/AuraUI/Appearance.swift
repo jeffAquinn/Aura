@@ -7,6 +7,14 @@ import UniformTypeIdentifiers
 public enum Theme: String, CaseIterable, Sendable {
     case glass, starfield, custom
     public static let key = "auraTheme"
+    public static let backgroundTransparencyKey = "auraBackgroundTransparency"
+    public static let defaultBackgroundTransparency = 0.1
+
+    /// Converts the user-facing transparency percentage into the opacity used by image-backed
+    /// surfaces. Values are clamped so persisted settings cannot make the view invalid.
+    public static func backgroundOpacity(forTransparency transparency: Double) -> Double {
+        1 - min(max(transparency, 0), 1)
+    }
 
     var label: String {
         switch self {
@@ -52,21 +60,24 @@ public enum UserProfile {
 /// readable without hiding the user's chosen image beneath transparent chat bubbles.
 public struct AuraThemeBackdrop: View {
     @AppStorage(Theme.key) private var selected = Theme.glass.rawValue
+    @AppStorage(Theme.backgroundTransparencyKey) private var backgroundTransparency = Theme.defaultBackgroundTransparency
     @AppStorage(UserProfile.backgroundPathKey) private var backgroundPath = ""
     let starfield: Image?
 
     public init(starfield: Image? = nil) { self.starfield = starfield }
 
     public var body: some View {
+        let opacity = Theme.backgroundOpacity(forTransparency: backgroundTransparency)
         switch Theme(rawValue: selected) ?? .glass {
         case .glass: Color.clear
         case .starfield:
             if let image = starfield ?? UserProfile.image(Bundle.main.path(forResource: "Starfield", ofType: "png") ?? "") {
-                image.resizable().scaledToFill().blur(radius: 18).opacity(0.38)
+                WindowFillingImage(image: image, blur: 18, opacity: 0.38 * opacity)
             } else { Color.clear }
         case .custom:
             if let image = UserProfile.image(backgroundPath) {
-                image.resizable().scaledToFill().overlay(Color.black.opacity(0.16))
+                WindowFillingImage(image: image, opacity: opacity,
+                                   overlay: Color.black.opacity(0.16 * opacity))
             } else { Color.clear }
         }
     }
@@ -81,9 +92,34 @@ struct ThemeBackdrop: View {
         switch theme {
         case .glass: Color.clear
         case .starfield:
-            if let image { image.resizable().scaledToFill().blur(radius: 18).opacity(0.38) } else { Color.clear }
+            if let image { WindowFillingImage(image: image, blur: 18, opacity: 0.38) } else { Color.clear }
         case .custom: Color.clear
         }
+    }
+}
+
+/// Sizes the selected image from the actual window/container proposal, preserving aspect ratio
+/// while keeping the original pixels available for high-DPI rendering.
+private struct WindowFillingImage: View {
+    let image: Image
+    var blur: CGFloat = 0
+    var opacity = 1.0
+    var overlay: Color?
+
+    var body: some View {
+        GeometryReader { proxy in
+            image
+                .resizable()
+                .interpolation(.high)
+                .scaledToFill()
+                .frame(width: max(proxy.size.width, 1), height: max(proxy.size.height, 1))
+                .clipped()
+                .blur(radius: blur)
+                .opacity(opacity)
+                .overlay(overlay)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
     }
 }
 
@@ -101,12 +137,16 @@ public struct AuraThemedPage<Content: View>: View {
 public struct UserAvatarView: View {
     @AppStorage(UserProfile.avatarPathKey) private var avatarPath = ""
     @AppStorage(ChatAppearance.userAvatarBorderKey) private var borderHex = ""
-    @AppStorage(ChatAppearance.userAvatarBorderTransparencyKey) private var borderTransparency = 0.55
+    @AppStorage(ChatAppearance.userAvatarBorderTransparencyKey) private var borderTransparency = ChatAppearance.defaultUserAvatarBorderTransparency
     let size: CGFloat
     public init(size: CGFloat = 22) { self.size = size }
     public var body: some View {
         Group {
-            if let image = UserProfile.image(avatarPath) { image.resizable().scaledToFill() }
+            if let image = UserProfile.image(avatarPath) {
+                // The supplied eclipse icon has a black surround. Screen blending removes that
+                // surround against every theme while preserving the eclipse's dark surface detail.
+                image.resizable().scaledToFill().blendMode(.screen)
+            }
             else { Image(systemName: "person.crop.circle.fill").resizable().scaledToFit().padding(size * 0.12).foregroundStyle(.secondary) }
         }
         .frame(width: size, height: size).clipShape(Circle())
@@ -169,7 +209,7 @@ public struct ChatTextStyle: Equatable, Sendable {
     public var size: CGFloat
     public var style: ChatFontStyle
 
-    public static let standard = ChatTextStyle(size: ChatAppearance.defaultSize, style: .system)
+    public static let standard = ChatTextStyle(size: ChatAppearance.defaultSize, style: ChatAppearance.defaultFontStyle)
 
     public init(size: CGFloat, style: ChatFontStyle) {
         self.size = size
@@ -231,6 +271,17 @@ public struct BubbleColors: Equatable, Sendable {
     public var auraText: Color { (auraTextOverride ?? ChatAppearance.textColor(on: aura)).opacity(1 - textTransparency) }
     public var userBackground: Color { user.opacity(1 - bubbleTransparency) }
     public var auraBackground: Color { aura.opacity(1 - bubbleTransparency) }
+
+    /// Starfield is a dark image surface. Add a restrained light outline only when the user has
+    /// not selected a border, so transparent bubbles remain legible without changing explicit
+    /// appearance choices in Clean Glass or My Background.
+    public func applying(theme: Theme, hasCustomUserBorder: Bool, hasCustomAuraBorder: Bool) -> BubbleColors {
+        guard theme == .starfield else { return self }
+        var styled = self
+        if !hasCustomUserBorder { styled.userBorder = .white.opacity(0.24) }
+        if !hasCustomAuraBorder { styled.auraBorder = .white.opacity(0.24) }
+        return styled
+    }
 }
 
 /// Stored preferences (UserDefaults via @AppStorage) and the color arithmetic behind them.
@@ -240,6 +291,9 @@ public enum ChatAppearance {
     public static let userBubbleKey = "chatUserBubble"  // "" = the system accent color (blue)
     public static let auraBubbleKey = "chatAuraBubble"
     public static let holBubbleKey = "chatHOLBubble"
+    /// Empty means Neo agent bubbles follow Aura's normal ChatView bubble color.
+    public static let neoBubbleKey = "chatNeoAgentBubble"
+    public static let neoBubbleTransparencyKey = "chatNeoAgentBubbleTransparency"
     public static let userTextKey = "chatUserText"
     public static let auraTextKey = "chatAuraText"
     public static let holTextKey = "chatHOLText"
@@ -260,16 +314,40 @@ public enum ChatAppearance {
     public static let userAvatarBorderTransparencyKey = "chatUserAvatarBorderTransparency"
     public static let auraAvatarBorderTransparencyKey = "chatAuraAvatarBorderTransparency"
 
-    public static let defaultSize = 13.0  // macOS body text
+    public static let defaultSize = 20.0
+    public static let defaultFontStyle = ChatFontStyle.system
     public static let sizes = 11.0...22.0
-    public static let defaultTextPadding = 18.0
+    public static let defaultTextPadding = 23.0
     public static let textPaddings = 8.0...28.0
     public static let defaultAura = "#7C4DFF"  // violet; white text on it passes WCAG AA
+    public static let defaultUserBubble = "#4F46E5"
+    public static let defaultUserText = "#000000"
+    public static let defaultAuraText = "#000000"
+    public static let defaultNeoBubble = "#0B5D2A"
+    /// Neo agent cards are intentionally lighter than ordinary chat cards so the agent icons and
+    /// status text remain visually prominent over the ChatView background.
+    public static let defaultNeoBubbleTransparency = 0.8
+    public static let defaultBubbleTransparency = 0.75
+    public static let defaultTextTransparency = 0.0
+    public static let defaultAvatarSize = "large"
+    public static let defaultUserBubbleBorder = "#000000"
+    public static let defaultAuraBubbleBorder = "#000000"
+    public static let defaultUserBubbleBorderTransparency = 0.3
+    public static let defaultAuraBubbleBorderTransparency = 0.25
+    public static let defaultUserAvatarBorderTransparency = 0.85
+    public static let defaultAuraAvatarBorderTransparency = 0.85
 
     /// Quick choices, so a color can be picked without leaving the settings popover.
     public static let swatches: [(name: String, hex: String)] = [
         ("Blue", ""), ("White", "#FFFFFF"), ("Black", "#000000"), ("Violet", defaultAura), ("Indigo", "#4F46E5"), ("Teal", "#0E7C7E"),
         ("Green", "#1F7A3D"), ("Orange", "#B35400"), ("Pink", "#D6336C"), ("Graphite", "#5B6270"),
+    ]
+
+    /// Compact choices for Neo agent bubbles. The empty value intentionally preserves the
+    /// existing ChatView appearance until the user chooses a separate agent palette.
+    public static let neoBubbleSwatches: [(name: String, hex: String)] = [
+        ("Match Aura", ""), ("Matrix Green", "#0B5D2A"), ("Emerald", "#087F5B"),
+        ("Cyan", "#0E7490"), ("Amber", "#8A5A00"), ("Violet", defaultAura),
     ]
 
     public static func textStyle(size: Double, style: String) -> ChatTextStyle {

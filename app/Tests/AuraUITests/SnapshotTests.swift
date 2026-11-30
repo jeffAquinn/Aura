@@ -27,8 +27,6 @@ struct SnapshotTests {
         .map { Image(decorative: $0, scale: 1) }
     static let backdrop: Image? = portrait?.cropping(to: CGRect(x: 2000, y: 0, width: 752, height: 1536))
         .map { Image(decorative: $0, scale: 1) }
-    static let welcome: Image? = NSImage(contentsOf: repo.appending(path: "assets/Welcome.jpeg"))
-        .map { Image(nsImage: $0) }
     static let wordmark: Image? = NSImage(contentsOf: repo.appending(path: "assets/Header.png"))
         .map { Image(nsImage: $0) }
 
@@ -60,7 +58,7 @@ struct SnapshotTests {
                 OfflineBanner(message: message, onRestart: {})
             }
             if store.items.isEmpty, store.phase == .idle {
-                WelcomeView(avatar: Self.avatar, image: Self.welcome, starting: store.connection == .starting).frame(height: 400)
+                WelcomeView(avatar: Self.avatar, starting: store.connection == .starting).frame(height: 400)
             } else {
                 TranscriptContent(store: store, avatar: Self.avatar, lazy: false)
             }
@@ -105,6 +103,19 @@ struct SnapshotTests {
         ])
         let size = try render("37-long-unbroken-text", store)
         #expect(size.width == 840)  // the panel didn't grow to fit the text
+    }
+
+    @Test func richContentOverflowStaysInsideTheChatCard() throws {
+        let header = (1...8).map { "Column \($0)" }.joined(separator: " | ")
+        let divider = (1...8).map { _ in "---" }.joined(separator: " | ")
+        let rows = (1...20).map { row in
+            (1...8).map { "Row \(row) value \($0)" }.joined(separator: " | ")
+        }.joined(separator: "\n")
+        let chart = (1...12).map { "Item \($0),\($0 * 3)" }.joined(separator: "\n")
+        let store = ChatStore(items: [item(.aura, "| \(header) |\n| \(divider) |\n\(rows)\n\n```chart\nLabel,Value\n\(chart)\n```")])
+        let size = try render("43-rich-content-overflow", store)
+        #expect(size.width == 840)
+        #expect(size.height > 500)
     }
 
     @Test func headerShowsMemoryAndTheLastLocalSpeed() throws {
@@ -180,6 +191,27 @@ struct SnapshotTests {
     @Test func welcome() throws {
         let size = try render("1-welcome", ChatStore(items: []))
         #expect(size.width == 840 && size.height > 500)
+    }
+
+    @Test func neoAgentBubblesRenderWithOneApprovalGate() throws {
+        let agents = NeoAgentID.allCases.map { agent in
+            NeoAgentStatus(name: agent.rawValue, domain: "test", personality: "role", safety: "safe",
+                           canSelfAuthorize: false, status: agent == .trinity ? .active : .idle,
+                           taskID: agent == .trinity ? "approval-001" : nil, detail: "available")
+        }
+        let approval = NeoTaskStatusRow(id: "approval-001", description: "Review changes", assignedAgent: "Trinity",
+                                        dependencies: [], status: .active, detail: "Awaiting human approval",
+                                        requiresHumanApproval: true, approvalState: "pending", approvalID: "approval-001:human")
+        let state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true,
+                                          mandate: "safe", budget: nil, threads: nil, agents: agents,
+                                          tasks: [approval], events: [])
+        let store = ChatStore()
+        store.setHOLSessionActive(true)
+        store.mirrorHOLNeo(state)
+        let size = try render("44-neo-agent-bubbles", store, dark: true)
+        #expect(size.width == 840)
+        #expect(store.holNeoAgentMessages.count == NeoAgentID.allCases.count)
+        #expect(store.holNeoAgentMessages.filter(\.requiresHumanApproval).count == 1)
     }
 
     @Test func conversationWithMarkdownLightAndDark() throws {
@@ -348,6 +380,26 @@ struct SnapshotTests {
 
     @Test func starfieldTheme() throws {
         try render("10-starfield", ChatStore(items: conversation), dark: true, theme: .starfield)
+    }
+
+    @Test func starfieldThemeAddsContrastWithoutOverridingCustomBorders() {
+        let base = ChatAppearance.bubbles(user: "", aura: ChatAppearance.defaultAura)
+        let starfield = base.applying(theme: .starfield, hasCustomUserBorder: false, hasCustomAuraBorder: false)
+        let custom = base.applying(theme: .starfield, hasCustomUserBorder: true, hasCustomAuraBorder: true)
+        let glass = base.applying(theme: .glass, hasCustomUserBorder: false, hasCustomAuraBorder: false)
+
+        #expect(starfield.userBorder != base.userBorder)
+        #expect(starfield.auraBorder != base.auraBorder)
+        #expect(custom == base)
+        #expect(glass == base)
+    }
+
+    @Test func backgroundTransparencyMapsToClampedOpacity() {
+        #expect(Theme.backgroundOpacity(forTransparency: 0) == 1)
+        #expect(Theme.backgroundOpacity(forTransparency: 0.35) == 0.65)
+        #expect(Theme.backgroundOpacity(forTransparency: 1) == 0)
+        #expect(Theme.backgroundOpacity(forTransparency: -1) == 1)
+        #expect(Theme.backgroundOpacity(forTransparency: 2) == 0)
     }
 
     @Test func settingsVoiceGrouping() throws {
@@ -577,7 +629,10 @@ struct SnapshotTests {
     // MARK: - chat appearance (font, size, bubble colors)
 
     @Test func chatAppearanceLargeSerifAndCustomColors() throws {
-        let standard = try render("22-bubbles-default", ChatStore(items: conversation))
+        // Keep this comparison tied to the historical small baseline; the product default is
+        // intentionally user-configured now and is larger than the custom fixture below.
+        let standard = try render("22-bubbles-default", ChatStore(items: conversation),
+                                 text: ChatTextStyle(size: 13, style: .system))
         let custom = try render("23-bubbles-custom", ChatStore(items: conversation), dark: true,
                                 text: ChatTextStyle(size: 17, style: .serif),
                                 bubbles: ChatAppearance.bubbles(user: "#0F8B8D", aura: "#F2E8FF"))
@@ -611,6 +666,20 @@ struct SnapshotTests {
         #expect(ChatAppearance.avatarSize("small") == 30 && ChatAppearance.avatarSize("medium") == 38
                     && ChatAppearance.avatarSize("large") == 46)
         #expect(ChatAppearance.bubbles(user: "", aura: "").aura == ChatAppearance.color(hex: ChatAppearance.defaultAura))
+    }
+
+    @Test func neoAgentBubblePaletteIsCompactAndReadable() {
+        #expect(ChatAppearance.neoBubbleSwatches.first?.hex.isEmpty == true)
+        #expect(ChatAppearance.neoBubbleSwatches.map(\.name).contains("Matrix Green"))
+        #expect(ChatAppearance.defaultNeoBubbleTransparency == 0.8)
+        for swatch in ChatAppearance.neoBubbleSwatches.dropFirst() {
+            let color = ChatAppearance.color(hex: swatch.hex)
+            #expect(color != nil, "(swatch.name) should resolve to a color")
+            if let color {
+                let ns = NSColor(color).usingColorSpace(.sRGB) ?? .black
+                #expect(ChatAppearance.prefersWhiteText(r: ns.redComponent, g: ns.greenComponent, b: ns.blueComponent), "(swatch.name) should keep white agent text readable")
+            }
+        }
     }
 
     // MARK: - Settings → Connections

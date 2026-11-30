@@ -8,7 +8,6 @@ public struct ChatView: View {
     let store: ChatStore
     let avatar: Image?
     let backdrop: Image?
-    let welcome: Image?  // shown while Aura starts and while the conversation is empty
     let wordmark: Image?  // Aura's name written in stars, at the top of the header
     let onRestart: () -> Void
     let onOpenHOLTerminal: () -> Void
@@ -16,31 +15,48 @@ public struct ChatView: View {
     let onOpenVault: () -> Void
     let onOpenAuditLog: () -> Void
     let onOpenObserver: () -> Void
+    @Environment(\.colorScheme) private var systemColorScheme
+    @AppStorage(Theme.key) private var themeRaw = Theme.glass.rawValue
     @AppStorage(ChatAppearance.sizeKey) private var fontSize = ChatAppearance.defaultSize
-    @AppStorage(ChatAppearance.styleKey) private var fontStyle = ChatFontStyle.system.rawValue
-    @AppStorage(ChatAppearance.userBubbleKey) private var userBubble = ""
+    @AppStorage(ChatAppearance.styleKey) private var fontStyle = ChatAppearance.defaultFontStyle.rawValue
+    @AppStorage(ChatAppearance.userBubbleKey) private var userBubble = ChatAppearance.defaultUserBubble
     @AppStorage(ChatAppearance.auraBubbleKey) private var auraBubble = ChatAppearance.defaultAura
-    @AppStorage(ChatAppearance.userTextKey) private var userText = ""
-    @AppStorage(ChatAppearance.auraTextKey) private var auraText = ""
-    @AppStorage(ChatAppearance.bubbleTransparencyKey) private var bubbleTransparency = 0.0
-    @AppStorage(ChatAppearance.textTransparencyKey) private var textTransparency = 0.0
-    @AppStorage(ChatAppearance.userBubbleBorderKey) private var userBubbleBorder = ""
-    @AppStorage(ChatAppearance.auraBubbleBorderKey) private var auraBubbleBorder = ""
+    @AppStorage(ChatAppearance.userTextKey) private var userText = ChatAppearance.defaultUserText
+    @AppStorage(ChatAppearance.auraTextKey) private var auraText = ChatAppearance.defaultAuraText
+    @AppStorage(ChatAppearance.bubbleTransparencyKey) private var bubbleTransparency = ChatAppearance.defaultBubbleTransparency
+    @AppStorage(ChatAppearance.textTransparencyKey) private var textTransparency = ChatAppearance.defaultTextTransparency
+    @AppStorage(ChatAppearance.userBubbleBorderKey) private var userBubbleBorder = ChatAppearance.defaultUserBubbleBorder
+    @AppStorage(ChatAppearance.auraBubbleBorderKey) private var auraBubbleBorder = ChatAppearance.defaultAuraBubbleBorder
     @AppStorage(ChatAppearance.userAvatarBorderKey) private var userAvatarBorder = ""
     @AppStorage(ChatAppearance.auraAvatarBorderKey) private var auraAvatarBorder = ""
-    @AppStorage(ChatAppearance.userBubbleBorderTransparencyKey) private var userBubbleBorderTransparency = 1.0
-    @AppStorage(ChatAppearance.auraBubbleBorderTransparencyKey) private var auraBubbleBorderTransparency = 1.0
-    @AppStorage(ChatAppearance.userAvatarBorderTransparencyKey) private var userAvatarBorderTransparency = 0.55
-    @AppStorage(ChatAppearance.auraAvatarBorderTransparencyKey) private var auraAvatarBorderTransparency = 0.5
+    @AppStorage(ChatAppearance.userBubbleBorderTransparencyKey) private var userBubbleBorderTransparency = ChatAppearance.defaultUserBubbleBorderTransparency
+    @AppStorage(ChatAppearance.auraBubbleBorderTransparencyKey) private var auraBubbleBorderTransparency = ChatAppearance.defaultAuraBubbleBorderTransparency
+    @AppStorage(ChatAppearance.userAvatarBorderTransparencyKey) private var userAvatarBorderTransparency = ChatAppearance.defaultUserAvatarBorderTransparency
+    @AppStorage(ChatAppearance.auraAvatarBorderTransparencyKey) private var auraAvatarBorderTransparency = ChatAppearance.defaultAuraAvatarBorderTransparency
 
-    public init(store: ChatStore, avatar: Image?, backdrop: Image? = nil, welcome: Image? = nil, wordmark: Image? = nil, onRestart: @escaping () -> Void,
+    private var selectedTheme: Theme { Theme(rawValue: themeRaw) ?? .glass }
+
+    private var chatBubbles: BubbleColors {
+        ChatAppearance.bubbles(user: userBubble, aura: auraBubble, userText: userText, auraText: auraText,
+                               bubbleTransparency: bubbleTransparency, textTransparency: textTransparency,
+                               userBorder: userBubbleBorder, auraBorder: auraBubbleBorder,
+                               userAvatarBorder: userAvatarBorder, auraAvatarBorder: auraAvatarBorder,
+                               userBubbleBorderTransparency: userBubbleBorderTransparency,
+                               auraBubbleBorderTransparency: auraBubbleBorderTransparency,
+                               userAvatarBorderTransparency: userAvatarBorderTransparency,
+                               auraAvatarBorderTransparency: auraAvatarBorderTransparency)
+            .applying(theme: selectedTheme, hasCustomUserBorder: !userBubbleBorder.isEmpty,
+                      hasCustomAuraBorder: !auraBubbleBorder.isEmpty)
+    }
+
+    public init(store: ChatStore, avatar: Image?, backdrop: Image? = nil,
+                wordmark: Image? = nil, onRestart: @escaping () -> Void,
                 onOpenHOLTerminal: @escaping () -> Void = {}, onOpenWorkstation: @escaping () -> Void = {},
                 onOpenVault: @escaping () -> Void = {}, onOpenAuditLog: @escaping () -> Void = {},
                 onOpenObserver: @escaping () -> Void = {}) {
         self.store = store
         self.avatar = avatar
         self.backdrop = backdrop
-        self.welcome = welcome
         self.wordmark = wordmark
         self.onRestart = onRestart
         self.onOpenHOLTerminal = onOpenHOLTerminal
@@ -60,7 +76,7 @@ public struct ChatView: View {
             }
             Group {
                 if store.items.isEmpty, store.phase == .idle {
-                    WelcomeView(avatar: avatar, image: welcome, name: store.persona.name,
+                    WelcomeView(avatar: avatar, name: store.persona.name,
                                 starting: store.connection == .starting).transition(.opacity)
                 } else {
                     TranscriptView(store: store, avatar: avatar).transition(.opacity)
@@ -76,16 +92,15 @@ public struct ChatView: View {
             InputBar(store: store)
         }
         .frame(minWidth: 360, minHeight: 440)
+        // Theme selection owns the ChatView surface in every state, including the empty/welcome
+        // state. Clean Glass stays native, Aura Starfield uses the bundled image, and My Background
+        // is the only theme that reads the user's imported background path.
         .background { AuraThemeBackdrop(starfield: backdrop) }
         .environment(\.chatText, ChatAppearance.textStyle(size: fontSize, style: fontStyle))
-        .environment(\.bubbles, ChatAppearance.bubbles(user: userBubble, aura: auraBubble, userText: userText, auraText: auraText,
-                                                         bubbleTransparency: bubbleTransparency, textTransparency: textTransparency,
-                                                         userBorder: userBubbleBorder, auraBorder: auraBubbleBorder,
-                                                         userAvatarBorder: userAvatarBorder, auraAvatarBorder: auraAvatarBorder,
-                                                         userBubbleBorderTransparency: userBubbleBorderTransparency,
-                                                         auraBubbleBorderTransparency: auraBubbleBorderTransparency,
-                                                         userAvatarBorderTransparency: userAvatarBorderTransparency,
-                                                         auraAvatarBorderTransparency: auraAvatarBorderTransparency))
+        .environment(\.bubbles, chatBubbles)
+        // Starfield needs light system text and controls over the dark image. Other themes keep
+        // the user's current system appearance and their existing text/bubble settings.
+        .environment(\.colorScheme, selectedTheme == .starfield ? .dark : systemColorScheme)
     }
 }
 
@@ -97,7 +112,7 @@ struct AvatarView: View {
     let size: CGFloat
     var pulsing = false
     @AppStorage(ChatAppearance.auraAvatarBorderKey) private var borderHex = ""
-    @AppStorage(ChatAppearance.auraAvatarBorderTransparencyKey) private var borderTransparency = 0.5
+    @AppStorage(ChatAppearance.auraAvatarBorderTransparencyKey) private var borderTransparency = ChatAppearance.defaultAuraAvatarBorderTransparency
     @State private var bright = false
 
     var body: some View {
@@ -358,9 +373,12 @@ struct HeaderWordmark: View {
                 .frame(height: Self.height)
                 .mask(EllipticalGradient(colors: [.black, .black.opacity(0.9), .clear], center: .center,
                                          startRadiusFraction: 0.18, endRadiusFraction: 0.5))
-                // Dark: only the stars' light shows. Light: screen would wash it out, so it shows as
-                // a small, feathered patch of night sky instead.
-                .blendMode(scheme == .dark ? .screen : .normal)
+                // Screen keeps the dark oval from muddying Clean Glass while preserving the
+                // star-written lettering. A small light-theme contrast lift keeps “Aura” legible
+                // against the translucent material.
+                .blendMode(.screen)
+                .contrast(scheme == .dark ? 1 : 1.22)
+                .shadow(color: scheme == .dark ? .clear : .black.opacity(0.28), radius: 1.2, y: 1)
                 .brightness(glow ? 0.12 : 0)
                 .accessibilityLabel(name)
                 .accessibilityAddTraits(.isHeader)
@@ -401,10 +419,12 @@ struct AuraTitle: View {
 /// through has its place on the bar. nil when nothing is happening.
 struct TurnStage: Equatable {
     let label: String
-    let progress: Double
+    /// A real percentage when a plan reports completed steps. Ordinary turns are intentionally
+    /// indeterminate: their phase is observable, but Aura cannot know the final work remaining.
+    let progress: Double?
     var tint: Color = .accentColor
 
-    init(label: String, progress: Double, tint: Color = .accentColor) {
+    init(label: String, progress: Double? = nil, tint: Color = .accentColor) {
         self.label = label
         self.progress = progress
         self.tint = tint
@@ -416,23 +436,29 @@ struct TurnStage: Equatable {
         case .offline: return nil
         case .connected: break
         }
+        if let plan = store.activePlan, plan.total > 0 {
+            let completed = min(max(plan.done, 0), plan.total)
+            let label = plan.current.map { "Plan · \($0.id)" } ?? "Plan complete"
+            self.init(label: label, progress: Double(completed) / Double(plan.total))
+            return
+        }
         if store.isAnsweringElsewhere {
-            self.init(label: "Answering from Slack", progress: 0.5); return
+            self.init(label: "Answering from Slack"); return
         }
         switch store.phase {
         case .idle:
             if speaking { self.init(label: "Speaking the reply", progress: 1) } else { return nil }
-        case .waking: self.init(label: "Loading the model", progress: 0.2, tint: .orange)
-        case .thinking: self.init(label: "Thinking", progress: 0.4)
+        case .waking: self.init(label: "Loading the model", tint: .orange)
+        case .thinking: self.init(label: "Thinking")
         case .streaming:
             // A tool line is the newest thing: Aura is working; otherwise it is writing.
             if store.items.last?.role == .status {
-                self.init(label: Self.tool(store.items.last?.text ?? ""), progress: 0.6)
+                self.init(label: Self.tool(store.items.last?.text ?? ""))
             } else {
-                self.init(label: "Writing the reply", progress: 0.85)
+                self.init(label: "Writing the reply")
             }
-        case .awaitingApproval: self.init(label: "Waiting for your approval", progress: 0.7, tint: .orange)
-        case .stopping: self.init(label: "Stopping", progress: 0.95, tint: .orange)
+        case .awaitingApproval: self.init(label: "Waiting for your approval", tint: .orange)
+        case .stopping: self.init(label: "Stopping", tint: .orange)
         }
     }
 
@@ -458,31 +484,43 @@ struct TurnProgress: View {
     var body: some View {
         Group {
             if let shown {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(shown.label)
                             .lineLimit(1)
                             .contentTransition(.opacity)
                         Spacer(minLength: 8)
-                        Text("\(Int((shown.progress * 100).rounded()))%")
-                            .monospacedDigit()
-                            .contentTransition(.numericText(value: shown.progress))
+                        if let progress = shown.progress {
+                            Text("\(Int((progress * 100).rounded()))%")
+                                .monospacedDigit()
+                                .contentTransition(.numericText(value: progress))
+                        }
                     }
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                     GeometryReader { geometry in
                         ZStack(alignment: .leading) {
                             Capsule().fill(.quaternary)
-                            Capsule().fill(shown.tint.gradient)
-                                .frame(width: max(3, geometry.size.width * shown.progress))
+                            if let progress = shown.progress {
+                                Capsule().fill(shown.tint.gradient)
+                                    .frame(width: max(3, geometry.size.width * progress))
+                            } else {
+                                ProgressView()
+                                    .progressViewStyle(.linear)
+                                    .controlSize(.mini)
+                                    .tint(shown.tint)
+                                    .frame(width: geometry.size.width, height: 2)
+                            }
                         }
                     }
-                    .frame(height: 3)
+                    .frame(height: 2)
                 }
                 .frame(width: width)
                 .transition(.opacity)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(shown.label), \(Int(shown.progress * 100)) percent")
+                .accessibilityLabel(shown.progress.map {
+                    "\(shown.label), \(Int(($0 * 100).rounded())) percent"
+                } ?? "\(shown.label), progress is indeterminate")
             }
         }
         .padding(.top, shown == nil ? 0 : HeaderView.rowGap + 2)
@@ -601,7 +639,6 @@ struct OfflineBanner: View {
 /// slowly as the loading cue (not with Reduce Motion).
 struct WelcomeView: View {
     let avatar: Image?
-    var image: Image? = nil
     var name = "Aura"
     var starting = false
     @State private var breathe = false
@@ -610,23 +647,19 @@ struct WelcomeView: View {
     var body: some View {
         VStack(spacing: 10) {
             Spacer(minLength: 8)
-            if let image {
-                image.resizable().scaledToFill()
-                    .frame(width: 220, height: 220)
-                    .mask(RadialGradient(colors: [.black, .black.opacity(0.85), .clear], center: .center,
-                                         startRadius: 30, endRadius: 112))
-                    .scaleEffect(breathe ? 1.04 : 1)
-                    .opacity(breathe ? 1 : 0.9)
-                    .padding(.bottom, 2)
-                    .accessibilityHidden(true)
-            } else {
-                AvatarView(image: avatar, size: 64)
-            }
+            AvatarView(image: avatar, size: 84, pulsing: starting && !reduceMotion)
+                .scaleEffect(breathe ? 1.04 : 1)
+                .opacity(breathe ? 1 : 0.9)
             Text(starting ? "Getting \(name) ready…" : "Hi, I'm \(name).")
                 .font(.title3.weight(.semibold))
                 .contentTransition(.opacity)
             Text(starting ? "Starting Aura Server and your model." : "Ask me anything, search the web, run some Python,\nor have me work in your vault.")
                 .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .contentTransition(.opacity)
+            Text("HOL Terminal · approved sessions · Neo agent activity")
+                .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .contentTransition(.opacity)
@@ -726,6 +759,12 @@ struct TranscriptContent: View {
                     .modifier(Arrival(animated: item.id == newest))
                     .padding(.top, spacing(before: index))
             }
+            if store.holSessionActive {
+                ForEach(store.holNeoAgentMessages) { message in
+                    NeoAgentBubble(message: message, store: store)
+                        .padding(.top, 10)
+                }
+            }
             if store.phase == .thinking || store.phase == .waking {
                 TypingIndicator(waking: store.phase == .waking, avatar: avatar).padding(.top, 10)
             } else if store.phase == .stopping {
@@ -751,6 +790,33 @@ struct TranscriptContent: View {
     }
 }
 
+private struct BubbleEdgeModifier: ViewModifier {
+    let color: Color
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            // A broad outer edge gives the sides and corners a raised, inflated silhouette.
+            .overlay {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(color.opacity(0.72), lineWidth: 2.25)
+            }
+            // The inset highlight creates the second contour that makes the edge read as a bubble.
+            .overlay {
+                RoundedRectangle(cornerRadius: max(radius - 1.5, 0), style: .continuous)
+                    .stroke(color.opacity(0.32), lineWidth: 0.8)
+                    .padding(1.8)
+            }
+            .shadow(color: color.opacity(0.2), radius: 3, y: 1)
+    }
+}
+
+private extension View {
+    func bubbleEdge(_ color: Color, radius: CGFloat) -> some View {
+        modifier(BubbleEdgeModifier(color: color, radius: radius))
+    }
+}
+
 struct ItemView: View {
     let item: ChatStore.Item
     let store: ChatStore
@@ -758,7 +824,7 @@ struct ItemView: View {
     var vaultRoot: String? = nil  // a value, so a status refresh doesn't redraw every bubble
     @Environment(\.chatText) private var chat
     @Environment(\.bubbles) private var bubbles
-    @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = "small"
+    @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = ChatAppearance.defaultAvatarSize
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
 
     var body: some View {
@@ -775,7 +841,7 @@ struct ItemView: View {
                         .padding(.vertical, ChatAppearance.verticalTextPadding(textPadding))
                         .foregroundStyle(bubbles.userText)
                         .background(bubbles.userBackground, in: .rect(cornerRadius: 16))
-                        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(bubbles.userBorder, lineWidth: 1))
+                        .bubbleEdge(bubbles.userBorder, radius: 16)
                         .contextMenu { MessageMenu(item: item, store: store) }
                 }
                 if item.origin == "slack" {  // the owner wrote it in Slack (the Unified Command Stream)
@@ -848,7 +914,7 @@ struct HOLTranscriptCard: View {
     let avatar: Image?
     @Environment(\.chatText) private var chat
     @Environment(\.bubbles) private var bubbles
-    @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = "small"
+    @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = ChatAppearance.defaultAvatarSize
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
     @State private var hovering = false
     @State private var copied = false
@@ -869,7 +935,7 @@ struct HOLTranscriptCard: View {
                 .padding(.horizontal, ChatAppearance.textPadding(textPadding))
                 .padding(.vertical, ChatAppearance.verticalTextPadding(textPadding))
                 .background(bubbles.auraBackground, in: .rect(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(bubbles.auraBorder, lineWidth: 1))
+                .bubbleEdge(bubbles.auraBorder, radius: 16)
                 .contextMenu {
                     Button("Copy Message") { Clipboard.copy(text) }
                 }
@@ -889,6 +955,91 @@ struct HOLTranscriptCard: View {
         .onHover { hovering = $0; if !$0 { copied = false } }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Human Out of the Loop lead output mirrored for Aura review: \(text)")
+    }
+}
+
+/// A read-only, attributed Neo role bubble. It is derived from HOL state and cannot dispatch work
+/// by typing or by selecting a role. The only action shown is a human decision for an explicit
+/// pending approval record from the existing HOL change gate.
+struct NeoAgentBubble: View {
+    let message: NeoAgentMessage
+    let store: ChatStore
+    @Environment(\.chatText) private var chat
+    @Environment(\.bubbles) private var bubbles
+    @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = ChatAppearance.defaultAvatarSize
+    @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
+    @AppStorage(ChatAppearance.neoBubbleKey) private var neoBubble = ChatAppearance.defaultNeoBubble
+    @AppStorage(ChatAppearance.neoBubbleTransparencyKey) private var neoBubbleTransparency = ChatAppearance.defaultNeoBubbleTransparency
+    @State private var decisionSubmitted = false
+
+    private var icon: Image? {
+        guard let url = Bundle.main.url(forResource: message.agentID.assetName, withExtension: "jpeg"),
+              let image = NSImage(contentsOf: url) else { return nil }
+        return Image(nsImage: image)
+    }
+
+    private var agentBubble: Color {
+        (ChatAppearance.color(hex: neoBubble) ?? bubbles.auraBackground)
+            .opacity(1 - min(max(neoBubbleTransparency, 0), 1))
+    }
+
+    private var agentText: Color {
+        ChatAppearance.color(hex: neoBubble).map(ChatAppearance.textColor(on:)) ?? bubbles.auraText
+    }
+
+    private var agentBorder: Color {
+        ChatAppearance.color(hex: neoBubble)?.opacity(0.62) ?? bubbles.auraBorder
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            HStack(alignment: .center, spacing: 10) {
+                AvatarView(image: icon, size: ChatAppearance.avatarSize(avatarSize))
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(message.agentID.rawValue)
+                            .font(chat.font(0.82, weight: .semibold))
+                        Text("Neo Protocol")
+                            .font(chat.font(0.72))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(message.status.rawValue.capitalized)
+                            .font(chat.font(0.68, weight: .semibold))
+                            .foregroundStyle(message.status == .blocked ? .orange : .secondary)
+                    }
+                    Text(message.text.isEmpty ? "No activity detail reported." : message.text)
+                        .font(chat.font(0.86))
+                        .foregroundStyle(agentText)
+                        .textSelection(.enabled)
+                    if message.requiresHumanApproval, let approvalID = message.approvalID, !decisionSubmitted {
+                        HStack(spacing: 8) {
+                            Text("Human approval required")
+                                .font(chat.font(0.72, weight: .semibold))
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            Button("Approve") {
+                                decisionSubmitted = true
+                                store.decideHOLTask(approvalID: approvalID, approve: true)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            Button("Deny", role: .destructive) {
+                                decisionSubmitted = true
+                                store.decideHOLTask(approvalID: approvalID, approve: false)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(.horizontal, ChatAppearance.textPadding(textPadding))
+                .padding(.vertical, ChatAppearance.verticalTextPadding(textPadding))
+                .background(agentBubble, in: .rect(cornerRadius: 16))
+                .bubbleEdge(agentBorder, radius: 16)
+            }
+            Spacer(minLength: 8)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Neo agent \(message.agentID.rawValue) bubble. \(message.text)")
     }
 }
 
@@ -1018,7 +1169,7 @@ struct AuraMessage: View {
     let avatar: Image?
     var vaultRoot: String? = nil
     @Environment(\.bubbles) private var bubbles
-    @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = "small"
+    @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = ChatAppearance.defaultAvatarSize
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
     @State private var hovering = false
     @State private var copied = false
@@ -1033,7 +1184,7 @@ struct AuraMessage: View {
                     .padding(.horizontal, ChatAppearance.textPadding(textPadding))
                     .padding(.vertical, ChatAppearance.verticalTextPadding(textPadding))
                     .background(bubbles.auraBackground, in: .rect(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(bubbles.auraBorder, lineWidth: 1))
+                    .bubbleEdge(bubbles.auraBorder, radius: 16)
                     .contextMenu { MessageMenu(item: item, store: store) }
             }
             Button {
@@ -1237,7 +1388,7 @@ struct InputBar: View {
             .frame(width: store.developer == nil ? 146 : 86, alignment: .center)
 
             Rectangle()
-                .fill(bubbles.userBorder.opacity(0.5))
+                .fill(bubbles.userText.opacity(0.5))
                 // A bare Rectangle is vertically flexible; constraining it keeps the composer
                 // to the field's natural one-line height until the user adds more text.
                 .frame(width: 1, height: 26)
@@ -1248,21 +1399,31 @@ struct InputBar: View {
             // scrolls the rest, kept at the bottom where the typing is. (A capped field alone
             // drew lines past the cap over the border: the bigger the font, the sooner.)
             ScrollView(.vertical) {
-                TextField(placeholder, text: $draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(chat.font())
-                    .foregroundStyle(bubbles.userText)
-                    // Keep writing assistance local to macOS.  Suggestions and spell checking use
-                    // the person's own Writing Tools settings; draft text is never sent anywhere
-                    // until they press Send.
-                    .autocorrectionDisabled(false)
-                    .lineLimit(1...)
-                    .focused($focused)
-                    .onSubmit(send)
-                    .disabled(store.transport == nil || store.phase == .awaitingApproval)
-                    .padding(.vertical, Self.fieldPadding)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
-                    .help("Spell checking and text completion follow your Mac’s Writing Tools settings.")
+                ZStack(alignment: .topLeading) {
+                    if draft.isEmpty {
+                        Text(placeholder)
+                            .font(chat.font())
+                            .foregroundStyle(bubbles.userText)
+                            .padding(.vertical, Self.fieldPadding)
+                            .allowsHitTesting(false)
+                    }
+                    TextField("", text: $draft, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(chat.font())
+                        .foregroundStyle(bubbles.userText)
+                        // Keep writing assistance local to macOS. Suggestions and spell checking use
+                        // the person's own Writing Tools settings; draft text is never sent anywhere
+                        // until they press Send.
+                        .autocorrectionDisabled(false)
+                        .lineLimit(1...)
+                        .focused($focused)
+                        .onSubmit(send)
+                        .disabled(store.transport == nil || store.phase == .awaitingApproval)
+                        .padding(.vertical, Self.fieldPadding)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
+                        .help("Spell checking and text completion follow your Mac’s Writing Tools settings.")
+                        .accessibilityLabel(placeholder)
+                }
             }
             .scrollIndicators(fieldHeight > cap ? .automatic : .never)
             .defaultScrollAnchor(.bottom)
@@ -1374,6 +1535,7 @@ struct DeveloperPicker: View {
 /// The chat box's choice, at a glance: a quiet code symbol, or the chosen Developer's name.
 struct DeveloperChip: View {
     let developer: String?
+    @Environment(\.bubbles) private var bubbles
 
     var body: some View {
         HStack(spacing: 3) {
@@ -1383,7 +1545,7 @@ struct DeveloperChip: View {
             }
         }
         .font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(developer == nil ? Color.secondary : Color.accentColor)
+        .foregroundStyle(bubbles.userText)
         .padding(.horizontal, 7)
         .frame(height: 26)
         .background(developer == nil ? Color.clear : Color.accentColor.opacity(0.14), in: .capsule)
@@ -1458,6 +1620,7 @@ private struct AuraUsageView: View {
 struct ChatModelPicker: View {
     let store: ChatStore
     @Environment(\.openModels) private var openModels
+    @Environment(\.bubbles) private var bubbles
     static let automatic = ""
     static let labelLength = 14  // characters: the lane is 146 points, shared with the Developer button
 
@@ -1514,7 +1677,7 @@ struct ChatModelPicker: View {
                 Text(modelLabel).lineLimit(1)
             }
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(store.chatModel == nil ? Color.secondary : Color.accentColor)
+            .foregroundStyle(bubbles.userText)
             .padding(.horizontal, 7)
             .frame(height: 26)
             .background(store.chatModel == nil ? Color.clear : Color.accentColor.opacity(0.14), in: .capsule)

@@ -6,11 +6,13 @@ import json
 import shutil
 import subprocess
 import tomllib
+from pathlib import Path
 
 import pytest
 
 from aura.audit import AuditLog
 from aura.hol import BUILTIN_MANIFEST, BUILTIN_NAME, BUILTIN_SKILL, BUILTIN_TEST, HolError, HolManager
+import aura.hol as hol_module
 from aura.skills import SkillManager, content_hash
 from aura.tools.sandbox import Sandbox
 
@@ -40,6 +42,7 @@ def test_hol_session_is_offered_to_workshop_but_not_runnable_until_approved(sett
     approve_builtin(manager, skills, settings)
     session = manager.sessions()
     assert [s["name"] for s in session] == [BUILTIN_NAME]
+    assert session[0]["version"] == "1.2.0"
     started = manager.start(BUILTIN_NAME, model={"provider": "ollama", "model": "test"}, effort="low")
     assert started["working_directory"] == str(settings.project_sandbox_dir)
     assert "disposable, no-network container" in "\n".join(started["output"])
@@ -63,6 +66,74 @@ def test_stock_builtin_upgrade_is_offered_without_replacing_the_live_session(set
     assert "Do not run every skill" in candidate["hol"]["prompt"]
     assert "complete Aura session-review cycle" in candidate["hol"]["prompt"]
     assert "Concrete Defects Found" in candidate["hol"]["prompt"]
+
+
+def test_existing_approved_skill_is_staged_for_hol_without_changing_live_or_dropdown(settings):
+    manager, skills = hol(settings)
+    live = settings.skills_dir / "existing_skill"
+    live.mkdir(parents=True)
+    manifest = '''name = "existing_skill"
+version = "2.4.1"
+purpose = "Analyze a bounded Aura project request safely."
+inputs = {}
+dependencies = []
+
+[permissions]
+network = false
+vault = "read"
+'''
+    (live / "skill.toml").write_text(manifest, encoding="utf-8")
+    (live / "skill.py").write_text("def run(args):\n    return 'ok'\n", encoding="utf-8")
+    (live / "test_skill.py").write_text("def test_skill():\n    assert True\n", encoding="utf-8")
+    skills.approve("existing_skill", content_hash(live), "2.4.1", "")
+
+    result = manager.prepare_session_candidate("existing_skill")
+
+    assert result["version"] == "2.5.0"
+    assert (live / "skill.toml").read_text(encoding="utf-8") == manifest
+    candidate = tomllib.loads((settings.skills_inbox / "existing_skill" / "skill.toml").read_text(encoding="utf-8"))
+    assert candidate["version"] == "2.5.0"
+    assert candidate["hol"]["runner"] == "aura_session_review"
+    assert manager.sessions() == []
+    with pytest.raises(HolError, match="already has a candidate"):
+        manager.prepare_session_candidate("existing_skill")
+
+
+def test_hol_preparation_aborts_cleanly_when_live_skill_changes_during_copy(settings, monkeypatch):
+    manager, skills = hol(settings)
+    live = settings.skills_dir / "racing_skill"
+    live.mkdir(parents=True)
+    manifest = '''name = "racing_skill"
+version = "1.0.0"
+purpose = "Verify a live skill remains stable during preparation."
+inputs = {}
+dependencies = []
+
+[permissions]
+network = false
+vault = "read"
+'''
+    (live / "skill.toml").write_text(manifest, encoding="utf-8")
+    (live / "skill.py").write_text("def run(args):\n    return 'v1'\n", encoding="utf-8")
+    (live / "test_skill.py").write_text("def test_skill():\n    assert True\n", encoding="utf-8")
+    skills.approve("racing_skill", content_hash(live), "1.0.0", "")
+    live_after_race = manifest.replace('version = "1.0.0"', 'version = "1.1.0"')
+    original_copytree = hol_module.shutil.copytree
+
+    def race_after_copy(source: Path, destination: Path, **kwargs):
+        result = original_copytree(source, destination, **kwargs)
+        if Path(source) == live:
+            (live / "skill.toml").write_text(live_after_race, encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(hol_module.shutil, "copytree", race_after_copy)
+
+    with pytest.raises(HolError, match="changed while preparing"):
+        manager.prepare_session_candidate("racing_skill")
+
+    assert not (settings.skills_inbox / "racing_skill").exists()
+    assert (live / "skill.toml").read_text(encoding="utf-8") == live_after_race
+    assert (live / "skill.py").read_text(encoding="utf-8") == "def run(args):\n    return 'v1'\n"
 
 
 def test_savepoints_restore_only_the_vault_copy_and_keep_three(settings):
