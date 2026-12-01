@@ -81,7 +81,7 @@ class HolAgent:
             shutil.rmtree(root, ignore_errors=True)
             raise
         session = AgentSession(terminal_id, skill, engine_name, prompt, root, work, copy,
-                               neo=NeoOrchestration(getattr(self.developer, "budget_usd", 2.0)))
+                               neo=NeoOrchestration(getattr(self.developer, "budget_usd", 2.0), self.audit))
         skill_manager = getattr(getattr(self.developer, "workshop", None), "manager", None)
         session.neo.preflight(skill_manager)
         primary = session.neo.spawn_thread(

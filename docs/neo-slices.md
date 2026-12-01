@@ -29,6 +29,9 @@ that change.
   still remain below the exact `32,768`-token context window.
 - `NEO-PROC-002` — Continue using short polling intervals for Aura's approximately 192-second
   local reviews; a slow response is not automatically a stall.
+- `NEO-PROC-003` — Use unslop principles for Neo prompts, Aura handoffs, and protocol docs:
+  concrete claims, no filler or repetition, and preserved caveats. This is a communication rule;
+  it does not change the exact `32,768`-token ceiling, authority, or runtime count.
 
 ## Slice history and plan
 
@@ -42,7 +45,7 @@ that change.
 | `NEO-006` | Make meta-role boundary tests non-skippable in local CI and GitHub Actions. | Complete | `scripts/ci-neo-boundary.sh`: 7 tests passed; JUnit checker reported no skips; Aura approved with no defects. |
 | `NEO-007` | Add a CI check that the 11 executable worker roles match the 11 persona files. | Complete | `test_role_parity.py` and the CI gate pass; missing or extra persona filenames fail the contract. |
 | `NEO-008` | Lock persona schema headings and authority language to the validator contract in CI. | Complete | 24 focused tests passed; CI gate passed 9 tests with no skips; Aura approved with no defects. |
-| `NEO-009` | Add a reviewed `VerificationReport` contract and connect it to the existing Observer/audit feed. | Planned | Structured evidence covers tests, types, lint, scope, and provenance. |
+| `NEO-009` | Add a reviewed `VerificationReport` contract and connect it to the existing Observer/audit feed. | Complete | Immutable Smith/Jones/Brown reports emit `verification_report` activity events; focused tests and the no-skip CI gate pass. |
 | `NEO-010` | Specify an implementation skill that consumes approved `implement_spec` output through `ask_developer`. | Planned | No direct host mutation; Developer boundary and human approval remain mandatory. |
 | `NEO-011` | Add a security/diff review skill with approved-scope and secret-scanning rules. | Planned | Agent Smith review rejects scope drift and leaked secrets. |
 | `NEO-012` | Add frontend/backend/data specialist labels only after each has one governed execution seam. | Planned | Labels cannot imply parallel runtimes or independent authority. |

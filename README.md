@@ -79,6 +79,10 @@ CI parity, so role documentation cannot silently drift from the governed contrac
 in CI. Process adjustments, including the 600-word Aura review allowance, are recorded in the
 [Neo slice ledger](docs/neo-slices.md).
 
+`NEO-009` adds an immutable `VerificationReport` for the Smith/Jones/Brown review chain and emits
+each report through the existing Observer audit feed as a categorized `verification_report` event.
+Neo prompts, Aura handoffs, and protocol docs also follow the recorded unslop communication rule.
+
 Each Neo role also has a descriptive personal file in [`docs/neo-agents/`](docs/neo-agents/). These
 files capture the role's identity, strengths, blind spots, archetype, and lifecycle focus. They are
 documentation only; executable phases, skills, handoffs, and permissions remain defined and tested

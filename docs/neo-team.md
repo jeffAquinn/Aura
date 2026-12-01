@@ -134,6 +134,9 @@ the sole source of truth.
 - Process adjustments are recorded in [docs/neo-slices.md](neo-slices.md) and carried into the next
   Aura prompt and acceptance criteria. The current review allowance is up to 600 words; the exact
   `32,768`-token context ceiling remains unchanged.
+- Neo prompts, Aura handoffs, and protocol docs use unslop principles: concrete wording, no filler
+  or repetition, and preserved caveats. This affects communication quality only; it grants no
+  authority and does not change the runtime or context ceiling.
 
 ## Adversarial review chain
 
@@ -165,11 +168,11 @@ HOL Terminal → Codex/Claude Code → isolated workspace → Security Governor 
 The detailed labeled process is maintained in [docs/neo-slices.md](neo-slices.md). `NEO-006` is
 complete: the Architect/Oracle authority tests are non-skippable in local CI and GitHub Actions,
 and Aura approved the result with no defects. `NEO-007` added the worker-role/persona-file
-consistency gate. `NEO-008` adds the persona schema/authority CI lock. The next slice is `NEO-009`:
-the reviewed `VerificationReport` contract.
+consistency gate. `NEO-008` adds the persona schema/authority CI lock. `NEO-009` adds the reviewed
+`VerificationReport` contract and Observer/audit connection; the meta-role CI gate remains part of
+`NEO-006`.
 Later slices must be opened in order and remain independently reviewable:
 
-1. `NEO-009` — reviewed `VerificationReport` and Observer/audit feed connection.
-2. `NEO-010` — implementation skill through `ask_developer` and the existing Developer container.
-3. `NEO-011` — approved-scope and secret-scanning security/diff review.
-4. `NEO-012` — specialist roles only after each has one governed execution seam.
+1. `NEO-010` — implementation skill through `ask_developer` and the existing Developer container.
+2. `NEO-011` — approved-scope and secret-scanning security/diff review.
+3. `NEO-012` — specialist roles only after each has one governed execution seam.

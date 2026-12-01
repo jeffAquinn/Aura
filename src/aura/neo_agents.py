@@ -41,6 +41,7 @@ REVIEW_PURPOSES = {
     "Agent Jones": "approval and provenance review",
     "Agent Brown": "ChatView reviewer-to-actuation isolation review",
 }
+VERIFICATION_STATUSES = frozenset({"completed", "blocked"})
 PERSONA_ROOT = "docs/neo-agents"
 META_ROLE_ROOT = "docs/meta-roles"
 META_ROLE_NAMES = ("The Architect", "The Oracle")
@@ -186,6 +187,28 @@ class NeoMetaRole:
     can_write_vault: bool = False
     can_grant_skills: bool = False
     can_bypass_security_governor: bool = False
+
+
+@dataclass(frozen=True)
+class VerificationReport:
+    """One immutable, Observer-safe result from a governed adversarial review."""
+
+    reviewer: str
+    purpose: str
+    verdict: str
+    status: str
+    timestamp: str
+
+    def __post_init__(self) -> None:
+        if self.reviewer not in REVIEW_CHAIN:
+            raise ValueError(f"Unknown verification reviewer: {self.reviewer}.")
+        if not self.purpose or not self.verdict or not self.timestamp:
+            raise ValueError("VerificationReport fields must not be empty.")
+        if self.status not in VERIFICATION_STATUSES:
+            raise ValueError(f"Unknown verification status: {self.status}.")
+
+    def as_dict(self) -> dict[str, str]:
+        return asdict(self)
 
 
 ROLES: tuple[NeoRole, ...] = (
@@ -397,7 +420,7 @@ class NeoGraphError(ValueError):
 class NeoOrchestration:
     """A bounded, sequential task graph overlay for one HOL session."""
 
-    def __init__(self, session_budget_usd: float = 2.0) -> None:
+    def __init__(self, session_budget_usd: float = 2.0, audit: Any | None = None) -> None:
         self.tasks: list[NeoTask] = []
         self.events: list[NeoEvent] = []
         self.threads: list[NeoSubagentThread] = []
@@ -408,6 +431,7 @@ class NeoOrchestration:
         self._active_thread_id: str | None = None
         self.skill_status: dict[str, list[dict[str, Any]]] = {role.name: [] for role in ROLES}
         self.review_evidence: list[dict[str, str]] = []
+        self.audit = audit
 
     def _now(self) -> str:
         return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -564,13 +588,10 @@ class NeoOrchestration:
             raise NeoGraphError(f"Neo role {agent!r} cannot dispatch to the Developer boundary.")
 
     def _record_review(self, reviewer: str, verdict: str, status: str = "completed") -> None:
-        self.review_evidence.append({
-            "reviewer": reviewer,
-            "purpose": REVIEW_PURPOSES[reviewer],
-            "verdict": verdict,
-            "status": status,
-            "timestamp": self._now(),
-        })
+        report = VerificationReport(reviewer, REVIEW_PURPOSES[reviewer], verdict, status, self._now())
+        self.review_evidence.append(report.as_dict())
+        if self.audit is not None:
+            self.audit.record("verification_report", **report.as_dict())
 
     def _review_state(self) -> list[dict[str, str]]:
         latest = {row["reviewer"]: row for row in self.review_evidence}
