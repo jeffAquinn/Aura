@@ -161,12 +161,12 @@ HOL Terminal → Codex/Claude Code → isolated workspace → Security Governor 
 
 The detailed labeled process is maintained in [docs/neo-slices.md](neo-slices.md). `NEO-006` is
 complete: the Architect/Oracle authority tests are non-skippable in local CI and GitHub Actions,
-and Aura approved the result with no defects. The next slice is `NEO-007`: verify worker-role and
-persona-file consistency. Later slices must be opened in order and remain independently reviewable:
+and Aura approved the result with no defects. `NEO-007` now adds the worker-role/persona-file
+consistency gate. The next slice is `NEO-008`: refresh the point-in-time Skill Registry snapshot.
+Later slices must be opened in order and remain independently reviewable:
 
-1. `NEO-007` — worker-role/persona-file consistency gate.
-2. `NEO-008` — governed Skill Registry refresh.
-3. `NEO-009` — reviewed `VerificationReport` and Observer/audit feed connection.
-4. `NEO-010` — implementation skill through `ask_developer` and the existing Developer container.
-5. `NEO-011` — approved-scope and secret-scanning security/diff review.
-6. `NEO-012` — specialist roles only after each has one governed execution seam.
+1. `NEO-008` — governed Skill Registry refresh.
+2. `NEO-009` — reviewed `VerificationReport` and Observer/audit feed connection.
+3. `NEO-010` — implementation skill through `ask_developer` and the existing Developer container.
+4. `NEO-011` — approved-scope and secret-scanning security/diff review.
+5. `NEO-012` — specialist roles only after each has one governed execution seam.

@@ -28,8 +28,8 @@ slice ends only after focused tests, relevant build checks, `git diff --check`, 
 | `NEO-004` | Add Agent Smith/Jones/Brown as the fixed adversarial review chain. | Complete | Review metadata is explicit and remains inside the existing control surface. |
 | `NEO-005` | Add Architect and Oracle meta-governance records, Aura's additive Oracle guidance, and supplied artwork. | Complete | Meta-role files, prompt-preservation tests, artwork build, and Aura review pass. |
 | `NEO-006` | Make meta-role boundary tests non-skippable in local CI and GitHub Actions. | Complete | `scripts/ci-neo-boundary.sh`: 7 tests passed; JUnit checker reported no skips; Aura approved with no defects. |
-| `NEO-007` | Add a CI check that the 11 executable worker roles match the 11 persona files. | Next | Fail on missing, extra, or mismatched role/persona records; keep the diff self-contained. |
-| `NEO-008` | Add a governed refresh action for the point-in-time Skill Registry snapshot. | Planned | Refresh is auditable, read-only by default, and cannot grant skills. |
+| `NEO-007` | Add a CI check that the 11 executable worker roles match the 11 persona files. | Complete | `test_role_parity.py` and the CI gate pass; missing or extra persona filenames fail the contract. |
+| `NEO-008` | Add a governed refresh action for the point-in-time Skill Registry snapshot. | Next | Refresh is auditable, read-only by default, and cannot grant skills. |
 | `NEO-009` | Add a reviewed `VerificationReport` contract and connect it to the existing Observer/audit feed. | Planned | Structured evidence covers tests, types, lint, scope, and provenance. |
 | `NEO-010` | Specify an implementation skill that consumes approved `implement_spec` output through `ask_developer`. | Planned | No direct host mutation; Developer boundary and human approval remain mandatory. |
 | `NEO-011` | Add a security/diff review skill with approved-scope and secret-scanning rules. | Planned | Agent Smith review rejects scope drift and leaked secrets. |

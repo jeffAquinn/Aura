@@ -1,5 +1,5 @@
 #!/bin/sh
-# NEO-006: run the meta-role authority contract without allowing silent skips.
+# NEO-006/007: run the authority and roster contracts without allowing silent skips.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -9,6 +9,6 @@ mkdir -p "$RESULT_DIR"
 
 cd "$ROOT"
 uv run pytest -q --strict-config --strict-markers \
-  tests/test_meta_roles.py tests/test_ci_gate.py \
+  tests/test_meta_roles.py tests/test_ci_gate.py tests/test_role_parity.py \
   --junitxml="$RESULT_FILE"
 uv run python scripts/check-junit-no-skips.py "$RESULT_FILE"

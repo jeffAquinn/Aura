@@ -72,6 +72,9 @@ The build is tracked as labeled, independently reviewable slices in
 acceptance evidence, and Aura review; no slice may exceed the exact `32,768`-token local-model
 context window.
 
+`NEO-007` also keeps the executable 11-role roster and `docs/neo-agents/` persona filenames in
+CI parity, so role documentation cannot silently drift from the governed contract.
+
 Each Neo role also has a descriptive personal file in [`docs/neo-agents/`](docs/neo-agents/). These
 files capture the role's identity, strengths, blind spots, archetype, and lifecycle focus. They are
 documentation only; executable phases, skills, handoffs, and permissions remain defined and tested
