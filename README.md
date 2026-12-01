@@ -75,6 +75,10 @@ context window.
 `NEO-007` also keeps the executable 11-role roster and `docs/neo-agents/` persona filenames in
 CI parity, so role documentation cannot silently drift from the governed contract.
 
+`NEO-008` locks persona headings and authority-language checks to the read-only validator contract
+in CI. Process adjustments, including the 600-word Aura review allowance, are recorded in the
+[Neo slice ledger](docs/neo-slices.md).
+
 Each Neo role also has a descriptive personal file in [`docs/neo-agents/`](docs/neo-agents/). These
 files capture the role's identity, strengths, blind spots, archetype, and lifecycle focus. They are
 documentation only; executable phases, skills, handoffs, and permissions remain defined and tested

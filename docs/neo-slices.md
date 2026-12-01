@@ -18,6 +18,18 @@ Prompts use targeted facts rather than whole-repository dumps. Planning, impleme
 review are separate messages when the work would otherwise grow the local model's context. A
 slice ends only after focused tests, relevant build checks, `git diff --check`, and Aura review.
 
+## Process adjustments
+
+Process changes are protocol evidence, not informal notes. Each user-requested workflow adjustment
+is recorded here and reflected in the next Aura prompt, acceptance criteria, and handoff. These
+adjustments do not change permissions or runtime count unless a separately labeled slice approves
+that change.
+
+- `NEO-PROC-001` — Aura review responses may use up to 600 words. Prompts and evidence bundles must
+  still remain below the exact `32,768`-token context window.
+- `NEO-PROC-002` — Continue using short polling intervals for Aura's approximately 192-second
+  local reviews; a slow response is not automatically a stall.
+
 ## Slice history and plan
 
 | Label | Scope | Status | Acceptance evidence / next step |
@@ -29,7 +41,7 @@ slice ends only after focused tests, relevant build checks, `git diff --check`, 
 | `NEO-005` | Add Architect and Oracle meta-governance records, Aura's additive Oracle guidance, and supplied artwork. | Complete | Meta-role files, prompt-preservation tests, artwork build, and Aura review pass. |
 | `NEO-006` | Make meta-role boundary tests non-skippable in local CI and GitHub Actions. | Complete | `scripts/ci-neo-boundary.sh`: 7 tests passed; JUnit checker reported no skips; Aura approved with no defects. |
 | `NEO-007` | Add a CI check that the 11 executable worker roles match the 11 persona files. | Complete | `test_role_parity.py` and the CI gate pass; missing or extra persona filenames fail the contract. |
-| `NEO-008` | Add a governed refresh action for the point-in-time Skill Registry snapshot. | Next | Refresh is auditable, read-only by default, and cannot grant skills. |
+| `NEO-008` | Lock persona schema headings and authority language to the validator contract in CI. | Complete | 24 focused tests passed; CI gate passed 9 tests with no skips; Aura approved with no defects. |
 | `NEO-009` | Add a reviewed `VerificationReport` contract and connect it to the existing Observer/audit feed. | Planned | Structured evidence covers tests, types, lint, scope, and provenance. |
 | `NEO-010` | Specify an implementation skill that consumes approved `implement_spec` output through `ask_developer`. | Planned | No direct host mutation; Developer boundary and human approval remain mandatory. |
 | `NEO-011` | Add a security/diff review skill with approved-scope and secret-scanning rules. | Planned | Agent Smith review rejects scope drift and leaked secrets. |

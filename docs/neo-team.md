@@ -131,6 +131,9 @@ the sole source of truth.
   request, and the stop/retry outcome belongs in this protocol record.
 - The context budget is a coordination invariant: every Neo handoff should carry only the bounded
   slice, acceptance evidence, and relevant residual risks needed by the next agent.
+- Process adjustments are recorded in [docs/neo-slices.md](neo-slices.md) and carried into the next
+  Aura prompt and acceptance criteria. The current review allowance is up to 600 words; the exact
+  `32,768`-token context ceiling remains unchanged.
 
 ## Adversarial review chain
 
@@ -161,12 +164,12 @@ HOL Terminal → Codex/Claude Code → isolated workspace → Security Governor 
 
 The detailed labeled process is maintained in [docs/neo-slices.md](neo-slices.md). `NEO-006` is
 complete: the Architect/Oracle authority tests are non-skippable in local CI and GitHub Actions,
-and Aura approved the result with no defects. `NEO-007` now adds the worker-role/persona-file
-consistency gate. The next slice is `NEO-008`: refresh the point-in-time Skill Registry snapshot.
+and Aura approved the result with no defects. `NEO-007` added the worker-role/persona-file
+consistency gate. `NEO-008` adds the persona schema/authority CI lock. The next slice is `NEO-009`:
+the reviewed `VerificationReport` contract.
 Later slices must be opened in order and remain independently reviewable:
 
-1. `NEO-008` — governed Skill Registry refresh.
-2. `NEO-009` — reviewed `VerificationReport` and Observer/audit feed connection.
-3. `NEO-010` — implementation skill through `ask_developer` and the existing Developer container.
-4. `NEO-011` — approved-scope and secret-scanning security/diff review.
-5. `NEO-012` — specialist roles only after each has one governed execution seam.
+1. `NEO-009` — reviewed `VerificationReport` and Observer/audit feed connection.
+2. `NEO-010` — implementation skill through `ask_developer` and the existing Developer container.
+3. `NEO-011` — approved-scope and secret-scanning security/diff review.
+4. `NEO-012` — specialist roles only after each has one governed execution seam.
