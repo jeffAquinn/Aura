@@ -1,0 +1,172 @@
+# Neo Protocol team contract and roadmap
+
+Status: the canonical role-to-skill contract and roadmap for the in-house full-stack workflow. Neo
+is the development lead; the HOL Terminal is the governed bridge to Codex or Claude Code. This is
+not a second agent runtime.
+
+## Review of the Gemini proposal
+
+The proposal is useful as a gap list, but it is not safe to apply literally to Aura:
+
+- **Correct gap:** the current roster had role labels and safety text, but no shared mapping from a
+  role to lifecycle phase, approved skill names, handoff targets, or expected evidence.
+- **Rejected authority split:** a new `orchestrator.py`, FastMCP server, or direct skill imports would
+  create a second routing and approval authority beside Aura's Capability Registry, Workshop, and
+  Security Governor.
+- **Rejected execution claim:** Neo roles are logical records and UI projections. One isolated
+  Developer engine remains the only implementation boundary, and its per-file human review remains
+  authoritative.
+- **Rejected path assumption:** `/vault` is the Developer container's mounted copy, not the source
+  checkout. A Neo role must never gain source-checkout access through a new script or MCP server.
+- **Deferred skills:** implementation, verification, security-diff, ADR, and release-packaging skills
+  are useful future capabilities, but they need their own specifications, audits, and approval
+  boundaries. This contract does not pretend they already exist.
+
+## Canonical contract
+
+`src/aura/neo_agents.py` is the executable source of truth. Each role declares:
+
+- `phase`: the lifecycle phase where the role contributes;
+- `lanes`: product, architecture, backend, frontend, data, integration, platform, security,
+  dependencies, delivery, observability, governance, release, or chat;
+- `skills`: names from the installed read-only skill registry, never imports or permissions;
+- `handoff_to`: the next governed role(s) that may consume its bounded artifact;
+- `handoff_artifact`: the evidence label carried across the handoff;
+- `control_surface`: the existing Aura boundary responsible for the role's state.
+- `can_invoke_developer` and `can_write_vault`: explicit authority flags. Only Neo has
+  `can_invoke_developer=true`, and it means governed dispatch through the existing HOL Terminal
+  `developer_boundary`; it never grants direct host, credential, Developer-engine, or Vault-write
+  access. Every role has `can_write_vault=false`.
+
+The roster is fail-closed against `GOVERNED_NEO_LABELS` (exactly 11 labels). Neo is the single role
+whose lead task may hand off to `developer_boundary`; Agent Jones remains the approval and
+provenance auditor. The boundary names the existing `HolAgent`/Developer seam and does not create
+a second runtime.
+
+The module validates this vocabulary at import time. The `/v1` Neo state includes the same fields so
+the HOL Terminal and future clients can display one synchronized contract without inventing their
+own roster.
+
+At HOL session preflight, Neo also receives a point-in-time, read-only `skill_status` snapshot from
+the existing Skill Manager. Each declared skill is classified as `missing`, `unapproved`,
+`disabled`, `flagged`, or `loaded`. Every status record carries `execution_granted=false`: status
+is coordination evidence, never a permission. The Skill Manager, Capability Registry, and Security
+Governor remain the only authorities that can run a skill.
+
+## Personal files and Gemini alignment
+
+Each governed role has one descriptive personal file in `docs/neo-agents/`. These files carry the
+Gemini document's useful identity, strengths, blind spots, archetype, and lifecycle focus. They are
+not prompts with hidden permissions, executable skills, or alternate role definitions.
+
+`src/aura/neo_agents.py` remains the executable source of truth for phase, skills, handoffs,
+control surfaces, and authority. The personal files must agree with that contract and are exposed
+in Neo state only as documentation links.
+
+## Meta-governance personas
+
+The Architect and The Oracle are deliberately outside the 11 governed worker roles. Their
+descriptive files live in [`docs/meta-roles/`](meta-roles/), and `META_ROLE_NAMES`/`META_ROLES` in
+`src/aura/neo_agents.py` describe them as non-executable governance records:
+
+- **The Architect** is the protocol-kernel lens for lifecycle vocabulary, state transitions,
+  invariants, and recoverability. It does not become a second orchestrator or state authority.
+- **The Oracle** is the human-intent and ambiguity lens. Aura is the live Oracle; this does not
+  create a second Aura, agent, runtime, or approval path.
+
+Both meta-roles are denied Developer dispatch, Vault writes, skill grants, and Security Governor
+bypass by contract and by validation. They advise the existing flow; they do not execute it.
+
+Aura's live prompt assembly now includes an additive `ORACLE_GUIDANCE` block in
+`src/aura/persona.py`. It preserves Aura's existing constitution, tools, identity, editable persona
+manifest, and core rules while requiring ambiguity clarification, explicit choices, and respect for
+hard safety boundaries. The supplied icons are stored as `assets/agents/The_Architect.jpeg` and
+`assets/agents/The_Oracle.jpeg`; `assets/Aura.jpeg` now uses the Oracle artwork, and the asset build
+script crops it for Aura's avatar and app icon.
+
+Important corrections to Gemini's mapping:
+
+- **Neo** is the development lead and the only role that dispatches through HOL.
+- **Trinity** represents disciplined implementation, but the actual execution seam remains HOL →
+  Codex/Claude Code.
+- **Agent Jones** remains the approval/provenance reviewer; Gemini's CI/regression specialty is a
+  future lane, not current permission.
+- **Agent Brown** remains the ChatView/reviewer-isolation reviewer; deterministic verification is a
+  future capability, not an automatic tool grant.
+- **Agent Smith, Agent Jones, and Agent Brown** form the mandatory adversarial post-review chain.
+
+Personal files may be refined for tone and specialization, but changing authority or skill access
+requires a reviewed change to the executable Neo contract and its tests.
+
+### Persona-file schema and validation
+
+The first persona synchronization slice established a fixed Markdown schema for all 11 files:
+
+1. `Identity`
+2. `Psychology`
+3. `Strengths`
+4. `Blind Spots`
+5. `Failure Modes`
+6. `Archetype Mapping`
+7. `Lifecycle Focus`
+8. `Authority Boundary`
+
+`validate_persona_files()` in `src/aura/neo_agents.py` checks exact role/file parity, rejects extra
+or missing files, requires these headings, verifies the title identifies the governed role, and
+rejects curated authority-granting language. The validator is deliberately read-only and test-time:
+Markdown cannot add a phase, skill, handoff, or permission. The executable `NeoRole` contract stays
+the sole source of truth.
+
+### Operating discoveries recorded during Aura review
+
+- The local Bonsai review uses the exact `32,768`-token context window; prompts should be split into
+  one bounded slice with a compact requested output instead of sending the whole protocol dossier.
+- A normal Aura review may take about `192` seconds. A long-running review is not automatically a
+  stall; observe it in short intervals and allow the full expected runtime before stopping it.
+- Aura can spend that time reading prior Vault chat context rather than producing a new answer. If
+  it remains in a filesystem/Vault loop after the expected runtime, stop it through the app's Stop
+  control, preserve the partial evidence, and continue the bounded implementation from repository
+  facts. Never treat that behavior as permission to broaden the task.
+- A stopped Aura review leaves completed work intact. The next review must be a fresh, smaller
+  request, and the stop/retry outcome belongs in this protocol record.
+- The context budget is a coordination invariant: every Neo handoff should carry only the bounded
+  slice, acceptance evidence, and relevant residual risks needed by the next agent.
+
+## Adversarial review chain
+
+Every post-implementation adversarial review follows the explicit sequence:
+
+1. **Agent Smith** — adversarial intent, security boundary, and self-escalation checks;
+2. **Agent Jones** — human approval and provenance checks;
+3. **Agent Brown** — ChatView and Reviewer-to-actuation isolation checks.
+
+Neo state records this chain and its timestamped verdict evidence. These are governed review roles,
+not separate runtimes and not alternate write paths. The actual development flow remains Neo lead →
+HOL Terminal → Codex/Claude Code → isolated workspace → Security Governor → human file review.
+
+## Synchronization rules
+
+1. Neo roles may describe, route, review, or record work; they cannot execute code, grant authority,
+   access credentials, or approve their own output.
+2. Skill names are references only. The live skill registry and Security Governor decide whether a
+   skill is installed, enabled, audited, and callable.
+3. Handoffs carry bounded evidence labels, not mutable global instructions. Reviewer text remains
+   untrusted context and must pass the existing Smith/Jones checks.
+4. The task graph remains sequential and single-threaded. Logical threads are lifecycle records;
+   they do not start additional runtimes.
+5. The existing Developer container and per-file human review remain the only implementation and
+   write path.
+
+## Roadmap: next bounded slices
+
+The detailed labeled process is maintained in [docs/neo-slices.md](neo-slices.md). `NEO-006` is
+complete: the Architect/Oracle authority tests are non-skippable in local CI and GitHub Actions,
+and Aura approved the result with no defects. The next slice is `NEO-007`: verify worker-role and
+persona-file consistency. Later slices must be opened in order and remain independently reviewable:
+
+1. `NEO-007` — worker-role/persona-file consistency gate.
+2. `NEO-008` — governed Skill Registry refresh.
+3. `NEO-009` — reviewed `VerificationReport` and Observer/audit feed connection.
+4. `NEO-010` — implementation skill through `ask_developer` and the existing Developer container.
+5. `NEO-011` — approved-scope and secret-scanning security/diff review.
+6. `NEO-012` — specialist roles only after each has one governed execution seam.

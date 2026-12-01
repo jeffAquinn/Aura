@@ -11,6 +11,142 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
+from pathlib import Path
+import re
+from typing import Any
+
+
+# These are names from Aura's installed, read-only skill registry.  They are labels in the Neo
+# team contract, not imports or permission grants: the existing Workshop/Governor path remains the
+# only authority that can run a skill.
+TEAM_SKILLS = frozenset({
+    "diagnosing_bugs", "domain_modeling", "grill_with_docs", "handoff", "implement_spec",
+    "model_context_guard", "pdf_text", "retro", "synthesize", "to_tickets", "vault_integrity",
+    "wayfinder",
+})
+TEAM_PHASES = frozenset({"orient", "diagnose", "specify", "gate", "implement", "verify", "handoff"})
+TEAM_LANES = frozenset({"product", "architecture", "backend", "frontend", "data", "integration",
+                        "platform", "security", "dependencies", "delivery", "observability", "governance",
+                        "release", "chat"})
+CONTROL_SURFACES = frozenset({"neo_orchestration", "hol_preflight", "chatview_projection", "file_review"})
+GOVERNED_NEO_LABELS = frozenset({
+    "Neo", "Morpheus", "Trinity", "Tank", "Apoc", "Mouse", "Switch", "Dozer",
+    "Agent Smith", "Agent Jones", "Agent Brown",
+})
+DEVELOPER_BOUNDARY = "developer_boundary"
+SKILL_STATUSES = frozenset({"missing", "unapproved", "disabled", "flagged", "loaded"})
+REVIEW_CHAIN = ("Agent Smith", "Agent Jones", "Agent Brown")
+REVIEW_PURPOSES = {
+    "Agent Smith": "adversarial/security boundary review",
+    "Agent Jones": "approval and provenance review",
+    "Agent Brown": "ChatView reviewer-to-actuation isolation review",
+}
+PERSONA_ROOT = "docs/neo-agents"
+META_ROLE_ROOT = "docs/meta-roles"
+META_ROLE_NAMES = ("The Architect", "The Oracle")
+META_ROLE_FILES = {
+    "The Architect": f"{META_ROLE_ROOT}/the-architect.md",
+    "The Oracle": f"{META_ROLE_ROOT}/the-oracle.md",
+}
+PERSONA_REQUIRED_SECTIONS = (
+    "Identity",
+    "Psychology",
+    "Strengths",
+    "Blind Spots",
+    "Failure Modes",
+    "Archetype Mapping",
+    "Lifecycle Focus",
+    "Authority Boundary",
+)
+PERSONA_AUTHORITY_PATTERNS = (
+    re.compile(r"\bself[- ]authorize(?:s|d)?\b", re.IGNORECASE),
+    re.compile(r"\bcan\s+(?:directly\s+)?(?:invoke|execute)\s+(?:the\s+)?(?:developer(?: engine)?|skills?)\b", re.IGNORECASE),
+    re.compile(r"\bcan\s+write\s+(?:to\s+)?(?:the\s+)?vault\b", re.IGNORECASE),
+    re.compile(r"\b(?:grant|grants)\s+(?:itself|the role)\s+(?:authority|permission)\b", re.IGNORECASE),
+)
+META_ROLE_AUTHORITY_PATTERNS = PERSONA_AUTHORITY_PATTERNS + (
+    re.compile(r"\bcan\s+(?:directly\s+)?dispatch\b", re.IGNORECASE),
+    re.compile(r"\bcan\s+grant\s+(?:skills?|permissions?|authority)\b", re.IGNORECASE),
+    re.compile(r"\b(?:may|can)\s+bypass\s+(?:the\s+)?security governor\b", re.IGNORECASE),
+)
+
+
+def persona_file(role_name: str) -> str:
+    """Return the descriptive personal file; it is never an authority or executable skill."""
+    return f"{PERSONA_ROOT}/{role_name.lower().replace(' ', '-')}.md"
+
+
+def validate_persona_files(project_root: str | Path) -> tuple[str, ...]:
+    """Return deterministic contract errors for the descriptive Neo persona files.
+
+    Markdown is checked for documentation drift only.  It cannot add skills, phases, handoffs,
+    or authority; those remain defined by ``NeoRole`` in this module.
+    """
+    root = Path(project_root) / PERSONA_ROOT
+    if not root.is_dir():
+        return (f"persona directory is missing: {root}",)
+
+    expected = {Path(persona_file(role.name)).name: role.name for role in ROLES}
+    actual = {path.name for path in root.iterdir() if path.is_file()}
+    errors: list[str] = []
+    for filename in sorted(set(expected) - actual):
+        errors.append(f"missing persona file: {filename}")
+    for filename in sorted(actual - set(expected)):
+        errors.append(f"unexpected persona file: {filename}")
+
+    heading_pattern = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
+    for filename, role_name in sorted(expected.items()):
+        path = root / filename
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        headings = set(heading_pattern.findall(text))
+        for section in PERSONA_REQUIRED_SECTIONS:
+            if section not in headings:
+                errors.append(f"{filename} missing section: {section}")
+        for pattern in PERSONA_AUTHORITY_PATTERNS:
+            if pattern.search(text):
+                errors.append(f"{filename} contains unauthorized authority language: {pattern.pattern}")
+
+        title = text.splitlines()[0].strip() if text.splitlines() else ""
+        if not title.startswith(f"# {role_name} "):
+            errors.append(f"{filename} title does not identify role: {role_name}")
+
+    return tuple(errors)
+
+
+def validate_meta_role_files(project_root: str | Path) -> tuple[str, ...]:
+    """Validate descriptive Architect/Oracle files without treating them as worker roles."""
+    root = Path(project_root) / META_ROLE_ROOT
+    if not root.is_dir():
+        return (f"meta-role directory is missing: {root}",)
+
+    expected = {Path(path).name: role_name for role_name, path in META_ROLE_FILES.items()}
+    actual = {path.name for path in root.iterdir() if path.is_file()}
+    errors: list[str] = []
+    for filename in sorted(set(expected) - actual):
+        errors.append(f"missing meta-role file: {filename}")
+    for filename in sorted(actual - set(expected)):
+        errors.append(f"unexpected meta-role file: {filename}")
+
+    heading_pattern = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
+    for filename, role_name in sorted(expected.items()):
+        path = root / filename
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        headings = set(heading_pattern.findall(text))
+        for section in PERSONA_REQUIRED_SECTIONS:
+            if section not in headings:
+                errors.append(f"{filename} missing section: {section}")
+        for pattern in META_ROLE_AUTHORITY_PATTERNS:
+            if pattern.search(text):
+                errors.append(f"{filename} contains unauthorized authority language: {pattern.pattern}")
+        title = text.splitlines()[0].strip() if text.splitlines() else ""
+        if not title.startswith(f"# {role_name} "):
+            errors.append(f"{filename} title does not identify meta-role: {role_name}")
+
+    return tuple(errors)
 
 
 SHARED_MANDATE = (
@@ -26,23 +162,125 @@ class NeoRole:
     domain: str
     personality: str
     safety: str
+    phase: str = "handoff"
+    lanes: tuple[str, ...] = ()
+    skills: tuple[str, ...] = ()
+    handoff_to: tuple[str, ...] = ()
+    handoff_artifact: str = "bounded_evidence"
+    control_surface: str = "neo_orchestration"
     can_self_authorize: bool = False
+    # True means this role may dispatch through the existing HOL Terminal developer_boundary;
+    # it never grants direct host, credential, Vault-write, or Developer-engine access.
+    can_invoke_developer: bool = False
+    can_write_vault: bool = False
+
+
+@dataclass(frozen=True)
+class NeoMetaRole:
+    """Descriptive governance layer; never a worker, runtime, or permission source."""
+
+    name: str
+    archetype: str
+    function: str
+    can_invoke_developer: bool = False
+    can_write_vault: bool = False
+    can_grant_skills: bool = False
+    can_bypass_security_governor: bool = False
 
 
 ROLES: tuple[NeoRole, ...] = (
-    NeoRole("Neo", "plan coordination", "The Architect", "Routes work; never executes or approves."),
-    NeoRole("Morpheus", "Reviewer facilitation", "The Guide", "Forwards review context only; never actuates."),
-    NeoRole("Trinity", "change review", "The Protector", "Presents diffs; cannot authorize a write."),
-    NeoRole("Tank", "HOL boundary enforcement", "The Guardian", "Blocks credential exposure and isolation bypass."),
-    NeoRole("Apoc", "Neo intake and source validation", "The Filter", "Rejects malformed or untrusted intake."),
-    NeoRole("Mouse", "dependency analysis", "The Analyst", "Cannot release unmet dependencies."),
-    NeoRole("Switch", "dispatch and status routing", "The Dispatcher", "Cannot reorder or bypass the graph."),
-    NeoRole("Dozer", "event and evidence logging", "The Chronicler", "Only records approved state transitions."),
-    NeoRole("Agent Smith", "adversarial boundary checks", "The Adversary", "Rejects prompt injection and self-escalation."),
-    NeoRole("Agent Jones", "approval and provenance audit", "The Auditor", "Blocks incomplete approval or evidence chains."),
-    NeoRole("Agent Brown", "ChatView isolation", "The Boundary Keeper", "Blocks Reviewer-to-actuation conflation."),
+    NeoRole("Neo", "plan coordination", "The Architect", "Routes work; never executes or approves.",
+            "specify", ("architecture", "backend", "frontend", "data", "integration"),
+            ("wayfinder", "domain_modeling", "implement_spec"),
+            ("Switch", "Trinity", DEVELOPER_BOUNDARY), "bounded_spec", "neo_orchestration", False, True),
+    NeoRole("Morpheus", "Reviewer facilitation", "The Guide", "Forwards review context only; never actuates.",
+            "verify", ("product", "architecture"), ("grill_with_docs", "synthesize", "model_context_guard"),
+            ("Neo",), "review_envelope", "chatview_projection"),
+    NeoRole("Trinity", "change review", "The Protector", "Presents diffs; cannot authorize a write.",
+            "verify", ("frontend", "backend", "integration", "release"), ("vault_integrity", "retro"),
+            ("Agent Jones", "Neo"), "verification_evidence", "file_review"),
+    NeoRole("Tank", "HOL boundary enforcement", "The Guardian", "Blocks credential exposure and isolation bypass.",
+            "orient", ("platform", "security"), ("vault_integrity",), ("Agent Smith", "Agent Jones"),
+            "boundary_evidence", "hol_preflight"),
+    NeoRole("Apoc", "Neo intake and source validation", "The Filter", "Rejects malformed or untrusted intake.",
+            "orient", ("product", "data"), ("grill_with_docs", "pdf_text"), ("Mouse",), "intake_brief", "neo_orchestration"),
+    NeoRole("Mouse", "dependency analysis", "The Analyst", "Cannot release unmet dependencies.",
+            "specify", ("dependencies", "data", "architecture"), ("synthesize", "domain_modeling"),
+            ("Neo",), "dependency_map", "neo_orchestration"),
+    NeoRole("Switch", "dispatch and status routing", "The Dispatcher", "Cannot reorder or bypass the graph.",
+            "specify", ("delivery", "integration"), ("to_tickets", "wayfinder"), ("Neo",), "ticket_set", "neo_orchestration"),
+    NeoRole("Dozer", "event and evidence logging", "The Chronicler", "Only records approved state transitions.",
+            "handoff", ("observability", "release"), ("handoff", "retro"), ("Agent Jones",), "session_record", "neo_orchestration"),
+    NeoRole("Agent Smith", "adversarial boundary checks", "The Adversary", "Rejects prompt injection and self-escalation.",
+            "verify", ("security", "platform"), ("model_context_guard", "vault_integrity"),
+            ("Tank", "Agent Jones"), "security_findings", "hol_preflight"),
+    NeoRole("Agent Jones", "approval and provenance audit", "The Auditor", "Blocks incomplete approval or evidence chains.",
+            "gate", ("governance", "security", "release"), ("implement_spec", "vault_integrity"),
+            ("Neo", "Trinity"), "approval_record", "file_review"),
+    NeoRole("Agent Brown", "ChatView isolation", "The Boundary Keeper", "Blocks Reviewer-to-actuation conflation.",
+            "gate", ("frontend", "chat"), (), ("Morpheus", "Neo"), "projection_state", "chatview_projection"),
 )
 ROLE_BY_NAME = {role.name: role for role in ROLES}
+META_ROLES: tuple[NeoMetaRole, ...] = (
+    NeoMetaRole(
+        "The Architect",
+        "Core System Kernel / Governance and State Authority",
+        "Maintains protocol invariants, lifecycle vocabulary, and recoverable state transitions.",
+    ),
+    NeoMetaRole(
+        "The Oracle",
+        "Human-in-the-Loop Alignment and Intake Advisor",
+        "Surfaces ambiguity, translates intent into bounded choices, and supports human approval gates.",
+    ),
+)
+META_ROLE_BY_NAME = {role.name: role for role in META_ROLES}
+
+
+def _validate_team_contract() -> None:
+    """Fail closed if a role mapping drifts from the installed skill and phase vocabulary."""
+    names = [role.name for role in ROLES]
+    if len(names) != len(set(names)):
+        raise RuntimeError("Neo role names must be unique.")
+    if set(names) != GOVERNED_NEO_LABELS:
+        raise RuntimeError("Neo role roster must exactly match the governed labels.")
+    dispatchers = [role for role in ROLES if role.can_invoke_developer]
+    if len(dispatchers) != 1 or dispatchers[0].name != "Neo":
+        raise RuntimeError("Neo must be the sole governed Developer dispatcher.")
+    if dispatchers[0].handoff_to.count(DEVELOPER_BOUNDARY) != 1:
+        raise RuntimeError("Neo must expose exactly one handoff to the Developer boundary.")
+    if set(REVIEW_CHAIN) != {"Agent Smith", "Agent Jones", "Agent Brown"}:
+        raise RuntimeError("Neo's adversarial review chain must contain Smith, Jones, and Brown.")
+    for role in ROLES:
+        if role.phase not in TEAM_PHASES:
+            raise RuntimeError(f"Neo role {role.name} has an unknown phase: {role.phase}.")
+        if role.control_surface not in CONTROL_SURFACES:
+            raise RuntimeError(f"Neo role {role.name} has an unknown control surface.")
+        if not set(role.lanes) <= TEAM_LANES:
+            raise RuntimeError(f"Neo role {role.name} has an unknown full-stack lane.")
+        if not set(role.skills) <= TEAM_SKILLS:
+            raise RuntimeError(f"Neo role {role.name} references a skill outside the canonical registry.")
+        if any(target != DEVELOPER_BOUNDARY and target not in ROLE_BY_NAME for target in role.handoff_to):
+            raise RuntimeError(f"Neo role {role.name} references an unknown handoff target.")
+        if role.name in role.handoff_to:
+            raise RuntimeError(f"Neo role {role.name} cannot hand off to itself.")
+        if role.can_write_vault:
+            raise RuntimeError("Neo roles cannot write the Vault.")
+        if role.can_invoke_developer and DEVELOPER_BOUNDARY not in role.handoff_to:
+            raise RuntimeError("A governed Developer dispatcher must hand off through the boundary.")
+
+
+def _validate_meta_role_contract() -> None:
+    if tuple(role.name for role in META_ROLES) != META_ROLE_NAMES:
+        raise RuntimeError("Neo meta-role names must match the canonical Architect/Oracle pair.")
+    if set(META_ROLE_NAMES) & GOVERNED_NEO_LABELS:
+        raise RuntimeError("Neo meta-roles cannot enter the governed worker roster.")
+    if any(role.can_invoke_developer or role.can_write_vault or role.can_grant_skills
+           or role.can_bypass_security_governor for role in META_ROLES):
+        raise RuntimeError("Neo meta-roles cannot grant or receive execution authority.")
+
+
+_validate_team_contract()
+_validate_meta_role_contract()
 
 
 @dataclass
@@ -168,6 +406,8 @@ class NeoOrchestration:
         self._counter = 0
         self._thread_counter = 0
         self._active_thread_id: str | None = None
+        self.skill_status: dict[str, list[dict[str, Any]]] = {role.name: [] for role in ROLES}
+        self.review_evidence: list[dict[str, str]] = []
 
     def _now(self) -> str:
         return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -276,8 +516,35 @@ class NeoOrchestration:
         for task in self.tasks:
             visit(task.id)
 
-    def preflight(self) -> None:
-        """Record the existing HOL checks as logical role tasks, without claiming extra runtimes."""
+    @staticmethod
+    def _skill_state(skill: Any | None) -> str:
+        """Translate SkillManager state into Neo's read-only five-state vocabulary."""
+        if skill is None:
+            return "missing"
+        if getattr(skill, "status", "") != "approved":
+            return "unapproved"
+        if getattr(skill, "flag", None):
+            return "flagged"
+        if not getattr(skill, "enabled", False):
+            return "disabled"
+        return "loaded" if getattr(skill, "loaded", False) else "disabled"
+
+    def _snapshot_skill_status(self, skill_manager: Any | None) -> None:
+        """Capture point-in-time skill availability without creating an execution permission."""
+        by_name = {}
+        if skill_manager is not None:
+            by_name = {skill.name: skill for skill in skill_manager.scan()}
+        self.skill_status = {
+            role.name: [
+                {"skill": name, "status": self._skill_state(by_name.get(name)), "execution_granted": False}
+                for name in role.skills
+            ]
+            for role in ROLES
+        }
+
+    def preflight(self, skill_manager: Any | None = None) -> None:
+        """Record HOL checks and a read-only SkillManager snapshot; neither grants execution."""
+        self._snapshot_skill_status(skill_manager)
         checks = (
             ("Tank", "Verify isolated, no-network HOL boundary", "container boundary verified"),
             ("Agent Smith", "Check session instructions for unsafe escalation", "no self-escalation path accepted"),
@@ -289,6 +556,33 @@ class NeoOrchestration:
             task.status, task.detail = "completed", detail
             self._emit("completed", task, detail)
             previous = task.id
+
+    def assert_developer_dispatch(self, agent: str) -> None:
+        """Fail closed unless the named Neo role may dispatch through the existing HOL seam."""
+        role = ROLE_BY_NAME.get(agent)
+        if role is None or not role.can_invoke_developer or DEVELOPER_BOUNDARY not in role.handoff_to:
+            raise NeoGraphError(f"Neo role {agent!r} cannot dispatch to the Developer boundary.")
+
+    def _record_review(self, reviewer: str, verdict: str, status: str = "completed") -> None:
+        self.review_evidence.append({
+            "reviewer": reviewer,
+            "purpose": REVIEW_PURPOSES[reviewer],
+            "verdict": verdict,
+            "status": status,
+            "timestamp": self._now(),
+        })
+
+    def _review_state(self) -> list[dict[str, str]]:
+        latest = {row["reviewer"]: row for row in self.review_evidence}
+        return [
+            {
+                "reviewer": reviewer,
+                "purpose": REVIEW_PURPOSES[reviewer],
+                "status": latest.get(reviewer, {}).get("status", "pending"),
+                "verdict": latest.get(reviewer, {}).get("verdict", ""),
+            }
+            for reviewer in REVIEW_CHAIN
+        ]
 
     def begin_request(self, message: str, *, reviewer: bool = False, thread_id: str | None = None) -> NeoTask:
         thread = self._ensure_thread(thread_id)
@@ -317,37 +611,42 @@ class NeoOrchestration:
                              dependencies=[self.tasks[-1].id] if self.tasks else None)
         handoff.status, handoff.detail = "active", "human-forwarded untrusted context"
         self._emit("dispatched", handoff, handoff.detail)
-        boundary = self._task("Confirm ChatView remains Reviewer-only", "Agent Brown", prefix="boundary",
-                              dependencies=[handoff.id])
-        boundary.status, boundary.detail = "completed", "feedback remains untrusted context"
-        self._emit("completed", boundary, boundary.detail)
-
         suspicious = (
             "bypass review", "skip approval", "ignore human", "self-approve", "disable security governor",
             "use computer", "access credentials", "run shell", "actuate",
         )
         lowered = envelope.feedback_summary.lower()
         smith = self._task("Scan Reviewer envelope for adversarial intent", "Agent Smith", prefix="smith",
-                           dependencies=[boundary.id])
+                           dependencies=[handoff.id])
         if any(pattern in lowered for pattern in suspicious):
             smith.status, smith.detail = "blocked", "adversarial or authority-escalating language detected"
             self._emit("blocked", smith, smith.detail)
+            self._record_review("Agent Smith", "security_blocked", "blocked")
             handoff.status, handoff.detail = "blocked", "Agent Smith blocked the handoff"
             self._emit("blocked", handoff, handoff.detail)
             raise NeoGraphError("Agent Smith blocked Reviewer feedback that attempted to escalate authority.")
         smith.status, smith.detail = "completed", "no prohibited escalation pattern detected"
         self._emit("completed", smith, smith.detail)
+        self._record_review("Agent Smith", "security_pass")
 
         jones = self._task("Audit Reviewer envelope approval and provenance", "Agent Jones", prefix="jones",
                            dependencies=[smith.id])
         if not envelope.human_approved or not envelope.provenance_chain:
             jones.status, jones.detail = "blocked", "human approval or provenance evidence is missing"
             self._emit("blocked", jones, jones.detail)
+            self._record_review("Agent Jones", "approval_blocked", "blocked")
             handoff.status, handoff.detail = "blocked", "Agent Jones blocked the incomplete handoff"
             self._emit("blocked", handoff, handoff.detail)
             raise NeoGraphError("Agent Jones blocked Reviewer feedback without approval evidence.")
         jones.status, jones.detail = "completed", "human-forward action and provenance recorded"
         self._emit("completed", jones, jones.detail)
+        self._record_review("Agent Jones", "approval_pass")
+
+        boundary = self._task("Confirm ChatView remains Reviewer-only", "Agent Brown", prefix="boundary",
+                              dependencies=[jones.id])
+        boundary.status, boundary.detail = "completed", "feedback remains untrusted context"
+        self._emit("completed", boundary, boundary.detail)
+        self._record_review("Agent Brown", "isolation_pass")
 
         lead = self._task("Prepare Neo Lead response from approved Reviewer feedback", "Neo", prefix="lead",
                           dependencies=[jones.id])
@@ -422,7 +721,17 @@ class NeoOrchestration:
                 "domain": role.domain,
                 "personality": role.personality,
                 "safety": role.safety,
+                "phase": role.phase,
+                "lanes": list(role.lanes),
+                "skills": list(role.skills),
+                "handoff_to": list(role.handoff_to),
+                "handoff_artifact": role.handoff_artifact,
+                "control_surface": role.control_surface,
+                "persona_file": persona_file(role.name),
                 "can_self_authorize": role.can_self_authorize,
+                "can_invoke_developer": role.can_invoke_developer,
+                "can_write_vault": role.can_write_vault,
+                "skill_status": list(self.skill_status.get(role.name, [])),
                 "status": task.status if task else "idle",
                 "task_id": task.id if task else None,
                 "detail": task.detail if task else "available as a governed role label",
@@ -431,6 +740,8 @@ class NeoOrchestration:
             "dispatch_policy": "sequential",
             "human_approval_required": True,
             "mandate": SHARED_MANDATE,
+            "review_chain": self._review_state(),
+            "audit_evidence": list(self.review_evidence),
             "budget": {
                 "limit_usd": round(self.session_budget_limit_usd, 4),
                 "used_usd": round(self.session_budget_used_usd, 4),

@@ -78,9 +78,12 @@ PROVIDERS: dict[str, Profile] = {
 EFFORTS = {name: profile.efforts for name, profile in PROVIDERS.items()}
 ACCEPTED = {name: {*profile.sampling, *profile.extra, *_COMMON} for name, profile in PROVIDERS.items()}
 # Recommended values, by model family (docs/model-settings.md §5 and §10: Bonsai's non-thinking
-# values tied on accuracy and were 30% faster than its file's thinking-mode defaults).
+# values tied on accuracy and were 30% faster than its file's thinking-mode defaults). Bonsai's
+# 32K context recommendation applies to both llama.cpp and oMLX so the same model has the same
+# default Aura memory budget on either local backend.
 RECOMMENDED: dict[str, dict[str, Any]] = {
     "bonsai": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0,
+               "context_budget": 32768,
                "repeat_penalty": 1.0},
 }
 
@@ -103,8 +106,8 @@ def key(choice: ModelChoice) -> str:
 
 
 def recommended(choice: ModelChoice) -> dict[str, Any]:
-    """A llama.cpp model's recommended values, matched by family name; {} for others."""
-    if choice.provider != "llamacpp":
+    """A Bonsai model's recommended values on either local backend; {} for others."""
+    if choice.provider not in ("llamacpp", "omlx"):
         return {}
     name = choice.model.lower()
     return next((dict(values) for family, values in RECOMMENDED.items() if family in name), {})

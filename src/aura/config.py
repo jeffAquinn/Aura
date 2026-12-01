@@ -39,9 +39,9 @@ class Settings:
     # Keep oMLX guarded while allowing large MLX models to fit on the target 24 GB Mac.
     # Override with AURA_OMLX_MEMORY_GUARD=balanced or safe when other apps need more headroom.
     omlx_memory_guard: str = "aggressive"
-    # Default oMLX profile for the 24 GiB/20 GiB-wired Mac: keep an 8K context and
-    # bounded 1K replies so KV cache and transient prefill have room to grow.
-    omlx_context_tokens: int = 8192
+    # Default oMLX profile for the 24 GiB/20 GiB-wired Mac: use the same 32,768-token context as
+    # llama.cpp and bounded 1K replies so KV cache and transient prefill have room to grow.
+    omlx_context_tokens: int = 32768
     omlx_max_reply_tokens: int = 1024
     # "none" | "low" | "medium" | "high"; None omits the parameter for servers that reject it.
     reasoning_effort: str | None = "none"

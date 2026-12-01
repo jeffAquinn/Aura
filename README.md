@@ -47,6 +47,42 @@ after ten minutes.
 **Developers.** Code changes and skill builds go to Claude Code or Codex, each in an isolated
 container, only after you approve the task.
 
+### Neo Protocol: Aura's in-house full-stack team
+
+Neo recreates the workflow used to build Aura: the User sets intent, Aura and Neo plan and review,
+and the connected HOL Terminal dispatches approved work to Codex or Claude Code. The Developer
+engine works in an isolated workspace; the Security Governor, context limits, audit trail, and
+per-file human review remain mandatory.
+
+The current governed path is:
+
+```text
+User → Aura/Neo lead → HOL Terminal → Codex or Claude Code
+     → isolated workspace → Agent Smith/Jones/Brown review chain
+     → Security Governor → human file review
+```
+
+Neo's 11 roles, skill references, handoff boundaries, live Skill Registry status, and review-chain
+evidence are documented in [docs/neo-team.md](docs/neo-team.md). Neo roles do not create a second
+orchestrator or MCP server, and `/vault` remains evidence/workspace data rather than the source
+checkout.
+
+The build is tracked as labeled, independently reviewable slices in
+[docs/neo-slices.md](docs/neo-slices.md). Each slice has a bounded prompt, explicit non-goals,
+acceptance evidence, and Aura review; no slice may exceed the exact `32,768`-token local-model
+context window.
+
+Each Neo role also has a descriptive personal file in [`docs/neo-agents/`](docs/neo-agents/). These
+files capture the role's identity, strengths, blind spots, archetype, and lifecycle focus. They are
+documentation only; executable phases, skills, handoffs, and permissions remain defined and tested
+in `src/aura/neo_agents.py`. The persona schema and read-only parity validator are documented in
+[`docs/neo-team.md`](docs/neo-team.md) and covered by the Neo test suite.
+
+The Architect and The Oracle are separate meta-governance personas, not additional worker agents.
+Aura is the live Oracle; its additive guidance preserves the existing persona and security layers.
+Their descriptive files are in [`docs/meta-roles/`](docs/meta-roles/), and their supplied icons are
+bundled with the Neo/Aura artwork.
+
 **The vault: the Codex of Emergence.** Aura's local folder, `~/Documents/Aura_Vault`, is organised as
 a map of the inquiry. `Map_of_the_Ascent.md` is its index.
 

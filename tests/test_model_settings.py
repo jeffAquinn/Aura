@@ -12,6 +12,7 @@ from aura.model_routing import ModelChoice
 from aura.model_settings import ModelSettingsStore, request_options, validate
 
 BONSAI = ModelChoice("llamacpp", "Ternary-Bonsai-2.5-27B-Q2_0")
+BONSAI_OMLX = ModelChoice("omlx", "Ternary-Bonsai-2.5-27B")
 QWEN = ModelChoice("ollama", "qwen3.5:9b")
 QWEN_OMLX = ModelChoice("omlx", "Qwen3-Coder-30B-A3B-Instruct-3bit")
 CLAUDE = ModelChoice("anthropic", "claude-sonnet-5-5")
@@ -49,12 +50,13 @@ def test_omlx_uses_the_24gb_mac_profile_by_default(settings):
     store = ModelSettingsStore(settings)
     assert settings.omlx_memory_guard == "aggressive"
     assert store.get(QWEN_OMLX) == {}
-    assert settings.omlx_context_tokens == 8192
+    assert settings.omlx_context_tokens == 32768
     assert settings.omlx_max_reply_tokens == 1024
-    assert budget(settings, QWEN_OMLX, store.get(QWEN_OMLX)) == 8192
+    assert budget(settings, QWEN_OMLX, store.get(QWEN_OMLX)) == 32768
     assert request_options(settings, QWEN_OMLX, store.get(QWEN_OMLX), settings.omlx_context_tokens)["extra_body"] == {
         "max_tokens": 1024
     }
+    assert budget(settings, BONSAI_OMLX, store.get(BONSAI_OMLX)) == budget(settings, BONSAI, store.get(BONSAI)) == 32768
 
 
 def test_saving_only_a_context_budget_keeps_the_recommended_sampling(settings):

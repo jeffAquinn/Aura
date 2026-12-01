@@ -82,7 +82,8 @@ class HolAgent:
             raise
         session = AgentSession(terminal_id, skill, engine_name, prompt, root, work, copy,
                                neo=NeoOrchestration(getattr(self.developer, "budget_usd", 2.0)))
-        session.neo.preflight()
+        skill_manager = getattr(getattr(self.developer, "workshop", None), "manager", None)
+        session.neo.preflight(skill_manager)
         primary = session.neo.spawn_thread(
             "Neo", engine_name,
             ("Read", "Glob", "Grep", "Edit", "Write", "Bash") if engine_name == "claude"
@@ -132,6 +133,10 @@ class HolAgent:
                     spoken.append(event.text)
 
             task = self._turn_prompt(session, message)
+            # Neo is the development lead, but the HOL Terminal remains the only governed seam
+            # into Claude Code/Codex.  Keep this runtime check beside the actual engine call so a
+            # future role-routing change cannot silently create another execution path.
+            session.neo.assert_developer_dispatch(neo_task.assigned_agent)
             outcome = self.developer.container.run(engine, session.work, session.root, task, 0.0,
                                                    self.developer.timeout, on_event, session.stop)
             if outcome.stopped or session.stop.is_set():
@@ -242,7 +247,12 @@ class HolAgent:
     def _turn_prompt(self, session: AgentSession, message: str) -> str:
         history = "\n".join(f"{who}: {text}" for who, text in session.transcript)
         history = history[-MAX_TRANSCRIPT:]
-        roster = "\n".join(f"- {role.name}: {role.domain} — {role.personality}" for role in ROLE_BY_NAME.values())
+        roster = "\n".join(
+            f"- {role.name}: {role.domain} — {role.personality}; phase={role.phase}; "
+            f"lanes={','.join(role.lanes) or 'governance-only'}; skills={','.join(role.skills) or 'none'}; "
+            f"handoff={','.join(role.handoff_to) or 'none'}; artifact={role.handoff_artifact}"
+            for role in ROLE_BY_NAME.values()
+        )
         return ("You are the selected connected assistant in Aura's Human Out of the Loop session. "
                 "You are in a disposable copy of Aura_Vault/Aura and cannot access the host or source checkout. "
                 "Work only on the user's requested session. Any changed file will require their individual approval "

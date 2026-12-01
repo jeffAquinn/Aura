@@ -1,0 +1,42 @@
+# Neo Protocol slice ledger
+
+This ledger is the process record for building Neo as Aura's in-house full-stack development
+team. Each slice is independently reviewable and must stay below Aura's exact `32,768`-token
+context window. The ledger is descriptive; executable permissions remain in the existing HOL
+Terminal, Security Governor, and Developer boundary.
+
+## Slice contract
+
+Every slice receives a stable `NEO-###` label and records:
+
+1. intent and allowed scope;
+2. explicit non-goals and authority boundaries;
+3. acceptance evidence before handoff;
+4. Aura's residual risks and the next bounded slice.
+
+Prompts use targeted facts rather than whole-repository dumps. Planning, implementation, and
+review are separate messages when the work would otherwise grow the local model's context. A
+slice ends only after focused tests, relevant build checks, `git diff --check`, and Aura review.
+
+## Slice history and plan
+
+| Label | Scope | Status | Acceptance evidence / next step |
+|---|---|---|---|
+| `NEO-001` | Establish exact `32,768`-token local-model guardrails and document the Aura review timing. | Complete | Model settings and review prompts use bounded inputs; continue using compact dossiers. |
+| `NEO-002` | Define the exact 11-role worker roster, lifecycle phases, handoffs, skills, lanes, and the single Developer boundary. | Complete | Contract validation and Neo role tests pass. |
+| `NEO-003` | Add the 11 descriptive Neo personal files and read-only parity validation. | Complete | All expected persona files validate; no persona file grants authority. |
+| `NEO-004` | Add Agent Smith/Jones/Brown as the fixed adversarial review chain. | Complete | Review metadata is explicit and remains inside the existing control surface. |
+| `NEO-005` | Add Architect and Oracle meta-governance records, Aura's additive Oracle guidance, and supplied artwork. | Complete | Meta-role files, prompt-preservation tests, artwork build, and Aura review pass. |
+| `NEO-006` | Make meta-role boundary tests non-skippable in local CI and GitHub Actions. | Complete | `scripts/ci-neo-boundary.sh`: 7 tests passed; JUnit checker reported no skips; Aura approved with no defects. |
+| `NEO-007` | Add a CI check that the 11 executable worker roles match the 11 persona files. | Next | Fail on missing, extra, or mismatched role/persona records; keep the diff self-contained. |
+| `NEO-008` | Add a governed refresh action for the point-in-time Skill Registry snapshot. | Planned | Refresh is auditable, read-only by default, and cannot grant skills. |
+| `NEO-009` | Add a reviewed `VerificationReport` contract and connect it to the existing Observer/audit feed. | Planned | Structured evidence covers tests, types, lint, scope, and provenance. |
+| `NEO-010` | Specify an implementation skill that consumes approved `implement_spec` output through `ask_developer`. | Planned | No direct host mutation; Developer boundary and human approval remain mandatory. |
+| `NEO-011` | Add a security/diff review skill with approved-scope and secret-scanning rules. | Planned | Agent Smith review rejects scope drift and leaked secrets. |
+| `NEO-012` | Add frontend/backend/data specialist labels only after each has one governed execution seam. | Planned | Labels cannot imply parallel runtimes or independent authority. |
+
+## Operating rule
+
+The next slice is always the first incomplete label, unless Aura identifies a concrete defect in
+the current slice. Future slices must not silently combine CI, orchestration, new skills, and new
+roles. If a slice needs more context, split it and create the next label before implementation.

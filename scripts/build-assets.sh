@@ -8,12 +8,12 @@ mkdir -p "$OUT"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# Face-and-hair square crop of the 2752x1536 portrait (validated in the Sprint 3 design): app icon.
-sips -s format png -c 1100 1100 --cropOffset 60 935 "$ROOT/assets/Aura.jpeg" --out "$TMP/square.png" >/dev/null
+# Aura.jpeg is the square, close Oracle portrait. Keep the source framing intact so the
+# centered badge reaches the top edge without reintroducing a dark halo or wordmark crop.
+sips -s format png -Z 560 "$ROOT/assets/Aura.jpeg" --out "$TMP/square.png" >/dev/null
 
-# Avatar: a tighter crop so the face stays recognisable in 22-30 pt circles; 256 px = 2x+.
-sips -s format png -c 760 760 --cropOffset 215 1085 "$ROOT/assets/Aura.jpeg" --out "$TMP/face.png" >/dev/null
-sips -Z 256 "$TMP/face.png" --out "$OUT/Avatar.png" >/dev/null
+# Avatar: 256 px is 2x+ for the 22-30 pt circles used by ChatView.
+sips -Z 256 "$TMP/square.png" --out "$OUT/Avatar.png" >/dev/null
 
 # Welcome: shared static background, shown while Aura starts and behind the ChatView.
 cp "$ROOT/assets/Welcome.png" "$OUT/Welcome.png"

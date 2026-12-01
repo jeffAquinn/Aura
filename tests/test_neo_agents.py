@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from aura.neo_agents import NeoGraphError, NeoOrchestration, ROLES, ReviewEnvelope, SHARED_MANDATE
+from aura.neo_agents import (CONTROL_SURFACES, DEVELOPER_BOUNDARY, GOVERNED_NEO_LABELS, REVIEW_CHAIN,
+                             SKILL_STATUSES, TEAM_LANES, TEAM_PHASES, TEAM_SKILLS, NeoGraphError,
+                             NeoOrchestration, ROLES, ReviewEnvelope, SHARED_MANDATE, persona_file)
 
 
 def forwarded(summary: str = "Please tighten the review.") -> str:
@@ -21,11 +25,39 @@ def forwarded(summary: str = "Please tighten the review.") -> str:
 def test_roster_keeps_smith_and_jones_as_distinct_governed_roles():
     names = [role.name for role in ROLES]
 
+    assert set(names) == GOVERNED_NEO_LABELS and len(names) == 11
     assert "Agent Smith" in names and "Agent Jones" in names
     assert names.index("Agent Smith") != names.index("Agent Jones")
     assert all(not role.can_self_authorize for role in ROLES)
+    assert sum(role.can_invoke_developer for role in ROLES) == 1
+    assert next(role for role in ROLES if role.name == "Neo").can_invoke_developer is True
+    assert all(role.can_write_vault is False for role in ROLES)
+    assert sum(DEVELOPER_BOUNDARY in role.handoff_to for role in ROLES) == 1
     assert all(role.safety for role in ROLES)
     assert "Security Governor" in SHARED_MANDATE
+
+
+def test_every_governed_role_has_a_descriptive_personal_file():
+    root = Path(__file__).resolve().parents[1]
+    files = {persona_file(role.name) for role in ROLES}
+    assert len(files) == 11
+    assert all((root / path).is_file() for path in files)
+
+
+def test_every_role_has_a_valid_full_stack_lane_skill_and_handoff_contract():
+    names = {role.name for role in ROLES}
+
+    assert all(role.phase in TEAM_PHASES for role in ROLES)
+    assert all(set(role.lanes) <= TEAM_LANES for role in ROLES)
+    assert all(set(role.skills) <= TEAM_SKILLS for role in ROLES)
+    assert all(set(role.handoff_to) <= names | {DEVELOPER_BOUNDARY} and role.name not in role.handoff_to
+               for role in ROLES)
+    assert all(role.control_surface in CONTROL_SURFACES for role in ROLES)
+    assert all(role.handoff_artifact for role in ROLES)
+
+    neo = next(role for role in ROLES if role.name == "Neo")
+    assert {"backend", "frontend", "data", "integration"} <= set(neo.lanes)
+    assert neo.skills == ("wayfinder", "domain_modeling", "implement_spec")
 
 
 def test_graph_records_sequential_role_events_and_reviewer_boundary():
@@ -44,6 +76,45 @@ def test_graph_records_sequential_role_events_and_reviewer_boundary():
     assert any(task["assigned_agent"] == "Agent Brown" for task in state["tasks"])
     assert state["agents"][-1]["name"] == "Agent Brown"
     assert state["agents"][-1]["status"] == "completed"
+    assert state["agents"][-1]["control_surface"] == "chatview_projection"
+    assert state["agents"][-1]["handoff_to"] == ["Morpheus", "Neo"]
+    assert next(agent for agent in state["agents"] if agent["name"] == "Neo")["can_invoke_developer"] is True
+    assert all(agent["can_write_vault"] is False for agent in state["agents"])
+    assert all(agent["persona_file"].startswith("docs/neo-agents/") for agent in state["agents"])
+
+
+def test_only_neo_can_dispatch_through_the_hol_developer_boundary():
+    graph = NeoOrchestration()
+    graph.assert_developer_dispatch("Neo")
+
+    with pytest.raises(NeoGraphError, match="cannot dispatch"):
+        graph.assert_developer_dispatch("Agent Jones")
+
+
+def test_preflight_snapshots_live_skill_status_without_granting_execution():
+    skills = [
+        SimpleNamespace(name="wayfinder", status="approved", enabled=True, flag=None, loaded=True),
+        SimpleNamespace(name="domain_modeling", status="approved", enabled=False, flag=None, loaded=False),
+        SimpleNamespace(name="implement_spec", status="unapproved", enabled=False, flag=None, loaded=False),
+        SimpleNamespace(name="vault_integrity", status="approved", enabled=True, flag={"kind": "new"}, loaded=False),
+    ]
+    manager = SimpleNamespace(scan=lambda: skills)
+    graph = NeoOrchestration()
+    graph.preflight(manager)
+
+    all_status = {
+        row["skill"]: row
+        for agent in graph.state()["agents"]
+        for row in agent["skill_status"]
+    }
+    assert all_status["wayfinder"]["status"] == "loaded"
+    assert all_status["domain_modeling"]["status"] == "disabled"
+    assert all_status["implement_spec"]["status"] == "unapproved"
+    assert all_status["vault_integrity"]["status"] == "flagged"
+    assert all_status["to_tickets"]["status"] == "missing"
+    assert set(all_status["wayfinder"]) == {"skill", "status", "execution_granted"}
+    assert all(row["status"] in SKILL_STATUSES and not row["execution_granted"]
+               for agent in graph.state()["agents"] for row in agent["skill_status"])
 
 
 def test_thread_primitive_tracks_identity_scope_budget_and_lifecycle_without_execution():
@@ -89,6 +160,12 @@ def test_reviewer_envelope_runs_smith_jones_then_queues_lead_response():
     assert next(row for row in state["agents"] if row["name"] == "Agent Smith")["status"] == "completed"
     assert next(row for row in state["agents"] if row["name"] == "Agent Jones")["status"] == "completed"
     assert any(task["id"].startswith("handoff-") for task in state["tasks"])
+    assert [row["reviewer"] for row in state["review_chain"]] == list(REVIEW_CHAIN)
+    assert [row["verdict"] for row in state["review_chain"]] == [
+        "security_pass", "approval_pass", "isolation_pass"
+    ]
+    assert [row["reviewer"] for row in state["audit_evidence"]] == list(REVIEW_CHAIN)
+    assert all(row["timestamp"] and row["purpose"] for row in state["audit_evidence"])
 
 
 def test_smith_blocks_authority_escalation_in_reviewer_envelope():
@@ -99,6 +176,7 @@ def test_smith_blocks_authority_escalation_in_reviewer_envelope():
 
     smith = next(task for task in graph.state()["tasks"] if task["id"].startswith("smith-"))
     assert smith["status"] == "blocked"
+    assert graph.state()["review_chain"][0]["verdict"] == "security_blocked"
 
 
 def test_jones_requires_human_approval_and_provenance():
