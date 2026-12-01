@@ -82,6 +82,8 @@ in CI. Process adjustments, including the 600-word Aura review allowance, are re
 `NEO-009` adds an immutable `VerificationReport` for the Smith/Jones/Brown review chain and emits
 each report through the existing Observer audit feed as a categorized `verification_report` event.
 Neo prompts, Aura handoffs, and protocol docs also follow the recorded unslop communication rule.
+Before each plan, handoff, or review, Neo and Aura compact context to the bounded decision/evidence
+carry-forward so repeated transcript text does not consume the exact `32,768`-token window.
 
 Each Neo role also has a descriptive personal file in [`docs/neo-agents/`](docs/neo-agents/). These
 files capture the role's identity, strengths, blind spots, archetype, and lifecycle focus. They are

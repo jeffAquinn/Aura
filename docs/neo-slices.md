@@ -32,6 +32,10 @@ that change.
 - `NEO-PROC-003` — Use unslop principles for Neo prompts, Aura handoffs, and protocol docs:
   concrete claims, no filler or repetition, and preserved caveats. This is a communication rule;
   it does not change the exact `32,768`-token ceiling, authority, or runtime count.
+- `NEO-PROC-004` — Compact Neo and Aura working context before each plan, handoff, or review into
+  objective, slice label, decisions, allowed files, non-goals, acceptance evidence, residual risks,
+  and next action. Preserve exact numbers and names; drop repeated or stale transcript text. This
+  gives Aura the same bounded-context behavior as Codex without changing the `32,768`-token ceiling.
 
 ## Slice history and plan
 

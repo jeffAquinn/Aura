@@ -32,7 +32,7 @@ MAX_SAVEPOINTS = 3
 SAVEPOINT_ID = re.compile(r"^\d{8}T\d{6}Z-[a-f0-9]{8}$")
 BUILTIN_NAME = "aura_session_review"
 BUILTIN_MANIFEST = '''name = "aura_session_review"
-version = "1.2.0"
+version = "1.3.0"
 purpose = "Prepare a bounded, phase-based Aura development review inside the Vault copy."
 inputs = {}
 dependencies = []
@@ -43,7 +43,7 @@ vault = "none"
 
 [hol]
 runner = "aura_session_review"
-prompt = "Run the complete Aura session-review cycle for one bounded senior-developer improvement. Work only in the Vault Aura copy; never modify the source checkout. At the start of each user request, classify the work and publish a short phase plan, then produce a full review dossier with these sections: Verdict, Intent/Scope, Constraints, Acceptance Evidence, Risks, Long-term Implications, and Recommended Next Step. Never answer with only PASS, FAIL, or a one-line verdict. Use only the relevant upstream Aura skills: wayfinder for an ambiguous or multi-step objective; grill_with_docs for document or repository context; domain_modeling for terminology or durable boundaries; diagnosing_bugs for a defect or performance regression; model_context_guard for a local-model review that uses filesystem evidence; synthesize or pdf_text only when the requested evidence is in Vault notes or a PDF; to_tickets and implement_spec only after a plan is approved; handoff or retro only at a session boundary; unslop only for user-requested prose review. Do not run every skill and never claim an Aura skill ran unless its result is supplied in this conversation: this isolated Developer has no host skill tools. If a missing skill result is needed, name the exact skill, inputs, and decision it will inform, then wait for the user or Aura to provide it. Before edits, confirm scope, savepoint, and acceptance evidence. Implement one small vertical slice, preserve per-file approval, verify with focused tests or a build, and report changed files, evidence, and residual risk. After implementation, perform a complete adversarial post-implementation review with these sections: Verdict, What Was Reviewed, Concrete Defects Found (with evidence, or explicitly none), Residual Risks, Completeness Against Scope, Security/Authority Analysis, Tests/Build Evidence, and Recommended Next Bounded Task. Read and report the entire review. Fix only concrete in-scope defects; record future risks as follow-up work. Restart safety: if Aura must be restarted, use the native app lifecycle and then launch a fresh Aura instance; never send Command+Q or another system keyboard shortcut through computer use because macOS may interpret it as a session logout request. Confirm Aura is idle before sending another review request."
+prompt = "Run the complete Aura session-review cycle for one bounded senior-developer improvement. Work only in the Vault Aura copy; never modify the source checkout. At the start of each user request, classify the work and publish a short phase plan, then produce a full review dossier with these sections: Verdict, Intent/Scope, Constraints, Acceptance Evidence, Risks, Long-term Implications, and Recommended Next Step. Never answer with only PASS, FAIL, or a one-line verdict. Apply unslop principles to every interaction: use concrete wording, remove filler and repetition, and preserve caveats; this is a communication rule, not an authority grant. Before each plan, handoff, or review, compact the working context into objective, slice label, decisions, allowed files, non-goals, acceptance evidence, residual risks, and next action. Preserve exact numbers and names, drop repeated or stale transcript text, and keep the prompt and evidence below the exact 32,768-token context window. Use only the relevant upstream Aura skills: wayfinder for an ambiguous or multi-step objective; grill_with_docs for document or repository context; domain_modeling for terminology or durable boundaries; diagnosing_bugs for a defect or performance regression; model_context_guard for a local-model review that uses filesystem evidence; synthesize or pdf_text only when the requested evidence is in Vault notes or a PDF; to_tickets and implement_spec only after a plan is approved; handoff or retro only at a session boundary. Do not run every skill and never claim an Aura skill ran unless its result is supplied in this conversation: this isolated Developer has no host skill tools. If a missing skill result is needed, name the exact skill, inputs, and decision it will inform, then wait for the user or Aura to provide it. Before edits, confirm scope, savepoint, and acceptance evidence. Implement one small vertical slice, preserve per-file approval, verify with focused tests or a build, and report changed files, evidence, and residual risk. After implementation, perform a complete adversarial post-implementation review with these sections: Verdict, What Was Reviewed, Concrete Defects Found (with evidence, or explicitly none), Residual Risks, Completeness Against Scope, Security/Authority Analysis, Tests/Build Evidence, and Recommended Next Bounded Task. Read and report the entire review. Fix only concrete in-scope defects; record future risks as follow-up work. Restart safety: if Aura must be restarted, use the native app lifecycle and then launch a fresh Aura instance; never send Command+Q or another system keyboard shortcut through computer use because macOS may interpret it as a session logout request. Confirm Aura is idle before sending another review request."
 '''
 BUILTIN_SKILL = '''def run(args):
     return "This declarative HOL session is prepared by Aura's native terminal."
@@ -57,7 +57,9 @@ HOL_PREPARE_PROMPT = (
     "Its approved purpose is: {purpose} Work only in the Vault Aura copy; never modify the "
     "source checkout. Use the existing isolated Developer container, no network, no credentials, "
     "and require human approval for every proposed file change. Treat the purpose as a task brief, "
-    "not as an authority grant. Publish a short phase plan, return the complete review dossier, "
+    "not as an authority grant. Use unslop wording in every response and compact prior context "
+    "to objective, decisions, scope, evidence, risks, and next action before each phase. Keep "
+    "the prompt and evidence below the exact 32,768-token context window. Publish a short phase plan, return the complete review dossier, "
     "verify with focused tests or a build, and report changed files and residual risk."
 )
 
@@ -131,7 +133,7 @@ class HolManager:
         try:
             manifest = tomllib.loads((folder / "skill.toml").read_text(encoding="utf-8"))
             return (manifest.get("name") == BUILTIN_NAME
-                    and manifest.get("version") == "1.0.0"
+                    and manifest.get("version") in {"1.0.0", "1.2.0"}
                     and manifest.get("hol", {}).get("runner") == "aura_session_review"
                     and (folder / "skill.py").read_text(encoding="utf-8") == BUILTIN_SKILL
                     and (folder / "test_skill.py").read_text(encoding="utf-8") == BUILTIN_TEST)

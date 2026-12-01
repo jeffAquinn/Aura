@@ -137,6 +137,10 @@ the sole source of truth.
 - Neo prompts, Aura handoffs, and protocol docs use unslop principles: concrete wording, no filler
   or repetition, and preserved caveats. This affects communication quality only; it grants no
   authority and does not change the runtime or context ceiling.
+- Before each Neo or Aura plan, handoff, or review, context is compacted to the objective, slice,
+  decisions, scope, non-goals, acceptance evidence, residual risks, and next action. Exact numbers
+  and names survive; repeated and stale transcript text does not. The exact `32,768`-token ceiling
+  remains the hard limit.
 
 ## Adversarial review chain
 
