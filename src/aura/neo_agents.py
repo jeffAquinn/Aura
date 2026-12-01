@@ -20,7 +20,7 @@ from typing import Any
 # team contract, not imports or permission grants: the existing Workshop/Governor path remains the
 # only authority that can run a skill.
 TEAM_SKILLS = frozenset({
-    "diagnosing_bugs", "domain_modeling", "grill_with_docs", "handoff", "implement_spec",
+    "diagnosing_bugs", "domain_modeling", "fullstack_implementer", "grill_with_docs", "handoff", "implement_spec",
     "model_context_guard", "pdf_text", "retro", "synthesize", "to_tickets", "vault_integrity",
     "wayfinder",
 })

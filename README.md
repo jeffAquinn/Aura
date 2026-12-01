@@ -85,6 +85,13 @@ Neo prompts, Aura handoffs, and protocol docs also follow the recorded unslop co
 Before each plan, handoff, or review, Neo and Aura compact context to the bounded decision/evidence
 carry-forward so repeated transcript text does not consume the exact `32,768`-token window.
 
+`NEO-010` adds the declarative `fullstack_implementer` skill. It validates approved
+`implement_spec` output and prepares a bounded task for the existing `ask_developer` path; it does
+not execute code or create another implementation boundary.
+
+Neo slice records now include each skill's selection reason, bounded inputs, output/evidence, and
+next lifecycle handoff so the team can remove redundant skill calls and refine routing over time.
+
 Each Neo role also has a descriptive personal file in [`docs/neo-agents/`](docs/neo-agents/). These
 files capture the role's identity, strengths, blind spots, archetype, and lifecycle focus. They are
 documentation only; executable phases, skills, handoffs, and permissions remain defined and tested

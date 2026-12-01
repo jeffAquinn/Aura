@@ -141,6 +141,9 @@ the sole source of truth.
   decisions, scope, non-goals, acceptance evidence, residual risks, and next action. Exact numbers
   and names survive; repeated and stale transcript text does not. The exact `32,768`-token ceiling
   remains the hard limit.
+- Every skill use is recorded as `skill → reason → bounded inputs → output/evidence → handoff`.
+  Skills are selected for a decision, not run as a checklist; a missing result is reported as
+  missing rather than invented.
 
 ## Adversarial review chain
 
@@ -177,6 +180,5 @@ consistency gate. `NEO-008` adds the persona schema/authority CI lock. `NEO-009`
 `NEO-006`.
 Later slices must be opened in order and remain independently reviewable:
 
-1. `NEO-010` — implementation skill through `ask_developer` and the existing Developer container.
-2. `NEO-011` — approved-scope and secret-scanning security/diff review.
-3. `NEO-012` — specialist roles only after each has one governed execution seam.
+1. `NEO-011` — approved-scope and secret-scanning security/diff review.
+2. `NEO-012` — specialist roles only after each has one governed execution seam.

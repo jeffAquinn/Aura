@@ -68,6 +68,8 @@ def test_stock_builtin_upgrade_is_offered_without_replacing_the_live_session(set
     assert "Concrete Defects Found" in candidate["hol"]["prompt"]
     assert "Apply unslop principles to every interaction" in candidate["hol"]["prompt"]
     assert "exact 32,768-token context window" in candidate["hol"]["prompt"]
+    assert "Skill-use Record" in candidate["hol"]["prompt"]
+    assert "bounded inputs, output or evidence" in candidate["hol"]["prompt"]
 
 
 def test_existing_approved_skill_is_staged_for_hol_without_changing_live_or_dropdown(settings):

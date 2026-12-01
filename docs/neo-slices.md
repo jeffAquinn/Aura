@@ -13,6 +13,7 @@ Every slice receives a stable `NEO-###` label and records:
 2. explicit non-goals and authority boundaries;
 3. acceptance evidence before handoff;
 4. Aura's residual risks and the next bounded slice.
+5. the skills used, why they were selected, their bounded inputs, output/evidence, and lifecycle handoff.
 
 Prompts use targeted facts rather than whole-repository dumps. Planning, implementation, and
 review are separate messages when the work would otherwise grow the local model's context. A
@@ -36,6 +37,27 @@ that change.
   objective, slice label, decisions, allowed files, non-goals, acceptance evidence, residual risks,
   and next action. Preserve exact numbers and names; drop repeated or stale transcript text. This
   gives Aura the same bounded-context behavior as Codex without changing the `32,768`-token ceiling.
+- `NEO-PROC-005` — Every slice records a skill-use entry: skill name, selection reason, bounded
+  inputs, output/evidence, and the lifecycle handoff it enables. A skill is not listed as used
+  unless its result is available; unused skills are not called for completeness.
+
+## Skill-use record
+
+Each slice's handoff and review carries this compact record:
+
+`skill` → `why selected` → `bounded inputs` → `output/evidence` → `next handoff`
+
+For `NEO-010`, the record is:
+
+- `aura-session-review` → Aura plan and adversarial review → one bounded NEO-010 dossier → Aura
+  approved the implementation and confirmed NEO-011 → Neo implementation handoff.
+- `implement-spec` → define the required handoff boundary → existing `implement_spec` output format
+  and approval rules → `fullstack_implementer` validation contract → `ask_developer`.
+- `unslop` → compact, concrete communication → bounded prompts and handoffs → no filler/repetition
+  while preserving caveats → every Neo/Aura interaction.
+- `fullstack_implementer` → convert an approved handoff into a Developer task → complete
+  `implement_spec` draft plus explicit approval → bounded `ask_developer` task and blocked cases →
+  existing Developer container and per-file approval.
 
 ## Slice history and plan
 
@@ -50,7 +72,7 @@ that change.
 | `NEO-007` | Add a CI check that the 11 executable worker roles match the 11 persona files. | Complete | `test_role_parity.py` and the CI gate pass; missing or extra persona filenames fail the contract. |
 | `NEO-008` | Lock persona schema headings and authority language to the validator contract in CI. | Complete | 24 focused tests passed; CI gate passed 9 tests with no skips; Aura approved with no defects. |
 | `NEO-009` | Add a reviewed `VerificationReport` contract and connect it to the existing Observer/audit feed. | Complete | Immutable Smith/Jones/Brown reports emit `verification_report` activity events; focused tests and the no-skip CI gate pass. |
-| `NEO-010` | Specify an implementation skill that consumes approved `implement_spec` output through `ask_developer`. | Planned | No direct host mutation; Developer boundary and human approval remain mandatory. |
+| `NEO-010` | Add `fullstack_implementer`, which consumes approved `implement_spec` output and prepares a bounded task for `ask_developer`. | Complete | Skill tests pass; unapproved, unbounded, and malformed handoffs are blocked; approved output preserves the existing Developer and per-file approval boundaries. |
 | `NEO-011` | Add a security/diff review skill with approved-scope and secret-scanning rules. | Planned | Agent Smith review rejects scope drift and leaked secrets. |
 | `NEO-012` | Add frontend/backend/data specialist labels only after each has one governed execution seam. | Planned | Labels cannot imply parallel runtimes or independent authority. |
 

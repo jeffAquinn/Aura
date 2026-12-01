@@ -1,0 +1,12 @@
+name = "fullstack_implementer"
+version = "1.0.0"
+purpose = "Convert an approved implement_spec Developer Handoff Draft into a bounded task for Aura's existing ask_developer path without executing it."
+dependencies = []
+
+[inputs]
+handoff = "the complete output from the implement_spec skill"
+approved = "true only after the human has approved the handoff for Developer dispatch"
+
+[permissions]
+network = false
+vault = "none"
