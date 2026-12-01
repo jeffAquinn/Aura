@@ -40,6 +40,10 @@ that change.
 - `NEO-PROC-005` — Every slice records a skill-use entry: skill name, selection reason, bounded
   inputs, output/evidence, and the lifecycle handoff it enables. A skill is not listed as used
   unless its result is available; unused skills are not called for completeness.
+- `NEO-PROC-006` — Aura context compaction has two enforced layers: runtime memory compaction
+  preserves lossless facts before the active model window fills, while HOL review compaction carries
+  only the bounded objective, slice, decisions, scope, non-goals, evidence, risks, and next action.
+  Focused tests must prove both layers; neither layer grants authority or creates another runtime.
 
 ## Skill-use record
 
@@ -59,6 +63,17 @@ For `NEO-010`, the record is:
   `implement_spec` draft plus explicit approval → bounded `ask_developer` task and blocked cases →
   existing Developer container and per-file approval.
 
+For `NEO-011`, the record is:
+
+- `aura-session-review` → bounded NEO-011 design and post-review → approved scope, diff format,
+  conservative secret patterns, and no-authority constraints → Aura plan evidence and review verdict
+  → next bounded security or verification slice.
+- `unslop` → compact concrete prompts and evidence → no repeated repository history → review and
+  implementation messages remain below the exact `32,768`-token ceiling.
+- `diff_scope_review` → validate explicit scope and unified diff → JSON evidence with `valid`,
+  `errors`, `warnings`, and redacted `secrets_found` → Agent Smith security-review input; it never
+  reads files, executes code, or mutates state.
+
 ## Slice history and plan
 
 | Label | Scope | Status | Acceptance evidence / next step |
@@ -73,7 +88,7 @@ For `NEO-010`, the record is:
 | `NEO-008` | Lock persona schema headings and authority language to the validator contract in CI. | Complete | 24 focused tests passed; CI gate passed 9 tests with no skips; Aura approved with no defects. |
 | `NEO-009` | Add a reviewed `VerificationReport` contract and connect it to the existing Observer/audit feed. | Complete | Immutable Smith/Jones/Brown reports emit `verification_report` activity events; focused tests and the no-skip CI gate pass. |
 | `NEO-010` | Add `fullstack_implementer`, which consumes approved `implement_spec` output and prepares a bounded task for `ask_developer`. | Complete | Skill tests pass; unapproved, unbounded, and malformed handoffs are blocked; approved output preserves the existing Developer and per-file approval boundaries. |
-| `NEO-011` | Add a security/diff review skill with approved-scope and secret-scanning rules. | Planned | Agent Smith review rejects scope drift and leaked secrets. |
+| `NEO-011` | Add a security/diff review skill with approved-scope and secret-scanning rules. | Complete | Focused tests pass for valid, malformed, out-of-scope, deletion, placeholder, and secret-bearing diffs; output never echoes secret values. Next: NEO-012. |
 | `NEO-012` | Add frontend/backend/data specialist labels only after each has one governed execution seam. | Planned | Labels cannot imply parallel runtimes or independent authority. |
 
 ## Operating rule

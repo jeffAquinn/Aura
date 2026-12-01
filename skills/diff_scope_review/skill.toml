@@ -1,0 +1,13 @@
+name = "diff_scope_review"
+version = "1.0.0"
+purpose = "Check a supplied unified diff against an explicit approved file scope and detect obvious secrets without reading files or executing code."
+dependencies = []
+
+[inputs]
+approved_scope = "a JSON array of exact relative file paths approved for this slice"
+diff = "a bounded unified diff string"
+evidence = "optional verification evidence; absence produces a warning"
+
+[permissions]
+network = false
+vault = "none"

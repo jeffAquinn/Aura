@@ -89,6 +89,14 @@ carry-forward so repeated transcript text does not consume the exact `32,768`-to
 `implement_spec` output and prepares a bounded task for the existing `ask_developer` path; it does
 not execute code or create another implementation boundary.
 
+`NEO-011` adds the read-only `diff_scope_review` skill. It checks an explicit approved file scope,
+parses a bounded unified diff, and reports conservative secret findings without echoing values. It
+does not read files, execute code, access the network, or mutate state.
+
+Aura context compaction is enforced at runtime through lossless conversation summaries and at the
+HOL protocol layer through bounded objective/scope/evidence carry-forwards. Focused tests cover both
+layers; the exact `32,768`-token ceiling remains unchanged.
+
 Neo slice records now include each skill's selection reason, bounded inputs, output/evidence, and
 next lifecycle handoff so the team can remove redundant skill calls and refine routing over time.
 

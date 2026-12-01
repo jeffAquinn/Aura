@@ -144,6 +144,14 @@ the sole source of truth.
 - Every skill use is recorded as `skill → reason → bounded inputs → output/evidence → handoff`.
   Skills are selected for a decision, not run as a checklist; a missing result is reported as
   missing rather than invented.
+- `diff_scope_review` is a descriptive catalog entry for the Agent Smith review path. It accepts an
+  explicit approved file scope and bounded unified diff, returns redacted JSON evidence, and has no
+  network, file-read, execution, or mutation permission. This catalog entry does not change role
+  authority or create a second runtime.
+- Aura's runtime `UsageAwareSummarizationMiddleware` compacts conversation history before the
+  active model window fills and preserves prior summaries during re-compaction. Focused tests cover
+  trigger timing, fixed-prompt overhead, streamed replies, lossless facts, and repeated compaction;
+  the HOL prompt separately enforces the Neo review carry-forward format.
 
 ## Adversarial review chain
 
