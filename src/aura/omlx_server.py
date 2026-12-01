@@ -1,0 +1,314 @@
+"""Lifecycle and model storage for oMLX on Apple silicon.
+
+oMLX is a multi-model, OpenAI-compatible server.  Aura starts one controlled daemon for local
+requests and keeps its model directory separate from the MLX-LM single-model runtime.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import socket
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlsplit
+
+import httpx
+
+from aura.llama_server import LocalModelError
+from aura.model_routing import ModelChoice, omlx_root, valid_model_name
+from aura.omlx_memory import MiB, OmlxMemorySnapshot
+
+LOAD_TIMEOUT = 120.0
+MEMORY_GUARDS = {"safe", "balanced", "aggressive"}
+# oMLX's scheduler keeps a reaction margin below the final process ceiling
+# before admitting a prefill.  The value is intentionally conservative and is
+# only used when the server does not expose the scheduler's admission line.
+PREFILL_SAFETY_MARGIN_BYTES = 512 * MiB
+
+
+class OmlxServerError(LocalModelError):
+    """Aura could not start or use oMLX."""
+
+
+def omlx_server_path(settings: Any) -> str:
+    candidates = (
+        str(settings.omlx_cli),
+        os.path.expanduser("~/.omlx/bin/omlx"),
+        "/opt/homebrew/bin/omlx",
+        "/usr/local/bin/omlx",
+    )
+    found = shutil.which("omlx")
+    for candidate in ((found,) if found else ()) + candidates:
+        if candidate and os.access(candidate, os.X_OK):
+            return candidate
+    return str(settings.omlx_cli)
+
+
+def omlx_installed(settings: Any) -> bool:
+    return os.access(omlx_server_path(settings), os.X_OK)
+
+
+def _is_model_dir(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    # SafeTensors repositories normally have config.json; accepting weight files also supports
+    # repositories that omit config metadata until the first server load.
+    return (path / "config.json").is_file() or any(path.glob("*.safetensors"))
+
+
+def omlx_models(settings: Any) -> list[str]:
+    """Return model IDs represented by directories in oMLX's model root.
+
+    Both ``models/foo`` and Hugging Face-style ``models/org/foo`` layouts are supported.  The
+    public model ID is the leaf directory, matching oMLX's local model discovery convention.
+    """
+    root = Path(settings.omlx_models_dir).expanduser()
+    if not root.is_dir():
+        return []
+    names: set[str] = set()
+    for child in root.iterdir():
+        if _is_model_dir(child) and valid_model_name(child.name):
+            names.add(child.name)
+            continue
+        if child.is_dir():
+            for nested in child.iterdir():
+                if _is_model_dir(nested) and valid_model_name(nested.name):
+                    names.add(nested.name)
+    return sorted(names)
+
+
+class OmlxServer:
+    def __init__(self, settings: Any, audit: Any = None, busy: Callable[[], bool] = lambda: False,
+                 before_load: Callable[[], None] = lambda: None):
+        self.settings = settings
+        self.audit = audit
+        self.busy = busy
+        self.before_load = before_load
+        self.binary = omlx_server_path(settings)
+        parsed = urlsplit(omlx_root(settings))
+        self.host, self.port = parsed.hostname or "127.0.0.1", parsed.port or 8000
+        self.root = omlx_root(settings)
+        self.models_dir = Path(settings.omlx_models_dir).expanduser()
+        self.cache_dir = Path(settings.omlx_cache_dir).expanduser()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._owned = False
+        self.model: str | None = None
+        self._ready = False
+        self._wanted: str | None = None
+        self._last_used = time.monotonic()
+
+    def installed(self) -> bool:
+        self.binary = omlx_server_path(self.settings)
+        return omlx_installed(self.settings)
+
+    def models(self) -> list[str]:
+        return omlx_models(self.settings)
+
+    def loaded(self, model: str) -> bool:
+        return self._ready and self.model == model and (self._proc is None or self._proc.poll() is None)
+
+    def loading(self, model: str) -> bool:
+        return self._proc is not None and self._proc.poll() is None and self.model == model and not self._ready
+
+    def touch(self) -> None:
+        self._last_used = time.monotonic()
+
+    def memory_snapshot(self) -> OmlxMemorySnapshot | None:
+        """Read oMLX's live memory admission values without failing a turn.
+
+        ``/health`` is unauthenticated and available on every supported oMLX
+        version.  ``/admin/api/activity`` adds the enforcer's process RSS and
+        pressure level when admin access is enabled.  These probes are best
+        effort: an unavailable metric yields ``None`` so oMLX remains the
+        source of truth instead of Aura inventing a false block.
+        """
+        health: dict[str, Any] = {}
+        activity: dict[str, Any] = {}
+        try:
+            response = httpx.get(f"{self.root}/health", timeout=1.5)
+            if response.status_code in (200, 503):
+                payload = response.json()
+                if isinstance(payload, dict):
+                    health = payload
+        except (httpx.HTTPError, ValueError):
+            return None
+
+        try:
+            response = httpx.get(f"{self.root}/admin/api/activity", timeout=1.5)
+            if response.status_code == 200:
+                payload = response.json()
+                if isinstance(payload, dict):
+                    activity = payload.get("active_models", payload)
+        except (httpx.HTTPError, ValueError):
+            pass
+
+        pool = health.get("engine_pool")
+        pool = pool if isinstance(pool, dict) else {}
+        pressure = activity.get("memory_pressure")
+        pressure = pressure if isinstance(pressure, dict) else {}
+        current = pressure.get("current_bytes") or activity.get("model_memory_used") \
+            or pool.get("current_model_memory")
+        ceiling = activity.get("model_memory_max") or pool.get("final_ceiling")
+        try:
+            current = int(current or 0)
+            ceiling = int(ceiling or 0)
+        except (TypeError, ValueError):
+            return None
+        if current <= 0 or ceiling <= 0:
+            return None
+
+        # The final ceiling is the process limit; prefill admission leaves a
+        # scheduler safety margin.  Never label the activity hard watermark as
+        # a Metal cap; use the explicit macOS wired-limit sysctl when present.
+        dynamic = max(0, ceiling - PREFILL_SAFETY_MARGIN_BYTES)
+        metal_cap = 0
+        try:
+            probe = subprocess.run(
+                ["sysctl", "-n", "iogpu.wired_limit_mb"],
+                capture_output=True,
+                text=True,
+                timeout=0.25,
+                check=False,
+            )
+            wired_mb = int(probe.stdout.strip() or 0)
+            if wired_mb > 0:
+                metal_cap = wired_mb * MiB
+        except (OSError, subprocess.SubprocessError, ValueError):
+            # Non-macOS hosts and machines without an explicit sysctl fall back
+            # to oMLX's dynamic ceiling; never guess a physical cap.
+            pass
+        return OmlxMemorySnapshot(
+            current_bytes=current,
+            dynamic_limit_bytes=dynamic,
+            metal_cap_bytes=metal_cap,
+            model_bytes=int(pool.get("current_model_memory") or activity.get("model_memory_used") or 0),
+            pressure_level=str(pressure.get("pressure_level") or "ok"),
+            source="health+admin/activity" if activity else "health",
+        )
+
+    def prepare(self, choice: ModelChoice, cancel: Any = None) -> None:
+        self._wanted = choice.model if choice.provider == "omlx" else None
+        if choice.provider == "omlx":
+            self.ensure(choice.model, cancel)
+        else:
+            self.stop("another model was chosen")
+
+    def ensure(self, model: str | None = None, cancel: Any = None) -> None:
+        self._wanted = model
+        if model and self.loaded(model):
+            self.touch()
+            return
+        if not self.installed():
+            raise OmlxServerError("oMLX is not installed. Install it from Aura Models → Local, then try again.")
+        if self._ready and self._proc is not None:
+            self.model = model
+            self.touch()
+            return
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            if probe.connect_ex((self.host, self.port)) == 0:
+                if self._healthy():
+                    self._ready, self.model = True, model
+                    return
+                raise OmlxServerError(f"Another program is using {self.host}:{self.port}, so Aura can't start oMLX there.")
+        self.before_load()
+        self.models_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        memory_guard = str(getattr(self.settings, "omlx_memory_guard", "aggressive")).strip().lower()
+        if memory_guard not in MEMORY_GUARDS:
+            memory_guard = "aggressive"
+        self._proc = subprocess.Popen(
+            [self.binary, "serve", "--model-dir", str(self.models_dir), "--host", self.host,
+             "--port", str(self.port), "--headless", "--memory-guard", memory_guard,
+             "--max-concurrent-requests", "1", "--hot-cache-max-size", "0",
+             "--initial-cache-blocks", "256", "--paged-ssd-cache-dir", str(self.cache_dir)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self._owned, self.model, self._ready = True, model, False
+        started = time.monotonic()
+        while not self._healthy():
+            if self._proc.poll() is not None:
+                self.stop("it stopped while starting")
+                raise OmlxServerError("oMLX stopped while starting. Check its installation and model directory.")
+            if cancel is not None and cancel.is_set():
+                self.stop("starting was stopped")
+                raise OmlxServerError("Starting oMLX was stopped.")
+            if self._wanted != model or time.monotonic() - started > LOAD_TIMEOUT:
+                self.stop("it took too long to start")
+                raise OmlxServerError("oMLX took too long to start.")
+            time.sleep(0.25)
+        self._ready = True
+        self.touch()
+        if self.audit is not None:
+            self.audit.record("local_provider_started", provider="omlx", pid=self._proc.pid,
+                              seconds=round(time.monotonic() - started, 1))
+
+    def download(self, model: str) -> None:
+        """Download an MLX SafeTensors repository into oMLX's managed directory."""
+        if not model or "/" not in model:
+            raise OmlxServerError("oMLX downloads use a Hugging Face repository, such as mlx-community/Qwen3-Coder-30B-A3B-Instruct-3bit.")
+        target = self.models_dir / model.rsplit("/", 1)[-1]
+        if target.exists():
+            raise OmlxServerError(f"oMLX model '{target.name}' is already installed.")
+        self.models_dir.mkdir(parents=True, exist_ok=True)
+        was_running = self._proc is not None and self._proc.poll() is None
+        try:
+            # Keep the provider lifecycle explicit: Aura owns the temporary daemon used for the
+            # download, then closes it before returning the refreshed catalog.
+            if not was_running:
+                self.ensure()
+            from huggingface_hub import snapshot_download
+            snapshot_download(repo_id=model, local_dir=str(target))
+        except Exception as exc:
+            if target.exists() and not any(target.iterdir()):
+                target.rmdir()
+            if not was_running:
+                self.stop("download failed")
+            raise OmlxServerError(f"Could not download oMLX model '{model}': {exc}") from exc
+        if not was_running:
+            self.stop("download completed")
+
+    def delete(self, model: str) -> None:
+        if self.model == model:
+            self.stop("model deleted")
+        root = self.models_dir.resolve()
+        if not root.is_dir():
+            raise OmlxServerError(f"oMLX model '{model}' is not installed.")
+        target = (root / model).resolve()
+        if target.parent != root or not target.is_dir():
+            # Also permit one Hugging Face organization directory, while never allowing traversal.
+            matches = [p for p in root.iterdir() if p.is_dir() and p.name == model]
+            target = matches[0].resolve() if matches else target
+        if target.parent != root or not target.is_dir():
+            raise OmlxServerError(f"oMLX model '{model}' is not installed.")
+        shutil.rmtree(target)
+
+    def stop(self, reason: str = "Aura quit") -> None:
+        self._wanted = None
+        proc, model, owned = self._proc, self.model, self._owned
+        if proc is not None and owned and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        self._proc, self._owned, self.model, self._ready = None, False, None, False
+        if self.audit is not None and model:
+            self.audit.record("local_provider_stopped", provider="omlx", model=model, reason=reason)
+
+    def close(self) -> None:
+        self.stop("Aura quit")
+
+    def _healthy(self) -> bool:
+        try:
+            response = httpx.get(f"{self.root}/health", timeout=2)
+            if response.status_code == 200:
+                return True
+            if response.status_code != 404:
+                return False
+            return httpx.get(f"{self.root}/v1/models", timeout=2).status_code == 200
+        except httpx.HTTPError:
+            return False

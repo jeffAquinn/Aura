@@ -98,6 +98,8 @@ struct ModelRoleRow: View {
         switch choice.provider {
         case "anthropic": "Available cloud models"
         case "llamacpp": "Served by llama-server"
+        case "mlx": "Served by MLX-LM"
+        case "omlx": "Served by oMLX"
         default: "Installed local models"
         }
     }
@@ -120,9 +122,17 @@ struct ModelRoleRow: View {
                 .onChange(of: choice.provider) { provider in
                     choice.model = catalog.models(for: provider).first ?? ""
                 }
-                TextField("Model", text: $choice.model)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: 180)
+                Picker("Model", selection: $choice.model) {
+                    if suggestions.isEmpty {
+                        Text("No installed models").tag("")
+                    } else {
+                        ForEach(suggestions, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(minWidth: 180, alignment: .leading)
+                .disabled(suggestions.isEmpty)
             }
             if choice.provider == "llamacpp" && suggestions.isEmpty {
                 Text("No llama.cpp models found. Install llama.cpp (brew install llama.cpp) and put .gguf model files in ~/models; Aura starts and stops llama-server itself.")

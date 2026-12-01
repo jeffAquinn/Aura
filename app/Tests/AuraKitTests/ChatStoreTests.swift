@@ -132,6 +132,14 @@ struct ChatStoreTests {
         #expect(s.phase == .idle)
     }
 
+    @Test func successfulSendDoesNotRestoreTheComposerText() async {
+        let s = store(FakeTransport(chat: [[.thinking, .done]]))
+        #expect(s.send("Hello"))
+        #expect(s.lastRejectedInput == nil)
+        await s.turnTask?.value
+        #expect(s.lastRejectedInput == nil)
+    }
+
     @Test func aMessageCanGoToClaudeCodeAndTheChoiceStays() async {
         let fake = FakeTransport(chat: [[.thinking, .done], [.thinking, .done]])
         let s = store(fake)

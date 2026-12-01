@@ -68,3 +68,25 @@ def test_the_models_window_and_list_models_share_one_local_state(settings, monke
     assert state["llamacpp"]["server"] == {"running": False, "model": None} and state["llamacpp"]["installed"] is False
     assert state["sleep_mode"] == {"enabled": False, "model": settings.model} and state["idle_unload"] == "10m"
     assert "- gemma4:26b (Ollama, 16.0 GB), loaded now" in describe(settings, lambda: None)
+
+
+def test_local_state_exposes_live_omlx_memory_telemetry(settings):
+    from aura.omlx_memory import OmlxMemorySnapshot, GiB
+
+    snapshot = OmlxMemorySnapshot(
+        current_bytes=12 * GiB,
+        dynamic_limit_bytes=15 * GiB,
+        metal_cap_bytes=20 * GiB,
+        model_bytes=11 * GiB,
+        pressure_level="ok",
+        source="health+admin/activity",
+    )
+    state = models_module.local_state(settings, lambda: None, omlx_memory=lambda: snapshot)
+    assert state["omlx"]["memory"] == {
+        "current_bytes": 12 * GiB,
+        "dynamic_limit_bytes": 15 * GiB,
+        "metal_cap_bytes": 20 * GiB,
+        "model_bytes": 11 * GiB,
+        "pressure_level": "ok",
+        "source": "health+admin/activity",
+    }

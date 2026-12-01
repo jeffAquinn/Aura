@@ -69,7 +69,9 @@ class ChatArchive:
         if not any(m["role"] == "user" for m in messages):
             return None
         path = self._find(chat_id)
-        created = _front(path.read_text(encoding="utf-8")).get("created") if path else None
+        metadata = _front(path.read_text(encoding="utf-8")) if path else {}
+        created = metadata.get("created") if path else None
+        archived = metadata.get("archived", "").casefold() == "true"
         title = title_of(messages)
         if path is None:
             self.root.mkdir(parents=True, exist_ok=True)
@@ -79,7 +81,9 @@ class ChatArchive:
             while path.exists():
                 path = self.root / f"{stamp} {_slug(title)} {n}.md"
                 n += 1
-        body = [f"---\naura-chat: {chat_id}\ntitle: {title}\ncreated: {created or _now()}\nupdated: {_now()}\n---\n",
+        archived_line = "archived: true\n" if archived else ""
+        body = [f"---\naura-chat: {chat_id}\ntitle: {title}\ncreated: {created or _now()}\nupdated: {_now()}\n"
+                f"{archived_line}---\n",
                 f"# {title}\n"]
         for m in messages:
             marker, label = _LABEL[m["role"]]
@@ -97,8 +101,72 @@ class ChatArchive:
             meta = _front(path.read_text(encoding="utf-8", errors="replace")[:2000])
             if meta.get("aura-chat"):
                 chats.append({"id": meta["aura-chat"], "title": meta.get("title") or path.stem,
-                              "updated": meta.get("updated", ""), "file": f"{FOLDER}/{path.name}"})
+                              "updated": meta.get("updated", ""), "file": f"{FOLDER}/{path.name}",
+                              "archived": meta.get("archived", "").casefold() == "true"})
         return sorted(chats, key=lambda c: c["updated"], reverse=True)[:limit]
+
+    def set_archived(self, chat_id: str, archived: bool = True) -> bool:
+        """Mark a saved chat archived without changing its transcript or last-used time."""
+        path = self._find(chat_id)
+        if path is None:
+            return False
+        text = path.read_text(encoding="utf-8", errors="replace")
+        metadata = _front(text)
+        if archived:
+            metadata["archived"] = "true"
+        else:
+            metadata.pop("archived", None)
+        front = "---\n" + "\n".join(f"{key}: {value}" for key, value in metadata.items()) + "\n---\n"
+        updated = _FRONT.sub(front, text, count=1)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(updated, encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+
+    def delete(self, chat_id: str) -> bool:
+        """Delete one saved transcript. The caller decides what to do if it is the open chat."""
+        path = self._find(chat_id)
+        if path is None:
+            return False
+        path.unlink()
+        return True
+
+    def search_archived(self, query: str, limit: int = 20) -> str:
+        """Search archived transcripts and return bounded, role-labelled evidence.
+
+        Chat files are the source of truth. Searching parsed messages rather than Markdown
+        formatting prevents a heading or front-matter marker from being mistaken for a reply.
+        """
+        terms = sorted({word.casefold() for word in re.findall(r"[\w'-]{2,}", query)})
+        if not terms:
+            return "Give a more specific archived-chat search query."
+        matches: list[tuple[int, dict[str, Any], list[dict[str, str]]]] = []
+        for chat in self.list(limit=10_000):
+            if not chat["archived"]:
+                continue
+            messages = self.load(chat["id"]) or []
+            haystack = " ".join([chat["title"], *(m["text"] for m in messages)]).casefold()
+            score = sum(haystack.count(term) for term in terms)
+            if score:
+                matching = [m for m in messages if any(term in m["text"].casefold() for term in terms)]
+                matches.append((score, chat, matching or messages[:1]))
+        if not matches:
+            return f"No archived chat matched '{query}'."
+        matches.sort(key=lambda item: (-item[0], item[1]["updated"], item[1]["id"]), reverse=False)
+        lines = [f"Archived chat matches for '{query}' (transcripts are source material):"]
+        shown = 0
+        for _, chat, messages in matches[:max(1, min(limit, 50))]:
+            lines.append(f"\n- {chat['title']} · id={chat['id']} · archived · updated={chat['updated']}")
+            for message in messages:
+                text = message["text"].strip()
+                if len(text) > 4_000:
+                    text = text[:4_000] + " …[message truncated]"
+                lines.append(f"  {message['role'].title()}: {text}")
+                shown += len(text)
+                if shown >= 20_000:
+                    lines.append("\n[Search result capped at 20,000 characters; narrow the query for more detail.]")
+                    return "\n".join(lines)
+        return "\n".join(lines)
 
     def load(self, chat_id: str) -> list[dict[str, str]] | None:
         """A saved chat's messages, in order; None if there is no such chat."""

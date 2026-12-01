@@ -1,6 +1,6 @@
 #!/bin/sh
-# Derive Aura's UI assets from assets/Aura.jpeg (the source of truth, never shipped as is).
-#   scripts/build-assets.sh <output-dir>   ->  Avatar.png, Starfield.png, Welcome.png, Header.png, AppIcon.icns
+# Build Aura's UI assets from the source artwork and dedicated theme backgrounds.
+#   scripts/build-assets.sh <output-dir>   ->  Avatar.png, Welcome.png, Header.png, AppIcon.icns
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$1"
@@ -15,15 +15,12 @@ sips -s format png -c 1100 1100 --cropOffset 60 935 "$ROOT/assets/Aura.jpeg" --o
 sips -s format png -c 760 760 --cropOffset 215 1085 "$ROOT/assets/Aura.jpeg" --out "$TMP/face.png" >/dev/null
 sips -Z 256 "$TMP/face.png" --out "$OUT/Avatar.png" >/dev/null
 
-# "Aura Starfield" theme: the starfield at the right of the portrait (no face), blurred in-app.
-# Keep the native 752x1536 crop. SwiftUI sizes it to the live window with high interpolation.
-sips -s format png -c 1536 752 --cropOffset 0 2000 "$ROOT/assets/Aura.jpeg" --out "$OUT/Starfield.png" >/dev/null
-
 # Welcome: shared static background, shown while Aura starts and behind the ChatView.
 cp "$ROOT/assets/Welcome.png" "$OUT/Welcome.png"
 
-# Header: Aura's name written in stars, centered at the top of the panel (assets/Header.png).
-# 480 px wide is enough for its ~80 pt width at 2x; the alpha channel is kept.
+# Header: the supplied transparent Aura starfield wordmark, centered at the top of the panel.
+# The source PNG is derived from the supplied Header_Image artwork with its preview checkerboard
+# removed; 480 px wide keeps the bundled asset compact while the view renders it slightly larger.
 sips -s format png -Z 480 "$ROOT/assets/Header.png" --out "$OUT/Header.png" >/dev/null
 
 # Neo Protocol role portraits. Keep the user-provided source images intact; the HOL Terminal

@@ -16,6 +16,9 @@ struct ModelSettingsPage: View {
     @State private var message: String?
     @State private var failed = false
     @State private var loadError: String?
+    @State private var deleting = false
+    @State private var confirmDelete = false
+    @State private var hiddenModels: Set<String> = []
 
     /// `initial`: a model's settings to start from (snapshot tests; the app loads them).
     init(store: ChatStore, catalog: ModelCatalog, navigation: ModelsNavigation, initial: ModelSettingsInfo? = nil) {
@@ -44,7 +47,7 @@ struct ModelSettingsPage: View {
         VStack(alignment: .leading, spacing: 16) {
             ModelsCard("Model", symbol: "cube") {
                 Picker("Model", selection: $selected) {
-                    ForEach(Self.groups(catalog), id: \.provider) { group in
+                    ForEach(Self.groups(catalog, excluding: hiddenModels), id: \.provider) { group in
                         Section(group.title) {
                             ForEach(group.models, id: \.self) { Text($0).tag("\(group.provider)|\($0)") }
                         }
@@ -74,6 +77,9 @@ struct ModelSettingsPage: View {
                         .disabled(saving || info.saved.isEmpty)
                         .help(info.recommended.isEmpty ? "Forgets these settings: the model's own defaults apply."
                               : "Forgets these settings: the recommended values apply again.")
+                    Button("Delete model", role: .destructive) { confirmDelete = true }
+                        .disabled(saving || deleting || !canDelete)
+                        .help("Permanently removes this selected local model from its provider.")
                     Spacer()
                     if let message {
                         Label(message, systemImage: failed ? "exclamationmark.triangle" : "checkmark.circle")
@@ -88,12 +94,28 @@ struct ModelSettingsPage: View {
             } else {
                 Text(store.transport == nil ? "Aura is offline." : "Loading this model's settings…").foregroundStyle(.secondary)
             }
+            if info == nil, let message {
+                Label(message, systemImage: failed ? "exclamationmark.triangle" : "checkmark.circle")
+                    .font(.caption).foregroundStyle(failed ? Color.orange : .green)
+            }
+        }
+        .confirmationDialog("Delete this local model?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            if let choice {
+                Button("Delete \(choice.model)", role: .destructive) { delete(choice) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let choice {
+                Text("This permanently removes \(choice.model) from \(ModelProviders.name(choice.provider)). Any roles still pointing to it will need another model.")
+            }
         }
         .onAppear {
-            if selected.isEmpty { selected = Self.tag(catalog.roles["chat"] ?? catalog.roles["startup"]) }
+            if selected.isEmpty { selected = Self.firstTag(in: catalog) ?? "" }
             takeRequestedModel()
+            reconcileSelection()
         }
         .onChange(of: navigation.settingsModel) { _, _ in takeRequestedModel() }
+        .onChange(of: catalog) { _, _ in reconcileSelection() }
         .task(id: selected) {
             if info.map({ Self.tag(ModelChoice(provider: $0.provider, model: $0.model)) }) != selected { await load() }
         }
@@ -107,8 +129,18 @@ struct ModelSettingsPage: View {
     /// The chat box asked for a model: show it, and clear the request so the same one can be asked again.
     private func takeRequestedModel() {
         guard let model = navigation.settingsModel else { return }
-        selected = Self.tag(model)
+        let requested = Self.tag(model)
+        selected = Self.groups(catalog).contains { group in group.models.contains { "\(group.provider)|\($0)" == requested } }
+            ? requested : (Self.firstTag(in: catalog) ?? "")
         navigation.settingsModel = nil
+    }
+
+    private func reconcileSelection() {
+        let available = Set(Self.groups(catalog).flatMap { group in group.models.map { "\(group.provider)|\($0)" } })
+        guard !selected.isEmpty, !available.contains(selected) else { return }
+        info = nil
+        draft = [:]
+        selected = Self.firstTag(in: catalog) ?? ""
     }
 
     private func binding(_ name: String) -> Binding<String> {
@@ -160,8 +192,39 @@ struct ModelSettingsPage: View {
         }
     }
 
+    private var canDelete: Bool {
+        choice?.provider == "ollama" || choice?.provider == "llamacpp" || choice?.provider == "mlx" || choice?.provider == "omlx"
+    }
+
+    private func delete(_ choice: ModelChoice) {
+        deleting = true
+        message = nil
+        loadError = nil
+        Task {
+            if let error = await store.deleteLocalModel(choice) {
+                (message, failed) = (error, true)
+            } else {
+                hiddenModels.insert(Self.tag(choice))
+                if let next = Self.groups(catalog, excluding: hiddenModels).first,
+                   let model = next.models.first {
+                    selected = "\(next.provider)|\(model)"
+                } else {
+                    selected = ""
+                }
+                info = nil
+                draft = [:]
+                (message, failed) = ("Deleted \(choice.model).", false)
+            }
+            deleting = false
+        }
+    }
+
     static func tag(_ choice: ModelChoice?) -> String {
         choice.map { "\($0.provider)|\($0.model)" } ?? ""
+    }
+
+    private static func firstTag(in catalog: ModelCatalog) -> String? {
+        groups(catalog).first.flatMap { group in group.models.first.map { "\(group.provider)|\($0)" } }
     }
 
     static func texts(_ values: [String: JSONValue]) -> [String: String] {
@@ -174,10 +237,12 @@ struct ModelSettingsPage: View {
         }
     }
 
-    /// Every model Aura knows, by provider: the roles' choices and what's installed or available.
-    static func groups(_ catalog: ModelCatalog) -> [(provider: String, title: String, models: [String])] {
+    /// Every model currently reported by its provider. Saved role names are intentionally not
+    /// merged here: a deleted local model must disappear from this picker immediately.
+    static func groups(_ catalog: ModelCatalog, excluding hidden: Set<String> = []) -> [(provider: String, title: String, models: [String])] {
         ModelProviders.all.compactMap { provider, title in
-            let models = Set(catalog.models(for: provider) + catalog.roles.values.filter { $0.provider == provider }.map(\.model))
+            let models = Set(catalog.models(for: provider))
+                .filter { !hidden.contains("\(provider)|\($0)") }
             return models.isEmpty ? nil : (provider, title, models.sorted())
         }
     }

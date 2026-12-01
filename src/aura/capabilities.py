@@ -112,8 +112,9 @@ _CUES_BY_FAMILY = {"Files": FILES_CUES, "Knowledge": FILES_CUES, "Web": WEB_CUES
 
 
 def _c(name: str, family: str, label: str, doing: Callable[[dict], str], extra_cues: tuple[str, ...] = (),
-       **more) -> Capability:  # fmt: skip
-    return Capability(name, family, label, doing, cues=_CUES_BY_FAMILY.get(family, ()) + extra_cues, **more)
+       base_cues: tuple[str, ...] | None = None, **more) -> Capability:  # fmt: skip
+    cues = _CUES_BY_FAMILY.get(family, ()) if base_cues is None else base_cues
+    return Capability(name, family, label, doing, cues=cues + extra_cues, **more)
 
 
 def _slack_doing(a: dict) -> str:
@@ -135,6 +136,9 @@ CAPABILITIES: tuple[Capability, ...] = (
     _c("tidy_vault", "Files", "File_System_Tool", lambda a: f"Moving {len(a.get('paths') or [])} item(s) to the Trash...",
        floor="ask"),
     _c("search_knowledge", "Knowledge", "Knowledge", lambda a: f"Searching Knowledge for '{a.get('query')}'..."),
+    _c("search_archived_chats", "Knowledge", "Conversation_History",
+       lambda a: f"Searching archived chats for '{a.get('query')}'...",
+       base_cues=("archived", "archive")),
     # Web: the Egress Gatekeeper
     _c("web_search", "Web", "Web_Search_Tool", lambda a: f"Searching for '{a.get('query')}'...",
        floor="egress", egress="internet", gated_arg="query"),
@@ -209,11 +213,13 @@ BY_NAME: dict[str, Capability] = {c.name: c for c in CAPABILITIES}
 def skill_capability(name: str, manifest: dict) -> Capability:
     """An installed skill's row, from its approved skill.toml: skills run in the sandbox without a
     card (their approval was the Workshop audit), and the manifest says whether they reach the
-    network (the Sprint 5 policy refuses any skill that asks)."""
+    network (the Sprint 5 policy refuses any skill that asks). A generic "skill" cue is deliberately
+    omitted: asking about the skill library must not expose every installed skill to a local model.
+    Only the exact skill name (with underscores or spaces) selects its callable schema."""
     network = bool((manifest.get("permissions") or {}).get("network", False))
     return Capability(f"skill_{name}", "Skills", "Skill_Tool", lambda a: f"Running the {name} skill...",
                       egress="internet" if network else "none", owner="skill",
-                      cues=("skill", name.replace("_", " ")))  # fmt: skip
+                      cues=(name, name.replace("_", " ")))  # fmt: skip
 
 
 def rows(skills: Iterable[Capability] = ()) -> dict[str, Capability]:
@@ -231,6 +237,12 @@ def select(names: Iterable[str], text: str, skills: Iterable[Capability] = ()) -
                 matched[row.cues] = row.matches(text)
             if matched[row.cues]:
                 chosen.add(n)
+    # An explicitly named installed skill is already the user's requested capability. Keep the
+    # model from pairing it with generic Workshop discovery tools (list_skills, check_library,
+    # etc.), which is especially important for small local models that otherwise fan out into
+    # unrelated skills after seeing the word "skill".
+    if any(n.startswith("skill_") for n in chosen):
+        chosen = {n for n in chosen if known.get(n) is None or known[n].family != "Workshop"}
     return chosen
 
 

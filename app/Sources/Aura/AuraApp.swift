@@ -63,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let notifier = Notifier()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppearanceInstallDefaults.register()
         NSApp.setActivationPolicy(.accessory)
         let avatar = Bundle.main.image(forResource: "Avatar").map { Image(nsImage: $0) }
         let starfield = Bundle.main.image(forResource: "Starfield").map { Image(nsImage: $0) }

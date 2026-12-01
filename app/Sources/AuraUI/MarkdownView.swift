@@ -191,7 +191,7 @@ private struct RichContentContainer<Content: View>: View {
         }
         .padding(10)
         .background(Color.black.opacity(0.12), in: .rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.12), lineWidth: 0.75))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 10), color: .primary, intensity: 0.65)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

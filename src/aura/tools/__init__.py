@@ -152,6 +152,7 @@ class Toolbox:
         from aura.governor.workshop import Workshop
         from aura.skills import SkillManager
         from aura.tools.developer import developer_tools
+        from aura.tools.chats import chat_tools
         from aura.tools.workshop import workshop_tools
 
         skills = SkillManager(settings.skills_dir, settings.data_dir, sandbox, audit)
@@ -165,6 +166,7 @@ class Toolbox:
                               state=state, masker=masker)  # fmt: skip
         tools += workshop_tools(workshop, developer)
         tools += developer_tools(developer, vault)
+        tools += chat_tools(vault.root, masker.mask)
         slack, discord = SlackConnection(secrets, audit), DiscordConnection(secrets, audit)
         connections = Connections(GoogleConnection(secrets, audit), slack, discord)
         inbox = Inbox()

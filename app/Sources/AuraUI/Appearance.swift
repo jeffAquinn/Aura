@@ -7,6 +7,9 @@ import UniformTypeIdentifiers
 public enum Theme: String, CaseIterable, Sendable {
     case glass, starfield, custom
     public static let key = "auraTheme"
+    /// New installs open on the current Soft UI Evolution design. Existing users keep the
+    /// explicitly stored value in UserDefaults.
+    public static let installDefault: Theme = .starfield
     public static let backgroundTransparencyKey = "auraBackgroundTransparency"
     public static let defaultBackgroundTransparency = 0.1
 
@@ -19,9 +22,40 @@ public enum Theme: String, CaseIterable, Sendable {
     var label: String {
         switch self {
         case .glass: "Clean Glass"
-        case .starfield: "Aura Starfield"
+        case .starfield: "Soft UI Evolution"
         case .custom: "My Background"
         }
+    }
+}
+
+/// The three tonal variants of Soft UI Evolution. Light preserves the current palette;
+/// Medium adds more separation while Dark inverts the surface hierarchy for low-light use.
+public enum SoftUIVariant: String, CaseIterable, Sendable {
+    case light, medium, dark
+
+    public static let key = "auraSoftUIVariant"
+    public static let installDefault: SoftUIVariant = .light
+
+    var label: String {
+        switch self {
+        case .light: "Light"
+        case .medium: "Medium"
+        case .dark: "Dark"
+        }
+    }
+
+    var colorScheme: ColorScheme { self == .dark ? .dark : .light }
+}
+
+/// Defaults registered by the app before any view reads @AppStorage. Registering them makes a
+/// clean install deterministic while preserving every preference already written by the user.
+public enum AppearanceInstallDefaults {
+    public static func register() {
+        UserDefaults.standard.register(defaults: [
+            Theme.key: Theme.installDefault.rawValue,
+            SoftUIVariant.key: SoftUIVariant.installDefault.rawValue,
+            Theme.backgroundTransparencyKey: Theme.defaultBackgroundTransparency,
+        ])
     }
 }
 
@@ -56,10 +90,9 @@ public enum UserProfile {
     }
 }
 
-/// Shared backdrop for the chat panel and all auxiliary Aura windows. A light scrim keeps text
-/// readable without hiding the user's chosen image beneath transparent chat bubbles.
+/// Shared backdrop for the chat panel and all auxiliary Aura windows.
 public struct AuraThemeBackdrop: View {
-    @AppStorage(Theme.key) private var selected = Theme.glass.rawValue
+    @AppStorage(Theme.key) private var selected = Theme.installDefault.rawValue
     @AppStorage(Theme.backgroundTransparencyKey) private var backgroundTransparency = Theme.defaultBackgroundTransparency
     @AppStorage(UserProfile.backgroundPathKey) private var backgroundPath = ""
     let starfield: Image?
@@ -70,16 +103,175 @@ public struct AuraThemeBackdrop: View {
         let opacity = Theme.backgroundOpacity(forTransparency: backgroundTransparency)
         switch Theme(rawValue: selected) ?? .glass {
         case .glass: Color.clear
-        case .starfield:
-            if let image = starfield ?? UserProfile.image(Bundle.main.path(forResource: "Starfield", ofType: "png") ?? "") {
-                WindowFillingImage(image: image, blur: 18, opacity: 0.38 * opacity)
-            } else { Color.clear }
+        case .starfield: SoftUIBackdrop(opacity: opacity)
         case .custom:
             if let image = UserProfile.image(backgroundPath) {
                 WindowFillingImage(image: image, opacity: opacity,
                                    overlay: Color.black.opacity(0.16 * opacity))
             } else { Color.clear }
         }
+    }
+}
+
+/// Resolved colors for one Soft UI Evolution tone. Keeping these values together prevents the
+/// header, backdrop, and boundary from drifting apart as the user changes the tone.
+public struct SoftUIPalette {
+    public let background: Color
+    public let backgroundDeep: Color
+    public let backgroundLight: Color
+    public let shadow: Color
+    public let light: Color
+    public let text: Color
+    public let muted: Color
+    public let boundaryLight: Color
+    public let boundaryDark: Color
+
+    public init(background: Color, backgroundDeep: Color, backgroundLight: Color, shadow: Color,
+                light: Color, text: Color, muted: Color, boundaryLight: Color, boundaryDark: Color) {
+        self.background = background
+        self.backgroundDeep = backgroundDeep
+        self.backgroundLight = backgroundLight
+        self.shadow = shadow
+        self.light = light
+        self.text = text
+        self.muted = muted
+        self.boundaryLight = boundaryLight
+        self.boundaryDark = boundaryDark
+    }
+}
+
+/// Soft UI Evolution palette and raised/inset surfaces for the native macOS theme.
+public enum SoftUI {
+    public static let variantKey = SoftUIVariant.key
+    // A slightly deeper neutral keeps the relief visible without turning the theme muddy.
+    public static let background = Color(red: 218/255, green: 223/255, blue: 231/255)
+    public static let backgroundDeep = Color(red: 198/255, green: 205/255, blue: 216/255)
+    public static let backgroundLight = Color(red: 236/255, green: 240/255, blue: 246/255)
+    public static let shadow = Color(red: 194/255, green: 202/255, blue: 215/255)
+    public static let light = Color.white
+    public static let blue = Color(red: 37/255, green: 99/255, blue: 235/255)
+    public static let green = Color(red: 34/255, green: 197/255, blue: 94/255)
+    public static let orange = Color(red: 234/255, green: 88/255, blue: 12/255)
+    public static let greenText = Color(red: 21/255, green: 128/255, blue: 61/255)
+    public static let orangeText = Color(red: 194/255, green: 65/255, blue: 12/255)
+    public static let text = Color(red: 31/255, green: 41/255, blue: 55/255)
+    public static let muted = Color(red: 75/255, green: 85/255, blue: 99/255)
+
+    public static func palette(for variant: SoftUIVariant) -> SoftUIPalette {
+        switch variant {
+        case .light:
+            SoftUIPalette(background: background, backgroundDeep: backgroundDeep, backgroundLight: backgroundLight,
+                           shadow: shadow, light: light, text: text, muted: muted,
+                           boundaryLight: Color.white.opacity(0.62), boundaryDark: Color.black.opacity(0.14))
+        case .medium:
+            SoftUIPalette(background: Color(red: 198/255, green: 204/255, blue: 214/255),
+                           backgroundDeep: Color(red: 174/255, green: 182/255, blue: 195/255),
+                           backgroundLight: Color(red: 221/255, green: 226/255, blue: 234/255),
+                           shadow: Color(red: 163/255, green: 172/255, blue: 185/255),
+                           light: Color.white.opacity(0.96),
+                           text: Color(red: 24/255, green: 33/255, blue: 47/255),
+                           muted: Color(red: 61/255, green: 72/255, blue: 88/255),
+                           boundaryLight: Color.white.opacity(0.54), boundaryDark: Color.black.opacity(0.18))
+        case .dark:
+            SoftUIPalette(background: Color(red: 38/255, green: 45/255, blue: 56/255),
+                           backgroundDeep: Color(red: 24/255, green: 29/255, blue: 38/255),
+                           backgroundLight: Color(red: 59/255, green: 69/255, blue: 83/255),
+                           shadow: Color(red: 17/255, green: 21/255, blue: 28/255),
+                           light: Color(red: 86/255, green: 98/255, blue: 115/255),
+                           text: Color(red: 244/255, green: 247/255, blue: 251/255),
+                           muted: Color(red: 192/255, green: 201/255, blue: 213/255),
+                           boundaryLight: Color.white.opacity(0.22), boundaryDark: Color.black.opacity(0.42))
+        }
+    }
+
+    public static func raised<S: Shape>(_ shape: S) -> some View {
+        shape.fill(background)
+            .shadow(color: light, radius: 7, x: -4, y: -4)
+            .shadow(color: shadow, radius: 7, x: 4, y: 4)
+    }
+
+    public static func well<S: Shape>(_ shape: S) -> some View {
+        shape.fill(background)
+            // Keep the inset surface edge quiet and layered: a soft tint, a light-catching
+            // upper edge, and a lower edge that falls away into the well.
+            .overlay(shape.stroke(shadow.opacity(0.30), lineWidth: 0.8))
+            .overlay(shape.stroke(light.opacity(0.12), lineWidth: 0.6).offset(y: -0.35))
+            .overlay(shape.stroke(Color.black.opacity(0.06), lineWidth: 0.6).offset(y: 0.35))
+            .shadow(color: shadow, radius: 4, x: 3, y: 3)
+            .shadow(color: light, radius: 4, x: -3, y: -3)
+    }
+}
+
+/// Apple's surfaces rarely rely on one opaque outline. A quiet edge tint, a top highlight,
+/// a lower shadow, and a small lift make the boundary read as a surface instead of a painted line.
+/// This is shared by bubbles, cards, fields, and window controls so the depth language stays
+/// consistent across themes.
+public struct AuraDepthBorder<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let color: Color
+    let intensity: Double
+
+    public func body(content: Content) -> some View {
+        let amount = min(max(intensity, 0), 1)
+        content
+            .overlay {
+                shape.strokeBorder(color.opacity(0.24 * amount), lineWidth: 0.8)
+            }
+            // A barely raised upper edge catches light without becoming a second bold outline.
+            .overlay {
+                shape.inset(by: 0.8)
+                    .strokeBorder(Color.white.opacity(0.20 * amount), lineWidth: 0.65)
+                    .offset(y: -0.45)
+            }
+            // The lower edge is darker and a touch softer, which supplies the depth cue.
+            .overlay {
+                shape.inset(by: 0.8)
+                    .strokeBorder(Color.black.opacity(0.16 * amount), lineWidth: 0.65)
+                    .offset(y: 0.45)
+            }
+            .shadow(color: Color.black.opacity(0.16 * amount), radius: 2.5, y: 1.2)
+            .shadow(color: Color.white.opacity(0.10 * amount), radius: 1.5, y: -0.6)
+    }
+}
+
+public extension View {
+    func auraDepthBorder<S: InsettableShape>(_ shape: S, color: Color = .primary,
+                                             intensity: Double = 1) -> some View {
+        modifier(AuraDepthBorder(shape: shape, color: color, intensity: intensity))
+    }
+}
+
+struct SoftUIBackdrop: View {
+    @AppStorage(SoftUI.variantKey) private var variantRaw = SoftUIVariant.installDefault.rawValue
+    var opacity: Double = 1
+    var body: some View {
+        let palette = SoftUI.palette(for: SoftUIVariant(rawValue: variantRaw) ?? .light)
+        ZStack {
+            LinearGradient(colors: [palette.backgroundDeep, palette.background, palette.backgroundLight],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            RadialGradient(colors: [palette.light.opacity(0.18), .clear], center: .topTrailing,
+                           startRadius: 12, endRadius: 540)
+                .blendMode(.screen)
+        }
+        .opacity(opacity)
+        // This is decorative background content. It must never sit above the native window
+        // drag surface or intercept clicks intended for controls layered over it.
+        .allowsHitTesting(false)
+        .ignoresSafeArea()
+    }
+}
+
+/// A compact bevel that makes the header/body boundary legible while retaining the Soft UI relief.
+struct SoftUIBoundary: View {
+    let palette: SoftUIPalette
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(palette.boundaryLight).frame(height: 0.7)
+            Rectangle().fill(palette.boundaryDark).frame(height: 0.9)
+        }
+        .shadow(color: palette.shadow.opacity(0.34), radius: 4, y: 2)
+        .allowsHitTesting(false)
     }
 }
 
@@ -91,8 +283,7 @@ struct ThemeBackdrop: View {
     var body: some View {
         switch theme {
         case .glass: Color.clear
-        case .starfield:
-            if let image { WindowFillingImage(image: image, blur: 18, opacity: 0.38) } else { Color.clear }
+        case .starfield: SoftUIBackdrop()
         case .custom: Color.clear
         }
     }
@@ -136,8 +327,6 @@ public struct AuraThemedPage<Content: View>: View {
 
 public struct UserAvatarView: View {
     @AppStorage(UserProfile.avatarPathKey) private var avatarPath = ""
-    @AppStorage(ChatAppearance.userAvatarBorderKey) private var borderHex = ""
-    @AppStorage(ChatAppearance.userAvatarBorderTransparencyKey) private var borderTransparency = ChatAppearance.defaultUserAvatarBorderTransparency
     let size: CGFloat
     public init(size: CGFloat = 22) { self.size = size }
     public var body: some View {
@@ -145,13 +334,19 @@ public struct UserAvatarView: View {
             if let image = UserProfile.image(avatarPath) {
                 // The supplied eclipse icon has a black surround. Screen blending removes that
                 // surround against every theme while preserving the eclipse's dark surface detail.
-                image.resizable().scaledToFill().blendMode(.screen)
+                image.resizable().scaledToFill()
+                    // The profile image may be an opaque icon (for example, the eclipse
+                    // avatar). Composite it before screen-blending so its black surround is
+                    // removed against the active surface instead of becoming a second disc.
+                    .compositingGroup()
+                    .blendMode(.screen)
+                    // Keep the image's circular subject while trimming the opaque square/halo
+                    // that some imported icons carry around their edge.
+                    .mask(Circle().scale(0.80))
             }
             else { Image(systemName: "person.crop.circle.fill").resizable().scaledToFit().padding(size * 0.12).foregroundStyle(.secondary) }
         }
         .frame(width: size, height: size).clipShape(Circle())
-        .overlay(Circle().strokeBorder(ChatAppearance.borderColor(hex: borderHex, fallback: .white,
-                                                                  transparency: borderTransparency), lineWidth: 0.75))
         .accessibilityLabel("Your avatar")
     }
 }
@@ -234,6 +429,20 @@ public struct ChatTextStyle: Equatable, Sendable {
 public extension EnvironmentValues {
     @Entry var chatText = ChatTextStyle.standard
     @Entry var bubbles = BubbleColors.standard
+}
+
+/// Composer hint text has a fixed subdued color, independent of the user's message text color.
+public enum ChatComposerStyle {
+    public static let placeholderColor = Color.white.opacity(0.25)
+    public static let inputTextColor = Color.white
+
+    public static func placeholderColor(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? placeholderColor : SoftUI.muted.opacity(0.82)
+    }
+
+    public static func inputTextColor(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark ? inputTextColor : SoftUI.text
+    }
 }
 
 /// The two bubble colors, and a readable text color on each.

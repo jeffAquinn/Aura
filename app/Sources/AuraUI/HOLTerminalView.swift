@@ -310,6 +310,7 @@ public struct HOLTerminalView: View {
                     Text(store.overview?.notice ?? "Connecting to Aura…")
                         .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.78))
                     Divider().overlay(MatrixTerminalTheme.green.opacity(0.55))
+                    protocolHeartbeat
                     preflight
                     neoOrchestration
                     reviewerFeedback
@@ -379,12 +380,12 @@ public struct HOLTerminalView: View {
                         .padding(9)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.orange.opacity(0.3)))
+                        .auraDepthBorder(RoundedRectangle(cornerRadius: 9), color: .orange, intensity: 0.7)
                     }
                 }
                 .padding(12)
                 .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.3)))
+                .auraDepthBorder(RoundedRectangle(cornerRadius: 10), color: .orange, intensity: 0.7)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Reviewer Feedback, untrusted context. Explicitly forwarded from ChatView and not an instruction or approval.")
             }
@@ -492,7 +493,7 @@ public struct HOLTerminalView: View {
                 .resizable().scaledToFill()
                 .frame(width: size, height: size)
                 .clipShape(Circle())
-                .overlay(Circle().stroke(.secondary.opacity(0.35), lineWidth: 1))
+                .auraDepthBorder(Circle(), color: .secondary, intensity: 0.65)
         } else {
             Circle()
                 .fill(Color.secondary.opacity(0.14))
@@ -594,9 +595,42 @@ public struct HOLTerminalView: View {
         }
         .padding(12)
         .background(readiness.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(readiness.tint.opacity(0.35)))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 10, style: .continuous), color: readiness.tint, intensity: 0.8)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("HOL pre-flight. \(readiness.title). \(readiness.instruction). The full Aura Vault is mounted at slash vault. Network is disabled in the container.")
+    }
+
+    /// A read-only, local projection of the existing HOL state. It deliberately reports observed
+    /// output events instead of inventing a percentage for work the isolated Lead has not exposed.
+    private var protocolHeartbeat: some View {
+        let state = heartbeat
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                Label("Protocol heartbeat", systemImage: "waveform.path.ecg")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(MatrixTerminalTheme.brightGreen)
+                Spacer()
+                Text(state.phase.uppercased())
+                    .font(.caption2.weight(.bold).monospaced())
+                    .foregroundStyle(MatrixTerminalTheme.green)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text("Target: \(state.target)")
+                Spacer(minLength: 6)
+                Text(state.progress)
+                    .foregroundStyle(MatrixTerminalTheme.brightGreen)
+            }
+            .font(.caption2.monospaced())
+            Text(state.detail)
+                .font(.caption2)
+                .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.70))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 8, style: .continuous), color: MatrixTerminalTheme.green, intensity: 0.55)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Protocol heartbeat. \(state.phase). Target \(state.target). \(state.progress). \(state.detail)")
     }
 
     private func boundaryRow(_ label: String, _ detail: String, systemImage: String) -> some View {
@@ -767,6 +801,64 @@ public struct HOLTerminalView: View {
         HOLTerminalReadiness(overview: store.overview, terminal: store.terminal, busy: store.busy)
     }
 
+    private var heartbeat: HOLProtocolHeartbeat {
+        HOLProtocolHeartbeat(readiness: readiness, session: store.activeSession, engine: store.activeEngine,
+                             outputCount: store.output.count, pendingChanges: !store.pendingChanges.isEmpty)
+    }
+
+}
+
+/// Presentation-only telemetry for the HOL Terminal. It is derived from state already rendered by
+/// the terminal and cannot start work, report hidden model progress, or grant a capability.
+struct HOLProtocolHeartbeat: Equatable {
+    let phase: String
+    let target: String
+    let progress: String
+    let detail: String
+
+    init(readiness: HOLTerminalReadiness, session: String?, engine: String?, outputCount: Int,
+         pendingChanges: Bool) {
+        switch readiness {
+        case .connecting:
+            phase = "Preflight"
+            target = "HOL availability"
+            progress = "Waiting"
+            detail = "Refreshing approved sessions and the model catalog."
+        case .approvalRequired:
+            phase = "Blocked"
+            target = "Workshop approval"
+            progress = "Action needed"
+            detail = "A declarative HOL session must be approved and enabled before a container can start."
+        case .preparing:
+            phase = "Provisioning"
+            target = "Disposable container"
+            progress = "Starting"
+            detail = "The Vault-only container is being prepared; command input stays disabled until it connects."
+        case .standby:
+            phase = "Ready"
+            target = session ?? "Approved session"
+            progress = "0 events"
+            detail = "Choose an approved session and prepare it; no shell or assistant is running yet."
+        case let .active(id):
+            target = session ?? id
+            progress = outputCount == 1 ? "1 event" : "\(outputCount) events"
+            if pendingChanges {
+                phase = "Review gate"
+                detail = "Lead output is paused behind explicit human decisions for pending file changes."
+            } else if engine != nil {
+                phase = "Lead stream"
+                detail = "Observing the connected Lead; any proposed file change remains behind the existing approval gate."
+            } else {
+                phase = "Shell stream"
+                detail = "Reading the Vault-only terminal; the host checkout and network remain unavailable."
+            }
+        case .stopped:
+            phase = "Stopped"
+            target = "Container"
+            progress = "Idle"
+            detail = "The last container is stopped. Preparing an approved session starts a fresh one."
+        }
+    }
 }
 
 /// Presentation-only state for the terminal's pre-flight card.  It intentionally derives from

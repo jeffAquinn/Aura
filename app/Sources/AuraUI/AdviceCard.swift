@@ -59,7 +59,7 @@ struct AdviceCard: View {
         }
         .padding(12)
         .background(.blue.opacity(0.08), in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.blue.opacity(0.35), lineWidth: 0.75))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 12), color: .blue, intensity: 0.8)
         .padding(.leading, 32)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Model advice")

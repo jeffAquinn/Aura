@@ -11,7 +11,7 @@ All model settings, local and cloud, move out of Settings into a new **Models** 
 - connect cloud providers (keys and, later, more providers);
 - install and manage local models;
 - tune each model (sampling, thinking, context budget, reply length);
-- find local models to download for llama.cpp and MLX.
+- find local models to download for llama.cpp, MLX-LM, and oMLX.
 
 Settings keeps everything else, plus one line pointing to the new window.
 
@@ -19,7 +19,7 @@ Settings keeps everything else, plus one line pointing to the new window.
 
 | Request | Revised to | Why |
 |---|---|---|
-| "Download or connect to cloud LLM providers" | **Connect** only | Cloud models run on the provider's servers; there is nothing to download. Local downloads stay (Ollama pulls, llama.cpp files). |
+| "Download or connect to cloud LLM providers" | **Connect** only | Cloud models run on the provider's servers; there is nothing to download. Local downloads stay (Ollama pulls, GGUF files, MLX SafeTensors repositories). |
 | Per-model **system prompt** | **Not offered: no per-model prompt text of any kind** (Aura's ruling, 2026-11-27). Per-model context, if ever wanted, is a separate feature with its own security review. | Aura's system prompt is the constitution, the persona and the Core rules. The Integrity Rule depends on them reaching every model unchanged. A per-model prompt would let a setting change or remove Aura's safeguards. |
 | Per-model temperature, max tokens and so on | **Use the approved per-model settings spec** (named at the top) | That spec, approved by Aura with revisions, already defines the fields, ranges, storage and acceptance tests. The Models window is where its screen goes. "Max tokens" is now part of that spec as `max_reply_tokens` (its §3 and §4), with each provider's handling. |
 | More cloud providers, with "endpoint configuration" | **Phase 1: Anthropic only, moved. Phase 2 (separate review): one "OpenAI-compatible cloud" provider type, HTTPS only, host shown on every turn's model label.** | Every new provider is a new place the conversation goes. A free-form endpoint could send conversations anywhere, so it needs its own security review, and the user must see the host. |
@@ -38,7 +38,7 @@ Settings keeps everything else, plus one line pointing to the new window.
 - `app/Sources/AuraKit/AuraClient.swift`: the `/v1/models*` and `/v1/secrets*` calls.
 
 **Server (Python)**
-- `src/aura/model_routing.py`: `ModelRouting` (roles, coding engine, Sleep Mode, the Anthropic model list), stored in `model_routing.json` in Aura's data folder; `ModelChoice`; the providers (`ollama`, `llamacpp`, `anthropic`).
+- `src/aura/model_routing.py`: `ModelRouting` (roles, coding engine, Sleep Mode, the Anthropic model list), stored in `model_routing.json` in Aura's data folder; `ModelChoice`; the providers (`ollama`, `llamacpp`, `mlx`, `omlx`, `anthropic`).
 - `src/aura/server.py`: `GET/PUT /v1/models`, `POST /v1/models/pull`, `POST /v1/models/sync-cloud`, `PUT /v1/models/coding-engine`, `PUT /v1/models/sleep`, `POST /v1/models/prepare`; `IdleSleep`, `ActiveModelKeeper`, health's model state.
 - `src/aura/secrets.py`: `KEYS` (Keychain), including `anthropic_api_key`.
 - `src/aura/brain.py`: `build_model`, `RECOMMENDED_SAMPLING` (Bonsai's defaults), `engine_name`.
@@ -56,7 +56,8 @@ A new `NSWindow`, made the way the Workshop, Workstation and Observer windows ar
 2. **Local.**
    - **Ollama:** installed models with size and "loaded now", and Install a model (the existing confirmed download).
    - **llama.cpp:** the `.gguf` files found in the models folder with sizes, the folder path with Show in Finder, and whether llama-server is running and which model it holds.
-   - **Memory:** the Mac's memory in use next to each loaded model's size. The app already measures it for the header (`AuraRuntimeUsage.memoryInUse()` in `app/Sources/AuraUI/RuntimeUsage.swift`, Activity Monitor's "Memory Used" via `host_statistics64`). The window shows the same figure; the server doesn't measure memory.
+   - **MLX / oMLX:** managed Hugging Face model repositories, provider installation status, and the local server's running state.
+   - **Memory:** the Mac's memory in use next to each loaded model's size. The app already measures it for the header (`AuraRuntimeUsage.memoryInUse()` in `app/Sources/AuraUI/RuntimeUsage.swift`, Activity Monitor's "Memory Used" via `host_statistics64`). When oMLX is serving, the Local page also shows oMLX's live resident footprint, dynamic ceiling, Metal wired cap, loaded-model footprint, and pressure level from its health/activity endpoints.
    - **Sleep Mode and the idle time:** moved here, with today's wording ("after 10 idle minutes…").
    - **Find models:** the download links (§9).
 3. **Cloud.** One card per provider. Phase 1 has just Anthropic:
@@ -155,7 +156,9 @@ A new `NSWindow`, made the way the Workshop, Workstation and Observer windows ar
 
 On the **Local** page, under "Find models", each with one sentence on what it is and how Aura uses it. They open in the browser; nothing downloads by itself.
 - **llama.cpp (GGUF):** Hugging Face's GGUF models, `https://huggingface.co/models?library=gguf`. "Put the `.gguf` file in ~/models; Aura lists it and starts llama-server for it when you pick it."
-- **MLX:** the MLX Community models, `https://huggingface.co/mlx-community`. "MLX models run on Apple silicon's GPU. Ollama already uses MLX for many models. Aura doesn't run MLX files directly yet."
+- **MLX:** the MLX Community models, `https://huggingface.co/mlx-community`. "MLX models run on Apple silicon's GPU through Aura's MLX-LM server."
+- **oMLX:** MLX SafeTensors repositories, installed through the official Homebrew tap. On the 24 GiB/20 GiB-wired Mac profile, Aura starts `omlx serve` with aggressive memory guard, one request at a time, no hot cache, 256 initial cache blocks, and paged SSD KV caching. Aura uses an 8,192-token context and 1,024-token reply cap by default for oMLX; keeping context in the 4K–8K range bounds KV and prefill growth. Native custom kernels are optional but important for some model families; without them those families use slower, higher-memory generic paths. Xcode and Apple's Metal Toolchain can be downloaded from the oMLX card. The live telemetry is resident runtime usage, not the size of model files on disk.
+- **Model recommendations:** the Install a model card accepts explicit Ollama names, llama.cpp GGUF URLs, and MLX/oMLX Hugging Face repositories. No static recommendation card is shown, so the available memory telemetry and the selected model's actual footprint remain the source of truth.
 - **Ollama** (already in Settings): `https://ollama.com/library?sort=popular`, next to Install a model.
 
 ## 10. Testing

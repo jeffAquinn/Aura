@@ -87,6 +87,71 @@ def test_local_performance_without_a_streamed_generation_uses_the_whole_call(mon
     assert measured["generation_duration"] == pytest.approx(4.0001)
 
 
+def test_local_performance_prefers_engine_timings_when_the_server_reports_them(monkeypatch):
+    ticks = iter([10.0, 11.0, 13.0])
+    monkeypatch.setattr(brain.time, "perf_counter", lambda: next(ticks))
+    recorder, run_id = _LocalPerformanceRecorder(), uuid.uuid4()
+    recorder.on_chat_model_start({}, [[SystemMessage("You are Aura.")]], run_id=run_id)
+    recorder.on_llm_new_token("answer", run_id=run_id)
+    reply = AIMessage(content="answer", usage_metadata={"input_tokens": 34, "output_tokens": 8, "total_tokens": 42})
+    result = LLMResult(
+        generations=[[ChatGeneration(message=reply)]],
+        llm_output={"token_usage": {
+            "prompt_tokens": 34, "completion_tokens": 8, "total_tokens": 42,
+            "prompt_eval_duration": 0.25, "generation_duration": 2.0,
+            "total_time": 2.25, "generation_tokens_per_second": 4.0,
+        }},
+    )
+    recorder.on_llm_end(result, run_id=run_id)
+
+    [measured] = recorder.drain()
+    assert measured["total_duration"] == 2.25
+    assert measured["prompt_duration"] == 0.25
+    assert measured["generation_duration"] == 2.0
+    assert measured["output_tokens_per_second"] == 4.0
+
+
+def test_local_performance_uses_omlx_decode_tail_when_stream_timing_repeats_request_time(monkeypatch):
+    ticks = iter([10.0, 11.0, 13.0])
+    monkeypatch.setattr(brain.time, "perf_counter", lambda: next(ticks))
+    recorder, run_id = _LocalPerformanceRecorder(), uuid.uuid4()
+    recorder.on_chat_model_start({}, [[SystemMessage("You are Aura.")]], run_id=run_id)
+    recorder.on_llm_new_token("answer", run_id=run_id)
+    reply = AIMessage(content="answer", usage_metadata={"input_tokens": 3017, "output_tokens": 22, "total_tokens": 3039})
+    result = LLMResult(
+        generations=[[ChatGeneration(message=reply)]],
+        llm_output={"token_usage": {
+            "prompt_tokens": 3017, "completion_tokens": 22, "total_tokens": 3039,
+            "time_to_first_token": 13.16, "total_time": 13.78,
+            # This is the inconsistent shape observed in oMLX's streaming payload.
+            "generation_duration": 13.78, "generation_tokens_per_second": 1.60,
+        }},
+    )
+    recorder.on_llm_end(result, run_id=run_id)
+
+    [measured] = recorder.drain()
+    assert measured["generation_duration"] == pytest.approx(0.62)
+    assert measured["output_tokens_per_second"] == pytest.approx(22 / 0.62)
+
+
+def test_local_performance_reads_preserved_omlx_usage_from_streamed_message(monkeypatch):
+    ticks = iter([10.0, 11.0, 13.0])
+    monkeypatch.setattr(brain.time, "perf_counter", lambda: next(ticks))
+    recorder, run_id = _LocalPerformanceRecorder(), uuid.uuid4()
+    recorder.on_chat_model_start({}, [[SystemMessage("You are Aura.")]], run_id=run_id)
+    recorder.on_llm_new_token("answer", run_id=run_id)
+    reply = AIMessage(content="answer", usage_metadata={"input_tokens": 3017, "output_tokens": 22, "total_tokens": 3039},
+                      additional_kwargs={"_aura_omlx_usage": {
+                          "prompt_tokens": 3017, "completion_tokens": 22, "total_tokens": 3039,
+                          "time_to_first_token": 13.16, "total_time": 13.78,
+                          "generation_duration": 13.78, "generation_tokens_per_second": 1.60,
+                      }})
+    recorder.on_llm_end(LLMResult(generations=[[ChatGeneration(message=reply)]]), run_id=run_id)
+
+    [measured] = recorder.drain()
+    assert measured["output_tokens_per_second"] == pytest.approx(22 / 0.62)
+
+
 def test_only_plainly_requested_tool_schemas_are_visible_to_a_local_turn():
     tools = [type("Tool", (), {"name": name})() for name in [
         "read_file", "search_knowledge", "write_file", "web_search", "run_python", "set_voice", "ask_developer", "gmail_read",
@@ -237,6 +302,26 @@ def test_repeated_identical_tool_result_halts_the_turn_after_three_attempts(sett
     assert aura.toolbox.audit.entries()[-1]["event"] == "recursion_halted"
 
 
+def test_varying_empty_filesystem_searches_halt_without_new_evidence(settings):
+    # A local model can change the query after every miss, so the full call/result tuple never
+    # repeats even though it is still exploring the same dead end.
+    misses = [
+        tool_turn(call("search_knowledge", query="first missing phrase")),
+        tool_turn(call("search_knowledge", query="second missing phrase")),
+        tool_turn(call("search_knowledge", query="third missing phrase")),
+        AIMessage("This reply must not run after the no-progress halt."),
+    ]
+    aura, model = make_aura(settings, *misses)
+
+    reply = aura.chat("Find the implementation in my vault.")
+
+    assert reply.startswith("HALT: RECURSION DETECTED")
+    assert "no new evidence" in reply
+    assert "search_knowledge" in reply
+    assert len(model.agent_calls()) == 3
+    assert aura.toolbox.audit.entries()[-1]["event"] == "recursion_halted"
+
+
 def test_filesystem_review_budget_stops_varying_path_exploration(settings):
     limit = filesystem_call_limit(settings.context_tokens)
     calls = [tool_turn(call("list_vault", path=f"candidate-{i}")) for i in range(limit)]
@@ -285,6 +370,30 @@ def test_every_model_call_has_a_length_cap():
 
     assert build_model(Settings()).extra_body["max_tokens"] == 8192  # a looping model stops, not runs forever
     assert build_model(Settings(max_reply_tokens=2048)).extra_body["max_tokens"] == 2048
+
+
+def test_chat_input_capacity_reserves_reply_headroom_and_exposes_model(settings):
+    aura, _ = make_aura(settings)
+
+    capacity = aura.chat_input_capacity()
+
+    assert capacity["provider"] == aura.active_model.provider
+    assert capacity["model"] == aura.active_model.model
+    assert capacity["context_tokens"] == settings.context_tokens
+    assert capacity["reply_reserve_tokens"] >= 1_024
+    assert capacity["available_input_tokens"] > 0
+    assert capacity["max_characters"] < capacity["transport_max_characters"]
+
+
+def test_chat_input_validation_never_truncates_and_reports_the_loaded_model(settings):
+    aura, _ = make_aura(settings)
+    capacity = aura.chat_input_capacity()
+    oversized = "x " * (capacity["available_input_tokens"] * 5)
+
+    with pytest.raises(brain.InputLimitError, match="Shorten or split"):
+        aura.validate_chat_input(oversized)
+
+    assert oversized == "x " * (capacity["available_input_tokens"] * 5)
 
 
 def test_the_length_cap_reaches_a_local_server_in_a_field_it_enforces(tmp_path):

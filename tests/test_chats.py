@@ -43,6 +43,22 @@ def test_titles_are_the_first_line_shortened():
     assert len(title_of([{"role": "user", "text": "x" * 200}])) == 60
 
 
+def test_archiving_preserves_transcript_and_search_returns_role_labelled_evidence(tmp_path):
+    archive = ChatArchive(tmp_path)
+    archive.save("c1", [{"role": "user", "text": "Plan the garden irrigation."},
+                         {"role": "aura", "text": "Use a timer for the south bed."}])
+    assert archive.set_archived("c1")
+    listed = archive.list()
+    assert listed[0]["archived"] is True
+    assert archive.load("c1")[1]["text"] == "Use a timer for the south bed."
+    result = archive.search_archived("south bed")
+    assert "You: Plan the garden irrigation." not in result
+    assert "Aura: Use a timer for the south bed." in result
+    assert archive.set_archived("c1", archived=False)
+    assert archive.search_archived("south bed").startswith("No archived chat")
+    assert archive.delete("c1") and archive.load("c1") is None
+
+
 def test_new_chat_keeps_the_old_one_and_opening_it_carries_on(settings):
     aura, model = make_aura(settings, AIMessage("Sunny in London."), AIMessage("Noted."), AIMessage("It was sunny."))
     client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
@@ -65,3 +81,16 @@ def test_new_chat_keeps_the_old_one_and_opening_it_carries_on(settings):
     assert client.get("/v1/chats", headers=AUTH).json()["current"] == weather["id"]
     assert client.post("/v1/chats/open", json={"id": "nope"}, headers=AUTH).status_code == 404
     assert client.post("/v1/chats/open", json={"id": "../x"}, headers=AUTH).status_code == 422
+
+
+def test_chat_archive_and_delete_endpoints(settings):
+    aura, _ = make_aura(settings, AIMessage("Reply."))
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    client.post("/v1/chat", json={"text": "Keep this transcript."}, headers=AUTH)
+    chat = client.get("/v1/chats", headers=AUTH).json()["chats"][0]
+
+    archived = client.post("/v1/chats/archive", json={"id": chat["id"], "archived": True}, headers=AUTH)
+    assert archived.status_code == 200 and archived.json()["chats"][0]["archived"] is True
+    deleted = client.post("/v1/chats/delete", json={"id": chat["id"]}, headers=AUTH)
+    assert deleted.status_code == 200
+    assert all(item["id"] != chat["id"] for item in client.get("/v1/chats", headers=AUTH).json()["chats"])

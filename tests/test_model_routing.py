@@ -251,6 +251,14 @@ def test_models_api_saves_all_roles_and_switches_before_a_turn(settings):
     assert aura.active_model == ModelChoice("ollama", "qwen3:8b")
 
 
+def test_models_catalog_does_not_reinsert_a_missing_saved_default(settings, monkeypatch):
+    monkeypatch.setattr(server_module, "installed_ollama_models", lambda _settings: [])
+    aura, _ = make_aura(settings)
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    catalog = client.get("/v1/models", headers=AUTH).json()
+    assert catalog["ollama_models"] == []
+
+
 def test_saving_model_preferences_does_not_change_an_already_active_model(settings):
     aura, _ = make_aura(settings)
     client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")

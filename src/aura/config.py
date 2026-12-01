@@ -12,6 +12,10 @@ PROJECT_DIR = Path(__file__).resolve().parents[2]  # the repository: src/aura/co
 # Where Homebrew puts llama.cpp's server (Apple silicon first). The app's PATH has neither.
 LLAMA_SERVER = next((p for p in ("/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server")
                      if Path(p).is_file()), "/opt/homebrew/bin/llama-server")
+MLX_SERVER = next((p for p in ("/opt/homebrew/bin/mlx_lm.server", "/usr/local/bin/mlx_lm.server")
+                   if Path(p).is_file()), "/opt/homebrew/bin/mlx_lm.server")
+OMLX_CLI = next((p for p in ("/opt/homebrew/bin/omlx", "/usr/local/bin/omlx", "~/.omlx/bin/omlx")
+                 if Path(p).expanduser().is_file()), "/opt/homebrew/bin/omlx")
 
 
 @dataclass(frozen=True)
@@ -23,9 +27,22 @@ class Settings:
     # llama.cpp's llama-server, which Aura starts for a llama.cpp model and stops again
     # (aura.llama_server). Only on this Mac: the URL must be a 127.0.0.1/localhost one.
     llamacpp_url: str = "http://127.0.0.1:8080/v1"
+    mlx_url: str = "http://127.0.0.1:8081/v1"
+    omlx_url: str = "http://127.0.0.1:8000/v1"
     # The llama.cpp models: every .gguf file in this folder (and below), named by its file name.
     llamacpp_models_dir: Path = Path("~/models").expanduser()
     llama_server: str = LLAMA_SERVER  # the program Aura runs; never one a model or skill names
+    mlx_server: str = MLX_SERVER
+    omlx_cli: str = OMLX_CLI
+    omlx_models_dir: Path = Path("~/.omlx/models").expanduser()
+    omlx_cache_dir: Path = Path("~/.omlx/cache").expanduser()
+    # Keep oMLX guarded while allowing large MLX models to fit on the target 24 GB Mac.
+    # Override with AURA_OMLX_MEMORY_GUARD=balanced or safe when other apps need more headroom.
+    omlx_memory_guard: str = "aggressive"
+    # Default oMLX profile for the 24 GiB/20 GiB-wired Mac: keep an 8K context and
+    # bounded 1K replies so KV cache and transient prefill have room to grow.
+    omlx_context_tokens: int = 8192
+    omlx_max_reply_tokens: int = 1024
     # "none" | "low" | "medium" | "high"; None omits the parameter for servers that reject it.
     reasoning_effort: str | None = "none"
     # The context window the *server* actually allocates (see `ollama ps`). Ollama silently
@@ -71,8 +88,17 @@ class Settings:
             api_key=env("AURA_API_KEY", d.api_key),
             model=env("AURA_MODEL", d.model),
             llamacpp_url=env("AURA_LLAMACPP_URL", d.llamacpp_url),
+            mlx_url=env("AURA_MLX_URL", d.mlx_url),
+            omlx_url=env("AURA_OMLX_URL", d.omlx_url),
             llamacpp_models_dir=Path(env("AURA_LLAMACPP_MODELS_DIR", str(d.llamacpp_models_dir))).expanduser(),
             llama_server=env("AURA_LLAMA_SERVER", d.llama_server),
+            mlx_server=env("AURA_MLX_SERVER", d.mlx_server),
+            omlx_cli=env("AURA_OMLX_CLI", d.omlx_cli),
+            omlx_models_dir=Path(env("AURA_OMLX_MODELS_DIR", str(d.omlx_models_dir))).expanduser(),
+            omlx_cache_dir=Path(env("AURA_OMLX_CACHE_DIR", str(d.omlx_cache_dir))).expanduser(),
+            omlx_memory_guard=env("AURA_OMLX_MEMORY_GUARD", d.omlx_memory_guard).strip().lower() or d.omlx_memory_guard,
+            omlx_context_tokens=int(env("AURA_OMLX_CONTEXT_TOKENS", d.omlx_context_tokens)),
+            omlx_max_reply_tokens=int(env("AURA_OMLX_MAX_REPLY_TOKENS", d.omlx_max_reply_tokens)),
             reasoning_effort=env("AURA_REASONING_EFFORT", d.reasoning_effort) or None,
             context_tokens=int(env("AURA_CONTEXT_TOKENS", d.context_tokens)),
             llamacpp_context_tokens=int(env("AURA_LLAMACPP_CONTEXT_TOKENS", d.llamacpp_context_tokens)),

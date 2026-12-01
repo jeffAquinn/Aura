@@ -312,7 +312,7 @@ private struct FieldEditor: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.headline)
             TextEditor(text: $text).frame(height: height)
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.3)))
+                .auraDepthBorder(RoundedRectangle(cornerRadius: 6), color: .secondary, intensity: 0.7)
             if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
         }
     }

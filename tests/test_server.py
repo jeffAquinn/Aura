@@ -17,7 +17,9 @@ from langchain_core.messages import AIMessage
 
 from aura.middleware import DENIAL
 from aura.brain import Changed
-from aura.server import ModelKeeper, create_app, encode, hol_start_diagnostic
+from aura.model_routing import ModelChoice
+from aura.server import (CHAT_INPUT_TRANSPORT_MAX_CHARS, ActiveModelKeeper, ModelKeeper, create_app, encode,
+                         hol_start_diagnostic)
 
 TOKEN = "t0ken-" + "x" * 40
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -25,13 +27,39 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 class FakeKeeper:
     def __init__(self, loaded: bool | None = True):
-        self._loaded, self.warms = loaded, 0
+        self._loaded, self.warms, self.cancels = loaded, 0, 0
 
     def loaded(self) -> bool | None:
         return self._loaded
 
     def warm_soon(self) -> None:
         self.warms += 1
+
+    def cancel(self) -> None:
+        self.cancels += 1
+
+
+def test_active_model_keeper_cancels_only_the_active_llamacpp_server(settings):
+    aura, _ = make_aura(settings)
+
+    class Llama:
+        def __init__(self):
+            self.reasons = []
+
+        def stop(self, reason):
+            self.reasons.append(reason)
+
+    class Local:
+        def __init__(self):
+            self.llama = Llama()
+
+    local = Local()
+    aura.toolbox.local_server = local
+    aura.active_model = ModelChoice("llamacpp", "Ternary-Bonsai-2.5-27B-Q2_0")
+
+    ActiveModelKeeper(aura).cancel()
+
+    assert local.llama.reasons == ["turn cancelled"]
 
 
 def server(settings, *script, loaded: bool | None = True):
@@ -338,10 +366,24 @@ def test_approvals_need_something_pending_and_the_right_count(settings):
     assert kinds(events(post(client, "/v1/approvals", {"approvals": [True]})))[-1] == "done"
 
 
-@pytest.mark.parametrize("body", [{"text": ""}, {"text": "x" * 20_001}, {}, {"text": 5}])
+@pytest.mark.parametrize("body", [{"text": ""}, {"text": "x" * (CHAT_INPUT_TRANSPORT_MAX_CHARS + 1)}, {}, {"text": 5}])
 def test_invalid_messages_are_rejected(settings, body):
     client, _, _ = server(settings)
     assert post(client, "/v1/chat", body).status_code == 422
+
+
+def test_chat_capacity_is_model_aware_and_oversized_input_is_not_truncated(settings):
+    client, _, _ = server(settings)
+    capacity = post(client, "/v1/chat/capacity", {}).json()
+
+    assert capacity["context_tokens"] == settings.context_tokens
+    assert capacity["available_input_tokens"] > 0
+    assert capacity["max_characters"] < capacity["transport_max_characters"]
+
+    text = "x " * (capacity["available_input_tokens"] * 5)
+    refused = post(client, "/v1/chat", {"text": text})
+    assert refused.status_code == 422
+    assert "Shorten or split" in refused.json()["error"]
 
 
 def test_new_conversation_forgets(settings):

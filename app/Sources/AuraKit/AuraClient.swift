@@ -22,8 +22,18 @@ public protocol AuraTransport: Sendable {
     func updateSleepMode(_ mode: SleepMode) async throws -> ModelCatalog
     /// A user-confirmed download through the local Ollama daemon; never an agent action.
     func pullLocalModel(_ model: String) async throws -> ModelCatalog
+    /// A user-confirmed download through Ollama or into the llama.cpp GGUF folder.
+    func pullLocalModel(_ choice: ModelChoice) async throws -> ModelCatalog
+    /// A user-confirmed deletion through a local model provider's manager or models folder.
+    func deleteLocalModel(_ choice: ModelChoice) async throws -> ModelCatalog
+    /// Install a missing local provider after the person confirms in Models → Local.
+    func installProvider(_ provider: String) async throws -> LocalModels
+    /// Current progress for a provider or model download.
+    func downloadProgress() async throws -> DownloadProgress
     /// An explicit model applies to this Aura turn only. Developer turns do not accept it.
     func chat(_ text: String, developer: String?, model: ModelChoice?) -> AsyncThrowingStream<AuraEvent, Error>
+    /// The active model's safe composer capacity, after history and reply headroom are reserved.
+    func chatInputCapacity() async throws -> ChatInputCapacity
     func registerVoices(_ voices: [VoiceInfo]) async throws
     func updateVoice(_ patch: VoicePatch) async throws -> VoiceProfile
     func resetPersona() async throws -> PersonaInfo
@@ -96,6 +106,10 @@ public protocol AuraTransport: Sendable {
     func stopPlan() async throws -> String?
     /// Make a saved chat the current conversation again.
     func openChat(_ id: String) async throws -> ConversationInfo
+    /// Archive or restore a saved chat transcript.
+    func archiveChat(_ id: String, archived: Bool) async throws -> SavedChats
+    /// Delete a saved chat transcript. Deleting the open chat starts a fresh conversation.
+    func deleteChat(_ id: String) async throws -> ConversationInfo
     func retryBuild(_ id: String) async throws -> BuildInfo
     func dismissRecovery(_ id: String) async throws
     func hol() async throws -> HOLOverview
@@ -121,9 +135,16 @@ extension AuraTransport {
     public func syncCloudModels() async throws -> ModelCatalog { throw AuraClientError.badResponse }
     public func updateSleepMode(_ mode: SleepMode) async throws -> ModelCatalog { throw AuraClientError.badResponse }
     public func pullLocalModel(_ model: String) async throws -> ModelCatalog { throw AuraClientError.badResponse }
+    public func pullLocalModel(_ choice: ModelChoice) async throws -> ModelCatalog {
+        try await pullLocalModel(choice.model)
+    }
+    public func deleteLocalModel(_ choice: ModelChoice) async throws -> ModelCatalog { throw AuraClientError.badResponse }
+    public func installProvider(_ provider: String) async throws -> LocalModels { throw AuraClientError.badResponse }
+    public func downloadProgress() async throws -> DownloadProgress { throw AuraClientError.badResponse }
     public func chat(_ text: String, developer: String?, model: ModelChoice?) -> AsyncThrowingStream<AuraEvent, Error> {
         chat(text, developer: developer)
     }
+    public func chatInputCapacity() async throws -> ChatInputCapacity { throw AuraClientError.badResponse }
     public func registerVoices(_ voices: [VoiceInfo]) async throws {}
     public func updateVoice(_ patch: VoicePatch) async throws -> VoiceProfile { throw AuraClientError.badResponse }
     public func resetPersona() async throws -> PersonaInfo { throw AuraClientError.badResponse }
@@ -186,6 +207,8 @@ extension AuraTransport {
         throw AuraClientError.badResponse
     }
     public func openChat(_ id: String) async throws -> ConversationInfo { throw AuraClientError.badResponse }
+    public func archiveChat(_ id: String, archived: Bool) async throws -> SavedChats { throw AuraClientError.badResponse }
+    public func deleteChat(_ id: String) async throws -> ConversationInfo { throw AuraClientError.badResponse }
     public func unloadModels() async throws -> [String] { [] }
     public func useAdvice(id: String, scope: String) async throws { throw AuraClientError.badResponse }
     public func retryBuild(_ id: String) async throws -> BuildInfo { throw AuraClientError.badResponse }
@@ -307,6 +330,10 @@ public final class AuraClient: AuraTransport {
         try Self.decoder.decode(LocalModels.self, from: await send(request("/v1/models/local")))
     }
 
+    public func downloadProgress() async throws -> DownloadProgress {
+        try Self.decoder.decode(DownloadProgress.self, from: await send(request("/v1/download-progress")))
+    }
+
     // A plain decoder: snake_case conversion would rename the settings' own keys (max_reply_tokens).
     public func modelSettings(_ choice: ModelChoice) async throws -> ModelSettingsInfo {
         var r = request("/v1/models/settings")
@@ -334,6 +361,20 @@ public final class AuraClient: AuraTransport {
     public func openChat(_ id: String) async throws -> ConversationInfo {
         let info = try Self.decoder.decode(ConversationInfo.self,
                                            from: await send(request("/v1/chats/open", body: ["id": id])))
+        ids.approval = info.pending?.approvalId
+        return info
+    }
+
+    public func archiveChat(_ id: String, archived: Bool) async throws -> SavedChats {
+        struct Body: Encodable { let id: String; let archived: Bool }
+        return try Self.decoder.decode(SavedChats.self,
+                                       from: await send(request("/v1/chats/archive",
+                                                                body: Body(id: id, archived: archived))))
+    }
+
+    public func deleteChat(_ id: String) async throws -> ConversationInfo {
+        let info = try Self.decoder.decode(ConversationInfo.self,
+                                           from: await send(request("/v1/chats/delete", body: ["id": id])))
         ids.approval = info.pending?.approvalId
         return info
     }
@@ -401,6 +442,11 @@ public final class AuraClient: AuraTransport {
         _ = try await send(request("/v1/models/prepare", body: choice))
     }
 
+    public func chatInputCapacity() async throws -> ChatInputCapacity {
+        try Self.decoder.decode(ChatInputCapacity.self,
+                                from: await send(request("/v1/chat/capacity", body: [String: String]())))
+    }
+
     public func health() async throws -> Health {
         let data = try await send(request("/v1/health"))
         let json = JSONDecoder()
@@ -440,10 +486,27 @@ public final class AuraClient: AuraTransport {
     }
 
     public func pullLocalModel(_ model: String) async throws -> ModelCatalog {
-        struct Body: Encodable { let model: String }
-        var r = request("/v1/models/pull", body: Body(model: model))
+        try await pullLocalModel(ModelChoice(provider: "ollama", model: model))
+    }
+
+    public func pullLocalModel(_ choice: ModelChoice) async throws -> ModelCatalog {
+        var r = request("/v1/models/pull", body: choice)
         r.timeoutInterval = 3_600  // a first local model download can be large
         return try Self.decoder.decode(ModelCatalog.self, from: await send(r))
+    }
+
+    public func deleteLocalModel(_ choice: ModelChoice) async throws -> ModelCatalog {
+        var r = request("/v1/models/delete", body: choice)
+        r.httpMethod = "POST"
+        return try Self.decoder.decode(ModelCatalog.self, from: await send(r))
+    }
+
+    public func installProvider(_ provider: String) async throws -> LocalModels {
+        struct Body: Encodable { let provider: String; let confirmation: String }
+        var r = request("/v1/providers/install", body: Body(provider: provider, confirmation: "INSTALL"))
+        r.httpMethod = "POST"
+        r.timeoutInterval = 1_200
+        return try Self.decoder.decode(LocalModels.self, from: await send(r))
     }
 
     public func registerVoices(_ voices: [VoiceInfo]) async throws {

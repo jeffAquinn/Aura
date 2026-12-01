@@ -187,6 +187,8 @@ public enum AuraEvent: Sendable, Equatable {
     /// Measured local Ollama model performance for one completed inference call.
     case performance(LocalModelPerformance)
     case thinking
+    /// A local llama.cpp request is still in prompt prefill, before its first model event.
+    case prefill(elapsed: Int)
     case waking
     case status(String)
     case text(String)
@@ -207,6 +209,35 @@ public enum AuraEvent: Sendable, Equatable {
     /// The turn was stopped (POST /v1/stop) after its cleanup; `partial`: something already ran.
     case stopped(partial: Bool)
     case done
+}
+
+/// The model-aware composer budget returned by Aura before a turn starts.
+public struct ChatInputCapacity: Codable, Equatable, Sendable {
+    public let provider: String
+    public let model: String
+    public let contextTokens: Int
+    public let overheadTokens: Int
+    public let historyTokens: Int
+    public let replyReserveTokens: Int
+    public let availableInputTokens: Int
+    public let maxCharacters: Int
+    public let transportMaxCharacters: Int
+    public let estimated: Bool
+
+    public init(provider: String, model: String, contextTokens: Int, overheadTokens: Int,
+                historyTokens: Int, replyReserveTokens: Int, availableInputTokens: Int,
+                maxCharacters: Int, transportMaxCharacters: Int, estimated: Bool = false) {
+        self.provider = provider
+        self.model = model
+        self.contextTokens = contextTokens
+        self.overheadTokens = overheadTokens
+        self.historyTokens = historyTokens
+        self.replyReserveTokens = replyReserveTokens
+        self.availableInputTokens = availableInputTokens
+        self.maxCharacters = maxCharacters
+        self.transportMaxCharacters = transportMaxCharacters
+        self.estimated = estimated
+    }
 }
 
 /// Evidence from Aura's local-model stream. Durations are measured around the actual request;
@@ -301,9 +332,15 @@ public struct LocalModels: Codable, Sendable, Equatable {
     }
 
     public struct Ollama: Codable, Sendable, Equatable {
+        /// Optional for compatibility with servers built before provider install detection.
+        public let installed: Bool?
         public let answering: Bool
         public let models: [Model]
-        public init(answering: Bool, models: [Model]) { self.answering = answering; self.models = models }
+        public init(installed: Bool? = nil, answering: Bool, models: [Model]) {
+            self.installed = installed
+            self.answering = answering
+            self.models = models
+        }
     }
 
     public struct LlamaCpp: Codable, Sendable, Equatable {
@@ -324,14 +361,71 @@ public struct LocalModels: Codable, Sendable, Equatable {
         }
     }
 
+    public struct MLX: Codable, Sendable, Equatable {
+        public struct Server: Codable, Sendable, Equatable {
+            public let running: Bool
+            public let model: String?
+            public init(running: Bool, model: String?) { self.running = running; self.model = model }
+        }
+        public let installed: Bool
+        public let models: [Model]
+        public let server: Server
+        public init(installed: Bool, models: [Model], server: Server) {
+            self.installed = installed
+            self.models = models
+            self.server = server
+        }
+    }
+
+    public struct OMLX: Codable, Sendable, Equatable {
+        public struct Server: Codable, Sendable, Equatable {
+            public let running: Bool
+            public let model: String?
+            public init(running: Bool, model: String?) { self.running = running; self.model = model }
+        }
+        public let installed: Bool
+        public let models: [Model]
+        public let server: Server
+        /// Runtime telemetry from oMLX. These are resident bytes, not model file sizes.
+        public struct Memory: Codable, Sendable, Equatable {
+            public let currentBytes: Int64
+            public let dynamicLimitBytes: Int64
+            public let metalCapBytes: Int64
+            public let modelBytes: Int64
+            public let pressureLevel: String
+            public let source: String
+
+            public init(currentBytes: Int64, dynamicLimitBytes: Int64, metalCapBytes: Int64,
+                        modelBytes: Int64, pressureLevel: String, source: String) {
+                self.currentBytes = currentBytes
+                self.dynamicLimitBytes = dynamicLimitBytes
+                self.metalCapBytes = metalCapBytes
+                self.modelBytes = modelBytes
+                self.pressureLevel = pressureLevel
+                self.source = source
+            }
+        }
+        public let memory: Memory?
+        public init(installed: Bool, models: [Model], server: Server, memory: Memory? = nil) {
+            self.installed = installed
+            self.models = models
+            self.server = server
+            self.memory = memory
+        }
+    }
+
     public let ollama: Ollama
     public let llamacpp: LlamaCpp
+    public var mlx: MLX?
+    public var omlx: OMLX?
     public let sleepMode: SleepMode
     public let idleUnload: String
 
-    public init(ollama: Ollama, llamacpp: LlamaCpp, sleepMode: SleepMode, idleUnload: String) {
+    public init(ollama: Ollama, llamacpp: LlamaCpp, sleepMode: SleepMode, idleUnload: String, mlx: MLX? = nil, omlx: OMLX? = nil) {
         self.ollama = ollama
         self.llamacpp = llamacpp
+        self.mlx = mlx
+        self.omlx = omlx
         self.sleepMode = sleepMode
         self.idleUnload = idleUnload
     }
@@ -343,12 +437,25 @@ public struct SavedChat: Codable, Sendable, Equatable, Identifiable {
     public let title: String
     public let updated: String  // ISO 8601
     public let file: String  // vault-relative
+    public let archived: Bool
 
-    public init(id: String, title: String, updated: String, file: String) {
+    public init(id: String, title: String, updated: String, file: String, archived: Bool = false) {
         self.id = id
         self.title = title
         self.updated = updated
         self.file = file
+        self.archived = archived
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, title, updated, file, archived }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        title = try values.decode(String.self, forKey: .title)
+        updated = try values.decode(String.self, forKey: .updated)
+        file = try values.decode(String.self, forKey: .file)
+        archived = try values.decodeIfPresent(Bool.self, forKey: .archived) ?? false
     }
 
     /// "2 hours ago", for the menu.
@@ -492,7 +599,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
 /// The model providers, in the order every picker shows them, with one name each.
 public enum ModelProviders {
     public static let all: [(id: String, title: String)] = [
-        ("ollama", "Ollama (local)"), ("llamacpp", "llama.cpp (local)"), ("anthropic", "Anthropic (cloud)"),
+        ("ollama", "Ollama (local)"), ("llamacpp", "llama.cpp (local)"), ("mlx", "MLX (local)"), ("omlx", "oMLX (local)"), ("anthropic", "Anthropic (cloud)"),
     ]
 
     /// The short name, e.g. for "Not accepted by Claude models."
@@ -500,6 +607,8 @@ public enum ModelProviders {
         switch id {
         case "anthropic": "Claude"
         case "llamacpp": "llama.cpp"
+        case "mlx": "MLX"
+        case "omlx": "oMLX"
         case "ollama": "Ollama"
         default: id
         }
@@ -544,7 +653,7 @@ public struct ModelAdvice: Codable, Sendable, Equatable {
 
 /// A model is selected by job role, not globally. Provider credentials stay on the server.
 public struct ModelChoice: Codable, Sendable, Equatable {
-    public var provider: String  // "ollama" | "llamacpp" | "anthropic"
+    public var provider: String  // "ollama" | "llamacpp" | "mlx" | "omlx" | "anthropic"
     public var model: String
 
     public init(provider: String, model: String) {
@@ -565,12 +674,16 @@ public struct ModelCatalog: Codable, Sendable, Equatable {
     public let startupModelProblem: String?
     /// Models the user's own llama-server is serving now; absent from servers that predate it.
     public var llamacppModels: [String]? = nil
+    public var mlxModels: [String]? = nil
+    public var omlxModels: [String]? = nil
 
     /// The suggestions for one provider's picker.
     public func models(for provider: String) -> [String] {
         switch provider {
         case "anthropic": anthropicModels
         case "llamacpp": llamacppModels ?? []
+        case "mlx": mlxModels ?? []
+        case "omlx": omlxModels ?? []
         default: ollamaModels
         }
     }
@@ -603,6 +716,16 @@ public struct Health: Codable, Sendable, Equatable {
     public let awaitingApproval: Bool
     public let runtimeHealth: RuntimeHealth?
     public let governanceHealth: GovernanceHealth?
+}
+
+/// A determinate snapshot for provider and model downloads shown in Models → Local.
+public struct DownloadProgress: Codable, Sendable, Equatable {
+    public let active: Bool
+    public let operation: String?
+    public let phase: String?
+    public let percent: Int?
+    public let message: String?
+    public let error: String?
 }
 
 /// Observable service state only. This is deliberately not an epistemic or philosophical claim.
@@ -667,6 +790,9 @@ public struct SSEParser: LineParser {
         case "model": return (try? json.decode(ModelChoice.self, from: data)).map { .model($0) }
         case "performance": return (try? json.decode(LocalModelPerformance.self, from: data)).map { .performance($0) }
         case "thinking": return .thinking
+        case "prefill":
+            struct PrefillBody: Decodable { let elapsed: Int }
+            return (try? json.decode(PrefillBody.self, from: data)).map { .prefill(elapsed: $0.elapsed) }
         case "waking": return .waking
         case "done": return .done
         case "status": return (try? json.decode(TextBody.self, from: data)).map { .status($0.text) }

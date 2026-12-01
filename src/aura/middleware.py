@@ -25,6 +25,7 @@ REVIEW_EVIDENCE_RATIO = 0.35  # reserve the rest of the window for instructions,
 MIN_REVIEW_EVIDENCE_TOKENS = 2_048
 MAX_REVIEW_EVIDENCE_TOKENS = 12_000
 RETRY_LIMIT = 3
+NO_PROGRESS_LIMIT = 3
 RECURSION_MARKER = "aura_recursion_breaker"
 MODEL_LIMIT_MARKER = "aura_model_limit"
 _PROVIDER_THINKING_BLOCKS = {"thinking", "redacted_thinking", "reasoning"}
@@ -82,6 +83,25 @@ def _normalise(value: Any, limit: int = 800) -> str:
     return " ".join(text.split())[:limit]
 
 
+def _no_progress(tool: str, content: Any) -> bool:
+    """Whether a filesystem result contains no evidence for the model to build on.
+
+    Local models often vary a search phrase after an empty result, so comparing the complete
+    call is not enough to detect a loop.  Keep this deliberately limited to deterministic
+    retrieval outcomes; a real file listing, file body, or search hit resets the streak.
+    """
+    if tool not in {"search_vault", "search_knowledge"} or not isinstance(content, str):
+        return False
+    text = " ".join(content.casefold().split())
+    return (
+        text.startswith("no file in ")
+        or text.startswith("no knowledge sources matched ")
+        or text.startswith("the knowledge library has not been created")
+        or text.startswith("no matching files")
+        or text.startswith("give some words to search for")
+    )
+
+
 @dataclass(frozen=True)
 class CircuitBreak:
     """A safe, user-facing record of the repeated operation Aura stopped."""
@@ -91,13 +111,19 @@ class CircuitBreak:
     result: str
     attempts: tuple[str, ...]
     limit: int = RETRY_LIMIT
+    reason: str = "identical"
 
     @property
     def message(self) -> str:
         attempts = "\n".join(f"{i}. {attempt}" for i, attempt in enumerate(self.attempts, start=1))
+        description = (
+            f"{self.limit} consecutive filesystem attempts produced no new evidence"
+            if self.reason == "no-progress"
+            else f"{self.limit} consecutive identical tool attempts"
+        )
         return (
             "HALT: RECURSION DETECTED\n\n"
-            f"Aura stopped after {self.limit} consecutive identical tool attempts.\n"
+            f"Aura stopped after {description}.\n"
             f"Tool / command: {self.command}\n"
             f"Repeated result or state: {self.result or '(empty result)'}\n\n"
             f"Last {self.limit} attempts:\n{attempts}\n\n"
@@ -124,6 +150,7 @@ class RecursionCircuitBreaker:
         with getattr(self, "_lock", threading.Lock()):
             self._signature: tuple[str, str, str, str] | None = None
             self._attempts: list[str] = []
+            self._no_progress_attempts: list[str] = []
             self._tripped = False
 
     def observe(self, tool: str, args: dict[str, Any], result: ToolMessage) -> CircuitBreak | None:
@@ -139,6 +166,20 @@ class RecursionCircuitBreaker:
             if signature != self._signature:
                 self._signature, self._attempts = signature, []
             self._attempts.append(attempt)
+            if _no_progress(tool, result.content):
+                self._no_progress_attempts.append(attempt)
+            else:
+                self._no_progress_attempts = []
+            if len(self._no_progress_attempts) >= NO_PROGRESS_LIMIT:
+                self._tripped = True
+                return CircuitBreak(
+                    tool,
+                    command,
+                    state,
+                    tuple(self._no_progress_attempts[-NO_PROGRESS_LIMIT:]),
+                    NO_PROGRESS_LIMIT,
+                    reason="no-progress",
+                )
             if len(self._attempts) < self.limit:
                 return None
             self._tripped = True

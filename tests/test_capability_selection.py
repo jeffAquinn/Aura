@@ -13,7 +13,7 @@ import pytest
 from conftest import call, make_aura, tool_turn
 from langchain_core.messages import AIMessage, ToolMessage
 
-from aura.capabilities import BY_NAME, select
+from aura.capabilities import BY_NAME, select, skill_capability
 
 # fmt: off
 OLD_FAMILIES = (
@@ -129,6 +129,18 @@ def test_word_endings_now_match(text, family):
 @pytest.mark.parametrize("text", UNMATCHED)
 def test_requests_with_no_cue_select_nothing(text):
     assert select(BY_NAME, text) == set() == old_select(text)
+
+
+def test_a_generic_skills_question_does_not_expose_every_installed_skill():
+    rows = [skill_capability("pdf_text", {}), skill_capability("unslop", {})]
+    chosen = select(["list_skills", "skill_pdf_text", "skill_unslop"], "Review the skills library.", rows)
+    assert chosen == {"list_skills"}
+
+
+def test_naming_one_skill_selects_only_that_skill():
+    rows = [skill_capability("pdf_text", {}), skill_capability("unslop", {})]
+    chosen = select(["list_skills", "skill_pdf_text", "skill_unslop"], "Run the pdf_text skill.", rows)
+    assert chosen == {"skill_pdf_text"}
 
 
 def test_the_recorded_set_is_big_enough():

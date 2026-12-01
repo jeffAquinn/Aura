@@ -16,7 +16,8 @@ public struct ChatView: View {
     let onOpenAuditLog: () -> Void
     let onOpenObserver: () -> Void
     @Environment(\.colorScheme) private var systemColorScheme
-    @AppStorage(Theme.key) private var themeRaw = Theme.glass.rawValue
+    @AppStorage(Theme.key) private var themeRaw = Theme.installDefault.rawValue
+    @AppStorage(SoftUI.variantKey) private var softUIVariantRaw = SoftUIVariant.installDefault.rawValue
     @AppStorage(ChatAppearance.sizeKey) private var fontSize = ChatAppearance.defaultSize
     @AppStorage(ChatAppearance.styleKey) private var fontStyle = ChatAppearance.defaultFontStyle.rawValue
     @AppStorage(ChatAppearance.userBubbleKey) private var userBubble = ChatAppearance.defaultUserBubble
@@ -27,26 +28,27 @@ public struct ChatView: View {
     @AppStorage(ChatAppearance.textTransparencyKey) private var textTransparency = ChatAppearance.defaultTextTransparency
     @AppStorage(ChatAppearance.userBubbleBorderKey) private var userBubbleBorder = ChatAppearance.defaultUserBubbleBorder
     @AppStorage(ChatAppearance.auraBubbleBorderKey) private var auraBubbleBorder = ChatAppearance.defaultAuraBubbleBorder
-    @AppStorage(ChatAppearance.userAvatarBorderKey) private var userAvatarBorder = ""
-    @AppStorage(ChatAppearance.auraAvatarBorderKey) private var auraAvatarBorder = ""
     @AppStorage(ChatAppearance.userBubbleBorderTransparencyKey) private var userBubbleBorderTransparency = ChatAppearance.defaultUserBubbleBorderTransparency
     @AppStorage(ChatAppearance.auraBubbleBorderTransparencyKey) private var auraBubbleBorderTransparency = ChatAppearance.defaultAuraBubbleBorderTransparency
-    @AppStorage(ChatAppearance.userAvatarBorderTransparencyKey) private var userAvatarBorderTransparency = ChatAppearance.defaultUserAvatarBorderTransparency
-    @AppStorage(ChatAppearance.auraAvatarBorderTransparencyKey) private var auraAvatarBorderTransparency = ChatAppearance.defaultAuraAvatarBorderTransparency
 
     private var selectedTheme: Theme { Theme(rawValue: themeRaw) ?? .glass }
+    private var selectedSoftUIVariant: SoftUIVariant { SoftUIVariant(rawValue: softUIVariantRaw) ?? .light }
 
     private var chatBubbles: BubbleColors {
-        ChatAppearance.bubbles(user: userBubble, aura: auraBubble, userText: userText, auraText: auraText,
-                               bubbleTransparency: bubbleTransparency, textTransparency: textTransparency,
-                               userBorder: userBubbleBorder, auraBorder: auraBubbleBorder,
-                               userAvatarBorder: userAvatarBorder, auraAvatarBorder: auraAvatarBorder,
-                               userBubbleBorderTransparency: userBubbleBorderTransparency,
-                               auraBubbleBorderTransparency: auraBubbleBorderTransparency,
-                               userAvatarBorderTransparency: userAvatarBorderTransparency,
-                               auraAvatarBorderTransparency: auraAvatarBorderTransparency)
-            .applying(theme: selectedTheme, hasCustomUserBorder: !userBubbleBorder.isEmpty,
-                      hasCustomAuraBorder: !auraBubbleBorder.isEmpty)
+        var colors = ChatAppearance.bubbles(user: userBubble, aura: auraBubble, userText: userText, auraText: auraText,
+                                            bubbleTransparency: bubbleTransparency, textTransparency: textTransparency,
+                                            userBorder: userBubbleBorder, auraBorder: auraBubbleBorder,
+                                            userBubbleBorderTransparency: userBubbleBorderTransparency,
+                                            auraBubbleBorderTransparency: auraBubbleBorderTransparency)
+        // Dark Soft UI is an inverted surface, so existing black text preferences must not
+        // undermine its readable light-on-dark contract. Light and Medium keep user choices.
+        if selectedTheme == .starfield && selectedSoftUIVariant == .dark {
+            let text = SoftUI.palette(for: selectedSoftUIVariant).text
+            colors.userTextOverride = text
+            colors.auraTextOverride = text
+        }
+        return colors.applying(theme: selectedTheme, hasCustomUserBorder: !userBubbleBorder.isEmpty,
+                               hasCustomAuraBorder: !auraBubbleBorder.isEmpty)
     }
 
     public init(store: ChatStore, avatar: Image?, backdrop: Image? = nil,
@@ -100,7 +102,7 @@ public struct ChatView: View {
         .environment(\.bubbles, chatBubbles)
         // Starfield needs light system text and controls over the dark image. Other themes keep
         // the user's current system appearance and their existing text/bubble settings.
-        .environment(\.colorScheme, selectedTheme == .starfield ? .dark : systemColorScheme)
+        .environment(\.colorScheme, selectedTheme == .starfield ? selectedSoftUIVariant.colorScheme : systemColorScheme)
     }
 }
 
@@ -111,8 +113,6 @@ struct AvatarView: View {
     let image: Image?
     let size: CGFloat
     var pulsing = false
-    @AppStorage(ChatAppearance.auraAvatarBorderKey) private var borderHex = ""
-    @AppStorage(ChatAppearance.auraAvatarBorderTransparencyKey) private var borderTransparency = ChatAppearance.defaultAuraAvatarBorderTransparency
     @State private var bright = false
 
     var body: some View {
@@ -125,8 +125,6 @@ struct AvatarView: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .overlay(Circle().strokeBorder(ChatAppearance.borderColor(hex: borderHex, fallback: .white,
-                                                                  transparency: borderTransparency), lineWidth: 0.75))
         .shadow(color: .cyan.opacity(pulsing ? (bright ? 0.9 : 0.15) : 0), radius: pulsing ? size / 3 : 0)
         .scaleEffect(pulsing && bright ? 1.06 : 1)
         .onChange(of: pulsing, initial: true) { _, isPulsing in
@@ -296,20 +294,21 @@ struct ChatsMenu: View {
                 Label("New Chat", systemImage: "square.and.pencil")
             }
             .disabled(store.isBusy || store.transport == nil)
-            if let saved = store.savedChats, !saved.chats.isEmpty {
-                Section("Recents") {
-                    ForEach(saved.chats.prefix(Self.recents)) { chat in
-                        Button {
-                            Task { await store.openChat(chat.id) }
-                        } label: {
-                            if chat.id == saved.current {
-                                Label(chat.title, systemImage: "checkmark")
-                            } else {
-                                Text(chat.title)
-                            }
-                            Text(chat.when)
+            if let saved = store.savedChats {
+                let recents = saved.chats.filter { !$0.archived }.prefix(Self.recents)
+                let archived = saved.chats.filter(\.archived)
+                if !recents.isEmpty {
+                    Section("Recents") {
+                        ForEach(recents) { chat in
+                            chatActions(chat, current: saved.current, archived: false)
                         }
-                        .disabled(store.isBusy)
+                    }
+                }
+                if !archived.isEmpty {
+                    Section("Archived") {
+                        ForEach(archived) { chat in
+                            chatActions(chat, current: saved.current, archived: true)
+                        }
                     }
                 }
             }
@@ -330,16 +329,57 @@ struct ChatsMenu: View {
         .help("New chat, or open a recent one")
         .task { await store.loadChats() }
     }
+
+    @ViewBuilder
+    private func chatActions(_ chat: SavedChat, current: String, archived: Bool) -> some View {
+        Menu {
+            Button {
+                Task { await store.openChat(chat.id) }
+            } label: {
+                Label("Open Chat", systemImage: "arrow.turn.down.left")
+            }
+            .disabled(store.isBusy || chat.id == current)
+            Button {
+                Task { await store.archiveChat(chat.id, archived: !archived) }
+            } label: {
+                Label(archived ? "Restore to Recents" : "Archive Chat",
+                      systemImage: archived ? "tray.and.arrow.up" : "archivebox")
+            }
+            .disabled(store.isBusy)
+            Divider()
+            Button("Delete Chat", systemImage: "trash", role: .destructive) {
+                Task { await store.deleteChat(chat.id) }
+            }
+            .disabled(store.isBusy)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: chat.id == current ? "checkmark.circle.fill" : (archived ? "archivebox" : "bubble.left"))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(chat.title).lineLimit(1)
+                    Text(chat.when).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
 }
 
 /// The header's surface: a faint layer of material over the panel's glass, closed by a hairline
 /// (a light edge over a dark one, like a bevel) and a soft shadow, so the header reads as sitting
 /// just above the conversation.
 struct HeaderSurface: View {
+    @AppStorage(Theme.key) private var selectedTheme = Theme.installDefault.rawValue
+    @AppStorage(SoftUI.variantKey) private var softUIVariantRaw = SoftUIVariant.installDefault.rawValue
+
     var body: some View {
+        if Theme(rawValue: selectedTheme) == .starfield {
+            let palette = SoftUI.palette(for: SoftUIVariant(rawValue: softUIVariantRaw) ?? .light)
+            SoftUIBackdrop()
+                .overlay(alignment: .bottom) { SoftUIBoundary(palette: palette) }
+                .allowsHitTesting(false)
+        } else {
         Rectangle()
             .fill(.ultraThinMaterial)
-            .opacity(0.15)  // 85% transparent: the panel's background shows through
+            .opacity(0.15)
             .overlay(alignment: .bottom) {
                 VStack(spacing: 0) {
                     Rectangle().fill(.white.opacity(0.16)).frame(height: 0.5)
@@ -347,7 +387,9 @@ struct HeaderSurface: View {
                 }
             }
             .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
+            .allowsHitTesting(false)
             .ignoresSafeArea()
+        }
     }
 }
 
@@ -364,8 +406,8 @@ struct HeaderWordmark: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
 
-    static let height: CGFloat = 46
-    static let width: CGFloat = 92  // the image is about 2:1
+    static let height: CGFloat = 56
+    static let width: CGFloat = 112  // the image is about 2:1
 
     var body: some View {
         if let image {
@@ -450,6 +492,7 @@ struct TurnStage: Equatable {
             if speaking { self.init(label: "Speaking the reply", progress: 1) } else { return nil }
         case .waking: self.init(label: "Loading the model", tint: .orange)
         case .thinking: self.init(label: "Thinking")
+        case let .prefill(elapsed): self.init(label: "Preparing model context (\(elapsed)s)")
         case .streaming:
             // A tool line is the newest thing: Aura is working; otherwise it is writing.
             if store.items.last?.role == .status {
@@ -765,8 +808,10 @@ struct TranscriptContent: View {
                         .padding(.top, 10)
                 }
             }
-            if store.phase == .thinking || store.phase == .waking {
-                TypingIndicator(waking: store.phase == .waking, avatar: avatar).padding(.top, 10)
+            if store.phase == .thinking || store.phase == .waking || store.phase.isPrefilling {
+                let elapsed: Int? = if case let .prefill(seconds) = store.phase { seconds } else { nil }
+                TypingIndicator(waking: store.phase == .waking, prefillElapsed: elapsed, avatar: avatar)
+                    .padding(.top, 10)
             } else if store.phase == .stopping {
                 TypingIndicator(waking: false, stopping: true, avatar: avatar)
                     .accessibilityLabel("Stopping the current task")
@@ -795,19 +840,9 @@ private struct BubbleEdgeModifier: ViewModifier {
     let radius: CGFloat
 
     func body(content: Content) -> some View {
+        // Message bubbles intentionally have no outline; their fill and spacing provide the
+        // separation while cards and controls retain their own depth treatment.
         content
-            // A broad outer edge gives the sides and corners a raised, inflated silhouette.
-            .overlay {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .stroke(color.opacity(0.72), lineWidth: 2.25)
-            }
-            // The inset highlight creates the second contour that makes the edge read as a bubble.
-            .overlay {
-                RoundedRectangle(cornerRadius: max(radius - 1.5, 0), style: .continuous)
-                    .stroke(color.opacity(0.32), lineWidth: 0.8)
-                    .padding(1.8)
-            }
-            .shadow(color: color.opacity(0.2), radius: 3, y: 1)
     }
 }
 
@@ -1068,7 +1103,7 @@ struct ReviewerFeedbackCard: View {
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(bubbles.auraBackground.opacity(0.5), in: .rect(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(bubbles.auraBorder.opacity(0.7), lineWidth: 1))
+                    .auraDepthBorder(RoundedRectangle(cornerRadius: 9), color: bubbles.auraBorder, intensity: 0.75)
             }
             TextField("Reviewer note (optional)", text: $annotation, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
@@ -1092,7 +1127,7 @@ struct ReviewerFeedbackCard: View {
         }
         .padding(12)
         .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 14), color: Color.accentColor, intensity: 0.75)
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
@@ -1326,7 +1361,7 @@ struct ApprovalCard: View {
         }
         .padding(12)
         .background(.orange.opacity(0.10), in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.orange.opacity(0.4), lineWidth: 0.75))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 12), color: .orange, intensity: 0.8)
         .padding(.leading, 32)
     }
 
@@ -1341,6 +1376,7 @@ struct ApprovalCard: View {
 /// "Thinking…" / "Waking up…": quieter than speech, with a gentle pulse.
 struct TypingIndicator: View {
     let waking: Bool
+    var prefillElapsed: Int?
     var stopping = false
     let avatar: Image?
     @State private var animating = false
@@ -1348,7 +1384,7 @@ struct TypingIndicator: View {
     var body: some View {
         HStack(spacing: 10) {
             AvatarView(image: avatar, size: 22, pulsing: waking)
-            Text(stopping ? "Stopping…" : waking ? "Waking up…" : "Thinking")
+            Text(stopping ? "Stopping…" : waking ? "Waking up…" : prefillElapsed.map { "Preparing model context (\($0)s)" } ?? "Thinking")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
             if !waking && !stopping {
@@ -1376,6 +1412,15 @@ struct InputBar: View {
     @FocusState private var focused: Bool
     @Environment(\.chatText) private var chat
     @Environment(\.bubbles) private var bubbles
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var composerTextColor: Color {
+        ChatComposerStyle.inputTextColor(for: colorScheme)
+    }
+
+    private var composerPlaceholderColor: Color {
+        ChatComposerStyle.placeholderColor(for: colorScheme)
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 0) {
@@ -1403,14 +1448,17 @@ struct InputBar: View {
                     if draft.isEmpty {
                         Text(placeholder)
                             .font(chat.font())
-                            .foregroundStyle(bubbles.userText)
+                            .foregroundColor(composerPlaceholderColor)
                             .padding(.vertical, Self.fieldPadding)
                             .allowsHitTesting(false)
                     }
                     TextField("", text: $draft, axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(chat.font())
-                        .foregroundStyle(bubbles.userText)
+                        .foregroundStyle(composerTextColor)
+                        // On macOS, tint is also the insertion-point color for the native
+                        // editor. Keep the caret in the same readable color as the draft text.
+                        .tint(composerTextColor)
                         // Keep writing assistance local to macOS. Suggestions and spell checking use
                         // the person's own Writing Tools settings; draft text is never sent anywhere
                         // until they press Send.
@@ -1435,6 +1483,13 @@ struct InputBar: View {
                 Self.reveal(editor)
             }
             .layoutPriority(1)
+            if let limit = store.chatInputCapacity?.maxCharacters, !draft.isEmpty {
+                Text("\(draft.count.formatted()) / \(limit.formatted())")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(draft.count > limit ? Color.red : .secondary)
+                    .padding(.horizontal, 6)
+                    .help("Available input adapts to the loaded model's context window and reply headroom.")
+            }
             if store.isBusy {
                 RoundButton(symbol: store.isStopping ? "hourglass" : "stop.fill", enabled: !store.isStopping, action: store.stop)
                     .help(store.isStopping ? "Stopping current task" : "Stop")
@@ -1446,13 +1501,17 @@ struct InputBar: View {
         .padding(.trailing, 6)
         .padding(.vertical, 6)
         .background(bubbles.userBackground, in: .rect(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(bubbles.userBorder, lineWidth: 1))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 18), color: bubbles.userBorder, intensity: 1)
         .padding(12)
         .onChange(of: store.focusRequests) { focused = true }
+        .onChange(of: store.lastRejectedInput) { _, rejected in
+            if let rejected { draft = rejected }
+        }
     }
 
     private var canSend: Bool {
-        store.canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let withinModelLimit = store.chatInputCapacity.map { draft.count <= $0.maxCharacters } ?? true
+        return store.canSend && withinModelLimit && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     static let maxLines: CGFloat = 15
@@ -1489,8 +1548,7 @@ struct InputBar: View {
 
     private func send() {
         guard canSend else { return }
-        store.send(draft)
-        draft = ""
+        if store.send(draft) { draft = "" }
     }
 }
 
@@ -1602,7 +1660,8 @@ private struct AuraUsageView: View {
 
     @ViewBuilder private var speed: some View {
         if let performance {
-            Label("\(performance.outputTokensPerSecond.formatted(.number.precision(.fractionLength(1)))) tok/s",
+            Label("\(performance.outputTokensPerSecond.formatted(.number.precision(.fractionLength(1)))) tok/s · "
+                  + "\(performance.totalDuration.formatted(.number.precision(.fractionLength(1))))s",
                   systemImage: "speedometer")
                 .help(Self.detail(performance))
                 .transition(.opacity)
@@ -1633,6 +1692,7 @@ struct ChatModelPicker: View {
         return "\(name.prefix(head))…\(name.suffix(tail))"
     }
     static let sections = [(provider: "ollama", title: "Local Ollama"), (provider: "llamacpp", title: "Local llama.cpp"),
+                           (provider: "mlx", title: "Local MLX"), (provider: "omlx", title: "Local oMLX"),
                            (provider: "anthropic", title: "Anthropic cloud")]
 
     private var catalog: ModelCatalog? { store.modelCatalog }
@@ -1742,7 +1802,7 @@ struct DeveloperTaskCard: View {
         }
         .padding(12)
         .background(.orange.opacity(0.10), in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.orange.opacity(0.4), lineWidth: 0.75))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 12), color: .orange, intensity: 0.8)
         .padding(.leading, 32)
     }
 }
@@ -1826,7 +1886,7 @@ struct FileChangesCard: View {
         }
         .padding(12)
         .background(.orange.opacity(0.10), in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.orange.opacity(0.4), lineWidth: 0.75))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 12), color: .orange, intensity: 0.8)
         .padding(.leading, 32)
         .onAppear { if allowed.count != changes.count { allowed = Array(repeating: false, count: changes.count) } }
     }

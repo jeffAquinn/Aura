@@ -317,7 +317,7 @@ struct NewBuildSheet: View {
                 TextEditor(text: $spec)
                     .font(.system(.callout, design: .monospaced))
                     .frame(minHeight: 240)
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.3)))
+                    .auraDepthBorder(RoundedRectangle(cornerRadius: 6), color: .secondary, intensity: 0.7)
             }
             disclosure
             ForEach(problems, id: \.self) { p in

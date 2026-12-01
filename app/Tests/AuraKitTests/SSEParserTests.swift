@@ -11,6 +11,7 @@ struct SSEParserTests {
         let events = parse([
             "event: model", #"data: {"provider": "ollama", "model": "qwen3:8b"}"#, "",
             "event: thinking", "data: {}", "",
+            "event: prefill", #"data: {"elapsed": 3}"#, "",
             "event: waking", "data: {}", "",
             "event: status", #"data: {"text": "[Tool: File_System_Tool] Reading 'notes.txt'..."}"#, "",
             "event: text", #"data: {"text": "Hello"}"#, "",
@@ -21,7 +22,7 @@ struct SSEParserTests {
         ])
         #expect(events == [
             .model(ModelChoice(provider: "ollama", model: "qwen3:8b")),
-            .thinking, .waking,
+            .thinking, .prefill(elapsed: 3), .waking,
             .status("[Tool: File_System_Tool] Reading 'notes.txt'..."),
             .text("Hello"),
             .approval([PendingAction(tool: "create_folder", description: "create folder 'X/'", args: ["path": .string("X")])]),

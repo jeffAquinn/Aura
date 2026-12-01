@@ -22,6 +22,7 @@ from typing import Any
 from langchain.agents import create_agent
 from langchain.agents.middleware.summarization import _provider_matches
 from langchain.agents.middleware import (
+    AgentMiddleware,
     HumanInTheLoopMiddleware,
     InterruptOnConfig,
     ModelRequest,
@@ -41,7 +42,7 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command, Interrupt
 
 from aura.config import Settings
-from aura.model_routing import LOCAL_PROVIDERS, ModelChoice, llamacpp_root
+from aura.model_routing import LOCAL_PROVIDERS, ModelChoice, llamacpp_root, mlx_root, omlx_root
 from aura.llama_server import API_KEY as LLAMA_API_KEY, LocalModelError
 from aura.model_advice import ESTIMATED_OVERHEAD, Advice, FitRecord, TaskNeed, TaskOverride
 from aura.model_advice import payload as advice_payload
@@ -50,11 +51,13 @@ from aura.model_settings import (
     ModelSettingsStore,
     clear_task_settings,
     ollama_window,
+    reply_tokens,
     request_options,
     set_task_settings,
 )
 from aura.model_settings import budget as model_budget
 from aura.model_settings import validate as validate_settings
+from aura.omlx_memory import AdmissionState, OmlxAdmission, classify, user_message as omlx_user_message
 from aura.middleware import (
     REJECTION_NOTE,
     CapabilitySelection,
@@ -105,12 +108,23 @@ from aura.tools.sandbox import describe_run
 TOOL_CALLS_PER_TURN = 40
 CHECKPOINTS_KEPT = 8  # per conversation: only the latest is ever read (no time travel)
 TRANSCRIPT_CHARS = 20_000  # of one message, when the app restores the conversation
+# Chat requests have a transport ceiling, but the usable ceiling is calculated from the loaded
+# model's context at send time. This keeps a large-context model useful without allowing an
+# unbounded request to starve the reply or trigger a runaway local generation.
+CHAT_INPUT_TRANSPORT_MAX_CHARS = 64_000
+CHAT_INPUT_CHARS_PER_TOKEN = 2  # conservative fallback for code, Unicode, and mixed prompts
+CHAT_INPUT_SAFETY_TOKENS = 512
+CHAT_INPUT_MIN_REPLY_TOKENS = 1_024
 # What the model reads for a tool call that never got its result (the turn was stopped, or Aura
 # restarted). Its effects, if any, stay: this says so instead of pretending either way.
 CUT_SHORT = ("This was cut short (the user stopped the turn, or Aura restarted) before it finished, so it may "
              "have partly run. Don't assume either way; check before relying on it, and don't repeat it unless "
              "the user asks.")  # fmt: skip
 DIRECT_FOLDER = re.compile(r"(?im)^\s*folder:\s*(\.|[A-Za-z0-9][A-Za-z0-9._/-]{0,199})\s*$")
+
+
+class InputLimitError(ValueError):
+    """The prompt is valid text, but cannot safely fit beside this model's context and reply."""
 
 
 class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
@@ -213,6 +227,20 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
                 *messages[cutoff:],
             ]
         }, room, budget - room)
+
+
+class OmlxReplyBudgetMiddleware(AgentMiddleware):
+    """Apply the bounded reply cap selected by the oMLX admission check."""
+
+    def __init__(self, cap: Callable[[], int | None]):
+        super().__init__()
+        self._cap = cap
+
+    def wrap_model_call(self, request: Any, handler: Callable) -> Any:
+        cap = self._cap()
+        if cap is not None and cap > 0:
+            request = request.override(model=request.model.bind(extra_body={"max_tokens": int(cap)}))
+        return handler(request)
 
 # Layer 1, the Soul: Aura's constitutional directive (Gemma's mandate, verbatim). It is the very
 # first thing the model reads in every conversation. No tool, setting or persona change can
@@ -375,24 +403,56 @@ class _LocalPerformanceRecorder(BaseCallbackHandler):
         if not isinstance(prompt_tokens, int) or not isinstance(output_tokens, int) or output_tokens <= 0:
             return
         finished = time.perf_counter()
+        # oMLX's final streaming usage chunk carries engine timings. LangChain preserves the raw
+        # usage object in LLMResult.llm_output, while message.usage_metadata intentionally keeps
+        # only portable token counts. Prefer the engine's decode rate whenever it is present.
+        raw_usage = message.additional_kwargs.get("_aura_omlx_usage")
+        if not isinstance(raw_usage, dict):
+            raw_usage = response.llm_output.get("token_usage") if isinstance(response.llm_output, dict) else None
+        raw_usage = raw_usage if isinstance(raw_usage, dict) else {}
+
+        def positive_number(name: str) -> float | None:
+            value = raw_usage.get(name)
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return None
+            return number if number > 0 else None
+
+        server_generation_seconds = positive_number("generation_duration")
+        server_generation_rate = positive_number("generation_tokens_per_second")
+        server_prompt_seconds = positive_number("prompt_eval_duration")
+        server_total_seconds = positive_number("total_time")
+        server_ttft_seconds = positive_number("time_to_first_token")
         # The first generated token arrives after prompt evaluation. This is the closest
         # observable equivalent of Ollama's native eval rate on the OpenAI-compatible route.
         # With fewer than two chunks (a reply that arrived at once, often a tool call alone) there is
         # no generation window to see: the rate is over the whole call, never over a near-zero gap.
         streamed = first_token is not None and chunks >= 2
         first_token = first_token if streamed else started
-        prefill_seconds = max(0.0, first_token - started)
-        generation_seconds = max(0.001, finished - first_token)
+        prefill_seconds = server_prompt_seconds or max(0.0, first_token - started)
+        # oMLX defines TTFT as time from request receipt to the first generated token and total_time
+        # as the complete serving interval. Some releases have returned the request interval again
+        # as generation_duration; total_time - TTFT is the stable decode-only interval and matches
+        # the server's own completion log. Fall back to generation_duration for older responses.
+        decode_tail = ((server_total_seconds - server_ttft_seconds)
+                       if server_total_seconds is not None and server_ttft_seconds is not None else None)
+        if decode_tail is not None and decode_tail > 0:
+            generation_seconds = decode_tail
+            generation_rate = output_tokens / generation_seconds
+        else:
+            generation_seconds = server_generation_seconds or max(0.001, finished - first_token)
+            generation_rate = server_generation_rate or output_tokens / generation_seconds
         with self._lock:
             self._finished.append({
                 "kind": kind,
-                "total_duration": max(0.0, finished - started),
+                "total_duration": server_total_seconds or max(0.0, finished - started),
                 "prompt_duration": prefill_seconds,
                 "prompt_tokens": prompt_tokens,
                 "prompt_tokens_per_second": prompt_tokens / max(0.001, prefill_seconds),
                 "generation_duration": generation_seconds,
                 "output_tokens": output_tokens,
-                "output_tokens_per_second": output_tokens / generation_seconds,
+                "output_tokens_per_second": generation_rate,
             })
 
     def drain(self) -> list[dict[str, Any]]:
@@ -401,12 +461,30 @@ class _LocalPerformanceRecorder(BaseCallbackHandler):
         return finished
 
 
-ENGINE_PLACES = {"ollama": "Ollama, on this Mac", "llamacpp": "llama.cpp, on this Mac", "anthropic": "Anthropic's cloud"}
+ENGINE_PLACES = {"ollama": "Ollama, on this Mac", "llamacpp": "llama.cpp, on this Mac", "mlx": "MLX, on this Mac", "omlx": "oMLX, on this Mac", "anthropic": "Anthropic's cloud"}
 
 
 def engine_name(choice: ModelChoice) -> str:
     """The model answering, as Aura's prompt states it: "gemma4:26b (Ollama, on this Mac)"."""
     return f"{choice.model} ({ENGINE_PLACES.get(choice.provider, choice.provider)})"
+
+
+class _OmlxChatOpenAI(ChatOpenAI):
+    """Keep oMLX's extended usage fields through LangChain's streaming chunk merge.
+
+    LangChain intentionally normalizes message usage to portable token counts and the streaming
+    ``LLMResult`` has no ``llm_output``. oMLX's timing fields are still present in the final SSE
+    chunk, so retain that private provider extension on the merged message for the performance
+    recorder to consume.
+    """
+
+    def _convert_chunk_to_generation_chunk(self, chunk: dict, default_chunk_class: type,
+                                           base_generation_info: dict | None):
+        raw_usage = chunk.get("usage") if isinstance(chunk, dict) else None
+        generated = super()._convert_chunk_to_generation_chunk(chunk, default_chunk_class, base_generation_info)
+        if generated is not None and isinstance(raw_usage, dict) and raw_usage:
+            generated.message.additional_kwargs["_aura_omlx_usage"] = raw_usage
+        return generated
 
 
 def build_model(settings: Settings, choice: ModelChoice | None = None, api_key: str | None = None,
@@ -427,9 +505,12 @@ def build_model(settings: Settings, choice: ModelChoice | None = None, api_key: 
             raise ValueError("Add an Anthropic API key in the Models window (Cloud) before selecting a Claude cloud model.")
         return ChatAnthropic(model=choice.model, api_key=api_key, **options)
     llama = choice.provider == "llamacpp"
-    return ChatOpenAI(
-        base_url=f"{llamacpp_root(settings)}/v1" if llama else settings.base_url,
-        api_key=LLAMA_API_KEY if llama else settings.api_key,  # Aura's llama-server's own key
+    mlx = choice.provider == "mlx"
+    omlx = choice.provider == "omlx"
+    chat_model = _OmlxChatOpenAI if omlx else ChatOpenAI
+    return chat_model(
+        base_url=(f"{llamacpp_root(settings)}/v1" if llama else f"{mlx_root(settings)}/v1" if mlx else f"{omlx_root(settings)}/v1" if omlx else settings.base_url),
+        api_key=LLAMA_API_KEY if llama else "mlx" if mlx else "omlx" if omlx else settings.api_key,
         model=choice.model,
         # max_tokens is always set (a looping model stops instead of running forever). Report real
         # token usage on streamed replies too: memory compaction keys off the server's count,
@@ -464,6 +545,7 @@ class Aura:
         self.active_model = ModelChoice("ollama", self.settings.model)
         self._injected_model = model is not None
         self._capped: tuple[str, int] | None = None  # the last budget cap recorded (once per change)
+        self._omlx_reply_cap: int | None = None  # warning-state cap, scoped to the active turn
         self._windows: dict[str, tuple[float, int | None]] = {}  # Ollama's window per model, briefly kept
         self._budget = self._context_budget(self.active_model)
         self.fit = FitRecord(f"{self.active_model.provider}:{self.active_model.model}", self._budget)
@@ -498,6 +580,8 @@ class Aura:
                 f"{review_limit} operations and about {evidence_limit:,} evidence tokens. "
                 "Apply the model_context_guard policy: choose one target, search narrowly, read only "
                 "the relevant excerpts, and summarize evidence before exploring another path. "
+                "If a filesystem search returns no match, do not keep paraphrasing the same search: "
+                "change to a justified next tool or report that no evidence was found. "
                 "When Aura reports that the review limit is reached, summarize the evidence "
                 "already gathered and continue in a new turn only with a narrower target."
             )
@@ -604,6 +688,7 @@ class Aura:
                 tools=tools,
                 middleware=[
                     persona,
+                    OmlxReplyBudgetMiddleware(lambda: self._omlx_reply_cap),
                     # A provider's signed extended-thinking blocks are valid only for the exact
                     # request that produced them. Sanitize before compaction or another model
                     # pass so restart recovery and durable history remain provider-neutral.
@@ -844,8 +929,11 @@ class Aura:
         a conversation (docs/model-settings.md §4). A cap is recorded once, for the Observer.
         llama-server's window is Aura's to set, so it is started with the model's budget instead."""
         wanted = model_budget(self.settings, choice, ModelSettingsStore(self.settings).get(choice))
-        if PROVIDERS[choice.provider].window != "server" or self._injected_model:
-            return wanted  # llama-server's window is Aura's to set; a cloud model's isn't a concern
+        # Only Ollama exposes a reliable live window through /api/ps. Aura owns the request budget
+        # for MLX/oMLX as well as llama-server; routing those providers through the Ollama probe
+        # would silently replace the 24GB oMLX profile with the generic context_tokens default.
+        if choice.provider != "ollama" or self._injected_model:
+            return wanted
         seen = self._windows.get(choice.model)
         if seen is None or time.monotonic() - seen[0] > 60:  # Ollama's window changes only on a reload
             seen = (time.monotonic(), ollama_window(self.settings, choice.model))
@@ -860,6 +948,100 @@ class Aura:
             self.toolbox.audit.record("context_budget_capped", model=choice.model, provider=choice.provider,
                                       budget=wanted, window=window)
         return window
+
+    def chat_input_capacity(self) -> dict[str, Any]:
+        """Return the safe prompt room for the model currently selected for the next turn.
+
+        The fixed system/tool prompt is not visible in the chat transcript, so the capacity uses
+        the measured overhead when one exists and a conservative estimate before the first call.
+        Existing history is charged, a bounded reply is reserved, and a small safety margin keeps
+        tokenizer differences from turning a near-limit prompt into an overflow. The UI gets a
+        character hint; validation below still uses the token estimate as the authority.
+        """
+        need = self._task_need([])
+        budget = max(0, int(self._budget))
+        overhead = max(0, int(need.overhead))
+        history = max(0, int(need.history + need.summary))
+        room = max(0, budget - overhead)
+        # The summarization middleware keeps roughly 30% of the history when it crosses its
+        # trigger. Model the post-compaction room here so an old chat does not permanently make
+        # the composer unusable while still leaving room for the compaction itself.
+        if room and history >= int(room * UsageAwareSummarizationMiddleware.FULL):
+            history = min(history, int(room * 0.30))
+        available = max(0, budget - overhead - history)
+        reply_limit = reply_tokens(self.settings, self.active_model,
+                                   ModelSettingsStore(self.settings).get(self.active_model), budget)
+        reply_reserve = min(reply_limit, max(CHAT_INPUT_MIN_REPLY_TOKENS, available // 2)) if available else 0
+        safety = min(CHAT_INPUT_SAFETY_TOKENS, max(128, available // 20)) if available else 0
+        input_tokens = max(0, available - reply_reserve - safety)
+        max_chars = min(CHAT_INPUT_TRANSPORT_MAX_CHARS, input_tokens * CHAT_INPUT_CHARS_PER_TOKEN)
+        return {
+            "provider": self.active_model.provider,
+            "model": self.active_model.model,
+            "context_tokens": budget,
+            "overhead_tokens": overhead,
+            "history_tokens": history,
+            "reply_reserve_tokens": reply_reserve,
+            "available_input_tokens": input_tokens,
+            "max_characters": max_chars,
+            "transport_max_characters": CHAT_INPUT_TRANSPORT_MAX_CHARS,
+            "estimated": self.fit.overhead is None,
+        }
+
+    def validate_chat_input(self, text: str) -> None:
+        """Reject an input that would consume the model's reply/headroom budget.
+
+        No text is truncated. The hard transport cap is enforced by ``ChatIn``; this check is the
+        model-aware cap and runs after the server has selected the model for this turn.
+        """
+        capacity = self.chat_input_capacity()
+        estimated = count_tokens_approximately([HumanMessage(text)])
+        # LangChain's estimator is intentionally lightweight and can be optimistic for dense
+        # code or non-Latin text. A second character-based floor keeps those prompts from using
+        # the full nominal room when a provider tokenizer is unavailable.
+        estimated = max(estimated, (len(text) + 1) // CHAT_INPUT_CHARS_PER_TOKEN)
+        limit = int(capacity["available_input_tokens"])
+        if estimated > limit:
+            raise InputLimitError(
+                f"This message is too large for {capacity['model']} ({capacity['provider']}) with "
+                f"the current conversation. It is about {estimated:,} tokens, but only {limit:,} "
+                "input tokens are available after the model's context, history, reply headroom, "
+                "and safety margin. Shorten or split the message, or choose a larger-context model."
+            )
+
+    def omlx_admission(self, text: str) -> OmlxAdmission | None:
+        """Classify an oMLX turn against its live memory ceiling, when available.
+
+        This is deliberately best effort.  A missing health/admin metric is
+        returned as ``None`` so the oMLX server can apply its own guard rather
+        than Aura blocking a request on guessed hardware numbers.
+        """
+        if self.active_model.provider != "omlx" or self._injected_model:
+            return None
+        local_server = self.toolbox.local_server
+        if local_server is None:
+            return None
+        if not local_server.omlx.loaded(self.active_model.model):
+            return None
+        snapshot = local_server.omlx.memory_snapshot()
+        if snapshot is None:
+            return None
+        need = self._task_need([])
+        history = max(0, int(need.history + need.summary))
+        overhead = max(0, int(need.overhead))
+        room = max(0, int(self._budget) - overhead)
+        # Mirror the existing summarization middleware's post-compaction room
+        # estimate. This avoids rejecting a turn merely because stale history
+        # is about to be summarized, while oMLX still remains the final guard.
+        if room and history >= int(room * UsageAwareSummarizationMiddleware.FULL):
+            history = min(history, int(room * 0.30))
+        current_tokens = count_tokens_approximately([HumanMessage(text)])
+        prompt_tokens = max(1, overhead + history + current_tokens)
+        return classify(snapshot, prompt_tokens)
+
+    @staticmethod
+    def omlx_admission_message(admission: OmlxAdmission) -> str:
+        return omlx_user_message(admission, "the selected oMLX model")
 
     def new_conversation(self, end_plan: bool = False) -> None:
         """A fresh conversation. `end_plan` (the app's New Chat): the running plan's context stays in the
@@ -1318,6 +1500,10 @@ class Aura:
         """`cancel`: the turn's token. Checked at every chunk (a model writing a long tool call
         streams no text), so a stop ends the run at the next chunk; the step's open tool calls are
         settled before the next message (_settle), and no approval is raised by a stopped run."""
+        # Admission is recalculated for every request; never carry a warning
+        # cap into a later turn or across a model switch.
+        if answering is None:
+            self._omlx_reply_cap = None
         local_server = self.toolbox.local_server
         if local_server is not None:  # the server sets it, only for a real (not injected) model
             # Load a llama.cpp model (llama-server is started for it), or unload llama-server's
@@ -1328,9 +1514,26 @@ class Aura:
                 if cancel is not None and cancel.is_set():
                     return  # Stop pressed while the model loaded: the turn just ends
                 raise
-        elif self.active_model.provider == "llamacpp" and not self._injected_model:
-            # Only the Aura app's server runs llama-server (one per Mac, on one port).
-            raise LocalModelError("llama.cpp models run in the Aura app. Choose an Ollama or cloud model here.")
+        elif self.active_model.provider in ("llamacpp", "mlx", "omlx") and not self._injected_model:
+            raise LocalModelError("This local model runs in the Aura app. Choose an installed local or cloud model here.")
+        if self.active_model.provider == "omlx" and not self._injected_model:
+            prompt = ""
+            if isinstance(payload, dict):
+                messages = payload.get("messages", [])
+                prompt = next((str(message.content) for message in reversed(messages)
+                               if isinstance(message, HumanMessage)), "")
+            if prompt:
+                admission = self.omlx_admission(prompt)
+                if admission is not None:
+                    if admission.blocked:
+                        raise LocalModelError(omlx_user_message(admission, self.active_model.model))
+                    if admission.state == AdmissionState.WARNING:
+                        self._omlx_reply_cap = 1_024
+                        yield Status(
+                            f"oMLX is near its live memory ceiling ({admission.predicted_peak_bytes:,} bytes "
+                            f"estimated against {admission.dynamic_limit_bytes:,}); Aura will not retry or "
+                            "switch models automatically."
+                        )
         if self.active_model.provider == "ollama" and not self._injected_model \
                 and self._context_budget(self.active_model) != self._budget:
             # Ollama loaded the model since it was built (or reloaded it with another window): the

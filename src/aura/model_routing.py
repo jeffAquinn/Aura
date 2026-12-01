@@ -17,10 +17,10 @@ from urllib.parse import urlsplit
 
 from aura.config import Settings
 
-Provider = Literal["ollama", "llamacpp", "anthropic"]
+Provider = Literal["ollama", "llamacpp", "mlx", "omlx", "anthropic"]
 PROVIDERS: tuple[str, ...] = get_args(Provider)
 # Providers that run on this Mac. Automatic routing never turns a local request into a cloud one.
-LOCAL_PROVIDERS = ("ollama", "llamacpp")
+LOCAL_PROVIDERS = ("ollama", "llamacpp", "mlx", "omlx")
 ROLES = ("startup", "coding", "chat", "deep_research", "web_search")
 DEVELOPER_ENGINES = ("claude", "codex")
 ROLE_LABELS = {
@@ -57,7 +57,7 @@ class ModelChoice:
 
     def validate(self) -> ModelChoice:
         if self.provider not in PROVIDERS:
-            raise ValueError("Choose Ollama, llama.cpp or Anthropic.")
+            raise ValueError("Choose Ollama, llama.cpp, MLX, oMLX, or Anthropic.")
         if not valid_model_name(self.model):
             raise ValueError("The model name contains unsupported characters.")
         return self
@@ -98,6 +98,16 @@ def llamacpp_root(settings: Settings) -> str:
     """llama-server's root. A llama.cpp choice is shown as a local model, so its conversation must
     never leave the Mac because of a mistyped ``AURA_LLAMACPP_URL``."""
     return local_root(settings.llamacpp_url)
+
+
+def mlx_root(settings: Settings) -> str:
+    """MLX-LM's OpenAI-compatible server, kept on this Mac."""
+    return local_root(settings.mlx_url)
+
+
+def omlx_root(settings: Settings) -> str:
+    """oMLX's local OpenAI-compatible server, kept on this Mac."""
+    return local_root(settings.omlx_url)
 
 
 class ModelRouting:

@@ -24,6 +24,8 @@ public enum FriendlyMessage {
                     && message.count <= 240 && !message.contains("\n") && !message.contains("/"):
                     return message
                 case 409: return "Aura is still working on your last request."
+                case 422 where message.hasPrefix("This message is too large for"):
+                    return message
                 case 422: return "Aura couldn't read that request. Please try again."
                 default: return "Aura ran into a problem. Please try again."
                 }

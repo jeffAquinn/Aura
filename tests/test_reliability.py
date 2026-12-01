@@ -287,7 +287,8 @@ class BlockingContainer(FakeVaultContainer):
 def test_stop_ends_the_turn_after_the_container_is_cleaned_up(settings, vault_files):
     container = BlockingContainer()
     aura, model = aura_with(settings, container, tool_turn(call("ask_developer", task=TASK)), AIMessage("Hi."))
-    client = TestClient(create_app(aura, TOKEN, FakeKeeper()), base_url="http://127.0.0.1")
+    keeper = FakeKeeper()
+    client = TestClient(create_app(aura, TOKEN, keeper), base_url="http://127.0.0.1")
     evs = events(post(client, "/v1/chat", {"text": "Tidy my vault."}))
     approval_id = next(d for k, d in evs if k == "approval")["approval_id"]
     out: dict = {}
@@ -298,6 +299,7 @@ def test_stop_ends_the_turn_after_the_container_is_cleaned_up(settings, vault_fi
     turn_id = client.get("/v1/health", headers=AUTH).json()["active_turn"]["id"]
     stopped = post(client, "/v1/stop", {"turn_id": turn_id}).json()
     assert stopped["stopped"] is True  # returned only once the turn was released
+    assert keeper.cancels == 1  # Stop reaches the active model's upstream cancellation hook
     worker.join(5)
     evs = events(out["r"])
     assert kinds(evs)[-2:] == ["stopped", "done"] and evs[0][1]["turn_id"] == turn_id

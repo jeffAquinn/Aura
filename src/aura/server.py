@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from dataclasses import asdict
 from itertools import chain
 from pathlib import Path
 from typing import Any, Literal, Protocol
+from urllib.parse import unquote, urlsplit
 
 import anyio
 import httpx
@@ -36,13 +38,17 @@ from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from aura.brain import ApprovalNeeded, Aura, Event, StaleApproval, Status
+from aura.brain import (CHAT_INPUT_TRANSPORT_MAX_CHARS, ApprovalNeeded, Aura, Event, InputLimitError,
+                        StaleApproval, Status)
 from aura.broadcast import TurnBroadcast, TurnView, frame
 from aura.citations import verify_citations, warning as citation_warning
 from aura.agents import AgentError
 from aura.chats import ChatArchive
 from aura.lifecycle import Lifecycle, Turn
 from aura.llama_server import LlamaServer, LocalModelError, gguf_models, keep_alive_seconds, llamacpp_models
+from aura.local_server import LocalModelServer
+from aura.mlx_server import MlxServerError, mlx_models
+from aura.omlx_server import OmlxServerError, omlx_models
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.config import Settings
 from aura.model_routing import (
@@ -63,6 +69,7 @@ from aura.tools.sandbox import cleanup_aura_docker, find_docker
 from aura.tools.vault import SCRATCH
 from aura.tools import vault_map
 from aura.voice import VoiceError
+from aura.progress import Progress
 
 KEEP_ALIVE = "10m"
 MIN_TOKEN_CHARS = 32
@@ -75,6 +82,7 @@ log = logging.getLogger("aura.server")
 class Keeper(Protocol):
     def loaded(self) -> bool | None: ...
     def warm_soon(self) -> None: ...
+    def cancel(self) -> None: ...
 
 
 class ModelKeeper:
@@ -137,6 +145,10 @@ class ModelKeeper:
 
         threading.Thread(target=warm_once, daemon=True).start()
 
+    def cancel(self) -> None:
+        """Ollama requests are cancelled by the agent client; there is no local daemon to stop."""
+        return
+
 
 class ActiveModelKeeper:
     """Apply Ollama's memory lifecycle only when Aura's selected role is local."""
@@ -152,7 +164,7 @@ class ActiveModelKeeper:
         return ModelKeeper(s.base_url, choice.model, s.model_keep_alive)
 
     def loaded(self) -> bool | None:
-        if self.aura.active_model.provider == "llamacpp":
+        if self.aura.active_model.provider in ("llamacpp", "mlx", "omlx"):
             # Aura's own llama-server: loaded, or not (it starts on the next turn, as an idle
             # Ollama model loads). None when Aura can't run it: no llama-server, or no model file.
             server = self.aura.toolbox.local_server
@@ -166,12 +178,23 @@ class ActiveModelKeeper:
         return local.loaded() if local else None
 
     def warm_soon(self) -> None:
-        if self.aura.active_model.provider == "llamacpp" and self.aura.toolbox.local_server is not None:
+        if self.aura.active_model.provider in ("llamacpp", "mlx", "omlx") and self.aura.toolbox.local_server is not None:
             self.aura.toolbox.local_server.touch()  # a turn ended: its idle time starts again
             return
         local = self._local()
         if local:
             local.warm_soon()
+
+    def cancel(self) -> None:
+        """Abort an in-flight llama.cpp request by stopping its serving process.
+
+        llama-server performs prompt prefill before emitting a token, so Aura's token callback
+        cannot observe Stop during that phase. Stopping only the active llama.cpp server closes
+        the upstream request; the next turn prepares the selected model again. Ollama, MLX and
+        oMLX keep their existing cancellation paths for now.
+        """
+        if self.aura.active_model.provider == "llamacpp" and self.aura.toolbox.local_server is not None:
+            self.aura.toolbox.local_server.llama.stop("turn cancelled")
 
 
 # ── local Ollama model management ────────────────────────────────────────────────────────────
@@ -179,6 +202,67 @@ class ActiveModelKeeper:
 
 class OllamaModelError(RuntimeError):
     """Ollama cannot safely list or download a local model right now."""
+
+
+OLLAMA_MODEL_ALIASES = {
+    "qwen3-coder-30b-a3b": "qwen3-coder:30b",
+}
+
+
+def ollama_model_tag(model: str) -> str:
+    """Accept a common display name while sending Ollama its canonical model tag."""
+    cleaned = model.strip()
+    return OLLAMA_MODEL_ALIASES.get(cleaned.casefold(), cleaned)
+
+
+def _ollama_executable() -> str | None:
+    return shutil.which("ollama") or next((p for p in ("/opt/homebrew/bin/ollama", "/usr/local/bin/ollama")
+                                             if Path(p).is_file()), None)
+
+
+def _ollama_is_running(settings: Settings) -> bool:
+    try:
+        # `/api/tags` is available across Ollama releases and is the same endpoint used to
+        # refresh the model catalog after a download.  Keeping the probe on that endpoint also
+        # avoids a version-specific health check while the daemon is starting.
+        response = httpx.get(f"{ollama_root(settings)}/api/tags", timeout=2)
+        return response.is_success
+    except (OllamaModelError, httpx.HTTPError):
+        return False
+
+
+def _start_ollama_for_download(settings: Settings) -> subprocess.Popen[bytes] | None:
+    """Start a temporary Ollama daemon only when the user requested a download and none is running."""
+    if _ollama_is_running(settings):
+        return None
+    executable = _ollama_executable()
+    if executable is None:
+        raise OllamaModelError("Ollama is not installed. Install Ollama, then try the download again.")
+    process = subprocess.Popen([executable, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if _ollama_is_running(settings):
+            return process
+        if process.poll() is not None:
+            break
+        time.sleep(0.25)
+    process.terminate()
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        process.kill()
+    raise OllamaModelError("Ollama could not start its local daemon for the download.")
+
+
+def _stop_temporary_ollama(process: subprocess.Popen[bytes] | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=2)
 
 
 class CloudModelError(RuntimeError):
@@ -467,6 +551,14 @@ def pull_ollama_model(settings: Settings, model: str) -> None:
         response = httpx.post(f"{ollama_root(settings)}/api/pull", json={"name": model, "stream": False}, timeout=3600)
         response.raise_for_status()
         payload = response.json()
+    except httpx.ConnectError as e:
+        raise OllamaModelError("Ollama is not running. Start the Ollama app, then try the download again.") from e
+    except httpx.HTTPStatusError as e:
+        try:
+            detail = e.response.json().get("error")
+        except (ValueError, TypeError):
+            detail = None
+        raise OllamaModelError(f"Ollama could not download '{model}': {detail or e}") from e
     except (OllamaModelError, httpx.HTTPError, ValueError) as e:
         raise OllamaModelError(f"Ollama could not download '{model}': {e}") from e
     if not isinstance(payload, dict) or payload.get("error") or payload.get("status") != "success":
@@ -474,9 +566,91 @@ def pull_ollama_model(settings: Settings, model: str) -> None:
         raise OllamaModelError(f"Ollama could not download '{model}': {detail or 'download did not finish'}.")
 
 
+def download_llamacpp_model(settings: Settings, source: str,
+                            progress: Callable[[int], None] | None = None) -> str:
+    """Download one GGUF into the configured llama.cpp folder and return its model name."""
+    source = source.strip()
+    if source.startswith("hf://"):
+        parts = source[5:].lstrip("/").split("/")
+        if len(parts) < 3:
+            raise LocalModelError("Use hf://owner/repository/path/to/model.gguf for a Hugging Face GGUF download.")
+        source = f"https://huggingface.co/{parts[0]}/{parts[1]}/resolve/main/{'/'.join(parts[2:])}"
+    parsed = urlsplit(source)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise LocalModelError("llama.cpp downloads require an https:// GGUF URL or hf://repo/file.gguf source.")
+    filename = unquote(Path(parsed.path).name)
+    if not filename.lower().endswith(".gguf") or filename in {"", ".gguf", ".", ".."}:
+        raise LocalModelError("The llama.cpp download URL must point to a .gguf file.")
+    model = Path(filename).stem
+    if not valid_model_name(model):
+        raise LocalModelError("The GGUF filename contains unsupported model-name characters.")
+    root = settings.llamacpp_models_dir.expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    target = (root / filename).resolve()
+    if not target.is_relative_to(root):
+        raise LocalModelError("The selected GGUF path is outside Aura's configured models folder.")
+    if target.exists():
+        raise LocalModelError(f"llama.cpp model '{model}' is already installed.")
+    partial = target.with_name(target.name + ".part")
+    try:
+        with httpx.stream("GET", source, follow_redirects=True, timeout=3600) as response:
+            response.raise_for_status()
+            total = int(response.headers.get("content-length") or 0)
+            received = 0
+            with partial.open("wb") as output:
+                for chunk in response.iter_bytes(1024 * 1024):
+                    output.write(chunk)
+                    received += len(chunk)
+                    if progress is not None and total:
+                        progress(min(99, round(received * 100 / total)))
+        partial.replace(target)
+    except httpx.HTTPStatusError as e:
+        raise LocalModelError(f"The GGUF download failed: HTTP {e.response.status_code}.") from e
+    except (httpx.HTTPError, OSError) as e:
+        raise LocalModelError(f"The GGUF download failed: {e}") from e
+    finally:
+        partial.unlink(missing_ok=True)
+    return model
+
+
+def delete_ollama_model(settings: Settings, model: str) -> None:
+    """Remove one named model through Ollama's local model manager."""
+    try:
+        response = httpx.request("DELETE", f"{ollama_root(settings)}/api/delete", json={"name": model}, timeout=120)
+        response.raise_for_status()
+    except (OllamaModelError, httpx.HTTPError) as e:
+        raise OllamaModelError(f"Ollama could not delete '{model}': {e}") from e
+
+
+def delete_llamacpp_model(settings: Settings, model: str, stop: Callable[[str], None] | None = None) -> None:
+    """Remove a listed GGUF model, including all parts of a split GGUF, within its models folder."""
+    files = gguf_models(settings)
+    path = files.get(model)
+    if path is None:
+        raise LocalModelError(f"llama.cpp model '{model}' is not installed.")
+    root = settings.llamacpp_models_dir.expanduser().resolve()
+    path = path.resolve()
+    if not path.is_relative_to(root):
+        raise LocalModelError("The selected llama.cpp model is outside Aura's configured models folder.")
+    if stop is not None:
+        stop(f"deleting llama.cpp model {model}")
+    stem = path.stem
+    part = re.match(r"^(.*)-\d{5}-of-\d{5}$", stem)
+    candidates = sorted(path.parent.glob(f"{part.group(1)}-*.gguf")) if part else [path]
+    removed = False
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved.is_file() and resolved.is_relative_to(root) and candidate.suffix.lower() == ".gguf":
+            candidate.unlink()
+            removed = True
+    if not removed:
+        raise LocalModelError(f"llama.cpp model '{model}' could not be removed.")
+
+
 def automatic_model_choice(
     routing: ModelRouting, role: str, installed: set[str], anthropic_key_set: bool,
     unavailable_cloud_models: set[str] | None = None, llamacpp: set[str] | frozenset[str] = frozenset(),
+    mlx: set[str] | frozenset[str] = frozenset(), omlx: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[ModelChoice, str | None]:
     """Choose an installed, user-configured model for Aura's automatic picker.
 
@@ -488,7 +662,7 @@ def automatic_model_choice(
     ``installed`` holds usable Ollama models and ``llamacpp`` the models llama-server is serving.
     """
 
-    usable = {"ollama": installed, "llamacpp": llamacpp}
+    usable = {"ollama": installed, "llamacpp": llamacpp, "mlx": mlx, "omlx": omlx}
 
     def ready(choice: ModelChoice) -> bool:
         return choice.model in usable.get(choice.provider, ())
@@ -510,6 +684,8 @@ def automatic_model_choice(
         if ready(fallback):
             if requested.provider == "llamacpp":
                 reason = f"the {role.replace('_', ' ')} llama.cpp model '{requested.model}' isn't available"
+            elif requested.provider == "omlx":
+                reason = f"the {role.replace('_', ' ')} oMLX model '{requested.model}' isn't available"
             elif requested.provider == "ollama":
                 reason = f"the {role.replace('_', ' ')} model '{requested.model}' is not installed"
             elif not anthropic_key_set:
@@ -660,18 +836,32 @@ def stream_turn(
             yield out("thinking", {"turn_id": turn.id})
             if check_cold and await anyio.to_thread.run_sync(keeper.loaded) is False:
                 yield out("waking")
+            # Start the elapsed prefill clock after any cold-model wake-up. Loading the model is
+            # already represented by the separate waking state and should not inflate this timer.
+            prefill_started = time.monotonic()
+            prefill_announced = False
             try:
                 # The agent loop is synchronous; step it in a worker thread, one event at a time.
                 # A step can take minutes (Claude Code at work): keep the connection alive meanwhile.
                 while not turn.cancelled:
                     pending = asyncio.ensure_future(anyio.to_thread.run_sync(next, events, _END))
                     while not pending.done():
-                        await asyncio.wait({pending}, timeout=KEEPALIVE)
+                        # llama.cpp can spend a long time in prompt prefill without emitting a
+                        # token. Give that wait an honest, provider-specific heartbeat so the UI
+                        # can distinguish it from an indeterminate tool or cloud turn. Once the
+                        # first event arrives this loop returns to the existing 20-second comment.
+                        heartbeat = 1.0 if provider == "llamacpp" and not prefill_announced else KEEPALIVE
+                        await asyncio.wait({pending}, timeout=heartbeat)
                         if not pending.done():
-                            yield ": working\n\n"
+                            if provider == "llamacpp" and not prefill_announced:
+                                elapsed = max(1, int(time.monotonic() - prefill_started))
+                                yield out("prefill", {"elapsed": elapsed})
+                            else:
+                                yield ": working\n\n"
                     ev, pending = pending.result(), None
                     if ev is _END:
                         break
+                    prefill_announced = True
                     for shown in view.event(ev):
                         yield sse(*shown)
                 for shown in view.flush():
@@ -738,7 +928,9 @@ async def _close(events: Iterator[Event], pending: asyncio.Future | None) -> Non
 
 
 class ChatIn(BaseModel):
-    text: str = Field(min_length=1, max_length=20_000)
+    # The transport limit is intentionally above the old 20k ceiling. The model-aware check in
+    # ``Aura.validate_chat_input`` applies the smaller effective limit for the loaded model.
+    text: str = Field(min_length=1, max_length=CHAT_INPUT_TRANSPORT_MAX_CHARS)
     developer: Literal["claude", "codex"] | None = None  # chosen in the chat box: hand this to that Developer
     # A user-selected model overrides role routing for this one Aura chat turn only.
     model: ModelChoiceIn | None = None
@@ -747,6 +939,11 @@ class ChatIn(BaseModel):
 class ModelChoiceIn(BaseModel):
     provider: Provider
     model: str = Field(min_length=1, max_length=200)
+
+
+class ChatCapacityIn(BaseModel):
+    """Optional override for clients that want to preview a selected model's capacity."""
+    model: ModelChoiceIn | None = None
 
 
 class ModelRoutingIn(BaseModel):
@@ -758,8 +955,21 @@ class CodingEngineIn(BaseModel):
 
 
 class LocalModelPullIn(BaseModel):
-    """A user-confirmed request to Ollama's local model manager."""
+    """A user-confirmed request to one local model provider."""
+    provider: Literal["ollama", "llamacpp", "mlx", "omlx"] = "ollama"
+    model: str = Field(min_length=1, max_length=2_000)
+
+
+class LocalModelDeleteIn(BaseModel):
+    provider: Literal["ollama", "llamacpp", "mlx", "omlx"]
     model: str = Field(min_length=1, max_length=200)
+
+
+class ProviderInstallIn(BaseModel):
+    provider: Literal["ollama", "llamacpp", "mlx", "omlx", "omlx-metal"]
+    # The UI sends this only after its confirmation dialog.  Keeping it in the request makes the
+    # endpoint explicit even when called by a non-Swift client.
+    confirmation: Literal["INSTALL"]
 
 
 class SleepModeIn(BaseModel):
@@ -845,6 +1055,10 @@ class ChatOpenIn(BaseModel):
     id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
 
+class ChatArchiveIn(ChatOpenIn):
+    archived: bool = True
+
+
 class StopIn(BaseModel):
     turn_id: str | None = Field(default=None, max_length=64)  # None: whatever turn is running
 
@@ -923,13 +1137,21 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     startup_choice: ModelChoice | None = None
 
     def local_models(provider: str) -> set[str]:
-        """The models a local provider can run now: usable Ollama models, or llama-server's."""
+        """The models a local provider can run now: Ollama, llama.cpp files, or registered MLX repos."""
         # An injected model is an offline/test embedding whose local model name is deliberately
         # not a real installation.  Treat its saved local role choices as usable so the test
         # double is never replaced with a real network client.
         if aura._injected_model:
             return {choice.model for role in ROLES if (choice := routing.choice(role)).provider == provider}
-        return usable_ollama_models(aura.settings) if provider == "ollama" else set(llamacpp_models(aura.settings))
+        if provider == "ollama":
+            return usable_ollama_models(aura.settings)
+        if provider == "llamacpp":
+            return set(llamacpp_models(aura.settings))
+        if provider == "mlx":
+            return set(mlx_models(aura.settings))
+        if provider == "omlx":
+            return set(omlx_models(aura.settings))
+        return set()
 
     def plan_advice(need):
         """Model advice for a plan (docs/model-advice.md T6): the options, from what the model servers
@@ -968,6 +1190,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             aura.toolbox.secrets.get("anthropic_api_key") is not None,
             cloud_availability.unavailable_models(),
             local_models("llamacpp"),
+            local_models("mlx"),
+            local_models("omlx"),
         )
         return choice
 
@@ -984,6 +1208,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     app.add_middleware(Guard, token=token)
     turn = threading.Lock()  # one turn at a time: Aura has a single user and conversation
     app.state.turn = turn
+    app.state.download_progress = Progress()
     if not supplied_keeper and not aura._injected_model:
         # Aura runs llama-server itself for a llama.cpp model, and stops it when another model is
         # chosen, when idle, and when Aura quits (docs/model-settings.md §11). Tests don't.
@@ -995,14 +1220,22 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                     aura.toolbox.audit.record("local_model_unloaded", model=name, provider="ollama",
                                               reason="a llama.cpp model is loading")
 
-        aura.toolbox.local_server = LlamaServer(aura.settings, aura.toolbox.audit, busy=turn.locked,
-                                                before_load=unload_ollama)
-    llama: LlamaServer | None = aura.toolbox.local_server
+        aura.toolbox.local_server = LocalModelServer(aura.settings, aura.toolbox.audit, busy=turn.locked,
+                                                     before_load=unload_ollama)
+    llama: LocalModelServer | None = aura.toolbox.local_server
     broadcast = TurnBroadcast()  # every turn as shown, for the mirror feed (GET /v1/turns/live)
     app.state.broadcast = broadcast
     aura.toolbox.audit.listen(broadcast.publish_activity)  # and Aura's activity, for the Observer
     app.state.model_pull = threading.Lock()  # one disk-heavy Ollama pull at a time
-    lifecycle = Lifecycle(aura.toolbox.state, turn, on_cancel=aura.toolbox.developer.stop_tasks)
+    app.state.model_prepare_generation = 0
+    app.state.model_prepare_generation_lock = threading.Lock()
+    def cancel_turn() -> None:
+        aura.toolbox.developer.stop_tasks()
+        cancel = getattr(keeper, "cancel", None)
+        if cancel is not None:
+            cancel()
+
+    lifecycle = Lifecycle(aura.toolbox.state, turn, on_cancel=cancel_turn)
     app.state.lifecycle = lifecycle
     masker = aura.toolbox.masker
     # Saved chats (vault Chats/): the Mac conversation is kept after every turn, and before a new
@@ -1039,16 +1272,29 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             # A negative keep_alive is Ollama's per-request "keep resident" setting.
             ModelKeeper(aura.settings.base_url, current.model, -1).warm_soon()
 
-    def load_local(choice: ModelChoice) -> None:
+    def load_local(choice: ModelChoice, generation: int | None = None) -> None:
         """Load a chosen local model now (at launch, or when the chat box picks one): a llama.cpp
-        model starts llama-server, and any other choice stops it. A problem is reported by the
+        or MLX model starts its local OpenAI-compatible server, and any other choice stops it. A problem is reported by the
         next turn on that model. Never for a test's injected model (it has no real runtime)."""
         if aura._injected_model:
             return
+        def current() -> bool:
+            if generation is None:
+                return True
+            with app.state.model_prepare_generation_lock:
+                return generation == app.state.model_prepare_generation
         try:
             if llama is not None:
+                if not current():
+                    log.info("skipping stale local model preparation for %s:%s", choice.provider, choice.model)
+                    return
                 llama.prepare(choice)
-            if choice.provider == "ollama" and choice.model in local_models("ollama"):
+                # A newer picker choice may have arrived while a large model was loading. Do not
+                # leave the stale runtime resident; the current generation will prepare its choice.
+                if not current():
+                    llama.stop("a newer model was chosen")
+                    return
+            if choice.provider == "ollama" and current() and choice.model in local_models("ollama"):
                 ModelKeeper(aura.settings.base_url, choice.model, aura.settings.model_keep_alive).warm_soon()
         except LocalModelError as e:
             log.warning("couldn't load %s: %s", choice.model, e)
@@ -1135,7 +1381,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         # Cloud providers have no free, provider-neutral readiness probe, so unknown stays honest.
         model_state = ("unavailable" if startup_problem or (aura.active_model.provider in LOCAL_PROVIDERS and loaded is None)
                        else "loaded" if loaded is True else "idle" if loaded is False else "unknown")
-        if (model_state == "idle" and aura.active_model.provider == "llamacpp" and llama is not None
+        if (model_state == "idle" and aura.active_model.provider in ("llamacpp", "mlx", "omlx") and llama is not None
                 and llama.loading(aura.active_model.model)):
             model_state = "loading"
         optional = connections.public()
@@ -1181,6 +1427,10 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             if chosen.provider == "llamacpp" and chosen.model not in local_models("llamacpp"):
                 raise ValueError(f"Aura can't find the llama.cpp model {chosen.model} in "
                                  f"{aura.settings.llamacpp_models_dir}, or llama.cpp isn't installed.")
+            if chosen.provider == "mlx" and chosen.model not in local_models("mlx"):
+                raise ValueError(f"Aura can't find the MLX model {chosen.model}. Download it from Models → Local first.")
+            if chosen.provider == "omlx" and chosen.model not in local_models("omlx"):
+                raise ValueError(f"Aura can't find the oMLX model {chosen.model}. Download it from Models → Local first.")
             override = aura.task_override
             if override is not None and chosen in (override.choice, override.previous):
                 # The chat box still shows the model it had before the advice (or the advised one):
@@ -1223,6 +1473,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                     aura.toolbox.secrets.get("anthropic_api_key") is not None,
                     cloud_availability.unavailable_models(),
                     local_models("llamacpp"),
+                        local_models("mlx"),
+                        local_models("omlx"),
                 )
             aura.select_model(chosen)
             if developer is not None and chosen.provider == "ollama" and not aura._injected_model:
@@ -1241,9 +1493,13 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         mark_active()
         try:
             chosen, route_notice, developer = choose_turn_model(body.text, body.developer, body.model)
+            aura.validate_chat_input(body.text)
             events = aura.stream(body.text, developer=developer, turn_id=t.id, cancel=t.cancel)
             if route_notice:
                 events = chain((Status(route_notice),), events)
+        except InputLimitError as e:
+            lifecycle.end(t, "refused", str(e))
+            return _error(422, str(e))
         except (RuntimeError, ValueError) as e:  # an approval is pending, or a selected model is not ready
             lifecycle.end(t, "refused", str(e))
             return _error(409, str(e))
@@ -1252,6 +1508,14 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                            cloud_availability=cloud_availability, vault_root=aura.settings.vault_dir,
                            broadcast=broadcast, said=body.text, provider=chosen.provider,
                            on_end=lambda *_: save_chat())
+
+    @app.post("/v1/chat/capacity")
+    def chat_capacity(body: ChatCapacityIn | None = None) -> dict:
+        """Expose the current model-aware composer capacity for the native client."""
+        # Model selection is already applied by /v1/models/prepare. The optional field is kept in
+        # the wire shape for forward compatibility; changing the active model here would race a
+        # turn and make a read-only capacity request mutate state.
+        return aura.chat_input_capacity()
 
     @app.post("/v1/approvals")
     def approvals(body: ApprovalsIn) -> Response:
@@ -1403,6 +1667,36 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             turn.release()
         return JSONResponse(conversation())
 
+    @app.post("/v1/chats/archive")
+    def archive_chat(body: ChatArchiveIn) -> Response:
+        """Archive or restore a saved transcript without changing its messages."""
+        if not turn.acquire(blocking=False):
+            return busy()
+        try:
+            save_chat()
+            if not archive.set_archived(body.id, body.archived):
+                return _error(404, "There's no saved chat with that id.")
+        finally:
+            turn.release()
+        return JSONResponse({"current": chat_id(), "chats": archive.list()})
+
+    @app.post("/v1/chats/delete")
+    def delete_chat(body: ChatOpenIn) -> Response:
+        """Delete a saved transcript; deleting the open chat also starts a fresh conversation."""
+        if not turn.acquire(blocking=False):
+            return busy()
+        try:
+            current = body.id == chat_id()
+            save_chat()
+            if not archive.delete(body.id):
+                return _error(404, "There's no saved chat with that id.")
+            if current:
+                aura.new_conversation(end_plan=True)
+                aura.toolbox.state.set_meta("chat:mac", aura.thread_id)
+        finally:
+            turn.release()
+        return JSONResponse(conversation())
+
     # ── voice and persona (the user acting directly: no approval needed) ──────────────────────
 
     voice, identity = aura.toolbox.voice, aura.toolbox.identity
@@ -1421,13 +1715,13 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     @app.get("/v1/models")
     def models() -> dict:
-        """Model picker data. A failed local discovery is harmless: the saved name remains valid."""
+        """Model picker data, sourced from providers' current installed catalogs."""
         local = installed_ollama_models(aura.settings)
-        if aura.settings.model not in local:
-            local.insert(0, aura.settings.model)
         return {"roles": routing.public(), "role_labels": {role: role.replace("_", " ") for role in ROLES},
                 "coding_engine": routing.coding_engine(),
                 "ollama_models": local, "llamacpp_models": sorted(local_models("llamacpp")),
+                "mlx_models": sorted(local_models("mlx")),
+                "omlx_models": sorted(local_models("omlx")),
                 "anthropic_models": list(routing.anthropic_models()),
                 "anthropic_key_set": aura.toolbox.secrets.get("anthropic_api_key") is not None,
                 "sleep_mode": routing.sleep_mode().public(),
@@ -1486,7 +1780,39 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         is loaded, Sleep Mode and the idle time (the same facts list_models gives Aura)."""
         from aura.tools.models import local_state
 
-        return local_state(aura.settings, lambda: llama.model if llama is not None else None)
+        return local_state(aura.settings,
+                           lambda: llama.llama.model if llama is not None else None,
+                           lambda: llama.mlx.model if llama is not None else None,
+                           lambda: llama.omlx.model if llama is not None else None,
+                           lambda: llama.omlx.memory_snapshot() if llama is not None else None)
+
+    @app.post("/v1/providers/install")
+    def install_local_provider(body: ProviderInstallIn) -> Response:
+        """Install a missing local runtime after an explicit Models-window confirmation."""
+        if turn.locked():
+            return _error(409, "Aura is answering: install a provider once the current turn finishes.")
+        if not app.state.model_pull.acquire(blocking=False):
+            return _error(409, "A local model operation is already in progress.")
+        progress = app.state.download_progress
+        progress.begin(body.provider, f"Installing {body.provider}")
+        try:
+            from aura.provider_installer import ProviderInstallError, install_provider
+
+            progress.update(10, f"Preparing {body.provider}", "preparing")
+            progress.update(25, f"Installing {body.provider}", "downloading")
+            install_provider(body.provider,
+                             progress=lambda percent: progress.update(
+                                 25 + round(percent * 0.65), f"Installing {body.provider}", "downloading"))
+            progress.update(95, f"Verifying {body.provider}", "finalizing")
+            progress.finish(f"{body.provider} installed")
+            # Re-read executable locations (uv's tool bin can differ from the original settings)
+            # so the Models page reflects the installation without requiring an app restart.
+            return JSONResponse(local_models_state())
+        except ProviderInstallError as e:
+            progress.finish(f"Could not install {body.provider}", str(e))
+            return _error(422, str(e))
+        finally:
+            app.state.model_pull.release()
 
     @app.post("/v1/advice")
     def use_advice(body: AdviceIn) -> Response:
@@ -1556,27 +1882,110 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             name = local.model
             local.stop("the user freed memory")
             unloaded.append(name)
-            aura.toolbox.audit.record("local_model_unloaded", model=name, provider="llamacpp",
+            aura.toolbox.audit.record("local_model_unloaded", model=name,
+                                      provider=getattr(local, "provider", None) or "local",
                                       reason="the user freed memory")
         return JSONResponse({"unloaded": unloaded})
 
     @app.post("/v1/models/pull")
     def pull_local_model(body: LocalModelPullIn) -> Response:
-        """Download one explicitly selected Ollama model, then refresh the local catalog.
+        """Download one explicitly selected local model, then refresh the local catalog.
 
         This is deliberately not an agent tool.  It runs only after the person uses Settings and
         confirms the download, and it accepts a model *name*, never a URL or local path.
         """
         try:
-            choice = ModelChoice("ollama", body.model).validate()
+            if body.provider == "ollama":
+                choice = ModelChoice("ollama", ollama_model_tag(body.model)).validate()
+            elif body.provider in ("mlx", "omlx"):
+                choice = ModelChoice(body.provider, body.model).validate()
         except ValueError as e:
             return _error(422, str(e))
         if not app.state.model_pull.acquire(blocking=False):
             return _error(409, "A local model download is already in progress.")
+        temporary_ollama: subprocess.Popen[bytes] | None = None
+        catalog: dict | None = None
+        progress = app.state.download_progress
+        progress.begin(f"model:{body.provider}", f"Downloading {body.model}")
         try:
-            pull_ollama_model(aura.settings, choice.model)
-        except OllamaModelError as e:
+            if body.provider == "ollama":
+                progress.update(15, "Starting Ollama download", "starting")
+                temporary_ollama = _start_ollama_for_download(aura.settings)
+                progress.update(40, f"Downloading {body.model}", "downloading")
+                pull_ollama_model(aura.settings, choice.model)
+                progress.update(95, "Finalizing model catalog", "finalizing")
+            elif body.provider == "mlx":
+                if llama is None:
+                    raise MlxServerError("MLX-LM is unavailable in this Aura server.")
+                if turn.locked():
+                    progress.finish("Download postponed", "Aura is answering: download the MLX model once the current turn finishes.")
+                    return _error(409, "Aura is answering: download the MLX model once the current turn finishes.")
+                progress.update(15, "Starting MLX-LM download", "starting")
+                llama.mlx.download(choice.model)
+                progress.update(95, "Finalizing model catalog", "finalizing")
+            elif body.provider == "omlx":
+                if llama is None:
+                    raise OmlxServerError("oMLX is unavailable in this Aura server.")
+                if turn.locked():
+                    progress.finish("Download postponed", "Aura is answering: download the oMLX model once the current turn finishes.")
+                    return _error(409, "Aura is answering: download the oMLX model once the current turn finishes.")
+                progress.update(15, "Starting oMLX download", "starting")
+                llama.omlx.download(body.model)
+                progress.update(95, "Finalizing model catalog", "finalizing")
+            else:
+                progress.update(15, "Downloading GGUF model", "downloading")
+                download_llamacpp_model(
+                    aura.settings, body.model,
+                    progress=lambda percent: progress.update(percent, f"Downloading {body.model}", "downloading"))
+                progress.update(95, "Finalizing model catalog", "finalizing")
+            # Read the catalog while a temporary Ollama daemon is still available; it is stopped
+            # below only when Aura started it for this download.
+            catalog = models()
+            progress.finish(f"Downloaded {body.model}")
+        except (OllamaModelError, LocalModelError, MlxServerError, OmlxServerError) as e:
+            progress.finish(f"Could not download {body.model}", str(e))
             return _error(503, str(e))
+        finally:
+            _stop_temporary_ollama(temporary_ollama)
+            app.state.model_pull.release()
+        return JSONResponse(catalog or models())
+
+    @app.get("/v1/download-progress")
+    def download_progress() -> dict[str, Any]:
+        """Current provider/model download state for the Models window."""
+        return app.state.download_progress.snapshot()
+
+    @app.post("/v1/models/delete")
+    def delete_local_model(body: LocalModelDeleteIn) -> Response:
+        """Delete one explicitly selected local model after the app's confirmation dialog."""
+        if not app.state.model_pull.acquire(blocking=False):
+            return _error(409, "A local model operation is already in progress.")
+        try:
+            if turn.locked():
+                return _error(409, "Aura is answering: delete the model once the current turn finishes.")
+            choice = ModelChoice(body.provider, body.model).validate()
+            if body.provider == "ollama":
+                delete_ollama_model(aura.settings, choice.model)
+            elif body.provider == "mlx":
+                if llama is None:
+                    return _error(503, "MLX-LM is unavailable in this Aura server.")
+                if turn.locked():
+                    return _error(409, "Aura is answering: delete the MLX model once the current turn finishes.")
+                if choice.model not in llama.mlx.models():
+                    return _error(404, f"MLX model '{choice.model}' is not installed.")
+                llama.mlx.delete(choice.model)
+            elif body.provider == "omlx":
+                if llama is None:
+                    return _error(503, "oMLX is unavailable in this Aura server.")
+                if choice.model not in llama.omlx.models():
+                    return _error(404, f"oMLX model '{choice.model}' is not installed.")
+                llama.omlx.delete(choice.model)
+            else:
+                delete_llamacpp_model(aura.settings, choice.model,
+                                      stop=(lambda reason: llama.stop(reason))
+                                      if llama is not None and llama.model == choice.model else None)
+        except (ValueError, OllamaModelError, LocalModelError, OmlxServerError) as e:
+            return _error(422, str(e))
         finally:
             app.state.model_pull.release()
         return JSONResponse(models())
@@ -2258,7 +2667,10 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             aura.select_model(choice)
         except ValueError as e:  # e.g. a Claude model with no API key: the message says so
             return _error(422, str(e))
-        threading.Thread(target=load_local, args=(choice,), name="aura-prepare-model", daemon=True).start()
+        with app.state.model_prepare_generation_lock:
+            app.state.model_prepare_generation += 1
+            generation = app.state.model_prepare_generation
+        threading.Thread(target=load_local, args=(choice, generation), name="aura-prepare-model", daemon=True).start()
         return JSONResponse({"status": "preparing"}, status_code=202)
 
     return app

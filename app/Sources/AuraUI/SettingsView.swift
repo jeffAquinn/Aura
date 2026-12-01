@@ -5,8 +5,10 @@ import SwiftUI
 /// Voice, appearance, persona and keys. Changes made here are the user acting directly: no approval.
 struct SettingsView: View {
     let store: ChatStore
-    @AppStorage(Theme.key) private var theme = Theme.glass.rawValue
+    @AppStorage(Theme.key) private var theme = Theme.installDefault.rawValue
+    @AppStorage(SoftUI.variantKey) private var softUIVariant = SoftUIVariant.installDefault.rawValue
     @AppStorage(Theme.backgroundTransparencyKey) private var backgroundTransparency = Theme.defaultBackgroundTransparency
+    @Environment(\.colorScheme) private var systemColorScheme
     @State private var speed = 1.0
     @State private var pitch = 1.0
     @State private var volume = 0.9
@@ -42,6 +44,17 @@ struct SettingsView: View {
                     ForEach(Theme.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
                 }
                 .pickerStyle(.segmented)
+                if theme == Theme.starfield.rawValue {
+                    Picker("Soft UI tone", selection: $softUIVariant) {
+                        ForEach(SoftUIVariant.allCases, id: \.rawValue) { variant in
+                            Text(variant.label).tag(variant.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Light keeps the current Soft UI surface; Medium adds contrast; Dark uses a low-light inverted palette.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 LabeledContent("Background transparency") {
                     HStack {
                         Slider(value: $backgroundTransparency, in: 0...1, step: 0.05)
@@ -89,6 +102,9 @@ struct SettingsView: View {
             Button("Reset", role: .destructive) { Task { await store.resetPersona() } }
         }
         .background { AuraThemeBackdrop() }
+        .environment(\.colorScheme, theme == Theme.starfield.rawValue
+                     ? (SoftUIVariant(rawValue: softUIVariant) ?? .light).colorScheme
+                     : systemColorScheme)
     }
 
     static let spokenContentSettings = URL(string: "x-apple.systempreferences:com.apple.preference.universalaccess?SpokenContent")!
@@ -162,7 +178,7 @@ struct UserProfileSection: View {
     @AppStorage(UserProfile.nameKey) private var name = ""
     @AppStorage(UserProfile.avatarPathKey) private var avatarPath = ""
     @AppStorage(UserProfile.backgroundPathKey) private var backgroundPath = ""
-    @AppStorage(Theme.key) private var theme = Theme.glass.rawValue
+    @AppStorage(Theme.key) private var theme = Theme.installDefault.rawValue
     @State private var error: String?
 
     var body: some View {
@@ -180,7 +196,7 @@ struct UserProfileSection: View {
             }
             HStack {
                 Button("Choose Background…") { choose("background") }
-                if !backgroundPath.isEmpty { Button("Remove", role: .destructive) { backgroundPath = ""; if theme == Theme.custom.rawValue { theme = Theme.glass.rawValue } } }
+                if !backgroundPath.isEmpty { Button("Remove", role: .destructive) { backgroundPath = ""; if theme == Theme.custom.rawValue { theme = Theme.installDefault.rawValue } } }
             }
             Text("Images are copied to Aura’s local Application Support folder (20 MB maximum). Custom backgrounds receive a dark contrast overlay.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -244,23 +260,16 @@ struct ChatAppearanceSettings: View {
     @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = ChatAppearance.defaultAvatarSize
     @AppStorage(ChatAppearance.userBubbleBorderKey) private var userBubbleBorder = ChatAppearance.defaultUserBubbleBorder
     @AppStorage(ChatAppearance.auraBubbleBorderKey) private var auraBubbleBorder = ChatAppearance.defaultAuraBubbleBorder
-    @AppStorage(ChatAppearance.userAvatarBorderKey) private var userAvatarBorder = ""
-    @AppStorage(ChatAppearance.auraAvatarBorderKey) private var auraAvatarBorder = ""
     @AppStorage(ChatAppearance.userBubbleBorderTransparencyKey) private var userBubbleBorderTransparency = ChatAppearance.defaultUserBubbleBorderTransparency
     @AppStorage(ChatAppearance.auraBubbleBorderTransparencyKey) private var auraBubbleBorderTransparency = ChatAppearance.defaultAuraBubbleBorderTransparency
-    @AppStorage(ChatAppearance.userAvatarBorderTransparencyKey) private var userAvatarBorderTransparency = ChatAppearance.defaultUserAvatarBorderTransparency
-    @AppStorage(ChatAppearance.auraAvatarBorderTransparencyKey) private var auraAvatarBorderTransparency = ChatAppearance.defaultAuraAvatarBorderTransparency
 
     private var text: ChatTextStyle { ChatAppearance.textStyle(size: fontSize, style: fontStyle) }
     private var colors: BubbleColors {
         ChatAppearance.bubbles(user: userBubble, aura: auraBubble, userText: userText, auraText: auraText,
                                bubbleTransparency: bubbleTransparency, textTransparency: textTransparency,
                                userBorder: userBubbleBorder, auraBorder: auraBubbleBorder,
-                               userAvatarBorder: userAvatarBorder, auraAvatarBorder: auraAvatarBorder,
                                userBubbleBorderTransparency: userBubbleBorderTransparency,
-                               auraBubbleBorderTransparency: auraBubbleBorderTransparency,
-                               userAvatarBorderTransparency: userAvatarBorderTransparency,
-                               auraAvatarBorderTransparency: auraAvatarBorderTransparency)
+                               auraBubbleBorderTransparency: auraBubbleBorderTransparency)
     }
 
     var body: some View {
@@ -307,16 +316,6 @@ struct ChatAppearanceSettings: View {
         LabeledContent("Text transparency") {
             HStack { Slider(value: $textTransparency, in: 0...1, step: 0.05); Text("\(Int(textTransparency * 100))%").frame(width: 34, alignment: .trailing) }
         }
-        Divider()
-        BubbleColorRow(title: "Your bubble border", hex: $userBubbleBorder)
-        TransparencyRow(title: "Your bubble border transparency", value: $userBubbleBorderTransparency)
-        BubbleColorRow(title: "Aura's bubble border", hex: $auraBubbleBorder)
-        TransparencyRow(title: "Aura's bubble border transparency", value: $auraBubbleBorderTransparency)
-        Divider()
-        BubbleColorRow(title: "Your avatar border", hex: $userAvatarBorder)
-        TransparencyRow(title: "Your avatar border transparency", value: $userAvatarBorderTransparency)
-        BubbleColorRow(title: "Aura's avatar border", hex: $auraAvatarBorder)
-        TransparencyRow(title: "Aura's avatar border transparency", value: $auraAvatarBorderTransparency)
         Picker("Chat avatar size", selection: $avatarSize) {
             Text("Small").tag("small")
             Text("Medium").tag("medium")
@@ -340,12 +339,8 @@ struct ChatAppearanceSettings: View {
                 avatarSize = ChatAppearance.defaultAvatarSize
                 userBubbleBorder = ChatAppearance.defaultUserBubbleBorder
                 auraBubbleBorder = ChatAppearance.defaultAuraBubbleBorder
-                userAvatarBorder = ""
-                auraAvatarBorder = ""
                 userBubbleBorderTransparency = ChatAppearance.defaultUserBubbleBorderTransparency
                 auraBubbleBorderTransparency = ChatAppearance.defaultAuraBubbleBorderTransparency
-                userAvatarBorderTransparency = ChatAppearance.defaultUserAvatarBorderTransparency
-                auraAvatarBorderTransparency = ChatAppearance.defaultAuraAvatarBorderTransparency
             }
             .controlSize(.small)
         }
@@ -408,25 +403,21 @@ struct BubblePreview: View {
             HStack {
                 Spacer(minLength: 40)
                 Circle().fill(.secondary.opacity(0.25)).frame(width: avatarDiameter, height: avatarDiameter)
-                    .overlay(Circle().strokeBorder(colors.userAvatarBorder, lineWidth: 1))
                 Text("Hi Aura, can you summarise my notes?")
                     .font(text.font())
                     .padding(.horizontal, ChatAppearance.textPadding(textPadding))
                     .padding(.vertical, ChatAppearance.verticalTextPadding(textPadding))
                     .foregroundStyle(colors.userText)
                     .background(colors.userBackground, in: .rect(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(colors.userBorder, lineWidth: 1))
             }
             HStack {
                 Circle().fill(.secondary.opacity(0.25)).frame(width: avatarDiameter, height: avatarDiameter)
-                    .overlay(Circle().strokeBorder(colors.auraAvatarBorder, lineWidth: 1))
                 Text("Of course. Your notes cover **three** things:")
                     .font(text.font())
                     .padding(.horizontal, ChatAppearance.textPadding(textPadding))
                     .padding(.vertical, ChatAppearance.verticalTextPadding(textPadding))
                     .foregroundStyle(colors.auraText)
                     .background(colors.auraBackground, in: .rect(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(colors.auraBorder, lineWidth: 1))
                 Spacer(minLength: 40)
             }
         }

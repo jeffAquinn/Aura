@@ -38,7 +38,7 @@ struct SpecificationApprovalCard: View {
         }
         .padding(12)
         .background(.orange.opacity(0.10), in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.orange.opacity(0.4), lineWidth: 0.75))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 12), color: .orange, intensity: 0.8)
         .padding(.leading, 32)
     }
 

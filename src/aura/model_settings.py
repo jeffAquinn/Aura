@@ -63,6 +63,14 @@ PROVIDERS: dict[str, Profile] = {
     "ollama": Profile(sampling=("temperature", "top_p", "presence_penalty"), extra=(),
                       efforts=("none", "low", "medium", "high"), effort_as="reasoning_effort",
                       budget_from="context_tokens", reply_capped=True, window="server", cap_in_body=True),
+    # MLX-LM exposes an OpenAI-compatible server. Its context is model/server-owned, like Ollama's.
+    "mlx": Profile(sampling=("temperature", "top_p", "presence_penalty"), extra=(),
+                   efforts=("none", "low", "medium", "high"), effort_as="reasoning_effort",
+                   budget_from="context_tokens", reply_capped=True, window="server", cap_in_body=True),
+    # oMLX is also OpenAI-compatible and owns its context/KV cache policy.
+    "omlx": Profile(sampling=("temperature", "top_p", "presence_penalty"), extra=(),
+                    efforts=("none", "low", "medium", "high"), effort_as="reasoning_effort",
+                    budget_from="omlx_context_tokens", reply_capped=True, window="server", cap_in_body=True),
     # Current Claude models reject temperature, top_p and top_k: effort and reply length only.
     "anthropic": Profile(sampling=(), extra=(), efforts=("low", "medium", "high", "max"), effort_as="output_config",
                          budget_from="context_tokens", reply_capped=False, window="none"),
@@ -206,7 +214,8 @@ def budget(settings: Settings, choice: ModelChoice, values: dict[str, Any]) -> i
 
 def reply_tokens(settings: Settings, choice: ModelChoice, values: dict[str, Any], context: int) -> int:
     """The reply limit: the model's own or the global one; a local model's is at most half its window."""
-    limit = int(values.get("max_reply_tokens", settings.max_reply_tokens))
+    default = getattr(settings, f"{choice.provider}_max_reply_tokens", settings.max_reply_tokens)
+    limit = int(values.get("max_reply_tokens", default))
     return min(limit, context // 2) if PROVIDERS[choice.provider].reply_capped else limit
 
 
@@ -354,6 +363,11 @@ def request_options(settings: Settings, choice: ModelChoice, values: dict[str, A
     profile = PROVIDERS[choice.provider]
     cap = reply_tokens(settings, choice, values, context)
     options: dict[str, Any] = {"extra_body": {"max_tokens": cap}} if profile.cap_in_body else {"max_tokens": cap}
+    # oMLX includes authoritative prompt/eval timings in the final streaming usage chunk.
+    # Without this opt-in, LangChain can only measure callback arrival time, which includes
+    # client/server buffering and makes decode speed look artificially low.
+    if choice.provider == "omlx":
+        options["stream_options"] = {"include_usage": True}
     if profile.effort_as == "reasoning_effort":
         options["reasoning_effort"] = values.get("effort", settings.reasoning_effort)
     elif "effort" in values:

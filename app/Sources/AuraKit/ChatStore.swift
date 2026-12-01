@@ -6,7 +6,12 @@ import Observation
 @Observable
 public final class ChatStore {
     public enum Phase: Equatable, Sendable {
-        case idle, thinking, waking, streaming, stopping, awaitingApproval
+        case idle, thinking, prefill(elapsed: Int), waking, streaming, stopping, awaitingApproval
+
+        public var isPrefilling: Bool {
+            if case .prefill = self { return true }
+            return false
+        }
     }
 
     public enum Connection: Equatable, Sendable {
@@ -63,6 +68,10 @@ public final class ChatStore {
     public private(set) var automaticModel: ModelChoice?
     /// The last completed local inference, measured by the server around the actual model stream.
     public private(set) var localPerformance: LocalModelPerformance?
+    /// The active model's safe prompt capacity. It is refreshed after model changes and turns.
+    public private(set) var chatInputCapacity: ChatInputCapacity?
+    /// A prompt rejected before Aura could answer; the composer restores it instead of losing text.
+    public private(set) var lastRejectedInput: String?
     /// Bumped when the panel opens so the input field can take focus.
     public var focusRequests = 0
     /// A turn running elsewhere (the owner's Slack command), drawn from the mirror feed: its id.
@@ -75,8 +84,14 @@ public final class ChatStore {
     public var transport: (any AuraTransport)? {
         didSet {
             healthPolling?.cancel()
-            if transport != nil { connection = .connected; startHealthPolling() }
-            else { health = nil }
+            if transport != nil {
+                connection = .connected
+                startHealthPolling()
+                Task { await refreshChatInputCapacity() }
+            } else {
+                health = nil
+                chatInputCapacity = nil
+            }
         }
     }
 
@@ -88,6 +103,8 @@ public final class ChatStore {
     public private(set) var modelCatalog: ModelCatalog?
     /// The local models for the Models window's Local page.
     public internal(set) var localModels: LocalModels?  // internal: snapshot tests fill it
+    /// The current provider/model download or install operation, if any.
+    public private(set) var downloadProgress: DownloadProgress?
     /// The saved chats for the new-chat menu (vault Chats/), newest first.
     public private(set) var savedChats: SavedChats?
     /// The running plan, for the progress line (refreshed after every turn and every card answered).
@@ -273,15 +290,26 @@ public final class ChatStore {
     }
     /// The busy state belongs to a Slack command, not to something typed here.
     public var isAnsweringElsewhere: Bool { remoteTurn != nil && isBusy }
-    public var isBusy: Bool { phase == .thinking || phase == .waking || phase == .streaming || phase == .stopping }
+    public var isBusy: Bool {
+        phase == .thinking || phase.isPrefilling || phase == .waking || phase == .streaming || phase == .stopping
+    }
     public var isStopping: Bool { phase == .stopping }
 
     /// The prefix of a Developer's live progress lines ("[Tool: Developer] · Claude Code: Writing …").
     public static let progress = "[Tool: Developer] · "
 
-    public func send(_ raw: String) {
+    @discardableResult
+    public func send(_ raw: String) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, canSend, let transport else { return }
+        guard !text.isEmpty, canSend, let transport else { return false }
+        if let limit = chatInputCapacity?.maxCharacters, text.count > limit {
+            lastRejectedInput = text
+            items.append(Item(role: .error, text: "This message is too large for the selected model's current context. Shorten or split it, or choose a larger-context model."))
+            return false
+        }
+        // This marker is only for rejected input. Setting it for a successful send causes the
+        // InputBar's recovery observer to restore the text after the composer has cleared it.
+        lastRejectedInput = nil
         localPerformance = nil
         if developer == nil && chatModel == nil { automaticModel = nil }
         items.append(Item(role: .user, text: text, developer: developer))
@@ -289,6 +317,7 @@ public final class ChatStore {
         speech?.beginReply()
         speakingItem = nil
         run(transport.chat(text, developer: developer, model: developer == nil ? chatModel : nil))
+        return true
     }
 
     /// Answer the pending approval card: one decision per action.
@@ -509,7 +538,17 @@ public final class ChatStore {
         Task {
             try? await transport.prepareModel(model)
             await refreshHealth()  // the status shows the picked model (loading, or ready) right away
+            await refreshChatInputCapacity()
         }
+    }
+
+    /// Refresh the model-aware composer budget without changing the selected model.
+    public func refreshChatInputCapacity() async {
+        guard let transport else {
+            chatInputCapacity = nil
+            return
+        }
+        chatInputCapacity = try? await transport.chatInputCapacity()
     }
 
     /// Take the server's model settings. The chat box starts on the saved Startup model (once, when
@@ -519,6 +558,15 @@ public final class ChatStore {
     private func adopt(_ catalog: ModelCatalog) {
         let previous = modelCatalog?.roles["startup"]
         modelCatalog = catalog
+        if let selected = chatModel, !catalog.models(for: selected.provider).contains(selected.model) {
+            // A provider refresh is authoritative: a deleted local model must not remain selected
+            // in the chat menu or be reopened from Model settings.
+            chatModel = nil
+            startupApplied = false
+        }
+        if let automatic = automaticModel, !catalog.models(for: automatic.provider).contains(automatic.model) {
+            automaticModel = nil
+        }
         guard let startup = catalog.roles["startup"], catalog.startupModelProblem == nil else { return }
         if !startupApplied {
             startupApplied = true
@@ -576,16 +624,53 @@ public final class ChatStore {
     /// Downloading is deliberately a direct Settings action. The server permits only a model name
     /// through the local Ollama API and refreshes the picker after Ollama reports success.
     public func pullLocalModel(_ model: String) async -> String? {
-        let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        await pullLocalModel(ModelChoice(provider: "ollama", model: model))
+    }
+
+    /// Download a local Ollama tag or a llama.cpp GGUF source through the selected provider.
+    public func pullLocalModel(_ choice: ModelChoice) async -> String? {
+        let model = choice.model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty, let transport else { return FriendlyMessage.offline }
         do {
-            adopt(try await transport.pullLocalModel(model))
+            adopt(try await transport.pullLocalModel(ModelChoice(provider: choice.provider, model: model)))
             return nil
         } catch let AuraClientError.http(_, message) {
             return message
         } catch {
             return FriendlyMessage.describe(error)
         }
+    }
+
+    /// Delete a selected local Ollama or llama.cpp model after the Model settings confirmation.
+    public func deleteLocalModel(_ choice: ModelChoice) async -> String? {
+        guard let transport else { return FriendlyMessage.offline }
+        do {
+            adopt(try await transport.deleteLocalModel(choice))
+            await loadLocalModels()
+            return nil
+        } catch let AuraClientError.http(_, message) {
+            return message
+        } catch {
+            return FriendlyMessage.describe(error)
+        }
+    }
+
+    /// Install a missing Ollama, llama.cpp, or MLX-LM runtime from Models → Local.
+    public func installProvider(_ provider: String) async -> String? {
+        guard let transport else { return FriendlyMessage.offline }
+        do {
+            localModels = try await transport.installProvider(provider)
+            return nil
+        } catch let AuraClientError.http(_, message) {
+            return message
+        } catch {
+            return FriendlyMessage.describe(error)
+        }
+    }
+
+    /// Refresh the shared determinate progress snapshot used by all Local-model controls.
+    public func loadDownloadProgress() async {
+        if let progress = try? await transport?.downloadProgress() { downloadProgress = progress }
     }
 
     /// Report the voices this Mac can speak with, so Aura only ever names real ones.
@@ -770,6 +855,38 @@ public final class ChatStore {
         await loadChats()
     }
 
+    /// Move a saved transcript between Recents and Archived without changing its contents.
+    public func archiveChat(_ id: String, archived: Bool) async {
+        guard !isBusy, let transport else { return }
+        do {
+            savedChats = try await transport.archiveChat(id, archived: archived)
+        } catch let AuraClientError.http(_, message) {
+            items.append(Item(role: .error, text: message))
+        } catch {
+            items.append(Item(role: .error, text: FriendlyMessage.describe(error)))
+        }
+    }
+
+    /// Delete a saved transcript. If it is the open chat, the server returns the fresh conversation.
+    public func deleteChat(_ id: String) async {
+        guard !isBusy, let transport else { return }
+        let current = id == savedChats?.current
+        do {
+            let info = try await transport.deleteChat(id)
+            if current {
+                flushPendingText()
+                items.removeAll()
+                phase = .idle
+                show(info)
+            }
+            await loadChats()
+        } catch let AuraClientError.http(_, message) {
+            items.append(Item(role: .error, text: message))
+        } catch {
+            items.append(Item(role: .error, text: FriendlyMessage.describe(error)))
+        }
+    }
+
     /// "Keep current" on an advice card: nothing changes, and the card says so.
     public func keepCurrent(advice id: String) {
         guard let index = items.firstIndex(where: { $0.advice?.id == id }) else { return }
@@ -826,13 +943,22 @@ public final class ChatStore {
         // Preserve event ordering: a status, approval, error, or completion must appear after
         // all text that preceded it on the stream.
         if case .text = event {} else { flushPendingText() }
+        if case .error = event {
+            // Keep the rejected prompt available to the composer. It is cleared by the first
+            // non-error event when the server accepted the turn.
+        } else {
+            lastRejectedInput = nil
+        }
         switch event {
         case let .model(choice):
             if developer == nil && chatModel == nil { automaticModel = choice }
+            Task { await refreshChatInputCapacity() }
         case let .performance(measured):
             localPerformance = measured
         case .thinking:
             if phase != .waking && !isStopping { phase = .thinking }
+        case let .prefill(elapsed):
+            if !isStopping { phase = .prefill(elapsed: elapsed) }
         case .waking:
             if !isStopping { phase = .waking }
         case let .status(text):
@@ -939,6 +1065,7 @@ public final class ChatStore {
     private func endTurn() {
         Task {
             await refreshHealth()  // the model's state just changed (loaded, or done): show it now
+            await refreshChatInputCapacity()
             await loadChats()  // the chat was just saved: its title and time are current
             await loadActivePlan()  // a plan may have started, moved on or ended
         }
