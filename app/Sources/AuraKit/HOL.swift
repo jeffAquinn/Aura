@@ -455,6 +455,8 @@ public struct HOLReviewerFeedback: Codable, Sendable, Equatable {
 
     public let type: String
     public let sessionID: String
+    /// Who pressed Forward. Agent Smith accepts only "user".
+    public let sender: String
     public let payload: Payload
     /// Trinity's handoff, which the user chose to forward (not encoded: framing only).
     public var forwardedHandoff = false
@@ -464,7 +466,8 @@ public struct HOLReviewerFeedback: Codable, Sendable, Equatable {
 
     public init(sessionID: String, transcriptSnippet: String, userAnnotation: String, forwardedHandoff: Bool = false) {
         self.forwardedHandoff = forwardedHandoff
-        self.type = "reviewer_feedback"
+        self.type = forwardedHandoff ? "trinity_handoff" : "reviewer_feedback"
+        self.sender = "user"
         self.sessionID = Self.bounded(sessionID, maximum: 240)
         self.payload = Payload(transcriptSnippet: Self.bounded(transcriptSnippet, maximum: 8_000),
                                userAnnotation: Self.bounded(userAnnotation, maximum: 4_000))
@@ -473,6 +476,7 @@ public struct HOLReviewerFeedback: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case type
         case sessionID = "session_id"
+        case sender
         case payload
     }
 

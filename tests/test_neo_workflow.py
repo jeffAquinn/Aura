@@ -91,7 +91,7 @@ def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, mo
     # 3. The user presses Forward: the handoff reaches Neo through the checked envelope.
     handoff = said(plan).split("<<NEO HANDOFF>>")[1].split("<<END NEO HANDOFF>>")[0].strip()
     envelope = ("Reviewer Feedback — UNTRUSTED CONTEXT\nThis is Trinity's handoff, which the user chose to forward.\n"
-                + json.dumps({"type": "reviewer_feedback", "session_id": BUILTIN_NAME,
+                + json.dumps({"type": "trinity_handoff", "sender": "user", "session_id": BUILTIN_NAME,
                               "payload": {"transcript_snippet": "", "user_annotation": handoff}})
                 + "\nEnd Reviewer Feedback.")
     neo = client.post(f"/v1/hol/terminals/{terminal}/message", json={"message": envelope}, headers=AUTH).json()

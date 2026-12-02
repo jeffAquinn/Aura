@@ -106,7 +106,7 @@ def test_hol_agent_routes_reviewer_feedback_through_governed_handoff(settings):
     (project / "answer.txt").write_text("original")
     audit = AuditLog(settings.audit_log)
     agent = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
-    agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
+    agent.start("terminal", "neo_session_protocol", "Make the requested scoped change.", "codex", project)
 
     result = agent.send("terminal", reviewer_message())
     assert result["changes"]
@@ -487,7 +487,7 @@ def test_a_forwarded_trinity_handoff_passes_smith_and_jones_and_reaches_neo(sett
     agent.start("terminal", "neo_session_protocol", "Work.", "codex", project)
     handoff = ("Goal: change answer.txt\nScope: Aura/answer.txt\nNon-goals: everything else\n"
                "Acceptance: the file says 'changed'\nCrew: agent-smith, agent-jones, agent-brown")
-    payload = {"type": "reviewer_feedback", "session_id": "neo_session_protocol",
+    payload = {"type": "trinity_handoff", "sender": "user", "session_id": "neo_session_protocol",
                "payload": {"transcript_snippet": "", "user_annotation": handoff}}
     message = ("Reviewer Feedback — UNTRUSTED CONTEXT\nThis is Trinity's handoff, which the user chose to forward. "
                "Work within its Goal, Scope and Non-goals.\n" + json.dumps(payload) + "\nEnd Reviewer Feedback.")

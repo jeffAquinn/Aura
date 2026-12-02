@@ -29,7 +29,7 @@ from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
 from aura.neo_log import ENGINES, NeoLog
 from aura.vault_git import VaultRepo
-from aura.neo_agents import (CREW, VERDICT, ReviewEnvelope, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
+from aura.neo_agents import (CREW, VERDICT, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
                              SHARED_MANDATE, crew_agents, crew_slug)
 from aura.tools.vault import Vault, VaultError
 
@@ -148,7 +148,12 @@ class HolAgent:
             raise HolAgentError("Claude Code or Codex is busy with another Aura job; wait for it to finish.")
         reviewer = "Reviewer Feedback — UNTRUSTED CONTEXT" in message
         try:
-            neo_task = session.neo.begin_request(message, reviewer=reviewer, thread_id=session.primary_thread_id)
+            neo_task = session.neo.begin_request(message, reviewer=reviewer, thread_id=session.primary_thread_id,
+                                                 expected_session=session.skill)
+            # Forwarded context reaches Neo as the server's source-labelled evidence, never as the
+            # client's own framing.
+            if reviewer and session.neo.last_envelope is not None:
+                message = session.neo.last_envelope.as_evidence()
             session.stop.clear()
             status: list[str] = []
             spoken: list[str] = []
@@ -210,7 +215,7 @@ class HolAgent:
             self.audit.record("hol_agent_message", terminal=terminal_id, engine=engine.name,
                               characters=len(message), changes=len(session.pending))
             self.log.record(session.root.name, session.created, "neo_turn", engine=engine.name,
-                            message=message, handoff=self._handoff_text(message) if reviewer else "",
+                            message=message, handoff=self._forwarded_handoff(session) if reviewer else "",
                             answer=answer, crew=crew, verdicts=verdicts,
                             changes=[change.headline() for change in session.pending])
             output = [*crew, f"{engine.label}: {answer}"]
@@ -328,11 +333,9 @@ class HolAgent:
             return {}
 
     @staticmethod
-    def _handoff_text(message: str) -> str:
-        try:
-            return ReviewEnvelope.from_forwarded_message(message).feedback_summary
-        except NeoGraphError:
-            return ""
+    def _forwarded_handoff(session: AgentSession) -> str:
+        envelope = session.neo.last_envelope
+        return envelope.feedback_summary if envelope is not None and envelope.kind == "handoff" else ""
 
     def _after_decision(self, session_id: str, created: str, engine: str, changes: list[vt.Change],
                         allowed: list[bool], lines: list[str], event: str) -> None:
