@@ -102,6 +102,8 @@ class TrinityAgent:
             history.extend([("User", text), ("Trinity", answer)])
             del history[:-2 * MAX_TURNS]
             self.audit.record("hol_trinity_turn", engine=engine.name, session=session.root.name, characters=len(text))
+            self.hol_agent.log.record(session.root.name, session.created, "trinity_turn", engine=engine.name,
+                                      message=text, answer=answer)
             yield Text(answer)
         finally:
             shutil.rmtree(run_dir, ignore_errors=True)

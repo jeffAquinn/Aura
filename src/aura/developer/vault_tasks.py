@@ -35,12 +35,12 @@ SKIP = {".DS_Store"}  # Finder's files: never copied, never compared
 GENERATED = BUILD_OUTPUT
 # A task aimed at the whole Vault is for the user's content, not Aura's runtime machinery. A user
 # can still explicitly choose `Aura/` when they want a Developer to work on the project sandbox.
-SYSTEM_ROOTS = {"Aura", "Audit_Staging", "Audit_Temp", "Skills Inbox"}
+SYSTEM_ROOTS = {"Aura", "Audit_Staging", "Audit_Temp", "Skills Inbox", "Neo_Logs"}
 # A Neo (HOL) session snapshots the whole Vault, Aura's project included, minus what Aura owns or
 # guards: its audit staging, the Skills Inbox, the live skill registry (Workshop-only), the app's
 # conversation store, the Neo intake lane (mounted read-only on its own), and top-level dot-folders
 # such as `.aura-hol` savepoints. These paths are never copied, compared, or written back.
-HOL_EXCLUDED_ROOTS = {"Audit_Staging", "Audit_Temp", "Skills Inbox", "Chats", "Conversations"}
+HOL_EXCLUDED_ROOTS = {"Audit_Staging", "Audit_Temp", "Skills Inbox", "Chats", "Conversations", "Neo_Logs"}
 HOL_EXCLUDED_PATHS = {"Aura/skills", "The_Interface_Many/Neo/Incoming"}
 PROFILES = ("task", "hol")
 TASK_LIMITS = (10, 20_000)  # characters

@@ -27,7 +27,8 @@ from aura.developer import vault_tasks as vt
 from aura.developer.engines import ClaudeCodeWithCrew, Engine, EngineEvent
 from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
-from aura.neo_agents import (CREW, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
+from aura.neo_log import NeoLog
+from aura.neo_agents import (CREW, VERDICT, ReviewEnvelope, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
                              SHARED_MANDATE, crew_agents, crew_slug)
 from aura.tools.vault import Vault, VaultError
 
@@ -69,6 +70,7 @@ class HolAgent:
     def __init__(self, developer: Developer, vault: Vault, audit: AuditLog, masker: Masker | None = None):
         self.developer, self.vault, self.audit = developer, vault, audit
         self.masker = masker or PATTERNS_ONLY
+        self.log = NeoLog(vault.root, self.masker)  # Aura_Vault/Neo_Logs: the session history
         self.sessions: dict[str, AgentSession] = {}
         self._lock = threading.RLock()
 
@@ -107,6 +109,8 @@ class HolAgent:
         self._save_record(session)
         with self._lock:
             self.sessions[terminal_id] = session
+        self.log.record(session.root.name, session.created, "session_started", engine=engine_name, skill=skill,
+                        files=len(copy.files), bytes=copy.bytes)
         self.audit.record("hol_agent_started", terminal=terminal_id, skill=skill, engine=engine_name,
                           files=len(copy.files), bytes=copy.bytes)
         return [f"{engine.label} is ready in Aura's isolated Developer container.",
@@ -149,6 +153,7 @@ class HolAgent:
             crew: list[str] = []  # Neo → crew delegations and their reports, for the terminal
             delegated: dict[str, NeoTask] = {}  # Agent tool call id -> the crew role's task
             crew_start = len(session.neo.tasks)
+            verdicts: dict[str, str] = {}  # this turn's review-chain verdicts, for the log
 
             def on_event(event: EngineEvent) -> None:
                 if event.kind == "delegate":
@@ -162,6 +167,8 @@ class HolAgent:
                         session.neo.record_report(crew_task, self.masker.mask(event.text))
                         first = self.masker.mask(event.text).strip().splitlines()[:1]
                         crew.append(f"{crew_task.assigned_agent}: {first[0][:200] if first else 'report received'}")
+                        if match := VERDICT.search(event.text or ""):
+                            verdicts[crew_task.assigned_agent] = match.group(1).upper()
                 elif event.tool_id:
                     return  # a subagent's own steps and words are not Neo's answer
                 elif event.kind == "status" and event.text:
@@ -200,6 +207,10 @@ class HolAgent:
                 session.neo.request_file_review(len(session.pending))
             self.audit.record("hol_agent_message", terminal=terminal_id, engine=engine.name,
                               characters=len(message), changes=len(session.pending))
+            self.log.record(session.root.name, session.created, "neo_turn", engine=engine.name,
+                            message=message, handoff=self._handoff_text(message) if reviewer else "",
+                            answer=answer, crew=crew, verdicts=verdicts,
+                            changes=[change.headline() for change in session.pending])
             output = [*crew, f"{engine.label}: {answer}"]
             if session.pending and engine.name == "claude":
                 missing = session.neo.missing_reviews(crew_start)
@@ -213,8 +224,9 @@ class HolAgent:
         except NeoGraphError as error:
             session.neo.stop_active("the Reviewer-to-Lead handoff was blocked")
             raise HolAgentError(str(error)) from error
-        except HolAgentError:
+        except HolAgentError as error:
             session.neo.stop_active("the bounded turn did not complete")
+            self.log.record(session.root.name, session.created, "neo_turn_failed", message=message, error=str(error))
             raise
         finally:
             self.developer._busy.release()
@@ -226,6 +238,8 @@ class HolAgent:
         session.neo.resolve_file_review(any(allowed))
         lines = vt.apply(self.vault, session.copy, session.work, session.pending, allowed)
         session.neo.review_changes(len(allowed), sum(allowed))
+        self._after_decision(session.root.name, session.created, session.engine, session.pending, allowed, lines,
+                             "decision")
         self.audit.record("hol_agent_changes_decided", terminal=terminal_id, allowed=sum(allowed),
                           denied=len(allowed) - sum(allowed))
         session.pending = []
@@ -260,6 +274,8 @@ class HolAgent:
         kept = bool(vt.collect(self.vault, session.copy, session.work))
         if not kept:
             shutil.rmtree(session.root, ignore_errors=True)
+        self.log.record(session.root.name, session.created, "session_stopped", kept=kept)
+        self.log.summarize(session.root.name, session.created)
         self.audit.record("hol_agent_stopped", terminal=terminal_id, engine=session.engine, kept_for_review=kept)
 
     def measure(self) -> dict:
@@ -302,6 +318,28 @@ class HolAgent:
             raise HolAgentError("No such ended Neo session.")
         return root, copy, work
 
+    @staticmethod
+    def _record(root: Path) -> dict:
+        try:
+            return json.loads((root / RECORD).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    @staticmethod
+    def _handoff_text(message: str) -> str:
+        try:
+            return ReviewEnvelope.from_forwarded_message(message).feedback_summary
+        except NeoGraphError:
+            return ""
+
+    def _after_decision(self, session_id: str, created: str, engine: str, changes: list[vt.Change],
+                        allowed: list[bool], lines: list[str], event: str) -> None:
+        """Log the user's decisions and refresh the session's one-page summary."""
+        self.log.record(session_id, created, event, engine=engine, lines=lines,
+                        allowed=[change.path for change, ok in zip(changes, allowed) if ok],
+                        denied=[change.path for change, ok in zip(changes, allowed) if not ok])
+        self.log.summarize(session_id, created)
+
     def _live_ids(self) -> set[str]:
         with self._lock:
             return {session.root.name for session in self.sessions.values()}
@@ -333,6 +371,9 @@ class HolAgent:
             if len(allowed) != len(changes):
                 raise HolAgentError("Choose allow or deny for every kept file change.")
             lines = vt.apply(self.vault, copy, work, changes, allowed)
+            record = self._record(root)
+            self._after_decision(session_id, record.get("created", ""), record.get("engine", ""), changes, allowed,
+                                 lines, "kept_decision")
             shutil.rmtree(root, ignore_errors=True)
         self.audit.record("hol_agent_kept_changes_decided", session=session_id, allowed=sum(allowed),
                           denied=len(allowed) - sum(allowed))
@@ -341,6 +382,9 @@ class HolAgent:
     def discard_kept(self, session_id: str) -> None:
         with self._lock:
             root, _, _ = self._load_kept(session_id)
+            created = self._record(root).get("created", "")
+            self.log.record(session_id, created, "kept_discarded")
+            self.log.summarize(session_id, created)
             shutil.rmtree(root, ignore_errors=True)
         self.audit.record("hol_agent_kept_changes_discarded", session=session_id)
 

@@ -122,3 +122,11 @@ def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, mo
     assert "Updated 'Aura/answer.txt'" in decided["output"]
     assert (project / "answer.txt").read_text() == "hello"
     assert client.get("/v1/hol", headers=AUTH).json()["kept"] == []
+
+    # 7. The whole session is in the Vault's Neo Protocol history.
+    summaries = list((settings.vault_dir / "Neo_Logs").rglob("*.md"))
+    assert len(summaries) == 1 and summaries[0].with_suffix("").with_suffix(".jsonl.gz").name
+    summary = summaries[0].read_text()
+    assert "Neo turns: 1. Trinity turns: 2. Handoffs forwarded: 1." in summary
+    assert "Agent Smith PASS" in summary and "Updated 'Aura/answer.txt'" in summary
+    assert "Goal: say hello in answer.txt" in summary
