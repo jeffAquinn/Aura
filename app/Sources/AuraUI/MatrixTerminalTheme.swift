@@ -11,6 +11,9 @@ public enum MatrixTerminalTheme {
     public static let amber = Color(red: 1.0, green: 0.72, blue: 0.28)
     public static let panel = Color.black.opacity(0.76)
     public static let border = green.opacity(0.55)
+    /// User-facing transparency for the mirrored ChatView bubbles in the HOL window.
+    public static let chatBubbleTransparency = 0.70
+    public static let chatBubbleOpacity = 1 - chatBubbleTransparency
 }
 
 /// A low-contrast, deterministic code rain texture inspired by the 1999 Matrix terminal.

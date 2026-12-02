@@ -361,7 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 backing: .buffered, defer: false)
             window.title = "Aura HOL Terminal"
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: HOLTerminalView(store: hol, openWorkshop: { [weak self] in
+            window.contentView = NSHostingView(rootView: HOLTerminalView(store: hol, chatStore: store, openWorkshop: { [weak self] in
                 self?.openWorkshop(nil)
             }))
             window.setFrameAutosaveName("AuraHOLTerminal")

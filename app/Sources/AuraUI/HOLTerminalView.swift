@@ -6,6 +6,9 @@ import UniformTypeIdentifiers
 /// A terminal-shaped control surface for approved, Vault-only HOL task sessions.
 public struct HOLTerminalView: View {
     let store: HOLStore
+    /// The main ChatView store is optional for previews and isolated HOL snapshots. When present,
+    /// the terminal renders a read-only live mirror of the same conversation.
+    let chatStore: ChatStore?
     let openWorkshop: () -> Void
     @State private var command = ""
     @State private var neoSource = ""
@@ -22,10 +25,14 @@ public struct HOLTerminalView: View {
     @State private var githubURL = ""
     @State private var confirmPush = false
     @State private var hasPresentedNeoLaunchPrompt = false
+    @State private var terminalPosition = ScrollPosition(edge: .bottom)
+    @State private var terminalFollowing = true
+    @State private var terminalScrollPhase = ScrollPhase.idle
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
 
-    public init(store: HOLStore, openWorkshop: @escaping () -> Void) {
+    public init(store: HOLStore, chatStore: ChatStore? = nil, openWorkshop: @escaping () -> Void) {
         self.store = store
+        self.chatStore = chatStore
         self.openWorkshop = openWorkshop
     }
 
@@ -432,9 +439,40 @@ public struct HOLTerminalView: View {
                         }
                         terminalCursor
                         if !store.pendingChanges.isEmpty { changes }
+                        if let chatStore {
+                            HOLChatMirror(store: chatStore)
+                        }
                     }
                     .font(.system(size: 13, design: .monospaced))
                     .padding()
+                }
+                .scrollIndicators(.automatic)
+                .scrollPosition($terminalPosition)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .onScrollPhaseChange { _, new in terminalScrollPhase = new }
+                // Both windows are driven by the same ChatStore. Keeping the terminal at its
+                // end while it is being followed makes streaming replies readable here too.
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 48
+                } action: { _, atBottom in
+                    if terminalScrollPhase != .idle { terminalFollowing = atBottom }
+                }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
+                    if terminalFollowing { terminalPosition.scrollTo(edge: .bottom) }
+                }
+                .onChange(of: chatStore?.items.count) { old, new in
+                    guard let old, let new, new > old else { return }
+                    // Sending a message starts following again, matching ChatView. A manual
+                    // scroll upward remains respected while the other side is replying.
+                    if chatStore?.items.last?.role == .user { terminalFollowing = true }
+                    guard terminalFollowing else { return }
+                    terminalPosition.scrollTo(edge: .bottom)
+                    Task { @MainActor in
+                        for _ in 0..<3 {
+                            try? await Task.sleep(for: .milliseconds(60))
+                            if terminalFollowing { terminalPosition.scrollTo(edge: .bottom) }
+                        }
+                    }
                 }
             }
         }
@@ -943,6 +981,121 @@ public struct HOLTerminalView: View {
                              outputCount: store.output.count, pendingChanges: !store.pendingChanges.isEmpty)
     }
 
+}
+
+/// A read-only projection of the main ChatView conversation. The terminal and ChatView observe
+/// the same ChatStore, so streaming text and newly appended turns arrive in both windows without
+/// giving the terminal a second way to send chat input or answer approval cards.
+private struct HOLChatMirror: View {
+    let store: ChatStore
+
+    private var visibleItems: [ChatStore.Item] {
+        // HOL output already has its own terminal presentation above. Omitting that projection
+        // here avoids showing the same lead output twice while preserving the actual dialogue.
+        store.items.filter { $0.role != .hol }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Label("ChatView live mirror", systemImage: "bubble.left.and.bubble.right.fill")
+                    .font(.headline)
+                    .foregroundStyle(MatrixTerminalTheme.brightGreen)
+                Spacer()
+                Text("READ ONLY")
+                    .font(.caption2.weight(.bold).monospaced())
+                    .foregroundStyle(MatrixTerminalTheme.green.opacity(0.8))
+            }
+            Text("The conversation below follows the same live transcript as ChatView.")
+                .font(.caption)
+                .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.7))
+            Divider().overlay(MatrixTerminalTheme.green.opacity(0.55))
+            if visibleItems.isEmpty {
+                Text("Waiting for the first ChatView message…")
+                    .font(.caption)
+                    .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.62))
+                    .padding(.vertical, 8)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
+                        HOLChatBubble(item: item, title: title(for: item))
+                            .padding(.top, index == 0 ? 0 : 4)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(MatrixTerminalTheme.border, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Read-only live mirror of the ChatView conversation")
+    }
+
+    private func title(for item: ChatStore.Item) -> String {
+        switch item.role {
+        case .user: "You"
+        case .aura: store.persona.name
+        case .status: "Activity"
+        case .approval: "Approval"
+        case .error: "Error"
+        case .task: "Audit"
+        case .build: "Build"
+        case .incoming: "Incoming message"
+        case .hol: "HOL"
+        case .advice: "Model advice"
+        }
+    }
+}
+
+private struct HOLChatBubble: View {
+    let item: ChatStore.Item
+    let title: String
+
+    private var isUser: Bool { item.role == .user }
+    private var isAura: Bool { item.role == .aura }
+    private var text: String { ChatStore.copyText(item) }
+    private var accent: Color { isUser ? MatrixTerminalTheme.green : (isAura ? MatrixTerminalTheme.brightGreen : MatrixTerminalTheme.amber) }
+    private var bubbleColor: Color {
+        (isUser ? MatrixTerminalTheme.green : MatrixTerminalTheme.brightGreen)
+            .opacity(MatrixTerminalTheme.chatBubbleOpacity)
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            if isUser { Spacer(minLength: 34) }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(accent)
+                    if item.developer != nil {
+                        Text("Developer")
+                            .font(.caption2)
+                            .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.62))
+                    }
+                }
+                if isAura {
+                    ParsedMarkdown(text: item.text, vaultRoot: nil)
+                        .equatable()
+                        .foregroundStyle(MatrixTerminalTheme.whiteGreen)
+                        .tint(MatrixTerminalTheme.whiteGreen)
+                        .textSelection(.enabled)
+                } else {
+                    Text(text)
+                        .foregroundStyle(MatrixTerminalTheme.whiteGreen)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(bubbleColor, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(accent.opacity(0.52), lineWidth: 1))
+            if !isUser { Spacer(minLength: 34) }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title) message: \(text)")
+    }
 }
 
 /// Presentation-only telemetry for the HOL Terminal. It is derived from state already rendered by
