@@ -724,3 +724,23 @@ def test_without_a_ticket_no_check_runs(settings):
     agent.send("terminal", "Hello.")
     assert developer.container.checks == []
     agent.stop("terminal")
+
+
+def test_on_claude_code_the_stop_hook_carries_the_implement_tickets_check(settings):
+    """W4c: while the ticket is in Implement, Neo's Claude Code run gets the Stop-hook reminder."""
+    agent, developer, ticket = _ticketed(settings, ["failed", "passed"])
+    runners = []
+    original = developer.container.run
+
+    def run(engine, *args, **kwargs):
+        runners.append(engine)
+        return original(engine, *args, **kwargs)
+
+    developer.container.run = run
+    developer.engine.name = "claude"  # the stub, answering as Claude Code
+    developer.engines["claude"] = developer.engine
+    agent.sessions["terminal"].engine = "claude"
+    agent.send("terminal", "Make it pass.")
+    assert runners[-1].verify == {"ticket": ticket.id, "check": "python3 -m unittest -q"}
+    assert runners[-1].managed_settings()["allowManagedHooksOnly"] is True
+    agent.stop("terminal")

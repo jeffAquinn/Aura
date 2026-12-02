@@ -1,4 +1,4 @@
-"""W4a: Aura's server runs the agreed check itself, and only that run becomes Verify evidence.
+"""W4a and W4c: Aura's server runs the agreed check itself, and only that run becomes Verify evidence.
 
 The check runs in its own container: no engine, no credentials, no network, the workspace read-only
 (design: Aura/docs/specs/w4-verify-gate-design.md, section 3a).
@@ -6,6 +6,10 @@ The check runs in its own container: no engine, no credentials, no network, the 
 
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -18,6 +22,7 @@ from aura.developer.container import (
     check_argv,
     execute_check,
 )
+from aura.developer.engines import VERIFY_HOOK, ClaudeCodeWithCrew
 
 
 def test_the_check_container_has_no_network_no_credentials_and_a_read_only_workspace(tmp_path):
@@ -69,3 +74,56 @@ def test_when_docker_is_unavailable_the_check_is_interrupted_not_passed(tmp_path
     box.audit = type("A", (), {"record": lambda *a, **k: None})()
     outcome = box.run_check(Path(tmp_path), "true", 10, threading.Event())
     assert outcome == CheckOutcome("interrupted", None, "Docker isn't running.", outcome.seconds)
+
+
+# ── W4c: the Stop-hook reminder in Claude Code's read-only managed settings ───────────────────
+
+
+def test_managed_settings_are_mounted_read_only_and_only_managed_hooks_run(tmp_path):
+    engine = ClaudeCodeWithCrew({}, verify={"ticket": "T-1", "check": "python3 -m unittest -q"})
+    engine.prepare(tmp_path)
+    folder = tmp_path / ClaudeCodeWithCrew.MANAGED
+    assert (folder, "/etc/claude-code:ro") in engine.mounts(tmp_path)  # outside /work, read-only
+    settings = json.loads((folder / "managed-settings.json").read_text())
+    assert settings["allowManagedHooksOnly"] is True  # a hook Neo writes in /work is ignored
+    (hook,) = settings["hooks"]["Stop"][0]["hooks"]
+    assert hook["command"] == "python3 /etc/claude-code/verify_hook.py"
+    assert json.loads((folder / "aura-check.json").read_text()) == {"ticket": "T-1", "check": "python3 -m unittest -q"}
+    assert (folder / "verify_hook.py").read_text() == VERIFY_HOOK.read_text()
+    engine.finish(tmp_path)
+    assert not folder.exists()
+
+
+def test_without_an_agreed_check_there_is_no_hook_but_other_hooks_stay_off(tmp_path):
+    engine = ClaudeCodeWithCrew({})
+    engine.prepare(tmp_path)
+    settings = json.loads((tmp_path / ClaudeCodeWithCrew.MANAGED / "managed-settings.json").read_text())
+    assert settings == {"allowManagedHooksOnly": True}
+
+
+def _hook(tmp_path, check, event):
+    """Run the hook script as Claude Code would, from a copy beside its aura-check.json."""
+    folder = tmp_path / "managed"
+    folder.mkdir(exist_ok=True)
+    shutil.copyfile(VERIFY_HOOK, folder / "verify_hook.py")
+    (folder / "aura-check.json").write_text(json.dumps({"ticket": "T-1", "check": check}))
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    return subprocess.run([sys.executable, str(folder / "verify_hook.py")], input=json.dumps({"cwd": str(work), **event}),
+                          capture_output=True, text=True, timeout=30, check=False)
+
+
+def test_a_failing_check_blocks_the_stop_once_with_its_output(tmp_path):
+    run = _hook(tmp_path, "echo 'AssertionError: expected hello' >&2; exit 1", {"stop_hook_active": False})
+    assert run.returncode == 2  # Claude Code keeps Neo working
+    assert "T-1" in run.stderr and "fails (exit code 1)" in run.stderr and "expected hello" in run.stderr
+
+
+def test_after_one_reminder_the_turn_may_end_so_neo_can_explain(tmp_path):
+    run = _hook(tmp_path, "exit 1", {"stop_hook_active": True})
+    assert run.returncode == 0 and run.stderr == ""
+
+
+def test_a_passing_check_lets_the_turn_end_and_runs_in_neos_folder(tmp_path):
+    run = _hook(tmp_path, "test \"$(pwd)\" = \"" + str(tmp_path / "work") + "\"", {"stop_hook_active": False})
+    assert run.returncode == 0

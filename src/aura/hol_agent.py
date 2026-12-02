@@ -211,7 +211,11 @@ class HolAgent:
             runner = engine
             if engine.name == "claude":
                 skills = self._install_skills(session)
-                runner = ClaudeCodeWithCrew(crew_agents(self.developer.settings.project_dir, set(skills)))
+                active = self._active_ticket(session)
+                remind = ({"ticket": active.id, "check": active.check}
+                          if active is not None and active.stage == "implement" and active.check else None)
+                runner = ClaudeCodeWithCrew(crew_agents(self.developer.settings.project_dir, set(skills)),
+                                            verify=remind)  # the Stop-hook reminder (W4c)
             outcome = self.developer.container.run(runner, session.work, self._run_dir(session), task, 0.0,
                                                    self.developer.timeout, on_event, session.stop,
                                                    extra_read_only_mount=intake_mount)

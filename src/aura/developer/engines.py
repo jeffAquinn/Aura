@@ -21,6 +21,7 @@ from aura.secrets import Secrets
 CODEX_VERSION = "0.171.0"
 CLAUDE_VERSION = "2.1.330"
 CODEX_HOME = Path("~/.codex").expanduser()
+VERIFY_HOOK = Path(__file__).with_name("verify_hook.py")  # the Stop-hook reminder (W4c), run only in the container
 
 
 @dataclass
@@ -152,8 +153,39 @@ class ClaudeCodeWithCrew(ClaudeCode):
     Only here is the Agent tool allowed; Vault tasks keep it blocked. Nesting is off, so only Neo
     delegates. The crew inherit Neo's tools, which stay confined to the container's workspace."""
 
-    def __init__(self, agents: dict[str, dict[str, Any]]):
+    def __init__(self, agents: dict[str, dict[str, Any]], verify: dict[str, str] | None = None):
+        """`verify`: the active ticket's {"ticket", "check"}, for the Stop-hook reminder (W4c)."""
         self.agents = agents
+        self.verify = verify
+
+    # Claude Code's managed settings (W4c): mounted read-only at /etc/claude-code, outside /work, so
+    # nothing Neo writes can change them. allowManagedHooksOnly makes Claude Code ignore every hook
+    # in user, project or local settings, such as one Neo writes into /work/.claude/settings.json.
+    MANAGED = "claude-managed"
+
+    def managed_settings(self) -> dict[str, Any]:
+        settings: dict[str, Any] = {"allowManagedHooksOnly": True}
+        if self.verify and self.verify.get("check"):
+            settings["hooks"] = {"Stop": [{"hooks": [{
+                "type": "command", "command": "python3 /etc/claude-code/verify_hook.py", "timeout": 300}]}]}
+        return settings
+
+    def mounts(self, run_dir: Path) -> list[tuple[Path, str]]:
+        return [*super().mounts(run_dir), (run_dir / self.MANAGED, "/etc/claude-code:ro")]
+
+    def prepare(self, run_dir: Path) -> None:
+        super().prepare(run_dir)
+        folder = run_dir / self.MANAGED
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        (folder / "managed-settings.json").write_text(json.dumps(self.managed_settings(), indent=1), encoding="utf-8")
+        if "hooks" in self.managed_settings():
+            shutil.copyfile(VERIFY_HOOK, folder / "verify_hook.py")
+            (folder / "aura-check.json").write_text(json.dumps(self.verify), encoding="utf-8")
+
+    def finish(self, run_dir: Path) -> None:
+        shutil.rmtree(run_dir / self.MANAGED, ignore_errors=True)
+        super().finish(run_dir)
 
     def command(self, prompt: str, budget_usd: float) -> list[str]:
         argv = super().command(prompt, budget_usd)
