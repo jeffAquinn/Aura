@@ -19,6 +19,8 @@ public struct HOLTerminalView: View {
     @State private var restoreSavepoint: HOLSavepoint?
     @State private var showNeoLaunchPrompt = false
     @State private var keptAllowed: [String: Bool] = [:]  // "<session>|<change>" -> allow; default Deny
+    @State private var githubURL = ""
+    @State private var confirmPush = false
     @State private var hasPresentedNeoLaunchPrompt = false
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
 
@@ -148,6 +150,7 @@ public struct HOLTerminalView: View {
                 Text("Aura keeps the last three Vault Aura snapshots.")
                     .font(.caption).foregroundStyle(.secondary)
                 ForEach(store.overview?.kept ?? []) { review in keptReview(review) }
+                historySection
                 Button("Restore Original…", role: .destructive) { restoreOriginal = true }
                     .disabled(store.busy)
             }
@@ -160,6 +163,46 @@ public struct HOLTerminalView: View {
         .background(Color.black.opacity(0.82))
         .tint(MatrixTerminalTheme.green)
         .foregroundStyle(MatrixTerminalTheme.whiteGreen)
+    }
+
+    /// Aura_Vault/Aura's Neo Protocol history and the user's own GitHub repository. Pushing sends
+    /// data off this Mac, so it always asks first, naming the repository and what goes (R2).
+    @ViewBuilder private var historySection: some View {
+        if let history = store.history, history.initialized {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Neo history: \(history.count) commit\(history.count == 1 ? "" : "s") in Aura_Vault/Aura",
+                      systemImage: "clock.arrow.circlepath")
+                    .font(.caption.weight(.semibold))
+                ForEach(history.commits.prefix(3)) { commit in
+                    Text("\(commit.sha) \(commit.subject)").font(.caption2.monospaced()).lineLimit(1)
+                }
+                if let remote = history.remote {
+                    Text("Your GitHub repository: \(remote)").font(.caption2).textSelection(.enabled)
+                    Button(history.unpushed == 0 ? "Up to date on GitHub" : "Push \(history.unpushed) to GitHub…") {
+                        confirmPush = true
+                    }
+                    .disabled(store.busy || history.unpushed == 0)
+                    .confirmationDialog("Push to GitHub?", isPresented: $confirmPush, titleVisibility: .visible) {
+                        Button("Push") { Task { await store.pushHistory() } }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("This sends the files in Aura_Vault/Aura and \(history.unpushed) commit\(history.unpushed == 1 ? "" : "s") of their history to \(remote), using this Mac's GitHub sign-in. Aura never force-pushes.")
+                    }
+                } else {
+                    Text("Create an empty repository on GitHub for this history (not Aura's own repository), then paste its URL.")
+                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Link("Create a repository on GitHub", destination: URL(string: "https://github.com/new")!)
+                        .font(.caption2)
+                    HStack {
+                        TextField("https://github.com/you/aura-vault", text: $githubURL).textFieldStyle(.roundedBorder)
+                        Button("Connect") {
+                            Task { if await store.connectGitHub(githubURL) { githubURL = "" } }
+                        }
+                        .disabled(store.busy || githubURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+        }
     }
 
     /// Changes from an ended Neo session. Each defaults to Deny; nothing reaches the Vault until

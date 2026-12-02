@@ -83,6 +83,28 @@ public struct HOLOverview: Codable, Sendable, Equatable {
     }
 }
 
+/// Aura_Vault/Aura's local git history and the user's own GitHub repository, if connected.
+public struct HOLHistory: Codable, Sendable, Equatable {
+    public struct Commit: Codable, Sendable, Equatable, Identifiable {
+        public let sha: String
+        public let subject: String
+        public let date: String
+        public var id: String { sha }
+        public init(sha: String, subject: String, date: String) { self.sha = sha; self.subject = subject; self.date = date }
+    }
+
+    public let initialized: Bool
+    public let commits: [Commit]
+    public let count: Int
+    public let remote: String?
+    public let unpushed: Int
+
+    public init(initialized: Bool, commits: [Commit], count: Int, remote: String?, unpushed: Int) {
+        self.initialized = initialized; self.commits = commits; self.count = count
+        self.remote = remote; self.unpushed = unpushed
+    }
+}
+
 public struct HOLVaultSnapshot: Codable, Sendable, Equatable {
     public let files: Int
     public let bytes: Int
@@ -526,6 +548,8 @@ public enum HOLCoherence: String, Sendable, Equatable {
 @Observable
 public final class HOLStore {
     public private(set) var overview: HOLOverview?
+    /// Aura_Vault/Aura's Neo Protocol history (refreshed with the overview).
+    public private(set) var history: HOLHistory?
     public private(set) var catalog: ModelCatalog?
     public var selectedModel = ModelChoice(provider: "ollama", model: "")
     /// The currently selected approved declarative HOL session. Empty means no eligible session
@@ -624,6 +648,7 @@ public final class HOLStore {
             guard generation == refreshGeneration else { return }
             self.overview = overview
             self.catalog = overview.catalog
+            history = try? await transport.holHistory()
             syncSelectedSession(with: overview.sessions)
             if selectedModel.model.isEmpty { selectedModel = overview.defaults.model }
             if let saved = overview.defaults.effort { effort = saved }
@@ -779,6 +804,36 @@ public final class HOLStore {
             lastError = FriendlyMessage.describe(error)
             return false
         }
+    }
+
+    /// Connects the user's own GitHub repository (never the one Aura is developed in; the server checks).
+    @discardableResult
+    public func connectGitHub(_ url: String) async -> Bool {
+        guard let transport = transport() else { return false }
+        busy = true
+        defer { busy = false }
+        do {
+            history = try await transport.setHOLRemote(url.trimmingCharacters(in: .whitespacesAndNewlines))
+            appendOutput(["Connected your GitHub repository for Aura_Vault/Aura's history."])
+            lastError = nil
+            return true
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            return false
+        }
+    }
+
+    /// Pushes the history after the user confirmed what is sent and where (R2).
+    public func pushHistory() async {
+        guard let transport = transport() else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let before = history?.unpushed ?? 0
+            history = try await transport.pushHOLHistory()
+            appendOutput(["Pushed \(before) commit\(before == 1 ? "" : "s") of Aura_Vault/Aura to \(history?.remote ?? "GitHub")."])
+            lastError = nil
+        } catch { lastError = FriendlyMessage.describe(error) }
     }
 
     /// Applies the user's per-file decisions for an ended Neo session's kept changes.

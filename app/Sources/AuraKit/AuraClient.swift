@@ -122,6 +122,9 @@ public protocol AuraTransport: Sendable {
     func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult
     func decideHOLChanges(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult
     func decideKeptHOL(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult
+    func holHistory() async throws -> HOLHistory
+    func setHOLRemote(_ url: String) async throws -> HOLHistory
+    func pushHOLHistory() async throws -> HOLHistory
     func discardKeptHOL(_ id: String) async throws
     func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState
 }
@@ -225,6 +228,9 @@ extension AuraTransport {
     public func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func decideHOLChanges(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func decideKeptHOL(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
+    public func holHistory() async throws -> HOLHistory { throw AuraClientError.badResponse }
+    public func setHOLRemote(_ url: String) async throws -> HOLHistory { throw AuraClientError.badResponse }
+    public func pushHOLHistory() async throws -> HOLHistory { throw AuraClientError.badResponse }
     public func discardKeptHOL(_ id: String) async throws { throw AuraClientError.badResponse }
     public func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState { throw AuraClientError.badResponse }
 }
@@ -438,6 +444,18 @@ public final class AuraClient: AuraTransport {
 
     public func discardKeptHOL(_ id: String) async throws {
         _ = try await send(request("/v1/hol/kept/\(id)/discard", body: [String: String]()))
+    }
+
+    public func holHistory() async throws -> HOLHistory {
+        try Self.decoder.decode(HOLHistory.self, from: await send(request("/v1/hol/history")))
+    }
+
+    public func setHOLRemote(_ url: String) async throws -> HOLHistory {
+        try Self.decoder.decode(HOLHistory.self, from: await send(request("/v1/hol/history/remote", body: ["url": url])))
+    }
+
+    public func pushHOLHistory() async throws -> HOLHistory {
+        try Self.decoder.decode(HOLHistory.self, from: await send(request("/v1/hol/history/push", body: [String: String]())))
     }
 
     public func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState {

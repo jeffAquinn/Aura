@@ -156,8 +156,11 @@ requires a reviewed change to the executable Neo contract and its tests.
 - `Aura_Vault/Aura` is a local git repository (`src/aura/vault_git.py`), set up at the first Neo
   launch with maximum compression and build output ignored. Each set of allowed changes under
   `Aura/` is one commit named after Trinity's handoff goal, with the session, engine, files and
-  verdicts in the body. Savepoints leave `.git` out, and restores keep it and add a commit. Nothing
-  is pushed.
+  verdicts in the body. Savepoints leave `.git` out, and restores keep it and add a commit.
+- The user can connect a GitHub repository they created for this history (HOL Phase 7) and push to
+  it. Aura refuses the repository it is developed in (read from the source checkout's remotes),
+  never force-pushes, runs git without hooks, and uses the Mac's own git sign-in. Pushing sends data
+  off the Mac, so the app's confirmation names the repository and what is sent first (R2).
 - Trinity's Codex and Claude Code turns also join Aura's conversation, so ChatView keeps them.
 - `Neo_Logs` and `.git` are never copied into a Developer workspace.
 

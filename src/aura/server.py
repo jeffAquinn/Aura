@@ -53,6 +53,7 @@ from aura.masking import PATTERNS_ONLY, Masker
 from aura.config import Settings
 from aura.persona import TRINITY_PERSONA
 from aura.trinity_agent import TrinityAgent, TrinityError
+from aura.vault_git import RepoError, VaultRepo, github_name
 from aura.model_routing import (
     LOCAL_HOSTS, LOCAL_PROVIDERS, ROLES, ModelChoice, ModelRouting, Provider, SleepMode, infer_role,
     local_root,
@@ -1125,6 +1126,10 @@ class HolCommandIn(BaseModel):
 class HolMessageIn(BaseModel):
     message: str = Field(min_length=1, max_length=8_000)
     staged_path: str | None = Field(default=None, max_length=4_096)
+
+
+class HolRemoteIn(BaseModel):
+    url: str = Field(min_length=1, max_length=300)
 
 
 class HolDecisionIn(BaseModel):
@@ -2244,6 +2249,39 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             result = hol_agent.decide(terminal_id, body.allowed)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
+            return _error(409, str(e))
+
+    # ── Aura_Vault/Aura's history and the user's own GitHub repository (the user acting directly) ──
+    def history_repo() -> VaultRepo:
+        return VaultRepo(aura.settings.project_sandbox_dir, aura.toolbox.audit)
+
+    def source_repositories() -> set[str]:
+        """The repositories Aura itself is developed in: never a push target for the Vault's history."""
+        try:
+            out = subprocess.run(["git", "-C", str(aura.settings.project_dir), "remote", "-v"],
+                                 capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        return {name for line in out.splitlines() if len(line.split()) >= 2
+                and (name := github_name(line.split()[1])) is not None}
+
+    @app.get("/v1/hol/history")
+    def hol_history() -> dict:
+        return history_repo().status()
+
+    @app.post("/v1/hol/history/remote")
+    def hol_history_remote(body: HolRemoteIn) -> Response:
+        try:
+            return JSONResponse(history_repo().set_remote(body.url, source_repositories()))
+        except RepoError as e:
+            return _error(409, str(e))
+
+    @app.post("/v1/hol/history/push")
+    def hol_history_push() -> Response:
+        # The app's confirmation names the repository and what is sent before this runs (R2).
+        try:
+            return JSONResponse(history_repo().push())
+        except RepoError as e:
             return _error(409, str(e))
 
     @app.post("/v1/hol/kept/{session_id}/decide")

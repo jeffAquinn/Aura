@@ -53,6 +53,22 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         return HOLMessageResult(output: ["Updated 'Aura/answer.txt'"], changes: [])
     }
     func discardKeptHOL(_ id: String) async throws { discarded.append(id) }
+    var remotes: [String] = []
+    var pushes = 0
+    var historyState = HOLHistory(initialized: true, commits: [.init(sha: "abc1234", subject: "neo: say hello", date: "")],
+                                  count: 2, remote: nil, unpushed: 2)
+    func holHistory() async throws -> HOLHistory { historyState }
+    func setHOLRemote(_ url: String) async throws -> HOLHistory {
+        remotes.append(url)
+        historyState = HOLHistory(initialized: true, commits: historyState.commits, count: 2, remote: url, unpushed: 2)
+        return historyState
+    }
+    func pushHOLHistory() async throws -> HOLHistory {
+        pushes += 1
+        historyState = HOLHistory(initialized: true, commits: historyState.commits, count: 2,
+                                  remote: historyState.remote, unpushed: 0)
+        return historyState
+    }
 }
 
 private final class OutOfOrderHOLTransport: AuraTransport, @unchecked Sendable {
@@ -176,6 +192,19 @@ struct HOLStoreTests {
         #expect(text.contains("412 files"))
         #expect(text.contains("Anthropic or OpenAI"))
         #expect(text.contains("allow each one"))
+    }
+
+    @Test func historyIsLoadedConnectedAndPushedOnlyWhenAsked() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        let store = HOLStore { transport }
+        await store.refresh()
+        #expect(store.history?.commits.first?.subject == "neo: say hello")
+        #expect(transport.pushes == 0)
+
+        #expect(await store.connectGitHub("  https://github.com/me/aura-vault  "))
+        #expect(transport.remotes == ["https://github.com/me/aura-vault"])
+        await store.pushHistory()
+        #expect(transport.pushes == 1 && store.history?.unpushed == 0)
     }
 
     @Test func keptChangesAreDecidedOrDiscardedThroughTheServer() async {
