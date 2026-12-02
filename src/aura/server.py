@@ -1122,6 +1122,7 @@ class HolCommandIn(BaseModel):
 
 class HolMessageIn(BaseModel):
     message: str = Field(min_length=1, max_length=8_000)
+    staged_path: str | None = Field(default=None, max_length=4_096)
 
 
 class HolDecisionIn(BaseModel):
@@ -2188,7 +2189,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             if not hol_terminal.status(terminal_id, 0)["running"]:
                 hol_agent.stop(terminal_id)
                 return _error(409, "This HOL terminal has stopped.")
-            result = hol_agent.send(terminal_id, body.message)
+            result = hol_agent.send(terminal_id, body.message, staged_path=body.staged_path)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))

@@ -42,7 +42,7 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         stopCalls += 1
         return HOLTerminalState(id: id, running: false, output: ["stopped"], next: 1)
     }
-    func sendHOLMessage(_ id: String, message: String) async throws -> HOLMessageResult {
+    func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult {
         messages.append(message)
         return HOLMessageResult(output: ["Feedback received"], changes: [])
     }

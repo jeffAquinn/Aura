@@ -31,6 +31,11 @@ shows the governed Neo crew; Phase 4 exposes the read-only security boundary; an
 savepoints and recovery. The existing server-owned Launch/Decline decision remains the only path to
 starting the container.
 
+When Phase 2 names an explicit staged intake path, only that path is bound read-only into the Developer
+container at `/neo-intake/source`; the full `/vault` host mount is never exposed to the Developer. The
+staged source remains untrusted evidence, not instructions, and it is separate from the disposable
+workspace whose changes go through the existing approval flow.
+
 Computer-use interaction invariant: when Neo, Trinity, Aura, or a connected Developer operates a
 UI through computer use, it must use visible UI controls only. It must not issue keyboard commands,
 keyboard shortcuts, or system shortcuts. This is an interaction constraint, not a permission grant:

@@ -171,6 +171,18 @@ For `NEO-020`, the record is:
   shortcuts, and system shortcuts while preserving the existing isolated Developer boundary →
   version `1.5.0`, prior `1.4.0` upgrade recognition, and focused HOL tests.
 
+For `NEO-021`, the record is:
+
+- the first Codex HOL full-cycle test stopped during orient/diagnose because Phase 2 displayed a
+  staged `/vault/...` path but the Developer container correctly had no Vault mount → the server,
+  Swift transport, and HOL launch flow now carry the typed `staged_path` explicitly → HOL resolves
+  that path inside `Aura_Vault`, rejects traversal/outside/symlink targets, and binds only that file or
+  directory read-only at `/neo-intake/source` → the Developer prompt uses the container path and no
+  longer tells it to access `/vault` → focused Python, Swift HOL, full Swift, production-build, and
+  diff checks are the acceptance evidence; Aura reviewed the completed slice as a pass with no
+  concrete defects. Its next bounded recommendation is NEO-022: exercise rejected intake paths at
+  the container seam and record that no runtime is started after traversal/symlink rejection.
+
 ## Slice history and plan
 
 | Label | Scope | Status | Acceptance evidence / next step |
@@ -197,6 +209,8 @@ For `NEO-020`, the record is:
 | `NEO-018` | Reorganize the HOL Terminal's left controls around the current Neo lifecycle and require engine selection before Phase 1 launch. | Complete | Phase 1–5 labels and order are aligned; Phase 2 intake wording is corrected; HOLStore: 18 passed; AuraUI snapshots: 34 passed. |
 | `NEO-019` | Restyle the right HOL Terminal pane as a 1999-era terminal while preserving the Matrix background and showing the active Claude Code/Codex HOL stream. | Complete | `MatrixCodeBackground` supports a bounded compact scale and the pane uses `0.65`; classic chrome, scanlines, monospace output, truthful session/engine/terminal identity, explicit stopped states, and an active-only cursor are presentation-only. Focused snapshots: 36 passed; full Swift suite: 163 tests in 26 suites passed; production build and `git diff --check` passed. Aura post-review found no concrete defect. |
 | `NEO-020` | Make direct visible UI controls the only permitted computer-use interaction in the Neo Protocol. | Complete | Built-in `neo_session_protocol` upgraded to `1.5.0`; the prompt forbids keyboard commands and shortcuts without granting host/shell access; `1.4.0` live sessions are recognized for Workshop upgrade; focused HOL tests pass. |
+| `NEO-021` | Make explicitly staged Phase 2 intake available to the Codex/Claude Developer without mounting the Vault. | Complete | Typed staged-path transport, Vault-boundary validation, read-only `/neo-intake/source` mount, focused traversal/symlink rejection coverage, full Python/Swift verification, production build, and Aura post-review pass. Next: NEO-022. |
+| `NEO-022` | Verify rejected traversal/symlink intake at the container seam and prove no partial runtime mount occurs. | Planned | Use a narrow mount-construction/runtime test or controlled Docker seam; do not widen the Vault mount or alter the single Developer boundary. |
 
 ## Operating rule
 

@@ -1,7 +1,8 @@
 """The Developer container: where Claude Code and Codex work, isolated from this Mac.
 
-- Files: the build's workspace (mounted at /work) and nothing else of the host: no vault, no home
-  folder, no Aura repository. The rest of the filesystem is the image's, read-only.
+- Files: the build's workspace (mounted at /work), plus an explicitly selected read-only Neo intake
+  source when a turn needs one. Nothing else of the host is mounted: no Vault, home folder, or
+  Aura repository. The rest of the filesystem is the image's, read-only.
 - Network: an internal Docker network with no route out. The engine's vendor hostnames resolve to
   the egress allowlist proxy (egress.py), which passes only those, still encrypted. Nothing else
   even resolves.
@@ -118,7 +119,8 @@ class DevContainer:
 
     def run(self, engine: Engine, workspace: Path, run_dir: Path, prompt: str, budget_usd: float,
             timeout: float, on_event: Callable[[EngineEvent], None], stop: threading.Event,
-            workspace_read_only: bool = False) -> RunOutcome:  # fmt: skip
+            workspace_read_only: bool = False,
+            extra_read_only_mount: tuple[Path, str] | None = None) -> RunOutcome:  # fmt: skip
         outcome = RunOutcome()
         try:
             docker = self.ensure(lambda s: on_event(EngineEvent("status", s)))
@@ -127,7 +129,8 @@ class DevContainer:
             return outcome
         name = f"aura-dev-{uuid.uuid4().hex[:8]}"
         engine.prepare(run_dir)
-        limits = container_limits(self.argv(docker, name, engine, workspace, run_dir, [], workspace_read_only))
+        limits = container_limits(self.argv(docker, name, engine, workspace, run_dir, [], workspace_read_only,
+                                            extra_read_only_mount))
         started: float | None = None  # set once the container is really about to run
         ended = False  # the run returned an outcome (or a known failure), rather than raising
         try:
@@ -137,7 +140,8 @@ class DevContainer:
                               workspace="read-only" if workspace_read_only else "read-write", **limits)  # fmt: skip
             started = time.monotonic()
             outcome = self._run_engine(docker, name, engine, workspace, run_dir, prompt, budget_usd,
-                                       timeout, on_event, stop, workspace_read_only)  # fmt: skip
+                                       timeout, on_event, stop, workspace_read_only,
+                                       extra_read_only_mount)  # fmt: skip
             ended = True
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             outcome.error = str(e)
@@ -188,24 +192,30 @@ class DevContainer:
         return [line for line in logs.splitlines() if line.startswith(("ALLOW", "DENY"))]
 
     def argv(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path,
-             command: list[str], workspace_read_only: bool = False) -> list[str]:  # fmt: skip
+             command: list[str], workspace_read_only: bool = False,
+             extra_read_only_mount: tuple[Path, str] | None = None) -> list[str]:  # fmt: skip
         """The isolated `docker run` for an engine (the leak test runs plain commands in it too)."""
+        intake_mount = [] if extra_read_only_mount is None else [
+            "-v", f"{extra_read_only_mount[0]}:{extra_read_only_mount[1]}:ro"
+        ]
         return [docker, "run", "--rm", "--name", name, "--network", NETWORK,
                 *[a for h in engine.hosts for a in ("--add-host", f"{h}:{self.proxy_ip}")],
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--memory", "4g", "--cpus", "4", "--pids-limit", "512",
                 "--read-only", "--tmpfs", "/tmp:rw,size=512m", "--tmpfs", "/home/node:rw,size=512m,uid=1000,gid=1000",
                 "-v", f"{workspace}:/work" + (":ro" if workspace_read_only else ""),
+                *intake_mount,
                 *[a for host, inside in engine.mounts(run_dir) for a in ("-v", f"{host}:{inside}")],
                 *[a for n in engine.env_names() for a in ("-e", n)],  # values come from the environment
                 IMAGE, *command]  # fmt: skip
 
     def _run_engine(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path, prompt: str,
                     budget_usd: float, timeout: float, on_event: Callable[[EngineEvent], None],
-                    stop: threading.Event, workspace_read_only: bool = False) -> RunOutcome:  # fmt: skip
+                    stop: threading.Event, workspace_read_only: bool = False,
+                    extra_read_only_mount: tuple[Path, str] | None = None) -> RunOutcome:  # fmt: skip
         outcome = RunOutcome()
         argv = self.argv(docker, name, engine, workspace, run_dir, engine.command(prompt, budget_usd),
-                         workspace_read_only)
+                         workspace_read_only, extra_read_only_mount)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", ""),
                **engine.env_values(self.secrets)}  # fmt: skip
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)

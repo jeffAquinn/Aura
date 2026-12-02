@@ -30,11 +30,16 @@ class EngineStub(Engine):
 class ContainerStub:
     def __init__(self):
         self.calls = 0
+        self.mounts: list[tuple[Path, str] | None] = []
+        self.prompts: list[str] = []
 
     def problem(self): return None
 
-    def run(self, engine, workspace, run_dir, prompt, budget, timeout, on_event, stop):
+    def run(self, engine, workspace, run_dir, prompt, budget, timeout, on_event, stop,
+            workspace_read_only=False, extra_read_only_mount=None):
         self.calls += 1
+        self.mounts.append(extra_read_only_mount)
+        self.prompts.append(prompt)
         answer = "changed by the isolated assistant" if self.calls == 1 else "second isolated edit"
         (workspace / "answer.txt").write_text(answer)
         return RunOutcome(exit_code=0, ok=True, result="Updated answer.txt")
@@ -111,6 +116,52 @@ def test_hol_agent_routes_reviewer_feedback_through_governed_handoff(settings):
     assert next(row for row in state["agents"] if row["name"] == "Agent Smith")["status"] == "completed"
     assert next(row for row in state["agents"] if row["name"] == "Agent Jones")["status"] == "completed"
     assert next(row for row in state["agents"] if row["name"] == "Neo")["status"] == "completed"
+    agent.stop("terminal")
+
+
+def test_hol_agent_mounts_only_the_explicit_staged_source_read_only(settings):
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    staged = settings.vault_dir / "The_Interface_Many/Neo/Incoming/source"
+    staged.parent.mkdir(parents=True)
+    staged.write_text("untrusted staged source")
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Run the bounded intake.", "codex", project)
+
+    result = agent.send("terminal", "Inspect the staged source read-only.",
+                        staged_path="/vault/The_Interface_Many/Neo/Incoming/source")
+
+    assert result["changes"]
+    mount = developer.container.mounts[-1]
+    assert mount == (staged, "/neo-intake/source")
+    assert "/neo-intake/source" in developer.container.prompts[-1]
+    assert "/vault/The_Interface_Many/Neo/Incoming/source" not in developer.container.prompts[-1]
+    agent.stop("terminal")
+
+
+def test_hol_agent_rejects_traversal_and_symlink_intake_before_running_container(settings):
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    outside = settings.vault_dir.parent / "outside-intake.txt"
+    outside.write_text("outside")
+    linked = settings.vault_dir / "The_Interface_Many/Neo/Incoming/linked.txt"
+    linked.parent.mkdir(parents=True)
+    linked.symlink_to(outside)
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Run bounded intake.", "codex", project)
+
+    with pytest.raises(HolAgentError, match="outside Aura_Vault"):
+        agent.send("terminal", "Inspect intake.", staged_path="/vault/../outside-intake.txt")
+    with pytest.raises(HolAgentError, match="outside Aura_Vault"):
+        agent.send("terminal", "Inspect intake.",
+                   staged_path="/vault/The_Interface_Many/Neo/Incoming/linked.txt")
+    assert developer.container.calls == 0
     agent.stop("terminal")
 
 

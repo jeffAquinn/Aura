@@ -698,12 +698,12 @@ public final class HOLStore {
         } catch { lastError = FriendlyMessage.describe(error) }
     }
 
-    public func sendMessage(_ message: String) async {
+    public func sendMessage(_ message: String, stagedPath: String? = nil) async {
         guard let transport = transport(), let terminal, activeEngine != nil else { return }
         busy = true
         defer { busy = false }
         do {
-            let result = try await transport.sendHOLMessage(terminal.id, message: message)
+            let result = try await transport.sendHOLMessage(terminal.id, message: message, stagedPath: stagedPath)
             appendOutput(result.output)
             pendingChanges = result.changes
             publishNeo(result.neo ?? neo)
@@ -728,7 +728,7 @@ public final class HOLStore {
         busy = true
         defer { busy = false }
         do {
-            let result = try await transport.sendHOLMessage(terminal.id, message: feedback.leadMessage)
+            let result = try await transport.sendHOLMessage(terminal.id, message: feedback.leadMessage, stagedPath: nil)
             reviewerFeedback.append(feedback)
             appendOutput(result.output)
             pendingChanges = result.changes

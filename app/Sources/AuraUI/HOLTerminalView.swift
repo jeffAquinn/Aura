@@ -829,7 +829,7 @@ public struct HOLTerminalView: View {
         adversarial evidence. Do not install code, write Knowledge or Wisdom notes, or modify the Aura project until
         the Reviewer, Security Governor, and Human approval gates are reached.
         """
-        Task { await store.sendMessage(message) }
+        Task { await store.sendMessage(message, stagedPath: staged.containerPath) }
     }
 
     private var changes: some View {
