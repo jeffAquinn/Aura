@@ -36,6 +36,13 @@ GENERATED = BUILD_OUTPUT
 # A task aimed at the whole Vault is for the user's content, not Aura's runtime machinery. A user
 # can still explicitly choose `Aura/` when they want a Developer to work on the project sandbox.
 SYSTEM_ROOTS = {"Aura", "Audit_Staging", "Audit_Temp", "Skills Inbox"}
+# A Neo (HOL) session snapshots the whole Vault, Aura's project included, minus what Aura owns or
+# guards: its audit staging, the Skills Inbox, the live skill registry (Workshop-only), the app's
+# conversation store, the Neo intake lane (mounted read-only on its own), and top-level dot-folders
+# such as `.aura-hol` savepoints. These paths are never copied, compared, or written back.
+HOL_EXCLUDED_ROOTS = {"Audit_Staging", "Audit_Temp", "Skills Inbox", "Chats", "Conversations"}
+HOL_EXCLUDED_PATHS = {"Aura/skills", "The_Interface_Many/Neo/Incoming"}
+PROFILES = ("task", "hol")
 TASK_LIMITS = (10, 20_000)  # characters
 
 
@@ -82,19 +89,30 @@ class Copy:
     files: dict[str, str]  # workspace-relative path -> sha256 at copy time
     folders: set[str]
     bytes: int
+    profile: str = "task"  # which paths _walk leaves out: "task" (Vault tasks) or "hol" (Neo sessions)
 
 
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _walk(root: Path) -> tuple[list[Path], list[Path]]:
+def _excluded(root: Path, folder: Path, name: str, profile: str) -> bool:
+    if profile == "hol":
+        if folder == root and (name in HOL_EXCLUDED_ROOTS or name.startswith(".")):
+            return True
+        return (folder / name).relative_to(root).as_posix() in HOL_EXCLUDED_PATHS
+    return folder == root and name in SYSTEM_ROOTS
+
+
+def _walk(root: Path, profile: str = "task") -> tuple[list[Path], list[Path]]:
     """Regular files and folders under root. Links are skipped, never followed."""
+    if profile not in PROFILES:
+        raise ValueError(f"unknown copy profile: {profile}")
     files, folders = [], []
     for dirpath, dirnames, filenames in os.walk(root):  # followlinks=False: a linked folder isn't entered
         base = Path(dirpath)
         for d in list(dirnames):
-            if (base / d).is_symlink() or d in GENERATED or (base == root and d in SYSTEM_ROOTS):
+            if (base / d).is_symlink() or d in GENERATED or _excluded(root, base, d, profile):
                 dirnames.remove(d)
             else:
                 folders.append(base / d)
@@ -163,7 +181,7 @@ def baseline_drift(vault: Vault, copy: Copy) -> list[str]:
         _, origin = source_folder(vault, copy.folder)
     except VaultTaskError as error:
         return [str(error)]
-    files, folders = _walk(origin)
+    files, folders = _walk(origin, copy.profile)
     current = {path.relative_to(origin).as_posix(): path for path in files}
     current_folders = {path.relative_to(origin).as_posix() for path in folders}
     changed = [rel for rel in sorted(set(copy.files) & set(current)) if _sha(current[rel]) != copy.files[rel]]
@@ -228,7 +246,7 @@ def _vault_path(copy: Copy, rel: str) -> str:
 def collect(vault: Vault, copy: Copy, work: Path) -> list[Change]:
     """What the Developer changed in the workspace, compared with what was copied."""
     _, origin = source_folder(vault, copy.folder)
-    files, folders = _walk(work)
+    files, folders = _walk(work, copy.profile)
     now = {f.relative_to(work).as_posix(): f for f in files}
     changes: list[Change] = []
     for rel, f in now.items():

@@ -9,6 +9,14 @@ public enum NeoSessionLaunchDecision: String, Codable, Sendable, Equatable {
 public enum NeoSessionLaunchPrompt {
     public static let title = "Launch Neo Session?"
     public static let message = "Docker is required to prepare the Neo session. It provides the Vault-only execution boundary, disabled network, and isolated Developer path."
+    /// The Launch card's message with the R2 disclosure of what leaves this Mac.
+    public static func message(vault: HOLVaultSnapshot?) -> String {
+        let size = vault.map { "\($0.files) files, \(ByteCountFormatter.string(fromByteCount: Int64($0.bytes), countStyle: .file))" }
+        return message + " Neo works on a copy of your Aura_Vault" + (size.map { " (\($0))" } ?? "")
+            + ", without Aura's own folders or the live skill registry. Claude Code or Codex may send what it reads"
+            + " to Anthropic or OpenAI. Changes reach the Vault only after you allow each one, and changes you"
+            + " haven't reviewed are kept after the session ends."
+    }
     public static let declineExplanation = "Neo Protocol stopped: Docker is required to prepare the Neo session inside the Vault-only execution boundary."
 }
 

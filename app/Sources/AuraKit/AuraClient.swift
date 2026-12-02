@@ -121,6 +121,8 @@ public protocol AuraTransport: Sendable {
     func sendHOLCommand(_ id: String, command: String) async throws -> HOLTerminalState
     func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult
     func decideHOLChanges(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult
+    func decideKeptHOL(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult
+    func discardKeptHOL(_ id: String) async throws
     func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState
 }
 
@@ -222,6 +224,8 @@ extension AuraTransport {
     public func sendHOLCommand(_ id: String, command: String) async throws -> HOLTerminalState { throw AuraClientError.badResponse }
     public func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func decideHOLChanges(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
+    public func decideKeptHOL(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
+    public func discardKeptHOL(_ id: String) async throws { throw AuraClientError.badResponse }
     public func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState { throw AuraClientError.badResponse }
 }
 
@@ -426,6 +430,14 @@ public final class AuraClient: AuraTransport {
 
     public func decideHOLChanges(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult {
         try Self.decoder.decode(HOLMessageResult.self, from: await send(request("/v1/hol/terminals/\(id)/decide", body: ["allowed": allowed])))
+    }
+
+    public func decideKeptHOL(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult {
+        try Self.decoder.decode(HOLMessageResult.self, from: await send(request("/v1/hol/kept/\(id)/decide", body: ["allowed": allowed])))
+    }
+
+    public func discardKeptHOL(_ id: String) async throws {
+        _ = try await send(request("/v1/hol/kept/\(id)/discard", body: [String: String]()))
     }
 
     public func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState {

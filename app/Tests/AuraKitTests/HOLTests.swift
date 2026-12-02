@@ -46,6 +46,13 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         messages.append(message)
         return HOLMessageResult(output: ["Feedback received"], changes: [])
     }
+    var keptDecisions: [(String, [Bool])] = []
+    var discarded: [String] = []
+    func decideKeptHOL(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult {
+        keptDecisions.append((id, allowed))
+        return HOLMessageResult(output: ["Updated 'Aura/answer.txt'"], changes: [])
+    }
+    func discardKeptHOL(_ id: String) async throws { discarded.append(id) }
 }
 
 private final class OutOfOrderHOLTransport: AuraTransport, @unchecked Sendable {
@@ -143,6 +150,42 @@ struct HOLStoreTests {
         #expect(store.selectedModel == expected.defaults.model && store.effort == "medium")
         #expect(store.selectedSession == expected.sessions[0].name)
         #expect(store.coherence == .complete && store.lastError == nil)
+    }
+
+    @Test func overviewDecodesTheVaultSnapshotAndKeptReviews() throws {
+        let json = #"""
+        {"snapshot": "\#(String(repeating: "a", count: 64))", "vault_project": "/vault/Aura", "sessions": [], "savepoints": [],
+         "defaults": {"model": {"provider": "ollama", "model": "gemma4:26b"}, "effort": "medium"},
+         "catalog": {"roles": {}, "role_labels": {}, "ollama_models": [], "anthropic_models": [], "anthropic_key_set": false,
+                     "coding_engine": "claude", "sleep_mode": {"enabled": false, "model": ""}},
+         "notice": "", "developers": [],
+         "vault_snapshot": {"files": 412, "bytes": 20971520, "within_limits": true},
+         "kept": [{"id": "h-1234abcd", "engine": "claude", "created": "2026-12-02T18:00:00+00:00",
+                   "changes": [{"path": "Aura/answer.txt", "kind": "modify", "description": "change 'Aura/answer.txt'",
+                                "added": 1, "removed": 1}]}]}
+        """#
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let decoded = try decoder.decode(HOLOverview.self, from: Data(json.utf8))
+        #expect(decoded.vaultSnapshot == HOLVaultSnapshot(files: 412, bytes: 20_971_520, withinLimits: true))
+        #expect(decoded.kept?.first?.changes.first?.path == "Aura/answer.txt")
+    }
+
+    @Test func launchCardDisclosesWhatLeavesThisMac() {
+        let text = NeoSessionLaunchPrompt.message(vault: HOLVaultSnapshot(files: 412, bytes: 20_971_520, withinLimits: true))
+        #expect(text.contains("412 files"))
+        #expect(text.contains("Anthropic or OpenAI"))
+        #expect(text.contains("allow each one"))
+    }
+
+    @Test func keptChangesAreDecidedOrDiscardedThroughTheServer() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        let store = HOLStore { transport }
+        await store.decideKept("h-1234abcd", allowed: [true, false])
+        await store.discardKept("h-5678efgh")
+        #expect(transport.keptDecisions.first?.0 == "h-1234abcd")
+        #expect(transport.keptDecisions.first?.1 == [true, false])
+        #expect(transport.discarded == ["h-5678efgh"])
     }
 
     @Test func startBuildsTypedNeoLaunchForSelectedDeveloper() async {

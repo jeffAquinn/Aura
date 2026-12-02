@@ -31,9 +31,10 @@ def test_trinity_is_the_governed_chatview_worker_and_neo_is_the_hol_diver():
     neo = ROLE_BY_NAME[HOL_DIVER_LEAD]
 
     assert len(ROLES) == 11
-    assert trinity.phase == "implement"
-    assert {"fullstack_implementer", "vault_integrity", "retro"} <= set(trinity.skills)
-    assert trinity.handoff_to == (HOL_DIVER_LEAD, "Agent Jones")
+    # 2026-12-02 (neo-team-v2): Trinity plans, reviews and routes; Neo implements.
+    assert trinity.phase == "specify" and neo.phase == "implement"
+    assert {"wayfinder", "to_tickets", "diff_scope_review", "retro"} <= set(trinity.skills)
+    assert trinity.handoff_to[0] == HOL_DIVER_LEAD
     assert trinity.control_surface == "chatview_projection"
     assert trinity.can_invoke_developer is False
     assert neo.can_invoke_developer is True
@@ -54,9 +55,9 @@ def test_trinity_persona_matches_the_governed_worker_contract():
     root = Path(__file__).resolve().parents[1]
     text = (root / "docs/neo-agents/trinity.md").read_text(encoding="utf-8")
 
-    assert "active governed worker" in text
-    assert "Principal Full-Stack Implementer / Lead Operator" in text
+    assert "active ChatView agent" in text
+    assert "Planner, Organizer, Reviewer and Reviser" in text
     assert "First mate of the Nebuchadnezzar" in text
-    assert "fullstack_implementer" in text
+    assert "to_tickets" in text and "Forward" in text
     assert "Developer" in text and "remains reachable only through Neo's governed HOL handoff" in text
     assert "descriptive persona only" not in text

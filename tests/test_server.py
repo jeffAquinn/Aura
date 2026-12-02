@@ -69,6 +69,21 @@ def server(settings, *script, loaded: bool | None = True):
     return client, aura, keeper
 
 
+def test_hol_overview_discloses_the_vault_snapshot_and_lists_kept_reviews(settings):
+    """R2: the Launch card can say how much of the Vault a Neo session copies to the engine."""
+    settings.project_sandbox_dir.mkdir(parents=True)
+    (settings.vault_dir / "Notes").mkdir()
+    (settings.vault_dir / "Notes" / "todo.md").write_text("- one")
+    client, _, _ = server(settings)
+
+    current = client.get("/v1/hol", headers=AUTH).json()
+
+    assert current["vault_snapshot"]["files"] >= 1 and current["vault_snapshot"]["within_limits"] is True
+    assert current["kept"] == []
+    assert post(client, "/v1/hol/kept/h-missing/decide", {"allowed": [True]}).status_code == 409
+    assert post(client, "/v1/hol/kept/h-missing/discard", {}).status_code == 409
+
+
 def test_hol_start_requires_a_current_snapshot_and_an_advertised_model(settings):
     """The server, not the native client, binds a HOL start to one availability snapshot."""
     settings.project_sandbox_dir.mkdir(parents=True)

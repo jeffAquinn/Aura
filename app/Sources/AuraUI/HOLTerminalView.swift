@@ -18,6 +18,7 @@ public struct HOLTerminalView: View {
     @State private var restoreOriginal = false
     @State private var restoreSavepoint: HOLSavepoint?
     @State private var showNeoLaunchPrompt = false
+    @State private var keptAllowed: [String: Bool] = [:]  // "<session>|<change>" -> allow; default Deny
     @State private var hasPresentedNeoLaunchPrompt = false
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
 
@@ -74,7 +75,7 @@ public struct HOLTerminalView: View {
             Button("Decline", role: .destructive) { Task { await store.declineLaunch() } }
             Button("Decide later", role: .cancel) {}
         } message: {
-            Text(NeoSessionLaunchPrompt.message)
+            Text(NeoSessionLaunchPrompt.message(vault: store.overview?.vaultSnapshot))
         }
         }
     }
@@ -146,6 +147,7 @@ public struct HOLTerminalView: View {
                 }
                 Text("Aura keeps the last three Vault Aura snapshots.")
                     .font(.caption).foregroundStyle(.secondary)
+                ForEach(store.overview?.kept ?? []) { review in keptReview(review) }
                 Button("Restore Original…", role: .destructive) { restoreOriginal = true }
                     .disabled(store.busy)
             }
@@ -158,6 +160,30 @@ public struct HOLTerminalView: View {
         .background(Color.black.opacity(0.82))
         .tint(MatrixTerminalTheme.green)
         .foregroundStyle(MatrixTerminalTheme.whiteGreen)
+    }
+
+    /// Changes from an ended Neo session. Each defaults to Deny; nothing reaches the Vault until
+    /// the user applies their decisions.
+    private func keptReview(_ review: HOLKeptReview) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Kept from an ended Neo session (\(review.changes.count) change\(review.changes.count == 1 ? "" : "s"))",
+                  systemImage: "tray.full.fill")
+                .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+            ForEach(review.changes) { change in
+                Toggle(isOn: Binding(get: { keptAllowed["\(review.id)|\(change.id)"] ?? false },
+                                     set: { keptAllowed["\(review.id)|\(change.id)"] = $0 })) {
+                    Text(change.description).font(.caption2.monospaced()).lineLimit(6)
+                }
+            }
+            HStack {
+                Button("Apply decisions") {
+                    let allowed = review.changes.map { keptAllowed["\(review.id)|\($0.id)"] ?? false }
+                    Task { await store.decideKept(review.id, allowed: allowed) }
+                }
+                Button("Discard", role: .destructive) { Task { await store.discardKept(review.id) } }
+            }
+            .disabled(store.busy)
+        }
     }
 
     private var neoSessionLaunch: some View {

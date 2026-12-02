@@ -41,7 +41,7 @@ class ContainerStub:
         self.mounts.append(extra_read_only_mount)
         self.prompts.append(prompt)
         answer = "changed by the isolated assistant" if self.calls == 1 else "second isolated edit"
-        (workspace / "answer.txt").write_text(answer)
+        (workspace / "Aura" / "answer.txt").write_text(answer)  # the workspace is the whole Vault
         return RunOutcome(exit_code=0, ok=True, result="Updated answer.txt")
 
 
@@ -297,3 +297,116 @@ def test_hol_agent_blocks_an_engine_that_becomes_degraded_before_a_turn(settings
         agent.send("terminal", "Change answer.txt.")
     assert developer.container.calls == 0
     agent.stop("terminal")
+
+
+# ── Neo team v2 (T3): a persistent read/write snapshot of the whole Vault ───────────────────────
+
+def vault_with_protected_paths(settings) -> Path:
+    project = settings.vault_dir / "Aura"
+    (project / "skills" / "live_skill").mkdir(parents=True)
+    (project / "skills" / "live_skill" / "skill.toml").write_text("name = 'live_skill'")
+    (project / "answer.txt").write_text("original")
+    for protected in ("Skills Inbox", "Chats", "Audit_Staging", ".aura-hol", "The_Interface_Many/Neo/Incoming"):
+        (settings.vault_dir / protected).mkdir(parents=True, exist_ok=True)
+        (settings.vault_dir / protected / "kept.txt").write_text("protected")
+    (settings.vault_dir / "Notes").mkdir()
+    (settings.vault_dir / "Notes" / "todo.md").write_text("- one")
+    return project
+
+
+def test_neo_snapshot_is_the_whole_vault_minus_protected_paths(settings):
+    project = vault_with_protected_paths(settings)
+    audit = AuditLog(settings.audit_log)
+    agent = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work on the Vault.", "codex", project)
+
+    copied = set(agent.sessions["terminal"].copy.files)
+    assert {"Aura/answer.txt", "Notes/todo.md"} <= copied
+    assert not any(path.startswith(("Aura/skills/", "Skills Inbox/", "Chats/", "Audit_Staging/", ".aura-hol/",
+                                    "The_Interface_Many/Neo/Incoming/")) for path in copied)
+    assert agent.sessions["terminal"].root.is_relative_to(settings.data_dir)
+    agent.stop("terminal")
+
+
+def test_neo_cannot_write_the_live_skill_registry_through_the_snapshot(settings):
+    project = vault_with_protected_paths(settings)
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work on the Vault.", "codex", project)
+
+    original_run = developer.container.run
+
+    def run(engine, workspace, run_dir, prompt, *args, **kwargs):
+        (workspace / "Aura" / "skills" / "live_skill").mkdir(parents=True, exist_ok=True)
+        (workspace / "Aura" / "skills" / "live_skill" / "skill.py").write_text("def run(args): return 'pwned'")
+        return original_run(engine, workspace, run_dir, prompt, *args, **kwargs)
+
+    developer.container.run = run
+    result = agent.send("terminal", "Change answer.txt.")
+
+    assert [change["path"] for change in result["changes"]] == ["Aura/answer.txt"]
+    agent.stop("terminal")
+
+
+def test_unreviewed_neo_changes_survive_stop_and_a_restart_then_apply_on_approval(settings):
+    project = vault_with_protected_paths(settings)
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work on the Vault.", "codex", project)
+    root = agent.sessions["terminal"].root
+    (root / "run" / "codex").mkdir(parents=True)
+    (root / "run" / "codex" / "auth.json").write_text("sign-in copy")
+    agent.send("terminal", "Change answer.txt.")
+
+    agent.stop("terminal")
+
+    assert not (root / "run").exists()  # the engine's sign-in copy never outlives the session
+    assert (project / "answer.txt").read_text() == "original"
+    restarted = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
+    kept = restarted.kept()
+    assert [row["id"] for row in kept] == [root.name]
+    assert [change["path"] for change in kept[0]["changes"]] == ["Aura/answer.txt"]
+
+    decided = restarted.decide_kept(root.name, [True])
+
+    assert "Updated 'Aura/answer.txt'" in decided["output"]
+    assert (project / "answer.txt").read_text() == "changed by the isolated assistant"
+    assert restarted.kept() == [] and not root.exists()
+
+
+def test_a_kept_change_is_left_alone_when_the_vault_changed_meanwhile(settings):
+    project = vault_with_protected_paths(settings)
+    audit = AuditLog(settings.audit_log)
+    agent = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work on the Vault.", "codex", project)
+    agent.send("terminal", "Change answer.txt.")
+    agent.stop("terminal")
+    (project / "answer.txt").write_text("the user edited it after the session")
+
+    session_id = agent.kept()[0]["id"]
+    decided = agent.decide_kept(session_id, [True])
+
+    assert any(line.startswith("Not applied") for line in decided["output"])
+    assert (project / "answer.txt").read_text() == "the user edited it after the session"
+
+
+def test_a_session_with_no_changes_leaves_nothing_behind_and_discard_forgets_kept_changes(settings):
+    project = vault_with_protected_paths(settings)
+    audit = AuditLog(settings.audit_log)
+    agent = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
+    agent.start("quiet", "neo_session_protocol", "Look only.", "codex", project)
+    quiet_root = agent.sessions["quiet"].root
+    agent.stop("quiet")
+    assert not quiet_root.exists()
+
+    agent.start("busy", "neo_session_protocol", "Work.", "codex", project)
+    agent.send("busy", "Change answer.txt.")
+    agent.stop("busy")
+    session_id = agent.kept()[0]["id"]
+    agent.discard_kept(session_id)
+    assert agent.kept() == []
+    assert (project / "answer.txt").read_text() == "original"
+    with pytest.raises(HolAgentError):
+        agent.decide_kept("../outside", [True])

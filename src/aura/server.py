@@ -1126,7 +1126,7 @@ class HolMessageIn(BaseModel):
 
 
 class HolDecisionIn(BaseModel):
-    allowed: list[bool] = Field(max_length=40)
+    allowed: list[bool] = Field(max_length=200)  # vault_tasks.MAX_CHANGES
 
 
 def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kokoro | None = None) -> FastAPI:
@@ -2106,6 +2106,9 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 names.append(choice["model"])
         overview["catalog"] = catalog
         overview["developers"] = hol_agent.engines()
+        # Not part of the start validator: the Vault's size and kept reviews change constantly.
+        overview["vault_snapshot"] = hol_agent.measure()
+        overview["kept"] = hol_agent.kept()
         # The validator protects only inputs that can change the validity of a session start.
         # Savepoints, the Vault path, notices, and Developer display/check metadata are deliberately
         # excluded so a harmless status change does not invalidate the user's explicit choice.
@@ -2210,6 +2213,21 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             result = hol_agent.decide(terminal_id, body.allowed)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
+            return _error(409, str(e))
+
+    @app.post("/v1/hol/kept/{session_id}/decide")
+    def decide_kept_hol(session_id: str, body: HolDecisionIn) -> Response:
+        try:
+            return JSONResponse(hol_agent.decide_kept(session_id, body.allowed))
+        except HolAgentError as e:
+            return _error(409, str(e))
+
+    @app.post("/v1/hol/kept/{session_id}/discard")
+    def discard_kept_hol(session_id: str) -> Response:
+        try:
+            hol_agent.discard_kept(session_id)
+            return JSONResponse({"ok": True})
+        except HolAgentError as e:
             return _error(409, str(e))
 
     @app.post("/v1/hol/terminals/{terminal_id}/stop")

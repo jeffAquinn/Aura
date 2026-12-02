@@ -1,5 +1,10 @@
 """Session-gated Developer conversations for the Human-Out-of-Loop terminal.
 
+A Neo session works on a read/write snapshot of the whole Aura_Vault (minus the paths
+``vault_tasks.HOL_EXCLUDED_*`` protects). The snapshot lives in Aura's Application Support folder:
+changes still awaiting the user's decision survive Stop and an app restart, and only allowed
+changes ever reach the Vault.
+
 The HOL shell is intentionally offline and credential-free.  Claude Code and Codex therefore
 never run in that shell: each message is executed by Aura's existing ``DevContainer``, whose
 vendor-only egress and ephemeral credential mounts are already the account-backed Developer
@@ -9,10 +14,12 @@ for explicit per-file decisions before anything reaches the Vault.
 
 from __future__ import annotations
 
+import json
 import shutil
 import threading
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from aura.audit import AuditLog
@@ -27,6 +34,8 @@ MAX_FILES = 10_000
 MAX_BYTES = 512 * 1024 * 1024
 MAX_TRANSCRIPT = 24_000
 MAX_MESSAGE = 8_000
+SESSIONS_FOLDER = "hol-sessions"  # under Aura's data folder; one folder per Neo session
+RECORD = "session.json"
 # Where the app stages Neo intake (NeoIntake.folderComponent); the only mountable source.
 NEO_INTAKE_FOLDER = "The_Interface_Many/Neo/Incoming"
 
@@ -49,6 +58,7 @@ class AgentSession:
     pending: list[vt.Change] = field(default_factory=list)
     staged_source: Path | None = None
     neo: NeoOrchestration = field(default_factory=NeoOrchestration)
+    created: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
     stop: threading.Event = field(default_factory=threading.Event, repr=False)
 
 
@@ -77,9 +87,9 @@ class HolAgent:
         project = project.resolve()
         if not project.is_dir() or not project.is_relative_to(self.vault.root):
             raise HolAgentError("The HOL project is unavailable or outside Aura_Vault.")
-        root = self.developer.settings.dev_dir / ("h-" + uuid.uuid4().hex[:8])
+        root = self.sessions_dir / ("h-" + uuid.uuid4().hex[:8])
         try:
-            work, copy = self._prepare(project, root / "work")
+            work, copy = self._prepare(self.vault.root.resolve(), root / "work")
         except Exception:
             shutil.rmtree(root, ignore_errors=True)
             raise
@@ -93,6 +103,7 @@ class HolAgent:
             else ("workspace_read", "workspace_write", "command_execution"),
         )
         session.primary_thread_id = primary.id
+        self._save_record(session)
         with self._lock:
             self.sessions[terminal_id] = session
         self.audit.record("hol_agent_started", terminal=terminal_id, skill=skill, engine=engine_name,
@@ -149,7 +160,7 @@ class HolAgent:
             # into Claude Code/Codex.  Keep this runtime check beside the actual engine call so a
             # future role-routing change cannot silently create another execution path.
             session.neo.assert_developer_dispatch(neo_task.assigned_agent)
-            outcome = self.developer.container.run(engine, session.work, session.root, task, 0.0,
+            outcome = self.developer.container.run(engine, session.work, self._run_dir(session), task, 0.0,
                                                    self.developer.timeout, on_event, session.stop,
                                                    extra_read_only_mount=intake_mount)
             if outcome.stopped or session.stop.is_set():
@@ -211,16 +222,104 @@ class HolAgent:
         work, copy = self._prepare(project, fresh)
         previous = session.work
         session.work, session.copy = work, copy
+        self._save_record(session)
         shutil.rmtree(previous, ignore_errors=True)
 
     def stop(self, terminal_id: str) -> None:
+        """End the container session. Changes still awaiting a decision are kept for later review."""
         with self._lock:
             session = self.sessions.pop(terminal_id, None)
         if session is None:
             return
         session.stop.set()
-        shutil.rmtree(session.root, ignore_errors=True)
-        self.audit.record("hol_agent_stopped", terminal=terminal_id, engine=session.engine)
+        # The engine's run files (a copy of a sign-in, for Codex) never outlive the session.
+        shutil.rmtree(self._run_dir(session), ignore_errors=True)
+        kept = bool(vt.collect(self.vault, session.copy, session.work))
+        if not kept:
+            shutil.rmtree(session.root, ignore_errors=True)
+        self.audit.record("hol_agent_stopped", terminal=terminal_id, engine=session.engine, kept_for_review=kept)
+
+    def measure(self) -> dict:
+        """What a Neo session would copy into the container (for the Launch card's R2 disclosure)."""
+        files, _ = vt._walk(self.vault.root.resolve(), "hol")
+        return {"files": len(files), "bytes": sum(path.stat().st_size for path in files),
+                "within_limits": len(files) <= MAX_FILES and sum(p.stat().st_size for p in files) <= MAX_BYTES}
+
+    # ── changes kept after a session ended ─────────────────────────────────────────────────────
+
+    @property
+    def sessions_dir(self) -> Path:
+        return self.developer.settings.data_dir / SESSIONS_FOLDER
+
+    @staticmethod
+    def _run_dir(session: AgentSession) -> Path:
+        return session.root / "run"
+
+    def _save_record(self, session: AgentSession) -> None:
+        record = {"id": session.root.name, "terminal": session.terminal_id, "engine": session.engine,
+                  "created": session.created, "work": session.work.name,
+                  "copy": {**asdict(session.copy), "folders": sorted(session.copy.folders)}}
+        tmp = session.root / (RECORD + ".tmp")
+        tmp.write_text(json.dumps(record), encoding="utf-8")
+        tmp.replace(session.root / RECORD)
+
+    def _load_kept(self, session_id: str) -> tuple[Path, vt.Copy, Path]:
+        if not session_id.startswith("h-") or "/" in session_id or session_id in self._live_ids():
+            raise HolAgentError("No such ended Neo session.")
+        root = self.sessions_dir / session_id
+        try:
+            record = json.loads((root / RECORD).read_text(encoding="utf-8"))
+            raw = record["copy"]
+            copy = vt.Copy(raw["folder"], dict(raw["files"]), set(raw["folders"]), int(raw["bytes"]),
+                           raw.get("profile", "hol"))
+            work = root / str(record["work"])
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            raise HolAgentError("No such ended Neo session.") from error
+        if copy.folder != "." or copy.profile != "hol" or work.parent != root or not work.is_dir():
+            raise HolAgentError("No such ended Neo session.")
+        return root, copy, work
+
+    def _live_ids(self) -> set[str]:
+        with self._lock:
+            return {session.root.name for session in self.sessions.values()}
+
+    def kept(self) -> list[dict]:
+        """Ended Neo sessions whose changes still await the user's decision, newest first."""
+        out = []
+        if not self.sessions_dir.is_dir():
+            return out
+        for root in sorted(self.sessions_dir.iterdir(), key=lambda p: p.name):
+            if not root.is_dir() or root.name in self._live_ids():
+                continue
+            try:
+                _, copy, work = self._load_kept(root.name)
+                record = json.loads((root / RECORD).read_text(encoding="utf-8"))
+            except (HolAgentError, OSError, ValueError):
+                continue
+            changes = vt.collect(self.vault, copy, work)
+            if changes:
+                out.append({"id": root.name, "engine": record.get("engine", ""), "created": record.get("created", ""),
+                            "changes": [self._change(change) for change in changes]})
+        return sorted(out, key=lambda row: row["created"], reverse=True)
+
+    def decide_kept(self, session_id: str, allowed: list[bool]) -> dict:
+        """Apply the user's per-file decisions for an ended session, then forget it."""
+        with self._lock:
+            root, copy, work = self._load_kept(session_id)
+            changes = vt.collect(self.vault, copy, work)
+            if len(allowed) != len(changes):
+                raise HolAgentError("Choose allow or deny for every kept file change.")
+            lines = vt.apply(self.vault, copy, work, changes, allowed)
+            shutil.rmtree(root, ignore_errors=True)
+        self.audit.record("hol_agent_kept_changes_decided", session=session_id, allowed=sum(allowed),
+                          denied=len(allowed) - sum(allowed))
+        return {"output": lines, "changes": []}
+
+    def discard_kept(self, session_id: str) -> None:
+        with self._lock:
+            root, _, _ = self._load_kept(session_id)
+            shutil.rmtree(root, ignore_errors=True)
+        self.audit.record("hol_agent_kept_changes_discarded", session=session_id)
 
     def stop_all(self) -> None:
         with self._lock:
@@ -262,14 +361,14 @@ class HolAgent:
         return source
 
     def _prepare(self, source: Path, work: Path) -> tuple[Path, vt.Copy]:
-        files, folders = vt._walk(source)
+        files, folders = vt._walk(source, "hol")
         size = sum(path.stat().st_size for path in files)
         if len(files) > MAX_FILES or size > MAX_BYTES:
-            raise HolAgentError(f"The approved HOL project is too large for a bounded Developer session "
+            raise HolAgentError(f"Aura_Vault is too large for a bounded Neo session "
                                 f"({len(files)} files, {size // (1024 * 1024)} MB; limit {MAX_FILES} files, "
                                 f"{MAX_BYTES // (1024 * 1024)} MB).")
         work.mkdir(parents=True, exist_ok=True)
-        copy = vt.Copy("Aura", {}, set(), 0)
+        copy = vt.Copy(".", {}, set(), 0, "hol")
         for folder in folders:
             rel = folder.relative_to(source)
             (work / rel).mkdir(parents=True, exist_ok=True)
@@ -293,7 +392,9 @@ class HolAgent:
             for role in ROLE_BY_NAME.values()
         )
         return ("You are the selected connected assistant in Aura's Human Out of the Loop session. "
-                "You are in a disposable copy of Aura_Vault/Aura and cannot access the host or source checkout. "
+                "You are in a copy of the user's whole Aura_Vault (Aura's own project is its Aura/ folder) and "
+                "cannot access the host or the source checkout. Aura's audit folders, Skills Inbox, conversation "
+                "store and live skill registry (Aura/skills) are not in this copy and cannot be changed from here. "
                 "Work only on the user's requested session. Any changed file will require their individual approval "
                 "before it can reach Aura_Vault. Do not use the network except the account transport provided by Aura.\n\n"
                 "Neo Protocol operating model: Neo is the HOL Terminal development lead and the only role that "

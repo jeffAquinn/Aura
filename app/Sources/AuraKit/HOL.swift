@@ -68,12 +68,39 @@ public struct HOLOverview: Codable, Sendable, Equatable {
     public let catalog: ModelCatalog
     public let notice: String
     public let developers: [HOLEngine]
+    /// What a Neo session copies into the container (the Launch card's R2 disclosure).
+    public let vaultSnapshot: HOLVaultSnapshot?
+    /// Ended Neo sessions whose changes still await a per-file decision.
+    public let kept: [HOLKeptReview]?
 
     public init(snapshot: String, vaultProject: String, sessions: [HOLSession], savepoints: [HOLSavepoint], defaults: HOLDefaults,
-                catalog: ModelCatalog, notice: String, developers: [HOLEngine] = []) {
+                catalog: ModelCatalog, notice: String, developers: [HOLEngine] = [],
+                vaultSnapshot: HOLVaultSnapshot? = nil, kept: [HOLKeptReview]? = nil) {
         self.snapshot = snapshot
         self.vaultProject = vaultProject; self.sessions = sessions; self.savepoints = savepoints
         self.defaults = defaults; self.catalog = catalog; self.notice = notice; self.developers = developers
+        self.vaultSnapshot = vaultSnapshot; self.kept = kept
+    }
+}
+
+public struct HOLVaultSnapshot: Codable, Sendable, Equatable {
+    public let files: Int
+    public let bytes: Int
+    public let withinLimits: Bool
+
+    public init(files: Int, bytes: Int, withinLimits: Bool) {
+        self.files = files; self.bytes = bytes; self.withinLimits = withinLimits
+    }
+}
+
+public struct HOLKeptReview: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let engine: String
+    public let created: String
+    public let changes: [HOLChange]
+
+    public init(id: String, engine: String, created: String, changes: [HOLChange]) {
+        self.id = id; self.engine = engine; self.created = created; self.changes = changes
     }
 }
 
@@ -739,6 +766,32 @@ public final class HOLStore {
             lastError = FriendlyMessage.describe(error)
             return false
         }
+    }
+
+    /// Applies the user's per-file decisions for an ended Neo session's kept changes.
+    public func decideKept(_ id: String, allowed: [Bool]) async {
+        guard let transport = transport() else { return }
+        busy = true
+        do {
+            let result = try await transport.decideKeptHOL(id, allowed: allowed)
+            appendOutput(result.output)
+            lastError = nil
+        } catch { lastError = FriendlyMessage.describe(error) }
+        busy = false
+        await refresh()
+    }
+
+    /// Forgets an ended Neo session's kept changes without touching the Vault.
+    public func discardKept(_ id: String) async {
+        guard let transport = transport() else { return }
+        busy = true
+        do {
+            try await transport.discardKeptHOL(id)
+            appendOutput(["Discarded the kept changes from an ended Neo session. The Vault is unchanged."])
+            lastError = nil
+        } catch { lastError = FriendlyMessage.describe(error) }
+        busy = false
+        await refresh()
     }
 
     public func decideChanges(_ allowed: [Bool]) async {
