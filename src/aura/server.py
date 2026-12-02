@@ -48,6 +48,7 @@ from aura.lifecycle import Lifecycle, Turn
 from aura.llama_server import LlamaServer, LocalModelError, gguf_models, keep_alive_seconds, llamacpp_models
 from aura.local_server import LocalModelServer
 from aura.mlx_server import MlxServerError, mlx_models
+from aura.omlx_memory import server_refusal_message
 from aura.omlx_server import OmlxServerError, omlx_models
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.config import Settings
@@ -885,7 +886,9 @@ def stream_turn(
             except Exception as e:
                 log.exception("turn failed: %s", e)  # the detail stays in server.log
                 state, error = "failed", f"{type(e).__name__}: {masker.mask(str(e))}"
-                if (selected_model is not None and selected_model.provider == "anthropic"
+                if isinstance(e, openai.APIError) and (refused := server_refusal_message(str(e))):
+                    yield out("error", {"message": refused})  # oMLX's memory guard: say so, and by how much
+                elif (selected_model is not None and selected_model.provider == "anthropic"
                         and cloud_availability is not None and is_cloud_capacity_refusal(e)):
                     retry = cloud_availability.record_capacity_refusal(selected_model, e)
                     minutes = max(1, round(retry / 60))

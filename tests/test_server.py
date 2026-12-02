@@ -545,3 +545,22 @@ def test_server_process_announces_port_serves_and_exits_with_its_parent(tmp_path
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+class OmlxOutOfMemory(ScriptedModel):
+    def _generate(self, *a, **kw):
+        text = ("oMLX prefill memory guard rejected this prompt: Prefill would require ~17.01 GB peak (current "
+                "16.69 GB + KV+SDPA 330.41 MB) but the prefill limit is 16.80 GB")
+        request = httpx.Request("POST", "http://127.0.0.1:8000/v1/chat/completions")
+        raise openai.BadRequestError(text, response=httpx.Response(400, request=request), body=None)
+
+
+def test_an_omlx_memory_refusal_says_why_instead_of_something_went_wrong(settings):
+    aura, _ = make_aura(settings)
+    aura2 = type(aura)(settings=aura.settings, model=OmlxOutOfMemory(), toolbox=aura.toolbox)
+    client = TestClient(create_app(aura2, TOKEN, FakeKeeper()), base_url="http://127.0.0.1")
+    evs = events(post(client, "/v1/chat", {"text": "Hi"}))
+    [error] = [data for kind, data in evs if kind == "error"]
+    assert error["message"].startswith("oMLX doesn't have enough free memory")
+    assert "short by about 0.21 GB" in error["message"]
+    assert client.get("/v1/health", headers=AUTH).json()["busy"] is False

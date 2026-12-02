@@ -8,6 +8,7 @@ that cannot fit is rejected before the model loop starts.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -131,3 +132,25 @@ def user_message(admission: OmlxAdmission, model: str) -> str:
         "Compact the conversation, close other apps, or choose a lighter model such as the "
         "Qwen3-Coder-30B-A3B-Instruct-3bit profile."
     )
+
+
+# oMLX's own memory guard has the last word (Aura's estimate above can pass a request it then
+# refuses). Its refusals, as worded by oMLX 0.8: (needed, allowed) in GB, in each form seen.
+_REFUSALS = (
+    r"require ~?([\d.]+) ?GB peak.*?prefill limit is ([\d.]+) ?GB",  # 400, before prefill
+    r"projected memory ([\d.]+) ?GB would exceed the dynamic memory ceiling ([\d.]+) ?GB",  # 507, at load
+    r"\(([\d.]+) ?GB\) does not fit under the dynamic memory ceiling \(([\d.]+) ?GB\)",  # 507, at load
+    r"process memory limit exceeded \(usage ([\d.]+) ?GB, abort threshold[^\d]*([\d.]+) ?GB",  # mid-run
+)
+
+
+def server_refusal_message(error: str) -> str | None:
+    """A plain explanation of oMLX refusing a request for memory, with how far short it was;
+    None for any other error."""
+    for pattern in _REFUSALS:
+        if found := re.search(pattern, error, re.DOTALL):
+            short = float(found[1]) - float(found[2])
+            gap = f" (short by about {short:.2f} GB)" if short > 0 else ""
+            return (f"oMLX doesn't have enough free memory for this model right now{gap}. Close other apps "
+                    "and try again, or switch to a smaller model.")
+    return None

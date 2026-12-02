@@ -69,3 +69,28 @@ def test_omlx_snapshot_uses_live_activity_and_prefill_safety_margin(monkeypatch)
     assert result.dynamic_limit_bytes == 18 * GiB - PREFILL_SAFETY_MARGIN_BYTES
     assert result.metal_cap_bytes == 20_480 * MiB
     assert result.pressure_level == "elevated"
+
+
+# oMLX's own guard has the last word; these are its refusals as seen on 2026-11-30 and 2026-12-02.
+PREFILL_REFUSED = ("Error code: 400 - oMLX prefill memory guard rejected this prompt: Prefill would require ~17.01 GB peak "
+                   "(current 16.69 GB + KV+SDPA 330.41 MB) but the prefill limit is 16.80 GB (dynamic ceiling 17.32 GB "
+                   "- safety margin 532.05 MB). Close other apps to free RAM")
+LOAD_REFUSED = ("Error code: 507 - Cannot load gemma-4-26b-a4b-it-UD-MLX-4bit: projected memory 16.68GB would exceed "
+                "the dynamic memory ceiling 16.62GB (current: 952.69MB, model: 15.75GB). Close other apps")
+DOES_NOT_FIT = ("Error code: 507 - Model 'gemma-4-26b-a4b-it-UD-MLX-4bit' (15.75GB) does not fit under the dynamic "
+                "memory ceiling (15.36GB). Close other apps to free RAM")
+ABORTED = ("Request aborted: process memory limit exceeded (usage 17.0 GB, abort threshold (hard watermark) 16.6 GB, "
+           "dynamic ceiling 16.9 GB). Close other apps to free RAM")
+
+
+def test_omlx_memory_refusals_become_a_plain_explanation_with_the_shortfall():
+    from aura.omlx_memory import server_refusal_message
+
+    assert "short by about 0.21 GB" in server_refusal_message(PREFILL_REFUSED)
+    assert "short by about 0.06 GB" in server_refusal_message(LOAD_REFUSED)
+    assert "short by about 0.39 GB" in server_refusal_message(DOES_NOT_FIT)
+    assert "short by about 0.40 GB" in server_refusal_message(ABORTED)
+    message = server_refusal_message(PREFILL_REFUSED)
+    assert message.startswith("oMLX doesn't have enough free memory")
+    assert "Close other apps and try again" in message and "smaller model" in message
+    assert server_refusal_message("Error code: 400 - model not found") is None
