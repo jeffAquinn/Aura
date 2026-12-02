@@ -28,7 +28,7 @@ from aura.developer.engines import ClaudeCodeWithCrew, Engine, EngineEvent
 from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
 from aura.neo_log import ENGINES, NeoLog
-from aura.neo_workflow import WorkflowLedger
+from aura.neo_workflow import WorkflowLedger, stage_labels
 from aura.vault_git import VaultRepo
 from aura.neo_agents import (CREW, HOL_DIVER_LEAD, VERDICT, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
                              SHARED_MANDATE, crew_agents, crew_skill_files, crew_slug, stage_names,
@@ -111,7 +111,10 @@ class HolAgent:
             else ("workspace_read", "workspace_write", "command_execution"),
         )
         session.primary_thread_id = primary.id
-        session.ledger = WorkflowLedger(root / "workflow.json", root.name, self.masker)
+        # Neo_Logs gets each saved ticket, move and piece of evidence (W3).
+        session.ledger = WorkflowLedger(root / "workflow.json", root.name, self.masker,
+                                        listener=lambda event, row: self.log.record(root.name, session.created,
+                                                                                    event, **row))
         self._save_record(session)
         with self._lock:
             self.sessions[terminal_id] = session
@@ -268,6 +271,9 @@ class HolAgent:
         state = session.neo.state()
         if session.ledger is not None:
             state["workflow"] = session.ledger.state()  # the same record that is saved (A2)
+            # Display names from WORKFLOW_STAGES (W3), as pairs: the app's snake-case decoder would
+            # rename dictionary keys such as check_first.
+            state["workflow_labels"] = [{"key": key, "name": name} for key, name in stage_labels().items()]
         return state
 
     def _refresh_workspace(self, session: AgentSession) -> None:

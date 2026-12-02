@@ -552,3 +552,23 @@ def test_each_neo_session_keeps_its_workflow_record_where_the_terminal_reads_it(
     saved = json.loads((session.root / "workflow.json").read_text())
     assert saved == workflow
     agent.stop("terminal")
+
+
+def test_the_workflow_record_reaches_neo_logs_and_the_terminal_gets_stage_names(settings):
+    """W3: Neo_Logs gets the ledger's events; the terminal reads display names from WORKFLOW_STAGES."""
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    agent = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work.", "codex", project)
+    session = agent.sessions["terminal"]
+
+    session.ledger.advance("explore", "outcome confirmed", "Trinity")
+
+    events = agent.log.events(session.root.name, session.created)
+    move = next(e for e in events if e["event"] == "workflow_move")
+    assert (move["from_stage"], move["to_stage"], move["actor"]) == ("intake", "explore", "Trinity")
+    labels = {row["key"]: row["name"] for row in agent.neo_state("terminal")["workflow_labels"]}
+    assert labels["check_first"] == "Check first" and labels["tickets"] == "Tickets" and labels["passed"] == "Passed"
+    agent.stop("terminal")

@@ -334,6 +334,69 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     public let agents: [NeoAgentStatus]
     public let tasks: [NeoTaskStatusRow]
     public let events: [NeoEvent]
+    /// The development loop's saved record (W1b), shown by the HOL Terminal (W3). Nil before a
+    /// Neo session starts.
+    public var workflow: NeoWorkflowState? = nil
+    /// Stage display names generated from WORKFLOW_STAGES on the server.
+    public var workflowLabels: [NeoWorkflowLabel]? = nil
+
+    public func workflowLabel(_ key: String) -> String {
+        workflowLabels?.first { $0.key == key }?.name ?? key
+    }
+}
+
+public struct NeoWorkflowLabel: Codable, Sendable, Equatable {
+    public let key: String
+    public let name: String
+}
+
+/// One workflow's stage, tickets, moves and evidence: the same record the server saves
+/// (src/aura/neo_workflow.py). Read-only here; only the server moves a ticket.
+public struct NeoWorkflowState: Codable, Sendable, Equatable {
+    public let id: String
+    public let stage: String
+    public let tickets: [NeoWorkflowTicket]
+    public let moves: [NeoWorkflowMove]
+    public let evidence: [NeoWorkflowEvidence]
+
+    public func latestEvidence(for ticket: String) -> NeoWorkflowEvidence? {
+        evidence.last { $0.ticket == ticket }
+    }
+}
+
+public struct NeoWorkflowTicket: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let title: String
+    public let check: String
+    public let scope: [String]
+    public let stage: String
+    public let override: String
+}
+
+public struct NeoWorkflowMove: Codable, Sendable, Equatable {
+    public let subject: String
+    public let fromStage: String
+    public let toStage: String
+    public let reason: String
+    public let actor: String
+    public let evidence: [String]
+    public let at: String
+}
+
+public struct NeoWorkflowEvidence: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let ticket: String
+    public let stage: String
+    public let kind: String
+    public let status: String
+    public let snapshot: String
+    public let check: String
+    public let command: String
+    public let cwd: String
+    public let output: String
+    public let actor: String
+    public let at: String
+    public let key: String
 }
 
 public struct HOLMessageResult: Codable, Sendable, Equatable {

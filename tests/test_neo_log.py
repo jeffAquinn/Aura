@@ -40,3 +40,23 @@ def test_neo_logs_never_enter_a_developer_workspace(tmp_path):
     for profile in ("hol", "task"):
         files, _ = vt._walk(tmp_path, profile)
         assert not any("Neo_Logs" in path.parts for path in files)
+
+
+def test_the_summary_shows_the_workflow_its_tickets_and_their_latest_evidence(tmp_path):
+    """W3: Neo_Logs gets the workflow record's events and summarizes them."""
+    log, created = NeoLog(tmp_path), "2026-12-02T18:00:00+00:00"
+    log.record("h-1", created, "session_started", engine="claude")
+    log.record("h-1", created, "workflow_move", subject="h-1", from_stage="intake", to_stage="explore",
+               reason="outcome confirmed", actor="Trinity", evidence=[])
+    log.record("h-1", created, "workflow_ticket", id="T-abc123", title="answer.txt says hello",
+               check="uv run pytest -q", scope=["Aura/answer.txt"], stage="check_first", override="")
+    log.record("h-1", created, "workflow_move", subject="T-abc123", from_stage="check_first",
+               to_stage="implement", reason="fails as expected", actor="Neo", evidence=["E-0001"])
+    log.record("h-1", created, "workflow_evidence", id="E-0001", ticket="T-abc123", stage="check_first",
+               kind="check", status="failed", command="uv run pytest -q", actor="")
+
+    summary = log.summarize("h-1", created).read_text()
+    assert "## Workflow" in summary
+    assert "- Stage: Explore." in summary
+    assert "- T-abc123 answer.txt says hello: Implement (check: `uv run pytest -q`)." in summary
+    assert "Latest evidence: E-0001, Check first check failed (`uv run pytest -q`)." in summary

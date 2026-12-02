@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from aura.masking import PATTERNS_ONLY, Masker
+from aura.neo_workflow import stage_labels
 
 FOLDER = "Neo_Logs"
 MAX_TEXT = 8_000  # characters of one message kept in the log
@@ -66,6 +67,34 @@ class NeoLog:
         except (OSError, ValueError):
             return []
 
+    @staticmethod
+    def _workflow(events: list[dict[str, Any]]) -> list[str]:
+        """The workflow record's stage, tickets and each ticket's latest evidence (W3)."""
+        label = stage_labels()
+        tickets: dict[str, dict[str, Any]] = {}
+        stage, latest = "", {}
+        for e in events:
+            if e["event"] == "workflow_ticket":
+                tickets[e.get("id", "")] = dict(e)
+            elif e["event"] == "workflow_move":
+                if e.get("subject") in tickets:
+                    tickets[e["subject"]]["stage"] = e.get("to_stage", "")
+                else:
+                    stage = e.get("to_stage", stage)
+            elif e["event"] == "workflow_evidence":
+                latest[e.get("ticket", "")] = e
+        if not stage and not tickets:
+            return []
+        lines = ["", "## Workflow", "", f"- Stage: {label.get(stage, stage) or 'Intake'}."]
+        for ticket_id, ticket in tickets.items():
+            lines.append(f"- {ticket_id} {ticket.get('title', '')}: {label.get(ticket.get('stage', ''), '?')} "
+                         f"(check: `{ticket.get('check', '')}`).")
+            if (e := latest.get(ticket_id)) is not None:
+                what = f" (`{e['command']}`)" if e.get("command") else f" from {e['actor']}" if e.get("actor") else ""
+                lines.append(f"  Latest evidence: {e.get('id', '')}, {label.get(e.get('stage', ''), '')} "
+                             f"{e.get('kind', '')} {e.get('status', '')}{what}.")
+        return lines
+
     def summarize(self, session_id: str, created: str) -> Path | None:
         """Write the one-page summary from the events; returns its path."""
         events = self.events(session_id, created)
@@ -94,6 +123,7 @@ class NeoLog:
             kept = next(e for e in reversed(events) if e["event"] == "session_stopped").get("kept", False)
             lines.append("- Stopped" + (" with changes kept for review." if kept else "."))
         lines += ["", "## Decisions", "", *(f"- {line}" for line in applied)] if applied else []
+        lines += self._workflow(events)
         if handoffs:
             lines += ["", "## Last forwarded handoff", "", handoffs[-1]]
         lines += ["", f"Full log: `{self.path(session_id, created).name}` (gzip, one JSON event per line)."]

@@ -405,3 +405,55 @@ struct HOLStoreTests {
         #expect(events.last?.reason?.contains("Security Governor") == true)
     }
 }
+
+/// W3: the HOL Terminal reads the workflow record the server saves (neo_workflow.py), with its
+/// display names generated from WORKFLOW_STAGES.
+struct NeoWorkflowStateTests {
+    private let json = """
+    {"dispatch_policy":"sequential","human_approval_required":true,"mandate":"safe","agents":[],"tasks":[],"events":[],
+     "workflow":{"id":"h-1","stage":"tickets",
+       "tickets":[{"id":"T-abc123","title":"answer.txt says hello","check":"uv run pytest -q","scope":["Aura/answer.txt"],
+                   "stage":"verify","override":""}],
+       "moves":[{"subject":"T-abc123","from_stage":"check_first","to_stage":"implement","reason":"fails",
+                 "actor":"Neo","evidence":["E-0001"],"at":"2026-12-02T18:00:00+00:00"}],
+       "evidence":[{"id":"E-0001","ticket":"T-abc123","stage":"check_first","kind":"check","status":"failed",
+                    "snapshot":"S0","check":"uv run pytest -q","command":"uv run pytest -q","cwd":"/work",
+                    "output":"1 failed","actor":"","at":"2026-12-02T18:00:00+00:00","key":"k1"},
+                   {"id":"E-0002","ticket":"T-abc123","stage":"verify","kind":"check","status":"passed",
+                    "snapshot":"S1","check":"uv run pytest -q","command":"uv run pytest -q","cwd":"/work",
+                    "output":"1 passed","actor":"","at":"2026-12-02T18:01:00+00:00","key":"k2"}]},
+     "workflow_labels":[{"key":"check_first","name":"Check first"},{"key":"verify","name":"Verify"},
+                        {"key":"tickets","name":"Tickets"}]}
+    """
+
+    private func decode() throws -> NeoOrchestrationState {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(NeoOrchestrationState.self, from: Data(json.utf8))
+    }
+
+    @Test func theWorkflowRecordDecodesWithItsTicketsMovesAndEvidence() throws {
+        let workflow = try #require(try decode().workflow)
+        #expect(workflow.stage == "tickets")
+        #expect(workflow.tickets.first?.stage == "verify")
+        #expect(workflow.moves.first?.toStage == "implement" && workflow.moves.first?.evidence == ["E-0001"])
+        #expect(workflow.latestEvidence(for: "T-abc123")?.id == "E-0002")
+        #expect(workflow.latestEvidence(for: "T-none") == nil)
+    }
+
+    @Test func stageNamesComeFromTheServerAndFallBackToTheKey() throws {
+        let state = try decode()
+        #expect(state.workflowLabel("check_first") == "Check first")
+        #expect(state.workflowLabel("tickets") == "Tickets")
+        #expect(state.workflowLabel("closed") == "closed")
+    }
+
+    @Test func aStateWithoutAWorkflowStillDecodes() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let state = try decoder.decode(NeoOrchestrationState.self, from: Data("""
+        {"dispatch_policy":"sequential","human_approval_required":true,"mandate":"safe","agents":[],"tasks":[],"events":[]}
+        """.utf8))
+        #expect(state.workflow == nil && state.workflowLabel("verify") == "verify")
+    }
+}

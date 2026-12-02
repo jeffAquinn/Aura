@@ -13,10 +13,12 @@ reloads from disk; an identical result is recorded once; a retry adds a new reco
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import threading
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -116,9 +118,13 @@ class Ticket:
 class WorkflowLedger:
     """The saved record of one workflow: its stage, its tickets, every move and every piece of evidence."""
 
-    def __init__(self, path: Path, workflow_id: str, masker: Masker | None = None):
+    def __init__(self, path: Path, workflow_id: str, masker: Masker | None = None,
+                 listener: Callable[[str, dict[str, Any]], None] | None = None):
+        """`listener(event, row)` hears each saved ticket, move and piece of evidence (W3: Neo_Logs),
+        after it is saved; a failing listener never stops the record."""
         self.path, self.id = path, workflow_id
         self.masker = masker or PATTERNS_ONLY
+        self.listener = listener
         self.stage = "intake"
         self.tickets: dict[str, Ticket] = {}
         self.moves: list[Move] = []
@@ -146,6 +152,13 @@ class WorkflowLedger:
         tmp.write_text(json.dumps(self.state(), indent=1), encoding="utf-8")
         tmp.replace(self.path)
 
+    def _announce(self, *rows: tuple[str, Any]) -> None:
+        if self.listener is None:
+            return
+        for event, row in rows:
+            with contextlib.suppress(Exception):  # the log is a copy; the saved record is what counts
+                self.listener(event, asdict(row))
+
     def state(self) -> dict[str, Any]:
         """What the HOL Terminal and the logs read: this is the same record that is saved."""
         with self._lock:
@@ -166,9 +179,11 @@ class WorkflowLedger:
                     raise WorkflowError("Ship needs every ticket passed or cancelled, and at least one passed.")
             if to_stage == "learn" and actor != USER:
                 raise WorkflowError("Only the user's Ship decision moves the workflow on to Learn.")
-            self.moves.append(Move(self.id, self.stage, to_stage, reason, actor, at=_now()))
+            move = Move(self.id, self.stage, to_stage, reason, actor, at=_now())
+            self.moves.append(move)
             self.stage = to_stage
             self._save()
+            self._announce(("workflow_move", move))
 
     # ── tickets ───────────────────────────────────────────────────────────────────────────────
 
@@ -180,8 +195,10 @@ class WorkflowLedger:
                 raise WorkflowError("A ticket needs a title and an agreed check.")
             ticket = Ticket(f"T-{uuid.uuid4().hex[:6]}", title.strip()[:200], check.strip()[:1_000], list(scope or []))
             self.tickets[ticket.id] = ticket
-            self.moves.append(Move(ticket.id, "", "check_first", "ticket planned", "Trinity", at=_now()))
+            move = Move(ticket.id, "", "check_first", "ticket planned", "Trinity", at=_now())
+            self.moves.append(move)
             self._save()
+            self._announce(("workflow_ticket", ticket), ("workflow_move", move))
             return ticket
 
     def record(self, ticket_id: str, kind: str, status: str, snapshot: str, *, command: str = "", cwd: str = "",
@@ -204,6 +221,7 @@ class WorkflowLedger:
                             ticket.check, command[:1_000], cwd[:500], output, actor, _now(), key)
             self.evidence.append(item)  # a retry with a different result appends
             self._save()
+            self._announce(("workflow_evidence", item))
             return item
 
     def move(self, ticket_id: str, to_stage: str, reason: str, actor: str, *, snapshot: str = "") -> Move:
@@ -217,6 +235,7 @@ class WorkflowLedger:
             self.moves.append(move)
             ticket.stage = to_stage
             self._save()
+            self._announce(("workflow_move", move))
             return move
 
     def override_block(self, ticket_id: str, reason: str, actor: str) -> Move:
@@ -232,6 +251,7 @@ class WorkflowLedger:
             self.moves.append(move)
             ticket.stage = "passed"
             self._save()
+            self._announce(("workflow_move", move))
             return move
 
     def _ticket(self, ticket_id: str) -> Ticket:
@@ -277,6 +297,13 @@ class WorkflowLedger:
                                     "revision that passed Verify.")
             return [v.id for v in verdicts if v is not None]
         raise WorkflowError(f"No gate is defined from {ticket.stage} to {to_stage}.")
+
+
+def stage_labels() -> dict[str, str]:
+    """Display names for every stage the record uses: WORKFLOW_STAGES' names, plus where tickets end."""
+    return {**{key: stage.name for key, stage in STAGE_BY_KEY.items()},
+            **{key: key.replace("_", " ").capitalize() for key in ("tickets", "closed", *TICKET_MOVES)
+               if key not in STAGE_BY_KEY}}
 
 
 def per_slice_stages() -> list[str]:

@@ -45,3 +45,17 @@ agents (anthropic.com/engineering/building-effective-agents), and Claude Code co
 - **Ship.** The user decides each file. Allowed changes are committed to `Aura_Vault/Aura`'s history;
   a push to the user's GitHub repository happens only on their press.
 - **Stopping.** Aura, as the Oracle, can stop the loop at any gate when the user's intent is unclear.
+
+## The record
+
+Each Neo session keeps one record of the loop, `workflow.json`, beside its workspace
+(`src/aura/neo_workflow.py`). The record holds the workflow's stage, its tickets, every move, and the
+evidence that allowed each move. Only the moves the contract permits are accepted.
+
+- **HOL Terminal.** The Neo panel's "Development loop" block reads this record. It shows the
+  workflow's stage, each ticket's stage, and the ticket's latest evidence: a check's command and
+  status, or a reviewer's verdict. Stage names come from `WORKFLOW_STAGES`.
+- **Neo_Logs.** Each saved ticket, move and piece of evidence is also written to the session's log
+  as a `workflow_ticket`, `workflow_move` or `workflow_evidence` event. The session summary gets a
+  Workflow section listing the stage, the tickets, and each ticket's latest evidence.
+- **Failures.** A failure to write the log never stops the record.

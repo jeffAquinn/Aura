@@ -148,3 +148,30 @@ def test_a_workspace_snapshot_changes_with_any_file(tmp_path):
     assert workspace_snapshot(tmp_path) == before
     (tmp_path / "a.txt").write_text("b")
     assert workspace_snapshot(tmp_path) != before
+
+
+def test_each_saved_ticket_move_and_evidence_is_announced_once(tmp_path):
+    """W3: the HOL Terminal and Neo_Logs see the same events the record saves."""
+    heard: list[tuple[str, dict]] = []
+    ledger = WorkflowLedger(tmp_path / "workflow.json", "h-1", listener=lambda event, row: heard.append((event, row)))
+    ledger.advance("explore", "outcome confirmed", "Trinity")
+    ledger.advance("plan", "files and risks named", "Neo")
+    ticket = ledger.open_ticket("answer.txt says hello", "uv run pytest -q", ["Aura/answer.txt"])
+    ledger.record(ticket.id, "check", "failed", "S0", command="uv run pytest -q", output="1 failed")
+    ledger.record(ticket.id, "check", "failed", "S0", command="uv run pytest -q", output="1 failed")  # duplicate
+
+    assert [event for event, _ in heard] == ["workflow_move", "workflow_move", "workflow_ticket", "workflow_move",
+                                             "workflow_evidence"]
+    assert heard[2][1]["title"] == "answer.txt says hello" and heard[3][1]["to_stage"] == "check_first"
+    assert heard[4][1]["status"] == "failed" and heard[4][1]["ticket"] == ticket.id
+    saved = json.loads((tmp_path / "workflow.json").read_text())
+    assert heard[4][1] == saved["evidence"][0]  # the same row that was saved
+
+
+def test_a_failing_listener_never_stops_the_record(tmp_path):
+    def broken(event, row):
+        raise RuntimeError("log disk full")
+
+    ledger = WorkflowLedger(tmp_path / "workflow.json", "h-1", listener=broken)
+    ledger.advance("explore", "outcome confirmed", "Trinity")
+    assert json.loads((tmp_path / "workflow.json").read_text())["stage"] == "explore"

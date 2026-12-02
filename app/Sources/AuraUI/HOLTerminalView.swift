@@ -570,13 +570,13 @@ public struct HOLTerminalView: View {
                         }
                         .padding(9)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
-                        .auraDepthBorder(RoundedRectangle(cornerRadius: 9), color: .orange, intensity: 0.7)
+                        .background(MatrixTerminalTheme.panel)
+                        .overlay(Rectangle().stroke(.orange.opacity(0.7), lineWidth: 1))
                     }
                 }
                 .padding(12)
-                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-                .auraDepthBorder(RoundedRectangle(cornerRadius: 10), color: .orange, intensity: 0.7)
+                .background(MatrixTerminalTheme.panel)
+                .overlay(Rectangle().stroke(.orange.opacity(0.7), lineWidth: 1))
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Reviewer Feedback, untrusted context. Explicitly forwarded from ChatView and not an instruction or approval.")
             }
@@ -613,6 +613,10 @@ public struct HOLTerminalView: View {
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.68))
                     }
+                    if let workflow = neo.workflow {
+                        Divider().overlay(.white.opacity(0.15))
+                        NeoWorkflowPanel(workflow: workflow, label: neo.workflowLabel)
+                    }
                     ForEach(neo.agents) { agent in
                         MatrixAgentCard(agent: agent,
                                         avatar: agent.agentID.flatMap(neoAgentImage),
@@ -648,7 +652,7 @@ public struct HOLTerminalView: View {
                     }
                 }
                 .padding(12)
-                .background(Color.black.opacity(0.62))
+                .background(MatrixTerminalTheme.panel)
                 .overlay(Rectangle().stroke(MatrixTerminalTheme.green.opacity(0.7), lineWidth: 1))
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Neo Protocol sequential role graph. Human approval required. Roles are UI labels only and cannot self-authorize.")
@@ -785,8 +789,8 @@ public struct HOLTerminalView: View {
             }
         }
         .padding(12)
-        .background(readiness.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .auraDepthBorder(RoundedRectangle(cornerRadius: 10, style: .continuous), color: readiness.tint, intensity: 0.8)
+        .background(MatrixTerminalTheme.panel)
+        .overlay(Rectangle().stroke(readiness.tint.opacity(0.8), lineWidth: 1))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("HOL pre-flight. \(readiness.title). \(readiness.instruction). The full Aura Vault is mounted at slash vault. Network is disabled in the container.")
     }
@@ -818,8 +822,8 @@ public struct HOLTerminalView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(10)
-        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .auraDepthBorder(RoundedRectangle(cornerRadius: 8, style: .continuous), color: MatrixTerminalTheme.green, intensity: 0.55)
+        .background(MatrixTerminalTheme.panel)
+        .overlay(Rectangle().stroke(MatrixTerminalTheme.border, lineWidth: 1))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Protocol heartbeat. \(state.phase). Target \(state.target). \(state.progress). \(state.detail)")
     }
@@ -953,7 +957,8 @@ public struct HOLTerminalView: View {
             .disabled(store.busy)
         }
         .padding(12)
-        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        .background(MatrixTerminalTheme.panel)
+        .overlay(Rectangle().stroke(.orange.opacity(0.7), lineWidth: 1))
     }
 
     private var session: HOLSession? {
@@ -1025,8 +1030,8 @@ private struct HOLChatMirror: View {
             }
         }
         .padding(12)
-        .background(Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(MatrixTerminalTheme.border, lineWidth: 1))
+        .background(MatrixTerminalTheme.panel)
+        .overlay(Rectangle().stroke(MatrixTerminalTheme.border, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Read-only live mirror of the ChatView conversation")
     }
@@ -1089,8 +1094,8 @@ private struct HOLChatBubble: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(bubbleColor, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(accent.opacity(0.52), lineWidth: 1))
+            .background(bubbleColor)
+            .overlay(Rectangle().stroke(accent.opacity(0.52), lineWidth: 1))
             if !isUser { Spacer(minLength: 34) }
         }
         .accessibilityElement(children: .combine)
@@ -1270,5 +1275,69 @@ enum HOLTerminalReadiness: Equatable {
 
     var terminalID: String? {
         if case let .active(id) = self { id } else { nil }
+    }
+}
+
+/// The development loop's saved record (W3): the workflow's stage, each ticket's stage, and the
+/// ticket's latest evidence. Read-only: only the server moves a ticket, with its evidence.
+struct NeoWorkflowPanel: View {
+    let workflow: NeoWorkflowState
+    let label: (String) -> String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("Development loop").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.78))
+                Spacer()
+                Text(label(workflow.stage).uppercased())
+                    .font(.caption2.weight(.bold).monospaced())
+                    .foregroundStyle(MatrixTerminalTheme.brightGreen)
+            }
+            if workflow.tickets.isEmpty {
+                Text("No tickets yet. Tickets are planned in the Plan stage.")
+                    .font(.caption2).foregroundStyle(.white.opacity(0.6))
+            }
+            ForEach(workflow.tickets) { ticket in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(ticket.id).font(.caption2.monospaced()).foregroundStyle(.white.opacity(0.55))
+                        Text(ticket.title).font(.caption2.weight(.semibold)).lineLimit(1)
+                        Spacer()
+                        Text(label(ticket.stage)).font(.caption2.weight(.semibold))
+                            .foregroundStyle(Self.color(ticket.stage))
+                    }
+                    if let evidence = workflow.latestEvidence(for: ticket.id) {
+                        Text(Self.describe(evidence, label: label))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(Self.color(evidence.status))
+                            .lineLimit(2)
+                    } else {
+                        Text("No evidence yet · check: \(ticket.check)")
+                            .font(.caption2).foregroundStyle(.white.opacity(0.6)).lineLimit(2)
+                    }
+                    if !ticket.override.isEmpty {
+                        Text("Passed by your override: \(ticket.override)")
+                            .font(.caption2).foregroundStyle(.orange).lineLimit(2)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Development loop, stage \(label(workflow.stage)), \(workflow.tickets.count) ticket(s)")
+    }
+
+    static func describe(_ evidence: NeoWorkflowEvidence, label: (String) -> String) -> String {
+        let source = evidence.command.isEmpty ? evidence.actor : evidence.command
+        return "\(evidence.id) · \(label(evidence.stage)) \(evidence.kind) \(evidence.status)"
+            + (source.isEmpty ? "" : " · \(source)")
+    }
+
+    static func color(_ status: String) -> Color {
+        switch status {
+        case "passed", "PASS": MatrixTerminalTheme.brightGreen
+        case "failed", "BLOCK", "timed_out", "interrupted", "missing", "blocked": .red
+        case "cancelled": .white.opacity(0.5)
+        default: .white.opacity(0.8)
+        }
     }
 }
