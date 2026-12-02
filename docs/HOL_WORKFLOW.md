@@ -31,6 +31,13 @@ shows the governed Neo crew; Phase 4 exposes the read-only security boundary; an
 savepoints and recovery. The existing server-owned Launch/Decline decision remains the only path to
 starting the container.
 
+Computer-use interaction invariant: when Neo, Trinity, Aura, or a connected Developer operates a
+UI through computer use, it must use visible UI controls only. It must not issue keyboard commands,
+keyboard shortcuts, or system shortcuts. This is an interaction constraint, not a permission grant:
+it does not add host access, shell access, or a way around the existing Developer, Security Governor,
+or human approval boundaries. Approved Developer commands remain inside the existing isolated
+container.
+
 ## How the boundary works
 
 Aura skills run only after Workshop approval, in their own no-network sandbox. A HOL Developer has no host skill tools and cannot see the source checkout. Therefore a Developer may request a named skill result, but must never claim it ran until Aura supplies the result. It must not infer, paraphrase, or reconstruct a missing result from surrounding files. This keeps multi-phase work honest and prevents an unreviewed host-tool bridge.

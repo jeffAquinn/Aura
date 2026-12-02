@@ -163,6 +163,14 @@ For `NEO-019`, the planning record is:
   concrete in-scope defect. Contrast verification, delayed-state freshness, and PID telemetry
   remain separate future slices.
 
+For `NEO-020`, the record is:
+
+- HOL full-cycle testing exposed a Codex lead startup failure after Docker launch and repository
+  staging; the user also required direct UI controls only for computer-use interaction → the
+  built-in Neo prompt and generated upgrade prompt now prohibit keyboard commands, keyboard
+  shortcuts, and system shortcuts while preserving the existing isolated Developer boundary →
+  version `1.5.0`, prior `1.4.0` upgrade recognition, and focused HOL tests.
+
 ## Slice history and plan
 
 | Label | Scope | Status | Acceptance evidence / next step |
@@ -188,6 +196,7 @@ For `NEO-019`, the planning record is:
 | `NEO-017` | Resolve the two unrelated baseline regressions: capability-table drift and model-advice routing with injected models. | Complete | Full Python suite: 954 passed, 65 deselected; plan-tool admission is defensive; production model availability checks remain unchanged. |
 | `NEO-018` | Reorganize the HOL Terminal's left controls around the current Neo lifecycle and require engine selection before Phase 1 launch. | Complete | Phase 1–5 labels and order are aligned; Phase 2 intake wording is corrected; HOLStore: 18 passed; AuraUI snapshots: 34 passed. |
 | `NEO-019` | Restyle the right HOL Terminal pane as a 1999-era terminal while preserving the Matrix background and showing the active Claude Code/Codex HOL stream. | Complete | `MatrixCodeBackground` supports a bounded compact scale and the pane uses `0.65`; classic chrome, scanlines, monospace output, truthful session/engine/terminal identity, explicit stopped states, and an active-only cursor are presentation-only. Focused snapshots: 36 passed; full Swift suite: 163 tests in 26 suites passed; production build and `git diff --check` passed. Aura post-review found no concrete defect. |
+| `NEO-020` | Make direct visible UI controls the only permitted computer-use interaction in the Neo Protocol. | Complete | Built-in `neo_session_protocol` upgraded to `1.5.0`; the prompt forbids keyboard commands and shortcuts without granting host/shell access; `1.4.0` live sessions are recognized for Workshop upgrade; focused HOL tests pass. |
 
 ## Operating rule
 

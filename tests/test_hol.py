@@ -30,7 +30,7 @@ def approve_builtin(manager: HolManager, skills: SkillManager, settings) -> None
     source, live = settings.skills_inbox / BUILTIN_NAME, settings.skills_dir / BUILTIN_NAME
     live.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, live)
-    skills.approve(BUILTIN_NAME, content_hash(live), "1.4.0", "")
+    skills.approve(BUILTIN_NAME, content_hash(live), "1.5.0", "")
 
 
 def test_hol_session_is_offered_to_workshop_but_not_runnable_until_approved(settings):
@@ -42,7 +42,7 @@ def test_hol_session_is_offered_to_workshop_but_not_runnable_until_approved(sett
     approve_builtin(manager, skills, settings)
     session = manager.sessions()
     assert [s["name"] for s in session] == [BUILTIN_NAME]
-    assert session[0]["version"] == "1.4.0"
+    assert session[0]["version"] == "1.5.0"
     started = manager.start(BUILTIN_NAME, model={"provider": "ollama", "model": "test"}, effort="low")
     assert started["working_directory"] == str(settings.project_sandbox_dir)
     assert "disposable, no-network container" in "\n".join(started["output"])
@@ -52,17 +52,17 @@ def test_stock_builtin_upgrade_is_offered_without_replacing_the_live_session(set
     manager, skills = hol(settings)
     live = settings.skills_dir / BUILTIN_NAME
     live.mkdir(parents=True)
-    old_manifest = BUILTIN_MANIFEST.replace('version = "1.4.0"', 'version = "1.2.0"')
+    old_manifest = BUILTIN_MANIFEST.replace('version = "1.5.0"', 'version = "1.4.0"')
     (live / "skill.toml").write_text(old_manifest, encoding="utf-8")
     (live / "skill.py").write_text(BUILTIN_SKILL, encoding="utf-8")
     (live / "test_skill.py").write_text(BUILTIN_TEST, encoding="utf-8")
-    skills.approve(BUILTIN_NAME, content_hash(live), "1.2.0", "")
+    skills.approve(BUILTIN_NAME, content_hash(live), "1.4.0", "")
 
     manager.ensure_builtin_candidate()
 
-    assert 'version = "1.2.0"' in (live / "skill.toml").read_text()
+    assert 'version = "1.4.0"' in (live / "skill.toml").read_text()
     candidate = tomllib.loads((settings.skills_inbox / BUILTIN_NAME / "skill.toml").read_text())
-    assert candidate["version"] == "1.4.0"
+    assert candidate["version"] == "1.5.0"
     assert "complete Neo Protocol development cycle" in candidate["hol"]["prompt"]
     assert "read-only role projections" in candidate["hol"]["prompt"]
     assert "per-file human approval" in candidate["hol"]["prompt"]
@@ -70,6 +70,8 @@ def test_stock_builtin_upgrade_is_offered_without_replacing_the_live_session(set
     assert "exact 32,768-token context enforcement" in candidate["hol"]["prompt"]
     assert "skill-use records" in candidate["hol"]["prompt"]
     assert "Agent Smith, Agent Jones, and Agent Brown" in candidate["hol"]["prompt"]
+    assert "visible UI controls only" in candidate["hol"]["prompt"]
+    assert "keyboard commands, keyboard shortcuts, or system shortcuts" in candidate["hol"]["prompt"]
 
 
 def test_existing_approved_skill_is_staged_for_hol_without_changing_live_or_dropdown(settings):

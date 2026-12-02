@@ -145,6 +145,11 @@ full Swift suite pass, the production app builds, and Aura's post-review found n
 PID telemetry and contrast verification remain separate future slices because the current protocol
 does not expose a PID and visual contrast needs dedicated accessibility evidence.
 
+The Neo Protocol also requires direct visible UI controls for computer-use interactions. Neo, Trinity,
+Aura, and connected Developers must not issue keyboard commands, keyboard shortcuts, or system
+shortcuts through computer use. This does not grant host or shell access and does not bypass the
+existing Docker, Developer, Security Governor, or human approval boundaries.
+
 Neo slice records now include each skill's selection reason, bounded inputs, output/evidence, and
 next lifecycle handoff so the team can remove redundant skill calls and refine routing over time.
 
