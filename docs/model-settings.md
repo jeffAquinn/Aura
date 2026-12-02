@@ -1,10 +1,11 @@
 # Per-model settings
 
-Status: **implemented and verified in the working tree; refreshed local-model probes passed on 2026-12-01.**
+Status: **implemented and verified in the working tree; terminal settings sweep refreshed on 2026-12-02.**
 
 ## 1. Why
 
-Aura sends no sampling settings today. Each model runs on whatever its server defaults to.
+Aura applies a model family's recommended sampling settings by default. A saved model-specific
+value overrides only that field; clearing the override returns to the recommendation.
 
 Measured on this Mac (2026-11-27), with Ternary Bonsai 2.5 27B served by llama-server:
 - The GGUF carries its own defaults (`general.sampling.*`): temperature 1.0, top_p 0.95, top_k 20, min_p 0.05. These are thinking-mode values.
@@ -44,7 +45,7 @@ The Anthropic column follows the `claude-api` reference. Fable 5.x, Opus 5.5, 5,
   - repeat_penalty 0.5 to 2
   - context budget at least 4,096
   - reply length 1,024 to 32,768 tokens, and for a local model at most half its context budget (a longer value is capped at that, with the same warning as the context check)
-- **No setting means today's behavior:** the global `reasoning_effort=none`, `AURA_CONTEXT_TOKENS`, `AURA_MAX_REPLY_TOKENS` (8,192), and no sampling values sent.
+- **No setting means the defaults:** the model's recommended values if it has any (§5, §5a); otherwise the global `reasoning_effort=none`, `AURA_CONTEXT_TOKENS`, `AURA_MAX_REPLY_TOKENS` (8,192), and no sampling values sent.
 - **Reply length is an override:** a model's `max_reply_tokens` replaces the global `AURA_MAX_REPLY_TOKENS` for that model only. `build_model` applies it, as it applies the global value today; nothing else in a turn changes.
 - **HOL:** a HOL session's own effort choice still wins over the model's setting.
 - **Context check:** Aura's context budget is a compaction limit. The server's context window is what Ollama or llama-server allocates, which Aura can't set. If the budget is larger than the window, Settings warns, and Aura uses the smaller of the two, so the server never drops or refuses part of a conversation.
@@ -60,13 +61,15 @@ The Anthropic column follows the `claude-api` reference. Fable 5.x, Opus 5.5, 5,
 - Gemma 4 12B and 26B start with the published instruction baseline: temperature 1.0, top_p 0.95 and top_k 64. These values are from Google's Gemma 4 model card and are sent to oMLX through its typed `extra_body` controls.
 - Both Gemma variants use the exact 32,768-token local context budget. Their default reply reserve is 2,048 tokens so the 24 GB machine retains room for prompt processing and KV-cache growth; the 26B model is expected to apply more memory pressure than the 12B model.
 - Model Settings shows each effective value with a `recommended` source until the user saves a model-specific override.
+- On MLX-LM, Gemma and Bonsai get only their sampling values (temperature, top_p, top_k, and Bonsai's min_p and presence_penalty). Without them, `mlx_lm.server` samples greedily: temperature 0, top_p 1, top_k off. Context and reply sizes were measured only on oMLX and llama.cpp, so MLX-LM keeps Aura's own values for those. MLX-LM names the repetition setting `repetition_penalty`, so Aura doesn't send `repeat_penalty` there. Ollama uses the sampling values in the model's own Modelfile.
 
 ## 6. Out of scope
 
 - Starting or stopping Ollama/oMLX, or changing a remote provider's context window, from Aura. Local oMLX's persisted operator cap is configured separately and is synchronized to 32,768 for the supported 24 GB profile.
 - `sysctl iogpu.wired_limit_mb` and other system changes.
 - Thinking-mode sampling presets.
-- Benchmarks, or switching which model a role uses.
+- Switching which model a role uses. Benchmark evidence is recorded here when it changes a supported
+  model's recommended defaults.
 
 ## 6a. Refreshed live probe (2026-12-01)
 
@@ -94,6 +97,32 @@ recommendations: Gemma 4 12B (0.67 s total), primary Gemma 4 26B (4.28 s), the a
 (1.52 s), and oMLX Bonsai (3.93 s, including 38 reasoning tokens). The standalone llama.cpp Bonsai
 probe also passed, reporting 14.33 decode tok/s and `n_ctx_slot = 32768`. The audio-only TTS entry
 was not sent a chat request.
+
+## 6c. Terminal settings sweep (2026-12-02)
+
+The installed chat-capable models were tested from the terminal with the same 128-word benchmark
+prompt, two warm trials per profile, and the provider's own generation-rate field. The audio-only
+Qwen TTS entry was excluded. The oMLX packaging alias was not retested separately because it maps
+to the same Gemma 4 26B family defaults.
+
+| Model / profile | Median decode rate | Result |
+|---|---:|---|
+| Gemma 4 12B, terminal defaults | 18.28 tok/s | valid output |
+| Gemma 4 12B, recommended | 18.39 tok/s | valid output; keep recommended |
+| Gemma 4 26B, terminal defaults | 37.04 tok/s | valid output |
+| Gemma 4 26B, recommended | 37.52 tok/s | valid output; keep recommended |
+| oMLX Bonsai, terminal defaults | 12.08 tok/s | exhausted its output budget in hidden reasoning; no visible answer |
+| oMLX Bonsai, recommended | 12.02 tok/s | valid visible output; keep recommended |
+| llama.cpp Bonsai, 16K context + recommended | 13.41 tok/s | valid output |
+| llama.cpp Bonsai, 32K context + recommended | 13.87 tok/s | valid output; Aura default |
+| llama.cpp Bonsai, 64K context + recommended | 14.07 tok/s | marginally faster, but higher memory cost |
+| llama.cpp Bonsai, 140.8K context + recommended | 11.95 tok/s | slower; do not use as Aura default |
+
+The resulting defaults are unchanged in value but now have current terminal evidence: Gemma 4 uses
+temperature 1.0, top_p 0.95 and top_k 64; Bonsai uses temperature 0.7, top_p 0.8, top_k 20,
+min_p 0, presence penalty 0 and repeat penalty 1.0; on oMLX and llama.cpp both use a 32,768-token
+Aura context budget (MLX-LM gets the sampling values only; see §5a). Existing saved model-specific values remain overrides. Clearing those values
+returns the model to these recommendations.
 
 ## 7. Unchanged
 

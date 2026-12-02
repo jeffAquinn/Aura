@@ -64,7 +64,8 @@ PROVIDERS: dict[str, Profile] = {
                       efforts=("none", "low", "medium", "high"), effort_as="reasoning_effort",
                       budget_from="context_tokens", reply_capped=True, window="server", cap_in_body=True),
     # MLX-LM exposes an OpenAI-compatible server. Its context is model/server-owned, like Ollama's.
-    "mlx": Profile(sampling=("temperature", "top_p", "presence_penalty"), extra=(),
+    # Its server reads top_k and min_p from the request body (it calls repeat_penalty repetition_penalty).
+    "mlx": Profile(sampling=("temperature", "top_p", "presence_penalty"), extra=("top_k", "min_p"),
                    efforts=("none", "low", "medium", "high"), effort_as="reasoning_effort",
                    budget_from="context_tokens", reply_capped=True, window="server", cap_in_body=True),
     # oMLX is also OpenAI-compatible and owns its context/KV cache policy. Its API accepts the
@@ -84,10 +85,11 @@ ACCEPTED = {
            *(('context_budget',) if profile.window != "none" else ())}
     for name, profile in PROVIDERS.items()
 }
-# Recommended values, by model family (docs/model-settings.md §5 and §10: Bonsai's non-thinking
-# values tied on accuracy and were 30% faster than its file's thinking-mode defaults). Bonsai's
-# 32K context recommendation applies to both llama.cpp and oMLX so the same model has the same
-# default Aura memory budget on either local backend.
+# Recommended values, by model family. These are the measured, stable defaults for the installed
+# models on the 24 GiB Mac profile (docs/model-settings.md §5 and §6c). Bonsai's non-thinking
+# values preserve visible answers at essentially the same decode rate as its terminal default,
+# while its 32K context is faster than the 140.8K terminal context and leaves room for Aura's
+# system prompt and memory. The same Bonsai profile applies to llama.cpp and oMLX.
 RECOMMENDED: dict[str, dict[str, Any]] = {
     # Gemma 4's published instruction baseline: temperature 1.0, top_p 0.95 and top_k 64.
     # Aura keeps the local window at exactly 32,768 and gives the smaller model a shorter reply
@@ -122,11 +124,19 @@ def key(choice: ModelChoice) -> str:
 
 
 def recommended(choice: ModelChoice) -> dict[str, Any]:
-    """A Bonsai model's recommended values on either local backend; {} for others."""
-    if choice.provider not in ("llamacpp", "omlx"):
+    """A Gemma 4 or Bonsai model's recommended values on a local backend; {} for others.
+
+    llama.cpp and oMLX get the whole profile, measured there. MLX-LM gets only the family's
+    sampling values, which belong to the model: its server otherwise samples greedily
+    (temperature 0, top_p 1, top_k off), and its context and reply sizes weren't measured.
+    Ollama is left to the sampling values in the model's own Modelfile."""
+    if choice.provider not in ("llamacpp", "omlx", "mlx"):
         return {}
+    profile = PROVIDERS[choice.provider]
+    keep = {*profile.sampling, *profile.extra} if choice.provider == "mlx" else ACCEPTED[choice.provider]
     name = choice.model.lower()
-    return next((dict(values) for family, values in RECOMMENDED.items() if family in name), {})
+    values = next((values for family, values in RECOMMENDED.items() if family in name), {})
+    return {field: value for field, value in values.items() if field in keep}
 
 
 def validate(choice: ModelChoice, values: dict[str, Any]) -> dict[str, Any]:

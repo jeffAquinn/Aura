@@ -78,6 +78,22 @@ def test_gemma_recommendations_are_visible_and_sent_for_omlx(settings):
     assert shown["context_budget"] == {"value": 32768, "source": "recommended"}
 
 
+def test_installed_gemma_and_bonsai_families_keep_the_benchmarked_defaults(settings):
+    from aura.model_settings import recommended
+
+    expected_gemma = {
+        "temperature": 1.0, "top_p": 0.95, "top_k": 64,
+        "context_budget": 32768, "max_reply_tokens": 2048,
+    }
+    assert recommended(ModelChoice("omlx", "gemma-4-26b-a4b-it-UD-MLX-4bit")) == expected_gemma
+    assert recommended(ModelChoice("omlx", "mlx-community--gemma-4-26B-A4B-it-4bit")) == expected_gemma
+    assert recommended(BONSAI_OMLX) == {
+        "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0,
+        "presence_penalty": 0.0, "repeat_penalty": 1.0,
+        "context_budget": 32768, "max_reply_tokens": 4096,
+    }
+
+
 def test_saving_only_a_context_budget_keeps_the_recommended_sampling(settings):
     # Seen 2026-11-28 (docs/perf-baseline.md item 3): Bonsai with only context_budget saved was sent
     # no sampling values and ran on its file's thinking-mode defaults (temperature 1.0).
@@ -352,3 +368,19 @@ def test_the_unload_endpoint_frees_memory_and_changes_nothing_else(settings, mon
     finally:
         app.state.turn.release()
     assert busy.status_code == 409 and "finishes" in busy.json()["error"]
+
+
+def test_mlx_lm_gets_the_familys_sampling_values_instead_of_its_greedy_server_default(settings):
+    # mlx_lm.server samples greedily when a request sends nothing (--temp 0.0, --top-p 1.0, top-k off),
+    # and it reads top_k and min_p from the request body. Context and reply sizes were measured only
+    # on oMLX and llama.cpp, so MLX-LM keeps Aura's own values for those.
+    from aura.model_settings import in_effect, recommended
+
+    gemma = ModelChoice("mlx", "mlx-community/gemma-4-12B-it-4bit")
+    assert recommended(gemma) == {"temperature": 1.0, "top_p": 0.95, "top_k": 64}
+    sent = request_options(settings, gemma, ModelSettingsStore(settings).get(gemma), 16384)
+    assert sent["temperature"] == 1.0 and sent["top_p"] == 0.95 and sent["extra_body"]["top_k"] == 64
+    assert in_effect(settings, gemma, ModelSettingsStore(settings))["top_k"] == {"value": 64, "source": "recommended"}
+    # MLX-LM calls it repetition_penalty: Aura's repeat_penalty isn't sent there.
+    assert recommended(ModelChoice("mlx", "prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit")) == {
+        "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0}
