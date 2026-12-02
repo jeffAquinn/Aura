@@ -116,8 +116,14 @@ confirmation is not enabled; NEO-015 adds the required Launch/Decline decision b
 Aura presents Launch or Decline before the session starts. Launch uses the existing server-owned
 Docker-first path. Decline stops any active terminal, records a terminal declined state, and explains
 that Docker supplies the Vault-only mount, disabled network, and isolated Developer boundary. The
-accepted-session `aura_session_review` integration for staged files, folders, repositories, libraries,
-and dependencies is reserved for NEO-016.
+canonical `neo_session_protocol` integration for staged files, folders, repositories, libraries,
+and dependencies is implemented through NEO-016a/016b.
+
+`NEO-015b` makes plan progress truthful: the header and plan line render one segment per server-
+reported step state. Done, running, waiting, failed, blocked, skipped, and pending are distinct;
+running work remains indeterminate inside its segment because the protocol does not report a safe
+fractional completion. When the Neo session is active, ChatView presents Trinity's implementation
+persona while preserving Aura's saved persona for restoration after the session ends.
 
 The later HOL redesign is recorded as deferred work: left-scroll reorganization, broader phase
 descriptions, automatic Docker startup when Phase 1 opens, and the final server/session catalog

@@ -82,7 +82,7 @@ def test_hol_start_requires_a_current_snapshot_and_an_advertised_model(settings)
     changed_roles["chat"] = {"provider": "ollama", "model": "new-hol-choice:latest"}
     assert client.put("/v1/models", json={"roles": changed_roles}, headers=AUTH).status_code == 200
 
-    stale = post(client, "/v1/hol/aura_session_review/start", {
+    stale = post(client, "/v1/hol/neo_session_protocol/start", {
         "snapshot": current["snapshot"],
         "model": current["defaults"]["model"],
     })
@@ -90,13 +90,13 @@ def test_hol_start_requires_a_current_snapshot_and_an_advertised_model(settings)
 
     current = client.get("/v1/hol", headers=AUTH).json()
 
-    unavailable = post(client, "/v1/hol/aura_session_review/start", {
+    unavailable = post(client, "/v1/hol/neo_session_protocol/start", {
         "snapshot": current["snapshot"],
         "model": {"provider": "ollama", "model": "not-in-this-snapshot:latest"},
     })
     assert unavailable.status_code == 409 and "not available in this HOL snapshot" in unavailable.json()["error"]
 
-    allowed = post(client, "/v1/hol/aura_session_review/start", {
+    allowed = post(client, "/v1/hol/neo_session_protocol/start", {
         "snapshot": current["snapshot"],
         "model": current["defaults"]["model"],
     })
@@ -124,7 +124,7 @@ def test_hol_snapshot_binds_connected_engine_readiness(settings, monkeypatch):
                                      if changed_engines[0]["problem"] is None else None)
     monkeypatch.setattr(aura.toolbox.developer, "engines_status", lambda: changed_engines)
 
-    stale = post(client, "/v1/hol/aura_session_review/start", {
+    stale = post(client, "/v1/hol/neo_session_protocol/start", {
         "snapshot": current["snapshot"],
         "model": current["defaults"]["model"],
         "engine": changed_engines[0]["name"],

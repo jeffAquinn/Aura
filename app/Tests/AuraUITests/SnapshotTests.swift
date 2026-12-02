@@ -548,7 +548,7 @@ struct SnapshotTests {
         let approved = HOLOverview(
             snapshot: String(repeating: "a", count: 64),
             vaultProject: "/Users/example/Aura_Vault/Aura",
-            sessions: [HOLSession(name: "aura_session_review", purpose: "Review Aura changes.", runner: "codex", prompt: "")],
+            sessions: [HOLSession(name: "neo_session_protocol", purpose: "Run the Neo Protocol.", runner: "neo_session_protocol", prompt: "")],
             savepoints: [], defaults: HOLDefaults(model: ModelChoice(provider: "ollama", model: "qwen"), effort: "medium"),
             catalog: ModelCatalog(roles: [:], roleLabels: [:], ollamaModels: ["qwen"], anthropicModels: [], anthropicKeySet: false, codingEngine: "claude", sleepMode: SleepMode(model: ""), startupModelProblem: nil), notice: "Approved sessions only.")
         let terminal = HOLTerminalState(id: "abc123", running: true, output: [], next: 0)

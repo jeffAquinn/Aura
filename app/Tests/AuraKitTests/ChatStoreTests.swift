@@ -413,6 +413,19 @@ struct ChatStoreTests {
         #expect(s.holNeoAgentMessages.filter(\.requiresHumanApproval).count == 1)
     }
 
+    @Test func neoSessionMakesTrinityTheChatViewLeadAndRestoresAuraAfterStop() {
+        let s = ChatStore()
+        #expect(s.persona.name == "Aura")
+
+        s.setHOLSessionActive(true)
+        #expect(s.persona.name == "Trinity")
+        #expect(s.persona.backstory.contains("Principal Full-Stack Implementer"))
+        #expect(s.persona.constraints.contains("Cannot dispatch a Developer runtime"))
+
+        s.setHOLSessionActive(false)
+        #expect(s.persona.name == "Aura")
+    }
+
     @Test func ordinaryChatDoesNotForwardAndExplicitReviewerActionForwardsOnce() async {
         let fake = FakeTransport(chat: [[.thinking, .done]])
         let s = store(fake)

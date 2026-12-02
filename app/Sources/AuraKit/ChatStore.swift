@@ -131,6 +131,7 @@ public final class ChatStore {
     public private(set) var reviewerFeedbackError: String?
     /// Read-only Neo projection mirrored from the HOL Terminal; it is never used to authorize work.
     public private(set) var holNeo: NeoOrchestrationState?
+    @ObservationIgnored private var personaBeforeNeo: PersonaInfo?
 
     public var holNeoAgentMessages: [NeoAgentMessage] {
         guard let holNeo else { return [] }
@@ -249,6 +250,22 @@ public final class ChatStore {
     }
 
     public func setHOLSessionActive(_ active: Bool) {
+        if active && !holSessionActive {
+            personaBeforeNeo = persona
+            persona = PersonaInfo(
+                name: "Trinity",
+                tone: "Cool-headed, precise, and collaborative",
+                brevity: "Concise progress and review notes",
+                formality: "Professional",
+                backstory: "Principal Full-Stack Implementer and Neo's side-by-side ChatView partner in the Neo Protocol.",
+                style: ["Surgical implementation", "Evidence-first review", "Clear handoffs"],
+                constraints: ["Cannot dispatch a Developer runtime", "Cannot bypass Neo's HOL boundary", "Requires human approval"],
+                history: persona.history,
+                error: nil)
+        } else if !active && holSessionActive, let previous = personaBeforeNeo {
+            persona = previous
+            personaBeforeNeo = nil
+        }
         holSessionActive = active
         if !active {
             reviewerFeedbackError = nil

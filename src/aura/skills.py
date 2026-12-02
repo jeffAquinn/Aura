@@ -113,8 +113,8 @@ def load_manifest(folder: Path) -> dict[str, Any]:
             raise SkillError("[hol] must be a table")
         if set(hol) != {"runner", "prompt"}:
             raise SkillError("[hol] permits only runner and prompt")
-        if hol.get("runner") != "aura_session_review":
-            raise SkillError("[hol].runner must be 'aura_session_review'")
+        if hol.get("runner") != "neo_session_protocol":
+            raise SkillError("[hol].runner must be 'neo_session_protocol'")
         prompt = hol.get("prompt")
         if not isinstance(prompt, str) or not 10 <= len(prompt) <= 12_000:
             raise SkillError("[hol].prompt must be 10-12000 characters")

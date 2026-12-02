@@ -112,6 +112,29 @@ For `NEO-015`, the record is:
   mounting, disabled network, and the existing Developer boundary are stated without filler → the
   next handoff can implement the accepted-session integration without repeating this context.
 
+For `NEO-015b`, the record is:
+
+- `aura-session-review` → bounded progress-bar review → existing `TurnStage`, `TurnProgress`, and
+  `ActivePlan.Step.status` data → Aura's model-context guard halted after 12 filesystem operations;
+  the user explicitly directed Codex to continue without Aura → segmented, status-driven progress
+  rendering with no invented fractional step completion → NEO-016a.
+- `unslop` → keep status labels and accessibility text concrete → no fake percentages or vague
+  completion claims → truthful step-state display and reduced-motion behavior → NEO-016a.
+
+For `NEO-016a`, the record is:
+
+- direct Codex implementation after the user's Aura override → repository-wide identity audit and
+  built-in HOL registry seams → `neo_session_protocol` is canonical; runner validation, tests,
+  endpoints, and docs migrated; no persisted external alias was found → NEO-016b.
+
+For `NEO-016b`, the record is:
+
+- direct Codex implementation after the user's Aura override → existing HOL Developer boundary,
+  `NeoOrchestration`, Neo intake, ChatView projection, and Trinity persona contract → the session
+  prompt and staged-intake handoff describe the full lifecycle; Neo remains sole Developer
+  dispatcher; Trinity is the active ChatView lead; Aura remains Oracle; all 11 roles remain governed
+  projections → post-implementation Aura review.
+
 ## Slice history and plan
 
 | Label | Scope | Status | Acceptance evidence / next step |
@@ -131,7 +154,9 @@ For `NEO-015`, the record is:
 | `NEO-013` | Add the typed Swift Neo session-launch intent and align HOL labels with Neo/Trinity operation. | Complete | `NeoSessionLaunch` validates Claude Code/Codex, Neo as HOL diver, Trinity as ChatView lead, Aura as Oracle, and one runtime; `HOLStart` preserves the existing wire payload; 17 focused Swift HOL tests pass. Remaining Docker activation, Phase 1 ordering, and pane redesign move to NEO-014. |
 | `NEO-014` | Make Neo Session Launch the first visible HOL control and align the display with Phase 1. | Complete | `HOLTerminalView` now presents Phase 1 · Neo Session Launch before workspace, intake, roster, capability, engine, and savepoint controls; existing Docker-first start path is unchanged. Swift HOL: 17 passed; AuraUI snapshots: 34 passed; Python HOL/server/container tests: 55 passed, 3 live tests deselected. |
 | `NEO-015` | Add the typed Launch/Decline decision state and explicit Docker rationale for Phase 1. | Complete | `NeoSessionLaunchDecision` and `HOLStore.declineLaunch(reason:)` record pending/launched/declined state; Decline stops an active terminal and explains the Vault-only Docker boundary; the prompt appears after a valid refresh. HOLStore: 18 passed; snapshots: 34 passed; Python HOL/server/container tests: 55 passed, 3 live tests deselected. |
-| `NEO-016` | Start the accepted Docker session and run the approved `aura_session_review` workflow over staged integration inputs. | Planned | Aura must approve the smallest safe orchestration seam for staged files, folders, GitHub repositories, libraries, and dependencies. |
+| `NEO-015b` | Make plan progress truthful at the individual-step level. | Complete | Header and plan bars use server-reported `ActivePlan.Step.status` segments; 34 AuraUI snapshots pass. |
+| `NEO-016a` | Make `neo_session_protocol` the canonical approved Neo session identity. | Complete | Built-in manifest, runner validation, endpoints, tests, and docs migrated; 65 focused Python tests pass; no external persisted alias was found. |
+| `NEO-016b` | Run the complete governed Neo development lifecycle over explicitly staged inputs. | Complete | Neo/Trinity/Aura operating model, full lifecycle prompt, staged-input handoff, role roster, and Trinity ChatView persona are synchronized; focused Swift and Python tests pass. Aura post-review remains. |
 
 ## Operating rule
 

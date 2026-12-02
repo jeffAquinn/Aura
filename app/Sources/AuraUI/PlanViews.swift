@@ -177,10 +177,9 @@ struct PlanProgressLine: View {
                     .layoutPriority(-1)
             }
             if plan.total > 0 {
-                ProgressView(value: Double(min(max(plan.done, 0), plan.total)), total: Double(plan.total))
-                    .progressViewStyle(.linear)
+                PlanStepProgressBar(steps: plan.steps)
                     .frame(width: 72)
-                    .help("\(Int((Double(plan.done) / Double(plan.total) * 100).rounded()))% complete")
+                    .help(PlanStepProgressBar.summary(plan.steps))
             }
             Text("\(plan.done) of \(plan.total) done").monospacedDigit().foregroundStyle(.secondary)
             if store.canSend {
@@ -201,5 +200,68 @@ struct PlanProgressLine: View {
         .help(plan.steps.map { "\($0.id) [\($0.status)] \($0.does)" }.joined(separator: "\n"))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Plan running: \(plan.goal), \(plan.done) of \(plan.total) steps done")
+    }
+}
+
+/// A truthful plan bar: each segment reflects the server-reported state of one step. A running
+/// step is indeterminate because the protocol reports its state, not a fractional completion.
+/// This keeps the UI from implying precision the server does not provide.
+struct PlanStepProgressBar: View {
+    let steps: [ActivePlan.Step]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                ZStack {
+                    Capsule().fill(Self.color(for: step.status).opacity(0.28))
+                    if step.status == "running" && !reduceMotion {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                            .controlSize(.mini)
+                            .tint(Self.color(for: step.status))
+                            .padding(.horizontal, 1)
+                    } else {
+                        Capsule().fill(Self.color(for: step.status))
+                            .opacity(step.status == "pending" ? 0.22 : 0.9)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .help("\(step.id): \(Self.label(for: step.status)) — \(step.does)")
+            }
+        }
+        .frame(height: 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Plan steps: \(Self.summary(steps))")
+    }
+
+    static func summary(_ steps: [ActivePlan.Step]) -> String {
+        steps.map { "\($0.id) \(label(for: $0.status))" }.joined(separator: "; ")
+    }
+
+    static func label(for status: String) -> String {
+        switch status {
+        case "done": "done"
+        case "running": "running"
+        case "waiting": "waiting for approval"
+        case "failed": "failed"
+        case "blocked": "blocked"
+        case "skipped": "skipped"
+        case "pending": "pending"
+        default: status.isEmpty ? "unknown" : status
+        }
+    }
+
+    private static func color(for status: String) -> Color {
+        switch status {
+        case "done": .green
+        case "running": .accentColor
+        case "waiting": .orange
+        case "failed": .red
+        case "blocked": .purple
+        case "skipped": .secondary
+        case "pending": .secondary
+        default: .secondary
+        }
     }
 }

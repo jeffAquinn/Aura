@@ -464,11 +464,14 @@ struct TurnStage: Equatable {
     /// A real percentage when a plan reports completed steps. Ordinary turns are intentionally
     /// indeterminate: their phase is observable, but Aura cannot know the final work remaining.
     let progress: Double?
+    let planSteps: [ActivePlan.Step]?
     var tint: Color = .accentColor
 
-    init(label: String, progress: Double? = nil, tint: Color = .accentColor) {
+    init(label: String, progress: Double? = nil, planSteps: [ActivePlan.Step]? = nil,
+         tint: Color = .accentColor) {
         self.label = label
         self.progress = progress
+        self.planSteps = planSteps
         self.tint = tint
     }
 
@@ -480,8 +483,13 @@ struct TurnStage: Equatable {
         }
         if let plan = store.activePlan, plan.total > 0 {
             let completed = min(max(plan.done, 0), plan.total)
-            let label = plan.current.map { "Plan · \($0.id)" } ?? "Plan complete"
-            self.init(label: label, progress: Double(completed) / Double(plan.total))
+            let label: String
+            if let current = plan.current, let index = plan.steps.firstIndex(where: { $0.id == current.id }) {
+                label = "Plan · Step \(index + 1)/\(plan.steps.count) · \(current.does)"
+            } else {
+                label = "Plan complete"
+            }
+            self.init(label: label, progress: Double(completed) / Double(plan.total), planSteps: plan.steps)
             return
         }
         if store.isAnsweringElsewhere {
@@ -544,7 +552,9 @@ struct TurnProgress: View {
                     GeometryReader { geometry in
                         ZStack(alignment: .leading) {
                             Capsule().fill(.quaternary)
-                            if let progress = shown.progress {
+                            if let steps = shown.planSteps {
+                                PlanStepProgressBar(steps: steps)
+                            } else if let progress = shown.progress {
                                 Capsule().fill(shown.tint.gradient)
                                     .frame(width: max(3, geometry.size.width * progress))
                             } else {
@@ -561,7 +571,9 @@ struct TurnProgress: View {
                 .frame(width: width)
                 .transition(.opacity)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(shown.progress.map {
+                .accessibilityLabel(shown.planSteps.map {
+                    "\(shown.label). \(PlanStepProgressBar.summary($0))"
+                } ?? shown.progress.map {
                     "\(shown.label), \(Int(($0 * 100).rounded())) percent"
                 } ?? "\(shown.label), progress is indeterminate")
             }

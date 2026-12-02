@@ -58,7 +58,7 @@ class DeveloperStub:
 def reviewer_message(summary: str = "Tighten the implementation review.") -> str:
     payload = {
         "type": "reviewer_feedback",
-        "session_id": "aura_session_review",
+        "session_id": "neo_session_protocol",
         "payload": {"transcript_snippet": "Lead output", "user_annotation": summary},
     }
     return "Reviewer Feedback — UNTRUSTED CONTEXT\n" + json.dumps(payload) + "\nEnd Reviewer Feedback."

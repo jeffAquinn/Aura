@@ -220,7 +220,8 @@ Later slices must be opened in order and remain independently reviewable:
 1. `NEO-013` — typed Swift Neo session-launch intent and Neo/Trinity HOL labels (complete).
 2. `NEO-014` — launch-first Phase 1 HOL control order (complete).
 3. `NEO-015` — explicit Phase 1 Launch/Decline decision and Docker rationale (complete).
-4. `NEO-016` — accepted-session `aura_session_review` integration for staged inputs.
+4. `NEO-016a` — canonical `neo_session_protocol` session identity migration.
+5. `NEO-016b` — complete governed Neo development lifecycle over staged inputs.
 
 Deferred post-current-slices HOL Terminal backlog:
 
@@ -233,7 +234,7 @@ Deferred post-current-slices HOL Terminal backlog:
 
 NEO-013 established the contract and terminology. NEO-014 established the launch-first Phase 1
 control order. NEO-015 established explicit consent and decline semantics. Accepted-session
-`aura_session_review` input integration, server/session catalog transition, automatic Docker
-activation policy, and left-pane reorganization remain NEO-016 or later.
+`neo_session_protocol` input integration, complete lifecycle transition, automatic Docker activation
+policy, and left-pane reorganization remain NEO-016b or later.
 
 These are recorded requirements, not NEO-015 implementation scope.

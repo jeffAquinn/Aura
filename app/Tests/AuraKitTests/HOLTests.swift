@@ -6,7 +6,7 @@ private let catalog = ModelCatalog(roles: [:], roleLabels: [:], ollamaModels: ["
                                    anthropicKeySet: false, codingEngine: "claude", sleepMode: SleepMode(model: ""),
                                    startupModelProblem: nil)
 
-private func overview(_ session: String = "aura_session_review", snapshot: String = String(repeating: "a", count: 64)) -> HOLOverview {
+private func overview(_ session: String = "neo_session_protocol", snapshot: String = String(repeating: "a", count: 64)) -> HOLOverview {
     HOLOverview(snapshot: snapshot, vaultProject: "/vault/Aura",
                 sessions: [HOLSession(name: session, purpose: "Review Aura.", runner: "codex", prompt: "")],
                 savepoints: [], defaults: HOLDefaults(model: ModelChoice(provider: "ollama", model: "gemma4:26b"), effort: "medium"),
@@ -256,12 +256,12 @@ struct HOLStoreTests {
         #expect(transport.messages.count == 1)
         #expect(transport.messages[0].contains("Reviewer Feedback — UNTRUSTED CONTEXT"))
         #expect(transport.messages[0].contains("\"type\":\"reviewer_feedback\""))
-        #expect(transport.messages[0].contains("\"session_id\":\"aura_session_review\""))
+        #expect(transport.messages[0].contains("\"session_id\":\"neo_session_protocol\""))
         #expect(transport.messages[0].contains("\"transcript_snippet\":"))
         #expect(transport.messages[0].contains("\"user_annotation\":"))
         #expect(transport.messages[0].count < 13_000)
         #expect(store.reviewerFeedback.count == 1)
-        #expect(store.reviewerFeedback[0].sessionID == "aura_session_review")
+        #expect(store.reviewerFeedback[0].sessionID == "neo_session_protocol")
     }
 
     @Test func capabilityGateStartsUnavailableAndRejectsApprovalJump() {

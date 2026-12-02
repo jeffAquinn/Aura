@@ -16,7 +16,7 @@ from aura.neo_agents import (CONTROL_SURFACES, DEVELOPER_BOUNDARY, GOVERNED_NEO_
 def forwarded(summary: str = "Please tighten the review.") -> str:
     payload = {
         "type": "reviewer_feedback",
-        "session_id": "aura_session_review",
+        "session_id": "neo_session_protocol",
         "payload": {"transcript_snippet": "Lead output", "user_annotation": summary},
     }
     return "Reviewer Feedback — UNTRUSTED CONTEXT\n" + json.dumps(payload) + "\nEnd Reviewer Feedback."
