@@ -25,10 +25,11 @@ HOL is a selective, evidence-driven workflow for the Aura_Vault. It is not a she
 4. **Implement.** The connected Developer changes the disposable Aura_Vault workspace only. Each proposed file still requires explicit allow/deny approval.
 5. **Verify and close.** Run focused tests or a build. Use `handoff` for continuity, `retro` for evidence-backed workflow improvements, and `unslop` only for an explicitly requested prose pass.
 
-The HOL Terminal presents the same lifecycle in its left control pane: Phase 1 selects the approved
-session, Claude Code or Codex engine, and Docker boundary; Phase 2 stages untrusted intake; Phase 3
-shows the governed Neo crew; Phase 4 exposes the read-only security boundary; and Phase 5 contains
-savepoints and recovery. The existing server-owned Launch/Decline decision remains the only path to
+The HOL Terminal presents the same lifecycle in its left control pane, one number per phase:
+1 Neo Session Launch, 2 Neo's Coding Engine (Claude Code or Codex), 3 Container boundary,
+4 Ingestion and staging, 5 Neo crew, 6 Security boundary, and 7 Evidence and recovery. Neo's
+engine has no separate provider, model or effort choice: the selected Claude Code or Codex account
+decides those. The existing server-owned Launch/Decline decision remains the only path to
 starting the container.
 
 When Phase 2 names an explicit staged intake path, only that path is bound read-only into the Developer
