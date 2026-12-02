@@ -51,6 +51,7 @@ from aura.mlx_server import MlxServerError, mlx_models
 from aura.omlx_server import OmlxServerError, omlx_models
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.config import Settings
+from aura.persona import TRINITY_PERSONA
 from aura.model_routing import (
     LOCAL_HOSTS, LOCAL_PROVIDERS, ROLES, ModelChoice, ModelRouting, Provider, SleepMode, infer_role,
     local_root,
@@ -1713,6 +1714,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     app.state.kokoro = kokoro
 
     def persona_state() -> dict:
+        if aura.trinity:  # a Neo session is live: ChatView speaks as Trinity (docs/neo-team.md)
+            return {**TRINITY_PERSONA, "history": identity.history_count(), "error": None}
         persona = identity.load()
         return {**persona.public(), "history": identity.history_count(), "error": identity.error}
 
@@ -2093,6 +2096,10 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     hol_agent = HolAgent(aura.toolbox.developer, aura.toolbox.vault, aura.toolbox.audit,
                          masker=aura.toolbox.masker)
 
+    def sync_trinity() -> None:
+        """Aura answers as Trinity exactly while a connected Neo session is live."""
+        aura.trinity = bool(hol_agent.sessions)
+
     def hol_snapshot() -> dict[str, Any]:
         """One server-issued HOL availability representation, including its allowed model choices."""
         hol.ensure_builtin_candidate()
@@ -2169,6 +2176,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 if body.engine is not None:
                     prepared["output"] += hol_agent.start(terminal["id"], name, prepared["prompt"], body.engine,
                                                             Path(prepared["working_directory"]))
+                    sync_trinity()
             except Exception as error:  # noqa: BLE001 - the UI receives only the fixed diagnostic
                 hol_terminal.stop(terminal["id"])
                 aura.toolbox.audit.record("hol_session_start_failed", stage="developer-start",
@@ -2198,6 +2206,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         try:
             if not hol_terminal.status(terminal_id, 0)["running"]:
                 hol_agent.stop(terminal_id)
+                sync_trinity()
                 return _error(409, "This HOL terminal has stopped.")
             result = hol_agent.send(terminal_id, body.message, staged_path=body.staged_path)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
@@ -2209,6 +2218,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         try:
             if not hol_terminal.status(terminal_id, 0)["running"]:
                 hol_agent.stop(terminal_id)
+                sync_trinity()
                 return _error(409, "This HOL terminal has stopped.")
             result = hol_agent.decide(terminal_id, body.allowed)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
@@ -2234,6 +2244,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     def stop_hol_terminal(terminal_id: str) -> Response:
         try:
             hol_agent.stop(terminal_id)
+            sync_trinity()
             return JSONResponse(hol_terminal.stop(terminal_id))
         except HolTerminalError as e:
             return _error(404, str(e))

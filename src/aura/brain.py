@@ -560,6 +560,8 @@ class Aura:
         # Filesystem exploration has its own model-window-aware budget. It is reset only for a
         # new user turn and survives approval/resume, just like the recursion breaker.
         self._filesystem_budget = FilesystemReviewBudget()
+        # Set by the server while a Neo Protocol session is live: Aura answers as Trinity.
+        self.trinity = False
         vault = self.toolbox.vault
         identity = self.toolbox.identity
 
@@ -571,7 +573,7 @@ class Aura:
             # The persona is re-read every turn, so an approved change applies on the next reply.
             prompt = system_prompt(
                 date.today(), engine_name(self.active_model), vault.root, identity.load(), SOUL_DIRECTIVE,
-                project_sandbox=self.settings.project_sandbox_dir,
+                project_sandbox=self.settings.project_sandbox_dir, trinity=self.trinity,
             ) + "\n\n" + self._live_skill_context()
             if self._budget is None:
                 return prompt + (
