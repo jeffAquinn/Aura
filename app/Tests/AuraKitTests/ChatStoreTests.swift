@@ -446,7 +446,7 @@ struct ChatStoreTests {
 
         s.setHOLSessionActive(true)
         #expect(s.persona.name == "Trinity")
-        #expect(s.persona.backstory.contains("Principal Full-Stack Implementer"))
+        #expect(s.persona.backstory.contains("Planner, organizer, reviewer and reviser"))
         #expect(s.persona.constraints.contains("Cannot dispatch a Developer runtime"))
 
         s.setHOLSessionActive(false)
