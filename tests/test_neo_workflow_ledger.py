@@ -1,0 +1,150 @@
+"""The loop's transition and evidence contract (workflow-loop plan W1b, Aura's amendment A2)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from aura.neo_agents import USER
+from aura.neo_workflow import (
+    MAX_OUTPUT,
+    TICKET_MOVES,
+    WorkflowError,
+    WorkflowLedger,
+    per_slice_stages,
+    workspace_snapshot,
+)
+
+
+def planned(tmp_path, check="uv run pytest -q tests/test_answer.py"):
+    ledger = WorkflowLedger(tmp_path / "workflow.json", "h-1")
+    ledger.advance("explore", "outcome confirmed", "Trinity")
+    ledger.advance("plan", "files and risks named", "Neo")
+    ticket = ledger.open_ticket("answer.txt says hello", check, ["Aura/answer.txt"])
+    ledger.advance("tickets", "user said go", USER)
+    return ledger, ticket
+
+
+def through_verify(ledger, ticket, snapshot="S1"):
+    ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, cwd="/work", output="1 failed")
+    ledger.move(ticket.id, "implement", "fails for the expected reason", "Neo")
+    ledger.move(ticket.id, "verify", "slice done", "Neo")
+    ledger.record(ticket.id, "check", "passed", snapshot, command=ticket.check, cwd="/work", output="1 passed")
+    ledger.move(ticket.id, "review", "check passed", "Neo", snapshot=snapshot)
+
+
+def review(ledger, ticket, verdicts, snapshot="S1"):
+    for reviewer, verdict in verdicts.items():
+        ledger.record(ticket.id, "verdict", verdict, snapshot, actor=reviewer)
+
+
+def test_ticket_stages_follow_the_loops_per_slice_stages():
+    assert per_slice_stages() == ["check_first", "implement", "verify", "review"]
+    assert set(per_slice_stages()) <= set(TICKET_MOVES)
+
+
+def test_one_ticket_through_the_loop_is_saved_move_by_move_with_evidence(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    through_verify(ledger, ticket)
+    review(ledger, ticket, {"Agent Smith": "PASS", "Agent Jones": "PASS", "Agent Brown": "PASS"})
+    ledger.move(ticket.id, "passed", "all three passed", "Trinity")
+    ledger.advance("ship", "every ticket passed", "Trinity")
+    ledger.advance("learn", "user allowed the files", USER)
+    ledger.advance("closed", "handoff written", "Trinity")
+
+    saved = json.loads((tmp_path / "workflow.json").read_text())
+    assert saved["stage"] == "closed" and saved["tickets"][0]["stage"] == "passed"
+    to_review = next(m for m in saved["moves"] if m["to_stage"] == "review")
+    check = next(e for e in saved["evidence"] if e["id"] == to_review["evidence"][0])
+    assert check["status"] == "passed" and check["command"] == ticket.check and check["cwd"] == "/work"
+    assert check["snapshot"] == "S1" and check["check"] == ticket.check  # bound to the check and the revision
+
+
+def test_moves_outside_the_contract_are_refused(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    with pytest.raises(WorkflowError, match="can't move"):
+        ledger.move(ticket.id, "review", "skip ahead", "Neo")
+    with pytest.raises(WorkflowError, match="run and failed"):
+        ledger.move(ticket.id, "implement", "no failing check yet", "Neo")
+    with pytest.raises(WorkflowError, match="every ticket passed"):
+        ledger.advance("ship", "too early", "Trinity")
+    with pytest.raises(WorkflowError, match="Plan stage"):
+        WorkflowLedger(tmp_path / "other.json", "h-2").open_ticket("x", "y")
+
+
+def test_a_failed_or_stale_check_keeps_the_ticket_out_of_review(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check)
+    ledger.move(ticket.id, "implement", "red", "Neo")
+    ledger.move(ticket.id, "verify", "done", "Neo")
+    for status in ("failed", "timed_out", "interrupted", "missing"):
+        ledger.record(ticket.id, "check", status, "S1", command=ticket.check, output=status)
+        with pytest.raises(WorkflowError, match="pass before Review"):
+            ledger.move(ticket.id, "review", "try", "Neo", snapshot="S1")
+    ledger.record(ticket.id, "check", "passed", "S1", command=ticket.check, output="ok")
+    with pytest.raises(WorkflowError, match="changed after the check passed"):
+        ledger.move(ticket.id, "review", "edited since", "Neo", snapshot="S2")  # an edit after the pass
+    ledger.move(ticket.id, "implement", "recover from the failed run", "Neo")  # recovery path
+    assert ledger.tickets[ticket.id].stage == "implement"
+
+
+def test_a_block_sends_the_ticket_back_and_only_the_user_can_override(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    through_verify(ledger, ticket)
+    review(ledger, ticket, {"Agent Smith": "BLOCK", "Agent Jones": "PASS", "Agent Brown": "PASS"})
+    with pytest.raises(WorkflowError, match="PASS from Agent Smith"):
+        ledger.move(ticket.id, "passed", "two of three", "Trinity")
+    with pytest.raises(WorkflowError, match="Only the user"):
+        ledger.override_block(ticket.id, "it's fine", "Trinity")
+    ledger.move(ticket.id, "implement", "Smith blocked", "Trinity")
+    assert ledger.tickets[ticket.id].stage == "implement"
+    # A fresh round: verify again, then review again on the new revision.
+    ledger.move(ticket.id, "verify", "fixed", "Neo")
+    ledger.record(ticket.id, "check", "passed", "S2", command=ticket.check, output="ok again")
+    ledger.move(ticket.id, "review", "passed again", "Neo", snapshot="S2")
+    review(ledger, ticket, {"Agent Smith": "PASS", "Agent Jones": "PASS", "Agent Brown": "PASS"}, snapshot="S1")
+    with pytest.raises(WorkflowError, match="revision that passed Verify"):
+        ledger.move(ticket.id, "passed", "verdicts on the old revision", "Trinity")
+    review(ledger, ticket, {"Agent Smith": "PASS", "Agent Jones": "PASS", "Agent Brown": "PASS"}, snapshot="S2")
+    ledger.move(ticket.id, "passed", "fresh review passed", "Trinity")
+
+
+def test_a_user_override_is_recorded(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    through_verify(ledger, ticket)
+    review(ledger, ticket, {"Agent Smith": "BLOCK", "Agent Jones": "PASS", "Agent Brown": "PASS"})
+    ledger.override_block(ticket.id, "false positive: the token is a test fixture", USER)
+    assert ledger.tickets[ticket.id].stage == "passed"
+    assert ledger.moves[-1].actor == USER and "false positive" in ledger.moves[-1].reason
+
+
+def test_restart_duplicates_and_retries(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    first = ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, output="1 failed")
+    again = ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, output="1 failed")
+    retry = ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, output="2 failed")
+    assert again.id == first.id and retry.id != first.id  # a duplicate is kept once; a retry appends
+
+    reloaded = WorkflowLedger(tmp_path / "workflow.json", "h-1")  # after a restart
+    assert reloaded.state() == ledger.state()
+    reloaded.move(ticket.id, "implement", "red", "Neo")
+    with pytest.raises(WorkflowError, match="another workflow"):
+        WorkflowLedger(tmp_path / "workflow.json", "h-other")
+
+
+def test_evidence_output_is_masked_and_trimmed(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    token = "ghp_" + "a" * 36
+    item = ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, output=f"{token}\n" + "x" * 9_000)
+    assert token not in item.output and len(item.output) <= MAX_OUTPUT
+    with pytest.raises(WorkflowError, match="verdict"):
+        ledger.record(ticket.id, "verdict", "PASS", "S0", actor="Neo")  # only the review chain gives verdicts
+
+
+def test_a_workspace_snapshot_changes_with_any_file(tmp_path):
+    (tmp_path / "a.txt").write_text("a")
+    before = workspace_snapshot(tmp_path)
+    assert workspace_snapshot(tmp_path) == before
+    (tmp_path / "a.txt").write_text("b")
+    assert workspace_snapshot(tmp_path) != before

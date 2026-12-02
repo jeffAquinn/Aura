@@ -533,3 +533,22 @@ def test_neo_turn_installs_only_approved_aura_skills_and_never_collects_them(set
     assert "skills" not in seen["agents"]["agent-smith"]  # his skills aren't approved here
     assert [change["path"] for change in result["changes"]] == ["Aura/answer.txt"]  # .claude never collected
     agent.stop("terminal")
+
+
+def test_each_neo_session_keeps_its_workflow_record_where_the_terminal_reads_it(settings):
+    """W1b: the saved record is the one the HOL Terminal reads (A2)."""
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    agent = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work.", "codex", project)
+    session = agent.sessions["terminal"]
+
+    session.ledger.advance("explore", "outcome confirmed", "Trinity")
+
+    workflow = agent.neo_state("terminal")["workflow"]
+    assert workflow["id"] == session.root.name and workflow["stage"] == "explore"
+    saved = json.loads((session.root / "workflow.json").read_text())
+    assert saved == workflow
+    agent.stop("terminal")

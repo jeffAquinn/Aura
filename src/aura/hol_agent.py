@@ -28,6 +28,7 @@ from aura.developer.engines import ClaudeCodeWithCrew, Engine, EngineEvent
 from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
 from aura.neo_log import ENGINES, NeoLog
+from aura.neo_workflow import WorkflowLedger
 from aura.vault_git import VaultRepo
 from aura.neo_agents import (CREW, VERDICT, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
                              SHARED_MANDATE, crew_agents, crew_skill_files, crew_slug)
@@ -62,6 +63,7 @@ class AgentSession:
     staged_source: Path | None = None
     neo: NeoOrchestration = field(default_factory=NeoOrchestration)
     created: str = field(default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds"))
+    ledger: WorkflowLedger | None = None  # the loop's moves and evidence (neo_workflow.py), saved beside the copy
     stop: threading.Event = field(default_factory=threading.Event, repr=False)
 
 
@@ -108,6 +110,7 @@ class HolAgent:
             else ("workspace_read", "workspace_write", "command_execution"),
         )
         session.primary_thread_id = primary.id
+        session.ledger = WorkflowLedger(root / "workflow.json", root.name, self.masker)
         self._save_record(session)
         with self._lock:
             self.sessions[terminal_id] = session
@@ -260,7 +263,11 @@ class HolAgent:
 
     def neo_state(self, terminal_id: str) -> dict:
         """Return the bounded role/task view without prompts, credentials, or workspace paths."""
-        return self._session(terminal_id).neo.state()
+        session = self._session(terminal_id)
+        state = session.neo.state()
+        if session.ledger is not None:
+            state["workflow"] = session.ledger.state()  # the same record that is saved (A2)
+        return state
 
     def _refresh_workspace(self, session: AgentSession) -> None:
         """Replace the disposable copy only after a complete fresh copy is ready."""

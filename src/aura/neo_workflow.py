@@ -1,0 +1,284 @@
+"""The transition and evidence contract for the development loop (workflow-loop plan, W1b / A2).
+
+One workflow per Neo session moves through Intake, Explore and Plan, then runs its tickets, then
+Ship and Learn. Each ticket moves through Check first, Implement, Verify and Review (the per-slice
+stages of WORKFLOW_STAGES). Only the moves in TICKET_MOVES and WORKFLOW_MOVES are allowed, and every
+move is saved with the evidence that justified it. The HOL Terminal reads this same record.
+
+Evidence is tied to its ticket, the agreed check, and the exact workspace snapshot (a hash of every
+file, unreviewed changes included). It records the command, working folder, status, and trimmed,
+masked output. A pass goes stale when the workspace changes after it. After a restart the record
+reloads from disk; an identical result is recorded once; a retry adds a new record.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from aura.masking import PATTERNS_ONLY, Masker
+from aura.neo_agents import REVIEW_CHAIN, STAGE_BY_KEY, USER
+
+MAX_OUTPUT = 4_000  # characters of a command's output kept as evidence
+CHECK_STATUSES = frozenset({"passed", "failed", "timed_out", "interrupted", "missing"})
+VERDICTS = frozenset({"PASS", "BLOCK"})
+
+# Workflow-level stages (not per slice): intake → explore → plan → tickets → ship → learn → closed.
+WORKFLOW_MOVES: dict[str, set[str]] = {
+    "intake": {"explore"},
+    "explore": {"plan"},
+    "plan": {"tickets", "explore"},
+    "tickets": {"ship", "plan"},
+    "ship": {"learn", "tickets"},  # a declined Ship goes back to the tickets
+    "learn": {"closed"},
+    "closed": set(),
+}
+# Ticket stages: the per-slice stages, plus where a ticket can end.
+TICKET_MOVES: dict[str, set[str]] = {
+    "check_first": {"implement", "blocked", "cancelled"},
+    "implement": {"verify", "blocked", "cancelled"},
+    "verify": {"review", "implement", "blocked", "cancelled"},  # a failed check goes back to Implement
+    "review": {"passed", "implement", "blocked", "cancelled"},  # a BLOCK goes back to Implement
+    "blocked": {"check_first", "implement", "cancelled"},
+    "passed": set(),
+    "cancelled": set(),
+}
+TERMINAL = {"passed", "cancelled"}
+
+
+class WorkflowError(ValueError):
+    pass
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def workspace_snapshot(work: Path, files: dict[str, str] | None = None) -> str:
+    """One hash of the workspace's files and their contents (unreviewed changes included).
+
+    `files`: path -> sha256, when the caller already has them (vault_tasks.Copy.files)."""
+    if files is None:
+        from aura.developer import vault_tasks as vt
+
+        found, _ = vt._walk(work, "hol")
+        files = {path.relative_to(work).as_posix(): vt._sha(path) for path in found}
+    digest = hashlib.sha256()
+    for path in sorted(files):
+        digest.update(f"{path}\0{files[path]}\n".encode())
+    return digest.hexdigest()
+
+
+@dataclass
+class Evidence:
+    id: str
+    ticket: str
+    stage: str
+    kind: str  # "check" (a command run), "verdict" (a reviewer), "decision" (the user), "note"
+    status: str  # a CHECK_STATUSES value, a verdict ("PASS"/"BLOCK"), or "recorded"
+    snapshot: str
+    check: str = ""  # the agreed check this evidence answers
+    command: str = ""
+    cwd: str = ""
+    output: str = ""
+    actor: str = ""
+    at: str = ""
+    key: str = ""  # identical results share a key and are recorded once
+
+
+@dataclass
+class Move:
+    subject: str  # the workflow id or a ticket id
+    from_stage: str
+    to_stage: str
+    reason: str
+    actor: str
+    evidence: list[str] = field(default_factory=list)
+    at: str = ""
+
+
+@dataclass
+class Ticket:
+    id: str
+    title: str
+    check: str  # the agreed acceptance check (a command or a described check)
+    scope: list[str] = field(default_factory=list)
+    stage: str = "check_first"
+    override: str = ""  # a recorded user override of a BLOCK
+
+
+class WorkflowLedger:
+    """The saved record of one workflow: its stage, its tickets, every move and every piece of evidence."""
+
+    def __init__(self, path: Path, workflow_id: str, masker: Masker | None = None):
+        self.path, self.id = path, workflow_id
+        self.masker = masker or PATTERNS_ONLY
+        self.stage = "intake"
+        self.tickets: dict[str, Ticket] = {}
+        self.moves: list[Move] = []
+        self.evidence: list[Evidence] = []
+        self._lock = threading.RLock()
+        self._load()
+
+    # ── persistence ───────────────────────────────────────────────────────────────────────────
+
+    def _load(self) -> None:
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if raw.get("id") != self.id:
+            raise WorkflowError("That record belongs to another workflow.")
+        self.stage = raw["stage"]
+        self.tickets = {row["id"]: Ticket(**row) for row in raw.get("tickets", [])}
+        self.moves = [Move(**row) for row in raw.get("moves", [])]
+        self.evidence = [Evidence(**row) for row in raw.get("evidence", [])]
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.state(), indent=1), encoding="utf-8")
+        tmp.replace(self.path)
+
+    def state(self) -> dict[str, Any]:
+        """What the HOL Terminal and the logs read: this is the same record that is saved."""
+        with self._lock:
+            return {"id": self.id, "stage": self.stage, "tickets": [asdict(t) for t in self.tickets.values()],
+                    "moves": [asdict(m) for m in self.moves], "evidence": [asdict(e) for e in self.evidence]}
+
+    # ── the workflow ──────────────────────────────────────────────────────────────────────────
+
+    def advance(self, to_stage: str, reason: str, actor: str) -> None:
+        with self._lock:
+            if to_stage not in WORKFLOW_MOVES.get(self.stage, set()):
+                raise WorkflowError(f"The workflow can't move from {self.stage} to {to_stage}.")
+            if to_stage == "tickets" and not self.tickets:
+                raise WorkflowError("Plan at least one ticket before starting the tickets.")
+            if to_stage == "ship":
+                open_ = [t.id for t in self.tickets.values() if t.stage not in TERMINAL]
+                if open_ or not any(t.stage == "passed" for t in self.tickets.values()):
+                    raise WorkflowError("Ship needs every ticket passed or cancelled, and at least one passed.")
+            if to_stage == "learn" and actor != USER:
+                raise WorkflowError("Only the user's Ship decision moves the workflow on to Learn.")
+            self.moves.append(Move(self.id, self.stage, to_stage, reason, actor, at=_now()))
+            self.stage = to_stage
+            self._save()
+
+    # ── tickets ───────────────────────────────────────────────────────────────────────────────
+
+    def open_ticket(self, title: str, check: str, scope: list[str] | None = None) -> Ticket:
+        with self._lock:
+            if self.stage not in ("plan", "tickets"):
+                raise WorkflowError("Tickets are planned in the Plan stage.")
+            if not title.strip() or not check.strip():
+                raise WorkflowError("A ticket needs a title and an agreed check.")
+            ticket = Ticket(f"T-{uuid.uuid4().hex[:6]}", title.strip()[:200], check.strip()[:1_000], list(scope or []))
+            self.tickets[ticket.id] = ticket
+            self.moves.append(Move(ticket.id, "", "check_first", "ticket planned", "Trinity", at=_now()))
+            self._save()
+            return ticket
+
+    def record(self, ticket_id: str, kind: str, status: str, snapshot: str, *, command: str = "", cwd: str = "",
+               output: str = "", actor: str = "") -> Evidence:
+        """Save one piece of evidence for a ticket's current stage. An identical result is kept once."""
+        with self._lock:
+            ticket = self._ticket(ticket_id)
+            if kind == "check" and status not in CHECK_STATUSES:
+                raise WorkflowError(f"Unknown check status: {status}.")
+            if kind == "verdict" and (status not in VERDICTS or actor not in REVIEW_CHAIN):
+                raise WorkflowError("A verdict is PASS or BLOCK from Agent Smith, Agent Jones or Agent Brown.")
+            output = self.masker.mask(output)[:MAX_OUTPUT]
+            key = hashlib.sha256(json.dumps([ticket.id, ticket.stage, kind, status, snapshot, ticket.check,
+                                             command, cwd, output, actor]).encode()).hexdigest()
+            latest = next((e for e in reversed(self.evidence) if e.ticket == ticket.id and e.stage == ticket.stage
+                           and e.kind == kind and e.actor == actor), None)
+            if latest is not None and latest.key == key:
+                return latest  # the same result again (a duplicate delivery): recorded once
+            item = Evidence(f"E-{len(self.evidence) + 1:04d}", ticket.id, ticket.stage, kind, status, snapshot,
+                            ticket.check, command[:1_000], cwd[:500], output, actor, _now(), key)
+            self.evidence.append(item)  # a retry with a different result appends
+            self._save()
+            return item
+
+    def move(self, ticket_id: str, to_stage: str, reason: str, actor: str, *, snapshot: str = "") -> Move:
+        """Move a ticket, if the move is allowed and its gate evidence exists for `snapshot`."""
+        with self._lock:
+            ticket = self._ticket(ticket_id)
+            if to_stage not in TICKET_MOVES.get(ticket.stage, set()):
+                raise WorkflowError(f"Ticket {ticket.id} can't move from {ticket.stage} to {to_stage}.")
+            used = self._gate(ticket, to_stage, snapshot, actor)
+            move = Move(ticket.id, ticket.stage, to_stage, reason.strip()[:500] or to_stage, actor, used, _now())
+            self.moves.append(move)
+            ticket.stage = to_stage
+            self._save()
+            return move
+
+    def override_block(self, ticket_id: str, reason: str, actor: str) -> Move:
+        """Only the user can pass a ticket over a BLOCK; the override is recorded."""
+        with self._lock:
+            ticket = self._ticket(ticket_id)
+            if actor != USER:
+                raise WorkflowError("Only the user can override a BLOCK.")
+            if ticket.stage != "review" or not reason.strip():
+                raise WorkflowError("An override needs a ticket in Review and the user's reason.")
+            ticket.override = reason.strip()[:500]
+            move = Move(ticket.id, "review", "passed", f"user override: {ticket.override}", USER, at=_now())
+            self.moves.append(move)
+            ticket.stage = "passed"
+            self._save()
+            return move
+
+    def _ticket(self, ticket_id: str) -> Ticket:
+        ticket = self.tickets.get(ticket_id)
+        if ticket is None:
+            raise WorkflowError(f"Unknown ticket: {ticket_id}.")
+        return ticket
+
+    def _latest(self, ticket: Ticket, stage: str, kind: str, actor: str | None = None) -> Evidence | None:
+        return next((e for e in reversed(self.evidence) if e.ticket == ticket.id and e.stage == stage
+                     and e.kind == kind and (actor is None or e.actor == actor)), None)
+
+    def _gate(self, ticket: Ticket, to_stage: str, snapshot: str, actor: str) -> list[str]:
+        """The evidence that allows this move, or WorkflowError. Returns the evidence ids used."""
+        if to_stage in ("blocked", "cancelled") or (ticket.stage == "blocked"):
+            return []
+        if ticket.stage == "check_first" and to_stage == "implement":
+            check = self._latest(ticket, "check_first", "check")
+            if check is None or check.status != "failed":
+                raise WorkflowError("Check first needs the agreed check to have run and failed before the change.")
+            return [check.id]
+        if ticket.stage == "implement" and to_stage == "verify":
+            return []
+        if ticket.stage == "verify":
+            check = self._latest(ticket, "verify", "check")
+            if to_stage == "review":
+                if check is None or check.status != "passed":
+                    raise WorkflowError("Verify needs the agreed check to pass before Review.")
+                if not snapshot or check.snapshot != snapshot:
+                    raise WorkflowError("The workspace changed after the check passed: run it again.")
+                return [check.id]
+            return [check.id] if check is not None else []  # back to Implement after a failed check
+        if ticket.stage == "review":
+            passed = self._latest(ticket, "verify", "check")
+            verdicts = [self._latest(ticket, "review", "verdict", name) for name in REVIEW_CHAIN]
+            if to_stage == "implement":
+                if not any(v is not None and v.status == "BLOCK" for v in verdicts):
+                    raise WorkflowError("A ticket goes back from Review only on a reviewer's BLOCK.")
+                return [v.id for v in verdicts if v is not None and v.status == "BLOCK"]
+            if passed is None or any(v is None or v.status != "PASS" or v.snapshot != passed.snapshot
+                                     for v in verdicts):
+                raise WorkflowError("Review needs PASS from Agent Smith, Agent Jones and Agent Brown on the "
+                                    "revision that passed Verify.")
+            return [v.id for v in verdicts if v is not None]
+        raise WorkflowError(f"No gate is defined from {ticket.stage} to {to_stage}.")
+
+
+def per_slice_stages() -> list[str]:
+    """The WORKFLOW_STAGES keys a ticket moves through, in order (kept in step with W1)."""
+    return [key for key, stage in STAGE_BY_KEY.items() if stage.per_slice]
