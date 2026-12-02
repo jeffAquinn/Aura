@@ -21,7 +21,7 @@ from typing import Any
 # only authority that can run a skill.
 TEAM_SKILLS = frozenset({
     "diagnosing_bugs", "diff_scope_review", "domain_modeling", "fullstack_implementer", "grill_with_docs", "handoff", "implement_spec",
-    "model_context_guard", "pdf_text", "retro", "synthesize", "to_tickets", "vault_integrity",
+    "model_context_guard", "pdf_text", "retro", "synthesize", "to_tickets", "unslop", "vault_integrity",
     "wayfinder",
 })
 TEAM_PHASES = frozenset({"orient", "diagnose", "specify", "gate", "implement", "verify", "handoff"})
@@ -321,6 +321,101 @@ def _validate_meta_role_contract() -> None:
 
 _validate_team_contract()
 _validate_meta_role_contract()
+
+
+# ── The development loop every agent follows (workflow-loop plan, W1) ─────────────────────────
+# One definition: stage, goal, gate, who leads, which crew help, which skills fit. Prompts, the
+# HOL Terminal and docs/workflow-loop.md are generated from it (W2), so they never drift apart.
+# Modelled on Anthropic's practice: a specific goal, plan before editing, a check to run, fresh-eyes
+# review, deterministic controls, and a human checkpoint before anything ships.
+USER = "User"
+
+
+@dataclass(frozen=True)
+class WorkflowStage:
+    number: int
+    key: str
+    name: str
+    goal: str
+    gate: str  # the evidence that must exist before the next stage starts
+    lead: str  # a governed role, or USER
+    crew: tuple[str, ...]
+    skills: tuple[str, ...]
+    phase: str  # the role-contract phase this stage belongs to (TEAM_PHASES)
+    edits: bool = False  # whether workspace files may change in this stage
+    per_slice: bool = False  # repeated for each ticket
+
+
+WORKFLOW_STAGES: tuple[WorkflowStage, ...] = (
+    WorkflowStage(0, "intake", "Intake", "Know what done means.",
+                  "The user has confirmed the outcome, scope and non-goals.",
+                  "Trinity", ("Apoc",), ("grill_with_docs", "wayfinder"), "orient"),
+    WorkflowStage(1, "explore", "Explore", "Understand the code and docs before changing anything.",
+                  "The relevant files, terms and risks are named. No file has changed.",
+                  "Neo", ("Mouse", "Morpheus"), ("domain_modeling", "synthesize", "pdf_text"), "orient"),
+    WorkflowStage(2, "plan", "Plan", "A small plan the user approved.",
+                  "A spec with an acceptance check and tickets exists, and the user said go.",
+                  "Trinity", ("Switch",), ("to_tickets", "implement_spec"), "specify"),
+    WorkflowStage(3, "check_first", "Check first", "A check that proves the slice works, failing before the change.",
+                  "The plan's check runs and fails for the expected reason.",
+                  "Neo", (), ("diagnosing_bugs",), "diagnose", edits=True, per_slice=True),
+    WorkflowStage(4, "implement", "Implement", "One vertical slice.",
+                  "Only files in the slice's scope changed.",
+                  "Neo", (), ("fullstack_implementer",), "implement", edits=True, per_slice=True),
+    WorkflowStage(5, "verify", "Verify", "Prove the slice works.",
+                  "The check passes; the command and its output are recorded.",
+                  "Neo", ("Tank", "Dozer"), ("vault_integrity", "model_context_guard"), "verify", per_slice=True),
+    WorkflowStage(6, "review", "Review", "Fresh eyes on the diff against the spec.",
+                  "Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review.",
+                  "Trinity", REVIEW_CHAIN, ("diff_scope_review",), "verify", per_slice=True),
+    WorkflowStage(7, "ship", "Ship", "Land the change safely.",
+                  "The user allowed or denied each file; allowed changes are committed; pushing waits for the "
+                  "user's press.", USER, ("Dozer",), (), "gate"),
+    WorkflowStage(8, "learn", "Learn", "Leave the next session better than this one.",
+                  "A handoff is written, and a retro if the session struggled.",
+                  "Trinity", ("Dozer",), ("handoff", "retro", "unslop"), "handoff"),
+)
+STAGE_BY_KEY = {stage.key: stage for stage in WORKFLOW_STAGES}
+
+
+def _validate_workflow() -> None:
+    """Fail closed if the loop drifts from the role contract or the skill vocabulary."""
+    if [stage.number for stage in WORKFLOW_STAGES] != list(range(len(WORKFLOW_STAGES))):
+        raise RuntimeError("Workflow stages must be numbered 0, 1, 2, ... in order.")
+    if len(STAGE_BY_KEY) != len(WORKFLOW_STAGES):
+        raise RuntimeError("Workflow stage keys must be unique.")
+    used: set[str] = set()
+    for stage in WORKFLOW_STAGES:
+        if stage.lead != USER and stage.lead not in ROLE_BY_NAME:
+            raise RuntimeError(f"Workflow stage {stage.key} has an unknown lead: {stage.lead}.")
+        if not set(stage.crew) <= set(ROLE_BY_NAME) or stage.lead in stage.crew:
+            raise RuntimeError(f"Workflow stage {stage.key} has an unknown or duplicated crew member.")
+        if not set(stage.skills) <= TEAM_SKILLS:
+            raise RuntimeError(f"Workflow stage {stage.key} names a skill outside the team's registry.")
+        if stage.phase not in TEAM_PHASES or not stage.goal or not stage.gate:
+            raise RuntimeError(f"Workflow stage {stage.key} needs a known phase, a goal and a gate.")
+        if stage.edits and stage.lead != HOL_DIVER_LEAD:
+            raise RuntimeError("Only stages Neo leads may change workspace files.")
+        used |= {stage.lead, *stage.crew}
+    if missing := set(ROLE_BY_NAME) - used:
+        raise RuntimeError(f"Every governed role needs a stage: {', '.join(sorted(missing))} has none.")
+    if set(STAGE_BY_KEY["review"].crew) != set(REVIEW_CHAIN):
+        raise RuntimeError("The review stage is the Smith, Jones and Brown chain.")
+
+
+_validate_workflow()
+
+
+def workflow_markdown() -> str:
+    """The stage table for docs/workflow-loop.md (a test keeps the doc identical to this)."""
+    rows = ["| # | Stage | Goal | Gate (evidence before the next stage) | Lead | Crew | Skills |",
+            "|---|---|---|---|---|---|---|"]
+    for stage in WORKFLOW_STAGES:
+        name = stage.name + (" (per slice)" if stage.per_slice else "")
+        skills = ", ".join(f"`{skill}`" for skill in stage.skills) or "—"
+        rows.append(f"| {stage.number} | {name} | {stage.goal} | {stage.gate} | {stage.lead} | "
+                    f"{', '.join(stage.crew) or '—'} | {skills} |")
+    return "\n".join(rows) + "\n"
 
 
 # ── Neo's crew as Claude Code subagents (neo-team-v2, T4) ─────────────────────────────────────

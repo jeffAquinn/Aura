@@ -22,6 +22,6 @@ Work through the phases in order. At each gate, write down the evidence (command
 - Run Python with `uv run`. `/usr/bin/python3` is blocked by the unaccepted Xcode license.
 - Put pytest state in a named `/private/tmp/aura-pytest-*` directory (`--basetemp`) and remove that exact directory afterwards.
 - Real-model tests are marked `live` and cost money or time. Don't run them without asking.
-- Known flakes include parallel tool-order assertions (for example, `tests/test_connections.py::test_sending_shows_the_exact_message_and_waits_for_the_user`). Check that a "new" failure isn't one of these before diagnosing it.
+- Parallel tool calls run in any order, so a test that asserts their order is flaky: assert on sets or keys, not positions (`tests/test_connections.py::test_sending_shows_the_exact_message_and_waits_for_the_user` was fixed this way on 2026-12-02). Diagnose any failure; don't rerun past it.
 - Never use `screencapture`: it triggers a Screen Recording prompt. To inspect windows, use CGWindowList.
 - Circuit breaker: after three attempts that end in the same error or the same lack of progress, stop and report the command and evidence to the user.

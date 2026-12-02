@@ -645,9 +645,12 @@ def test_sending_shows_the_exact_message_and_waits_for_the_user(env):  # noqa: F
     assert slack_card.splitlines() == ["send a Slack message to #general (as you):", "    │ Hello from Aura!"]
     assert discord_card.startswith("post in Discord #general (as your bot):")
     list(aura.resume([True, True]))
-    assert fake.sent[0] == ("slack", {"channel": "C0123456", "text": "Hello from Aura!"})
-    kind, body = fake.sent[1]
-    assert kind == "discord" and body["allowed_mentions"] == {"parse": []}  # @everyone pings no one
+    # The two approved sends run as parallel tool calls, so their order varies (this test used to
+    # assert Slack first and failed now and then). Each must go exactly once, with the right body.
+    sent = dict(fake.sent)
+    assert len(fake.sent) == 2 and set(sent) == {"slack", "discord"}
+    assert sent["slack"] == {"channel": "C0123456", "text": "Hello from Aura!"}
+    assert sent["discord"]["allowed_mentions"] == {"parse": []}  # @everyone pings no one
 
 
 def test_a_denied_message_is_never_sent(env):  # noqa: F811

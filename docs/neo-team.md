@@ -22,6 +22,9 @@ The proposal is useful as a gap list, but it is not safe to apply literally to A
   are useful future capabilities, but they need their own specifications, audits, and approval
   boundaries. This contract does not pretend they already exist.
 
+The stages the team works through, with each stage's gate, lead, crew and skills, are in
+[docs/workflow-loop.md](workflow-loop.md) (`WORKFLOW_STAGES`).
+
 ## Canonical contract
 
 `src/aura/neo_agents.py` is the executable source of truth. Each role declares:

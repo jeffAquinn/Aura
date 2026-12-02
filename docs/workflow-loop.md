@@ -1,0 +1,47 @@
+# The development loop
+
+Status: canonical. `WORKFLOW_STAGES` in `src/aura/neo_agents.py` is the source of truth; the table
+below is generated from it, and `tests/test_workflow_loop.py` fails if the two differ. The plan
+behind it is `docs/specs/workflow-loop-plan.md` in the Vault's Aura folder (2026-12-02).
+
+Aura, Trinity, Neo and the crew all follow this loop. It is modelled on how Anthropic recommends
+running development work with Claude:
+
+- make the goal specific, and interview the user into a spec when it isn't;
+- plan before editing;
+- give the agent a pass/fail check to run, and record the command and its output;
+- review the diff against the spec with fresh eyes and read-only tools;
+- keep context lean, and use the simplest pattern that works;
+- enforce hard rules with deterministic controls, and put a human checkpoint before anything ships.
+
+Sources: Claude Code best practices (code.claude.com/docs/en/best-practices), Building effective
+agents (anthropic.com/engineering/building-effective-agents), and Claude Code common workflows.
+
+## Stages
+
+<!-- workflow:start (generated from WORKFLOW_STAGES; do not edit by hand) -->
+| # | Stage | Goal | Gate (evidence before the next stage) | Lead | Crew | Skills |
+|---|---|---|---|---|---|---|
+| 0 | Intake | Know what done means. | The user has confirmed the outcome, scope and non-goals. | Trinity | Apoc | `grill_with_docs`, `wayfinder` |
+| 1 | Explore | Understand the code and docs before changing anything. | The relevant files, terms and risks are named. No file has changed. | Neo | Mouse, Morpheus | `domain_modeling`, `synthesize`, `pdf_text` |
+| 2 | Plan | A small plan the user approved. | A spec with an acceptance check and tickets exists, and the user said go. | Trinity | Switch | `to_tickets`, `implement_spec` |
+| 3 | Check first (per slice) | A check that proves the slice works, failing before the change. | The plan's check runs and fails for the expected reason. | Neo | — | `diagnosing_bugs` |
+| 4 | Implement (per slice) | One vertical slice. | Only files in the slice's scope changed. | Neo | — | `fullstack_implementer` |
+| 5 | Verify (per slice) | Prove the slice works. | The check passes; the command and its output are recorded. | Neo | Tank, Dozer | `vault_integrity`, `model_context_guard` |
+| 6 | Review (per slice) | Fresh eyes on the diff against the spec. | Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review. | Trinity | Agent Smith, Agent Jones, Agent Brown | `diff_scope_review` |
+| 7 | Ship | Land the change safely. | The user allowed or denied each file; allowed changes are committed; pushing waits for the user's press. | User | Dozer | — |
+| 8 | Learn | Leave the next session better than this one. | A handoff is written, and a retro if the session struggled. | Trinity | Dozer | `handoff`, `retro`, `unslop` |
+<!-- workflow:end -->
+
+## Rules
+
+- **Gates.** A stage ends only when its gate's evidence exists. A stage may be skipped only when its
+  gate is already met, and the skip is recorded with the reason.
+- **Slices.** Stages 3 to 6 repeat for each ticket. Keep a slice small enough to review in one sitting.
+- **Edits.** Workspace files change only in the stages Neo leads that allow edits (Check first and
+  Implement). Every change still reaches the Vault only after the user's per-file decision.
+- **Review.** Agent Smith, Agent Jones and Agent Brown review from fresh context with read-only tools,
+  against the spec. Outside review they keep their full tools.
+- **Ship.** The user decides each file. Allowed changes are committed to `Aura_Vault/Aura`'s history;
+  a push to the user's GitHub repository happens only on their press.
+- **Stopping.** Aura, as the Oracle, can stop the loop at any gate when the user's intent is unclear.

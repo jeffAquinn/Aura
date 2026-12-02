@@ -1,6 +1,6 @@
 # Aura: working notes for Claude Code
 
-Aura is a local Mac agent: a Python backend (`src/aura`, run with `uv`) and a SwiftUI menu-bar app (`app/`). See `README.md` for the architecture and `docs/sprint-*-design.md` for design decisions.
+Aura is a local Mac agent: a Python backend (`src/aura`, run with `uv`) and a SwiftUI menu-bar app (`app/`). See `README.md` for the architecture and `docs/sprint-*-design.md` for design decisions. The development loop every agent follows (Intake → Learn) is `docs/workflow-loop.md`, generated from `WORKFLOW_STAGES` in `src/aura/neo_agents.py`.
 
 ## Working routine: use the skills like a senior developer
 
