@@ -30,7 +30,7 @@ def approve_builtin(manager: HolManager, skills: SkillManager, settings) -> None
     source, live = settings.skills_inbox / BUILTIN_NAME, settings.skills_dir / BUILTIN_NAME
     live.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, live)
-    skills.approve(BUILTIN_NAME, content_hash(live), "1.5.0", "")
+    skills.approve(BUILTIN_NAME, content_hash(live), tomllib.loads(BUILTIN_MANIFEST)["version"], "")
 
 
 def test_hol_session_is_offered_to_workshop_but_not_runnable_until_approved(settings):
@@ -42,17 +42,41 @@ def test_hol_session_is_offered_to_workshop_but_not_runnable_until_approved(sett
     approve_builtin(manager, skills, settings)
     session = manager.sessions()
     assert [s["name"] for s in session] == [BUILTIN_NAME]
-    assert session[0]["version"] == "1.5.0"
+    assert session[0]["version"] == tomllib.loads(BUILTIN_MANIFEST)["version"]
     started = manager.start(BUILTIN_NAME, model={"provider": "ollama", "model": "test"}, effort="low")
     assert started["working_directory"] == str(settings.project_sandbox_dir)
     assert "disposable, no-network container" in "\n".join(started["output"])
+
+
+def test_every_released_builtin_prompt_is_tied_to_its_own_version(settings):
+    """A changed built-in must carry a new version, and the prior version must be upgradable."""
+    manager, skills = hol(settings)
+    live = settings.skills_dir / BUILTIN_NAME
+    live.mkdir(parents=True)
+    # The 1.5.0 text that shipped in 1209acf still enforces the local 32,768-token policy.
+    shipped = BUILTIN_MANIFEST.replace(
+        tomllib.loads(BUILTIN_MANIFEST)["version"], "1.5.0", 1,
+    ).replace(
+        tomllib.loads(BUILTIN_MANIFEST)["hol"]["prompt"],
+        "Run the complete Neo Protocol development cycle with exact 32,768-token context enforcement.",
+    )
+    (live / "skill.toml").write_text(shipped, encoding="utf-8")
+    (live / "skill.py").write_text(BUILTIN_SKILL, encoding="utf-8")
+    (live / "test_skill.py").write_text(BUILTIN_TEST, encoding="utf-8")
+    skills.approve(BUILTIN_NAME, content_hash(live), "1.5.0", "")
+
+    manager.ensure_builtin_candidate()
+
+    candidate = tomllib.loads((settings.skills_inbox / BUILTIN_NAME / "skill.toml").read_text())
+    assert candidate["version"] != "1.5.0"
+    assert "local-model context budget" in candidate["hol"]["prompt"]
 
 
 def test_stock_builtin_upgrade_is_offered_without_replacing_the_live_session(settings):
     manager, skills = hol(settings)
     live = settings.skills_dir / BUILTIN_NAME
     live.mkdir(parents=True)
-    old_manifest = BUILTIN_MANIFEST.replace('version = "1.5.0"', 'version = "1.4.0"')
+    old_manifest = BUILTIN_MANIFEST.replace(f'version = "{tomllib.loads(BUILTIN_MANIFEST)["version"]}"', 'version = "1.4.0"')
     (live / "skill.toml").write_text(old_manifest, encoding="utf-8")
     (live / "skill.py").write_text(BUILTIN_SKILL, encoding="utf-8")
     (live / "test_skill.py").write_text(BUILTIN_TEST, encoding="utf-8")
@@ -62,7 +86,7 @@ def test_stock_builtin_upgrade_is_offered_without_replacing_the_live_session(set
 
     assert 'version = "1.4.0"' in (live / "skill.toml").read_text()
     candidate = tomllib.loads((settings.skills_inbox / BUILTIN_NAME / "skill.toml").read_text())
-    assert candidate["version"] == "1.5.0"
+    assert candidate["version"] == tomllib.loads(BUILTIN_MANIFEST)["version"]
     assert "complete Neo Protocol development cycle" in candidate["hol"]["prompt"]
     assert "read-only role projections" in candidate["hol"]["prompt"]
     assert "per-file human approval" in candidate["hol"]["prompt"]

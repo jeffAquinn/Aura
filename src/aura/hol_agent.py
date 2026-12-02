@@ -27,6 +27,8 @@ MAX_FILES = 10_000
 MAX_BYTES = 512 * 1024 * 1024
 MAX_TRANSCRIPT = 24_000
 MAX_MESSAGE = 8_000
+# Where the app stages Neo intake (NeoIntake.folderComponent); the only mountable source.
+NEO_INTAKE_FOLDER = "The_Interface_Many/Neo/Incoming"
 
 
 class HolAgentError(ValueError):
@@ -106,7 +108,11 @@ class HolAgent:
         if session.pending:
             raise HolAgentError("Review or deny the pending file changes before sending another message.")
         if staged_path is not None:
+            # The intake stays mounted for the rest of the session: the Ingestion turn stages it
+            # once and later lifecycle turns (specify, implement, verify) still read it.
             session.staged_source = self._resolve_staged_source(staged_path)
+            self.audit.record("hol_agent_intake_staged", terminal=terminal_id,
+                              source=session.staged_source.relative_to(self.vault.root).as_posix())
         if drift := vt.baseline_drift(self.vault, session.copy):
             self._refresh_workspace(session)
             self.audit.record("hol_agent_vault_drift", terminal=terminal_id, changes=len(drift))
@@ -230,15 +236,28 @@ class HolAgent:
         return session
 
     def _resolve_staged_source(self, staged_path: str) -> Path:
-        """Resolve one explicit /vault intake path without exposing the Vault mount to the Developer."""
+        """Resolve one source the app staged in the Neo intake folder; nothing else is mountable.
+
+        The app copies every intake into ``NEO_INTAKE_FOLDER`` first, so the Vault root, Aura's
+        project copy, and the user's other notes can never be bound into the Developer container.
+        """
         if not staged_path.startswith("/vault/") or staged_path.endswith("/"):
             raise HolAgentError("Neo intake must name one explicit staged /vault path.")
         relative = staged_path.removeprefix("/vault/")
+        candidate = self.vault.root / relative
+        if candidate.is_symlink():
+            raise HolAgentError("The staged Neo intake path is outside Aura_Vault.")
         try:
             source = self.vault.resolve(relative)
+            intake = self.vault.resolve(NEO_INTAKE_FOLDER)
         except VaultError as error:
             raise HolAgentError("The staged Neo intake path is outside Aura_Vault.") from error
-        if not source.exists() or source.is_symlink() or not (source.is_file() or source.is_dir()):
+        # A linked intake folder (or parent) could widen "inside the intake" to the whole Vault.
+        if intake != self.vault.root.resolve() / NEO_INTAKE_FOLDER:
+            raise HolAgentError("The Neo intake folder must be a real folder inside Aura_Vault.")
+        if source == intake or not source.is_relative_to(intake):
+            raise HolAgentError(f"Neo intake must be one source inside the Neo intake folder ({NEO_INTAKE_FOLDER}).")
+        if not source.exists() or not (source.is_file() or source.is_dir()):
             raise HolAgentError("The staged Neo intake path is unavailable.")
         return source
 
@@ -286,8 +305,8 @@ class HolAgent:
                 "Claude Code and Codex are cloud Developer engines: Aura's local-model context budget and local "
                 "filesystem-evidence limit do not apply to them. Their provider/session limits and this terminal's "
                 "transport, transcript, approval, and adversarial-review safeguards remain active.\n\n"
-                + ("The explicitly staged Neo intake source is mounted read-only at /neo-intake/source for this turn. "
-                   "Use that workspace path; the /vault host mount is not available to the Developer.\n\n"
+                + ("The explicitly staged Neo intake source is mounted read-only at /neo-intake/source for this session. "
+                   "Use that path; the /vault host mount is not available to the Developer.\n\n"
                    if has_staged_source else "")
                 + "Neo Protocol role roster (labels only; not separate runtimes or permissions):\n"
                 f"{roster}\n"

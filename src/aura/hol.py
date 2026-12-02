@@ -32,7 +32,7 @@ MAX_SAVEPOINTS = 3
 SAVEPOINT_ID = re.compile(r"^\d{8}T\d{6}Z-[a-f0-9]{8}$")
 BUILTIN_NAME = "neo_session_protocol"
 BUILTIN_MANIFEST = '''name = "neo_session_protocol"
-version = "1.5.0"
+version = "1.6.0"
 purpose = "Run the governed Neo Protocol development cycle inside the Vault copy."
 inputs = {}
 dependencies = []
@@ -142,7 +142,7 @@ class HolManager:
         try:
             manifest = tomllib.loads((folder / "skill.toml").read_text(encoding="utf-8"))
             return (manifest.get("name") == BUILTIN_NAME
-                    and manifest.get("version") in {"1.0.0", "1.2.0", "1.4.0"}
+                    and manifest.get("version") in {"1.0.0", "1.2.0", "1.4.0", "1.5.0"}
                     and manifest.get("hol", {}).get("runner") == "neo_session_protocol"
                     and (folder / "skill.py").read_text(encoding="utf-8") == BUILTIN_SKILL
                     and (folder / "test_skill.py").read_text(encoding="utf-8") == BUILTIN_TEST)

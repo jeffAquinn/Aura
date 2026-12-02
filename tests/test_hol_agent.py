@@ -165,6 +165,76 @@ def test_hol_agent_rejects_traversal_and_symlink_intake_before_running_container
     agent.stop("terminal")
 
 
+@pytest.mark.parametrize("staged_path", [
+    "/vault/.",                                  # the whole Vault
+    "/vault/The_Interface_Many/Neo/Incoming/..",  # resolves back out of the intake folder
+    "/vault/The_Interface_Many/Neo/Incoming",     # the intake folder itself, not one source
+    "/vault/Aura/answer.txt",                     # Aura's project copy, already the workspace
+    "/vault/Notes/private.md",                    # ordinary Vault content outside the intake folder
+])
+def test_hol_agent_mounts_only_sources_inside_the_neo_intake_folder(settings, staged_path):
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    (settings.vault_dir / "The_Interface_Many/Neo/Incoming").mkdir(parents=True)
+    (settings.vault_dir / "Notes").mkdir()
+    (settings.vault_dir / "Notes/private.md").write_text("private")
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Run bounded intake.", "codex", project)
+
+    with pytest.raises(HolAgentError, match="Neo intake folder"):
+        agent.send("terminal", "Inspect intake.", staged_path=staged_path)
+    assert developer.container.calls == 0
+    agent.stop("terminal")
+
+
+def test_hol_agent_refuses_a_linked_intake_folder(settings):
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    (settings.vault_dir / "Notes").mkdir()
+    (settings.vault_dir / "Notes/private.md").write_text("private")
+    (settings.vault_dir / "The_Interface_Many/Neo").mkdir(parents=True)
+    (settings.vault_dir / "The_Interface_Many/Neo/Incoming").symlink_to(settings.vault_dir)
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Run bounded intake.", "codex", project)
+
+    with pytest.raises(HolAgentError, match="real folder"):
+        agent.send("terminal", "Inspect intake.",
+                   staged_path="/vault/The_Interface_Many/Neo/Incoming/Notes/private.md")
+    assert developer.container.calls == 0
+    agent.stop("terminal")
+
+
+def test_hol_agent_keeps_the_staged_source_for_the_session_and_says_so(settings):
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    staged = settings.vault_dir / "The_Interface_Many/Neo/Incoming/source"
+    staged.parent.mkdir(parents=True)
+    staged.write_text("untrusted staged source")
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Run the bounded intake.", "codex", project)
+
+    agent.send("terminal", "Decode the staged source.",
+               staged_path="/vault/The_Interface_Many/Neo/Incoming/source")
+    agent.decide("terminal", [False])
+    agent.send("terminal", "Now implement from it.")
+
+    # The Ingestion message stages once; later lifecycle turns still need the source. The mount
+    # and the prompt must agree that it lasts for the session, not just "this turn".
+    assert developer.container.mounts == [(staged, "/neo-intake/source")] * 2
+    for prompt in developer.container.prompts:
+        assert "for this session" in prompt and "for this turn" not in prompt
+    agent.stop("terminal")
+
+
 def test_hol_agent_refreshes_before_a_turn_when_the_vault_file_was_removed_between_turns(settings):
     project = settings.vault_dir / "Aura"
     project.mkdir(parents=True)

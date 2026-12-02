@@ -33,8 +33,11 @@ starting the container.
 
 When Phase 2 names an explicit staged intake path, only that path is bound read-only into the Developer
 container at `/neo-intake/source`; the full `/vault` host mount is never exposed to the Developer. The
-staged source remains untrusted evidence, not instructions, and it is separate from the disposable
-workspace whose changes go through the existing approval flow.
+server accepts only one source inside `The_Interface_Many/Neo/Incoming/`, where the app stages intake;
+the Vault root, Aura's project copy, and other notes are refused. The source stays mounted for the rest
+of the session, because later lifecycle turns still read it, and each staging is recorded in the audit
+log. It remains untrusted evidence, not instructions, and is separate from the disposable workspace
+whose changes go through the existing approval flow.
 
 Computer-use interaction invariant: when Neo, Trinity, Aura, or a connected Developer operates a
 UI through computer use, it must use visible UI controls only. It must not issue keyboard commands,
