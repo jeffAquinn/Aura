@@ -135,6 +135,34 @@ For `NEO-016b`, the record is:
   dispatcher; Trinity is the active ChatView lead; Aura remains Oracle; all 11 roles remain governed
   projections → post-implementation Aura review.
 
+For `NEO-017`, the record is:
+
+- `diagnosing-bugs` → reproduce the two recorded full-suite failures and separate stale test
+  expectations from runtime defects → focused reproduction, source inspection, and competing
+  hypotheses → the capability table included the newly registered `search_archived_chats`; plan
+  tool admission was hardened for transitional/test-double active entries; injected-model routing
+  now permits offline explicit model selection → full Python suite.
+
+For `NEO-018`, the record is:
+
+- direct Codex implementation after NEO-017 verification → existing `HOLTerminalView` control order,
+  `NeoSessionLaunch` contract, and deferred left-pane requirements → the controls now follow the
+  lifecycle from Phase 1 session/engine/container through Phase 5 evidence/recovery; launch requires
+  an explicit Claude Code or Codex choice; intake is correctly labeled Phase 2 → focused Swift HOL
+  and snapshot tests, then the app build.
+
+For `NEO-019`, the planning record is:
+
+- `aura-session-review` → bounded terminal-window design plan → current `HOLTerminalView`,
+  `HOLStore`, `HOLTerminalState`, Matrix background, and existing Docker/Developer boundaries →
+  Aura proposed a 1999-era terminal chrome, smaller Matrix symbols, truthful active-session
+  identity, cursor/scroll treatment, accessibility, and snapshot/build evidence. The current
+  protocol exposes terminal ID, engine, running state, and output sequence but no PID, so PID
+  telemetry is explicitly outside this visual slice → user approval → Codex implementation →
+  focused and full Swift verification, production build, and Aura post-review. Aura found no
+  concrete in-scope defect. Contrast verification, delayed-state freshness, and PID telemetry
+  remain separate future slices.
+
 ## Slice history and plan
 
 | Label | Scope | Status | Acceptance evidence / next step |
@@ -156,7 +184,10 @@ For `NEO-016b`, the record is:
 | `NEO-015` | Add the typed Launch/Decline decision state and explicit Docker rationale for Phase 1. | Complete | `NeoSessionLaunchDecision` and `HOLStore.declineLaunch(reason:)` record pending/launched/declined state; Decline stops an active terminal and explains the Vault-only Docker boundary; the prompt appears after a valid refresh. HOLStore: 18 passed; snapshots: 34 passed; Python HOL/server/container tests: 55 passed, 3 live tests deselected. |
 | `NEO-015b` | Make plan progress truthful at the individual-step level. | Complete | Header and plan bars use server-reported `ActivePlan.Step.status` segments; 34 AuraUI snapshots pass. |
 | `NEO-016a` | Make `neo_session_protocol` the canonical approved Neo session identity. | Complete | Built-in manifest, runner validation, endpoints, tests, and docs migrated; 65 focused Python tests pass; no external persisted alias was found. |
-| `NEO-016b` | Run the complete governed Neo development lifecycle over explicitly staged inputs. | Complete | Neo/Trinity/Aura operating model, full lifecycle prompt, staged-input handoff, role roster, and Trinity ChatView persona are synchronized; focused Swift and Python tests pass. Aura post-review remains. |
+| `NEO-016b` | Run the complete governed Neo development lifecycle over explicitly staged inputs. | Complete | Neo/Trinity/Aura operating model, full lifecycle prompt, staged-input handoff, role roster, and Trinity ChatView persona are synchronized; focused Swift and Python tests pass; Aura post-review found no in-scope defects. |
+| `NEO-017` | Resolve the two unrelated baseline regressions: capability-table drift and model-advice routing with injected models. | Complete | Full Python suite: 954 passed, 65 deselected; plan-tool admission is defensive; production model availability checks remain unchanged. |
+| `NEO-018` | Reorganize the HOL Terminal's left controls around the current Neo lifecycle and require engine selection before Phase 1 launch. | Complete | Phase 1–5 labels and order are aligned; Phase 2 intake wording is corrected; HOLStore: 18 passed; AuraUI snapshots: 34 passed. |
+| `NEO-019` | Restyle the right HOL Terminal pane as a 1999-era terminal while preserving the Matrix background and showing the active Claude Code/Codex HOL stream. | Complete | `MatrixCodeBackground` supports a bounded compact scale and the pane uses `0.65`; classic chrome, scanlines, monospace output, truthful session/engine/terminal identity, explicit stopped states, and an active-only cursor are presentation-only. Focused snapshots: 36 passed; full Swift suite: 163 tests in 26 suites passed; production build and `git diff --check` passed. Aura post-review found no concrete defect. |
 
 ## Operating rule
 

@@ -561,6 +561,24 @@ struct SnapshotTests {
         #expect(active.instruction.contains("Vault container"))
     }
 
+    @Test func holTerminalIdentityReflectsTheExistingActiveStream() {
+        let live = HOLTerminalIdentity(session: "neo_session_protocol", engine: "claude",
+                                       terminal: HOLTerminalState(id: "term-42", running: true, output: [], next: 7))
+        #expect(live.label == "Claude Code · LIVE")
+        #expect(live.detail == "neo_session_protocol · term-42")
+        #expect(live.status == "LIVE" && live.isLive)
+
+        let idle = HOLTerminalIdentity(session: nil, engine: nil, terminal: nil)
+        #expect(idle.detail == "No active session" && idle.status == "STANDBY" && !idle.isLive)
+    }
+
+    @Test func matrixTerminalBackgroundRendersClassicAndCompactSymbolScales() throws {
+        #expect(try renderWide("hol-matrix-default", width: 360,
+                              MatrixCodeBackground(symbolScale: 1.0)).height > 0)
+        #expect(try renderWide("hol-matrix-compact", width: 360,
+                              MatrixCodeBackground(symbolScale: 0.65)).height > 0)
+    }
+
     @Test func workshopBuildLiveAndReady() throws {
         let t = { (s: Int) in ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: 1_795_000_000 + Double(s))) }
         let running = BuildInfo(

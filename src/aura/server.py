@@ -1422,14 +1422,15 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             if developer_choice is not None:
                 raise ValueError("Choose either an Aura chat model or a Developer, not both.")
             chosen = ModelChoice(model.provider, model.model).validate()
-            if chosen.provider == "ollama" and chosen.model not in installed_ollama_models(aura.settings):
+            if (not aura._injected_model and chosen.provider == "ollama"
+                    and chosen.model not in installed_ollama_models(aura.settings)):
                 raise ValueError(f"Download the local model before using it: {chosen.model}.")
-            if chosen.provider == "llamacpp" and chosen.model not in local_models("llamacpp"):
+            if not aura._injected_model and chosen.provider == "llamacpp" and chosen.model not in local_models("llamacpp"):
                 raise ValueError(f"Aura can't find the llama.cpp model {chosen.model} in "
                                  f"{aura.settings.llamacpp_models_dir}, or llama.cpp isn't installed.")
-            if chosen.provider == "mlx" and chosen.model not in local_models("mlx"):
+            if not aura._injected_model and chosen.provider == "mlx" and chosen.model not in local_models("mlx"):
                 raise ValueError(f"Aura can't find the MLX model {chosen.model}. Download it from Models → Local first.")
-            if chosen.provider == "omlx" and chosen.model not in local_models("omlx"):
+            if not aura._injected_model and chosen.provider == "omlx" and chosen.model not in local_models("omlx"):
                 raise ValueError(f"Aura can't find the oMLX model {chosen.model}. Download it from Models → Local first.")
             override = aura.task_override
             if override is not None and chosen in (override.choice, override.previous):

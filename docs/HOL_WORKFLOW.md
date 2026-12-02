@@ -25,6 +25,12 @@ HOL is a selective, evidence-driven workflow for the Aura_Vault. It is not a she
 4. **Implement.** The connected Developer changes the disposable Aura_Vault workspace only. Each proposed file still requires explicit allow/deny approval.
 5. **Verify and close.** Run focused tests or a build. Use `handoff` for continuity, `retro` for evidence-backed workflow improvements, and `unslop` only for an explicitly requested prose pass.
 
+The HOL Terminal presents the same lifecycle in its left control pane: Phase 1 selects the approved
+session, Claude Code or Codex engine, and Docker boundary; Phase 2 stages untrusted intake; Phase 3
+shows the governed Neo crew; Phase 4 exposes the read-only security boundary; and Phase 5 contains
+savepoints and recovery. The existing server-owned Launch/Decline decision remains the only path to
+starting the container.
+
 ## How the boundary works
 
 Aura skills run only after Workshop approval, in their own no-network sandbox. A HOL Developer has no host skill tools and cannot see the source checkout. Therefore a Developer may request a named skill result, but must never claim it ran until Aura supplies the result. It must not infer, paraphrase, or reconstruct a missing result from surrounding files. This keeps multi-phase work honest and prevents an unreviewed host-tool bridge.

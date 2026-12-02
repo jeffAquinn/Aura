@@ -222,19 +222,29 @@ Later slices must be opened in order and remain independently reviewable:
 3. `NEO-015` — explicit Phase 1 Launch/Decline decision and Docker rationale (complete).
 4. `NEO-016a` — canonical `neo_session_protocol` session identity migration.
 5. `NEO-016b` — complete governed Neo development lifecycle over staged inputs.
+6. `NEO-017` — baseline regression cleanup for capabilities and model-advice routing.
+7. `NEO-018` — lifecycle-aligned HOL Terminal controls and required Phase 1 engine selection.
+8. `NEO-019` — 1999-era active HOL Terminal presentation and Matrix symbol scale.
 
-Deferred post-current-slices HOL Terminal backlog:
+Completed HOL Terminal follow-up:
 
-- Reorganize the left-side HOL Terminal scroll window.
-- Update the displayed phases to the current Neo workflow and agent descriptions.
-- Move Session to the top as Phase 1; NEO-014 makes the launch control first and NEO-015 adds the
-  explicit Launch/Decline decision before the existing Docker-first path.
-- Complete the launch transition from the typed `NeoSessionLaunch` contract to a user choice of
-  Claude Code or Codex that opens the Docker-backed HOL session with Neo loaded as lead.
+- NEO-018 reorganizes the left-side scroll window into Phase 1 session/engine/container, Phase 2
+  intake/staging, Phase 3 Neo crew, Phase 4 security boundary, and Phase 5 evidence/recovery.
+- Phase 1 now requires a selected Claude Code or Codex engine before the Launch/Decline prompt can
+  start the existing server-owned Docker path.
+- Phase 2 explicitly describes staged inputs and the no-computer-use ingestion mode.
 
 NEO-013 established the contract and terminology. NEO-014 established the launch-first Phase 1
 control order. NEO-015 established explicit consent and decline semantics. Accepted-session
 `neo_session_protocol` input integration, complete lifecycle transition, automatic Docker activation
-policy, and left-pane reorganization remain NEO-016b or later.
+policy, and left-pane reorganization are now covered by NEO-016b and NEO-018. Docker remains
+user-confirmed through the existing Launch/Decline gate.
 
-These are recorded requirements, not NEO-015 implementation scope.
+These records preserve the original requirements without changing the single Developer boundary.
+
+NEO-019 is complete. Its visual scope is implemented: smaller Matrix symbols, classic terminal
+chrome and typography, explicit live/stopped session identity, and an active-only cursor while
+preserving the existing ScrollView. The existing terminal ID, engine, running state, and output
+sequence remain the source of truth. No process-PID telemetry, new terminal process, second runtime,
+or authority change was introduced. Aura's post-review found no concrete defect; contrast checking,
+delayed-state freshness, and PID telemetry are recorded as separate future work.

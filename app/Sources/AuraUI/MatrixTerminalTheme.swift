@@ -8,6 +8,7 @@ public enum MatrixTerminalTheme {
     public static let green = Color(red: 0.10, green: 0.86, blue: 0.28)
     public static let brightGreen = Color(red: 0.68, green: 1.0, blue: 0.74)
     public static let whiteGreen = Color(red: 0.82, green: 1.0, blue: 0.86)
+    public static let amber = Color(red: 1.0, green: 0.72, blue: 0.28)
     public static let panel = Color.black.opacity(0.76)
     public static let border = green.opacity(0.55)
 }
@@ -16,15 +17,18 @@ public enum MatrixTerminalTheme {
 /// Timeline-driven drawing keeps it local to the HOL window and avoids any image or network load.
 public struct MatrixCodeBackground: View {
     private static let glyphs = Array("∆ΩΨ◇⟁⌁⊙☍◈◌◬◭◒◓◩◫◰◱◲◳⟟⟐⟡⟢⟣⟤∴∵≋≡⊕⊗☿☾")
+    private let symbolScale: CGFloat
 
-    public init() {}
+    public init(symbolScale: CGFloat = 1.0) {
+        self.symbolScale = min(max(symbolScale, 0.4), 1.5)
+    }
 
     public var body: some View {
         TimelineView(.animation(minimumInterval: 0.12)) { timeline in
             Canvas(opaque: true, colorMode: .linear, rendersAsynchronously: true) { context, size in
                 context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black))
-                let columnWidth: CGFloat = 15
-                let rowHeight: CGFloat = 15
+                let columnWidth: CGFloat = 15 * symbolScale
+                let rowHeight: CGFloat = 15 * symbolScale
                 let columns = max(Int(size.width / columnWidth) + 1, 1)
                 let rows = Int(size.height / rowHeight) + 10
                 let cycle = Double(max(size.height + 180, 180))
@@ -43,7 +47,7 @@ public struct MatrixCodeBackground: View {
                         let opacity = row < length ? fade : fade * 0.35
                         context.draw(
                             Text(glyph)
-                                .font(.system(size: 12, design: .monospaced))
+                                .font(.system(size: 12 * symbolScale, design: .monospaced))
                                 .foregroundStyle(color.opacity(opacity)),
                             at: CGPoint(x: CGFloat(column) * columnWidth + 7, y: y)
                         )
@@ -53,6 +57,22 @@ public struct MatrixCodeBackground: View {
             .overlay(Color.black.opacity(0.42))
         }
         .background(Color.black)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A subtle CRT scanline texture. It is decorative only and never covers terminal content.
+public struct MatrixScanlines: View {
+    public init() {}
+
+    public var body: some View {
+        Canvas { context, size in
+            for y in stride(from: CGFloat.zero, to: size.height, by: 4) {
+                context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 1)),
+                             with: .color(.black.opacity(0.16)))
+            }
+        }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

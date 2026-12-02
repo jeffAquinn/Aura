@@ -125,9 +125,25 @@ running work remains indeterminate inside its segment because the protocol does 
 fractional completion. When the Neo session is active, ChatView presents Trinity's implementation
 persona while preserving Aura's saved persona for restoration after the session ends.
 
-The later HOL redesign is recorded as deferred work: left-scroll reorganization, broader phase
-descriptions, automatic Docker startup when Phase 1 opens, and the final server/session catalog
-transition for user-selected Claude Code/Codex launch with Neo as lead.
+`NEO-017` resolves the two previously unrelated Python regressions. The full suite now passes with
+954 tests passed and 65 deselected. Capability expectations include the registered archived-chat
+search, plan-tool admission tolerates transitional test doubles, and injected-model tests can make
+offline explicit model selections without weakening production availability checks.
+
+`NEO-018` updates the HOL Terminal's left control pane to match the current lifecycle: Phase 1
+session/engine/container, Phase 2 intake/staging, Phase 3 Neo crew, Phase 4 security boundary, and
+Phase 5 evidence/recovery. The Launch control remains first, but it is disabled until the user
+selects Claude Code or Codex. The existing explicit Docker Launch/Decline gate and single Developer
+boundary remain unchanged.
+
+`NEO-019` updates the right HOL Terminal pane with a readable 1999-era terminal presentation. The
+Matrix symbols are parameterized and rendered at a compact `0.65` scale; classic chrome, scanlines,
+monospace output, and an active-only cursor sit above the existing HOLStore-backed stream. The
+identity display derives only from the current engine, session, terminal ID, and running state, so
+it does not create a mock transcript, second shell, or new authority path. Focused snapshots and the
+full Swift suite pass, the production app builds, and Aura's post-review found no concrete defect.
+PID telemetry and contrast verification remain separate future slices because the current protocol
+does not expose a PID and visual contrast needs dedicated accessibility evidence.
 
 Neo slice records now include each skill's selection reason, bounded inputs, output/evidence, and
 next lifecycle handoff so the team can remove redundant skill calls and refine routing over time.

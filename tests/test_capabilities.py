@@ -156,11 +156,13 @@ def test_the_derived_tables_are_exactly_todays():
     assert set(NEEDS_APPROVAL) == NEEDS_APPROVAL_TODAY | {"tidy_vault", "make_plan", "review_step"} and len(NEEDS_APPROVAL) == len(set(NEEDS_APPROVAL))
     assert dict(EDITABLE) == EDITABLE_TODAY
     assert dict(GATED) == GATED_TODAY
-    # T4: the Registry's own tool; 2026-11-27: list_models (read-only, the Models family)
+    # T4: the Registry's own tool; 2026-11-27: list_models (read-only, the Models family);
+    # 2026-12-01: search_archived_chats is the Conversation_History family.
     assert dict(GROUP) == GROUP_TODAY | {"find_capabilities": "Capabilities", "list_models": "Models_Tool",
                                          "find_clutter": "File_System_Tool", "tidy_vault": "File_System_Tool",
                                          "search_vault": "File_System_Tool", "make_plan": "Plan",
-                                         "plan_status": "Plan", "finish_step": "Plan", "review_step": "Plan"}
+                                         "plan_status": "Plan", "finish_step": "Plan", "review_step": "Plan",
+                                         "search_archived_chats": "Conversation_History"}
 
 
 def test_status_lines_are_unchanged():

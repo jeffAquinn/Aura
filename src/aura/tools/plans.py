@@ -475,6 +475,10 @@ def steps_in_use(store: PlanStore | None) -> set[str]:
     if store is None or not (active := store.active()):
         return set()
     plan = active[-1]
+    # PlanStore normally returns only Plan instances. Keep tool admission resilient when a
+    # caller supplies a transitional or test double while the task is still considered active.
+    if not isinstance(plan, Plan):
+        return {"plan_status", "finish_step"}
     can_run = {s.tool for s in plan.steps.values()
                if s.status in OPEN or (s.status == FAILED and s.attempts < MAX_ATTEMPTS)}
     return {"plan_status", "finish_step"} | {REVIEW_TOOL if t == REVIEW else t for t in can_run} - {THINK}
