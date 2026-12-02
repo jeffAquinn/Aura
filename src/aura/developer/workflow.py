@@ -91,6 +91,7 @@ def describe_task(args: dict[str, Any], developer: Developer | None, vault: Vaul
     minutes = int((developer.timeout if developer else 600) // 60)
     folder = str(args.get("folder") or ".")
     try:
+        vt.check_scope(str(args.get("task", "")), folder)
         name, files, size = vt.measure(vault, folder)
         where = "your whole vault" if name == "." else f"'{name}/' in your vault"
         sent = (f"    Sent to {vendor}: this task and a copy of {where} ({_count(files, 'file')}, {human_size(size)}), "
@@ -494,7 +495,7 @@ class Developer:
                                  "again to start a fresh one")  # fmt: skip
         engine = engine_name(engine)
         try:
-            vt.check_task(task)
+            vt.check_task(task, folder)
         except vt.VaultTaskError as e:
             raise DeveloperError(str(e)) from e
         if engine not in self.engines:

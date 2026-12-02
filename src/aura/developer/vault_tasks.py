@@ -17,6 +17,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -101,7 +102,9 @@ def _excluded(root: Path, folder: Path, name: str, profile: str) -> bool:
         if folder == root and (name in HOL_EXCLUDED_ROOTS or name.startswith(".")):
             return True
         return (folder / name).relative_to(root).as_posix() in HOL_EXCLUDED_PATHS
-    return folder == root and name in SYSTEM_ROOTS
+    # Hidden folders at the top of the copy (`.aura-hol` savepoints, `.obsidian`, ...) are never
+    # task content: a review once read an old savepoint there as if it were current code (12-02).
+    return folder == root and (name in SYSTEM_ROOTS or name.startswith("."))
 
 
 def _walk(root: Path, profile: str = "task") -> tuple[list[Path], list[Path]]:
@@ -121,9 +124,28 @@ def _walk(root: Path, profile: str = "task") -> tuple[list[Path], list[Path]]:
     return sorted(files), sorted(folders)
 
 
-def check_task(task: str) -> None:
+def check_task(task: str, folder: str = ".") -> None:
     if not TASK_LIMITS[0] <= len(task.strip()) <= TASK_LIMITS[1]:
         raise VaultTaskError(f"the task must be {TASK_LIMITS[0]}-{TASK_LIMITS[1]} characters")
+    check_scope(task, folder)
+
+
+# A path inside one of Aura's own folders, written the way a task names it ("Aura/docs/specs/x.md").
+_SYSTEM_PATH = re.compile(r"(?<![\w/.-])(" + "|".join(re.escape(root) for root in sorted(SYSTEM_ROOTS)) + r")/")
+
+
+def check_scope(task: str, folder: str) -> None:
+    """Refuse a whole-Vault task that names a path the whole-Vault copy leaves out.
+
+    Aura's own folders (SYSTEM_ROOTS) aren't in a "." copy, so a task about, say, a spec in
+    Aura/docs/specs would run on a copy without it (2026-12-02: a review read an old savepoint
+    instead). The fix is the folder, so say which one."""
+    if (folder or ".").strip() not in ("", "."):
+        return
+    if match := _SYSTEM_PATH.search(task):
+        root = match.group(1)
+        raise VaultTaskError(f"'{root}/' isn't part of a whole-vault copy (Aura's own folders are left out); "
+                             f"set the folder to '{root}' to work on it")
 
 
 def source_folder(vault: Vault, folder: str) -> tuple[str, Path]:

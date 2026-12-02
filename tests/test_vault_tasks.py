@@ -413,3 +413,41 @@ def test_build_output_and_caches_are_never_handed_over_or_counted(tmp_path):
     files, folders = _walk(root)
     assert sorted(f.relative_to(root).as_posix() for f in files) == ["build/notes.md", "src/a.py"]
     assert MAX_BYTES == 300 * 1024 * 1024
+
+
+# ── 2026-12-02: a whole-vault review read an old savepoint and missed Aura/docs/specs ─────────
+
+def test_a_whole_vault_copy_leaves_out_hidden_folders(tmp_path):
+    (tmp_path / ".aura-hol" / "savepoints" / "old").mkdir(parents=True)
+    (tmp_path / ".aura-hol" / "savepoints" / "old" / "brain.py").write_text("old code")
+    (tmp_path / ".obsidian").mkdir()
+    (tmp_path / ".obsidian" / "app.json").write_text("{}")
+    (tmp_path / "Notes").mkdir()
+    (tmp_path / "Notes" / "a.md").write_text("a")
+    files, folders = vt._walk(tmp_path)
+    assert [path.relative_to(tmp_path).as_posix() for path in files] == ["Notes/a.md"]
+    assert [path.relative_to(tmp_path).as_posix() for path in folders] == ["Notes"]
+
+
+@pytest.mark.parametrize(("task", "folder", "refused"), [
+    ("Review Aura/docs/specs/workflow-loop-plan.md against the code.", ".", True),
+    ("Tidy Skills Inbox/ for me.", ".", True),
+    ("Review Aura/docs/specs/workflow-loop-plan.md against the code.", "Aura", False),
+    ("Summarize Notes/Aura/ideas.md.", ".", False),
+    ("Tidy The_Interface_Many.", ".", False),
+])
+def test_a_whole_vault_task_naming_an_aura_folder_is_refused_with_the_fix(task, folder, refused):
+    if refused:
+        with pytest.raises(vt.VaultTaskError, match="set the folder to"):
+            vt.check_task(task, folder)
+    else:
+        vt.check_task(task, folder)
+
+
+def test_the_card_says_a_misscoped_review_will_be_refused(tmp_path):
+    from aura.developer.workflow import describe_task
+
+    vault = Vault(tmp_path / "vault", AuditLog(tmp_path / "audit.jsonl"))
+    vault.ensure_exists()
+    card = describe_task({"task": "Review Aura/docs/specs/plan.md.", "engine": "codex", "folder": "."}, None, vault)
+    assert "This will be refused" in card and "set the folder to 'Aura'" in card
