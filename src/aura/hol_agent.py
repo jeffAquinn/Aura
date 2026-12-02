@@ -177,7 +177,7 @@ class HolAgent:
             # into Claude Code/Codex.  Keep this runtime check beside the actual engine call so a
             # future role-routing change cannot silently create another execution path.
             session.neo.assert_developer_dispatch(neo_task.assigned_agent)
-            # On Claude Code, Neo's crew are real subagents (read-only tools, no nesting).
+            # On Claude Code, Neo's crew are real subagents (Neo's tools, no nesting).
             runner = ClaudeCodeWithCrew(crew_agents()) if engine.name == "claude" else engine
             outcome = self.developer.container.run(runner, session.work, self._run_dir(session), task, 0.0,
                                                    self.developer.timeout, on_event, session.stop,
@@ -449,7 +449,8 @@ class HolAgent:
         lines = "\n".join(f"- {crew_slug(role.name)} ({role.name}): {role.domain}" for role in CREW)
         chain = ", then ".join(crew_slug(name) for name in REVIEW_CHAIN)
         return ("Your crew are Claude Code subagents. Delegate focused work to them with the Agent tool, using "
-                "the subagent_type shown; each has its own context and read-only tools, and returns a report:\n"
+                "the subagent_type shown; each has its own context and your tools (they can edit and run tests), "
+                "and returns a report:\n"
                 f"{lines}\n"
                 f"After you change files, and before you finish the turn, delegate the diff review to {chain}, "
                 "passing each the changed paths and the previous verdicts. Include their VERDICT lines in your "

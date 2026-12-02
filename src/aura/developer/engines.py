@@ -150,7 +150,7 @@ class ClaudeCodeWithCrew(ClaudeCode):
     """Claude Code for a Neo (HOL) turn: Neo may delegate to its crew of read-only subagents.
 
     Only here is the Agent tool allowed; Vault tasks keep it blocked. Nesting is off, so only Neo
-    delegates, and the crew's tools come from their definitions (read-only)."""
+    delegates. The crew inherit Neo's tools, which stay confined to the container's workspace."""
 
     def __init__(self, agents: dict[str, dict[str, Any]]):
         self.agents = agents

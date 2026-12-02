@@ -216,7 +216,7 @@ def test_graph_rejects_unknown_roles_and_cycles():
 
 # ── Neo team v2 (T4): the crew as Claude Code subagents ────────────────────────────────────────
 
-def test_crew_agents_are_generated_from_roles_with_read_only_tools():
+def test_crew_agents_are_generated_from_roles_with_all_of_neos_tools():
     from aura.neo_agents import CREW, crew_agents
 
     agents = crew_agents()
@@ -226,7 +226,8 @@ def test_crew_agents_are_generated_from_roles_with_read_only_tools():
     assert "neo" not in agents and "trinity" not in agents  # the lead and the ChatView agent aren't crew
     assert len(agents) == len(CREW)
     for agent in agents.values():
-        assert agent["tools"] == ["Read", "Grep", "Glob"] and agent["model"] == "inherit"
+        assert "tools" not in agent and agent["model"] == "inherit"  # all of Neo's tools
+        assert "run commands such as tests" in agent["prompt"]
         assert agent["description"] and "per-file decision" in agent["prompt"]
     for reviewer in ("agent-smith", "agent-jones", "agent-brown"):
         assert "VERDICT: PASS" in agents[reviewer]["prompt"]
