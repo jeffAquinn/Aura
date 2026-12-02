@@ -88,7 +88,8 @@ def test_managed_settings_are_mounted_read_only_and_only_managed_hooks_run(tmp_p
     assert settings["allowManagedHooksOnly"] is True  # a hook Neo writes in /work is ignored
     (hook,) = settings["hooks"]["Stop"][0]["hooks"]
     assert hook["command"] == "python3 /etc/claude-code/verify_hook.py"
-    assert json.loads((folder / "aura-check.json").read_text()) == {"ticket": "T-1", "check": "python3 -m unittest -q"}
+    assert json.loads((folder / "aura-check.json").read_text()) == {"ticket": "T-1", "check": "python3 -m unittest -q",
+                                                                    "cwd": "/work"}
     assert (folder / "verify_hook.py").read_text() == VERIFY_HOOK.read_text()
     engine.finish(tmp_path)
     assert not folder.exists()
@@ -101,15 +102,18 @@ def test_without_an_agreed_check_there_is_no_hook_but_other_hooks_stay_off(tmp_p
     assert settings == {"allowManagedHooksOnly": True}
 
 
-def _hook(tmp_path, check, event):
+def _hook(tmp_path, check, event, env=None):
     """Run the hook script as Claude Code would, from a copy beside its aura-check.json."""
     folder = tmp_path / "managed"
     folder.mkdir(exist_ok=True)
     shutil.copyfile(VERIFY_HOOK, folder / "verify_hook.py")
-    (folder / "aura-check.json").write_text(json.dumps({"ticket": "T-1", "check": check}))
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
-    return subprocess.run([sys.executable, str(folder / "verify_hook.py")], input=json.dumps({"cwd": str(work), **event}),
+    (folder / "aura-check.json").write_text(json.dumps({"ticket": "T-1", "check": check, "cwd": str(work)}))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(exist_ok=True)
+    return subprocess.run([sys.executable, str(folder / "verify_hook.py")],
+                          input=json.dumps({"cwd": str(elsewhere), **event}), env=env,
                           capture_output=True, text=True, timeout=30, check=False)
 
 
@@ -124,6 +128,25 @@ def test_after_one_reminder_the_turn_may_end_so_neo_can_explain(tmp_path):
     assert run.returncode == 0 and run.stderr == ""
 
 
-def test_a_passing_check_lets_the_turn_end_and_runs_in_neos_folder(tmp_path):
+def test_the_hook_runs_where_the_server_does_not_where_claude_says(tmp_path):
+    """Aura's W4 review, finding 6: the folder comes from the server's read-only file, not the event."""
     run = _hook(tmp_path, "test \"$(pwd)\" = \"" + str(tmp_path / "work") + "\"", {"stop_hook_active": False})
     assert run.returncode == 0
+
+
+def test_the_check_never_sees_the_claude_token(tmp_path):
+    """Finding 6 / R-h: the hook runs the check with a bare environment, as the server's run has."""
+    import os
+
+    token = "sk-ant-" + "oat01-" + "x" * 20
+    env = {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": token}
+    run = _hook(tmp_path, 'test -z "$CLAUDE_CODE_OAUTH_TOKEN" && test "$HOME" = /tmp', {"stop_hook_active": False},
+                env=env)
+    assert run.returncode == 0, run.stderr
+
+
+def test_the_server_writes_the_check_folder_into_the_read_only_file(tmp_path):
+    engine = ClaudeCodeWithCrew({}, verify={"ticket": "T-1", "check": "true"})
+    engine.prepare(tmp_path)
+    agreed = json.loads((tmp_path / ClaudeCodeWithCrew.MANAGED / "aura-check.json").read_text())
+    assert agreed == {"ticket": "T-1", "check": "true", "cwd": "/work"}

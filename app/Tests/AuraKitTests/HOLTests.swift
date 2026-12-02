@@ -457,3 +457,19 @@ struct NeoWorkflowStateTests {
         #expect(state.workflow == nil && state.workflowLabel("verify") == "verify")
     }
 }
+
+/// Aura's W4 review (Q4): the Forward card shows the exact command the server will run.
+struct NeoHandoffCheckTests {
+    @Test func theCheckLineIsReadAsTheServerReadsIt() {
+        let handoff = "Goal: say hello\nScope: Aura/answer.txt\nCheck: `python3 -m unittest tests.test_answer`\nCrew: agent-smith"
+        #expect(NeoHandoff.check(from: handoff) == "python3 -m unittest tests.test_answer")
+        #expect(NeoHandoff.check(from: "Goal: x\ncheck:   true  ") == "true")
+        #expect(NeoHandoff.check(from: "Goal: x\nCheck: first\nCheck: second") == "first")
+    }
+
+    @Test func aHandoffWithoutACheckHasNone() {
+        #expect(NeoHandoff.check(from: "Goal: x\nAcceptance: it works") == nil)
+        #expect(NeoHandoff.check(from: "Goal: x\nCheck: ``") == nil)
+        #expect(NeoHandoff.check(from: "Checklist: not a check") == nil)
+    }
+}

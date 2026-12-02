@@ -181,7 +181,7 @@ class ClaudeCodeWithCrew(ClaudeCode):
         (folder / "managed-settings.json").write_text(json.dumps(self.managed_settings(), indent=1), encoding="utf-8")
         if "hooks" in self.managed_settings():
             shutil.copyfile(VERIFY_HOOK, folder / "verify_hook.py")
-            (folder / "aura-check.json").write_text(json.dumps(self.verify), encoding="utf-8")
+            (folder / "aura-check.json").write_text(json.dumps({**self.verify, "cwd": "/work"}), encoding="utf-8")
 
     def finish(self, run_dir: Path) -> None:
         shutil.rmtree(run_dir / self.MANAGED, ignore_errors=True)

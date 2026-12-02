@@ -27,10 +27,12 @@ def planned(tmp_path, check="uv run pytest -q tests/test_answer.py"):
 
 
 def through_verify(ledger, ticket, snapshot="S1"):
-    ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, cwd="/work", output="1 failed")
+    ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, cwd="/work", output="1 failed",
+                  actor="Aura")
     ledger.move(ticket.id, "implement", "fails for the expected reason", "Neo")
     ledger.move(ticket.id, "verify", "slice done", "Neo")
-    ledger.record(ticket.id, "check", "passed", snapshot, command=ticket.check, cwd="/work", output="1 passed")
+    ledger.record(ticket.id, "check", "passed", snapshot, command=ticket.check, cwd="/work", output="1 passed",
+                  actor="Aura")
     ledger.move(ticket.id, "review", "check passed", "Neo", snapshot=snapshot)
 
 
@@ -75,14 +77,14 @@ def test_moves_outside_the_contract_are_refused(tmp_path):
 
 def test_a_failed_or_stale_check_keeps_the_ticket_out_of_review(tmp_path):
     ledger, ticket = planned(tmp_path)
-    ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check)
+    ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, actor="Aura")
     ledger.move(ticket.id, "implement", "red", "Neo")
     ledger.move(ticket.id, "verify", "done", "Neo")
     for status in ("failed", "timed_out", "interrupted", "missing"):
-        ledger.record(ticket.id, "check", status, "S1", command=ticket.check, output=status)
+        ledger.record(ticket.id, "check", status, "S1", command=ticket.check, output=status, actor="Aura")
         with pytest.raises(WorkflowError, match="pass before Review"):
             ledger.move(ticket.id, "review", "try", "Neo", snapshot="S1")
-    ledger.record(ticket.id, "check", "passed", "S1", command=ticket.check, output="ok")
+    ledger.record(ticket.id, "check", "passed", "S1", command=ticket.check, output="ok", actor="Aura")
     with pytest.raises(WorkflowError, match="changed after the check passed"):
         ledger.move(ticket.id, "review", "edited since", "Neo", snapshot="S2")  # an edit after the pass
     ledger.move(ticket.id, "implement", "recover from the failed run", "Neo")  # recovery path
@@ -101,7 +103,7 @@ def test_a_block_sends_the_ticket_back_and_only_the_user_can_override(tmp_path):
     assert ledger.tickets[ticket.id].stage == "implement"
     # A fresh round: verify again, then review again on the new revision.
     ledger.move(ticket.id, "verify", "fixed", "Neo")
-    ledger.record(ticket.id, "check", "passed", "S2", command=ticket.check, output="ok again")
+    ledger.record(ticket.id, "check", "passed", "S2", command=ticket.check, output="ok again", actor="Aura")
     ledger.move(ticket.id, "review", "passed again", "Neo", snapshot="S2")
     review(ledger, ticket, {"Agent Smith": "PASS", "Agent Jones": "PASS", "Agent Brown": "PASS"}, snapshot="S1")
     with pytest.raises(WorkflowError, match="revision that passed Verify"):
@@ -121,9 +123,9 @@ def test_a_user_override_is_recorded(tmp_path):
 
 def test_restart_duplicates_and_retries(tmp_path):
     ledger, ticket = planned(tmp_path)
-    first = ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, output="1 failed")
-    again = ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, output="1 failed")
-    retry = ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, output="2 failed")
+    first = ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, output="1 failed", actor="Aura")
+    again = ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, output="1 failed", actor="Aura")
+    retry = ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, output="2 failed", actor="Aura")
     assert again.id == first.id and retry.id != first.id  # a duplicate is kept once; a retry appends
 
     reloaded = WorkflowLedger(tmp_path / "workflow.json", "h-1")  # after a restart
@@ -136,7 +138,7 @@ def test_restart_duplicates_and_retries(tmp_path):
 def test_evidence_output_is_masked_and_trimmed(tmp_path):
     ledger, ticket = planned(tmp_path)
     token = "ghp_" + "a" * 36
-    item = ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, output=f"{token}\n" + "x" * 9_000)
+    item = ledger.record(ticket.id, "check", "failed", "S0", command=ticket.check, output=f"{token}\n" + "x" * 9_000, actor="Aura")
     assert token not in item.output and len(item.output) <= MAX_OUTPUT
     with pytest.raises(WorkflowError, match="verdict"):
         ledger.record(ticket.id, "verdict", "PASS", "S0", actor="Neo")  # only the review chain gives verdicts
@@ -150,6 +152,56 @@ def test_a_workspace_snapshot_changes_with_any_file(tmp_path):
     assert workspace_snapshot(tmp_path) != before
 
 
+@pytest.mark.parametrize("change", [
+    pytest.param(lambda root: (root / "a.txt").chmod(0o755), id="file-mode"),
+    pytest.param(lambda root: (root / "link").symlink_to("a.txt"), id="new-symlink"),
+    pytest.param(lambda root: (root / "empty").mkdir(), id="empty-folder"),
+])
+def test_a_snapshot_also_changes_with_modes_links_and_empty_folders(tmp_path, change):
+    """Aura's W4 review, finding 3: a chmod, a link or a folder-only change makes a pass stale."""
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "a.txt").chmod(0o644)
+    before = workspace_snapshot(tmp_path)
+    change(tmp_path)
+    assert workspace_snapshot(tmp_path) != before
+
+
+def test_a_retargeted_link_changes_the_snapshot(tmp_path):
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "b.txt").write_text("b")
+    (tmp_path / "link").symlink_to("a.txt")
+    before = workspace_snapshot(tmp_path)
+    (tmp_path / "link").unlink()
+    (tmp_path / "link").symlink_to("b.txt")
+    assert workspace_snapshot(tmp_path) != before
+
+
+def test_with_a_workspace_the_ledger_computes_every_snapshot_itself(tmp_path):
+    """Aura's W4 review, finding 4: no caller-supplied snapshot can authorize Review."""
+    current = {"value": "S1"}
+    ledger = WorkflowLedger(tmp_path / "workflow.json", "h-1", snapshot=lambda: current["value"])
+    ledger.advance("explore", "ok", "Trinity")
+    ledger.advance("plan", "ok", "Neo")
+    ticket = ledger.open_ticket("t", "true")
+    ledger.advance("tickets", "go", USER)
+    ledger.record(ticket.id, "check", "failed", "ignored", actor="Aura")
+    ledger.move(ticket.id, "implement", "fails", "Neo")
+    ledger.move(ticket.id, "verify", "done", "Neo")
+    passed = ledger.record(ticket.id, "check", "passed", "FORGED", actor="Aura")
+    assert passed.snapshot == "S1"  # the ledger's own snapshot, not the caller's
+    current["value"] = "S2"  # the workspace changed after the pass
+    with pytest.raises(WorkflowError, match="changed after the check passed"):
+        ledger.move(ticket.id, "review", "passed", "Neo", snapshot="S1")  # a stale snapshot is ignored
+    current["value"] = "S1"
+    ledger.move(ticket.id, "review", "passed", "Neo")
+
+
+def test_only_the_server_records_a_check(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    with pytest.raises(WorkflowError, match="Only Aura's server"):
+        ledger.record(ticket.id, "check", "failed", "S0", actor="Neo")
+
+
 def test_each_saved_ticket_move_and_evidence_is_announced_once(tmp_path):
     """W3: the HOL Terminal and Neo_Logs see the same events the record saves."""
     heard: list[tuple[str, dict]] = []
@@ -157,8 +209,8 @@ def test_each_saved_ticket_move_and_evidence_is_announced_once(tmp_path):
     ledger.advance("explore", "outcome confirmed", "Trinity")
     ledger.advance("plan", "files and risks named", "Neo")
     ticket = ledger.open_ticket("answer.txt says hello", "uv run pytest -q", ["Aura/answer.txt"])
-    ledger.record(ticket.id, "check", "failed", "S0", command="uv run pytest -q", output="1 failed")
-    ledger.record(ticket.id, "check", "failed", "S0", command="uv run pytest -q", output="1 failed")  # duplicate
+    ledger.record(ticket.id, "check", "failed", "S0", command="uv run pytest -q", output="1 failed", actor="Aura")
+    ledger.record(ticket.id, "check", "failed", "S0", command="uv run pytest -q", output="1 failed", actor="Aura")  # duplicate
 
     assert [event for event, _ in heard] == ["workflow_move", "workflow_move", "workflow_ticket", "workflow_move",
                                              "workflow_evidence"]
@@ -203,6 +255,6 @@ def test_a_handoff_after_ship_is_refused(tmp_path):
 def test_a_ticket_without_a_check_can_never_pass_verify(tmp_path):
     ledger = WorkflowLedger(tmp_path / "workflow.json", "h-1")
     ticket = ledger.accept_handoff("say hello", "", [])
-    ledger.record(ticket.id, "check", "missing", "S0")
+    ledger.record(ticket.id, "check", "missing", "S0", actor="Aura")
     with pytest.raises(WorkflowError):
         ledger.move(ticket.id, "implement", "no check", "Neo")

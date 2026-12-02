@@ -6,8 +6,15 @@ and run by Claude Code inside the container, never on the Mac. It runs the ticke
 
 - The check fails and this stop is not already a hook continuation: block the stop once (exit 2).
   Claude Code passes stderr to Neo as the reason to keep working.
-- Otherwise: let the turn end. After one reminder, Neo's summary must explain why the check can't
-  pass (D8).
+- Otherwise: let the turn end. After one reminder, Neo is asked to explain in its summary why the check
+  can't pass (D8). The explanation is best-effort wording, not validated: what is enforced is the
+  server's own run after the turn, which keeps a failing ticket out of Review.
+
+The check runs the way the server runs it: in the folder the server wrote into aura-check.json
+(/work), never the event's cwd, and with a bare environment (PATH, HOME=/tmp), so the command never
+sees the Claude token in this container (Aura's W4 review, finding 6). Here /work is writable, unlike
+the server's read-only run, so a check that writes files can pass here and still fail there; agreed
+checks must be free of side effects.
 
 This hook is a reminder only. It records nothing. Aura's server runs the same check in its own
 isolated container after the turn, and only that run is evidence (W4a).
@@ -17,6 +24,7 @@ Standard library only: the container image has python3 and nothing else of Aura'
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -35,8 +43,10 @@ def main() -> int:
     if not check or event.get("stop_hook_active"):
         return 0
     try:
-        run = subprocess.run(["sh", "-c", check], cwd=str(event.get("cwd") or "/work"), capture_output=True,
-                             text=True, errors="replace", timeout=TIMEOUT, check=False)
+        env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",
+               "PYTHONDONTWRITEBYTECODE": "1"}
+        run = subprocess.run(["sh", "-c", check], cwd=str(agreed.get("cwd") or "/work"), env=env,
+                             capture_output=True, text=True, errors="replace", timeout=TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
         result, output = f"did not finish within {TIMEOUT} seconds", ""
     except OSError as error:

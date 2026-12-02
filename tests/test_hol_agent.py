@@ -648,12 +648,17 @@ def test_an_unfinished_check_never_moves_the_ticket(settings, status):
     agent.stop("terminal")
 
 
-def test_a_check_that_passes_before_the_change_does_not_move_the_ticket(settings):
-    agent, _developer, ticket = _ticketed(settings, ["passed", "passed"])
+def test_a_check_that_passes_before_the_change_blocks_the_ticket_and_neo_does_not_run(settings):
+    """Aura's W4 review, finding 1: the user decides what happens next; Neo doesn't work on regardless."""
+    agent, developer, ticket = _ticketed(settings, ["passed"])
     session = agent.sessions["terminal"]
+
     result = agent.send("terminal", "Write the failing test.")
-    assert session.ledger.tickets[ticket.id].stage == "check_first"
-    assert any("can't prove the change" in line for line in result["output"])
+
+    assert developer.container.calls == 0  # no Neo turn ran
+    assert session.ledger.tickets[ticket.id].stage == "blocked"
+    assert any("can't prove the change" in line and "Neo didn't start" in line for line in result["output"])
+    assert result["changes"] == []
     agent.stop("terminal")
 
 
@@ -743,4 +748,52 @@ def test_on_claude_code_the_stop_hook_carries_the_implement_tickets_check(settin
     agent.send("terminal", "Make it pass.")
     assert runners[-1].verify == {"ticket": ticket.id, "check": "python3 -m unittest -q"}
     assert runners[-1].managed_settings()["allowManagedHooksOnly"] is True
+    agent.stop("terminal")
+
+
+def test_a_revised_handoff_replaces_a_blocked_ticket(settings):
+    agent, developer = _forwarding(settings, ["passed", "failed", "passed"])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: true\n"))  # passes before any change: blocked
+    (first,) = session.ledger.tickets.values()
+    assert first.stage == "blocked" and developer.container.calls == 0
+
+    agent.send("terminal", _handoff("Check: python3 -m unittest tests.test_answer\n"))
+
+    first_now, second = session.ledger.tickets.values()
+    assert first_now.stage == "cancelled" and second.stage == "review"
+    assert developer.container.calls == 1
+    agent.stop("terminal")
+
+
+def test_a_second_ticket_waits_while_the_first_is_in_review(settings):
+    """Aura's W4 review, finding 2: the queue is enforced; a ticket in Review holds it."""
+    agent, developer = _forwarding(settings, ["failed", "passed"])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest tests.test_answer\n"))
+    agent.decide("terminal", [True])
+    (first,) = session.ledger.tickets.values()
+    assert first.stage == "review"
+
+    result = agent.send("terminal", _handoff("Check: python3 -m unittest tests.test_other\n"))
+
+    _, second = session.ledger.tickets.values()
+    assert second.stage == "check_first"
+    assert len(developer.container.checks) == 2  # nothing ran for the second ticket
+    assert any(second.id in line and f"waits behind {first.id}" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_a_claude_turn_that_ends_with_the_check_failing_never_reaches_review(settings):
+    """Aura's W4 review, finding 5: Neo's explanation isn't validated; the server's run is what's enforced."""
+    agent, developer, ticket = _ticketed(settings, ["failed", "failed"])
+    developer.engine.name = "claude"
+    developer.engines["claude"] = developer.engine
+    agent.sessions["terminal"].engine = "claude"
+
+    agent.send("terminal", "Make it pass.")  # the stub ends its turn whatever the hook said
+
+    session = agent.sessions["terminal"]
+    assert session.ledger.tickets[ticket.id].stage == "implement"
+    assert not any(m.to_stage == "review" for m in session.ledger.moves)
     agent.stop("terminal")

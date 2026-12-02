@@ -29,7 +29,7 @@ from aura.developer.engines import ClaudeCodeWithCrew, Engine, EngineEvent
 from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
 from aura.neo_log import ENGINES, NeoLog
-from aura.neo_workflow import Ticket, WorkflowError, WorkflowLedger, stage_labels, workspace_snapshot
+from aura.neo_workflow import TERMINAL, Ticket, WorkflowError, WorkflowLedger, stage_labels, workspace_snapshot
 from aura.vault_git import VaultRepo
 from aura.neo_agents import (CREW, HOL_DIVER_LEAD, VERDICT, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
                              SHARED_MANDATE, crew_agents, crew_skill_files, crew_slug, stage_names,
@@ -116,7 +116,8 @@ class HolAgent:
         # Neo_Logs gets each saved ticket, move and piece of evidence (W3).
         session.ledger = WorkflowLedger(root / "workflow.json", root.name, self.masker,
                                         listener=lambda event, row: self.log.record(root.name, session.created,
-                                                                                    event, **row))
+                                                                                    event, **row),
+                                        snapshot=lambda: workspace_snapshot(session.work))  # the ledger's own
         self._save_record(session)
         with self._lock:
             self.sessions[terminal_id] = session
@@ -170,6 +171,14 @@ class HolAgent:
             if opened:
                 session.transcript.append(("Aura", opened[0]))
             opened += self._check_ticket(session, changed=False, before_turn=True)  # Neo reads it in its prompt
+            head = self._active_ticket(session)
+            if head is not None and head.stage == "blocked" and session.ledger is not None and any(
+                    m.subject == head.id and m.to_stage == "blocked" for m in session.ledger.moves[-1:]):
+                # The check passed before any change (finding 1): the user decides, Neo doesn't start.
+                session.neo.complete(neo_task, "not started: the agreed check passes before the change")
+                self.log.record(session.root.name, session.created, "neo_turn_skipped", message=message,
+                                reason=opened[-1])
+                return {"output": opened, "changes": []}
             session.stop.clear()
             status: list[str] = []
             spoken: list[str] = []
@@ -283,10 +292,11 @@ class HolAgent:
 
     @staticmethod
     def _active_ticket(session: AgentSession) -> Ticket | None:
+        """The head of the ticket queue: the first ticket not yet passed or cancelled. A ticket in
+        Review or blocked holds the queue (Aura's W4 review, finding 2)."""
         if session.ledger is None or session.ledger.stage != "tickets":
             return None
-        return next((ticket for ticket in session.ledger.tickets.values()
-                     if ticket.stage in ("check_first", "implement", "verify")), None)
+        return next((ticket for ticket in session.ledger.tickets.values() if ticket.stage not in TERMINAL), None)
 
     def _open_handoff_ticket(self, session: AgentSession, handoff: str) -> list[str]:
         """The user forwarded Trinity's handoff (W4b): its Goal, Scope and Check: lines open a ticket."""
@@ -305,7 +315,10 @@ class HolAgent:
         except WorkflowError as error:
             return [f"No ticket was opened: {error}"]
         check = f"agreed check `{ticket.check}`" if ticket.check else "no agreed check (the handoff has no Check: line)"
-        return [f"Ticket {ticket.id} opened from Trinity's handoff: {ticket.title}, with {check}."]
+        head = self._active_ticket(session)
+        waits = (f" It waits behind {head.id} ({session.ledger.stage_label(head.stage)})."
+                 if head is not None and head.id != ticket.id else "")
+        return [f"Ticket {ticket.id} opened from Trinity's handoff: {ticket.title}, with {check}.{waits}"]
 
     def _check_ticket(self, session: AgentSession, changed: bool, before_turn: bool = False) -> list[str]:
         """Run the active ticket's agreed check in its own container and move the ticket by the result.
@@ -315,7 +328,7 @@ class HolAgent:
         turn, a ticket Neo changed files for is checked (Check first again, or Verify)."""
         ticket = self._active_ticket(session)
         ledger = session.ledger
-        if ticket is None or ledger is None:
+        if ticket is None or ledger is None or ticket.stage not in ("check_first", "implement", "verify"):
             return []
         if before_turn and ticket.stage != "check_first":
             return []
@@ -327,16 +340,15 @@ class HolAgent:
                 ledger.move(ticket.id, "verify", "Neo changed files", HOL_DIVER_LEAD)
             stage = ticket.stage
             heading = "Check first" if stage == "check_first" else "Verify"
-            snapshot = workspace_snapshot(session.work)  # unreviewed changes included (A2)
-            if not ticket.check:
-                ledger.record(ticket.id, "check", "missing", snapshot, actor="Aura")
+            if not ticket.check:  # the ledger takes the workspace snapshot itself (finding 4)
+                ledger.record(ticket.id, "check", "missing", actor="Aura")
                 line = (f"{heading}: {ticket.id} has no agreed check, so Verify can't complete. Ask Trinity for a "
                         "handoff with a Check: line.")
             else:
                 outcome = self.developer.container.run_check(session.work, ticket.check, CHECK_TIMEOUT, session.stop)
-                ledger.record(ticket.id, "check", outcome.status, snapshot, command=ticket.check, cwd="/work",
+                ledger.record(ticket.id, "check", outcome.status, command=ticket.check, cwd="/work",
                               output=outcome.output, actor="Aura")
-                line = self._after_check(ledger, ticket, stage, outcome.status, snapshot,
+                line = self._after_check(ledger, ticket, stage, outcome.status,
                                          f"{heading}: {ticket.id}'s check {outcome.status.replace('_', ' ')} "
                                          f"(`{ticket.check}`).")
         except WorkflowError as error:
@@ -346,16 +358,16 @@ class HolAgent:
         return [line]
 
     @staticmethod
-    def _after_check(ledger: WorkflowLedger, ticket: Ticket, stage: str, status: str, snapshot: str,
-                     said: str) -> str:
+    def _after_check(ledger: WorkflowLedger, ticket: Ticket, stage: str, status: str, said: str) -> str:
         if stage == "check_first" and status == "failed":
             ledger.move(ticket.id, "implement", "the check fails before the change", "Aura")
             return said + " The ticket moves to Implement."
         if stage == "check_first" and status == "passed":
-            return (said + " It passes before any change, so it can't prove the change. Agree a check that fails "
-                    "now with Trinity.")
+            ledger.move(ticket.id, "blocked", "the check passes before the change", "Aura")
+            return (said + " It passes before any change, so it can't prove the change. The ticket is blocked and "
+                    "Neo didn't start: forward a revised handoff whose check fails now.")
         if stage == "verify" and status == "passed":
-            ledger.move(ticket.id, "review", "the agreed check passed", "Aura", snapshot=snapshot)
+            ledger.move(ticket.id, "review", "the agreed check passed", "Aura")
             return said + " The ticket moves to Review."
         if stage == "verify" and status == "failed":
             ledger.move(ticket.id, "implement", "the agreed check failed", "Aura")

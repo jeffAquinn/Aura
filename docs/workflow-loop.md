@@ -77,5 +77,20 @@ evidence that allowed each move. Only the moves the contract permits are accepte
   - A timeout or a Stop moves nothing.
 - **No check.** A handoff without `Check:` opens a ticket whose check is recorded as `missing`.
   That ticket can't complete Verify.
+- **A check that already passes.** The ticket is blocked and Neo doesn't start. Forwarding a revised
+  handoff cancels the blocked ticket and opens a new one.
+- **One ticket at a time.** The first ticket not yet passed or cancelled holds the queue, even while
+  it waits in Review. A later handoff's ticket waits behind it.
+- **Checks must be free of side effects.** The server's run mounts the workspace read-only, so a check
+  that writes inside `/work` fails there. `/tmp` is writable.
+- **What a pass is tied to.** The ledger takes every snapshot itself, so no caller can supply one.
+  A snapshot covers each file's content and mode, each link and its target, and each folder, empty
+  ones included. Top-level dot-folders, `.git` and generated folders are outside it, so a check must
+  not depend on them. Only the server ("Aura") may record a check.
+- **The Stop hook (Claude Code only).**
+  - It runs the check the way the server does: in `/work`, with a bare environment that doesn't
+    include the Claude token.
+  - It blocks the end of Neo's turn once. After that, Neo is asked to explain why the check can't
+    pass, but that explanation isn't checked. What is enforced is the server's run after the turn.
 
 Design and Aura's review: `Aura/docs/specs/w4-verify-gate-design.md` in Aura_Vault.

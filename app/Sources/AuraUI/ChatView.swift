@@ -1176,6 +1176,19 @@ struct NeoHandoffCard: View {
                 .font(chat.font(0.78).monospaced())
                 .textSelection(.enabled)
                 .lineLimit(12)
+            // Aura's W4 review (Q4): before forwarding, the user sees the exact command that will run.
+            if let check = NeoHandoff.check(from: handoff) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Forwarding runs this exact command, in an isolated read-only copy, before and after Neo's work:")
+                        .font(chat.font(0.72)).foregroundStyle(.secondary)
+                    Text(check)
+                        .font(chat.font(0.78).monospaced().weight(.semibold))
+                        .textSelection(.enabled)
+                }
+            } else {
+                Label("No Check: line. The ticket can't complete Verify.", systemImage: "exclamationmark.circle")
+                    .font(chat.font(0.72)).foregroundStyle(.orange)
+            }
             HStack {
                 if let error = store.reviewerFeedbackError {
                     Label(error, systemImage: "exclamationmark.triangle.fill")

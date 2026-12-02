@@ -30,6 +30,7 @@ from aura.neo_agents import REVIEW_CHAIN, STAGE_BY_KEY, USER
 MAX_OUTPUT = 4_000  # characters of a command's output kept as evidence
 CHECK_STATUSES = frozenset({"passed", "failed", "timed_out", "interrupted", "missing"})
 VERDICTS = frozenset({"PASS", "BLOCK"})
+CHECK_ACTOR = "Aura"  # only the server records checks: it ran them itself
 
 # Workflow-level stages (not per slice): intake → explore → plan → tickets → ship → learn → closed.
 WORKFLOW_MOVES: dict[str, set[str]] = {
@@ -62,19 +63,25 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def workspace_snapshot(work: Path, files: dict[str, str] | None = None) -> str:
-    """One hash of the workspace's files and their contents (unreviewed changes included).
+def workspace_snapshot(work: Path) -> str:
+    """One hash of the workspace (unreviewed changes included): each file's content and mode, each
+    link and its target, and each folder, empty ones included (Aura's W4 review, finding 3).
 
-    `files`: path -> sha256, when the caller already has them (vault_tasks.Copy.files)."""
-    if files is None:
-        from aura.developer import vault_tasks as vt
+    Left out, and so outside what an agreed check may depend on: top-level dot-folders, .git, and
+    generated folders (vault_tasks' "hol" copy profile), which never reach the Vault either."""
+    import os
+    import stat
 
-        found, _ = vt._walk(work, "hol")
-        files = {path.relative_to(work).as_posix(): vt._sha(path) for path in found}
-    digest = hashlib.sha256()
-    for path in sorted(files):
-        digest.update(f"{path}\0{files[path]}\n".encode())
-    return digest.hexdigest()
+    from aura.developer import vault_tasks as vt
+
+    files, folders = vt._walk(work, "hol")
+    rows = [f"f\0{p.relative_to(work).as_posix()}\0{stat.S_IMODE(p.lstat().st_mode):o}\0{vt._sha(p)}" for p in files]
+    rows += [f"d\0{p.relative_to(work).as_posix()}" for p in folders]
+    for folder in (work, *folders):  # links are never followed, only named with their target
+        for entry in os.scandir(folder):
+            if entry.is_symlink() and (folder != work or not entry.name.startswith(".")):
+                rows.append(f"l\0{Path(entry.path).relative_to(work).as_posix()}\0{os.readlink(entry.path)}")
+    return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 
 
 @dataclass
@@ -119,12 +126,16 @@ class WorkflowLedger:
     """The saved record of one workflow: its stage, its tickets, every move and every piece of evidence."""
 
     def __init__(self, path: Path, workflow_id: str, masker: Masker | None = None,
-                 listener: Callable[[str, dict[str, Any]], None] | None = None):
+                 listener: Callable[[str, dict[str, Any]], None] | None = None,
+                 snapshot: Callable[[], str] | None = None):
         """`listener(event, row)` hears each saved ticket, move and piece of evidence (W3: Neo_Logs),
         after it is saved; a failing listener never stops the record."""
         self.path, self.id = path, workflow_id
         self.masker = masker or PATTERNS_ONLY
         self.listener = listener
+        # With a workspace, the ledger computes every snapshot itself, so a caller can't hand it a
+        # stale or invented one (Aura's W4 review, finding 4). Without one (tests), callers pass them.
+        self.snapshot = snapshot
         self.stage = "intake"
         self.tickets: dict[str, Ticket] = {}
         self.moves: list[Move] = []
@@ -209,6 +220,8 @@ class WorkflowLedger:
         acceptance, and the user pressed Forward), so the workflow moves to its tickets."""
         reason = "the user forwarded Trinity's handoff (goal, scope, non-goals and acceptance)"
         with self._lock:
+            for blocked in [t for t in self.tickets.values() if t.stage == "blocked"]:
+                self.move(blocked.id, "cancelled", "replaced by the user's next handoff", USER)
             for frm, to in (("intake", "explore"), ("explore", "plan")):
                 if self.stage == frm:
                     self.advance(to, reason, USER)
@@ -219,13 +232,27 @@ class WorkflowLedger:
                 self.advance("tickets", reason, USER)
             return ticket
 
-    def record(self, ticket_id: str, kind: str, status: str, snapshot: str, *, command: str = "", cwd: str = "",
-               output: str = "", actor: str = "") -> Evidence:
+    @staticmethod
+    def stage_label(key: str) -> str:
+        return stage_labels().get(key, key)
+
+    def _current(self, given: str | None) -> str:
+        if self.snapshot is not None:
+            return self.snapshot()
+        if not given:
+            raise WorkflowError("A workspace snapshot is needed.")
+        return given
+
+    def record(self, ticket_id: str, kind: str, status: str, snapshot: str | None = None, *, command: str = "",
+               cwd: str = "", output: str = "", actor: str = "") -> Evidence:
         """Save one piece of evidence for a ticket's current stage. An identical result is kept once."""
         with self._lock:
             ticket = self._ticket(ticket_id)
+            snapshot = self._current(snapshot)
             if kind == "check" and status not in CHECK_STATUSES:
                 raise WorkflowError(f"Unknown check status: {status}.")
+            if kind == "check" and actor != CHECK_ACTOR:
+                raise WorkflowError("Only Aura's server records a check: it runs the check itself (W4a).")
             if kind == "verdict" and (status not in VERDICTS or actor not in REVIEW_CHAIN):
                 raise WorkflowError("A verdict is PASS or BLOCK from Agent Smith, Agent Jones or Agent Brown.")
             output = self.masker.mask(output)[:MAX_OUTPUT]
@@ -242,13 +269,14 @@ class WorkflowLedger:
             self._announce(("workflow_evidence", item))
             return item
 
-    def move(self, ticket_id: str, to_stage: str, reason: str, actor: str, *, snapshot: str = "") -> Move:
+    def move(self, ticket_id: str, to_stage: str, reason: str, actor: str, *, snapshot: str | None = None) -> Move:
         """Move a ticket, if the move is allowed and its gate evidence exists for `snapshot`."""
         with self._lock:
             ticket = self._ticket(ticket_id)
             if to_stage not in TICKET_MOVES.get(ticket.stage, set()):
                 raise WorkflowError(f"Ticket {ticket.id} can't move from {ticket.stage} to {to_stage}.")
-            used = self._gate(ticket, to_stage, snapshot, actor)
+            current = self.snapshot() if self.snapshot is not None else (snapshot or "")
+            used = self._gate(ticket, to_stage, current, actor)
             move = Move(ticket.id, ticket.stage, to_stage, reason.strip()[:500] or to_stage, actor, used, _now())
             self.moves.append(move)
             ticket.stage = to_stage
