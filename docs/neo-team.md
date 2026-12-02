@@ -218,17 +218,20 @@ consistency gate. `NEO-008` adds the persona schema/authority CI lock. `NEO-009`
 Later slices must be opened in order and remain independently reviewable:
 
 1. `NEO-013` — typed Swift Neo session-launch intent and Neo/Trinity HOL labels (complete).
-2. `NEO-014` — next bounded HOL activation seam after the launch contract.
+2. `NEO-014` — launch-first Phase 1 HOL control order (complete).
+3. `NEO-015` — next bounded seam for opening Phase 1 and Docker activation.
 
 Deferred post-current-slices HOL Terminal backlog:
 
 - Reorganize the left-side HOL Terminal scroll window.
 - Update the displayed phases to the current Neo workflow and agent descriptions.
-- Move Session to the top as Phase 1; opening it must start the Docker container for Neo.
+- Move Session to the top as Phase 1; NEO-014 makes the launch control first, but opening it must
+  still be evaluated before automatically starting the Docker container for Neo.
 - Complete the launch transition from the typed `NeoSessionLaunch` contract to a user choice of
   Claude Code or Codex that opens the Docker-backed HOL session with Neo loaded as lead.
 
-NEO-013 establishes the contract and terminology only. The actual Phase 1/Docker activation,
-server/session catalog transition, and left-pane reorganization remain NEO-014 or later.
+NEO-013 established the contract and terminology. NEO-014 establishes the launch-first Phase 1
+control order. Automatic Docker activation, server/session catalog transition, and left-pane
+reorganization remain NEO-015 or later.
 
-These are recorded requirements, not NEO-013 implementation scope.
+These are recorded requirements, not NEO-014 implementation scope.

@@ -94,6 +94,15 @@ For `NEO-013`, the record is:
   preserved compatibility caveats, and no repeated repository dump → Trinity/Neo handoff for the
   next HOL activation slice.
 
+For `NEO-014`, the record is:
+
+- `aura-session-review` → fresh-chat bounded plan and post-implementation review → the existing
+  SwiftUI control order, typed launch contract, and Docker-first server path → Aura approved the
+  launch-first seam with no new authority or server changes → NEO-015.
+- `NEO-PROC-007` → fresh Aura conversation after repeated long reviews → only the compact NEO-014
+  dossier was carried forward; no prior review transcript was reused → the next plan starts from a
+  fresh bounded context.
+
 ## Slice history and plan
 
 | Label | Scope | Status | Acceptance evidence / next step |
@@ -111,7 +120,8 @@ For `NEO-013`, the record is:
 | `NEO-011` | Add a security/diff review skill with approved-scope and secret-scanning rules. | Complete | Focused tests pass for valid, malformed, out-of-scope, deletion, placeholder, and secret-bearing diffs; output never echoes secret values. Next: NEO-012. |
 | `NEO-012` | Activate Trinity as the governed ChatView Principal Implementer alongside Neo in HOL. | Complete | Trinity is phase `implement` with `fullstack_implementer`, `vault_integrity`, and `retro`; Neo remains sole Developer-dispatch lead; persona, ChatView projection, handoffs, tests, and deferred backlog are synchronized. Next: NEO-013. |
 | `NEO-013` | Add the typed Swift Neo session-launch intent and align HOL labels with Neo/Trinity operation. | Complete | `NeoSessionLaunch` validates Claude Code/Codex, Neo as HOL diver, Trinity as ChatView lead, Aura as Oracle, and one runtime; `HOLStart` preserves the existing wire payload; 17 focused Swift HOL tests pass. Remaining Docker activation, Phase 1 ordering, and pane redesign move to NEO-014. |
-| `NEO-014` | Define the next bounded HOL activation seam after the typed launch contract. | Planned | Aura must approve the next scope before implementation. |
+| `NEO-014` | Make Neo Session Launch the first visible HOL control and align the display with Phase 1. | Complete | `HOLTerminalView` now presents Phase 1 · Neo Session Launch before workspace, intake, roster, capability, engine, and savepoint controls; existing Docker-first start path is unchanged. Swift HOL: 17 passed; AuraUI snapshots: 34 passed; Python HOL/server/container tests: 55 passed, 3 live tests deselected. |
+| `NEO-015` | Decide and implement the smallest safe seam for opening Phase 1 by starting the Docker-backed HOL session. | Planned | Aura must approve whether automatic open is appropriate, what human approval remains required, and whether session-catalog migration must precede it. |
 
 ## Operating rule
 

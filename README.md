@@ -107,12 +107,14 @@ not parallel Developer agents.
 fixes the projection as Neo in the HOL diver seat, Trinity in ChatView, Aura as Oracle, and one
 runtime, while preserving the existing server wire payload. The HOL UI now calls the workflow a
 Neo Session Launch and the coding choice a Neo diver engine. The contract is groundwork; mandatory
-Docker startup, Phase 1 ordering, and the left-pane redesign remain the separately labeled NEO-014
-backlog.
+Docker startup and the left-pane redesign remain separately labeled follow-up work. NEO-014 now
+places Phase 1 · Neo Session Launch first in the HOL controls while retaining
+the existing server-owned, Docker-first start path. Automatic Docker startup when the HOL opens is
+not enabled yet; that decision is reserved for NEO-015.
 
-The later HOL redesign is recorded as deferred work: left-scroll reorganization, current phase
-descriptions, Session as Phase 1 with Docker startup, and user-selected Claude Code/Codex launch
-with Neo as lead.
+The later HOL redesign is recorded as deferred work: left-scroll reorganization, broader phase
+descriptions, automatic Docker startup when Phase 1 opens, and the final server/session catalog
+transition for user-selected Claude Code/Codex launch with Neo as lead.
 
 Neo slice records now include each skill's selection reason, bounded inputs, output/evidence, and
 next lifecycle handoff so the team can remove redundant skill calls and refine routing over time.

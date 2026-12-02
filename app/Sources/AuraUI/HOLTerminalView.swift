@@ -109,6 +109,7 @@ public struct HOLTerminalView: View {
 
     private var controls: some View {
         Form {
+            neoSessionLaunch
             Section("Working directory") {
                 Text(store.overview?.vaultProject ?? "Loading Vault…")
                     .font(.caption.monospaced()).textSelection(.enabled).lineLimit(3)
@@ -117,40 +118,6 @@ public struct HOLTerminalView: View {
             }
             neoIntake
             neoAgentRoster
-            Section("Neo Session Launch") {
-                if store.overview?.sessions.isEmpty ?? true {
-                    Text("No approved HOL sessions are available.")
-                        .font(.headline)
-                    Text("A Neo session uses an approved workflow and a selected Claude Code or Codex diver. The workflow remains a reviewed HOL skill; it is not an arbitrary shell script.")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("To add an existing skill, improve it in Workshop with a valid [hol] declaration, pass the Governor audit, approve and deploy it, enable it, then refresh this terminal.")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Open Workshop…", action: openWorkshop)
-                } else {
-                    Text("Choose an approved workflow, then choose Claude Code or Codex below. Neo is the HOL diver, Trinity coordinates in ChatView, and Aura remains Oracle guidance.")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Picker("Approved workflow", selection: Binding(get: { store.selectedSession }, set: { store.selectedSession = $0 })) {
-                        ForEach(store.overview?.sessions ?? []) { session in
-                            Text(session.version.map { "\(session.name) \($0)" } ?? session.name).tag(session.name)
-                        }
-                    }
-                    if let session = session {
-                        Text("Purpose: \(session.purpose)").font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("Runner: \(session.runner) · \(session.version.map { "live version \($0)" } ?? "live version unavailable") · declarative and Governor-gated")
-                            .font(.caption2).foregroundStyle(.secondary)
-                        Button("Launch Neo Session") { Task { await store.start(session) } }
-                            .disabled(store.busy || store.coherence != .complete || selectedEngineProblem != nil)
-                    }
-                    Button("Add or update a session in Workshop…", action: openWorkshop)
-                        .font(.caption)
-                    Text("After Workshop deploys a session skill, press Refresh if this window was already open.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
             capabilityGate
             Section("Neo diver") {
                 Picker("Coding engine", selection: selectedEngine) {
@@ -203,10 +170,47 @@ public struct HOLTerminalView: View {
         .foregroundStyle(MatrixTerminalTheme.whiteGreen)
     }
 
+    private var neoSessionLaunch: some View {
+        Section("Phase 1 · Neo Session Launch") {
+            if store.overview?.sessions.isEmpty ?? true {
+                Text("No approved HOL sessions are available.")
+                    .font(.headline)
+                Text("A Neo session uses an approved workflow and a selected Claude Code or Codex diver. The workflow remains a reviewed HOL skill; it is not an arbitrary shell script.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("To add an existing skill, improve it in Workshop with a valid [hol] declaration, pass the Governor audit, approve and deploy it, enable it, then refresh this terminal.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Open Workshop…", action: openWorkshop)
+            } else {
+                Text("Choose an approved workflow, then choose Claude Code or Codex below. Neo is the HOL diver, Trinity coordinates in ChatView, and Aura remains Oracle guidance.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Picker("Approved workflow", selection: Binding(get: { store.selectedSession }, set: { store.selectedSession = $0 })) {
+                    ForEach(store.overview?.sessions ?? []) { session in
+                        Text(session.version.map { "\(session.name) \($0)" } ?? session.name).tag(session.name)
+                    }
+                }
+                if let session = session {
+                    Text("Purpose: \(session.purpose)").font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Runner: \(session.runner) · \(session.version.map { "live version \($0)" } ?? "live version unavailable") · declarative and Governor-gated")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    Button("Launch Neo Session") { Task { await store.start(session) } }
+                        .disabled(store.busy || store.coherence != .complete || selectedEngineProblem != nil)
+                }
+                Button("Add or update a session in Workshop…", action: openWorkshop)
+                    .font(.caption)
+                Text("After Workshop deploys a session skill, press Refresh if this window was already open.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private var neoIntake: some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                Label("Phase 1 · Ingestion and staging", systemImage: "arrow.down.circle.fill")
+                Label("Phase 2 · Ingestion and staging", systemImage: "arrow.down.circle.fill")
                     .font(.headline)
                     .foregroundStyle(Color.accentColor)
                 Text("Provide a URL, repository, library, dependency, file, or folder. Aura stages it in the Vault's Neo incoming lane; nothing is installed or executed.")
