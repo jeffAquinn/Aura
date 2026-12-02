@@ -191,7 +191,7 @@ class ModelLimitBreak:
     """A user-facing stop when filesystem work has used the model's review budget."""
 
     limit: int
-    context_budget: int
+    context_budget: int | None
     model: str
     attempts: tuple[str, ...]
     evidence_limit: int | None = None
@@ -230,12 +230,14 @@ class FilesystemReviewBudget:
         self._lock = threading.Lock()
         self.begin(16_384, "unknown model")
 
-    def begin(self, context_budget: int, model: str) -> None:
+    def begin(self, context_budget: int | None, model: str) -> None:
         with self._lock:
             self.context_budget = context_budget
             self.model = model
-            self.limit = filesystem_call_limit(context_budget)
-            self.evidence_limit = filesystem_evidence_limit(context_budget)
+            # Cloud providers own their context window. Aura still keeps the ordinary tool-call
+            # circuit breaker, but does not impose the local model's filesystem/evidence budget.
+            self.limit = filesystem_call_limit(context_budget) if context_budget is not None else None
+            self.evidence_limit = filesystem_evidence_limit(context_budget) if context_budget is not None else None
             self._calls = 0
             self._evidence_tokens = 0
             self._evidence_exhausted = False
@@ -249,6 +251,8 @@ class FilesystemReviewBudget:
         command_args = _normalise(args)
         command = f"{tool}({command_args})" if command_args else f"{tool}()"
         with self._lock:
+            if self.limit is None:
+                return None
             if self._tripped:
                 return None
             if self._evidence_exhausted:
@@ -278,7 +282,8 @@ class FilesystemReviewBudget:
         The current result remains available for synthesis.  A subsequent filesystem call receives
         the explicit halt report once the evidence budget has been exhausted.
         """
-        if tool not in FILESYSTEM_TOOLS or not isinstance(result, ToolMessage) or not isinstance(result.content, str):
+        if (tool not in FILESYSTEM_TOOLS or self.evidence_limit is None
+                or not isinstance(result, ToolMessage) or not isinstance(result.content, str)):
             return
         estimated_tokens = (len(result.content) + 3) // 4
         with self._lock:

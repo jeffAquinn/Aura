@@ -53,7 +53,7 @@ class Profile:
     cap_in_body: bool = False
 
 
-_COMMON = ("effort", "context_budget", "max_reply_tokens")
+_COMMON = ("effort", "max_reply_tokens")
 PROVIDERS: dict[str, Profile] = {
     # llama-server takes every sampling setting; Aura starts it, so its window is Aura's to set.
     "llamacpp": Profile(sampling=("temperature", "top_p", "presence_penalty"), extra=("top_k", "min_p", "repeat_penalty"),
@@ -67,8 +67,11 @@ PROVIDERS: dict[str, Profile] = {
     "mlx": Profile(sampling=("temperature", "top_p", "presence_penalty"), extra=(),
                    efforts=("none", "low", "medium", "high"), effort_as="reasoning_effort",
                    budget_from="context_tokens", reply_capped=True, window="server", cap_in_body=True),
-    # oMLX is also OpenAI-compatible and owns its context/KV cache policy.
-    "omlx": Profile(sampling=("temperature", "top_p", "presence_penalty"), extra=(),
+    # oMLX is also OpenAI-compatible and owns its context/KV cache policy. Its API accepts the
+    # same sampling controls as its per-model settings file, so expose them instead of silently
+    # leaving the server's global values in control.
+    "omlx": Profile(sampling=("temperature", "top_p", "presence_penalty"),
+                    extra=("top_k", "min_p", "repeat_penalty"),
                     efforts=("none", "low", "medium", "high"), effort_as="reasoning_effort",
                     budget_from="omlx_context_tokens", reply_capped=True, window="server", cap_in_body=True),
     # Current Claude models reject temperature, top_p and top_k: effort and reply length only.
@@ -76,15 +79,28 @@ PROVIDERS: dict[str, Profile] = {
                          budget_from="context_tokens", reply_capped=False, window="none"),
 }
 EFFORTS = {name: profile.efforts for name, profile in PROVIDERS.items()}
-ACCEPTED = {name: {*profile.sampling, *profile.extra, *_COMMON} for name, profile in PROVIDERS.items()}
+ACCEPTED = {
+    name: {*profile.sampling, *profile.extra, *_COMMON,
+           *(('context_budget',) if profile.window != "none" else ())}
+    for name, profile in PROVIDERS.items()
+}
 # Recommended values, by model family (docs/model-settings.md §5 and §10: Bonsai's non-thinking
 # values tied on accuracy and were 30% faster than its file's thinking-mode defaults). Bonsai's
 # 32K context recommendation applies to both llama.cpp and oMLX so the same model has the same
 # default Aura memory budget on either local backend.
 RECOMMENDED: dict[str, dict[str, Any]] = {
+    # Gemma 4's published instruction baseline: temperature 1.0, top_p 0.95 and top_k 64.
+    # Aura keeps the local window at exactly 32,768 and gives the smaller model a shorter reply
+    # reserve so it remains responsive on the 24 GB Mac profile.
+    "gemma-4-12b": {"temperature": 1.0, "top_p": 0.95, "top_k": 64,
+                    "context_budget": 32768, "max_reply_tokens": 2048},
+    "gemma-4-26b": {"temperature": 1.0, "top_p": 0.95, "top_k": 64,
+                    "context_budget": 32768, "max_reply_tokens": 2048},
+    # Bonsai's validated Aura profile favors stable agent/tool behavior over exploratory sampling.
+    # min_p=0 is important: llama.cpp otherwise defaults to 0.05, while the model card explicitly
+    # clears it. The same profile is used by the MLX and llama.cpp variants.
     "bonsai": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0,
-               "context_budget": 32768,
-               "repeat_penalty": 1.0},
+               "context_budget": 32768, "max_reply_tokens": 4096, "repeat_penalty": 1.0},
 }
 
 
@@ -208,18 +224,20 @@ class ModelSettingsStore:
         return checked
 
 
-def budget(settings: Settings, choice: ModelChoice, values: dict[str, Any]) -> int:
-    """The model's context budget (Aura's compaction limit): its own, or the provider's default."""
+def budget(settings: Settings, choice: ModelChoice, values: dict[str, Any]) -> int | None:
+    """Aura's local context budget; cloud providers own their context window."""
+    if PROVIDERS[choice.provider].window == "none":
+        return None
     if "context_budget" in values:
         return int(values["context_budget"])
     return int(getattr(settings, PROVIDERS[choice.provider].budget_from))
 
 
-def reply_tokens(settings: Settings, choice: ModelChoice, values: dict[str, Any], context: int) -> int:
-    """The reply limit: the model's own or the global one; a local model's is at most half its window."""
+def reply_tokens(settings: Settings, choice: ModelChoice, values: dict[str, Any], context: int | None) -> int:
+    """The reply limit; only local models are capped at half Aura's context budget."""
     default = getattr(settings, f"{choice.provider}_max_reply_tokens", settings.max_reply_tokens)
     limit = int(values.get("max_reply_tokens", default))
-    return min(limit, context // 2) if PROVIDERS[choice.provider].reply_capped else limit
+    return min(limit, context // 2) if PROVIDERS[choice.provider].reply_capped and context is not None else limit
 
 
 def in_effect(settings: Settings, choice: ModelChoice, store: ModelSettingsStore,
@@ -361,7 +379,7 @@ def reload_ollama(settings: Settings, model: str, window: int, keep_alive: str =
     return ollama_window(settings, model)
 
 
-def request_options(settings: Settings, choice: ModelChoice, values: dict[str, Any], context: int) -> dict[str, Any]:
+def request_options(settings: Settings, choice: ModelChoice, values: dict[str, Any], context: int | None) -> dict[str, Any]:
     """What a model's settings add to its client: each provider is sent only what it accepts."""
     profile = PROVIDERS[choice.provider]
     cap = reply_tokens(settings, choice, values, context)

@@ -1,6 +1,6 @@
 # Per-model settings
 
-Status: **approved by the user, 2026-11-27. Aura approved it with revisions the same day (§10). The user then asked for the changes in §11, which reverse two earlier decisions and need Aura's review. Not built yet.**
+Status: **implemented and verified in the working tree; refreshed local-model probes passed on 2026-12-01.**
 
 ## 1. Why
 
@@ -11,7 +11,9 @@ Measured on this Mac (2026-11-27), with Ternary Bonsai 2.5 27B served by llama-s
 - Aura sends `reasoning_effort: "none"`, and Bonsai then doesn't think at all (zero reasoning tokens).
 - So Bonsai's non-thinking turns run at thinking-mode temperatures.
 
-The context budget (`AURA_CONTEXT_TOKENS`, 16,384) is global too, so a model served with a larger or smaller window can't be told apart.
+The context budget is local-model policy only. Cloud providers own their context window and Aura does
+not apply `AURA_CONTEXT_TOKENS`, a saved `context_budget`, local compaction, or local filesystem
+evidence limits to them.
 
 ## 2. Outcome
 
@@ -21,13 +23,13 @@ In Settings → **Models** → **Model settings**, you pick any model Aura knows
 
 A field a provider doesn't accept is hidden for that provider.
 
-| Setting | llama.cpp | Ollama | Anthropic |
-|---|---|---|---|
-| temperature, top_p, presence_penalty | yes | yes | no: current Claude models reject them with a 400 |
-| top_k, min_p, repeat_penalty | yes | only if its OpenAI endpoint passes them through (checked during the build; hidden otherwise) | no |
-| Thinking / effort | `reasoning_effort` none, low, medium or high | `reasoning_effort` | `output_config.effort`, low to max |
-| Context budget (Aura's compaction limit) | yes, checked against llama-server's `/props` `n_ctx` | yes, checked against `/api/ps` `context_length` | yes |
-| Reply length (`max_reply_tokens`, added 2026-11-27) | `max_tokens` on the request (llama-server's `n_predict`) | `max_tokens` on its OpenAI endpoint (Ollama's `num_predict`) | `max_tokens` (required by the API) |
+| Setting | llama.cpp | Ollama | oMLX | Anthropic |
+|---|---|---|---|---|
+| temperature, top_p, presence_penalty | yes | yes | yes | no: current Claude models reject them with a 400 |
+| top_k, min_p, repeat_penalty | yes | only if its OpenAI endpoint passes them through | yes, through `extra_body` | no |
+| Thinking / effort | `reasoning_effort` none, low, medium or high | `reasoning_effort` | `reasoning_effort` | `output_config.effort`, low to max |
+| Context budget (Aura's local-model compaction limit) | yes, checked against llama-server's `/props` `n_ctx` | yes, checked against `/api/ps` `context_length` | yes, bounded by the configured server profile and live memory guard | no: Anthropic owns the cloud context window |
+| Reply length (`max_reply_tokens`) | `max_tokens` on the request | `max_tokens` on its OpenAI endpoint | `max_tokens` on the request | `max_tokens` (required by the API) |
 
 The Anthropic column follows the `claude-api` reference. Fable 5.x, Opus 5.5, 5, 4.8 and 4.7, and Sonnet 5 reject `temperature`, `top_p` and `top_k`. Sonnet 5.5 and Haiku 5.5 reject any non-default value. API version `2026-10-21` rejects them on every model. Thinking can't be turned off on Opus 5.5: effort is its only control, and its default is `medium`.
 
@@ -51,13 +53,47 @@ The Anthropic column follows the `claude-api` reference. Fable 5.x, Opus 5.5, 5,
 
 - `scripts/llama-server-bonsai.sh` gains flash attention (`-fa on`) and a q8_0 KV cache (`--cache-type-k q8_0 --cache-type-v q8_0`), each checked against this llama.cpp build.
 - Bonsai's settings **start filled in with the recommended values** measured on this Q2_0 build (§10): temperature 0.7, top_p 0.8, top_k 20, min_p 0, presence_penalty 0, repeat_penalty 1.0. The user confirmed them on 2026-11-27. A **Use recommended** button puts them back after an edit.
+- The default local reply reserve is 4,096 tokens. This is a stability-oriented Aura default for the 24 GB Mac profile; it is independent of the exact 32,768-token context policy.
+
+## 5a. Gemma 4
+
+- Gemma 4 12B and 26B start with the published instruction baseline: temperature 1.0, top_p 0.95 and top_k 64. These values are from Google's Gemma 4 model card and are sent to oMLX through its typed `extra_body` controls.
+- Both Gemma variants use the exact 32,768-token local context budget. Their default reply reserve is 2,048 tokens so the 24 GB machine retains room for prompt processing and KV-cache growth; the 26B model is expected to apply more memory pressure than the 12B model.
+- Model Settings shows each effective value with a `recommended` source until the user saves a model-specific override.
 
 ## 6. Out of scope
 
-- Starting or stopping Ollama, or changing Ollama's context window, from Aura. (llama-server is now started by Aura: §11.)
+- Starting or stopping Ollama/oMLX, or changing a remote provider's context window, from Aura. Local oMLX's persisted operator cap is configured separately and is synchronized to 32,768 for the supported 24 GB profile.
 - `sysctl iogpu.wired_limit_mb` and other system changes.
 - Thinking-mode sampling presets.
 - Benchmarks, or switching which model a role uses.
+
+## 6a. Refreshed live probe (2026-12-01)
+
+Each installed text model received the same short probe (`Reply with exactly the single token OK.`)
+with its recommended sampling values. The oMLX service was restarted between memory-pressure cases,
+and the llama.cpp probe used `n_ctx_slot = 32768`.
+
+| Backend / model | Result | Observed provider evidence |
+|---|---|---|
+| oMLX Gemma 4 12B | pass | 1 completion token; 5.42 generation tok/s; 1.68 s total |
+| oMLX Gemma 4 26B | pass when isolated | 1 completion token; 2.25 generation tok/s; 1.81 s total; projected 24.16 GB, so it must not share the active cache with the other large models on this 24 GB profile |
+| oMLX Gemma 4 26B packaging alias | pass when isolated | 1 completion token; 2.22 generation tok/s; 4.43 s total; receives the same `gemma-4-26b` family defaults |
+| oMLX Ternary Bonsai 2.5 27B | pass | exact `OK`; 6.02 generation tok/s; 7.88 s total including 38 reasoning tokens |
+| llama.cpp Ternary Bonsai 2.5 27B | pass | exact `OK`; 13.75 decode tok/s; `n_ctx_slot = 32768` |
+
+The 26B isolation requirement is an operational memory constraint, not a context-budget failure. The
+user-visible defaults remain model-specific and are shown in Model Settings as `recommended` until a
+model-specific override is saved.
+
+## 6b. Post-reload verification (2026-12-01)
+
+After the Aura app reload, the managed oMLX service required a restart before it began listening on
+port 8000. Once healthy, every chat-capable entry passed the same `OK` probe with the persisted
+recommendations: Gemma 4 12B (0.67 s total), primary Gemma 4 26B (4.28 s), the alternate 26B alias
+(1.52 s), and oMLX Bonsai (3.93 s, including 38 reasoning tokens). The standalone llama.cpp Bonsai
+probe also passed, reporting 14.33 decode tok/s and `n_ctx_slot = 32768`. The audio-only TTS entry
+was not sent a chat request.
 
 ## 7. Unchanged
 
@@ -76,6 +112,9 @@ The Integrity Rule, approval cards defaulting to Deny, R1/R2/R5, the Egress Gate
 
 - **Model settings:** the sampling, effort and context-budget values Aura sends to one model.
 - **Context budget:** Aura's own limit, which triggers memory compaction. It isn't the server's context window.
+- **Cloud context:** provider-owned. Claude cloud chat and the cloud Claude Code/Codex Developer
+  boundary do not inherit Aura's local context budget. Transport, transcript, approval, and tool-call
+  safeguards still apply.
 
 ## 10. Aura's review (2026-11-27) and the measurement
 

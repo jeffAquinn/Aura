@@ -1161,7 +1161,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         from aura import model_settings as ms
 
         settings = aura.settings
-        if not ma.bottleneck(need, aura._budget):  # cheap, and most plans fit: no server is asked
+        if aura._budget is None or not ma.bottleneck(need, aura._budget):  # cloud windows are provider-owned
             return None
         sizes = usable_ollama_model_sizes(settings)
         ggufs = ({name: gguf_bytes(path) for name, path in gguf_models(settings).items()}

@@ -39,7 +39,7 @@ struct ModelSettingsPage: View {
         ("presence_penalty", "Presence penalty", "Nudges toward new topics.", false),
         ("repeat_penalty", "Repeat penalty", "Discourages repeating itself.", false),
         ("effort", "Thinking effort", "How much the model reasons before answering.", false),
-        ("context_budget", "Context budget", "Tokens of conversation Aura keeps before summarizing.", true),
+        ("context_budget", "Local context budget", "Tokens of conversation Aura keeps before summarizing for local models.", true),
         ("max_reply_tokens", "Reply length", "The longest reply, in tokens.", true),
     ]
 

@@ -569,12 +569,20 @@ class Aura:
             # a stale date. Date only, not time: the prompt prefix stays stable between turns,
             # so the server's prompt cache stays warm.
             # The persona is re-read every turn, so an approved change applies on the next reply.
-            review_limit = filesystem_call_limit(self._budget)
-            evidence_limit = filesystem_evidence_limit(self._budget)
-            return system_prompt(
+            prompt = system_prompt(
                 date.today(), engine_name(self.active_model), vault.root, identity.load(), SOUL_DIRECTIVE,
                 project_sandbox=self.settings.project_sandbox_dir,
-            ) + "\n\n" + self._live_skill_context() + (
+            ) + "\n\n" + self._live_skill_context()
+            if self._budget is None:
+                return prompt + (
+                    "\n\nThis is a cloud model. Aura does not impose its local context, compaction, "
+                    "or filesystem-evidence budget here; the provider owns the context window. "
+                    "Keep individual tool results bounded and summarize when useful, while the "
+                    "ordinary tool-call and approval safeguards remain active."
+                )
+            review_limit = filesystem_call_limit(self._budget)
+            evidence_limit = filesystem_evidence_limit(self._budget)
+            return prompt + (
                 "\n\nReview limit for this turn: this model has a "
                 f"{self._budget:,}-token context window, so filesystem tools are limited to "
                 f"{review_limit} operations and about {evidence_limit:,} evidence tokens. "
@@ -670,7 +678,7 @@ class Aura:
             # The memory budget follows the model answering: Aura sets llama-server's window itself
             # (32k), while Ollama's is Ollama's own setting (Aura's default 16k). Rebuilt on a switch.
             budget = self._budget  # worked out when the model was built (select_model, refresh_model)
-            self._summarization = UsageAwareSummarizationMiddleware(
+            self._summarization = None if budget is None else UsageAwareSummarizationMiddleware(
                 model=self.llm,
                 trigger=("tokens", int(budget * 0.6)),
                 keep=("tokens", int(budget * 0.3)),
@@ -683,6 +691,7 @@ class Aura:
                 budget=budget,
                 on_compact=lambda room, overhead, summary: self.fit.compacted(room, overhead, summary),
             )
+            memory_middleware = [self._summarization] if self._summarization is not None else []
             return create_agent(
                 model=self.llm,
                 tools=tools,
@@ -696,7 +705,7 @@ class Aura:
                     DenialMiddleware(),
                     # Short-term memory compaction: when the history nears the server's context
                     # window, older turns are folded into a summary instead of silently falling off.
-                    self._summarization,
+                    *memory_middleware,
                     # Stop the graph at the hard ceiling. "continue" would return an error to the
                     # model and let a looping model keep trying different paths.
                     ToolCallLimitMiddleware(run_limit=TOOL_CALLS_PER_TURN, exit_behavior="end"),
@@ -811,6 +820,7 @@ class Aura:
             # Test and embedding callers deliberately supplied a model object. Do not replace it
             # with a network model behind their back; retain the visible choice for the prompt.
             self.active_model = choice
+            self._budget = self._context_budget(choice)
             self._new_fit()
             self.reload_tools()
             return
@@ -923,11 +933,16 @@ class Aura:
         self._budget = self._context_budget(choice)
         self.llm = build_model(self.settings, choice, key, context=self._budget)
 
-    def _context_budget(self, choice: ModelChoice) -> int:
-        """The memory budget for a model: its own setting or the provider's default, but never more
-        than the window an Ollama server actually allocated, so it never drops or refuses part of
-        a conversation (docs/model-settings.md §4). A cap is recorded once, for the Observer.
-        llama-server's window is Aura's to set, so it is started with the model's budget instead."""
+    def _context_budget(self, choice: ModelChoice) -> int | None:
+        """Return Aura's local context budget; cloud providers own their context window.
+
+        Local budgets still follow the selected model and runtime hardware: Ollama is capped to
+        its reported allocation, llama.cpp uses its requested server window, and oMLX applies its
+        live memory admission guard. A cloud choice returns ``None`` so Aura does not compact,
+        reject input, or impose the local filesystem evidence budget.
+        """
+        if choice.provider == "anthropic":
+            return None
         wanted = model_budget(self.settings, choice, ModelSettingsStore(self.settings).get(choice))
         # Only Ollama exposes a reliable live window through /api/ps. Aura owns the request budget
         # for MLX/oMLX as well as llama-server; routing those providers through the Ollama probe
@@ -959,6 +974,19 @@ class Aura:
         character hint; validation below still uses the token estimate as the authority.
         """
         need = self._task_need([])
+        if self._budget is None:
+            return {
+                "provider": self.active_model.provider,
+                "model": self.active_model.model,
+                "context_tokens": None,
+                "overhead_tokens": 0,
+                "history_tokens": 0,
+                "reply_reserve_tokens": 0,
+                "available_input_tokens": 0,
+                "max_characters": None,
+                "transport_max_characters": CHAT_INPUT_TRANSPORT_MAX_CHARS,
+                "estimated": False,
+            }
         budget = max(0, int(self._budget))
         overhead = max(0, int(need.overhead))
         history = max(0, int(need.history + need.summary))
@@ -995,6 +1023,8 @@ class Aura:
         model-aware cap and runs after the server has selected the model for this turn.
         """
         capacity = self.chat_input_capacity()
+        if capacity["context_tokens"] is None:
+            return
         estimated = count_tokens_approximately([HumanMessage(text)])
         # LangChain's estimator is intentionally lightweight and can be optimistic for dense
         # code or non-Latin text. A second character-based floor keeps those prompts from using

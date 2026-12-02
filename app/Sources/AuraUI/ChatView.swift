@@ -1531,7 +1531,10 @@ struct InputBar: View {
     }
 
     private var canSend: Bool {
-        let withinModelLimit = store.chatInputCapacity.map { draft.count <= $0.maxCharacters } ?? true
+        let withinModelLimit = store.chatInputCapacity.map { capacity in
+            guard let limit = capacity.maxCharacters else { return true }
+            return draft.count <= limit
+        } ?? true
         return store.canSend && withinModelLimit && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 

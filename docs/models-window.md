@@ -10,7 +10,7 @@ All model settings, local and cloud, move out of Settings into a new **Models** 
 - see and choose the model for each role;
 - connect cloud providers (keys and, later, more providers);
 - install and manage local models;
-- tune each model (sampling, thinking, context budget, reply length);
+- tune each model (sampling, thinking, local context budget, reply length);
 - find local models to download for llama.cpp, MLX-LM, and oMLX.
 
 Settings keeps everything else, plus one line pointing to the new window.
@@ -88,7 +88,7 @@ A new `NSWindow`, made the way the Workshop, Workstation and Observer windows ar
 
   ```json
   {
-    "anthropic:claude-sonnet-5": {"effort": "high", "context_budget": 16384, "max_reply_tokens": 4096},
+    "anthropic:claude-sonnet-5": {"effort": "high", "max_reply_tokens": 4096},
     "llamacpp:Ternary-Bonsai-2.5-27B-Q2_0": {
       "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0, "presence_penalty": 0, "repeat_penalty": 1.0
     },
@@ -97,7 +97,7 @@ A new `NSWindow`, made the way the Workshop, Workstation and Observer windows ar
   ```
 
 - **The key:** the provider is not repeated inside the value. It's the part of the key before the first colon; everything after it is the model name. Provider names (`ollama`, `llamacpp`, `anthropic`, Phase 2 ids) contain no colon, while model names can (`qwen3.5:9b`). On the server it's `ModelChoice(provider, model)`, so the same validation applies.
-- **The fields** (all optional): `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `repeat_penalty`, `effort` (none, low, medium, high, max), `context_budget`, `max_reply_tokens`. A missing field means "don't send it", so the model's own default (or, for effort, context and reply length, Aura's global value) applies.
+- **The fields** (all optional): `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `repeat_penalty`, `effort` (none, low, medium, high, max), `context_budget` (local providers only), `max_reply_tokens`. A missing field means "don't send it", so the model's own default (or, for effort and reply length, Aura's global value) applies. Cloud providers own their context window; Aura does not send or enforce a local `context_budget` for them.
 - **The ranges** are the spec's §4.
 - **`max_reply_tokens`** overrides the global `AURA_MAX_REPLY_TOKENS` (8,192) for that model only. `build_model` sends it as `max_tokens`: to llama-server (its `n_predict`), to Ollama's OpenAI endpoint (its `num_predict`), and to Anthropic (required there). For a local model it's capped at half the model's context budget, with the context check's warning.
 - Bonsai's recommended values move from `brain.RECOMMENDED_SAMPLING` into this data as its defaults, so the window shows them and the user can change them.
@@ -189,7 +189,7 @@ On the **Local** page, under "Find models", each with one sentence on what it is
 | Two places show model choices (the window and the chat box) and drift | One owner, `ChatStore.modelCatalog`; both read it, and the server is the only writer. |
 | A per-model setting weakens safety (for example a "system prompt") | Not offered (§2). Settings are sampling, effort, budget and reply length only. |
 | A setting makes a model misbehave (temperature 2, a tiny reply limit) | Range checks; blank = model default; Reset per model; Use recommended. |
-| Context budget larger than the server's window | The check at turn build uses the smaller value; Settings warns (spec §4, Aura's revision). |
+| Local context budget larger than the server's window | The check at turn build uses the smaller value; Settings warns (spec §4, Aura's revision). Cloud providers are not subject to this Aura check. |
 | Phase 2 endpoint sends conversations somewhere unexpected | HTTPS only; the host shown on the model label; a separate security review before Phase 2 ships. |
 | Moving the Anthropic key row confuses a user | The Keychain item is unchanged, and the Settings row that opens the Models window says where model settings went. |
 | Window refresh polling costs | Only while the window is in front, every 5 seconds, one local request. |

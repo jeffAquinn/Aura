@@ -396,6 +396,21 @@ def test_chat_input_validation_never_truncates_and_reports_the_loaded_model(sett
     assert oversized == "x " * (capacity["available_input_tokens"] * 5)
 
 
+def test_cloud_turns_do_not_inherit_local_context_or_filesystem_limits(settings):
+    from aura.model_routing import ModelChoice
+
+    aura, _ = make_aura(settings)
+    aura.select_model(ModelChoice("anthropic", "claude-sonnet-5-5"))
+
+    capacity = aura.chat_input_capacity()
+    assert aura._budget is None
+    assert capacity["context_tokens"] is None and capacity["max_characters"] is None
+    assert aura._summarization is None
+    aura._filesystem_budget.begin(None, "anthropic:claude-sonnet-5-5")
+    assert aura._filesystem_budget.observe("read_file", {"path": "one.md"}) is None
+    aura.validate_chat_input("x " * 100_000)  # only the HTTP transport applies its 64k character cap
+
+
 def test_the_length_cap_reaches_a_local_server_in_a_field_it_enforces(tmp_path):
     # langchain-openai sends its max_tokens as max_completion_tokens, which Ollama (0.40) ignores: a
     # looping gemma4 reply ran 15 minutes and ~47k tokens (2026-11-28). Local servers get max_tokens
@@ -409,7 +424,8 @@ def test_the_length_cap_reaches_a_local_server_in_a_field_it_enforces(tmp_path):
     for choice in (ModelChoice("ollama", "gemma4:26b"), ModelChoice("llamacpp", "bonsai")):
         payload = build_model(settings, choice)._get_request_payload([HumanMessage("hi")])
         body = {**payload, **payload.get("extra_body", {})}
-        assert body.get("max_tokens") == 8192 and "max_completion_tokens" not in body, (choice, payload)
+        expected = 4096 if choice.provider == "llamacpp" else 8192
+        assert body.get("max_tokens") == expected and "max_completion_tokens" not in body, (choice, payload)
 
 
 def test_settings_come_from_env(monkeypatch: pytest.MonkeyPatch, tmp_path):

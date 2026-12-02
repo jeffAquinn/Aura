@@ -32,6 +32,8 @@ def test_settings_are_saved_validated_and_kept_across_restarts(settings):
             validate(QWEN, bad)
     with pytest.raises(ValueError, match="temperature isn't a setting anthropic"):
         validate(CLAUDE, {"temperature": 0.5})  # current Claude models reject it
+    with pytest.raises(ValueError, match="context_budget isn't a setting anthropic"):
+        validate(CLAUDE, {"context_budget": 32768})  # Aura's local window never applies to cloud
 
 
 def test_recommended_values_are_the_default_until_settings_are_saved(settings):
@@ -59,6 +61,23 @@ def test_omlx_uses_the_24gb_mac_profile_by_default(settings):
     assert budget(settings, BONSAI_OMLX, store.get(BONSAI_OMLX)) == budget(settings, BONSAI, store.get(BONSAI)) == 32768
 
 
+def test_gemma_recommendations_are_visible_and_sent_for_omlx(settings):
+    from aura.model_settings import in_effect, recommended
+
+    gemma12 = ModelChoice("omlx", "gemma-4-12B-it-4bit")
+    values = ModelSettingsStore(settings).get(gemma12)
+    assert recommended(gemma12) == values == {
+        "temperature": 1.0, "top_p": 0.95, "top_k": 64,
+        "context_budget": 32768, "max_reply_tokens": 2048,
+    }
+    sent = request_options(settings, gemma12, values, 32768)
+    assert sent["temperature"] == 1.0 and sent["top_p"] == 0.95
+    assert sent["extra_body"] == {"max_tokens": 2048, "top_k": 64}
+    shown = in_effect(settings, gemma12, ModelSettingsStore(settings))
+    assert shown["top_k"] == {"value": 64, "source": "recommended"}
+    assert shown["context_budget"] == {"value": 32768, "source": "recommended"}
+
+
 def test_saving_only_a_context_budget_keeps_the_recommended_sampling(settings):
     # Seen 2026-11-28 (docs/perf-baseline.md item 3): Bonsai with only context_budget saved was sent
     # no sampling values and ran on its file's thinking-mode defaults (temperature 1.0).
@@ -83,7 +102,7 @@ def test_every_setting_says_where_its_value_comes_from(settings):
     assert shown["top_k"] == {"value": 20, "source": "recommended"}
     assert shown["context_budget"] == {"value": 32768, "source": "saved"}
     assert shown["effort"] == {"value": "none", "source": "aura"}  # Aura's global default, sent
-    assert shown["max_reply_tokens"]["source"] == "aura"
+    assert shown["max_reply_tokens"] == {"value": 4096, "source": "recommended"}
     qwen = in_effect(settings, QWEN, store, model_defaults={"temperature": 1.0})
     assert qwen["temperature"] == {"value": 1.0, "source": "model"}  # not sent: the model's own default
     assert qwen["top_p"] == {"value": None, "source": "model"}  # not sent, and the server didn't say
@@ -132,6 +151,15 @@ def test_each_provider_is_sent_only_its_own_settings(settings):
     claude = request_options(settings, CLAUDE, {"effort": "high", "max_reply_tokens": 20000}, 200000)
     assert claude == {"max_tokens": 20000, "output_config": {"effort": "high"}}
     assert request_options(settings, CLAUDE, {}, 200000) == {"max_tokens": 8192}  # nothing set: nothing sent
+
+
+def test_cloud_context_is_provider_owned_and_does_not_use_a_local_budget(settings):
+    from aura.model_settings import budget
+
+    store = ModelSettingsStore(settings)
+    assert budget(settings, CLAUDE, store.get(CLAUDE)) is None
+    assert "context_budget" not in store.get(CLAUDE)
+    assert request_options(settings, CLAUDE, {}, None) == {"max_tokens": 8192}
 
 
 def test_omlx_requests_authoritative_stream_timings(settings):

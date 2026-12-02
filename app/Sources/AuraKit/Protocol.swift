@@ -215,18 +215,20 @@ public enum AuraEvent: Sendable, Equatable {
 public struct ChatInputCapacity: Codable, Equatable, Sendable {
     public let provider: String
     public let model: String
-    public let contextTokens: Int
+    /// `nil` means Aura does not own a context window for this cloud provider.
+    public let contextTokens: Int?
     public let overheadTokens: Int
     public let historyTokens: Int
     public let replyReserveTokens: Int
     public let availableInputTokens: Int
-    public let maxCharacters: Int
+    /// `nil` means the model-aware local limit is disabled; the HTTP transport still has its cap.
+    public let maxCharacters: Int?
     public let transportMaxCharacters: Int
     public let estimated: Bool
 
-    public init(provider: String, model: String, contextTokens: Int, overheadTokens: Int,
+    public init(provider: String, model: String, contextTokens: Int?, overheadTokens: Int,
                 historyTokens: Int, replyReserveTokens: Int, availableInputTokens: Int,
-                maxCharacters: Int, transportMaxCharacters: Int, estimated: Bool = false) {
+                maxCharacters: Int?, transportMaxCharacters: Int, estimated: Bool = false) {
         self.provider = provider
         self.model = model
         self.contextTokens = contextTokens

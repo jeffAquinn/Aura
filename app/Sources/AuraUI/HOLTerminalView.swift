@@ -825,7 +825,9 @@ public struct HOLTerminalView: View {
         provenance, purpose, dependencies, risks, and verification questions, then route the work through the complete
         lifecycle: orient/diagnose -> specify -> human gate -> implement -> verify -> handoff. Neo remains the HOL
         Developer lead; Trinity assists in ChatView; Aura remains Oracle; all other Neo roles are governed projections.
-        Record the exact 32,768-token context budget, compaction, selected skills, approvals, and Smith/Jones/Brown
+        For a local Aura model, record its active model/hardware-aware context budget and compaction. Claude Code and
+        Codex are cloud Developer engines and do not inherit Aura's local context budget or filesystem-evidence limit;
+        record their provider/session context handling instead. Record selected skills, approvals, and Smith/Jones/Brown
         adversarial evidence. Do not install code, write Knowledge or Wisdom notes, or modify the Aura project until
         the Reviewer, Security Governor, and Human approval gates are reached.
         """

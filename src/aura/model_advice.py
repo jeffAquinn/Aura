@@ -29,7 +29,7 @@ class CallFit:
 @dataclass
 class FitRecord:
     model: str  # "provider:model"
-    budget: int  # the context budget in effect
+    budget: int | None  # Aura's local context budget; None for a cloud provider's own window
     calls: deque[CallFit] = field(default_factory=lambda: deque(maxlen=RECENT))
     compactions: int = 0
     room: int | None = None  # tokens the history may use, after the fixed prompt (None: unknown)
@@ -61,7 +61,7 @@ class FitRecord:
 
     def overflows(self) -> int:
         """Recent agent calls whose prompt reached the budget (the server may have dropped part of it)."""
-        return sum(c.kind == "agent" and c.prompt_tokens >= self.budget for c in self.calls)
+        return sum(c.kind == "agent" and self.budget is not None and c.prompt_tokens >= self.budget for c in self.calls)
 
     def compaction_share(self) -> float:
         """Compactions per agent call, over the recent agent calls."""
