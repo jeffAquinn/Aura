@@ -19,9 +19,12 @@ still wins until the user clears it.
 
 | Model family | Provider | Temperature | Top P | Top K | Min P | Presence | Repeat | Context |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| Gemma 4 12B | oMLX | 1.0 | 0.95 | 64 | model default | model default | model default | 32,768 |
+| Gemma 4 12B | oMLX | 1.0 | 0.95 | 64 | model default | model default | model default | 65,536 |
 | Gemma 4 26B | oMLX | 1.0 | 0.95 | 64 | model default | model default | model default | 32,768 |
 | Ternary Bonsai 2.5 27B | oMLX or llama.cpp | 0.7 | 0.8 | 20 | 0 | 0 | 1.0 | 32,768 |
+
+Gemma 4 12B's 65,536 was measured on 2026-12-02: a 64K prompt peaked at 12.0 GB in oMLX, and oMLX
+refused ~130K for memory. oMLX's per-model `max_context_window` for it is 65,536 too.
 
 On MLX-LM the same families get only their sampling values (MLX-LM has no `repeat_penalty`), since
 `mlx_lm.server` otherwise samples greedily; its context and reply sizes stay at Aura's own values.

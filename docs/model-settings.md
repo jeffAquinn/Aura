@@ -59,7 +59,7 @@ The Anthropic column follows the `claude-api` reference. Fable 5.x, Opus 5.5, 5,
 ## 5a. Gemma 4
 
 - Gemma 4 12B and 26B start with the published instruction baseline: temperature 1.0, top_p 0.95 and top_k 64. These values are from Google's Gemma 4 model card and are sent to oMLX through its typed `extra_body` controls.
-- Both Gemma variants use the exact 32,768-token local context budget. Their default reply reserve is 2,048 tokens so the 24 GB machine retains room for prompt processing and KV-cache growth; the 26B model is expected to apply more memory pressure than the 12B model.
+- Gemma 4 12B uses a 65,536-token context budget (§6d); oMLX's per-model `max_context_window` for it is set to the same value. Gemma 4 26B keeps 32,768: on its own it fills nearly all of oMLX's memory ceiling. Both keep a 2,048-token reply reserve.
 - Model Settings shows each effective value with a `recommended` source until the user saves a model-specific override.
 - On MLX-LM, Gemma and Bonsai get only their sampling values (temperature, top_p, top_k, and Bonsai's min_p and presence_penalty). Without them, `mlx_lm.server` samples greedily: temperature 0, top_p 1, top_k off. Context and reply sizes were measured only on oMLX and llama.cpp, so MLX-LM keeps Aura's own values for those. MLX-LM names the repetition setting `repetition_penalty`, so Aura doesn't send `repeat_penalty` there. Ollama uses the sampling values in the model's own Modelfile.
 
@@ -121,8 +121,29 @@ to the same Gemma 4 26B family defaults.
 The resulting defaults are unchanged in value but now have current terminal evidence: Gemma 4 uses
 temperature 1.0, top_p 0.95 and top_k 64; Bonsai uses temperature 0.7, top_p 0.8, top_k 20,
 min_p 0, presence penalty 0 and repeat penalty 1.0; on oMLX and llama.cpp both use a 32,768-token
-Aura context budget (MLX-LM gets the sampling values only; see §5a). Existing saved model-specific values remain overrides. Clearing those values
+Aura context budget, except Gemma 4 12B, raised to 65,536 afterwards (§6d). MLX-LM gets the sampling values only (§5a). Existing saved model-specific values remain overrides. Clearing those values
 returns the model to these recommendations.
+
+## 6d. Gemma 4 12B context window (2026-12-02)
+
+Gemma 4 12B is rated for 262,144 tokens. Only 8 of its 48 layers attend to the whole context (one
+shared 512-dim key/value head each); the other 40 use a 1,024-token sliding window. Measured on
+oMLX with nothing else loaded (checked before and after each prompt), distinct random-word
+prompts, other apps open as usual:
+
+| Prompt | Result | Prefill | oMLX peak footprint |
+|---|---|---|---|
+| idle, model loaded | | | 9.0–9.6 GB |
+| 32,313 tokens | ok | 71.5 s (452 tok/s) | 10.0 GB |
+| 64,597 tokens | ok | 175.6 s (368 tok/s) | 12.0 GB |
+| ~130,000 tokens | refused by oMLX's prefill guard | | needs ~17.25 GB, limit 17.06 GB |
+
+oMLX budgets about 66 KB per token for a long prefill, so the most that could ever fit is just
+under 128K, and less whenever other apps use more memory. Aura's own preflight estimate is
+128 KiB per token, which stops a prompt near 64K first. The budget is therefore 65,536, set in
+both Aura (`RECOMMENDED["gemma-4-12b"]`) and oMLX (`~/.omlx/model_settings.json`,
+`max_context_window`). A fresh 64K prompt takes about three minutes to read; later turns reuse
+oMLX's prefix cache and read only what is new.
 
 ## 7. Unchanged
 

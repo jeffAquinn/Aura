@@ -94,8 +94,11 @@ RECOMMENDED: dict[str, dict[str, Any]] = {
     # Gemma 4's published instruction baseline: temperature 1.0, top_p 0.95 and top_k 64.
     # Aura keeps the local window at exactly 32,768 and gives the smaller model a shorter reply
     # reserve so it remains responsive on the 24 GB Mac profile.
+    # 12B: 65,536, measured 2026-12-02 (docs/model-settings.md §6d). Only 8 of its 48 layers attend
+    # to the full context, so a 64K prompt peaked at 12.0 GB in oMLX; oMLX refused 128K for memory.
+    # oMLX's own per-model max_context_window for this model must match (set in ~/.omlx).
     "gemma-4-12b": {"temperature": 1.0, "top_p": 0.95, "top_k": 64,
-                    "context_budget": 32768, "max_reply_tokens": 2048},
+                    "context_budget": 65536, "max_reply_tokens": 2048},
     "gemma-4-26b": {"temperature": 1.0, "top_p": 0.95, "top_k": 64,
                     "context_budget": 32768, "max_reply_tokens": 2048},
     # Bonsai's validated Aura profile favors stable agent/tool behavior over exploratory sampling.

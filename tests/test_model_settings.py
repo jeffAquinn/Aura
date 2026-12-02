@@ -68,14 +68,15 @@ def test_gemma_recommendations_are_visible_and_sent_for_omlx(settings):
     values = ModelSettingsStore(settings).get(gemma12)
     assert recommended(gemma12) == values == {
         "temperature": 1.0, "top_p": 0.95, "top_k": 64,
-        "context_budget": 32768, "max_reply_tokens": 2048,
+        # 64K: measured 2026-12-02 (docs/model-settings.md §6d); oMLX refused 128K for memory.
+        "context_budget": 65536, "max_reply_tokens": 2048,
     }
-    sent = request_options(settings, gemma12, values, 32768)
+    sent = request_options(settings, gemma12, values, 65536)
     assert sent["temperature"] == 1.0 and sent["top_p"] == 0.95
     assert sent["extra_body"] == {"max_tokens": 2048, "top_k": 64}
     shown = in_effect(settings, gemma12, ModelSettingsStore(settings))
     assert shown["top_k"] == {"value": 64, "source": "recommended"}
-    assert shown["context_budget"] == {"value": 32768, "source": "recommended"}
+    assert shown["context_budget"] == {"value": 65536, "source": "recommended"}
 
 
 def test_installed_gemma_and_bonsai_families_keep_the_benchmarked_defaults(settings):
