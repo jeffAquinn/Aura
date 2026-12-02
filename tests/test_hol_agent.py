@@ -572,3 +572,103 @@ def test_the_workflow_record_reaches_neo_logs_and_the_terminal_gets_stage_names(
     labels = {row["key"]: row["name"] for row in agent.neo_state("terminal")["workflow_labels"]}
     assert labels["check_first"] == "Check first" and labels["tickets"] == "Tickets" and labels["passed"] == "Passed"
     agent.stop("terminal")
+
+
+class CheckingContainer(ContainerStub):
+    """ContainerStub plus the server-run check (W4a), answering from a script of statuses."""
+
+    def __init__(self, statuses):
+        super().__init__()
+        self.statuses, self.checks = list(statuses), []
+
+    def run_check(self, workspace, command, timeout, stop):
+        from aura.developer.container import CheckOutcome
+
+        self.checks.append((workspace, command))
+        status = self.statuses.pop(0)
+        return CheckOutcome(status, 0 if status == "passed" else 1, f"check said {status}")
+
+
+def _ticketed(settings, statuses):
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    developer.container = CheckingContainer(statuses)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work.", "codex", project)
+    ledger = agent.sessions["terminal"].ledger
+    ledger.advance("explore", "outcome confirmed", "Trinity")
+    ledger.advance("plan", "files named", "Neo")
+    ticket = ledger.open_ticket("answer.txt says hello", "python3 -m unittest -q", ["Aura/answer.txt"])
+    ledger.advance("tickets", "user said go", "User")
+    return agent, developer, ticket
+
+
+def test_the_server_runs_the_check_first_then_verifies_after_the_change(settings):
+    """W4a: fail before the change → Implement; Neo's change → Verify; pass → Review, on that snapshot."""
+    agent, developer, ticket = _ticketed(settings, ["failed", "passed"])
+    session = agent.sessions["terminal"]
+
+    first = agent.send("terminal", "Write the failing test.")
+    assert session.ledger.tickets[ticket.id].stage == "implement"
+    assert any("Check first" in line and "failed" in line for line in first["output"])
+    agent.decide("terminal", [True])
+
+    second = agent.send("terminal", "Make it pass.")
+    assert session.ledger.tickets[ticket.id].stage == "review"
+    assert any("Verify" in line and "passed" in line for line in second["output"])
+    assert [command for _, command in developer.container.checks] == ["python3 -m unittest -q"] * 2
+    check = session.ledger.evidence[-1]
+    assert (check.stage, check.status, check.cwd, check.actor) == ("verify", "passed", "/work", "Aura")
+    assert session.ledger.moves[-1].evidence == [check.id]  # Review was allowed by this evidence
+    agent.stop("terminal")
+
+
+def test_a_failed_verify_goes_back_to_implement_and_neo_sees_why(settings):
+    agent, _developer, ticket = _ticketed(settings, ["failed", "failed"])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", "Write the failing test.")
+    agent.decide("terminal", [True])
+
+    result = agent.send("terminal", "Make it pass.")
+
+    assert session.ledger.tickets[ticket.id].stage == "implement"
+    assert any("back to Implement" in line for line in result["output"])
+    assert "check said failed" in session.transcript[-1][1]  # Neo's next turn reads the failure
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("status", ["timed_out", "interrupted"])
+def test_an_unfinished_check_never_moves_the_ticket(settings, status):
+    agent, _developer, ticket = _ticketed(settings, [status])
+    session = agent.sessions["terminal"]
+    result = agent.send("terminal", "Write the failing test.")
+    assert session.ledger.tickets[ticket.id].stage == "check_first"
+    assert session.ledger.evidence[-1].status == status
+    assert any(status.replace("_", " ") in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_a_check_that_passes_before_the_change_does_not_move_the_ticket(settings):
+    agent, _developer, ticket = _ticketed(settings, ["passed"])
+    session = agent.sessions["terminal"]
+    result = agent.send("terminal", "Write the failing test.")
+    assert session.ledger.tickets[ticket.id].stage == "check_first"
+    assert any("can't prove the change" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_without_a_ticket_no_check_runs(settings):
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    developer.container = CheckingContainer([])
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work.", "codex", project)
+    agent.send("terminal", "Hello.")
+    assert developer.container.checks == []
+    agent.stop("terminal")

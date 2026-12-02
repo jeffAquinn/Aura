@@ -37,9 +37,67 @@ USER 1000
 WORKDIR /work
 """
 NETWORK, PROXY = "aura-dev", "aura-dev-egress"
+CHECK_TIMEOUT = 300.0  # seconds for one run of an agreed check (W4a)
+CHECK_OUTPUT = 4_000  # characters of a check's output kept: the end, where failures are reported
 SUBNETS = ("172.30.99.0/24", "172.31.199.0/24", "10.213.47.0/24", "192.168.213.0/24")  # first free one
 EGRESS = Path(__file__).with_name("egress.py")
 PROBLEM_TTL = 5.0  # seconds
+
+
+@dataclass
+class CheckOutcome:
+    """One run of an agreed check (W4a): `status` is a neo_workflow.CHECK_STATUSES value."""
+    status: str  # "passed", "failed", "timed_out" or "interrupted"
+    exit_code: int | None
+    output: str
+    seconds: float = 0.0
+
+
+def check_argv(docker: str, name: str, workspace: Path, command: str) -> list[str]:
+    """The container an agreed check runs in: Neo's image, but no engine, no credentials, no
+    network at all, and the workspace read-only, so the check can't change what it measures."""
+    return [docker, "run", "--rm", "--name", name, "--network", "none",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--memory", "2g", "--cpus", "2", "--pids-limit", "256",
+            "--read-only", "--tmpfs", "/tmp:rw,size=256m", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
+            "-v", f"{workspace}:/work:ro", "-w", "/work",
+            IMAGE, "sh", "-c", command]  # fmt: skip
+
+
+def execute_check(argv: list[str], timeout: float, stop: threading.Event, kill: Callable[[], None]) -> CheckOutcome:
+    """Run `argv`, keeping the end of its combined output; `kill` ends it on a timeout or Stop."""
+    started = time.monotonic()
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "")})
+    tail: list[str] = []
+    size = 0
+
+    def read() -> None:
+        nonlocal size
+        for line in proc.stdout:  # type: ignore[union-attr]
+            tail.append(line)
+            size += len(line)
+            while size > CHECK_OUTPUT * 2 and len(tail) > 1:
+                size -= len(tail.pop(0))
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    deadline = started + timeout
+    status = ""
+    while proc.poll() is None:
+        if stop.is_set() or time.monotonic() > deadline:
+            status = "interrupted" if stop.is_set() else "timed_out"
+            kill()
+            proc.kill()
+            break
+        time.sleep(0.05)
+    code = proc.wait()
+    reader.join(timeout=2)
+    output = "".join(tail)[-CHECK_OUTPUT:]
+    if not status:
+        status = "passed" if code == 0 else "failed"
+    return CheckOutcome(status, None if status in ("timed_out", "interrupted") else code, output,
+                        round(time.monotonic() - started, 2))
 
 
 @dataclass
@@ -190,6 +248,26 @@ class DevContainer:
         logs = subprocess.run([docker, "logs", PROXY], capture_output=True, text=True).stdout
         subprocess.run([docker, "rm", "-f", PROXY], capture_output=True)
         return [line for line in logs.splitlines() if line.startswith(("ALLOW", "DENY"))]
+
+    def run_check(self, workspace: Path, command: str, timeout: float, stop: threading.Event) -> CheckOutcome:
+        """Run an agreed check against `workspace` in its own container (W4a). Only this run's
+        result becomes Verify evidence: Neo can't write it, and the check can't change the files."""
+        try:
+            docker = self.ensure(lambda _status: None)
+        except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
+            return CheckOutcome("interrupted", None, str(e))
+        name = f"aura-check-{uuid.uuid4().hex[:8]}"
+        self.audit.record("container_started", container=name, kind="check", network="none", workspace="read-only")
+        try:
+            outcome = execute_check(check_argv(docker, name, workspace, command), timeout, stop,
+                                    kill=lambda: subprocess.run([docker, "kill", name], capture_output=True, check=False))
+        except (OSError, subprocess.SubprocessError) as e:
+            outcome = CheckOutcome("interrupted", None, str(e))
+        finally:
+            subprocess.run([docker, "rm", "-f", name], capture_output=True, check=False)
+        self.audit.record("container_finished", container=name, kind="check", status=outcome.status,
+                          exit_code=outcome.exit_code, seconds=outcome.seconds)
+        return outcome
 
     def argv(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path,
              command: list[str], workspace_read_only: bool = False,

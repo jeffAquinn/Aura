@@ -24,11 +24,12 @@ from pathlib import Path
 
 from aura.audit import AuditLog
 from aura.developer import vault_tasks as vt
+from aura.developer.container import CHECK_TIMEOUT
 from aura.developer.engines import ClaudeCodeWithCrew, Engine, EngineEvent
 from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
 from aura.neo_log import ENGINES, NeoLog
-from aura.neo_workflow import WorkflowLedger, stage_labels
+from aura.neo_workflow import Ticket, WorkflowError, WorkflowLedger, stage_labels, workspace_snapshot
 from aura.vault_git import VaultRepo
 from aura.neo_agents import (CREW, HOL_DIVER_LEAD, VERDICT, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
                              SHARED_MANDATE, crew_agents, crew_skill_files, crew_slug, stage_names,
@@ -222,13 +223,14 @@ class HolAgent:
             session.pending = vt.collect(self.vault, session.copy, session.work)
             if session.pending:
                 session.neo.request_file_review(len(session.pending))
+            checked = self._check_ticket(session, changed=bool(session.pending))
             self.audit.record("hol_agent_message", terminal=terminal_id, engine=engine.name,
                               characters=len(message), changes=len(session.pending))
             self.log.record(session.root.name, session.created, "neo_turn", engine=engine.name,
                             message=message, handoff=self._forwarded_handoff(session) if reviewer else "",
                             answer=answer, crew=crew, verdicts=verdicts,
                             changes=[change.headline() for change in session.pending])
-            output = [*crew, f"{engine.label}: {answer}"]
+            output = [*crew, f"{engine.label}: {answer}", *checked]
             if session.pending and engine.name == "claude":
                 missing = session.neo.missing_reviews(crew_start)
                 if missing:
@@ -264,6 +266,53 @@ class HolAgent:
         # isolated run a fresh, hash-checked baseline while keeping only the bounded transcript.
         self._refresh_workspace(session)
         return {"output": lines, "changes": []}
+
+    # ── the Verify gate (workflow-loop W4a): Aura's server runs the agreed check ───────────────────
+
+    @staticmethod
+    def _active_ticket(session: AgentSession) -> Ticket | None:
+        if session.ledger is None or session.ledger.stage != "tickets":
+            return None
+        return next((ticket for ticket in session.ledger.tickets.values()
+                     if ticket.stage in ("check_first", "implement", "verify")), None)
+
+    def _check_ticket(self, session: AgentSession, changed: bool) -> list[str]:
+        """After Neo's turn, run the active ticket's agreed check in its own container and move the
+        ticket by the result. Only this run is evidence (design 3a); Neo can't write it."""
+        ticket = self._active_ticket(session)
+        if ticket is None or session.ledger is None or (ticket.stage == "implement" and not changed):
+            return []
+        ledger = session.ledger
+        try:
+            if ticket.stage == "implement":
+                ledger.move(ticket.id, "verify", "Neo changed files", HOL_DIVER_LEAD)
+            stage = ticket.stage
+            snapshot = workspace_snapshot(session.work)  # unreviewed changes included (A2)
+            outcome = self.developer.container.run_check(session.work, ticket.check, CHECK_TIMEOUT, session.stop)
+            ledger.record(ticket.id, "check", outcome.status, snapshot, command=ticket.check, cwd="/work",
+                          output=outcome.output, actor="Aura")
+            heading = "Check first" if stage == "check_first" else "Verify"
+            said = f"{heading}: {ticket.id}'s check {outcome.status.replace('_', ' ')} (`{ticket.check}`)."
+            if stage == "check_first" and outcome.status == "failed":
+                ledger.move(ticket.id, "implement", "the check fails before the change", "Aura")
+                line = said + " The ticket moves to Implement."
+            elif stage == "check_first" and outcome.status == "passed":
+                line = (said + " It passes before any change, so it can't prove the change. Agree a check that "
+                        "fails now with Trinity.")
+            elif stage == "verify" and outcome.status == "passed":
+                ledger.move(ticket.id, "review", "the agreed check passed", "Aura", snapshot=snapshot)
+                line = said + " The ticket moves to Review."
+            elif stage == "verify" and outcome.status == "failed":
+                ledger.move(ticket.id, "implement", "the agreed check failed", "Aura")
+                line = said + " The ticket goes back to Implement."
+            else:
+                line = said + " The ticket stays where it is; the check runs again after the next turn."
+        except WorkflowError as error:
+            line = f"The workflow record refused a move for {ticket.id}: {error}"
+            outcome = None
+        detail = self.masker.mask(outcome.output.strip()[-600:]) if outcome is not None and outcome.output else ""
+        session.transcript.append(("Aura", line + (f"\nCheck output (end):\n{detail}" if detail else "")))
+        return [line]
 
     def neo_state(self, terminal_id: str) -> dict:
         """Return the bounded role/task view without prompts, credentials, or workspace paths."""
