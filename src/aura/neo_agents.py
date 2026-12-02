@@ -34,6 +34,9 @@ GOVERNED_NEO_LABELS = frozenset({
     "Agent Smith", "Agent Jones", "Agent Brown",
 })
 DEVELOPER_BOUNDARY = "developer_boundary"
+HOL_DIVER_LEAD = "Neo"
+CHATVIEW_LEAD = "Trinity"
+ORACLE_LAYER = "Aura"
 SKILL_STATUSES = frozenset({"missing", "unapproved", "disabled", "flagged", "loaded"})
 REVIEW_CHAIN = ("Agent Smith", "Agent Jones", "Agent Brown")
 REVIEW_PURPOSES = {
@@ -219,9 +222,11 @@ ROLES: tuple[NeoRole, ...] = (
     NeoRole("Morpheus", "Reviewer facilitation", "The Guide", "Forwards review context only; never actuates.",
             "verify", ("product", "architecture"), ("grill_with_docs", "synthesize", "model_context_guard"),
             ("Neo",), "review_envelope", "chatview_projection"),
-    NeoRole("Trinity", "change review", "The Protector", "Presents diffs; cannot authorize a write.",
-            "verify", ("frontend", "backend", "integration", "release"), ("vault_integrity", "retro"),
-            ("Agent Jones", "Neo"), "verification_evidence", "file_review"),
+    NeoRole("Trinity", "full-stack implementation and ChatView coordination", "The Operator",
+            "Prepares and reviews bounded vertical slices; cannot self-authorize or dispatch the Developer.",
+            "implement", ("frontend", "backend", "integration", "release"),
+            ("fullstack_implementer", "vault_integrity", "retro"),
+            ("Neo", "Agent Jones"), "implementation_evidence", "chatview_projection"),
     NeoRole("Tank", "HOL boundary enforcement", "The Guardian", "Blocks credential exposure and isolation bypass.",
             "orient", ("platform", "security"), ("vault_integrity",), ("Agent Smith", "Agent Jones"),
             "boundary_evidence", "hol_preflight"),
@@ -760,6 +765,13 @@ class NeoOrchestration:
         return {
             "dispatch_policy": "sequential",
             "human_approval_required": True,
+            "active_session_model": {
+                "hol_diver": HOL_DIVER_LEAD,
+                "chatview_lead": CHATVIEW_LEAD,
+                "oracle_layer": ORACLE_LAYER,
+                "developer_dispatch_lead": HOL_DIVER_LEAD,
+                "single_runtime": True,
+            },
             "mandate": SHARED_MANDATE,
             "review_chain": self._review_state(),
             "audit_evidence": list(self.review_evidence),

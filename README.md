@@ -97,6 +97,16 @@ Aura context compaction is enforced at runtime through lossless conversation sum
 HOL protocol layer through bounded objective/scope/evidence carry-forwards. Focused tests cover both
 layers; the exact `32,768`-token ceiling remains unchanged.
 
+`NEO-012` activates Trinity as the governed ChatView Principal Full-Stack Implementer. Neo remains
+the HOL diver and sole Developer-dispatch lead; Trinity helps Neo plan, review, verify, and prepare
+bounded implementation handoffs using `fullstack_implementer`, `vault_integrity`, and `retro`. Aura
+remains the Oracle/meta-guidance layer during an active Neo session. This is one coordinated runtime,
+not parallel Developer agents.
+
+The later HOL redesign is recorded as deferred work: left-scroll reorganization, current phase
+descriptions, Session as Phase 1 with Docker startup, and user-selected Claude Code/Codex launch
+with Neo as lead.
+
 Neo slice records now include each skill's selection reason, bounded inputs, output/evidence, and
 next lifecycle handoff so the team can remove redundant skill calls and refine routing over time.
 

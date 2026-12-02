@@ -74,6 +74,12 @@ For `NEO-011`, the record is:
   `errors`, `warnings`, and redacted `secrets_found` → Agent Smith security-review input; it never
   reads files, executes code, or mutates state.
 
+For `NEO-012`, the record is:
+
+- `aura-session-review` → bounded side-by-side Neo/Trinity plan and review → Trinity role metadata,
+  supplied Principal Implementer persona, ChatView projection, Neo handoff, and deferred HOL
+  requirements → Aura approved the active Trinity implementation boundary → NEO-013.
+
 ## Slice history and plan
 
 | Label | Scope | Status | Acceptance evidence / next step |
@@ -89,7 +95,8 @@ For `NEO-011`, the record is:
 | `NEO-009` | Add a reviewed `VerificationReport` contract and connect it to the existing Observer/audit feed. | Complete | Immutable Smith/Jones/Brown reports emit `verification_report` activity events; focused tests and the no-skip CI gate pass. |
 | `NEO-010` | Add `fullstack_implementer`, which consumes approved `implement_spec` output and prepares a bounded task for `ask_developer`. | Complete | Skill tests pass; unapproved, unbounded, and malformed handoffs are blocked; approved output preserves the existing Developer and per-file approval boundaries. |
 | `NEO-011` | Add a security/diff review skill with approved-scope and secret-scanning rules. | Complete | Focused tests pass for valid, malformed, out-of-scope, deletion, placeholder, and secret-bearing diffs; output never echoes secret values. Next: NEO-012. |
-| `NEO-012` | Add frontend/backend/data specialist labels only after each has one governed execution seam. | Planned | Labels cannot imply parallel runtimes or independent authority. |
+| `NEO-012` | Activate Trinity as the governed ChatView Principal Implementer alongside Neo in HOL. | Complete | Trinity is phase `implement` with `fullstack_implementer`, `vault_integrity`, and `retro`; Neo remains sole Developer-dispatch lead; persona, ChatView projection, handoffs, tests, and deferred backlog are synchronized. Next: NEO-013. |
+| `NEO-013` | Define the next bounded Neo Protocol improvement after specialist synchronization. | Planned | Aura must approve the next scope before implementation. |
 
 ## Operating rule
 

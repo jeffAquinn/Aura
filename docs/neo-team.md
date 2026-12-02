@@ -77,6 +77,34 @@ descriptive files live in [`docs/meta-roles/`](meta-roles/), and `META_ROLE_NAME
 Both meta-roles are denied Developer dispatch, Vault writes, skill grants, and Security Governor
 bypass by contract and by validation. They advise the existing flow; they do not execute it.
 
+### Specialist lane-to-seam map
+
+These entries identify governed responsibilities inside the existing sequential workflow. They do
+not create additional runtimes or parallel execution. Every implementation lane ends at the one
+governed Developer seam; review and preflight lanes remain separate control surfaces.
+
+| Specialist lane | Governed Neo labels | Existing governed seam |
+|---|---|---|
+| backend | Neo, Trinity | `neo_orchestration` → `developer_boundary` → `file_review` |
+| frontend | Trinity, Agent Brown | `chatview_projection` → `developer_boundary` → `file_review` |
+| data | Neo, Mouse, Apoc | `neo_orchestration` → `developer_boundary` → `file_review` |
+| integration | Neo, Trinity, Switch | `neo_orchestration` → `developer_boundary` → `file_review` |
+| platform | Tank, Dozer | `hol_preflight` → `developer_boundary` → `file_review` |
+| security | Switch, Agent Smith, Agent Jones | `hol_preflight` → `file_review` |
+| release | Trinity, Dozer, Agent Jones | `developer_boundary` → `file_review` |
+
+The table is synchronization evidence for governed workers. The executable role contract, Security
+Governor, HOL Terminal, and per-file human approval remain authoritative.
+
+### Neo and Trinity operating model
+
+During an active Neo Protocol session, Neo is the development lead in the HOL diver seat and uses
+the user's selected Claude Code or Codex Developer engine. Trinity is the active ChatView worker:
+the user sees her persona and governed skills while she helps Neo plan, reason, review, verify, and
+prepare bounded handoffs. Aura supplies the Oracle/meta-guidance layer and is not the ChatView lead
+for that active session. This is a coordinated projection of one governed runtime, not two agents
+executing in parallel.
+
 Aura's live prompt assembly now includes an additive `ORACLE_GUIDANCE` block in
 `src/aura/persona.py`. It preserves Aura's existing constitution, tools, identity, editable persona
 manifest, and core rules while requiring ambiguity clarification, explicit choices, and respect for
@@ -87,8 +115,9 @@ script crops it for Aura's avatar and app icon.
 Important corrections to Gemini's mapping:
 
 - **Neo** is the development lead and the only role that dispatches through HOL.
-- **Trinity** represents disciplined implementation, but the actual execution seam remains HOL →
-  Codex/Claude Code.
+- **Trinity** is the active governed ChatView Principal Implementer. Neo remains the HOL diver and
+  development lead; Trinity helps Neo plan, review, verify, and prepare bounded implementation
+  evidence through the existing handoff path.
 - **Agent Jones** remains the approval/provenance reviewer; Gemini's CI/regression specialty is a
   future lane, not current permission.
 - **Agent Brown** remains the ChatView/reviewer-isolation reviewer; deterministic verification is a
@@ -188,5 +217,14 @@ consistency gate. `NEO-008` adds the persona schema/authority CI lock. `NEO-009`
 `NEO-006`.
 Later slices must be opened in order and remain independently reviewable:
 
-1. `NEO-011` — approved-scope and secret-scanning security/diff review.
-2. `NEO-012` — specialist roles only after each has one governed execution seam.
+1. `NEO-013` — next bounded Neo Protocol slice after specialist-seam synchronization.
+
+Deferred post-current-slices HOL Terminal backlog:
+
+- Reorganize the left-side HOL Terminal scroll window.
+- Update the displayed phases to the current Neo workflow and agent descriptions.
+- Move Session to the top as Phase 1; opening it must start the Docker container for Neo.
+- Replace `Approved session = aura_session_review` with a user choice of Claude Code or Codex that
+  launches in HOL with Neo loaded as the lead agent.
+
+These are recorded requirements, not NEO-012 implementation scope.
