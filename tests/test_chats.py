@@ -83,6 +83,21 @@ def test_new_chat_keeps_the_old_one_and_opening_it_carries_on(settings):
     assert client.post("/v1/chats/open", json={"id": "../x"}, headers=AUTH).status_code == 422
 
 
+def test_opening_a_saved_chat_returns_the_complete_archived_transcript(settings):
+    aura, _ = make_aura(settings, AIMessage("unused"))
+    messages = [{"role": "user" if i % 2 == 0 else "aura", "text": f"message-{i}"}
+                for i in range(250)]
+    messages[249]["text"] = ("message-249 " + ("long text " * 4_000)).strip()
+    aura.seed(messages)
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+
+    saved = client.get("/v1/chats", headers=AUTH).json()["chats"][0]
+    opened = client.post("/v1/chats/open", json={"id": saved["id"]}, headers=AUTH)
+
+    assert opened.status_code == 200
+    assert opened.json()["messages"] == messages
+
+
 def test_chat_archive_and_delete_endpoints(settings):
     aura, _ = make_aura(settings, AIMessage("Reply."))
     client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")

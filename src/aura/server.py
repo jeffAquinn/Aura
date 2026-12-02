@@ -1699,7 +1699,12 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             aura.toolbox.state.set_meta("chat:mac", body.id)
         finally:
             turn.release()
-        return JSONResponse(conversation())
+        # The generic conversation endpoint intentionally returns a bounded, display-safe
+        # transcript. A saved chat is the source of truth for a reload, though: return the
+        # complete parsed archive so the ChatView shows every message and the exact text the
+        # user saved, including conversations longer than the live endpoint's 200-message cap.
+        return JSONResponse({"conversation": aura.thread_id, "messages": messages,
+                             "pending": aura.pending(), "recovery_note": aura.recovery_note})
 
     @app.post("/v1/chats/archive")
     def archive_chat(body: ChatArchiveIn) -> Response:
