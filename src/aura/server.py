@@ -2799,6 +2799,8 @@ def main() -> None:
     try:
         aura = Aura(settings, publish_capabilities=True)  # keeps the vault's read-only Capabilities.md current
         vault_map.seed(aura.toolbox.vault)  # the Codex of Emergence, laid out once
+        # New skills in Aura's repository wait in the Skills Inbox for the audit (never loaded here).
+        aura.toolbox.workshop.offer_repo_skills()
     except OSError as e:
         sys.exit(f"aura-server: couldn't start: {e}")
 

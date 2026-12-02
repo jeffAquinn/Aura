@@ -105,6 +105,47 @@ class Workshop:
 
     # ── the inbox: skills waiting to be proposed ───────────────────────────────────────────
 
+    def offer_repo_skills(self) -> list[str]:
+        """Put each skill in Aura's repository that Aura doesn't have yet into the Skills Inbox,
+        once per version, so it goes through the audit (2026-12-02: three skills were committed to
+        the repo's skills/ folder and never reached the Inbox, the only way into Aura).
+
+        Nothing is approved or loaded here: the Inbox is where the user starts the audit. A skill
+        already live or already in the Inbox is left alone, and a version offered before (one the
+        user returned, say) is not offered again."""
+        import hashlib
+        import json
+
+        source = self.settings.project_dir / "skills"
+        record = self.settings.data_dir / "repo_skills_offered.json"
+        try:
+            offered = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            offered = {}
+        added: list[str] = []
+        if not source.is_dir():
+            return added
+        for folder in sorted(p for p in source.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))):
+            try:
+                load_manifest(folder)
+                digest = hashlib.sha256(b"".join((folder / f).read_bytes()
+                                                 for f in ("skill.toml", "skill.py", "test_skill.py"))).hexdigest()
+            except (SkillError, OSError, SyntaxError):
+                continue
+            name = folder.name
+            target = self.settings.skills_inbox / name
+            if (self.settings.skills_dir / name).exists() or target.exists() or offered.get(name) == digest:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(folder, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+            offered[name] = digest
+            added.append(name)
+            self.audit.record("skill_offered_from_repo", skill=name)
+        if added:
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps(offered, indent=1, sort_keys=True), encoding="utf-8")
+        return added
+
     def inbox(self) -> list[dict[str, Any]]:
         inbox = self.settings.skills_inbox
         if not inbox.is_dir():
@@ -640,6 +681,7 @@ class Workshop:
             shutil.rmtree(live)
         shutil.copytree(task.worktree / "skills" / name, live)
         self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins)
+        self._record_deploy(name, task.report.version)
         self._clear_inbox_source(task)
         # A replacement can make Aura's previous bundle unreachable.  Delete only that exact,
         # Aura-namespaced image, and only after proving no other approved skill refers to it.
@@ -656,6 +698,15 @@ class Workshop:
             self.manager.set_enabled(name, False)
             self.on_deployed()
         self.audit.record("skill_deployed", skill=name, task=task.id, verified=ok)
+
+    def _record_deploy(self, name: str, version: str) -> None:
+        """A local commit in Aura_Vault/Aura's history, when it has one (vault_git.py). Never pushed;
+        a git failure is audited there and never blocks the deploy."""
+        from aura.vault_git import VaultRepo
+
+        root = self.settings.project_sandbox_dir
+        if root is not None and (root / ".git").is_dir():
+            VaultRepo(root, self.audit).commit(f"skill: deploy {name} {version}", [f"skills/{name}"])
 
     def _clear_inbox_source(self, task: Task) -> None:
         """Remove a deployed skill from the pending Inbox, and nothing else.

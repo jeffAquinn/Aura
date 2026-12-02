@@ -1045,3 +1045,50 @@ def test_live_continuous_audit_flags_a_really_vulnerable_package(env):
     assert "new vulnerability" in alert["message"] and not manager.scan()[0].loaded
     state = c.run(cont.DEEP)  # every rule again, against real PyPI too: still red
     assert state["last_error"] is None and manager.scan()[0].flag
+
+
+# ── 2026-12-02: repository skills Aura doesn't have reach the Skills Inbox for the audit ──────
+
+def test_new_repository_skills_wait_in_the_inbox_once_per_version(env):
+    settings, workshop, manager, _ = env
+    repo_skills = settings.project_dir / "skills"
+    shutil.copytree(EXAMPLE, repo_skills / "pdf_text")  # already in the Inbox: left alone
+    for name in ("diff_scope_review", "already_live"):
+        shutil.copytree(EXAMPLE, repo_skills / name)
+        toml = repo_skills / name / "skill.toml"
+        toml.write_text(toml.read_text().replace('name = "pdf_text"', f'name = "{name}"'))
+    (repo_skills / "diff_scope_review" / "__pycache__").mkdir(exist_ok=True)
+    (repo_skills / "diff_scope_review" / "__pycache__" / "skill.cpython-312.pyc").write_bytes(b"x")
+    shutil.copytree(repo_skills / "already_live", settings.skills_dir / "already_live")
+    (repo_skills / "not_a_skill").mkdir()
+    (repo_skills / "not_a_skill" / "SKILL.md").write_text("a Claude Code file")
+
+    assert workshop.offer_repo_skills() == ["diff_scope_review"]
+    offered = settings.skills_inbox / "diff_scope_review"
+    assert (offered / "skill.toml").is_file() and not (offered / "__pycache__").exists()
+    assert [item["name"] for item in workshop.inbox()] == ["diff_scope_review", "pdf_text"]
+    assert all(item["error"] is None for item in workshop.inbox())
+    assert not any(skill.name == "diff_scope_review" and skill.loaded for skill in manager.scan())  # audit decides
+
+    shutil.rmtree(offered)  # the user returned it
+    assert workshop.offer_repo_skills() == []  # the same version is not offered again
+    (repo_skills / "diff_scope_review" / "skill.py").write_text(
+        (repo_skills / "diff_scope_review" / "skill.py").read_text() + "\n# a new version\n")
+    assert workshop.offer_repo_skills() == ["diff_scope_review"]
+
+
+def test_a_deploy_is_recorded_in_the_vault_history_when_it_has_one(env):
+    from aura.vault_git import VaultRepo
+
+    settings, workshop, _, _ = env
+    sandbox = settings.project_sandbox_dir
+    (sandbox / "skills" / "pdf_text").mkdir(parents=True)
+    (sandbox / "skills" / "pdf_text" / "skill.toml").write_text("x")
+    workshop._record_deploy("pdf_text", "1.0.0")  # no history yet: nothing happens
+    assert not (sandbox / ".git").exists()
+
+    VaultRepo(sandbox, AuditLog(settings.audit_log)).ensure()
+    (sandbox / "skills" / "pdf_text" / "skill.toml").write_text("y")
+    workshop._record_deploy("pdf_text", "1.1.0")
+    log = subprocess.run(["git", "-C", str(sandbox), "log", "-1", "--format=%s"], capture_output=True, text=True).stdout
+    assert log.strip() == "skill: deploy pdf_text 1.1.0"

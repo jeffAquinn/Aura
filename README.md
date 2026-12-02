@@ -384,7 +384,8 @@ purpose, inputs, pinned dependencies, permissions), `skill.py` (`run(args)`) and
 
 1. Put a skill folder in `~/Documents/Aura_Vault/Skills Inbox/` (an example:
    `examples/skills/pdf_text`), then click **Audit** in the Workshop (menu bar → Open Workshop…)
-   or ask Aura to propose it.
+   or ask Aura to propose it. When Aura starts, each skill in its repository's `skills/` folder that
+   it doesn't have yet is put in the Inbox for you, once per version; nothing is approved for you.
 2. The **Security Governor** stages it in a short-lived Vault-local shadow folder (`Audit_Staging/`) and
    checks it by rules alone, never by asking the model: changes only inside `skills/<name>/`, no
    protected file touched, a valid manifest, a static scan (no network, system or dynamic-code
@@ -394,8 +395,9 @@ purpose, inputs, pinned dependencies, permissions), `skill.py` (`run(args)`) and
 3. The **Audit Card** shows a green / yellow / red risk badge, what the rules verified, what the
    skill merely claims, the test results and a side-by-side diff. Red, failing or missing tests
    block deployment. Return rejects; deploying takes a click on **Approve & Deploy**.
-4. Deploying copies the folder into `skills/`, makes a local commit (never pushed), records the
-   approval by content hash outside the repo, and loads the tool without a restart. Any later
+4. Deploying copies the folder into `skills/`, records a local commit in `Aura_Vault/Aura`'s history
+   when it has one (never pushed), records the approval by content hash outside the repo, and loads
+   the tool without a restart. Any later
    edit to the folder unloads it until it's audited again.
 
 Skills always run in their own offline container, with the vault read-only if the manifest asks
