@@ -1366,6 +1366,17 @@ class Aura:
             out.append({"role": role, "text": text, **({"origin": origin} if origin else {})})
         return out[-limit:]
 
+    def record_exchange(self, text: str, reply: str, speaker: str = "Trinity") -> bool:
+        """Save a turn answered outside the model graph (Trinity on Codex or Claude Code) into the
+        conversation, so it survives a restart and the next model turn sees it. Never while a
+        card is waiting: that run's state must not move under it."""
+        if self._pending is not None or not text.strip() or not reply.strip():
+            return False
+        self._agent.update_state(self._config, {"messages": [HumanMessage(content=text),
+                                                             AIMessage(content=reply, name=speaker)]},
+                                 as_node="model")
+        return True
+
     @property
     def _config(self) -> RunnableConfig:
         return {"configurable": {"thread_id": self.thread_id}}

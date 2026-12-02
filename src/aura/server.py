@@ -1510,8 +1510,16 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             except TrinityError as e:
                 lifecycle.end(t, "refused", str(e))
                 return _error(409, str(e))
+            text = body.text
+
+            def remember(state: str, reply: str, card: ApprovalNeeded | None) -> None:
+                # Trinity's turn joins Aura's conversation, so ChatView keeps it after a restart.
+                if state == "done" and reply.strip():
+                    aura.record_exchange(text, reply)
+                save_chat()
+
             return stream_turn(events, lifecycle, t, keeper, check_cold=False, masker=masker,
-                               broadcast=broadcast, said=body.text, provider=body.developer)
+                               broadcast=broadcast, said=body.text, provider=body.developer, on_end=remember)
         try:
             chosen, route_notice, developer = choose_turn_model(body.text, body.developer, body.model)
             aura.validate_chat_input(body.text)
