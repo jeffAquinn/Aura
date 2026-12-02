@@ -129,7 +129,8 @@ public final class ChatStore {
     /// Read-only HOL capability decisions mirrored into the ChatView audit stream.
     public private(set) var holCapabilityEvents: [HOLCapabilityEvent] = []
     public private(set) var reviewerFeedbackError: String?
-    /// Read-only Neo projection mirrored from the HOL Terminal; it is never used to authorize work.
+    /// Read-only Neo projection mirrored from the HOL Terminal; it is never used to authorize work
+    /// and is not rendered in the main ChatView. Dedicated agent chat windows may consume it later.
     public private(set) var holNeo: NeoOrchestrationState?
     @ObservationIgnored private var personaBeforeNeo: PersonaInfo?
 
@@ -138,8 +139,13 @@ public final class ChatStore {
         return holNeo.agents.compactMap { agent in
             guard let agentID = agent.agentID else { return nil }
             let task = holNeo.tasks.last { $0.assignedAgent == agent.name }
+            // ChatView is an event projection, not a roster. An idle role with no task is
+            // available in the HOL Terminal but has no user-facing activity to render here.
+            guard task != nil || agent.status == .completed else { return nil }
+            if let task, task.status == .idle, !task.hasPendingHumanApproval { return nil }
+            let status = task?.status == .idle ? agent.status : (task?.status ?? agent.status)
             return NeoAgentMessage(agentID: agentID, text: task?.detail ?? agent.detail,
-                                   status: agent.status, taskID: agent.taskID,
+                                   status: status, taskID: task?.id ?? agent.taskID,
                                    requiresHumanApproval: task?.hasPendingHumanApproval == true,
                                    approvalID: task?.approvalID)
         }

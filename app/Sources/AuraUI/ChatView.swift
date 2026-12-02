@@ -34,6 +34,17 @@ public struct ChatView: View {
     private var selectedTheme: Theme { Theme(rawValue: themeRaw) ?? .glass }
     private var selectedSoftUIVariant: SoftUIVariant { SoftUIVariant(rawValue: softUIVariantRaw) ?? .light }
 
+    /// Aura owns the ordinary ChatView identity. During a live Neo session Trinity is the
+    /// ChatView lead, so derive her bundled portrait from the same observed session state that
+    /// changes the persona. This prevents a static Aura image from becoming stuck after launch or
+    /// stop, while keeping custom Aura artwork untouched outside Neo.
+    private var displayedAvatar: Image? {
+        guard store.holSessionActive,
+              let url = Bundle.main.url(forResource: "Trinity", withExtension: "jpeg"),
+              let image = NSImage(contentsOf: url) else { return avatar }
+        return Image(nsImage: image)
+    }
+
     private var chatBubbles: BubbleColors {
         var colors = ChatAppearance.bubbles(user: userBubble, aura: auraBubble, userText: userText, auraText: auraText,
                                             bubbleTransparency: bubbleTransparency, textTransparency: textTransparency,
@@ -70,7 +81,7 @@ public struct ChatView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            HeaderView(store: store, avatar: avatar, wordmark: wordmark, onRestart: onRestart, onOpenHOLTerminal: onOpenHOLTerminal,
+            HeaderView(store: store, avatar: displayedAvatar, wordmark: wordmark, onRestart: onRestart, onOpenHOLTerminal: onOpenHOLTerminal,
                        onOpenWorkstation: onOpenWorkstation, onOpenVault: onOpenVault, onOpenAuditLog: onOpenAuditLog,
                        onOpenObserver: onOpenObserver)
             if case let .offline(message) = store.connection {
@@ -78,10 +89,10 @@ public struct ChatView: View {
             }
             Group {
                 if store.items.isEmpty, store.phase == .idle {
-                    WelcomeView(avatar: avatar, name: store.persona.name,
+                    WelcomeView(avatar: displayedAvatar, name: store.persona.name,
                                 starting: store.connection == .starting).transition(.opacity)
                 } else {
-                    TranscriptView(store: store, avatar: avatar).transition(.opacity)
+                    TranscriptView(store: store, avatar: displayedAvatar).transition(.opacity)
                 }
             }
             .animation(.smooth(duration: 0.3), value: store.items.isEmpty)
@@ -814,12 +825,10 @@ struct TranscriptContent: View {
                     .modifier(Arrival(animated: item.id == newest))
                     .padding(.top, spacing(before: index))
             }
-            if store.holSessionActive {
-                ForEach(store.holNeoAgentMessages) { message in
-                    NeoAgentBubble(message: message, store: store)
-                        .padding(.top, 10)
-                }
-            }
+            // Neo role activity belongs to each agent's own chat window. The main ChatView is
+            // Trinity's conversation surface during Neo and must never accumulate persistent
+            // roster/status cards. HOL still mirrors the read-only state for the terminal and
+            // agent-specific windows.
             if store.phase == .thinking || store.phase == .waking || store.phase.isPrefilling {
                 let elapsed: Int? = if case let .prefill(seconds) = store.phase { seconds } else { nil }
                 TypingIndicator(waking: store.phase == .waking, prefillElapsed: elapsed, avatar: avatar)

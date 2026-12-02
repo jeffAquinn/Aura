@@ -406,11 +406,38 @@ struct ChatStoreTests {
         s.setHOLSessionActive(true)
         s.mirrorHOLNeo(state)
 
-        #expect(s.holNeoAgentMessages.count == NeoAgentID.allCases.count)
+        #expect(s.holNeoAgentMessages.count == 1)
         let trinity = s.holNeoAgentMessages.first { $0.agentID == .trinity }
         #expect(trinity?.requiresHumanApproval == true)
         #expect(trinity?.approvalID == "approval-001:human")
         #expect(s.holNeoAgentMessages.filter(\.requiresHumanApproval).count == 1)
+        #expect(s.holNeoAgentMessages.allSatisfy { $0.status != .idle })
+    }
+
+    @Test func neoProjectionShowsCompletedAndDeniedTasksButNotRosterStatuses() {
+        let agents = NeoAgentID.allCases.map { agent in
+            NeoAgentStatus(name: agent.rawValue, domain: "test", personality: "role", safety: "safe",
+                           canSelfAuthorize: false, status: agent == .neo ? .completed : .idle,
+                           taskID: agent == .neo ? "completed-001" : nil, detail: "available")
+        }
+        let completed = NeoTaskStatusRow(id: "completed-001", description: "Build slice", assignedAgent: "Neo",
+                                         dependencies: [], status: .completed, detail: "Slice complete",
+                                         requiresHumanApproval: false, approvalState: nil, approvalID: nil)
+        let denied = NeoTaskStatusRow(id: "denied-001", description: "Approve boundary", assignedAgent: "Agent Smith",
+                                      dependencies: [], status: .blocked, detail: "Human denied the request",
+                                      requiresHumanApproval: true, approvalState: "denied", approvalID: "denied-001:human")
+        let state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true,
+                                          mandate: "safe", budget: nil, threads: nil, agents: agents,
+                                          tasks: [completed, denied], events: [])
+        let store = ChatStore()
+        store.setHOLSessionActive(true)
+        store.mirrorHOLNeo(state)
+
+        #expect(store.holNeoAgentMessages.count == 2)
+        #expect(store.holNeoAgentMessages.contains { $0.agentID == .neo })
+        #expect(store.holNeoAgentMessages.contains { $0.agentID == .agentSmith })
+        #expect(store.holNeoAgentMessages.first { $0.agentID == .neo }?.status == .completed)
+        #expect(store.holNeoAgentMessages.first { $0.agentID == .agentSmith }?.status == .blocked)
     }
 
     @Test func neoSessionMakesTrinityTheChatViewLeadAndRestoresAuraAfterStop() {

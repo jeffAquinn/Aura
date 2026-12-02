@@ -183,6 +183,16 @@ For `NEO-021`, the record is:
   concrete defects. Its next bounded recommendation is NEO-022: exercise rejected intake paths at
   the container seam and record that no runtime is started after traversal/symlink rejection.
 
+For the ChatView correction, the record is:
+
+- Neo testing showed that ChatView changed its persona name to Trinity but retained the static Aura
+  portrait, while it also rendered persistent role cards for the entire governed roster → the view
+  now derives its displayed portrait from the observed Neo session state, loading Trinity only while
+  the session is active and falling back to the original Aura image on stop or failed launch → the
+  main ChatView renders no Neo agent status cards at all; agent activity data remains available to
+  the HOL Terminal and future agent-specific chat windows → the HOL roster, read-only projection,
+  approval path, and single Developer boundary are unchanged.
+
 ## Slice history and plan
 
 | Label | Scope | Status | Acceptance evidence / next step |
@@ -211,6 +221,8 @@ For `NEO-021`, the record is:
 | `NEO-020` | Make direct visible UI controls the only permitted computer-use interaction in the Neo Protocol. | Complete | Built-in `neo_session_protocol` upgraded to `1.5.0`; the prompt forbids keyboard commands and shortcuts without granting host/shell access; `1.4.0` live sessions are recognized for Workshop upgrade; focused HOL tests pass. |
 | `NEO-021` | Make explicitly staged Phase 2 intake available to the Codex/Claude Developer without mounting the Vault. | Complete | Typed staged-path transport, Vault-boundary validation, read-only `/neo-intake/source` mount, focused traversal/symlink rejection coverage, full Python/Swift verification, production build, and Aura post-review pass. Next: NEO-022. |
 | `NEO-022` | Verify rejected traversal/symlink intake at the container seam and prove no partial runtime mount occurs. | Planned | Use a narrow mount-construction/runtime test or controlled Docker seam; do not widen the Vault mount or alter the single Developer boundary. |
+| `NEO-023` | Synchronize the Neo ChatView identity and keep Neo agent activity out of the main ChatView. | Complete | Trinity avatar is derived from active Neo state and restores Aura outside the session; the main ChatView renders no persistent agent status cards; agent projection data remains available only for dedicated agent windows. Focused Swift tests, full Swift tests, production build, and Aura approval pass. Next: NEO-024. |
+| `NEO-024` | Design dedicated agent chat windows for task and feedback conversations without reintroducing cards into the main ChatView. | Planned | UI-only design first; consume the retained read-only projection, preserve human approval authority, and keep each agent window explicitly scoped. |
 
 ## Operating rule
 

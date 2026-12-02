@@ -193,7 +193,7 @@ struct SnapshotTests {
         #expect(size.width == 840 && size.height > 500)
     }
 
-    @Test func neoAgentBubblesRenderWithOneApprovalGate() throws {
+    @Test func neoAgentProjectionRemainsAvailableOutsideTheMainChatView() throws {
         let agents = NeoAgentID.allCases.map { agent in
             NeoAgentStatus(name: agent.rawValue, domain: "test", personality: "role", safety: "safe",
                            canSelfAuthorize: false, status: agent == .trinity ? .active : .idle,
@@ -210,7 +210,7 @@ struct SnapshotTests {
         store.mirrorHOLNeo(state)
         let size = try render("44-neo-agent-bubbles", store, dark: true)
         #expect(size.width == 840)
-        #expect(store.holNeoAgentMessages.count == NeoAgentID.allCases.count)
+        #expect(store.holNeoAgentMessages.count == 1)
         #expect(store.holNeoAgentMessages.filter(\.requiresHumanApproval).count == 1)
     }
 
