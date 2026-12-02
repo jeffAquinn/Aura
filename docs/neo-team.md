@@ -140,6 +140,19 @@ Role boundaries:
 Personal files may be refined for tone and specialization, but changing authority or skill access
 requires a reviewed change to the executable Neo contract and its tests.
 
+### Neo Protocol history
+
+- `Aura_Vault/Neo_Logs/<YYYY-MM>/<session>.jsonl.gz` holds each session's masked events (Neo's
+  turns, crew delegations and verdicts, Trinity's turns, forwarded handoffs, the user's decisions),
+  one gzip member per event; `<session>.md` beside it is a one-page summary (`src/aura/neo_log.py`).
+- `Aura_Vault/Aura` is a local git repository (`src/aura/vault_git.py`), set up at the first Neo
+  launch with maximum compression and build output ignored. Each set of allowed changes under
+  `Aura/` is one commit named after Trinity's handoff goal, with the session, engine, files and
+  verdicts in the body. Savepoints leave `.git` out, and restores keep it and add a commit. Nothing
+  is pushed.
+- Trinity's Codex and Claude Code turns also join Aura's conversation, so ChatView keeps them.
+- `Neo_Logs` and `.git` are never copied into a Developer workspace.
+
 ### Persona-file schema and validation
 
 The first persona synchronization slice established a fixed Markdown schema for all 11 files:

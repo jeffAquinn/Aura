@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from aura.audit import AuditLog
+from aura.vault_git import VaultRepo
 from aura.config import Settings
 from aura.skills import SkillManager, content_hash, load_manifest
 
@@ -276,6 +277,7 @@ class HolManager:
                 raise HolError("No such HOL savepoint.")
             source = self.savepoints_dir / point.id
             self._replace_project(source)
+            VaultRepo(self._project(), self.audit).commit(f"Restore savepoint: {point.label}")
             self.audit.record("hol_savepoint_restored", id=point.id, vault_project=str(self._project()))
             return asdict(point)
 
@@ -314,6 +316,7 @@ class HolManager:
                 self._replace_project(extracted, permitted_parent=staging)
             finally:
                 shutil.rmtree(staging, ignore_errors=True)
+            VaultRepo(self._project(), self.audit).commit("Restore original: the source checkout's Git HEAD")
             self.audit.record("hol_original_restored", vault_project=str(project), git_ref="HEAD")
 
     def _project(self) -> Path:
@@ -334,8 +337,13 @@ class HolManager:
         parent = project.parent
         staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=parent))
         replacement = staging / project.name
+        history = project / ".git"  # the Neo Protocol history survives a restore
+        moved = False
         try:
             self._copy_tree(source, replacement)
+            if history.is_dir() and not history.is_symlink():
+                history.replace(replacement / ".git")
+                moved = True
             retired = parent / f".{project.name}.retired-{os.getpid()}"
             if retired.exists():
                 shutil.rmtree(retired)
@@ -346,6 +354,10 @@ class HolManager:
                 retired.replace(project)
                 raise
             shutil.rmtree(retired, ignore_errors=True)
+        except Exception:
+            if moved and (replacement / ".git").is_dir():
+                (replacement / ".git").replace(history)
+            raise
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
@@ -354,6 +366,7 @@ class HolManager:
         if source.is_symlink():
             raise HolError("Symbolic links are not allowed in a HOL project snapshot.")
         for current, dirs, files in os.walk(source, followlinks=False):
+            dirs[:] = [name for name in dirs if name != ".git"]  # history isn't part of a snapshot
             current_path = Path(current)
             if current_path.is_symlink():
                 raise HolError("Symbolic links are not allowed in a HOL project snapshot.")

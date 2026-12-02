@@ -112,7 +112,8 @@ def _walk(root: Path, profile: str = "task") -> tuple[list[Path], list[Path]]:
     for dirpath, dirnames, filenames in os.walk(root):  # followlinks=False: a linked folder isn't entered
         base = Path(dirpath)
         for d in list(dirnames):
-            if (base / d).is_symlink() or d in GENERATED or _excluded(root, base, d, profile):
+            # .git (Aura/'s Neo Protocol history, vault_git.py) is never copied, compared or written.
+            if (base / d).is_symlink() or d in GENERATED or d == ".git" or _excluded(root, base, d, profile):
                 dirnames.remove(d)
             else:
                 folders.append(base / d)

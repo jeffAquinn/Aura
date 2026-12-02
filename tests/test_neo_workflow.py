@@ -121,6 +121,9 @@ def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, mo
     decided = client.post(f"/v1/hol/kept/{kept[0]['id']}/decide", json={"allowed": [True]}, headers=AUTH).json()
     assert "Updated 'Aura/answer.txt'" in decided["output"]
     assert (project / "answer.txt").read_text() == "hello"
+    import subprocess
+    history = subprocess.run(["git", "-C", str(project), "log", "--format=%s"], capture_output=True, text=True).stdout
+    assert history.splitlines()[0] == "neo: say hello in answer.txt"  # H4: Trinity's goal names the commit
     assert client.get("/v1/hol", headers=AUTH).json()["kept"] == []
 
     # 7. The whole session is in the Vault's Neo Protocol history.

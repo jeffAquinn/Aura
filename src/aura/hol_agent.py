@@ -27,7 +27,8 @@ from aura.developer import vault_tasks as vt
 from aura.developer.engines import ClaudeCodeWithCrew, Engine, EngineEvent
 from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
-from aura.neo_log import NeoLog
+from aura.neo_log import ENGINES, NeoLog
+from aura.vault_git import VaultRepo
 from aura.neo_agents import (CREW, VERDICT, ReviewEnvelope, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
                              SHARED_MANDATE, crew_agents, crew_slug)
 from aura.tools.vault import Vault, VaultError
@@ -90,6 +91,7 @@ class HolAgent:
         project = project.resolve()
         if not project.is_dir() or not project.is_relative_to(self.vault.root):
             raise HolAgentError("The HOL project is unavailable or outside Aura_Vault.")
+        VaultRepo(project, self.audit).ensure()  # Aura/'s Neo Protocol history (vault_git.py)
         root = self.sessions_dir / ("h-" + uuid.uuid4().hex[:8])
         try:
             work, copy = self._prepare(self.vault.root.resolve(), root / "work")
@@ -334,11 +336,33 @@ class HolAgent:
 
     def _after_decision(self, session_id: str, created: str, engine: str, changes: list[vt.Change],
                         allowed: list[bool], lines: list[str], event: str) -> None:
-        """Log the user's decisions and refresh the session's one-page summary."""
-        self.log.record(session_id, created, event, engine=engine, lines=lines,
-                        allowed=[change.path for change, ok in zip(changes, allowed) if ok],
-                        denied=[change.path for change, ok in zip(changes, allowed) if not ok])
+        """Log the user's decisions, commit the allowed ones under Aura/, refresh the summary."""
+        allowed_paths = [change.path for change, ok in zip(changes, allowed) if ok]
+        commit = self._commit(session_id, created, engine, allowed_paths)
+        self.log.record(session_id, created, event, engine=engine, lines=lines, allowed=allowed_paths,
+                        denied=[change.path for change, ok in zip(changes, allowed) if not ok], commit=commit or "")
         self.log.summarize(session_id, created)
+
+    def _commit(self, session_id: str, created: str, engine: str, paths: list[str]) -> str | None:
+        """One concise commit in Aura/'s history for the allowed changes inside it."""
+        project = self.developer.settings.project_sandbox_dir
+        try:
+            prefix = project.resolve().relative_to(self.vault.root.resolve()).as_posix() + "/"
+        except (OSError, ValueError):
+            return None
+        inside = [path[len(prefix):] for path in paths if path.startswith(prefix)]
+        if not inside:
+            return None
+        events = self.log.events(session_id, created)
+        goal = next((line.split(":", 1)[1].strip() for e in reversed(events) for line in (e.get("handoff") or "").splitlines()
+                     if line.lower().startswith("goal:")), "")
+        verdicts = next((e["verdicts"] for e in reversed(events) if e.get("verdicts")), {})
+        files = ", ".join(inside[:8]) + (f" and {len(inside) - 8} more" if len(inside) > 8 else "")
+        body = [f"Session {session_id} on {ENGINES.get(engine, engine)}.", f"Files: {files}."]
+        if verdicts:
+            body.append("Review: " + ", ".join(f"{name} {verdict}" for name, verdict in verdicts.items()) + ".")
+        subject = f"neo: {goal[:60]}" if goal else f"neo: {len(inside)} change{'s' if len(inside) != 1 else ''} allowed"
+        return VaultRepo(project, self.audit).commit(subject + "\n\n" + "\n".join(body), inside)
 
     def _live_ids(self) -> set[str]:
         with self._lock:
