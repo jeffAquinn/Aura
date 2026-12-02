@@ -44,6 +44,11 @@ that change.
   preserves lossless facts before the active model window fills, while HOL review compaction carries
   only the bounded objective, slice, decisions, scope, non-goals, evidence, risks, and next action.
   Focused tests must prove both layers; neither layer grants authority or creates another runtime.
+- `NEO-PROC-007` — Proactively compact after every Aura plan or post-review and before the next
+  implementation message. Carry only the current slice dossier, not the preceding transcript. If
+  two consecutive local reviews exceed roughly four minutes or Aura reports stale/unavailable
+  state, refresh through the native Aura app lifecycle and send a fresh compact dossier. A refresh
+  changes neither authority nor runtime count and must never be used to bypass an approval gate.
 
 ## Skill-use record
 
@@ -80,6 +85,15 @@ For `NEO-012`, the record is:
   supplied Principal Implementer persona, ChatView projection, Neo handoff, and deferred HOL
   requirements → Aura approved the active Trinity implementation boundary → NEO-013.
 
+For `NEO-013`, the record is:
+
+- `aura-session-review` → compact launch-contract plan and post-implementation review → existing
+  Swift HOL/Developer seams, deferred Docker and pane requirements, and single-runtime constraints
+  → Aura approved the typed `NeoSessionLaunch` seam and found no concrete in-scope defect → NEO-014.
+- `unslop` → keep the contract, labels, and review evidence concrete → bounded launch terminology,
+  preserved compatibility caveats, and no repeated repository dump → Trinity/Neo handoff for the
+  next HOL activation slice.
+
 ## Slice history and plan
 
 | Label | Scope | Status | Acceptance evidence / next step |
@@ -96,7 +110,8 @@ For `NEO-012`, the record is:
 | `NEO-010` | Add `fullstack_implementer`, which consumes approved `implement_spec` output and prepares a bounded task for `ask_developer`. | Complete | Skill tests pass; unapproved, unbounded, and malformed handoffs are blocked; approved output preserves the existing Developer and per-file approval boundaries. |
 | `NEO-011` | Add a security/diff review skill with approved-scope and secret-scanning rules. | Complete | Focused tests pass for valid, malformed, out-of-scope, deletion, placeholder, and secret-bearing diffs; output never echoes secret values. Next: NEO-012. |
 | `NEO-012` | Activate Trinity as the governed ChatView Principal Implementer alongside Neo in HOL. | Complete | Trinity is phase `implement` with `fullstack_implementer`, `vault_integrity`, and `retro`; Neo remains sole Developer-dispatch lead; persona, ChatView projection, handoffs, tests, and deferred backlog are synchronized. Next: NEO-013. |
-| `NEO-013` | Define the next bounded Neo Protocol improvement after specialist synchronization. | Planned | Aura must approve the next scope before implementation. |
+| `NEO-013` | Add the typed Swift Neo session-launch intent and align HOL labels with Neo/Trinity operation. | Complete | `NeoSessionLaunch` validates Claude Code/Codex, Neo as HOL diver, Trinity as ChatView lead, Aura as Oracle, and one runtime; `HOLStart` preserves the existing wire payload; 17 focused Swift HOL tests pass. Remaining Docker activation, Phase 1 ordering, and pane redesign move to NEO-014. |
+| `NEO-014` | Define the next bounded HOL activation seam after the typed launch contract. | Planned | Aura must approve the next scope before implementation. |
 
 ## Operating rule
 

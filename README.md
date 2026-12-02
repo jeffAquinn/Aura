@@ -103,6 +103,13 @@ bounded implementation handoffs using `fullstack_implementer`, `vault_integrity`
 remains the Oracle/meta-guidance layer during an active Neo session. This is one coordinated runtime,
 not parallel Developer agents.
 
+`NEO-013` adds the typed Swift `NeoSessionLaunch` contract. It accepts only Claude Code or Codex,
+fixes the projection as Neo in the HOL diver seat, Trinity in ChatView, Aura as Oracle, and one
+runtime, while preserving the existing server wire payload. The HOL UI now calls the workflow a
+Neo Session Launch and the coding choice a Neo diver engine. The contract is groundwork; mandatory
+Docker startup, Phase 1 ordering, and the left-pane redesign remain the separately labeled NEO-014
+backlog.
+
 The later HOL redesign is recorded as deferred work: left-scroll reorganization, current phase
 descriptions, Session as Phase 1 with Docker startup, and user-selected Claude Code/Codex launch
 with Neo as lead.

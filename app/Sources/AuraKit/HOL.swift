@@ -82,9 +82,23 @@ public struct HOLStart: Encodable, Sendable {
     public let model: ModelChoice
     public let effort: String?
     public let engine: String?
+    /// The validated client-side projection. It is intentionally not added to the server payload
+    /// until the server has a corresponding versioned contract.
+    public let neoLaunch: NeoSessionLaunch?
 
-    public init(snapshot: String, model: ModelChoice, effort: String?, engine: String? = nil) {
-        self.snapshot = snapshot; self.model = model; self.effort = effort; self.engine = engine
+    public init(snapshot: String, model: ModelChoice, effort: String?, launch: NeoSessionLaunch? = nil) {
+        self.snapshot = snapshot; self.model = model; self.effort = effort
+        self.engine = launch?.engine; self.neoLaunch = launch
+    }
+
+    private enum CodingKeys: String, CodingKey { case snapshot, model, effort, engine }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(snapshot, forKey: .snapshot)
+        try values.encode(model, forKey: .model)
+        try values.encodeIfPresent(effort, forKey: .effort)
+        try values.encodeIfPresent(engine, forKey: .engine)
     }
 }
 
@@ -588,11 +602,22 @@ public final class HOLStore {
             lastError = "Refresh HOL before preparing a session."
             return
         }
+        let launch: NeoSessionLaunch?
+        if let selectedEngine {
+            do {
+                launch = try NeoSessionLaunch(engine: selectedEngine)
+            } catch {
+                lastError = FriendlyMessage.describe(error)
+                return
+            }
+        } else {
+            launch = nil
+        }
         busy = true
         defer { busy = false }
         do {
             let run = try await transport.startHOL(session.name, request: HOLStart(snapshot: overview.snapshot, model: selectedModel, effort: effort,
-                                                                                    engine: selectedEngine))
+                                                                                    launch: launch))
             terminal = run.terminal
             activeEngine = run.engine
             activeSession = session.name

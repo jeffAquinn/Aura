@@ -99,6 +99,33 @@ struct HOLStoreTests {
         #expect(event.assignedAgent == "Neo")
     }
 
+    @Test func neoSessionLaunchValidatesEngineAndFixedProjection() throws {
+        let launch = try NeoSessionLaunch(engine: " Codex ")
+        #expect(launch.engine == "codex")
+        #expect(launch.holDiver == "Neo")
+        #expect(launch.chatviewLead == "Trinity")
+        #expect(launch.oracleLayer == "Aura")
+        #expect(launch.singleRuntime)
+
+        do {
+            _ = try NeoSessionLaunch(engine: "ollama")
+            Issue.record("Unsupported engines must be rejected before HOL start.")
+        } catch let error as NeoSessionLaunchError {
+            #expect(error == .unsupportedEngine("ollama"))
+        }
+    }
+
+    @Test func holStartKeepsWirePayloadCompatibleWithTypedNeoLaunch() throws {
+        let launch = try NeoSessionLaunch(engine: "claude")
+        let request = HOLStart(snapshot: "snapshot", model: ModelChoice(provider: "ollama", model: "qwen"),
+                               effort: "medium", launch: launch)
+        let data = try JSONEncoder().encode(request)
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["engine"] as? String == "claude")
+        #expect(object["neoLaunch"] == nil)
+        #expect(request.neoLaunch == launch)
+    }
+
     @Test func refreshPublishesOneAtomicSessionAndModelSnapshot() async {
         let expected = overview(snapshot: String(repeating: "b", count: 64))
         let store = HOLStore { HOLMutableTransport(nextOverview: expected) }
@@ -109,6 +136,21 @@ struct HOLStoreTests {
         #expect(store.selectedModel == expected.defaults.model && store.effort == "medium")
         #expect(store.selectedSession == expected.sessions[0].name)
         #expect(store.coherence == .complete && store.lastError == nil)
+    }
+
+    @Test func startBuildsTypedNeoLaunchForSelectedDeveloper() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        let store = HOLStore { transport }
+        store.selectedEngine = "codex"
+        await store.refresh()
+        await store.start(overview().sessions[0])
+
+        #expect(transport.starts.count == 1)
+        #expect(transport.starts[0].neoLaunch?.engine == "codex")
+        #expect(transport.starts[0].neoLaunch?.holDiver == "Neo")
+        #expect(transport.starts[0].neoLaunch?.chatviewLead == "Trinity")
+        #expect(transport.starts[0].neoLaunch?.oracleLayer == "Aura")
+        #expect(transport.starts[0].neoLaunch?.singleRuntime == true)
     }
 
     @Test func refreshPreservesAnEligibleSessionAndFallsBackWhenItDisappears() async {

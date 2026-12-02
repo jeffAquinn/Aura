@@ -117,11 +117,11 @@ public struct HOLTerminalView: View {
             }
             neoIntake
             neoAgentRoster
-            Section("Session") {
+            Section("Neo Session Launch") {
                 if store.overview?.sessions.isEmpty ?? true {
                     Text("No approved HOL sessions are available.")
                         .font(.headline)
-                    Text("A session is an approved, enabled Aura skill with a declarative [hol] section. It supplies a reviewed runner and prompt; it is not an arbitrary shell script.")
+                    Text("A Neo session uses an approved workflow and a selected Claude Code or Codex diver. The workflow remains a reviewed HOL skill; it is not an arbitrary shell script.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Text("To add an existing skill, improve it in Workshop with a valid [hol] declaration, pass the Governor audit, approve and deploy it, enable it, then refresh this terminal.")
@@ -129,10 +129,10 @@ public struct HOLTerminalView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Open Workshop…", action: openWorkshop)
                 } else {
-                    Text("Sessions are approved, enabled Aura skills with declarative [hol] metadata. Workshop approval and enabling are required before a session can run in the isolated container.")
+                    Text("Choose an approved workflow, then choose Claude Code or Codex below. Neo is the HOL diver, Trinity coordinates in ChatView, and Aura remains Oracle guidance.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Picker("Approved session", selection: Binding(get: { store.selectedSession }, set: { store.selectedSession = $0 })) {
+                    Picker("Approved workflow", selection: Binding(get: { store.selectedSession }, set: { store.selectedSession = $0 })) {
                         ForEach(store.overview?.sessions ?? []) { session in
                             Text(session.version.map { "\(session.name) \($0)" } ?? session.name).tag(session.name)
                         }
@@ -142,7 +142,7 @@ public struct HOLTerminalView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Text("Runner: \(session.runner) · \(session.version.map { "live version \($0)" } ?? "live version unavailable") · declarative and Governor-gated")
                             .font(.caption2).foregroundStyle(.secondary)
-                        Button("Prepare Session") { Task { await store.start(session) } }
+                        Button("Launch Neo Session") { Task { await store.start(session) } }
                             .disabled(store.busy || store.coherence != .complete || selectedEngineProblem != nil)
                     }
                     Button("Add or update a session in Workshop…", action: openWorkshop)
@@ -152,8 +152,8 @@ public struct HOLTerminalView: View {
                 }
             }
             capabilityGate
-            Section("Model") {
-                Picker("Connected coding model", selection: selectedEngine) {
+            Section("Neo diver") {
+                Picker("Coding engine", selection: selectedEngine) {
                     Text("Offline HOL shell only").tag(Optional<String>.none)
                     ForEach(store.overview?.developers ?? []) { engine in
                         Text(engine.problem == nil ? engine.label : "\(engine.label) — unavailable")
