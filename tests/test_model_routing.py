@@ -215,16 +215,37 @@ def test_automatic_local_chat_does_not_preload_a_competing_empty_generation(sett
     assert warm == []
 
 
+@pytest.mark.parametrize("provider", ["omlx", "llamacpp", "mlx"])
+def test_developer_handoff_keeps_the_active_local_model_when_ollama_has_none(settings, monkeypatch, provider):
+    # 2026-12-02: with oMLX answering and an empty Ollama, choosing Codex was refused (409) and
+    # the app showed "Aura is still working on your last request."
+    aura, _ = make_aura(settings)
+    monkeypatch.setattr(server_module, "usable_ollama_model_sizes", lambda _settings: {})
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    current = ModelChoice(provider, "bonsai-8b")  # after create_app, which selects its startup model
+    aura.active_model = current
+    selected = []
+    aura.select_model = lambda choice: selected.append(choice)  # type: ignore[method-assign]
+    aura._injected_model = False
+
+    reply = client.post("/v1/chat", json={"text": "Inspect this code without editing it.", "developer": "codex"}, headers=AUTH)
+
+    assert reply.status_code == 200
+    assert selected == [current]
+    assert "keep its current local model 'bonsai-8b' while Codex works" in reply.text
+
+
 def test_developer_handoff_refuses_before_sending_when_no_local_model_is_usable(settings, monkeypatch):
     aura, _ = make_aura(settings)
     monkeypatch.setattr(server_module, "usable_ollama_model_sizes", lambda _settings: {})
     client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    aura.active_model = ModelChoice("anthropic", "claude-sonnet-5-5")
     aura._injected_model = False
 
     reply = client.post("/v1/chat", json={"text": "Inspect this code without editing it.", "developer": "codex"}, headers=AUTH)
 
     assert reply.status_code == 409
-    assert "need a usable local Ollama model" in reply.json()["error"]
+    assert "need a local model" in reply.json()["error"]
 
 
 def test_automatic_model_refuses_an_unusable_role_before_opening_a_turn(settings, monkeypatch):

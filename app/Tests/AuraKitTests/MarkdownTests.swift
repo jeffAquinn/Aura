@@ -122,6 +122,18 @@ struct FriendlyMessageTests {
             == "Aura is still working on your last request.")
     }
 
+    @Test func aRefusedTurnShowsTheServersPlainReason() {
+        // 2026-12-02: Codex was refused for a missing local model, but the panel said
+        // "Aura is still working on your last request."
+        let reason = "Claude Code and Codex need a local model for Aura's final handoff. Start Ollama, oMLX, MLX or llama.cpp with a local model, then try again."
+        #expect(FriendlyMessage.describe(AuraClientError.http(status: 409, message: reason)) == reason)
+        #expect(FriendlyMessage.describe(AuraClientError.http(status: 409, message: "Aura is busy with another turn."))
+            == "Aura is still working on your last request.")
+        let leaky = "Aura can't find the oMLX model x in /Users/jeff/models. Download it first."
+        #expect(FriendlyMessage.describe(AuraClientError.http(status: 409, message: leaky))
+            == "Aura is still working on your last request.")
+    }
+
     @Test func holDiagnosticsAreShownOnlyWhenTheyAreBoundedAndSanitized() {
         let diagnostic = "HOL preparation failed at developer-start. Refresh the HOL Terminal and choose a ready connected coding model."
         #expect(FriendlyMessage.describe(AuraClientError.http(status: 409, message: diagnostic)) == diagnostic)

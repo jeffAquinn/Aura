@@ -1459,14 +1459,21 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 else:
                     sizes = usable_ollama_model_sizes(aura.settings)
                 chosen = smallest_usable_ollama_model(sizes)
-                if chosen is None:
-                    raise ValueError(
-                        "Claude Code and Codex need a usable local Ollama model for Aura's final handoff "
-                        "(llama.cpp models are not used for it). Start Ollama and download a local model, then try again."
-                    )
                 developer_label = "Claude Code" if developer == "claude" else "Codex"
-                route_notice = (f"Aura will preload the smallest available local model '{chosen.model}' "
-                                f"while {developer_label} works.")
+                if chosen is not None:
+                    route_notice = (f"Aura will preload the smallest available local model '{chosen.model}' "
+                                    f"while {developer_label} works.")
+                elif aura.active_model.provider in LOCAL_PROVIDERS:
+                    # No Ollama model, but Aura is already answering on a local one (oMLX, MLX,
+                    # llama.cpp). Keep it: nothing new is loaded, and the handoff stays local.
+                    chosen = aura.active_model
+                    route_notice = (f"Aura will keep its current local model '{chosen.model}' "
+                                    f"while {developer_label} works.")
+                else:
+                    raise ValueError(
+                        "Claude Code and Codex need a local model for Aura's final handoff. Start Ollama, "
+                        "oMLX, MLX or llama.cpp with a local model, then try again."
+                    )
             else:
                 chosen, route_notice = automatic_model_choice(
                     routing,

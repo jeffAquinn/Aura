@@ -20,8 +20,9 @@ public enum FriendlyMessage {
                 case 401: return "Aura couldn't confirm this session. Choose Restart Aura from the menu bar icon."
                 case 409 where message.localizedCaseInsensitiveContains("approval"):
                     return "Please answer Aura's approval request first."
-                case 409 where message.hasPrefix("HOL preparation failed at ")
-                    && message.count <= 240 && !message.contains("\n") && !message.contains("/"):
+                case 409 where isPlainReason(message):
+                    // A refused turn's own reason ("…need a local model…", "HOL preparation failed
+                    // at …"): shown as written, but only a short, single, path-free sentence.
                     return message
                 case 409: return "Aura is still working on your last request."
                 case 422 where message.hasPrefix("This message is too large for"):
@@ -49,5 +50,13 @@ public enum FriendlyMessage {
             }
         }
         return "Something went wrong. Please try again."
+    }
+
+    /// A server refusal written for people: bounded, one line, no paths or tracebacks, and not the
+    /// generic busy notice (which keeps its friendlier wording).
+    static func isPlainReason(_ message: String) -> Bool {
+        (20...240).contains(message.count) && message.hasSuffix(".")
+            && !message.contains("\n") && !message.contains("/") && !message.contains("\\")
+            && !message.contains("Traceback") && !message.localizedCaseInsensitiveContains("busy")
     }
 }
