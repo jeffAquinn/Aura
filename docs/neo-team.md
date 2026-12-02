@@ -98,12 +98,20 @@ Governor, HOL Terminal, and per-file human approval remain authoritative.
 
 ### Neo and Trinity operating model
 
-During an active Neo Protocol session, Neo is the development lead in the HOL diver seat and uses
-the user's selected Claude Code or Codex Developer engine. Trinity is the active ChatView worker:
-the user sees her persona and governed skills while she helps Neo plan, reason, review, verify, and
-prepare bounded handoffs. Aura supplies the Oracle/meta-guidance layer and is not the ChatView lead
-for that active session. This is a coordinated projection of one governed runtime, not two agents
-executing in parallel.
+The user decided the team shape on 2026-12-02 (spec: `docs/specs/neo-team-v2.md` in the Vault's
+Aura folder):
+
+- **Neo** is the lead developer. Neo runs in the HOL Terminal on the selected Claude Code or Codex
+  engine, and the user types to Neo there. Neo is the only role that dispatches the Developer
+  engine, and it delegates focused work to the crew.
+- **Trinity** is Aura during a Neo session. She answers in ChatView on the user's chosen chat engine
+  (Codex or Claude Code is the main setup; a local or cloud model also works). She plans,
+  organizes, reviews and revises, routes tasks to the crew role built for each, and writes
+  handoffs that reach Neo only when the user presses Forward.
+- **The crew** each do one job and report back: Morpheus (review facilitation), Apoc (intake),
+  Mouse (dependencies), Switch (tickets), Tank (boundary), Dozer (records), and Agent Smith, Agent
+  Jones and Agent Brown (the post-implementation review chain).
+- **Aura** returns as herself when the session stops, and remains the Oracle layer throughout.
 
 Aura's live prompt assembly now includes an additive `ORACLE_GUIDANCE` block in
 `src/aura/persona.py`. It preserves Aura's existing constitution, tools, identity, editable persona
@@ -112,16 +120,10 @@ hard safety boundaries. The supplied icons are stored as `assets/agents/The_Arch
 `assets/agents/The_Oracle.jpeg`; `assets/Aura.jpeg` now uses the Oracle artwork, and the asset build
 script crops it for Aura's avatar and app icon.
 
-Important corrections to Gemini's mapping:
+Role boundaries:
 
-- **Neo** is the development lead and the only role that dispatches through HOL.
-- **Trinity** is the active governed ChatView Principal Implementer. Neo remains the HOL diver and
-  development lead; Trinity helps Neo plan, review, verify, and prepare bounded implementation
-  evidence through the existing handoff path.
-- **Agent Jones** remains the approval/provenance reviewer; Gemini's CI/regression specialty is a
-  future lane, not current permission.
-- **Agent Brown** remains the ChatView/reviewer-isolation reviewer; deterministic verification is a
-  future capability, not an automatic tool grant.
+- **Neo** is the lead developer and the only role that dispatches through HOL.
+- **Trinity** plans, reviews and routes; she cannot dispatch the Developer or approve changes.
 - **Agent Smith, Agent Jones, and Agent Brown** form the mandatory adversarial post-review chain.
 
 Personal files may be refined for tone and specialization, but changing authority or skill access

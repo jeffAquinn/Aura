@@ -57,7 +57,23 @@ def test_every_role_has_a_valid_full_stack_lane_skill_and_handoff_contract():
 
     neo = next(role for role in ROLES if role.name == "Neo")
     assert {"backend", "frontend", "data", "integration"} <= set(neo.lanes)
-    assert neo.skills == ("wayfinder", "domain_modeling", "implement_spec")
+    assert neo.skills == ("implement_spec", "domain_modeling", "diagnosing_bugs")
+
+
+def test_neo_leads_development_and_trinity_plans_reviews_and_routes():
+    roles = {role.name: role for role in ROLES}
+    neo, trinity = roles["Neo"], roles["Trinity"]
+
+    assert neo.phase == "implement" and neo.can_invoke_developer
+    assert DEVELOPER_BOUNDARY in neo.handoff_to and "Trinity" in neo.handoff_to
+    assert trinity.phase == "specify" and not trinity.can_invoke_developer
+    assert trinity.control_surface == "chatview_projection"
+    assert {"Neo", "Switch", "Mouse", "Apoc", "Morpheus", "Agent Smith"} <= set(trinity.handoff_to)
+    assert {"wayfinder", "to_tickets", "diff_scope_review"} <= set(trinity.skills)
+    # The review chain hands on in order and ends back with Trinity.
+    assert roles["Agent Smith"].handoff_to == ("Agent Jones",)
+    assert roles["Agent Jones"].handoff_to[0] == "Agent Brown"
+    assert "Trinity" in roles["Agent Brown"].handoff_to
 
 
 def test_graph_records_sequential_role_events_and_reviewer_boundary():
@@ -77,7 +93,7 @@ def test_graph_records_sequential_role_events_and_reviewer_boundary():
     assert state["agents"][-1]["name"] == "Agent Brown"
     assert state["agents"][-1]["status"] == "completed"
     assert state["agents"][-1]["control_surface"] == "chatview_projection"
-    assert state["agents"][-1]["handoff_to"] == ["Morpheus", "Neo"]
+    assert state["agents"][-1]["handoff_to"] == ["Trinity", "Neo"]
     assert next(agent for agent in state["agents"] if agent["name"] == "Neo")["can_invoke_developer"] is True
     assert all(agent["can_write_vault"] is False for agent in state["agents"])
     assert all(agent["persona_file"].startswith("docs/neo-agents/") for agent in state["agents"])

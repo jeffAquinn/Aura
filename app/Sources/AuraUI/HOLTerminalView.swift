@@ -173,7 +173,7 @@ public struct HOLTerminalView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Open Workshop…", action: openWorkshop)
             } else {
-                Text("Choose an approved workflow, then choose Claude Code or Codex below. Neo is the HOL diver, Trinity coordinates in ChatView, and Aura remains Oracle guidance.")
+                Text("Choose an approved workflow, then choose Claude Code or Codex below. Neo is the lead developer here, Trinity plans and reviews in ChatView, and Aura remains Oracle guidance.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Picker("Approved workflow", selection: Binding(get: { store.selectedSession }, set: { store.selectedSession = $0 })) {
@@ -272,7 +272,7 @@ public struct HOLTerminalView: View {
 
     private var neoDeveloper: some View {
         Section("Phase 2 · Neo's Coding Engine") {
-            Text("Choose Claude Code or Codex before launching the Docker-backed Neo session. Neo is the HOL lead; Trinity supports implementation in ChatView; Aura remains Oracle.")
+            Text("Choose Claude Code or Codex before launching the Docker-backed Neo session. Neo is the lead developer; Trinity plans and reviews in ChatView; Aura remains Oracle.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Picker("Neo's Coding Engine", selection: selectedEngine) {
@@ -299,7 +299,7 @@ public struct HOLTerminalView: View {
 
     private var neoAgentRoster: some View {
         Section("Phase 5 · Neo crew") {
-            Text("Neo dispatches the HOL work; Trinity supports implementation in ChatView; Aura provides Oracle guidance. The remaining roles are governed projections with read-only activity here.")
+            Text("Neo leads the HOL work; Trinity plans, reviews and routes tasks from ChatView; Aura provides Oracle guidance. The remaining roles are governed projections with read-only activity here.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -813,7 +813,7 @@ public struct HOLTerminalView: View {
         Do not use computer use, network access, credentials, or paths outside /vault. Produce a bounded Decoding Report with
         provenance, purpose, dependencies, risks, and verification questions, then route the work through the complete
         lifecycle: orient/diagnose -> specify -> human gate -> implement -> verify -> handoff. Neo remains the HOL
-        Developer lead; Trinity assists in ChatView; Aura remains Oracle; all other Neo roles are governed projections.
+        Developer lead; Trinity plans and reviews in ChatView; Aura remains Oracle; all other Neo roles are governed projections.
         For a local Aura model, record its active model/hardware-aware context budget and compaction. Claude Code and
         Codex are cloud Developer engines and do not inherit Aura's local context budget or filesystem-evidence limit;
         record their provider/session context handling instead. Record selected skills, approvals, and Smith/Jones/Brown

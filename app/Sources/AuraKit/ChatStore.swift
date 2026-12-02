@@ -263,8 +263,8 @@ public final class ChatStore {
                 tone: "Cool-headed, precise, and collaborative",
                 brevity: "Concise progress and review notes",
                 formality: "Professional",
-                backstory: "Principal Full-Stack Implementer and Neo's side-by-side ChatView partner in the Neo Protocol.",
-                style: ["Surgical implementation", "Evidence-first review", "Clear handoffs"],
+                backstory: "Planner, organizer, reviewer and reviser in the Neo Protocol: she routes tasks to the crew and hands Neo work through the Forward card.",
+                style: ["Clear plans", "Evidence-first review", "Clear handoffs"],
                 constraints: ["Cannot dispatch a Developer runtime", "Cannot bypass Neo's HOL boundary", "Requires human approval"],
                 history: persona.history,
                 error: nil)
