@@ -12,9 +12,9 @@ from typing import Any
 
 import pytest
 from conftest import ScriptedModel, approving, call, make_aura, tool_turn
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately
-from langchain_core.outputs import ChatGeneration, LLMResult
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, LLMResult
 
 from aura.audit import AuditLog
 from aura.tools import Toolbox
@@ -66,9 +66,9 @@ def test_local_performance_uses_reported_tokens_and_the_observed_model_stream(mo
         "prompt_duration": 1.0,
         "prompt_tokens": 34,
         "prompt_tokens_per_second": 34.0,
-        "generation_duration": 2.0,
+        "generation_duration": 1.0,  # first token (11) to last (12), as mlx_lm.generate measures
         "output_tokens": 8,
-        "output_tokens_per_second": 4.0,
+        "output_tokens_per_second": 8.0,
     }]
 
 
@@ -141,11 +141,11 @@ def test_local_performance_reads_preserved_omlx_usage_from_streamed_message(monk
     recorder.on_chat_model_start({}, [[SystemMessage("You are Aura.")]], run_id=run_id)
     recorder.on_llm_new_token("answer", run_id=run_id)
     reply = AIMessage(content="answer", usage_metadata={"input_tokens": 3017, "output_tokens": 22, "total_tokens": 3039},
-                      additional_kwargs={"_aura_omlx_usage": {
+                      additional_kwargs={brain.ENGINE_TIMING: [brain._engine_timing({"usage": {
                           "prompt_tokens": 3017, "completion_tokens": 22, "total_tokens": 3039,
                           "time_to_first_token": 13.16, "total_time": 13.78,
                           "generation_duration": 13.78, "generation_tokens_per_second": 1.60,
-                      }})
+                      }})]})
     recorder.on_llm_end(LLMResult(generations=[[ChatGeneration(message=reply)]]), run_id=run_id)
 
     [measured] = recorder.drain()
@@ -911,3 +911,102 @@ def test_denied_code_never_runs(settings):
     list(aura.stream("Run some code."))
     events = list(aura.resume([False]))
     assert said(events) == DENIAL and sandbox.runs == []
+
+
+def test_llamacpp_reports_its_own_timings_and_the_recorder_uses_them(monkeypatch):
+    # llama-server's final streamed chunk carries `timings` (tools/server/README.md); its
+    # predicted_per_second is the decode rate llama.cpp itself reports. Wall time here is far slower.
+    ticks = iter([10.0, 11.0, 12.0, 40.0])
+    monkeypatch.setattr(brain.time, "perf_counter", lambda: next(ticks))
+    model = brain._LocalChatOpenAI(model="gemma", api_key="x", base_url="http://127.0.0.1:1/v1")
+    final = {"choices": [], "usage": {"prompt_tokens": 2891, "completion_tokens": 40, "total_tokens": 2931},
+             "timings": {"prompt_n": 2891, "prompt_ms": 2500.0, "prompt_per_second": 1156.4,
+                         "predicted_n": 40, "predicted_ms": 2814.9, "predicted_per_second": 14.21}}
+    generated = model._convert_chunk_to_generation_chunk(final, AIMessageChunk, {})
+    recorder, run_id = _LocalPerformanceRecorder(), uuid.uuid4()
+    recorder.on_chat_model_start({}, [[SystemMessage("You are Aura.")]], run_id=run_id)
+    recorder.on_llm_new_token("ans", run_id=run_id)
+    recorder.on_llm_new_token("wer", run_id=run_id)
+    reply = AIMessage(content="answer", usage_metadata={"input_tokens": 2891, "output_tokens": 40, "total_tokens": 2931},
+                      additional_kwargs=generated.message.additional_kwargs)
+    recorder.on_llm_end(LLMResult(generations=[[ChatGeneration(message=reply)]]), run_id=run_id)
+
+    [measured] = recorder.drain()
+    assert measured["output_tokens_per_second"] == 14.21
+    assert measured["generation_duration"] == pytest.approx(2.8149)
+    assert measured["prompt_duration"] == pytest.approx(2.5)
+    assert measured["prompt_tokens_per_second"] == 1156.4
+    assert measured["total_duration"] == 30.0  # the call as Aura waited for it
+
+
+def test_mlx_rate_follows_mlx_lms_own_formula_from_first_to_last_token(monkeypatch):
+    # mlx_lm.generate: generation_tps = tokens / (time of the last token - time of the first).
+    # The usage-only chunk that ends the stream is not a generated token.
+    ticks = iter([10.0, 11.0, 12.0, 13.0, 15.0])
+    monkeypatch.setattr(brain.time, "perf_counter", lambda: next(ticks))
+    recorder, run_id = _LocalPerformanceRecorder(), uuid.uuid4()
+    recorder.on_chat_model_start({}, [[SystemMessage("You are Aura.")]], run_id=run_id)
+    recorder.on_llm_new_token("ans", run_id=run_id)
+    recorder.on_llm_new_token("w", run_id=run_id)
+    recorder.on_llm_new_token("er", run_id=run_id)
+    usage_only = ChatGenerationChunk(message=AIMessageChunk(
+        content="", usage_metadata={"input_tokens": 34, "output_tokens": 8, "total_tokens": 42}))
+    recorder.on_llm_new_token("", run_id=run_id, chunk=usage_only)
+    reply = AIMessage(content="answer", usage_metadata={"input_tokens": 34, "output_tokens": 8, "total_tokens": 42})
+    recorder.on_llm_end(LLMResult(generations=[[ChatGeneration(message=reply)]]), run_id=run_id)
+
+    [measured] = recorder.drain()
+    assert measured["prompt_duration"] == 1.0
+    assert measured["generation_duration"] == 2.0
+    assert measured["output_tokens_per_second"] == 4.0
+    assert measured["total_duration"] == 5.0
+
+
+def test_a_repeated_engine_timing_report_merges_instead_of_failing_the_turn():
+    model = brain._LocalChatOpenAI(model="m", api_key="x", base_url="http://127.0.0.1:1/v1")
+    done = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "timings": {"predicted_ms": 100.0, "predicted_per_second": 20.0}}
+    usage = {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+             "timings": {"predicted_ms": 101.0, "predicted_per_second": 19.8}}
+    merged = (model._convert_chunk_to_generation_chunk(done, AIMessageChunk, {})
+              + model._convert_chunk_to_generation_chunk(usage, AIMessageChunk, {}))
+    assert merged.message.additional_kwargs[brain.ENGINE_TIMING][-1]["output_tokens_per_second"] == 19.8
+
+
+def test_finish_chunks_are_not_tokens_but_empty_reasoning_chunks_are(monkeypatch):
+    # LangChain drops reasoning_content, so a thinking model's reasoning streams as empty chunks:
+    # those are decoding. The empty finish chunk that ends the stream is not.
+    ticks = iter([10.0, 11.0, 12.0, 13.0, 20.0])
+    monkeypatch.setattr(brain.time, "perf_counter", lambda: next(ticks))
+    recorder, run_id = _LocalPerformanceRecorder(), uuid.uuid4()
+    recorder.on_chat_model_start({}, [[SystemMessage("You are Aura.")]], run_id=run_id)
+    recorder.on_llm_new_token("", run_id=run_id, chunk=ChatGenerationChunk(message=AIMessageChunk(content="")))
+    recorder.on_llm_new_token("a", run_id=run_id)
+    recorder.on_llm_new_token("b", run_id=run_id)
+    recorder.on_llm_new_token("", run_id=run_id, chunk=ChatGenerationChunk(
+        message=AIMessageChunk(content=""), generation_info={"finish_reason": "stop"}))
+    reply = AIMessage(content="ab", usage_metadata={"input_tokens": 10, "output_tokens": 30, "total_tokens": 40})
+    recorder.on_llm_end(LLMResult(generations=[[ChatGeneration(message=reply)]]), run_id=run_id)
+
+    [measured] = recorder.drain()
+    assert measured["prompt_duration"] == 1.0
+    assert measured["output_tokens_per_second"] == 15.0  # 30 tokens from 11 to 13
+
+
+def test_an_engine_duration_without_a_rate_gives_the_rate_and_blocks_dont_erase_each_other(monkeypatch):
+    assert brain._engine_timing({"usage": {"prompt_eval_duration": 0.25, "completion_tokens": 8},
+                                 "timings": {"predicted_ms": 2000.0}}) == {
+        "prompt_duration": 0.25, "generation_duration": 2.0}
+    ticks = iter([10.0, 10.5, 11.0, 11.5])
+    monkeypatch.setattr(brain.time, "perf_counter", lambda: next(ticks))
+    recorder, run_id = _LocalPerformanceRecorder(), uuid.uuid4()
+    recorder.on_chat_model_start({}, [[SystemMessage("You are Aura.")]], run_id=run_id)
+    recorder.on_llm_new_token("a", run_id=run_id)
+    recorder.on_llm_new_token("b", run_id=run_id)
+    reply = AIMessage(content="ab", usage_metadata={"input_tokens": 10, "output_tokens": 8, "total_tokens": 18},
+                      additional_kwargs={brain.ENGINE_TIMING: [{"generation_duration": 2.0}]})
+    recorder.on_llm_end(LLMResult(generations=[[ChatGeneration(message=reply)]]), run_id=run_id)
+
+    [measured] = recorder.drain()
+    assert measured["output_tokens_per_second"] == 4.0
+    assert brain.ENGINE_TIMING not in reply.additional_kwargs  # not kept in the saved conversation

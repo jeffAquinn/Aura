@@ -344,58 +344,130 @@ def relevant_turn_tools(tools: Sequence[Any], text: str, developer: str | None =
     return [tool for tool in tools if tool.name in chosen]
 
 
-class _LocalPerformanceRecorder(BaseCallbackHandler):
-    """Capture one local LLM call's real wall time and reported token counts.
+def _positive(values: dict[str, Any], name: str, scale: float = 1.0) -> float | None:
+    """A positive number an engine reported (``scale`` converts its unit), or None."""
+    try:
+        number = float(values.get(name))
+    except (TypeError, ValueError):
+        return None
+    return number * scale if number > 0 else None
 
-    Aura uses Ollama's OpenAI-compatible endpoint for tool-calling. That endpoint reports exact
-    token usage but, unlike Ollama's native ``--verbose`` endpoint, does not include its internal
-    nanosecond duration fields. Measuring the request and its token stream here keeps the app
-    honest about what it can observe without issuing a second inference request.
+
+def _llamacpp_timing(timings: dict[str, Any]) -> dict[str, float | None]:
+    """llama-server's own ``timings`` (tools/server/README.md): milliseconds and rates it measured
+    around prompt evaluation and decoding. ``predicted_per_second`` is the decode rate llama.cpp
+    reports; ``prompt_per_second`` covers only the tokens it evaluated (not those reused from cache)."""
+    return {
+        "prompt_duration": _positive(timings, "prompt_ms", 0.001),
+        "prompt_tokens_per_second": _positive(timings, "prompt_per_second"),
+        "generation_duration": _positive(timings, "predicted_ms", 0.001),
+        "output_tokens_per_second": _positive(timings, "predicted_per_second"),
+    }
+
+
+def _omlx_timing(usage: dict[str, Any]) -> dict[str, float | None]:
+    """oMLX's extended fields in its final chunk's ``usage``."""
+    total, ttft = _positive(usage, "total_time"), _positive(usage, "time_to_first_token")
+    found = {"total_duration": total, "prompt_duration": _positive(usage, "prompt_eval_duration")}
+    # oMLX defines TTFT as time from request receipt to the first generated token and total_time
+    # as the complete serving interval. Some releases have returned the request interval again
+    # as generation_duration; total_time - TTFT is the stable decode-only interval and matches
+    # the server's own completion log. Fall back to generation_duration for older responses.
+    output_tokens = _positive(usage, "completion_tokens")
+    if total and ttft and total > ttft and output_tokens:
+        found["generation_duration"] = total - ttft
+        found["output_tokens_per_second"] = output_tokens / (total - ttft)
+    else:
+        found["generation_duration"] = _positive(usage, "generation_duration")
+        found["output_tokens_per_second"] = _positive(usage, "generation_tokens_per_second")
+    return found
+
+
+def _engine_timing(chunk: dict[str, Any]) -> dict[str, float]:
+    """What a local engine reported about its own call, in the performance recorder's units: the
+    ``timings`` object llama-server adds to its last chunk, or the fields oMLX adds to ``usage``.
+    MLX-LM and Ollama's OpenAI-compatible route report token counts only, so this is empty for them."""
+    found: dict[str, float] = {}
+    for source, read in (("usage", _omlx_timing), ("timings", _llamacpp_timing)):
+        if isinstance(chunk.get(source), dict):
+            found |= {key: value for key, value in read(chunk[source]).items() if value is not None}
+    return found
+
+
+@dataclass
+class _Run:
+    """One model call the recorder is timing."""
+
+    started: float
+    kind: str
+    first_token: float | None = None
+    last_token: float | None = None
+    chunks: int = 0
+
+
+class _LocalPerformanceRecorder(BaseCallbackHandler):
+    """Measure one local LLM call the way its engine's own documentation does.
+
+    Each engine is read through the route Aura actually uses (the OpenAI-compatible one):
+
+    - llama.cpp: the ``timings`` object llama-server attaches to its last streamed chunk.
+    - oMLX: the timing fields it adds to the final chunk's ``usage``.
+    - MLX-LM: its server reports token counts only, so the rate is measured here with
+      ``mlx_lm.generate``'s own formula: tokens over the time from the first token to the last.
+    - Ollama: the OpenAI-compatible endpoint has no ``eval_duration`` (only the native API does),
+      so the same stream measurement stands in for ``eval_count / eval_duration``.
+
+    ``_LocalChatOpenAI`` turns whatever the engine reported into ``ENGINE_TIMING`` on the reply,
+    so the method follows the model that answered: switching models needs nothing here. Any field
+    the engine didn't report falls back to the stream measurement.
     """
 
     run_inline = True
 
     def __init__(self) -> None:
-        self._starts: dict[uuid.UUID, float] = {}
-        self._first_tokens: dict[uuid.UUID, float] = {}
-        self._chunks: dict[uuid.UUID, int] = {}
-        self._kinds: dict[uuid.UUID, str] = {}
+        self._runs: dict[uuid.UUID, _Run] = {}
         self._finished: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 
     def on_chat_model_start(self, serialized: dict, messages: list, *, run_id: uuid.UUID, **kwargs: Any) -> None:
         # Aura's own calls start with its system prompt; the memory summarizer's don't.
         first = messages[0][0] if messages and messages[0] else None
-        with self._lock:
-            self._kinds[run_id] = "agent" if isinstance(first, SystemMessage) else "summary"
-        self._start(run_id)
+        self._start(run_id, "agent" if isinstance(first, SystemMessage) else "summary")
 
     def on_llm_start(self, serialized: dict, prompts: list[str], *, run_id: uuid.UUID, **kwargs: Any) -> None:
-        self._start(run_id)
+        self._start(run_id, "agent")
 
-    def _start(self, run_id: uuid.UUID) -> None:
+    def _start(self, run_id: uuid.UUID, kind: str) -> None:
+        now = time.perf_counter()
         with self._lock:
-            self._starts.setdefault(run_id, time.perf_counter())
+            self._runs.setdefault(run_id, _Run(now, kind))
 
-    def on_llm_new_token(self, token: str, *, run_id: uuid.UUID, **kwargs: Any) -> None:
+    def on_llm_new_token(self, token: str, *, run_id: uuid.UUID, chunk: Any = None, **kwargs: Any) -> None:
+        if not token and chunk is not None:
+            # The finish and usage chunks that end a stream are not generated tokens. An empty chunk
+            # otherwise may be reasoning (LangChain drops ``reasoning_content``), which is decoding.
+            message = getattr(chunk, "message", None)
+            ending = (getattr(message, "usage_metadata", None)
+                      or (getattr(chunk, "generation_info", None) or {}).get("finish_reason"))
+            if ending and not getattr(message, "tool_call_chunks", None):
+                return
+        now = time.perf_counter()
         with self._lock:
-            if run_id in self._starts:
-                self._first_tokens.setdefault(run_id, time.perf_counter())
-                self._chunks[run_id] = self._chunks.get(run_id, 0) + 1
+            run = self._runs.get(run_id)
+            if run is not None:
+                if run.first_token is None:
+                    run.first_token = now
+                run.last_token = now
+                run.chunks += 1
 
     def on_llm_error(self, error: BaseException, *, run_id: uuid.UUID, **kwargs: Any) -> None:
         with self._lock:
-            self._starts.pop(run_id, None)
-            self._first_tokens.pop(run_id, None)
-            self._chunks.pop(run_id, None)
+            self._runs.pop(run_id, None)
 
     def on_llm_end(self, response: LLMResult, *, run_id: uuid.UUID, **kwargs: Any) -> None:
         with self._lock:
-            started = self._starts.pop(run_id, None)
-            first_token = self._first_tokens.pop(run_id, None)
-            chunks = self._chunks.pop(run_id, 0)
-            kind = self._kinds.pop(run_id, "agent")
-        if started is None or not response.generations or not response.generations[0]:
+            run = self._runs.pop(run_id, None)
+        if run is None or not response.generations or not response.generations[0]:
             return
         message = response.generations[0][0].message
         usage = getattr(message, "usage_metadata", None) or {}
@@ -403,57 +475,34 @@ class _LocalPerformanceRecorder(BaseCallbackHandler):
         if not isinstance(prompt_tokens, int) or not isinstance(output_tokens, int) or output_tokens <= 0:
             return
         finished = time.perf_counter()
-        # oMLX's final streaming usage chunk carries engine timings. LangChain preserves the raw
-        # usage object in LLMResult.llm_output, while message.usage_metadata intentionally keeps
-        # only portable token counts. Prefer the engine's decode rate whenever it is present.
-        raw_usage = message.additional_kwargs.get("_aura_omlx_usage")
-        if not isinstance(raw_usage, dict):
-            raw_usage = response.llm_output.get("token_usage") if isinstance(response.llm_output, dict) else None
-        raw_usage = raw_usage if isinstance(raw_usage, dict) else {}
-
-        def positive_number(name: str) -> float | None:
-            value = raw_usage.get(name)
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                return None
-            return number if number > 0 else None
-
-        server_generation_seconds = positive_number("generation_duration")
-        server_generation_rate = positive_number("generation_tokens_per_second")
-        server_prompt_seconds = positive_number("prompt_eval_duration")
-        server_total_seconds = positive_number("total_time")
-        server_ttft_seconds = positive_number("time_to_first_token")
-        # The first generated token arrives after prompt evaluation. This is the closest
-        # observable equivalent of Ollama's native eval rate on the OpenAI-compatible route.
-        # With fewer than two chunks (a reply that arrived at once, often a tool call alone) there is
-        # no generation window to see: the rate is over the whole call, never over a near-zero gap.
-        streamed = first_token is not None and chunks >= 2
-        first_token = first_token if streamed else started
-        prefill_seconds = server_prompt_seconds or max(0.0, first_token - started)
-        # oMLX defines TTFT as time from request receipt to the first generated token and total_time
-        # as the complete serving interval. Some releases have returned the request interval again
-        # as generation_duration; total_time - TTFT is the stable decode-only interval and matches
-        # the server's own completion log. Fall back to generation_duration for older responses.
-        decode_tail = ((server_total_seconds - server_ttft_seconds)
-                       if server_total_seconds is not None and server_ttft_seconds is not None else None)
-        if decode_tail is not None and decode_tail > 0:
-            generation_seconds = decode_tail
-            generation_rate = output_tokens / generation_seconds
+        # The stream as Aura saw it. With fewer than two generated chunks (a reply that arrived at
+        # once, often a tool call alone) there is no generation window: the rate is over the whole
+        # call, never over a near-zero gap.
+        if run.chunks >= 2 and run.first_token is not None and run.last_token > run.first_token:
+            prefill, generation = run.first_token - run.started, run.last_token - run.first_token
         else:
-            generation_seconds = server_generation_seconds or max(0.001, finished - first_token)
-            generation_rate = server_generation_rate or output_tokens / generation_seconds
+            prefill, generation = 0.0, max(0.001, finished - run.started)
+        measured: dict[str, float] = {
+            "total_duration": max(0.0, finished - run.started),
+            "prompt_duration": prefill,
+            "generation_duration": generation,
+            "output_tokens_per_second": output_tokens / generation,
+        }
+        # Read once and removed: the saved conversation keeps no engine bookkeeping.
+        reports = getattr(message, "additional_kwargs", {}).pop(ENGINE_TIMING, None)
+        engine = reports[-1] if isinstance(reports, list) and reports and isinstance(reports[-1], dict) else {}
+        if not engine and isinstance(response.llm_output, dict):
+            # A reply that wasn't streamed: only oMLX's usage fields reach llm_output.
+            raw = response.llm_output.get("token_usage")
+            engine = _engine_timing({"usage": raw}) if isinstance(raw, dict) else {}
+        measured |= engine
+        if "generation_duration" in engine and "output_tokens_per_second" not in engine:
+            measured["output_tokens_per_second"] = output_tokens / engine["generation_duration"]
+        # llama.cpp's own prompt rate covers the tokens it evaluated, not those reused from its cache.
+        measured.setdefault("prompt_tokens_per_second", prompt_tokens / max(0.001, measured["prompt_duration"]))
         with self._lock:
-            self._finished.append({
-                "kind": kind,
-                "total_duration": server_total_seconds or max(0.0, finished - started),
-                "prompt_duration": prefill_seconds,
-                "prompt_tokens": prompt_tokens,
-                "prompt_tokens_per_second": prompt_tokens / max(0.001, prefill_seconds),
-                "generation_duration": generation_seconds,
-                "output_tokens": output_tokens,
-                "output_tokens_per_second": generation_rate,
-            })
+            self._finished.append({"kind": run.kind, "prompt_tokens": prompt_tokens,
+                                   "output_tokens": output_tokens, **measured})
 
     def drain(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -469,21 +518,25 @@ def engine_name(choice: ModelChoice) -> str:
     return f"{choice.model} ({ENGINE_PLACES.get(choice.provider, choice.provider)})"
 
 
-class _OmlxChatOpenAI(ChatOpenAI):
-    """Keep oMLX's extended usage fields through LangChain's streaming chunk merge.
+ENGINE_TIMING = "_aura_engine_timing"
 
-    LangChain intentionally normalizes message usage to portable token counts and the streaming
-    ``LLMResult`` has no ``llm_output``. oMLX's timing fields are still present in the final SSE
-    chunk, so retain that private provider extension on the merged message for the performance
-    recorder to consume.
+
+class _LocalChatOpenAI(ChatOpenAI):
+    """Keep a local engine's own timing report through LangChain's streaming chunk merge.
+
+    LangChain normalizes message usage to portable token counts and drops a chunk's other keys,
+    and a streamed ``LLMResult`` has no ``llm_output``. The engine's report (see ``_engine_timing``)
+    arrives on one chunk only (llama.cpp repeats it per chunk only when asked to with
+    ``timings_per_token``, which Aura never sends). It is kept as a one-item list so that, if an
+    engine ever repeats it, LangChain's merge appends the copies (the recorder reads the last)
+    instead of failing the turn on two different numbers under one key.
     """
 
     def _convert_chunk_to_generation_chunk(self, chunk: dict, default_chunk_class: type,
                                            base_generation_info: dict | None):
-        raw_usage = chunk.get("usage") if isinstance(chunk, dict) else None
         generated = super()._convert_chunk_to_generation_chunk(chunk, default_chunk_class, base_generation_info)
-        if generated is not None and isinstance(raw_usage, dict) and raw_usage:
-            generated.message.additional_kwargs["_aura_omlx_usage"] = raw_usage
+        if generated is not None and isinstance(chunk, dict) and (timing := _engine_timing(chunk)):
+            generated.message.additional_kwargs[ENGINE_TIMING] = [timing]
         return generated
 
 
@@ -507,8 +560,7 @@ def build_model(settings: Settings, choice: ModelChoice | None = None, api_key: 
     llama = choice.provider == "llamacpp"
     mlx = choice.provider == "mlx"
     omlx = choice.provider == "omlx"
-    chat_model = _OmlxChatOpenAI if omlx else ChatOpenAI
-    return chat_model(
+    return _LocalChatOpenAI(
         base_url=(f"{llamacpp_root(settings)}/v1" if llama else f"{mlx_root(settings)}/v1" if mlx else f"{omlx_root(settings)}/v1" if omlx else settings.base_url),
         api_key=LLAMA_API_KEY if llama else "mlx" if mlx else "omlx" if omlx else settings.api_key,
         model=choice.model,
