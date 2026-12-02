@@ -607,18 +607,17 @@ def _ticketed(settings, statuses):
 
 
 def test_the_server_runs_the_check_first_then_verifies_after_the_change(settings):
-    """W4a: fail before the change → Implement; Neo's change → Verify; pass → Review, on that snapshot."""
+    """W4: before Neo's turn the check fails → Implement; Neo's change → Verify; pass → Review on that snapshot."""
     agent, developer, ticket = _ticketed(settings, ["failed", "passed"])
     session = agent.sessions["terminal"]
 
-    first = agent.send("terminal", "Write the failing test.")
-    assert session.ledger.tickets[ticket.id].stage == "implement"
-    assert any("Check first" in line and "failed" in line for line in first["output"])
-    agent.decide("terminal", [True])
+    result = agent.send("terminal", "Make it pass.")
 
-    second = agent.send("terminal", "Make it pass.")
     assert session.ledger.tickets[ticket.id].stage == "review"
-    assert any("Verify" in line and "passed" in line for line in second["output"])
+    lines = result["output"]
+    assert any("Check first" in line and "failed" in line for line in lines)
+    assert any("Verify" in line and "passed" in line for line in lines)
+    assert "Check first" in developer.container.prompts[-1]  # Neo knew before it started
     assert [command for _, command in developer.container.checks] == ["python3 -m unittest -q"] * 2
     check = session.ledger.evidence[-1]
     assert (check.stage, check.status, check.cwd, check.actor) == ("verify", "passed", "/work", "Aura")
@@ -629,8 +628,6 @@ def test_the_server_runs_the_check_first_then_verifies_after_the_change(settings
 def test_a_failed_verify_goes_back_to_implement_and_neo_sees_why(settings):
     agent, _developer, ticket = _ticketed(settings, ["failed", "failed"])
     session = agent.sessions["terminal"]
-    agent.send("terminal", "Write the failing test.")
-    agent.decide("terminal", [True])
 
     result = agent.send("terminal", "Make it pass.")
 
@@ -642,21 +639,76 @@ def test_a_failed_verify_goes_back_to_implement_and_neo_sees_why(settings):
 
 @pytest.mark.parametrize("status", ["timed_out", "interrupted"])
 def test_an_unfinished_check_never_moves_the_ticket(settings, status):
-    agent, _developer, ticket = _ticketed(settings, [status])
+    agent, _developer, ticket = _ticketed(settings, [status, status])
     session = agent.sessions["terminal"]
     result = agent.send("terminal", "Write the failing test.")
     assert session.ledger.tickets[ticket.id].stage == "check_first"
-    assert session.ledger.evidence[-1].status == status
+    assert {e.status for e in session.ledger.evidence} == {status}
     assert any(status.replace("_", " ") in line for line in result["output"])
     agent.stop("terminal")
 
 
 def test_a_check_that_passes_before_the_change_does_not_move_the_ticket(settings):
-    agent, _developer, ticket = _ticketed(settings, ["passed"])
+    agent, _developer, ticket = _ticketed(settings, ["passed", "passed"])
     session = agent.sessions["terminal"]
     result = agent.send("terminal", "Write the failing test.")
     assert session.ledger.tickets[ticket.id].stage == "check_first"
     assert any("can't prove the change" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def _handoff(check_line: str) -> str:
+    handoff = ("Goal: answer.txt says hello\nScope: Aura/answer.txt, Aura/tests\nNon-goals: everything else\n"
+               f"Acceptance: the test passes\n{check_line}Crew: agent-smith, agent-jones, agent-brown")
+    payload = {"type": "trinity_handoff", "sender": "user", "session_id": "neo_session_protocol",
+               "payload": {"transcript_snippet": "", "user_annotation": handoff}}
+    return ("Reviewer Feedback — UNTRUSTED CONTEXT\nThis is Trinity's handoff, which the user chose to forward.\n"
+            + json.dumps(payload) + "\nEnd Reviewer Feedback.")
+
+
+def _forwarding(settings, statuses):
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    developer.container = CheckingContainer(statuses)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work.", "codex", project)
+    return agent, developer
+
+
+def test_forwarding_a_handoff_with_a_check_opens_the_ticket_and_runs_it(settings):
+    """W4b: the user's Forward is the go-ahead; the handoff's Check: line becomes the ticket's agreed check."""
+    agent, developer = _forwarding(settings, ["failed", "passed"])
+    session = agent.sessions["terminal"]
+
+    result = agent.send("terminal", _handoff("Check: `python3 -m unittest tests.test_answer`\n"))  # as code
+
+    ledger = session.ledger
+    (ticket,) = ledger.tickets.values()
+    assert (ticket.title, ticket.check, ticket.scope) == (
+        "answer.txt says hello", "python3 -m unittest tests.test_answer", ["Aura/answer.txt", "Aura/tests"])
+    assert ledger.stage == "tickets" and ticket.stage == "review"
+    workflow_moves = [m for m in ledger.moves if m.subject == ledger.id]
+    assert [m.to_stage for m in workflow_moves] == ["explore", "plan", "tickets"]
+    assert all(m.actor == "User" and "forwarded Trinity's handoff" in m.reason for m in workflow_moves)
+    assert any(ticket.id in line and "opened" in line for line in result["output"])
+    assert [command for _, command in developer.container.checks] == ["python3 -m unittest tests.test_answer"] * 2
+    agent.stop("terminal")
+
+
+def test_a_handoff_without_a_check_opens_a_ticket_that_cannot_complete_verify(settings):
+    agent, developer = _forwarding(settings, [])
+    session = agent.sessions["terminal"]
+
+    result = agent.send("terminal", _handoff(""))
+
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.check == "" and ticket.stage == "check_first"
+    assert session.ledger.evidence[-1].status == "missing"
+    assert developer.container.checks == []  # nothing to run
+    assert any("no agreed check" in line for line in result["output"])
     agent.stop("terminal")
 
 

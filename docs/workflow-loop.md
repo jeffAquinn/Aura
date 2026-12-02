@@ -59,3 +59,23 @@ evidence that allowed each move. Only the moves the contract permits are accepte
   as a `workflow_ticket`, `workflow_move` or `workflow_evidence` event. The session summary gets a
   Workflow section listing the stage, the tickets, and each ticket's latest evidence.
 - **Failures.** A failure to write the log never stops the record.
+
+## The Verify gate (W4)
+
+- **Tickets.** Forwarding Trinity's handoff opens a ticket: its Goal is the title, its Scope the
+  scope, and its `Check:` line the agreed check. The Forward is the recorded reason for Intake,
+  Explore and Plan.
+- **Who runs the check.** Aura's server runs the agreed check itself, in its own container: Neo's
+  image, no engine, no credentials, no network, and the workspace mounted read-only. Only that run
+  is evidence. Neo can't write it.
+- **Check first.** Before Neo's turn, the check must fail on the unchanged workspace. The ticket
+  then moves to Implement. A check that already passes can't prove the change, so the ticket stays
+  put.
+- **Verify.** After a turn that changed files, the check runs again.
+  - A pass moves the ticket to Review on that exact snapshot.
+  - A failure sends it back to Implement, and Neo's next turn gets the end of the output.
+  - A timeout or a Stop moves nothing.
+- **No check.** A handoff without `Check:` opens a ticket whose check is recorded as `missing`.
+  That ticket can't complete Verify.
+
+Design and Aura's review: `Aura/docs/specs/w4-verify-gate-design.md` in Aura_Vault.

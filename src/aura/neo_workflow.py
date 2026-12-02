@@ -191,14 +191,32 @@ class WorkflowLedger:
         with self._lock:
             if self.stage not in ("plan", "tickets"):
                 raise WorkflowError("Tickets are planned in the Plan stage.")
-            if not title.strip() or not check.strip():
-                raise WorkflowError("A ticket needs a title and an agreed check.")
+            if not title.strip():
+                raise WorkflowError("A ticket needs a title.")
+            # A ticket may open without an agreed check (a handoff with no Check: line). Its check is
+            # then recorded as "missing", and Verify can never complete (A1).
             ticket = Ticket(f"T-{uuid.uuid4().hex[:6]}", title.strip()[:200], check.strip()[:1_000], list(scope or []))
             self.tickets[ticket.id] = ticket
             move = Move(ticket.id, "", "check_first", "ticket planned", "Trinity", at=_now())
             self.moves.append(move)
             self._save()
             self._announce(("workflow_ticket", ticket), ("workflow_move", move))
+            return ticket
+
+    def accept_handoff(self, title: str, check: str, scope: list[str]) -> Ticket:
+        """The user forwarded Trinity's handoff (W4b): open its ticket. The Forward is the recorded
+        reason for Intake, Explore and Plan (the handoff names the goal, scope, non-goals and
+        acceptance, and the user pressed Forward), so the workflow moves to its tickets."""
+        reason = "the user forwarded Trinity's handoff (goal, scope, non-goals and acceptance)"
+        with self._lock:
+            for frm, to in (("intake", "explore"), ("explore", "plan")):
+                if self.stage == frm:
+                    self.advance(to, reason, USER)
+            if self.stage not in ("plan", "tickets"):
+                raise WorkflowError("This workflow is past its tickets; start a new session for new work.")
+            ticket = self.open_ticket(title, check, scope)
+            if self.stage == "plan":
+                self.advance("tickets", reason, USER)
             return ticket
 
     def record(self, ticket_id: str, kind: str, status: str, snapshot: str, *, command: str = "", cwd: str = "",

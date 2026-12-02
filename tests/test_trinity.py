@@ -100,3 +100,9 @@ def test_a_live_neo_session_makes_chatview_trinity_and_stop_brings_aura_back(set
     assert client.post("/v1/hol/terminals/term-1/stop", json={}, headers=AUTH).status_code == 200
     assert aura.trinity is False
     assert client.get("/v1/persona", headers=AUTH).json()["name"] == "Aura"
+
+
+def test_trinitys_handoff_asks_for_the_check_the_server_runs():
+    """W4b: the Check: line becomes the ticket's agreed check."""
+    assert "  Check: one shell command, run in /work" in TRINITY_GUIDANCE
+    assert "only that run counts as evidence" in TRINITY_GUIDANCE

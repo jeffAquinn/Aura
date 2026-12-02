@@ -175,3 +175,34 @@ def test_a_failing_listener_never_stops_the_record(tmp_path):
     ledger = WorkflowLedger(tmp_path / "workflow.json", "h-1", listener=broken)
     ledger.advance("explore", "outcome confirmed", "Trinity")
     assert json.loads((tmp_path / "workflow.json").read_text())["stage"] == "explore"
+
+
+def test_a_forwarded_handoff_records_why_each_earlier_stage_counts_as_done(tmp_path):
+    """W4b (design 3b, Aura's Q2): the user's Forward is the recorded reason for Intake, Explore and Plan."""
+    ledger = WorkflowLedger(tmp_path / "workflow.json", "h-1")
+    first = ledger.accept_handoff("say hello", "python3 -m unittest", ["Aura/answer.txt"])
+    second = ledger.accept_handoff("say goodbye", "", [])  # a later handoff adds a ticket
+    assert ledger.stage == "tickets" and first.check == "python3 -m unittest" and second.check == ""
+    assert [m.to_stage for m in ledger.moves if m.subject == "h-1"] == ["explore", "plan", "tickets"]
+    assert all(m.actor == USER for m in ledger.moves if m.subject == "h-1")
+
+
+def test_a_handoff_after_ship_is_refused(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    ledger.move(ticket.id, "cancelled", "dropped", "Trinity")
+    ledger.open_ticket("another", "true")
+    for t in list(ledger.tickets.values())[1:]:
+        through_verify(ledger, t)
+        review(ledger, t, {"Agent Smith": "PASS", "Agent Jones": "PASS", "Agent Brown": "PASS"})
+        ledger.move(t.id, "passed", "ok", "Trinity")
+    ledger.advance("ship", "every ticket passed", "Trinity")
+    with pytest.raises(WorkflowError, match="past its tickets"):
+        ledger.accept_handoff("late", "true", [])
+
+
+def test_a_ticket_without_a_check_can_never_pass_verify(tmp_path):
+    ledger = WorkflowLedger(tmp_path / "workflow.json", "h-1")
+    ticket = ledger.accept_handoff("say hello", "", [])
+    ledger.record(ticket.id, "check", "missing", "S0")
+    with pytest.raises(WorkflowError):
+        ledger.move(ticket.id, "implement", "no check", "Neo")

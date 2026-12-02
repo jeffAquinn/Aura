@@ -40,6 +40,7 @@ MAX_FILES = 10_000
 MAX_BYTES = 512 * 1024 * 1024
 MAX_TRANSCRIPT = 24_000
 MAX_MESSAGE = 8_000
+HANDOFF_FIELDS = frozenset({"goal", "scope", "non-goals", "acceptance", "check", "crew"})  # Trinity's handoff lines
 SESSIONS_FOLDER = "hol-sessions"  # under Aura's data folder; one folder per Neo session
 RECORD = "session.json"
 # Where the app stages Neo intake (NeoIntake.folderComponent); the only mountable source.
@@ -160,8 +161,15 @@ class HolAgent:
                                                  expected_session=session.skill)
             # Forwarded context reaches Neo as the server's source-labelled evidence, never as the
             # client's own framing.
+            opened: list[str] = []
             if reviewer and session.neo.last_envelope is not None:
-                message = session.neo.last_envelope.as_evidence()
+                envelope = session.neo.last_envelope
+                message = envelope.as_evidence()
+                if envelope.kind == "handoff":
+                    opened = self._open_handoff_ticket(session, envelope.feedback_summary)
+            if opened:
+                session.transcript.append(("Aura", opened[0]))
+            opened += self._check_ticket(session, changed=False, before_turn=True)  # Neo reads it in its prompt
             session.stop.clear()
             status: list[str] = []
             spoken: list[str] = []
@@ -230,7 +238,7 @@ class HolAgent:
                             message=message, handoff=self._forwarded_handoff(session) if reviewer else "",
                             answer=answer, crew=crew, verdicts=verdicts,
                             changes=[change.headline() for change in session.pending])
-            output = [*crew, f"{engine.label}: {answer}", *checked]
+            output = [*opened, *crew, f"{engine.label}: {answer}", *checked]
             if session.pending and engine.name == "claude":
                 missing = session.neo.missing_reviews(crew_start)
                 if missing:
@@ -276,43 +284,79 @@ class HolAgent:
         return next((ticket for ticket in session.ledger.tickets.values()
                      if ticket.stage in ("check_first", "implement", "verify")), None)
 
-    def _check_ticket(self, session: AgentSession, changed: bool) -> list[str]:
-        """After Neo's turn, run the active ticket's agreed check in its own container and move the
-        ticket by the result. Only this run is evidence (design 3a); Neo can't write it."""
-        ticket = self._active_ticket(session)
-        if ticket is None or session.ledger is None or (ticket.stage == "implement" and not changed):
+    def _open_handoff_ticket(self, session: AgentSession, handoff: str) -> list[str]:
+        """The user forwarded Trinity's handoff (W4b): its Goal, Scope and Check: lines open a ticket."""
+        if session.ledger is None:
             return []
+        fields: dict[str, str] = {}
+        for raw in handoff.splitlines():
+            key, sep, value = raw.strip().partition(":")
+            if sep and key.strip().lower() in HANDOFF_FIELDS and key.strip().lower() not in fields:
+                fields[key.strip().lower()] = value.strip()
+        title = fields.get("goal") or "Trinity's handoff"
+        scope = [part.strip() for part in fields.get("scope", "").split(",") if part.strip()]
+        try:
+            check = fields.get("check", "").strip().strip("`").strip()  # Trinity may write it as code
+            ticket = session.ledger.accept_handoff(title, check, scope)
+        except WorkflowError as error:
+            return [f"No ticket was opened: {error}"]
+        check = f"agreed check `{ticket.check}`" if ticket.check else "no agreed check (the handoff has no Check: line)"
+        return [f"Ticket {ticket.id} opened from Trinity's handoff: {ticket.title}, with {check}."]
+
+    def _check_ticket(self, session: AgentSession, changed: bool, before_turn: bool = False) -> list[str]:
+        """Run the active ticket's agreed check in its own container and move the ticket by the result.
+        Only this run is evidence (design 3a); Neo can't write it.
+
+        Before Neo's turn, a ticket in Check first is checked on the unchanged workspace. After the
+        turn, a ticket Neo changed files for is checked (Check first again, or Verify)."""
+        ticket = self._active_ticket(session)
         ledger = session.ledger
+        if ticket is None or ledger is None:
+            return []
+        if before_turn and ticket.stage != "check_first":
+            return []
+        if not before_turn and ticket.stage in ("check_first", "implement") and not changed:
+            return []
+        outcome = None
         try:
             if ticket.stage == "implement":
                 ledger.move(ticket.id, "verify", "Neo changed files", HOL_DIVER_LEAD)
             stage = ticket.stage
-            snapshot = workspace_snapshot(session.work)  # unreviewed changes included (A2)
-            outcome = self.developer.container.run_check(session.work, ticket.check, CHECK_TIMEOUT, session.stop)
-            ledger.record(ticket.id, "check", outcome.status, snapshot, command=ticket.check, cwd="/work",
-                          output=outcome.output, actor="Aura")
             heading = "Check first" if stage == "check_first" else "Verify"
-            said = f"{heading}: {ticket.id}'s check {outcome.status.replace('_', ' ')} (`{ticket.check}`)."
-            if stage == "check_first" and outcome.status == "failed":
-                ledger.move(ticket.id, "implement", "the check fails before the change", "Aura")
-                line = said + " The ticket moves to Implement."
-            elif stage == "check_first" and outcome.status == "passed":
-                line = (said + " It passes before any change, so it can't prove the change. Agree a check that "
-                        "fails now with Trinity.")
-            elif stage == "verify" and outcome.status == "passed":
-                ledger.move(ticket.id, "review", "the agreed check passed", "Aura", snapshot=snapshot)
-                line = said + " The ticket moves to Review."
-            elif stage == "verify" and outcome.status == "failed":
-                ledger.move(ticket.id, "implement", "the agreed check failed", "Aura")
-                line = said + " The ticket goes back to Implement."
+            snapshot = workspace_snapshot(session.work)  # unreviewed changes included (A2)
+            if not ticket.check:
+                ledger.record(ticket.id, "check", "missing", snapshot, actor="Aura")
+                line = (f"{heading}: {ticket.id} has no agreed check, so Verify can't complete. Ask Trinity for a "
+                        "handoff with a Check: line.")
             else:
-                line = said + " The ticket stays where it is; the check runs again after the next turn."
+                outcome = self.developer.container.run_check(session.work, ticket.check, CHECK_TIMEOUT, session.stop)
+                ledger.record(ticket.id, "check", outcome.status, snapshot, command=ticket.check, cwd="/work",
+                              output=outcome.output, actor="Aura")
+                line = self._after_check(ledger, ticket, stage, outcome.status, snapshot,
+                                         f"{heading}: {ticket.id}'s check {outcome.status.replace('_', ' ')} "
+                                         f"(`{ticket.check}`).")
         except WorkflowError as error:
             line = f"The workflow record refused a move for {ticket.id}: {error}"
-            outcome = None
         detail = self.masker.mask(outcome.output.strip()[-600:]) if outcome is not None and outcome.output else ""
         session.transcript.append(("Aura", line + (f"\nCheck output (end):\n{detail}" if detail else "")))
         return [line]
+
+    @staticmethod
+    def _after_check(ledger: WorkflowLedger, ticket: Ticket, stage: str, status: str, snapshot: str,
+                     said: str) -> str:
+        if stage == "check_first" and status == "failed":
+            ledger.move(ticket.id, "implement", "the check fails before the change", "Aura")
+            return said + " The ticket moves to Implement."
+        if stage == "check_first" and status == "passed":
+            return (said + " It passes before any change, so it can't prove the change. Agree a check that fails "
+                    "now with Trinity.")
+        if stage == "verify" and status == "passed":
+            ledger.move(ticket.id, "review", "the agreed check passed", "Aura", snapshot=snapshot)
+            return said + " The ticket moves to Review."
+        if stage == "verify" and status == "failed":
+            ledger.move(ticket.id, "implement", "the agreed check failed", "Aura")
+            return said + " The ticket goes back to Implement."
+        return said + " The ticket stays where it is; the check runs again after the next turn."
 
     def neo_state(self, terminal_id: str) -> dict:
         """Return the bounded role/task view without prompts, credentials, or workspace paths."""

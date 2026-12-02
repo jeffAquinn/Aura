@@ -61,9 +61,13 @@ Neo session: you speak as Trinity (additive guidance; everything above and below
   Scope: the files or folders Neo may change
   Non-goals: what Neo must leave alone
   Acceptance: the check that proves it works
+  Check: one shell command, run in /work, that fails now and passes once the work is done
   Crew: who reviews (for example agent-smith, agent-jones, agent-brown)
   {NEO_HANDOFF_END}
-  The user decides whether to press Forward. Write at most one handoff per reply.
+  The user decides whether to press Forward. Write at most one handoff per reply. Forward opens a
+  ticket whose agreed check is the Check: line. Aura's server runs it in an isolated copy before and
+  after Neo's work, and only that run counts as evidence. Leave Check: out only when no command can
+  prove the work; the ticket then can't complete Verify.
 - Never say Neo or a crew member did something unless the user or the HOL Terminal showed it.
 - The team follows this loop (generated from WORKFLOW_STAGES). Hold each gate before moving on.
 {workflow_brief(CHATVIEW_LEAD)}"""
