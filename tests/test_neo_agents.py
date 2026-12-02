@@ -273,3 +273,37 @@ def test_crew_reports_become_review_evidence_and_gaps_are_named():
     assert graph.review_evidence[-1]["reviewer"] == "Agent Smith"
     assert graph.review_evidence[-1]["verdict"] == "subagent_blocked"
     assert graph.missing_reviews(start) == ["Agent Jones", "Agent Brown"]
+
+
+# ── J2: the crew as Claude Code subagents with their personas and Aura's skills ───────────────
+
+def test_crew_skills_come_from_ports_or_manifests_and_only_when_approved(tmp_path):
+    from aura.neo_agents import crew_skill_files
+
+    port = tmp_path / "repo" / ".claude" / "skills" / "to-tickets"
+    port.mkdir(parents=True)
+    (port / "SKILL.md").write_text("---\nname: to-tickets\ndescription: Tickets.\n---\nPort body.")
+    registry = tmp_path / "registry"
+    (registry / "diff_scope_review").mkdir(parents=True)
+    (registry / "diff_scope_review" / "skill.toml").write_text(
+        'name = "diff_scope_review"\npurpose = "Check a diff against its scope."\n[inputs]\ndiff = "text"\n')
+    (registry / "diff_scope_review" / "skill.py").write_text(
+        '"""Review a bounded diff."""\nraise SystemExit("never imported")\n')
+
+    files = crew_skill_files(tmp_path / "repo", registry, {"to_tickets", "diff_scope_review"})
+    assert files["to-tickets"].endswith("Port body.")
+    assert "description: Check a diff against its scope." in files["diff-scope-review"]
+    assert "Review a bounded diff." in files["diff-scope-review"] and "Inputs it works from: diff." in files["diff-scope-review"]
+    assert crew_skill_files(tmp_path / "repo", registry, {"to_tickets"}).keys() == {"to-tickets"}
+
+
+def test_each_crew_member_gets_its_persona_and_preloads_its_own_skills():
+    from aura.neo_agents import crew_agents
+
+    root = Path(__file__).resolve().parents[1]
+    agents = crew_agents(root, {"diff-scope-review", "vault-integrity", "to-tickets", "wayfinder"})
+    assert agents["agent-smith"]["skills"] == ["diff-scope-review", "vault-integrity"]
+    assert agents["switch"]["skills"] == ["to-tickets", "wayfinder"]
+    assert "skills" not in agents["agent-brown"]  # Brown has no governed skills
+    assert "Your persona file" in agents["morpheus"]["prompt"] and "# Morpheus" in agents["morpheus"]["prompt"]
+    assert "_scratch/neo/agent-smith/" in agents["agent-smith"]["prompt"]

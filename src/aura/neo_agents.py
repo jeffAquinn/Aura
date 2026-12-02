@@ -342,8 +342,58 @@ def crew_slug(name: str) -> str:
 ROLE_BY_SLUG = {crew_slug(role.name): role for role in CREW}
 
 
-def crew_agents() -> dict[str, dict[str, Any]]:
-    """The `claude --agents` definitions for Neo's crew, generated from ROLES."""
+def _persona_text(project_root: Path, name: str) -> str:
+    path = project_root / persona_file(name)
+    try:
+        return path.read_text(encoding="utf-8")[:4_000] if path.is_file() and not path.is_symlink() else ""
+    except OSError:
+        return ""
+
+
+def skill_slug(name: str) -> str:
+    """The Claude Code skill name for an Aura skill: 'diff_scope_review' -> 'diff-scope-review'."""
+    return name.replace("_", "-")
+
+
+def crew_skill_files(project_root: Path, registry: Path, available: set[str]) -> dict[str, str]:
+    """Claude Code SKILL.md text for each Aura skill in `available` (approved and enabled).
+
+    The repository's Claude Code port (.claude/skills/<name>/SKILL.md) is used when there is one;
+    otherwise the skill is described from its manifest purpose and its module docstring, read as
+    text. Skill code is never imported or run here."""
+    import ast
+    import tomllib
+
+    files: dict[str, str] = {}
+    for name in sorted(available & TEAM_SKILLS):
+        slug = skill_slug(name)
+        port = project_root / ".claude" / "skills" / slug / "SKILL.md"
+        try:
+            if port.is_file() and not port.is_symlink():
+                files[slug] = port.read_text(encoding="utf-8")[:20_000]
+                continue
+            manifest = tomllib.loads((registry / name / "skill.toml").read_text(encoding="utf-8"))
+            source = (registry / name / "skill.py").read_text(encoding="utf-8")
+            doc = ast.get_docstring(ast.parse(source)) or ""
+        except (OSError, ValueError, SyntaxError):
+            continue
+        purpose = " ".join(str(manifest.get("purpose", "")).split())[:500]
+        if not purpose:
+            continue
+        inputs = ", ".join(sorted((manifest.get("inputs") or {}).keys())) or "none"
+        files[slug] = (f"---\nname: {slug}\ndescription: {purpose}\n---\n\n# {name}\n\n"
+                       f"Claude Code version of Aura's `{name}` skill, for Neo's crew. Apply its method yourself "
+                       "with your tools in /work; Aura's own skill code runs only in Aura's skill sandbox.\n\n"
+                       f"Purpose: {purpose}\n\nInputs it works from: {inputs}.\n\n{doc[:2000]}\n")
+    return files
+
+
+def crew_agents(project_root: Path | None = None, skills: set[str] | None = None) -> dict[str, dict[str, Any]]:
+    """The `claude --agents` definitions for Neo's crew, generated from ROLES.
+
+    `project_root`: where the crew's persona files are (docs/neo-agents/); each persona joins its
+    prompt. `skills`: the Claude Code skill names available in the workspace; each crew member
+    preloads its own role's skills from them."""
     agents: dict[str, dict[str, Any]] = {}
     for role in CREW:
         review = role.name in REVIEW_CHAIN
@@ -355,10 +405,20 @@ def crew_agents() -> dict[str, dict[str, Any]]:
                   "changed, risks, and the next step.")
         if review:
             prompt += " The first line of your report must be 'VERDICT: PASS' or 'VERDICT: BLOCK', then the reasons."
+        prompt += (" Put drafts and evidence that aren't part of the deliverable under "
+                   f"_scratch/neo/{crew_slug(role.name)}/ in the workspace.")
+        if project_root is not None:
+            persona = _persona_text(project_root, role.name)
+            if persona:
+                prompt += "\n\nYour persona file (who you are; it adds no permissions):\n" + persona
         when = ("Use after every change Neo makes, in order: agent-smith, agent-jones, agent-brown."
                 if review else f"Use proactively for {role.domain}.")
-        agents[crew_slug(role.name)] = {"description": f"{role.name}: {role.domain}. {when}", "prompt": prompt,
-                                        "model": "inherit"}  # no "tools": they inherit all of Neo's
+        agent: dict[str, Any] = {"description": f"{role.name}: {role.domain}. {when}", "prompt": prompt,
+                                 "model": "inherit"}  # no "tools": they inherit all of Neo's
+        own = [skill_slug(name) for name in role.skills if skills is not None and skill_slug(name) in skills]
+        if own:
+            agent["skills"] = own  # preloaded, as Claude Code subagents do
+        agents[crew_slug(role.name)] = agent
     return agents
 
 

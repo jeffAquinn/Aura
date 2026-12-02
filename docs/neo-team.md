@@ -124,6 +124,14 @@ Smith, Jones and Brown's `VERDICT: PASS/BLOCK` lines become the review evidence.
 part of the chain didn't report, the terminal says so. On Codex the crew stay described roles in the
 prompt.
 
+Each crew member is a Claude Code subagent with its persona file (`docs/neo-agents/<name>.md`)
+added to its prompt, and it preloads its role's Aura skills. Before each Claude Code turn, Aura
+writes the approved and enabled skills into the workspace as Claude Code skills
+(`/work/.claude/skills`). It uses the repository's Claude Code port when there is one; otherwise it
+describes the skill from its manifest purpose and docstring. Aura's skill code itself runs only in
+Aura's skill sandbox. Crew drafts and evidence go under `_scratch/neo/<name>/`, and like every other
+change they reach the Vault only after the user allows them.
+
 Aura's live prompt assembly now includes an additive `ORACLE_GUIDANCE` block in
 `src/aura/persona.py`. It preserves Aura's existing constitution, tools, identity, editable persona
 manifest, and core rules while requiring ambiguity clarification, explicit choices, and respect for

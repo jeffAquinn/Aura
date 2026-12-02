@@ -499,3 +499,37 @@ def test_a_forwarded_trinity_handoff_passes_smith_and_jones_and_reaches_neo(sett
     reviews = {row["reviewer"]: row["verdict"] for row in agent.neo_state("terminal")["review_chain"]}
     assert reviews["Agent Smith"] == "security_pass" and reviews["Agent Jones"] == "approval_pass"
     agent.stop("terminal")
+
+
+def test_neo_turn_installs_only_approved_aura_skills_and_never_collects_them(settings):
+    from aura.developer.engines import ClaudeCodeWithCrew
+
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    developer.engines["claude"] = ClaudeStub()
+    seen = {}
+
+    def run(engine, workspace, run_dir, prompt, *args, **kwargs):
+        seen["agents"] = engine.agents if isinstance(engine, ClaudeCodeWithCrew) else None
+        seen["skills"] = sorted(p.name for p in (workspace / ".claude" / "skills").iterdir())
+        (workspace / "Aura" / "answer.txt").write_text("changed")
+        return RunOutcome(exit_code=0, ok=True, result="done")
+
+    developer.container.run = run
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work.", "claude", project)
+    session = agent.sessions["terminal"]
+    for rows in session.neo.skill_status.values():
+        for row in rows:
+            row["status"] = "loaded" if row["skill"] in ("to_tickets", "wayfinder") else "unapproved"
+
+    result = agent.send("terminal", "Change answer.txt.")
+
+    assert seen["skills"] == ["to-tickets", "wayfinder"]  # only approved and enabled skills
+    assert seen["agents"]["switch"]["skills"] == ["to-tickets", "wayfinder"]
+    assert "skills" not in seen["agents"]["agent-smith"]  # his skills aren't approved here
+    assert [change["path"] for change in result["changes"]] == ["Aura/answer.txt"]  # .claude never collected
+    agent.stop("terminal")

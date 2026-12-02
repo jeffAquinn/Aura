@@ -30,7 +30,7 @@ from aura.masking import Masker, PATTERNS_ONLY
 from aura.neo_log import ENGINES, NeoLog
 from aura.vault_git import VaultRepo
 from aura.neo_agents import (CREW, VERDICT, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
-                             SHARED_MANDATE, crew_agents, crew_slug)
+                             SHARED_MANDATE, crew_agents, crew_skill_files, crew_slug)
 from aura.tools.vault import Vault, VaultError
 
 MAX_FILES = 10_000
@@ -192,7 +192,10 @@ class HolAgent:
             # future role-routing change cannot silently create another execution path.
             session.neo.assert_developer_dispatch(neo_task.assigned_agent)
             # On Claude Code, Neo's crew are real subagents (Neo's tools, no nesting).
-            runner = ClaudeCodeWithCrew(crew_agents()) if engine.name == "claude" else engine
+            runner = engine
+            if engine.name == "claude":
+                skills = self._install_skills(session)
+                runner = ClaudeCodeWithCrew(crew_agents(self.developer.settings.project_dir, set(skills)))
             outcome = self.developer.container.run(runner, session.work, self._run_dir(session), task, 0.0,
                                                    self.developer.timeout, on_event, session.stop,
                                                    extra_read_only_mount=intake_mount)
@@ -515,6 +518,21 @@ class HolAgent:
                 f"User's new terminal message:\n{message}\n\n"
                 "Reply with a concise progress/result summary and make only necessary workspace changes.")
 
+    def _install_skills(self, session: AgentSession) -> list[str]:
+        """Write the crew's Aura skills as Claude Code skills in the workspace (/work/.claude/skills).
+
+        Only skills the Workshop has approved and enabled ("loaded" at preflight) are written. The
+        folder is a top-level dot-folder, so it is never collected as a change or written back."""
+        loaded = {row["skill"] for rows in session.neo.skill_status.values() for row in rows
+                  if row.get("status") == "loaded"}
+        files = crew_skill_files(self.developer.settings.project_dir, self.developer.settings.skills_dir, loaded)
+        root = session.work / ".claude" / "skills"
+        shutil.rmtree(root, ignore_errors=True)
+        for slug, text in files.items():
+            (root / slug).mkdir(parents=True, exist_ok=True)
+            (root / slug / "SKILL.md").write_text(text, encoding="utf-8")
+        return sorted(files)
+
     @staticmethod
     def _crew_brief() -> str:
         lines = "\n".join(f"- {crew_slug(role.name)} ({role.name}): {role.domain}" for role in CREW)
@@ -525,7 +543,9 @@ class HolAgent:
                 f"{lines}\n"
                 f"After you change files, and before you finish the turn, delegate the diff review to {chain}, "
                 "passing each the changed paths and the previous verdicts. Include their VERDICT lines in your "
-                "summary. A BLOCK means you fix the issue or explain why not; it never approves anything. ")
+                "summary. A BLOCK means you fix the issue or explain why not; it never approves anything. "
+                "Aura's approved skills are installed as Claude Code skills in /work/.claude/skills; you and the "
+                "crew use them when they fit. Each crew member speaks from its Neo Protocol persona. ")
 
     @staticmethod
     def _change(change: vt.Change) -> dict:
