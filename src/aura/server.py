@@ -52,6 +52,7 @@ from aura.omlx_server import OmlxServerError, omlx_models
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.config import Settings
 from aura.persona import TRINITY_PERSONA
+from aura.trinity_agent import TrinityAgent, TrinityError
 from aura.model_routing import (
     LOCAL_HOSTS, LOCAL_PROVIDERS, ROLES, ModelChoice, ModelRouting, Provider, SleepMode, infer_role,
     local_root,
@@ -872,7 +873,7 @@ def stream_turn(
                     yield sse(*view.stopped())
                 elif vault_root is not None and (findings := verify_citations("".join(view.reply), vault_root)):
                     yield sse(*view.note(citation_warning(findings)))
-            except LocalModelError as e:  # Aura couldn't start llama-server: the message says why
+            except (LocalModelError, TrinityError) as e:  # the message says why, in plain words
                 state, error = "failed", str(e)
                 yield out("error", {"message": str(e)})
             except openai.APIConnectionError:
@@ -1501,6 +1502,16 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         if t is None:
             return busy()
         mark_active()
+        if body.developer is not None and aura.trinity:
+            # A Neo session is live: Codex or Claude Code in the chat box is Trinity's engine, reading
+            # Neo's workspace read-only. It never becomes a Vault task or reaches Neo by itself.
+            try:
+                events = trinity_agent.turn(body.text, body.developer, t.cancel)
+            except TrinityError as e:
+                lifecycle.end(t, "refused", str(e))
+                return _error(409, str(e))
+            return stream_turn(events, lifecycle, t, keeper, check_cold=False, masker=masker,
+                               broadcast=broadcast, said=body.text, provider=body.developer)
         try:
             chosen, route_notice, developer = choose_turn_model(body.text, body.developer, body.model)
             aura.validate_chat_input(body.text)
@@ -2095,6 +2106,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                                masker=aura.toolbox.masker)
     hol_agent = HolAgent(aura.toolbox.developer, aura.toolbox.vault, aura.toolbox.audit,
                          masker=aura.toolbox.masker)
+
+    trinity_agent = TrinityAgent(aura.toolbox.developer, hol_agent, aura.toolbox.audit, masker)
 
     def sync_trinity() -> None:
         """Aura answers as Trinity exactly while a connected Neo session is live."""
