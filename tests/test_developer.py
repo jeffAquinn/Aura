@@ -765,3 +765,34 @@ def test_live_the_developer_container_cannot_see_this_mac_or_reach_the_internet(
     assert vendor.split()[1].isdigit(), vendor  # the vendor's API is reachable (an HTTP answer)
     assert "RAW connected" not in text  # no route out, even by IP
     assert {line.split()[1] for line in egress if line.startswith("ALLOW")} <= set(engine.hosts)
+
+
+def test_only_a_neo_turn_lets_claude_code_delegate_to_its_crew():
+    from aura.developer.engines import ClaudeCodeWithCrew
+
+    agents = {"agent-smith": {"description": "Review", "prompt": "Review.", "tools": ["Read"]}}
+    argv = ClaudeCodeWithCrew(agents).command("Build it.", 0)
+    allowed = argv[argv.index("--allowedTools") + 1: argv.index("--disallowedTools")]
+    disallowed = argv[argv.index("--disallowedTools") + 1: argv.index("--strict-mcp-config")]
+    assert "Agent" in allowed and "Agent" not in disallowed
+    assert {"WebFetch", "WebSearch"} <= set(disallowed)
+    assert json.loads(argv[argv.index("--agents") + 1]) == agents
+    assert ClaudeCodeWithCrew(agents).env_values(Secrets())["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"] == "1"
+    # Vault tasks keep the plain engine: no subagents there.
+    assert "Agent" in ClaudeCode().command("Build it.", 0)[ClaudeCode().command("Build it.", 0).index("--disallowedTools"):]
+
+
+def test_claude_code_stream_separates_delegations_reports_and_subagent_steps():
+    engine = ClaudeCode()
+    delegate = engine.parse(json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "toolu_1", "name": "Agent",
+         "input": {"subagent_type": "agent-smith", "description": "Review the diff", "prompt": "..."}}]}}))
+    inner = engine.parse(json.dumps({"type": "assistant", "parent_tool_use_id": "toolu_1", "message": {"content": [
+        {"type": "tool_use", "id": "toolu_2", "name": "Read", "input": {"file_path": "/work/Aura/app.py"}},
+        {"type": "text", "text": "Looking at the diff."}]}}))
+    report = engine.parse(json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": [{"type": "text", "text": "VERDICT: PASS"}]}]}}))
+
+    assert [(e.kind, e.agent, e.tool_id, e.text) for e in delegate] == [("delegate", "agent-smith", "toolu_1", "Review the diff")]
+    assert [(e.kind, e.tool_id) for e in inner] == [("status", "toolu_1"), ("message", "toolu_1")]
+    assert [(e.kind, e.tool_id, e.text) for e in report] == [("report", "toolu_1", "VERDICT: PASS")]

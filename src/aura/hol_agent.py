@@ -24,10 +24,11 @@ from pathlib import Path
 
 from aura.audit import AuditLog
 from aura.developer import vault_tasks as vt
-from aura.developer.engines import Engine, EngineEvent
+from aura.developer.engines import ClaudeCodeWithCrew, Engine, EngineEvent
 from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
-from aura.neo_agents import NeoGraphError, NeoOrchestration, ROLE_BY_NAME, SHARED_MANDATE
+from aura.neo_agents import (CREW, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
+                             SHARED_MANDATE, crew_agents, crew_slug)
 from aura.tools.vault import Vault, VaultError
 
 MAX_FILES = 10_000
@@ -145,9 +146,25 @@ class HolAgent:
             session.stop.clear()
             status: list[str] = []
             spoken: list[str] = []
+            crew: list[str] = []  # Neo → crew delegations and their reports, for the terminal
+            delegated: dict[str, NeoTask] = {}  # Agent tool call id -> the crew role's task
+            crew_start = len(session.neo.tasks)
 
             def on_event(event: EngineEvent) -> None:
-                if event.kind == "status" and event.text:
+                if event.kind == "delegate":
+                    crew_task = session.neo.record_delegation(event.agent, event.text)
+                    if crew_task is not None:
+                        delegated[event.tool_id] = crew_task
+                        crew.append(f"Neo → {crew_task.assigned_agent}: {event.text}")
+                elif event.kind == "report":
+                    crew_task = delegated.pop(event.tool_id, None)
+                    if crew_task is not None:
+                        session.neo.record_report(crew_task, self.masker.mask(event.text))
+                        first = self.masker.mask(event.text).strip().splitlines()[:1]
+                        crew.append(f"{crew_task.assigned_agent}: {first[0][:200] if first else 'report received'}")
+                elif event.tool_id:
+                    return  # a subagent's own steps and words are not Neo's answer
+                elif event.kind == "status" and event.text:
                     status.append(event.text)
                 elif event.kind == "message" and event.text:
                     spoken.append(event.text)
@@ -160,7 +177,9 @@ class HolAgent:
             # into Claude Code/Codex.  Keep this runtime check beside the actual engine call so a
             # future role-routing change cannot silently create another execution path.
             session.neo.assert_developer_dispatch(neo_task.assigned_agent)
-            outcome = self.developer.container.run(engine, session.work, self._run_dir(session), task, 0.0,
+            # On Claude Code, Neo's crew are real subagents (read-only tools, no nesting).
+            runner = ClaudeCodeWithCrew(crew_agents()) if engine.name == "claude" else engine
+            outcome = self.developer.container.run(runner, session.work, self._run_dir(session), task, 0.0,
                                                    self.developer.timeout, on_event, session.stop,
                                                    extra_read_only_mount=intake_mount)
             if outcome.stopped or session.stop.is_set():
@@ -181,7 +200,11 @@ class HolAgent:
                 session.neo.request_file_review(len(session.pending))
             self.audit.record("hol_agent_message", terminal=terminal_id, engine=engine.name,
                               characters=len(message), changes=len(session.pending))
-            output = [f"{engine.label}: {answer}"]
+            output = [*crew, f"{engine.label}: {answer}"]
+            if session.pending and engine.name == "claude":
+                missing = session.neo.missing_reviews(crew_start)
+                if missing:
+                    output.append("Review chain incomplete: " + ", ".join(missing) + " did not report on these changes.")
             if session.pending:
                 output.append(f"{len(session.pending)} file change(s) are waiting for your HOL review.")
             elif status:
@@ -409,16 +432,28 @@ class HolAgent:
                 + ("The explicitly staged Neo intake source is mounted read-only at /neo-intake/source for this session. "
                    "Use that path; the /vault host mount is not available to the Developer.\n\n"
                    if has_staged_source else "")
-                + "Neo Protocol role roster (labels only; not separate runtimes or permissions):\n"
-                f"{roster}\n"
-                f"Shared mandate: {SHARED_MANDATE}\n"
-                "Plan role work sequentially and name the role responsible in your progress summary. "
-                "Agent Smith and Agent Jones are distinct roles: Smith checks adversarial intent; Jones checks "
-                "approval and provenance evidence. Aura in ChatView is a Reviewer/Planner, never an actuator.\n\n"
+                + (self._crew_brief() if session.engine == "claude" else
+                   "Neo Protocol role roster (labels only; not separate runtimes or permissions):\n"
+                   f"{roster}\n"
+                   f"Shared mandate: {SHARED_MANDATE}\n"
+                   "Plan role work sequentially and name the role responsible in your progress summary. ")
+                + "Agent Smith and Agent Jones are distinct roles: Smith checks adversarial intent; Jones checks "
+                "approval and provenance evidence. Trinity in ChatView plans and reviews; she never actuates.\n\n"
                 f"Approved session instructions:\n{session.prompt}\n\n"
                 f"Prior terminal conversation (bounded):\n{history or '(none)'}\n\n"
                 f"User's new terminal message:\n{message}\n\n"
                 "Reply with a concise progress/result summary and make only necessary workspace changes.")
+
+    @staticmethod
+    def _crew_brief() -> str:
+        lines = "\n".join(f"- {crew_slug(role.name)} ({role.name}): {role.domain}" for role in CREW)
+        chain = ", then ".join(crew_slug(name) for name in REVIEW_CHAIN)
+        return ("Your crew are Claude Code subagents. Delegate focused work to them with the Agent tool, using "
+                "the subagent_type shown; each has its own context and read-only tools, and returns a report:\n"
+                f"{lines}\n"
+                f"After you change files, and before you finish the turn, delegate the diff review to {chain}, "
+                "passing each the changed paths and the previous verdicts. Include their VERDICT lines in your "
+                "summary. A BLOCK means you fix the issue or explain why not; it never approves anything. ")
 
     @staticmethod
     def _change(change: vt.Change) -> dict:

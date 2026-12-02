@@ -113,6 +113,15 @@ Aura folder):
   Jones and Agent Brown (the post-implementation review chain).
 - **Aura** returns as herself when the session stops, and remains the Oracle layer throughout.
 
+On Claude Code the crew are real subagents. `crew_agents()` in `src/aura/neo_agents.py` builds the
+`claude --agents` definitions from `ROLES`: each role gets its own context, read-only tools (`Read`,
+`Grep`, `Glob`) and a final report back to Neo. The Agent tool is allowed only in HOL turns
+(`ClaudeCodeWithCrew`); Vault tasks keep it blocked, and nesting is off
+(`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`). The HOL Terminal shows each delegation and report, and
+Smith, Jones and Brown's `VERDICT: PASS/BLOCK` lines become the review evidence. If files changed and
+part of the chain didn't report, the terminal says so. On Codex the crew stay described roles in the
+prompt.
+
 Aura's live prompt assembly now includes an additive `ORACLE_GUIDANCE` block in
 `src/aura/persona.py`. It preserves Aura's existing constitution, tools, identity, editable persona
 manifest, and core rules while requiring ambiguity clarification, explicit choices, and respect for

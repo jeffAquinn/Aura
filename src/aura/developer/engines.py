@@ -25,10 +25,13 @@ CODEX_HOME = Path("~/.codex").expanduser()
 
 @dataclass
 class EngineEvent:
-    kind: str  # "status" (an action), "message" (the engine's own words), "result", "error"
+    kind: str  # "status" (an action), "message" (the engine's own words), "result", "error",
+    #            "delegate" (Neo handed work to a crew subagent), "report" (a tool result for the lead)
     text: str = ""
     cost_usd: float | None = None  # on "result" (Claude Code)
     ok: bool = True
+    agent: str = ""  # on "delegate": the subagent's name
+    tool_id: str = ""  # "delegate"/"report": the tool call; on status/message: the subagent it came from
 
 
 def _short(path: str) -> str:
@@ -111,19 +114,59 @@ class ClaudeCode(Engine):
             e = json.loads(line)
         except ValueError:
             return []
+        # A subagent's own turns carry the id of the Agent call that started them.
+        parent = str(e.get("parent_tool_use_id") or "")
         if e.get("type") == "assistant":
             out = []
             for part in (e.get("message") or {}).get("content", []):
                 if part.get("type") == "tool_use":
-                    out.append(EngineEvent("status", _describe_tool(part.get("name", ""), part.get("input") or {})))
+                    args = part.get("input") or {}
+                    if part.get("name") in ("Agent", "Task") and not parent:
+                        out.append(EngineEvent("delegate", str(args.get("description") or args.get("prompt") or "")[:300],
+                                               agent=str(args.get("subagent_type") or ""), tool_id=str(part.get("id") or "")))
+                    else:
+                        out.append(EngineEvent("status", _describe_tool(part.get("name", ""), args), tool_id=parent))
                 elif part.get("type") == "text" and part.get("text", "").strip():
-                    out.append(EngineEvent("message", part["text"].strip()))
+                    out.append(EngineEvent("message", part["text"].strip(), tool_id=parent))
+            return out
+        if e.get("type") == "user" and not parent:
+            out = []
+            for part in (e.get("message") or {}).get("content", []) or []:
+                if not isinstance(part, dict) or part.get("type") != "tool_result":
+                    continue
+                content = part.get("content")
+                text = content if isinstance(content, str) else "\n".join(
+                    str(item.get("text", "")) for item in content or [] if isinstance(item, dict))
+                out.append(EngineEvent("report", text[:2000], tool_id=str(part.get("tool_use_id") or "")))
             return out
         if e.get("type") == "result":
             ok = not e.get("is_error") and e.get("subtype") == "success"
             return [EngineEvent("result", str(e.get("result") or e.get("subtype") or "")[:2000],
                                 cost_usd=float(e.get("total_cost_usd") or 0.0), ok=ok)]  # fmt: skip
         return []
+
+
+class ClaudeCodeWithCrew(ClaudeCode):
+    """Claude Code for a Neo (HOL) turn: Neo may delegate to its crew of read-only subagents.
+
+    Only here is the Agent tool allowed; Vault tasks keep it blocked. Nesting is off, so only Neo
+    delegates, and the crew's tools come from their definitions (read-only)."""
+
+    def __init__(self, agents: dict[str, dict[str, Any]]):
+        self.agents = agents
+
+    def command(self, prompt: str, budget_usd: float) -> list[str]:
+        argv = super().command(prompt, budget_usd)
+        disallowed = argv.index("--disallowedTools")
+        argv.remove("Agent")  # from the disallowed list (its only occurrence)
+        argv.insert(disallowed, "Agent")  # ... to the end of --allowedTools, just before --disallowedTools
+        return [*argv, "--agents", json.dumps(self.agents, separators=(",", ":"))]
+
+    def env_names(self) -> list[str]:
+        return [*super().env_names(), "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"]
+
+    def env_values(self, secrets: Secrets) -> dict[str, str]:
+        return {**super().env_values(secrets), "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"}
 
 
 def _describe_tool(name: str, args: dict[str, Any]) -> str:

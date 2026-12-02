@@ -212,3 +212,36 @@ def test_graph_rejects_unknown_roles_and_cycles():
     first.dependencies.append(second.id)
     with pytest.raises(NeoGraphError, match="cycle"):
         graph._validate()
+
+
+# ── Neo team v2 (T4): the crew as Claude Code subagents ────────────────────────────────────────
+
+def test_crew_agents_are_generated_from_roles_with_read_only_tools():
+    from aura.neo_agents import CREW, crew_agents
+
+    agents = crew_agents()
+
+    assert set(agents) == {"morpheus", "tank", "apoc", "mouse", "switch", "dozer",
+                           "agent-smith", "agent-jones", "agent-brown"}
+    assert "neo" not in agents and "trinity" not in agents  # the lead and the ChatView agent aren't crew
+    assert len(agents) == len(CREW)
+    for agent in agents.values():
+        assert agent["tools"] == ["Read", "Grep", "Glob"] and agent["model"] == "inherit"
+        assert agent["description"] and "per-file decision" in agent["prompt"]
+    for reviewer in ("agent-smith", "agent-jones", "agent-brown"):
+        assert "VERDICT: PASS" in agents[reviewer]["prompt"]
+
+
+def test_crew_reports_become_review_evidence_and_gaps_are_named():
+    graph = NeoOrchestration()
+    lead = graph.begin_request("Implement the slice.")
+    start = len(graph.tasks)
+    smith = graph.record_delegation("agent-smith", "Review the diff")
+    assert graph.record_delegation("trinity", "not crew") is None
+    graph.record_report(smith, "VERDICT: BLOCK\nscope creep in Aura/app.py:12")
+    graph.complete(lead, "done")
+
+    assert smith.status == "blocked"
+    assert graph.review_evidence[-1]["reviewer"] == "Agent Smith"
+    assert graph.review_evidence[-1]["verdict"] == "subagent_blocked"
+    assert graph.missing_reviews(start) == ["Agent Jones", "Agent Brown"]

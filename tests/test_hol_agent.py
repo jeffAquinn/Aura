@@ -410,3 +410,67 @@ def test_a_session_with_no_changes_leaves_nothing_behind_and_discard_forgets_kep
     assert (project / "answer.txt").read_text() == "original"
     with pytest.raises(HolAgentError):
         agent.decide_kept("../outside", [True])
+
+
+# ── Neo team v2 (T4): Neo delegates to its crew on Claude Code ─────────────────────────────────
+
+class ClaudeStub(EngineStub):
+    name, label, vendor = "claude", "Claude Code", "Anthropic"
+
+
+def test_neo_delegates_to_real_crew_subagents_on_claude_code(settings):
+    from aura.developer.engines import ClaudeCodeWithCrew, EngineEvent
+
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    developer.engines["claude"] = ClaudeStub()
+    runners = []
+
+    def run(engine, workspace, run_dir, prompt, budget, timeout, on_event, stop, **kwargs):
+        runners.append(engine)
+        developer.container.prompts.append(prompt)
+        (workspace / "Aura" / "answer.txt").write_text("changed")
+        on_event(EngineEvent("delegate", "Review the diff", agent="agent-smith", tool_id="t1"))
+        on_event(EngineEvent("status", "Reading Aura/answer.txt", tool_id="t1"))  # Smith's own step
+        on_event(EngineEvent("message", "Smith thinking aloud", tool_id="t1"))
+        on_event(EngineEvent("report", "VERDICT: PASS\nscope is answer.txt only", tool_id="t1"))
+        on_event(EngineEvent("delegate", "Audit provenance", agent="agent-jones", tool_id="t2"))
+        on_event(EngineEvent("report", "VERDICT: PASS", tool_id="t2"))
+        return RunOutcome(exit_code=0, ok=True, result="Changed answer.txt; Smith and Jones passed.")
+
+    developer.container.run = run
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work.", "claude", project)
+
+    result = agent.send("terminal", "Change answer.txt.")
+
+    assert isinstance(runners[0], ClaudeCodeWithCrew)
+    assert "agent-smith (Agent Smith)" in developer.container.prompts[-1]
+    assert result["output"][:4] == ["Neo → Agent Smith: Review the diff", "Agent Smith: VERDICT: PASS",
+                                    "Neo → Agent Jones: Audit provenance", "Agent Jones: VERDICT: PASS"]
+    assert any("Review chain incomplete: Agent Brown" in line for line in result["output"])
+    assert not any("Smith thinking aloud" in line for line in result["output"])
+    state = agent.neo_state("terminal")
+    smith = next(row for row in state["review_chain"] if row["reviewer"] == "Agent Smith")
+    assert smith["verdict"] == "subagent_pass"
+    assert next(row for row in state["agents"] if row["name"] == "Agent Jones")["status"] == "completed"
+    agent.stop("terminal")
+
+
+def test_codex_keeps_the_crew_as_described_roles(settings):
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work.", "codex", project)
+
+    agent.send("terminal", "Change answer.txt.")
+
+    assert "labels only" in developer.container.prompts[-1]
+    assert "Agent tool" not in developer.container.prompts[-1]
+    agent.stop("terminal")
