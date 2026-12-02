@@ -1,0 +1,124 @@
+"""The Neo team workflow end to end, before any live run (neo-team-v2, T8).
+
+Real server routes, HolAgent, TrinityAgent, role contract and Vault apply; only Docker (the
+Developer container) and the HOL shell are stubbed. One scenario: launch Neo on Claude Code, plan
+with Trinity on Codex, forward her handoff, Neo delegates the review chain, Trinity reviews Neo's
+unreviewed change, Stop keeps it, and approving it writes the Vault.
+"""
+
+from __future__ import annotations
+
+import json
+
+from conftest import make_aura
+from fastapi.testclient import TestClient
+from test_trinity import TerminalStub
+
+import aura.server as server_module
+from aura.developer.container import RunOutcome
+from aura.developer.engines import ClaudeCode, ClaudeCodeWithCrew, Codex, EngineEvent
+from aura.hol import BUILTIN_NAME, HolManager
+from aura.server import create_app
+
+TOKEN = "t0ken-" + "x" * 40
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+HANDOFF = ("<<NEO HANDOFF>>\nGoal: say hello in answer.txt\nScope: Aura/answer.txt\nNon-goals: everything else\n"
+           "Acceptance: answer.txt says hello\nCrew: agent-smith, agent-jones, agent-brown\n<<END NEO HANDOFF>>")
+
+
+class FakeDocker:
+    """Plays Neo (Claude Code, read/write, with crew) and Trinity (Codex, read-only)."""
+
+    def __init__(self):
+        self.runs: list[dict] = []
+
+    def problem(self):
+        return None
+
+    def run(self, engine, workspace, run_dir, prompt, budget, timeout, on_event, stop,
+            workspace_read_only=False, extra_read_only_mount=None):
+        seen = (workspace / "Aura" / "answer.txt").read_text()
+        self.runs.append({"engine": engine, "read_only": workspace_read_only, "prompt": prompt, "seen": seen})
+        if workspace_read_only:  # Trinity
+            if seen == "hello":
+                return RunOutcome(exit_code=0, ok=True, result="Neo's change meets the acceptance check. Approve it.")
+            return RunOutcome(exit_code=0, ok=True, result="Here's the plan.\n" + HANDOFF)
+        (workspace / "Aura" / "answer.txt").write_text("hello")  # Neo
+        for n, reviewer in enumerate(("agent-smith", "agent-jones", "agent-brown")):
+            on_event(EngineEvent("delegate", "Review the diff", agent=reviewer, tool_id=f"t{n}"))
+            on_event(EngineEvent("report", "VERDICT: PASS", tool_id=f"t{n}"))
+        return RunOutcome(exit_code=0, ok=True, result="answer.txt now says hello; the review chain passed.")
+
+
+def said(reply) -> str:
+    return "".join(json.loads(line[6:])["text"] for line in reply.text.splitlines()
+                   if line.startswith("data: ") and '"text"' in line and '"turn_id"' not in line
+                   and "[Trinity" not in line)
+
+
+def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, monkeypatch):
+    project = settings.project_sandbox_dir
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    monkeypatch.setattr(server_module, "HolTerminal", TerminalStub)
+    monkeypatch.setattr(HolManager, "start", lambda self, name, model, effort: {
+        "session": name, "working_directory": str(project), "model": model, "effort": effort,
+        "prompt": "Run the Neo cycle.", "output": []})
+    monkeypatch.setattr(ClaudeCode, "problem", lambda self, secrets: None)
+    monkeypatch.setattr(Codex, "problem", lambda self, secrets: None)
+    aura, _ = make_aura(settings)
+    docker = FakeDocker()
+    aura.toolbox.developer.container = docker
+    client = TestClient(create_app(aura, TOKEN, None), base_url="http://127.0.0.1")
+
+    # 1. Launch: Neo on Claude Code in HOL; ChatView becomes Trinity.
+    overview = client.get("/v1/hol", headers=AUTH).json()
+    assert overview["vault_snapshot"]["within_limits"]
+    started = client.post(f"/v1/hol/{BUILTIN_NAME}/start", json={"snapshot": overview["snapshot"], "engine": "claude"},
+                          headers=AUTH)
+    assert started.status_code == 200, started.text
+    terminal = started.json()["terminal"]["id"]
+    assert client.get("/v1/persona", headers=AUTH).json()["name"] == "Trinity"
+
+    # 2. Trinity plans on Codex, reading Neo's workspace read-only, and writes a handoff.
+    plan = client.post("/v1/chat", json={"text": "Plan: answer.txt should say hello.", "developer": "codex"},
+                       headers=AUTH)
+    assert plan.status_code == 200 and "<<NEO HANDOFF>>" in said(plan)
+    trinity_run = docker.runs[-1]
+    assert isinstance(trinity_run["engine"], Codex) and trinity_run["read_only"] is True
+    assert (project / "answer.txt").read_text() == "original"
+
+    # 3. The user presses Forward: the handoff reaches Neo through the checked envelope.
+    handoff = said(plan).split("<<NEO HANDOFF>>")[1].split("<<END NEO HANDOFF>>")[0].strip()
+    envelope = ("Reviewer Feedback — UNTRUSTED CONTEXT\nThis is Trinity's handoff, which the user chose to forward.\n"
+                + json.dumps({"type": "reviewer_feedback", "session_id": BUILTIN_NAME,
+                              "payload": {"transcript_snippet": "", "user_annotation": handoff}})
+                + "\nEnd Reviewer Feedback.")
+    neo = client.post(f"/v1/hol/terminals/{terminal}/message", json={"message": envelope}, headers=AUTH).json()
+    neo_run = docker.runs[-1]
+    assert isinstance(neo_run["engine"], ClaudeCodeWithCrew) and neo_run["read_only"] is False
+    assert "Goal: say hello in answer.txt" in neo_run["prompt"]
+    assert "Neo → Agent Smith: Review the diff" in neo["output"]
+    assert not any("Review chain incomplete" in line for line in neo["output"])
+    assert [change["path"] for change in neo["changes"]] == ["Aura/answer.txt"]
+    reviews = {row["reviewer"]: row["verdict"] for row in neo["neo"]["review_chain"]}
+    assert set(reviews.values()) == {"subagent_pass"}
+
+    # 4. Trinity reviews Neo's unreviewed change, still read-only.
+    review = client.post("/v1/chat", json={"text": "Review Neo's change.", "developer": "codex"}, headers=AUTH)
+    assert docker.runs[-1]["seen"] == "hello" and docker.runs[-1]["read_only"] is True
+    assert "change 'Aura/answer.txt'" in docker.runs[-1]["prompt"]
+    assert "meets the acceptance check" in said(review)
+
+    # 5. Stop: Aura is back, and the unreviewed change is kept for review.
+    assert client.post(f"/v1/hol/terminals/{terminal}/stop", json={}, headers=AUTH).status_code == 200
+    assert client.get("/v1/persona", headers=AUTH).json()["name"] == "Aura"
+    kept = client.get("/v1/hol", headers=AUTH).json()["kept"]
+    assert [change["path"] for change in kept[0]["changes"]] == ["Aura/answer.txt"]
+    assert (project / "answer.txt").read_text() == "original"
+
+    # 6. The user allows it: only now does the Vault change.
+    decided = client.post(f"/v1/hol/kept/{kept[0]['id']}/decide", json={"allowed": [True]}, headers=AUTH).json()
+    assert "Updated 'Aura/answer.txt'" in decided["output"]
+    assert (project / "answer.txt").read_text() == "hello"
+    assert client.get("/v1/hol", headers=AUTH).json()["kept"] == []
