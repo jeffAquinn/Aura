@@ -43,6 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let hol else { return false }
             return await hol.sendReviewFeedback(transcriptSnippet: transcript, annotation: annotation)
         }
+        store.onForwardNeoHandoff = { [weak hol] handoff in
+            guard let hol else { return false }
+            return await hol.sendReviewFeedback(transcriptSnippet: "", annotation: handoff, handoff: true)
+        }
         store.onDecideHOLTask = { [weak hol] approvalID, approve in
             guard let hol else { return false }
             return await hol.decideNeoTask(approvalID: approvalID, approve: approve)

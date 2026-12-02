@@ -916,6 +916,9 @@ struct ItemView: View {
             }
         case .aura:
             AuraMessage(item: item, store: store, avatar: avatar, vaultRoot: vaultRoot)
+            if store.holSessionActive, let handoff = NeoHandoff.extract(from: item.text) {
+                NeoHandoffCard(item: item, handoff: handoff, store: store)
+            }
         case .status:
             ToolStatusView(text: item.text)
                 .contextMenu { MessageMenu(item: item, store: store) }
@@ -1153,6 +1156,47 @@ struct ReviewerFeedbackCard: View {
         .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Reviewer feedback card. HOL Lead output is read-only. Forwarding requires an explicit action.")
+    }
+}
+
+/// Trinity's handoff for Neo. It reaches Neo only when the user presses Forward, through the same
+/// checked envelope as Reviewer feedback (Agent Smith and Agent Jones check it on the server).
+struct NeoHandoffCard: View {
+    let item: ChatStore.Item
+    let handoff: String
+    let store: ChatStore
+    @Environment(\.chatText) private var chat
+
+    var body: some View {
+        let sent = store.forwardedHandoffs.contains(item.id)
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Handoff for Neo", systemImage: "arrowshape.turn.up.right.fill")
+                .font(chat.font(0.82).weight(.semibold))
+            Text(handoff)
+                .font(chat.font(0.78).monospaced())
+                .textSelection(.enabled)
+                .lineLimit(12)
+            HStack {
+                if let error = store.reviewerFeedbackError {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(chat.font(0.72)).foregroundStyle(.orange)
+                }
+                Spacer()
+                Button {
+                    store.forwardNeoHandoff(from: item)
+                } label: {
+                    Label(sent ? "Forwarded to Neo" : (store.forwardingHOLFeedback ? "Forwarding…" : "Forward to Neo"),
+                          systemImage: sent ? "checkmark.circle.fill" : "paperplane.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(sent || !store.canForwardNeoHandoff)
+            }
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 14))
+        .padding(.leading, 32)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Trinity's handoff for Neo. It is sent only if you press Forward to Neo.")
     }
 }
 

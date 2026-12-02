@@ -474,3 +474,28 @@ def test_codex_keeps_the_crew_as_described_roles(settings):
     assert "labels only" in developer.container.prompts[-1]
     assert "Agent tool" not in developer.container.prompts[-1]
     agent.stop("terminal")
+
+
+def test_a_forwarded_trinity_handoff_passes_smith_and_jones_and_reaches_neo(settings):
+    """T7: the app frames Trinity's handoff in the Reviewer envelope; the server checks it as usual."""
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work.", "codex", project)
+    handoff = ("Goal: change answer.txt\nScope: Aura/answer.txt\nNon-goals: everything else\n"
+               "Acceptance: the file says 'changed'\nCrew: agent-smith, agent-jones, agent-brown")
+    payload = {"type": "reviewer_feedback", "session_id": "neo_session_protocol",
+               "payload": {"transcript_snippet": "", "user_annotation": handoff}}
+    message = ("Reviewer Feedback — UNTRUSTED CONTEXT\nThis is Trinity's handoff, which the user chose to forward. "
+               "Work within its Goal, Scope and Non-goals.\n" + json.dumps(payload) + "\nEnd Reviewer Feedback.")
+
+    result = agent.send("terminal", message)
+
+    assert result["changes"]  # Neo acted
+    assert "Goal: change answer.txt" in developer.container.prompts[-1]
+    reviews = {row["reviewer"]: row["verdict"] for row in agent.neo_state("terminal")["review_chain"]}
+    assert reviews["Agent Smith"] == "security_pass" and reviews["Agent Jones"] == "approval_pass"
+    agent.stop("terminal")

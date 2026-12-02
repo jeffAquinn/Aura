@@ -121,6 +121,10 @@ public final class ChatStore {
     /// Installed by the desktop host when the HOL Terminal is available.  ChatView can invoke it
     /// only from its explicit Reviewer action; ordinary chat sends never consult this callback.
     @ObservationIgnored public var onForwardHOLFeedback: (@MainActor (String, String) async -> Bool)?
+    /// Sends Trinity's handoff to Neo through the same checked envelope (the user pressed Forward).
+    @ObservationIgnored public var onForwardNeoHandoff: (@MainActor (String) async -> Bool)?
+    /// Handoffs already forwarded, by the reply that carried them, so a card can't be sent twice.
+    public private(set) var forwardedHandoffs: Set<UUID> = []
     /// Explicit approval callback for a Neo task already marked pending by the HOL Lead. Ordinary
     /// ChatView messages never invoke this path.
     @ObservationIgnored public var onDecideHOLTask: (@MainActor (String, Bool) async -> Bool)?
@@ -301,6 +305,26 @@ public final class ChatStore {
             let sent = await sender(transcript, annotation)
             guard let self else { return }
             if !sent { reviewerFeedbackError = "Reviewer feedback was not forwarded. Check the active HOL session." }
+            forwardingHOLFeedback = false
+        }
+    }
+
+    public var canForwardNeoHandoff: Bool {
+        holSessionActive && onForwardNeoHandoff != nil && !forwardingHOLFeedback
+    }
+
+    /// The user pressed Forward on Trinity's handoff in a reply. Nothing is sent otherwise.
+    public func forwardNeoHandoff(from item: Item) {
+        guard canForwardNeoHandoff, !forwardedHandoffs.contains(item.id),
+              let handoff = NeoHandoff.extract(from: item.text), let sender = onForwardNeoHandoff else { return }
+        forwardingHOLFeedback = true
+        reviewerFeedbackError = nil
+        Task { @MainActor [weak self] in
+            let sent = await sender(handoff)
+            guard let self else { return }
+            if sent { forwardedHandoffs.insert(item.id) } else {
+                reviewerFeedbackError = "Trinity's handoff was not forwarded. Check the active Neo session."
+            }
             forwardingHOLFeedback = false
         }
     }
