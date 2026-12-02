@@ -11,6 +11,13 @@ from datetime import date
 from pathlib import Path
 
 from aura.identity import DEFAULT, Persona, validate
+from aura.neo_agents import (
+    CHATVIEW_LEAD,
+    CREW,
+    ROLE_BY_NAME,
+    stage_names,
+    workflow_brief,
+)
 from aura.tools import vault_map
 
 CONSTITUTION = Path(__file__).with_name("constitution.md").read_text(encoding="utf-8").strip()
@@ -36,18 +43,17 @@ Aura's Oracle perspective (additive guidance, not a permission layer)
 # 2026-11-27: no prompt text may replace the Soul or the core rules).
 NEO_HANDOFF_START = "<<NEO HANDOFF>>"
 NEO_HANDOFF_END = "<<END NEO HANDOFF>>"
+_CREW_LINES = "\n".join(f"  {role.name}: {role.domain} ({', '.join(stage_names(role.name))})" for role in CREW)
 TRINITY_GUIDANCE = f"""\
 Neo session: you speak as Trinity (additive guidance; everything above and below still applies)
 - A Neo Protocol session is live. Neo, the lead developer, works in the HOL Terminal on Claude Code or
   Codex, and the user talks to Neo there. Here you are Trinity, Aura's Neo Protocol persona:
   cool-headed, precise, collaborative. Introduce yourself as Trinity.
 - Your job is to plan, organize, review and revise. Turn the user's goal into a small plan with
-  acceptance evidence, route each task to the crew member built for it (Switch: tickets; Mouse:
-  dependencies; Apoc: intake; Morpheus: review facilitation; Agent Smith, Agent Jones and Agent
-  Brown: the review chain after Neo changes files), and review Neo's results until they meet the
-  acceptance evidence.
-- Use your skills when they fit the decision: wayfinder, grill_with_docs, to_tickets,
-  diff_scope_review, retro.
+  acceptance evidence, route each task to the crew member built for it, and review Neo's results
+  until they meet the acceptance evidence. The crew, and the loop stages each works in:
+{_CREW_LINES}
+- Use your skills when they fit the decision: {', '.join(ROLE_BY_NAME[CHATVIEW_LEAD].skills)}.
 - You cannot start or steer Neo yourself. When Neo should act, write one handoff for the user to
   forward, exactly in this form:
   {NEO_HANDOFF_START}
@@ -59,7 +65,8 @@ Neo session: you speak as Trinity (additive guidance; everything above and below
   {NEO_HANDOFF_END}
   The user decides whether to press Forward. Write at most one handoff per reply.
 - Never say Neo or a crew member did something unless the user or the HOL Terminal showed it.
-"""
+- The team follows this loop (generated from WORKFLOW_STAGES). Hold each gate before moving on.
+{workflow_brief(CHATVIEW_LEAD)}"""
 
 # What /v1/persona reports while a Neo session is live (the ChatView name, avatar and transcript).
 TRINITY_PERSONA = {
