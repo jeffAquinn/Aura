@@ -32,6 +32,9 @@ from aura.skills import HOL_RUNNER, HOL_RUNNERS, SkillManager, content_hash, loa
 MAX_SAVEPOINTS = 3
 SAVEPOINT_ID = re.compile(r"^\d{8}T\d{6}Z-[a-f0-9]{8}$")
 BUILTIN_NAME = "neo_session_protocol"
+# Every earlier release of the built-in session (tests/fixtures/manifests/builtin-*). A stock copy
+# of any of them is replaced by a new Workshop candidate; tests/test_hol.py pins the current text.
+STOCK_VERSIONS = frozenset({"1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "1.6.0"})
 BUILTIN_MANIFEST = '''name = "neo_session_protocol"
 version = "1.7.0"
 purpose = "Run the governed Neo Protocol development cycle inside the Vault copy."
@@ -143,7 +146,7 @@ class HolManager:
         try:
             manifest = tomllib.loads((folder / "skill.toml").read_text(encoding="utf-8"))
             return (manifest.get("name") == BUILTIN_NAME
-                    and manifest.get("version") in {"1.0.0", "1.2.0", "1.4.0", "1.5.0", "1.6.0"}
+                    and manifest.get("version") in STOCK_VERSIONS
                     and HOL_RUNNERS.get(manifest.get("hol", {}).get("runner")) == HOL_RUNNER
                     and (folder / "skill.py").read_text(encoding="utf-8") == BUILTIN_SKILL
                     and (folder / "test_skill.py").read_text(encoding="utf-8") == BUILTIN_TEST)

@@ -20,7 +20,8 @@ def test_events_append_as_gzip_members_masked_and_summarized(tmp_path):
     log.record("h-1", "2026-12-02T18:00:00+00:00", "session_stopped", kept=False)
 
     path = tmp_path / "Neo_Logs" / "2026-12" / "h-1.jsonl.gz"
-    raw = gzip.open(path, "rt").read()
+    with gzip.open(path, "rt") as handle:
+        raw = handle.read()
     assert token not in raw and raw.count("\n") == 5
     assert [e["event"] for e in log.events("h-1", "2026-12-02T18:00:00+00:00")][-1] == "session_stopped"
 

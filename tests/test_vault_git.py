@@ -6,7 +6,6 @@ import shutil
 import subprocess
 
 import pytest
-
 from test_hol import approve_builtin, hol
 from test_hol_agent import DeveloperStub
 

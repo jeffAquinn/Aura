@@ -50,7 +50,7 @@ class VaultRepo:
             env["GIT_CONFIG_NOSYSTEM"] = "1"
         return subprocess.run([self.git or "git", "-C", str(self.root), "-c", "core.hooksPath=/dev/null",
                                "-c", "commit.gpgsign=false", *args],
-                              capture_output=True, text=True, timeout=timeout, env=env)
+                              capture_output=True, text=True, timeout=timeout, env=env, check=False)
 
     def ensure(self) -> bool:
         """Make the folder a repository with a baseline commit, once. True when it is one."""

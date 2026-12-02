@@ -19,7 +19,7 @@ import shutil
 import threading
 import uuid
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from aura.audit import AuditLog
@@ -61,7 +61,7 @@ class AgentSession:
     pending: list[vt.Change] = field(default_factory=list)
     staged_source: Path | None = None
     neo: NeoOrchestration = field(default_factory=NeoOrchestration)
-    created: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    created: str = field(default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds"))
     stop: threading.Event = field(default_factory=threading.Event, repr=False)
 
 

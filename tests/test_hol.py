@@ -252,3 +252,23 @@ def test_an_unknown_hol_runner_is_still_invalid(settings):
     legacy_session_skill(settings.skills_dir, "rogue", runner="host_shell")
     row = next(skill for skill in skills.scan() if skill.name == "rogue")
     assert row.status == "invalid" and "runner" in row.error
+
+
+# ── retro (2026-12-02): the built-in session's text changed without a version bump four times ────
+# (1.2.0, 1.3.0 and 1.5.0 twice each in git history; bug fixed in 3925542). Pin it to its version.
+BUILTIN_RELEASE = ("1.7.0", "25bef5f7d3b7440156469324b7d2ccd9cbdac8fce613fbe2f8241ee2edcdf9be")
+
+
+def test_the_builtin_session_text_is_pinned_to_its_version():
+    import hashlib
+
+    from aura.hol import STOCK_VERSIONS
+
+    version = tomllib.loads(BUILTIN_MANIFEST)["version"]
+    digest = hashlib.sha256((BUILTIN_MANIFEST + BUILTIN_SKILL + BUILTIN_TEST).encode()).hexdigest()
+    assert (version, digest) == BUILTIN_RELEASE, (
+        "The built-in Neo session changed. Raise its version in hol.BUILTIN_MANIFEST, add the previous "
+        "version to hol.STOCK_VERSIONS (so installed copies are offered the update), save the previous "
+        "manifest under tests/fixtures/manifests/, and pin the new version and digest here.")
+    released = {path.name.split("-")[1] for path in (Path(__file__).parent / "fixtures" / "manifests").glob("builtin-*")}
+    assert released - {version} <= STOCK_VERSIONS  # every earlier release can still be upgraded

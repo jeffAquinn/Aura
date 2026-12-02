@@ -12,7 +12,7 @@ from __future__ import annotations
 import gzip
 import json
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +30,7 @@ class NeoLog:
         self._lock = threading.Lock()
 
     def _base(self, session_id: str, created: str) -> Path:
-        month = created[:7] if len(created) >= 7 else datetime.now(timezone.utc).strftime("%Y-%m")
+        month = created[:7] if len(created) >= 7 else datetime.now(UTC).strftime("%Y-%m")
         return self.root / month / session_id
 
     def path(self, session_id: str, created: str) -> Path:
@@ -47,7 +47,7 @@ class NeoLog:
 
     def record(self, session_id: str, created: str, event: str, **fields: Any) -> None:
         """Append one masked event. A failure to log never stops the session."""
-        entry = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": event,
+        entry = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "event": event,
                  **self._clean(fields)}
         try:
             with self._lock:
@@ -73,7 +73,9 @@ class NeoLog:
             return None
         start = next((e for e in events if e["event"] == "session_started"), events[0])
         engine = ENGINES.get(str(start.get("engine", "")), str(start.get("engine", "")) or "unknown")
-        count = lambda name: sum(e["event"] == name for e in events)  # noqa: E731
+        def count(name: str) -> int:
+            return sum(e["event"] == name for e in events)
+
         verdicts: dict[str, str] = {}
         for e in events:
             for name, verdict in (e.get("verdicts") or {}).items():
@@ -84,8 +86,8 @@ class NeoLog:
             f"# Neo session {session_id}",
             "",
             f"- Started {start.get('at', '?')} on {engine}; last event {events[-1].get('at', '?')}.",
-            f"- Neo turns: {count('neo_turn')}. Trinity turns: {count('trinity_turn')}. "
-            f"Handoffs forwarded: {len(handoffs)}.",
+            (f"- Neo turns: {count('neo_turn')}. Trinity turns: {count('trinity_turn')}. "
+             f"Handoffs forwarded: {len(handoffs)}."),
             f"- Review chain: {', '.join(f'{k} {v}' for k, v in verdicts.items()) or 'no verdicts recorded'}.",
         ]
         if any(e["event"] == "session_stopped" for e in events):

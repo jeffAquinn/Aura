@@ -1090,5 +1090,5 @@ def test_a_deploy_is_recorded_in_the_vault_history_when_it_has_one(env):
     VaultRepo(sandbox, AuditLog(settings.audit_log)).ensure()
     (sandbox / "skills" / "pdf_text" / "skill.toml").write_text("y")
     workshop._record_deploy("pdf_text", "1.1.0")
-    log = subprocess.run(["git", "-C", str(sandbox), "log", "-1", "--format=%s"], capture_output=True, text=True).stdout
+    log = subprocess.run(["git", "-C", str(sandbox), "log", "-1", "--format=%s"], capture_output=True, text=True, check=True).stdout
     assert log.strip() == "skill: deploy pdf_text 1.1.0"

@@ -1,0 +1,13 @@
+name = "aura_session_review"
+version = "1.0.0"
+purpose = "Prepare a bounded Aura session-review task inside the Vault copy."
+inputs = {}
+dependencies = []
+
+[permissions]
+network = false
+vault = "none"
+
+[hol]
+runner = "aura_session_review"
+prompt = "Run a bounded Aura session review. Work only in the Vault Aura copy; never modify the source checkout. Begin with a plan, take a savepoint before edits, implement the smallest coherent change, and report verification."

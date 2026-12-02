@@ -2259,7 +2259,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         """The repositories Aura itself is developed in: never a push target for the Vault's history."""
         try:
             out = subprocess.run(["git", "-C", str(aura.settings.project_dir), "remote", "-v"],
-                                 capture_output=True, text=True, timeout=10).stdout
+                                 capture_output=True, text=True, timeout=10, check=False).stdout
         except (OSError, subprocess.SubprocessError):
             out = ""
         return {name for line in out.splitlines() if len(line.split()) >= 2

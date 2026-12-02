@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 from datetime import date
-from pathlib import Path
 
 from conftest import make_aura
 from fastapi.testclient import TestClient
 
 import aura.server as server_module
 from aura.hol import BUILTIN_NAME, HolManager
-from aura.persona import CONSTITUTION, NEO_HANDOFF_END, NEO_HANDOFF_START, TRINITY_GUIDANCE, system_prompt
+from aura.persona import (
+    CONSTITUTION,
+    NEO_HANDOFF_END,
+    NEO_HANDOFF_START,
+    TRINITY_GUIDANCE,
+    system_prompt,
+)
 from aura.server import create_app
 
 TOKEN = "t0ken-" + "x" * 40

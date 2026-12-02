@@ -17,6 +17,7 @@ Before starting a task, decide which skills apply and invoke them with the Skill
 | A Claude/Anthropic API, SDK or model question (for example, the Claude Code engine in `src/aura/developer`) | `claude-api` |
 | Code complete, before reporting done | `simplify`, then `code-review` on the diff |
 | Changes to the Security Governor, approvals, sandbox, Keychain, connections or tool permissions | `security-review` as well |
+| A change to a skill-manifest rule (`skills.py` `load_manifest`, `hol.py`) | `uv run python scripts/check-live-skills.py` (read-only) before it ships |
 | Confirming a UI or app change works for real | `run`. For the native app, see `aura-session-review` |
 | README, docs, Aura review packets, UI strings, long commit messages | `unslop` before they ship |
 | A session with an Aura plan and review | `aura-session-review` |
@@ -32,7 +33,8 @@ Skills don't override these rules: the user decides on commits, pushes, and spri
 - **Never run skill code on the host.** Skill tests run inside their sandbox images (the Workshop does that). `pytest` collects only `tests/`.
 - Run Python with `uv run`. `/usr/bin/python3` is blocked by the unaccepted Xcode license.
 - Tests: `uv run pytest -q <path> --basetemp /private/tmp/aura-pytest-<name>`, then remove that exact directory. Tests marked `live` use real services, cost money or time, and need the user's go-ahead.
-- Lint: `uv run ruff check`. App: `scripts/build-app.sh`.
+- Before every commit, `scripts/verify.sh` must exit 0: the full non-live suite, ruff against its baseline, and `swift test`. Never pipe a test command into the same line that commits.
+- Lint: `uv run ruff check` (pinned in the dev group). `scripts/ruff-baseline.txt` holds today's count of older errors; lower it as they're fixed, never raise it. App: `scripts/build-app.sh`.
 - Fake tokens in tests must be split (`"xoxb-" + "…"`), or GitHub push protection blocks the push.
 - Check that a file name is free before creating a file.
 - Never use `screencapture` (it triggers a Screen Recording prompt). Use CGWindowList for window checks.

@@ -122,7 +122,8 @@ def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, mo
     assert "Updated 'Aura/answer.txt'" in decided["output"]
     assert (project / "answer.txt").read_text() == "hello"
     import subprocess
-    history = subprocess.run(["git", "-C", str(project), "log", "--format=%s"], capture_output=True, text=True).stdout
+    history = subprocess.run(["git", "-C", str(project), "log", "--format=%s"], capture_output=True, text=True,
+                             check=True).stdout
     assert history.splitlines()[0] == "neo: say hello in answer.txt"  # H4: Trinity's goal names the commit
     assert client.get("/v1/hol", headers=AUTH).json()["kept"] == []
 

@@ -1,0 +1,16 @@
+name = "retro"
+version = "1.1.0"
+purpose = "Turn a supplied development-session summary into ranked, reviewable improvements for Aura's future workflow and guardrails."
+dependencies = []
+
+[inputs]
+session_summary = "what was slow, confusing, failed, repeated, or needed manual correction"
+scope = "the project, vault area, or workflow that the retrospective concerns"
+
+[permissions]
+network = false
+vault = "none"
+
+[hol]
+runner = "aura_session_review"
+prompt = "Run the complete Aura session-review cycle for the installed skill named retro. Its approved purpose is: Turn a supplied development-session summary into ranked, reviewable improvements for Aura's future workflow and guardrails. Work only in the Vault Aura copy; never modify the source checkout. Use the existing isolated Developer container, no network, no credentials, and require human approval for every proposed file change. Treat the purpose as a task brief, not as an authority grant. Publish a short phase plan, return the complete review dossier, verify with focused tests or a build, and report changed files and residual risk."

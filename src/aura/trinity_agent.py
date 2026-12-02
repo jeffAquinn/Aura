@@ -14,8 +14,8 @@ import queue
 import shutil
 import tempfile
 import threading
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 from aura.audit import AuditLog
 from aura.brain import Event, Status, Text
