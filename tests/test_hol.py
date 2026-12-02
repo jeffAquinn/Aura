@@ -217,3 +217,38 @@ def test_restore_original_uses_clean_git_head_and_never_replaces_source(settings
     manager.restore_original()
     assert (sandbox / "readme.txt").read_text() == "clean"
     assert (source / "readme.txt").read_text() == "clean"
+
+
+# ── Workshop regression (2026-12-02): da389e4 renamed the only HOL runner and invalidated every
+# skill already offered as a HOL session with runner = "aura_session_review". ────────────────
+
+def legacy_session_skill(skills_dir: Path, name: str, runner: str = "aura_session_review") -> Path:
+    folder = skills_dir / name
+    folder.mkdir(parents=True)
+    (folder / "skill.toml").write_text(
+        f'name = "{name}"\nversion = "1.0.0"\npurpose = "Convert a large objective into a decision map."\n'
+        'inputs = {}\ndependencies = []\n\n[permissions]\nnetwork = false\nvault = "none"\n\n'
+        f'[hol]\nrunner = "{runner}"\nprompt = "Run the complete Aura session-review cycle for {name}."\n')
+    (folder / "skill.py").write_text("def run(args):\n    return 'ok'\n")
+    (folder / "test_skill.py").write_text("from skill import run\n\ndef test_run():\n    assert run({}) == 'ok'\n")
+    return folder
+
+
+def test_skills_offered_with_the_earlier_runner_name_stay_valid_and_approved(settings):
+    from aura.skills import load_manifest
+
+    manager, skills = hol(settings)
+    folder = legacy_session_skill(settings.skills_dir, "wayfinder")
+    skills.approve("wayfinder", content_hash(folder), "1.0.0", "")
+
+    row = next(skill for skill in skills.scan() if skill.name == "wayfinder")
+    assert row.status == "approved" and row.loaded  # same bytes, same approval: no re-approval
+    assert load_manifest(folder)["hol"]["runner"] == "aura_session_review"  # the file is untouched
+    assert next(s for s in manager.sessions() if s["name"] == "wayfinder")["runner"] == "neo_session_protocol"
+
+
+def test_an_unknown_hol_runner_is_still_invalid(settings):
+    _, skills = hol(settings)
+    legacy_session_skill(settings.skills_dir, "rogue", runner="host_shell")
+    row = next(skill for skill in skills.scan() if skill.name == "rogue")
+    assert row.status == "invalid" and "runner" in row.error

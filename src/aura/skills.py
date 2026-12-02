@@ -62,6 +62,13 @@ class SkillError(ValueError):
     pass
 
 
+# The one fixed, declarative HOL runner, by every name it has had. "aura_session_review" is its
+# name before da389e4 (2026-12-01); skills offered as HOL sessions then still carry it, and their
+# approvals are bound to those exact bytes, so the old name stays valid instead of forcing an edit.
+HOL_RUNNER = "neo_session_protocol"
+HOL_RUNNERS = {HOL_RUNNER: HOL_RUNNER, "aura_session_review": HOL_RUNNER}
+
+
 def load_manifest(folder: Path) -> dict[str, Any]:
     """Validate a skill folder's structure and manifest; raise SkillError explaining any problem."""
     if not (folder / "skill.toml").is_file():
@@ -113,7 +120,7 @@ def load_manifest(folder: Path) -> dict[str, Any]:
             raise SkillError("[hol] must be a table")
         if set(hol) != {"runner", "prompt"}:
             raise SkillError("[hol] permits only runner and prompt")
-        if hol.get("runner") != "neo_session_protocol":
+        if hol.get("runner") not in HOL_RUNNERS:
             raise SkillError("[hol].runner must be 'neo_session_protocol'")
         prompt = hol.get("prompt")
         if not isinstance(prompt, str) or not 10 <= len(prompt) <= 12_000:

@@ -27,7 +27,7 @@ from typing import Any
 from aura.audit import AuditLog
 from aura.vault_git import VaultRepo
 from aura.config import Settings
-from aura.skills import SkillManager, content_hash, load_manifest
+from aura.skills import HOL_RUNNER, HOL_RUNNERS, SkillManager, content_hash, load_manifest
 
 MAX_SAVEPOINTS = 3
 SAVEPOINT_ID = re.compile(r"^\d{8}T\d{6}Z-[a-f0-9]{8}$")
@@ -144,7 +144,7 @@ class HolManager:
             manifest = tomllib.loads((folder / "skill.toml").read_text(encoding="utf-8"))
             return (manifest.get("name") == BUILTIN_NAME
                     and manifest.get("version") in {"1.0.0", "1.2.0", "1.4.0", "1.5.0", "1.6.0"}
-                    and manifest.get("hol", {}).get("runner") == "neo_session_protocol"
+                    and HOL_RUNNERS.get(manifest.get("hol", {}).get("runner")) == HOL_RUNNER
                     and (folder / "skill.py").read_text(encoding="utf-8") == BUILTIN_SKILL
                     and (folder / "test_skill.py").read_text(encoding="utf-8") == BUILTIN_TEST)
         except (OSError, tomllib.TOMLDecodeError, AttributeError):
@@ -158,7 +158,7 @@ class HolManager:
             if not skill.loaded or not isinstance(hol, dict):
                 continue
             out.append({"name": skill.name, "purpose": (skill.manifest or {}).get("purpose", ""),
-                        "runner": hol["runner"], "prompt": hol["prompt"],
+                        "runner": HOL_RUNNERS[hol["runner"]], "prompt": hol["prompt"],
                         "version": (skill.manifest or {}).get("version", "")})
         return out
 
