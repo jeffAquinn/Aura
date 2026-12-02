@@ -109,8 +109,15 @@ runtime, while preserving the existing server wire payload. The HOL UI now calls
 Neo Session Launch and the coding choice a Neo diver engine. The contract is groundwork; mandatory
 Docker startup and the left-pane redesign remain separately labeled follow-up work. NEO-014 now
 places Phase 1 · Neo Session Launch first in the HOL controls while retaining
-the existing server-owned, Docker-first start path. Automatic Docker startup when the HOL opens is
-not enabled yet; that decision is reserved for NEO-015.
+the existing server-owned, Docker-first start path. Automatic Docker startup without explicit user
+confirmation is not enabled; NEO-015 adds the required Launch/Decline decision before that path.
+
+`NEO-015` adds an explicit Phase 1 launch decision. After HOL refreshes with an approved workflow,
+Aura presents Launch or Decline before the session starts. Launch uses the existing server-owned
+Docker-first path. Decline stops any active terminal, records a terminal declined state, and explains
+that Docker supplies the Vault-only mount, disabled network, and isolated Developer boundary. The
+accepted-session `aura_session_review` integration for staged files, folders, repositories, libraries,
+and dependencies is reserved for NEO-016.
 
 The later HOL redesign is recorded as deferred work: left-scroll reorganization, broader phase
 descriptions, automatic Docker startup when Phase 1 opens, and the final server/session catalog

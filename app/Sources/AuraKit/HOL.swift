@@ -503,6 +503,8 @@ public final class HOLStore {
     public private(set) var busy = false
     public private(set) var activeEngine: String?
     public private(set) var activeSession: String?
+    public private(set) var launchDecision: NeoSessionLaunchDecision = .pending
+    public private(set) var launchDeclineReason: String?
     public private(set) var pendingChanges: [HOLChange] = []
     public private(set) var reviewerFeedback: [HOLReviewerFeedback] = []
     /// Logical Neo role/task state. Roles are display and audit labels, never permissions.
@@ -586,6 +588,10 @@ public final class HOLStore {
             syncSelectedSession(with: overview.sessions)
             if selectedModel.model.isEmpty { selectedModel = overview.defaults.model }
             if let saved = overview.defaults.effort { effort = saved }
+            if terminal?.running != true {
+                launchDecision = .pending
+                launchDeclineReason = nil
+            }
             coherence = .complete
             lastError = nil
         } catch {
@@ -598,6 +604,10 @@ public final class HOLStore {
     }
 
     public func start(_ session: HOLSession) async {
+        guard launchDecision != .declined else {
+            lastError = "Neo Protocol was declined for this session. Start a new HOL session to try again."
+            return
+        }
         guard let transport = transport(), let overview, coherence == .complete else {
             lastError = "Refresh HOL before preparing a session."
             return
@@ -605,7 +615,7 @@ public final class HOLStore {
         let launch: NeoSessionLaunch?
         if let selectedEngine {
             do {
-                launch = try NeoSessionLaunch(engine: selectedEngine)
+                launch = try NeoSessionLaunch(engine: selectedEngine, decision: .launched)
             } catch {
                 lastError = FriendlyMessage.describe(error)
                 return
@@ -623,12 +633,15 @@ public final class HOLStore {
             activeSession = session.name
             pendingChanges = []
             reviewerFeedback = []
+            launchDecision = .launched
+            launchDeclineReason = nil
             publishNeo(run.neo)
             onSessionStateChange(true)
             appendOutput(run.output + run.terminal.output)
             startPolling()
             lastError = nil
         } catch {
+            launchDecision = .pending
             // The server rejected an availability validator. Refresh once so the user can make a
             // new explicit choice; never repeat the start request on their behalf.
             if case let AuraClientError.http(status: 409, message) = error,
@@ -750,7 +763,22 @@ public final class HOLStore {
         return true
     }
 
+    /// Records an explicit human refusal and stops any active HOL terminal. This is terminal for
+    /// the current Neo session; it never silently retries or starts another runtime.
+    public func declineLaunch(reason: String = NeoSessionLaunchPrompt.declineExplanation) async {
+        launchDecision = .declined
+        launchDeclineReason = reason
+        if terminal?.running == true {
+            await stopTerminal(resetLaunchDecision: false)
+        }
+        lastError = reason
+    }
+
     public func stopTerminal() async {
+        await stopTerminal(resetLaunchDecision: true)
+    }
+
+    private func stopTerminal(resetLaunchDecision: Bool) async {
         guard let transport = transport(), let terminal else { return }
         do {
             let state = try await transport.stopHOLTerminal(terminal.id)
@@ -760,6 +788,10 @@ public final class HOLStore {
             activeSession = nil
             pendingChanges = []
             reviewerFeedback = []
+            if resetLaunchDecision {
+                launchDecision = .pending
+                launchDeclineReason = nil
+            }
             publishNeo(nil)
             onSessionStateChange(false)
             lastError = nil

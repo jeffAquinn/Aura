@@ -1,5 +1,17 @@
 import Foundation
 
+public enum NeoSessionLaunchDecision: String, Codable, Sendable, Equatable {
+    case pending
+    case launched
+    case declined
+}
+
+public enum NeoSessionLaunchPrompt {
+    public static let title = "Launch Neo Session?"
+    public static let message = "Docker is required to prepare the Neo session. It provides the Vault-only execution boundary, disabled network, and isolated Developer path."
+    public static let declineExplanation = "Neo Protocol stopped: Docker is required to prepare the Neo session inside the Vault-only execution boundary."
+}
+
 /// The governed intent for an account-backed Neo session.
 ///
 /// This is a client-side contract, not a permission grant. The server wire payload continues to
@@ -16,8 +28,9 @@ public struct NeoSessionLaunch: Codable, Sendable, Equatable {
     public let chatviewLead: String
     public let oracleLayer: String
     public let singleRuntime: Bool
+    public var decision: NeoSessionLaunchDecision
 
-    public init(engine rawEngine: String) throws {
+    public init(engine rawEngine: String, decision: NeoSessionLaunchDecision = .pending) throws {
         let engine = rawEngine.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard Self.supportedEngines.contains(engine) else {
             throw NeoSessionLaunchError.unsupportedEngine(rawEngine)
@@ -27,15 +40,23 @@ public struct NeoSessionLaunch: Codable, Sendable, Equatable {
         chatviewLead = Self.requiredChatViewLead
         oracleLayer = Self.requiredOracleLayer
         singleRuntime = true
+        self.decision = decision
+    }
+
+    public func withDecision(_ decision: NeoSessionLaunchDecision) -> NeoSessionLaunch {
+        var copy = self
+        copy.decision = decision
+        return copy
     }
 
     private enum CodingKeys: String, CodingKey {
-        case engine, holDiver, chatviewLead, oracleLayer, singleRuntime
+        case engine, holDiver, chatviewLead, oracleLayer, singleRuntime, decision
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        let launch = try NeoSessionLaunch(engine: values.decode(String.self, forKey: .engine))
+        let launch = try NeoSessionLaunch(engine: values.decode(String.self, forKey: .engine),
+                                          decision: values.decodeIfPresent(NeoSessionLaunchDecision.self, forKey: .decision) ?? .pending)
         guard try values.decode(String.self, forKey: .holDiver) == Self.requiredHOLDiver,
               try values.decode(String.self, forKey: .chatviewLead) == Self.requiredChatViewLead,
               try values.decode(String.self, forKey: .oracleLayer) == Self.requiredOracleLayer,

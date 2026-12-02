@@ -17,6 +17,7 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
     var nextOverview: HOLOverview?
     var startError: Error?
     var starts: [HOLStart] = []
+    var stopCalls = 0
     var messages: [String] = []
 
     init(nextOverview: HOLOverview?) { self.nextOverview = nextOverview }
@@ -36,6 +37,10 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         return HOLRun(session: name, workingDirectory: "/vault/Aura", model: request.model, effort: request.effort,
                       prompt: "Review", output: [], engine: "codex",
                       terminal: HOLTerminalState(id: "term-1", running: true, output: [], next: 0))
+    }
+    func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState {
+        stopCalls += 1
+        return HOLTerminalState(id: id, running: false, output: ["stopped"], next: 1)
     }
     func sendHOLMessage(_ id: String, message: String) async throws -> HOLMessageResult {
         messages.append(message)
@@ -106,6 +111,8 @@ struct HOLStoreTests {
         #expect(launch.chatviewLead == "Trinity")
         #expect(launch.oracleLayer == "Aura")
         #expect(launch.singleRuntime)
+        #expect(launch.decision == .pending)
+        #expect(launch.withDecision(.launched).decision == .launched)
 
         do {
             _ = try NeoSessionLaunch(engine: "ollama")
@@ -151,6 +158,22 @@ struct HOLStoreTests {
         #expect(transport.starts[0].neoLaunch?.chatviewLead == "Trinity")
         #expect(transport.starts[0].neoLaunch?.oracleLayer == "Aura")
         #expect(transport.starts[0].neoLaunch?.singleRuntime == true)
+        #expect(transport.starts[0].neoLaunch?.decision == .launched)
+        #expect(store.launchDecision == .launched)
+    }
+
+    @Test func decliningNeoLaunchStopsActiveTerminalAndExplainsDockerBoundary() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+
+        await store.declineLaunch()
+
+        #expect(transport.stopCalls == 1)
+        #expect(store.launchDecision == .declined)
+        #expect(store.launchDeclineReason == NeoSessionLaunchPrompt.declineExplanation)
+        #expect(store.lastError == NeoSessionLaunchPrompt.declineExplanation)
     }
 
     @Test func refreshPreservesAnEligibleSessionAndFallsBackWhenItDisappears() async {

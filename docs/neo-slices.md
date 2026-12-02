@@ -103,6 +103,15 @@ For `NEO-014`, the record is:
   dossier was carried forward; no prior review transcript was reused → the next plan starts from a
   fresh bounded context.
 
+For `NEO-015`, the record is:
+
+- `aura-session-review` → fresh compact product/authority review → explicit Launch/Decline semantics,
+  existing HOLStore lifecycle, and the Docker boundary → Aura approved option A: typed decision state
+  and decline explanation only → NEO-016.
+- `unslop` → keep the user prompt and decline rationale concrete → Docker isolation, Vault-only
+  mounting, disabled network, and the existing Developer boundary are stated without filler → the
+  next handoff can implement the accepted-session integration without repeating this context.
+
 ## Slice history and plan
 
 | Label | Scope | Status | Acceptance evidence / next step |
@@ -121,7 +130,8 @@ For `NEO-014`, the record is:
 | `NEO-012` | Activate Trinity as the governed ChatView Principal Implementer alongside Neo in HOL. | Complete | Trinity is phase `implement` with `fullstack_implementer`, `vault_integrity`, and `retro`; Neo remains sole Developer-dispatch lead; persona, ChatView projection, handoffs, tests, and deferred backlog are synchronized. Next: NEO-013. |
 | `NEO-013` | Add the typed Swift Neo session-launch intent and align HOL labels with Neo/Trinity operation. | Complete | `NeoSessionLaunch` validates Claude Code/Codex, Neo as HOL diver, Trinity as ChatView lead, Aura as Oracle, and one runtime; `HOLStart` preserves the existing wire payload; 17 focused Swift HOL tests pass. Remaining Docker activation, Phase 1 ordering, and pane redesign move to NEO-014. |
 | `NEO-014` | Make Neo Session Launch the first visible HOL control and align the display with Phase 1. | Complete | `HOLTerminalView` now presents Phase 1 · Neo Session Launch before workspace, intake, roster, capability, engine, and savepoint controls; existing Docker-first start path is unchanged. Swift HOL: 17 passed; AuraUI snapshots: 34 passed; Python HOL/server/container tests: 55 passed, 3 live tests deselected. |
-| `NEO-015` | Decide and implement the smallest safe seam for opening Phase 1 by starting the Docker-backed HOL session. | Planned | Aura must approve whether automatic open is appropriate, what human approval remains required, and whether session-catalog migration must precede it. |
+| `NEO-015` | Add the typed Launch/Decline decision state and explicit Docker rationale for Phase 1. | Complete | `NeoSessionLaunchDecision` and `HOLStore.declineLaunch(reason:)` record pending/launched/declined state; Decline stops an active terminal and explains the Vault-only Docker boundary; the prompt appears after a valid refresh. HOLStore: 18 passed; snapshots: 34 passed; Python HOL/server/container tests: 55 passed, 3 live tests deselected. |
+| `NEO-016` | Start the accepted Docker session and run the approved `aura_session_review` workflow over staged integration inputs. | Planned | Aura must approve the smallest safe orchestration seam for staged files, folders, GitHub repositories, libraries, and dependencies. |
 
 ## Operating rule
 

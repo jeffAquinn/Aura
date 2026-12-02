@@ -17,6 +17,8 @@ public struct HOLTerminalView: View {
     @State private var changeDecisions: [String: Bool] = [:]
     @State private var restoreOriginal = false
     @State private var restoreSavepoint: HOLSavepoint?
+    @State private var showNeoLaunchPrompt = false
+    @State private var hasPresentedNeoLaunchPrompt = false
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
 
     public init(store: HOLStore, openWorkshop: @escaping () -> Void) {
@@ -39,6 +41,13 @@ public struct HOLTerminalView: View {
         }
         .frame(minWidth: 840, minHeight: 560)
         .task { await store.refresh() }
+        .onChange(of: store.coherence) { _, coherence in
+            guard coherence == .complete, !hasPresentedNeoLaunchPrompt,
+                  store.overview?.sessions.isEmpty == false, store.terminal?.running != true,
+                  store.launchDecision == .pending else { return }
+            hasPresentedNeoLaunchPrompt = true
+            showNeoLaunchPrompt = true
+        }
         .fileImporter(isPresented: $showNeoFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case let .success(urls): stageNeoLocal(urls)
@@ -59,6 +68,13 @@ public struct HOLTerminalView: View {
             Button("Cancel", role: .cancel) { restoreSavepoint = nil }
         } message: {
             Text("The current Vault Aura copy will be replaced by this savepoint. The Git checkout is unaffected.")
+        }
+        .confirmationDialog(NeoSessionLaunchPrompt.title, isPresented: $showNeoLaunchPrompt, titleVisibility: .visible) {
+            Button("Launch") { launchNeoSession() }
+            Button("Decline", role: .destructive) { Task { await store.declineLaunch() } }
+            Button("Decide later", role: .cancel) {}
+        } message: {
+            Text(NeoSessionLaunchPrompt.message)
         }
         }
     }
@@ -196,8 +212,15 @@ public struct HOLTerminalView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Text("Runner: \(session.runner) · \(session.version.map { "live version \($0)" } ?? "live version unavailable") · declarative and Governor-gated")
                         .font(.caption2).foregroundStyle(.secondary)
-                    Button("Launch Neo Session") { Task { await store.start(session) } }
-                        .disabled(store.busy || store.coherence != .complete || selectedEngineProblem != nil)
+                    if store.launchDecision == .declined {
+                        Text(store.launchDeclineReason ?? NeoSessionLaunchPrompt.declineExplanation)
+                            .font(.caption).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Button("Launch Neo Session") { showNeoLaunchPrompt = true }
+                            .accessibilityHint("Shows the Docker requirement before starting the Neo session.")
+                            .disabled(store.busy || store.coherence != .complete || selectedEngineProblem != nil)
+                    }
                 }
                 Button("Add or update a session in Workshop…", action: openWorkshop)
                     .font(.caption)
@@ -271,6 +294,11 @@ public struct HOLTerminalView: View {
         } header: {
             Text("Neo Protocol")
         }
+    }
+
+    private func launchNeoSession() {
+        guard let session else { return }
+        Task { await store.start(session) }
     }
 
     private var neoAgentRoster: some View {
