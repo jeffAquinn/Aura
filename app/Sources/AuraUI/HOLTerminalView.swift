@@ -375,7 +375,7 @@ public struct HOLTerminalView: View {
                         Text("HOL path: \(staged.containerPath)").font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(2)
                     }
                     Button("Begin Neo cycle") { beginNeoCycle(staged) }
-                        .disabled(store.terminal?.running != true || store.activeEngine == nil || store.busy || !store.pendingChanges.isEmpty)
+                        .disabled(store.terminal?.running != true || store.activeEngine == nil || store.busy || store.hasUndecidedChanges)
                         .help("Send only the staged /vault path to the approved HOL Lead for Ingestion and Decoding")
                 }
                 if neoIntakeBusy { ProgressView("Staging…").controlSize(.small) }
@@ -585,9 +585,9 @@ public struct HOLTerminalView: View {
                 .textFieldStyle(.plain)
                 .font(.system(.body, design: .monospaced))
                 .onSubmit { send() }
-                .disabled(store.terminal?.running != true || !store.pendingChanges.isEmpty || store.busy)
+                .disabled(store.terminal?.running != true || store.hasUndecidedChanges || store.busy)
             Button("Send", action: send)
-                .disabled(command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.terminal?.running != true || !store.pendingChanges.isEmpty || store.busy)
+                .disabled(command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.terminal?.running != true || store.hasUndecidedChanges || store.busy)
         }
         .padding(12)
         .background(Color.black.opacity(0.94))
@@ -1067,12 +1067,21 @@ public struct HOLTerminalView: View {
                 }
                 .toggleStyle(.switch)
             }
-            Button("Apply selected changes") {
-                let allowed = store.pendingChanges.map { changeDecisions[$0.id] ?? false }
-                changeDecisions = [:]
-                Task { await store.decideChanges(allowed) }
+            HStack {
+                Button("Apply selected changes") {
+                    let allowed = store.decisions(changeDecisions)
+                    changeDecisions = [:]
+                    Task { await store.decideChanges(allowed) }
+                }
+                .disabled(store.busy)
+                if store.holdAvailable {  // H7: never the default; nothing reaches the Vault
+                    Button("Hold for Neo's next turn") {
+                        Task { await store.holdChanges() }  // the same files stay listed: keep the toggles
+                    }
+                    .disabled(store.busy)
+                    .help("Keep Neo's files in the workspace so the next turn builds on them. Nothing is written to Aura_Vault.")
+                }
             }
-            .disabled(store.busy)
             shipRefusalBox(.live)
         }
         .padding(12)
@@ -1102,7 +1111,7 @@ public struct HOLTerminalView: View {
 
     private var heartbeat: HOLProtocolHeartbeat {
         HOLProtocolHeartbeat(readiness: readiness, session: store.activeSession, engine: store.activeEngine,
-                             outputCount: store.output.count, pendingChanges: !store.pendingChanges.isEmpty)
+                             outputCount: store.output.count, pendingChanges: store.hasUndecidedChanges)
     }
 
 }

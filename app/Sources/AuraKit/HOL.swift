@@ -383,6 +383,9 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     public var planOnly: Bool? = nil
     /// Phase 5: the session's computer-use grant (Neo's mouse, keyboard and screenshots).
     public var computer: HOLComputerGrant? = nil
+    /// H1/H7: the server would accept Hold for the pending files (a failed Verify, a BLOCK, or a
+    /// ticket waiting on earlier tickets' work). Nil or false: no Hold button.
+    public var holdAllowed: Bool? = nil
 
     public func workflowLabel(_ key: String) -> String {
         workflowLabels?.first { $0.key == key }?.name ?? key
@@ -686,8 +689,16 @@ public final class HOLStore {
     public private(set) var pendingChanges: [HOLChange] = [] {
         // A refused Allow belongs to the files it named: a new pending list (another turn, Stop, a
         // new session) drops it, so "Ship unreviewed" can never send it against different files.
-        didSet { if shipRefusal?.target == .live { shipRefusal = nil } }
+        didSet {
+            if shipRefusal?.target == .live { shipRefusal = nil }
+            changesHeld = false  // H7: only holdChanges() marks a pending list as held
+        }
     }
+    /// H7: the user held the pending files for Neo's next turn: they stay listed, but they no
+    /// longer block a message. Any new pending list (a turn, a decision, Stop) clears it.
+    public private(set) var changesHeld = false
+    /// Files waiting on the user's Allow or Deny, which block Neo's next turn. Held files don't.
+    public var hasUndecidedChanges: Bool { !pendingChanges.isEmpty && !changesHeld }
     /// W8b: the last Allow the server refused, waiting for the user's reason or Cancel.
     public private(set) var shipRefusal: HOLShipRefusal?
     /// W8b: Dozer's pre-push checks, fetched when the user asks to push.
@@ -957,8 +968,8 @@ public final class HOLStore {
             let requestedLabel = EngineInfo.named(engine)?.label ?? engine
             throw HOLSessionError("A \(activeLabel) HOL session is already running. Stop it before choosing \(requestedLabel).")
         }
-        guard pendingChanges.isEmpty else {
-            throw HOLSessionError("Review or deny the pending file changes before sending another message.")
+        guard !hasUndecidedChanges else {
+            throw HOLSessionError("Review, deny or hold the pending file changes before sending another message.")
         }
         guard let result = await sendMessage(message, mirrorToChat: false) else {
             throw HOLSessionError(lastError ?? "The Developer session could not answer.")
@@ -1094,6 +1105,38 @@ public final class HOLStore {
 
     public func decideChanges(_ allowed: [Bool]) async {
         _ = await decideChangesReturning(allowed, mirrorToChat: true)
+    }
+
+    /// The per-file decisions for the user's choices: a file they didn't choose is denied.
+    public func decisions(_ chosen: [String: Bool]) -> [Bool] {
+        pendingChanges.map { chosen[$0.id] ?? false }
+    }
+
+    /// H7: Hold is offered only when the server says it applies; it is never the default.
+    public var holdAvailable: Bool {
+        neo?.holdAllowed == true && hasUndecidedChanges && terminal != nil
+    }
+
+    /// H7: keeps Neo's files in the workspace for the next turn. Nothing reaches the Vault and no
+    /// file is allowed or denied; the server records the Hold in the workflow.
+    public func holdChanges() async {
+        guard holdAvailable, let transport = transport(), let terminal else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await transport.holdHOLChanges(terminal.id)
+            appendOutput(result.output, mirrorToChat: true)
+            pendingChanges = result.changes
+            changesHeld = true
+            publishNeo(result.neo ?? neo)
+            shipRefusal = nil
+            lastError = nil
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            var state = neo  // the server refused: stop offering a Hold it won't accept
+            state?.holdAllowed = false
+            publishNeo(state)
+        }
     }
 
     @discardableResult

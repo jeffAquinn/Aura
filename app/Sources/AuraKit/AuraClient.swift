@@ -124,6 +124,8 @@ public protocol AuraTransport: ComputerChannel {
     /// otherwise. Without one, such an Allow is refused with `AuraClientError.shipRefused`.
     func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult
     func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult
+    /// H7: Hold the live session's pending files for Neo's next turn (no Allow, no Deny).
+    func holdHOLChanges(_ id: String) async throws -> HOLMessageResult
     func holHistory() async throws -> HOLHistory
     func setHOLRemote(_ url: String) async throws -> HOLHistory
     /// Dozer's pre-push checks (W8b): what the user sees before pressing Push.
@@ -237,6 +239,7 @@ extension AuraTransport {
     public func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
+    public func holdHOLChanges(_ id: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func holHistory() async throws -> HOLHistory { throw AuraClientError.badResponse }
     public func setHOLRemote(_ url: String) async throws -> HOLHistory { throw AuraClientError.badResponse }
     public func holHistoryCheck() async throws -> HOLPushCheck { throw AuraClientError.badResponse }
@@ -463,6 +466,11 @@ public final class AuraClient: AuraTransport {
     public func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
         try Self.decoder.decode(HOLMessageResult.self, from: await send(request(
             "/v1/hol/kept/\(id)/decide", body: Decision(allowed: allowed, override: override))))
+    }
+
+    public func holdHOLChanges(_ id: String) async throws -> HOLMessageResult {
+        try Self.decoder.decode(HOLMessageResult.self, from: await send(request(
+            "/v1/hol/terminals/\(id)/decide", body: ["hold": true])))
     }
 
     public func discardKeptHOL(_ id: String) async throws {

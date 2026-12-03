@@ -43,10 +43,18 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         return HOLTerminalState(id: id, running: false, output: ["stopped"], next: 1)
     }
     var nextChanges: [HOLChange] = []
+    var nextNeo: NeoOrchestrationState?
     var liveDecisions: [[Bool]] = []
+    var holds: [String] = []
     func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult {
         messages.append(message)
-        return HOLMessageResult(output: ["Feedback received"], changes: nextChanges)
+        return HOLMessageResult(output: ["Feedback received"], changes: nextChanges, neo: nextNeo)
+    }
+    var refuseHold = false
+    func holdHOLChanges(_ id: String) async throws -> HOLMessageResult {
+        if refuseHold { throw AuraClientError.badResponse }
+        holds.append(id)
+        return HOLMessageResult(output: ["Held 1 file for Neo's next turn."], changes: nextChanges, neo: nextNeo)
     }
     func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
         if refuseUnreviewed && override.isEmpty && allowed.contains(true) {
@@ -274,6 +282,56 @@ struct HOLStoreTests {
         #expect(store.shipRefusal == nil)
         await store.shipUnreviewed(reason: "a typo fix")
         #expect(transport.liveDecisions.isEmpty)
+    }
+
+    /// H7: Hold is offered only when the server allows it; it sends no Allow or Deny, the files stay
+    /// pending, and every file still defaults to Deny.
+    @Test func holdIsOfferedButDenyStaysTheDefault() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.nextChanges = [HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0)]
+        var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                          budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        state.holdAllowed = false
+        transport.nextNeo = state
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("change a")
+        #expect(!store.holdAvailable)
+        await store.holdChanges()
+        #expect(transport.holds.isEmpty)  // not offered, not sent
+
+        state.holdAllowed = true
+        transport.nextNeo = state
+        await store.sendMessage("try again")
+        #expect(store.holdAvailable)
+        #expect(store.decisions([:]) == [false])  // nothing chosen: Deny
+        await store.holdChanges()
+        #expect(transport.holds == ["term-1"] && transport.liveDecisions.isEmpty)
+        #expect(store.pendingChanges.map(\.path) == ["Aura/a.txt"])  // held, still listed
+        #expect(store.changesHeld && !store.hasUndecidedChanges && !store.holdAvailable)
+
+        // Code review: the point of Hold is that Neo's next turn can be sent.
+        let sent = transport.messages.count
+        _ = try? await store.sendChatMessage("build on it", engine: "codex")
+        #expect(transport.messages.count == sent + 1)
+        #expect(!store.changesHeld)  // the turn's result is a new pending list: decide or hold it again
+    }
+
+    @Test func aRefusedHoldStopsOfferingHold() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.nextChanges = [HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0)]
+        var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                          budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        state.holdAllowed = true
+        transport.nextNeo = state
+        transport.refuseHold = true
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("change a")
+        await store.holdChanges()
+        #expect(store.lastError != nil && !store.holdAvailable && store.hasUndecidedChanges)
     }
 
     @Test func cancellingARefusedAllowSendsNothing() async {
