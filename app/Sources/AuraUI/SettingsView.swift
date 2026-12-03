@@ -252,6 +252,9 @@ struct ChatAppearanceSettings: View {
     @AppStorage(ChatAppearance.auraBubbleKey) private var auraBubble = ChatAppearance.defaultAura
     @AppStorage(ChatAppearance.neoBubbleKey) private var neoBubble = ChatAppearance.defaultNeoBubble
     @AppStorage(ChatAppearance.neoBubbleTransparencyKey) private var neoBubbleTransparency = ChatAppearance.defaultNeoBubbleTransparency
+    @AppStorage(ChatAppearance.neoLeadBubbleKey) private var neoLeadBubble = ChatAppearance.defaultNeoLeadBubble
+    @AppStorage(ChatAppearance.neoLeadTextKey) private var neoLeadText = ChatAppearance.defaultNeoLeadText
+    @AppStorage(ChatAppearance.neoLeadBubbleTransparencyKey) private var neoLeadTransparency = ChatAppearance.defaultNeoLeadBubbleTransparency
     @AppStorage(ChatAppearance.userTextKey) private var userText = ChatAppearance.defaultUserText
     @AppStorage(ChatAppearance.auraTextKey) private var auraText = ChatAppearance.defaultAuraText
     @AppStorage(ChatAppearance.bubbleTransparencyKey) private var bubbleTransparency = ChatAppearance.defaultBubbleTransparency
@@ -294,6 +297,15 @@ struct ChatAppearanceSettings: View {
         BubbleColorRow(title: "Aura's bubbles", hex: $auraBubble)
         BubbleColorRow(title: "Your text color", hex: $userText)
         BubbleColorRow(title: "Aura's text color", hex: $auraText)
+        BubbleColorRow(title: "Neo's bubbles", hex: $neoLeadBubble)
+        BubbleColorRow(title: "Neo's text color", hex: $neoLeadText)
+        LabeledContent("Neo's bubble transparency") {
+            HStack {
+                Slider(value: $neoLeadTransparency, in: 0...1, step: 0.05)
+                Text("\(Int(neoLeadTransparency * 100))%").monospacedDigit().frame(width: 34, alignment: .trailing)
+            }
+        }
+        .help("Neo's own message card, in ChatView and the HOL Terminal.")
         Picker("Neo agent bubbles", selection: $neoBubble) {
             ForEach(ChatAppearance.neoBubbleSwatches, id: \.name) { swatch in
                 Text(swatch.name).tag(swatch.hex)
@@ -331,6 +343,9 @@ struct ChatAppearanceSettings: View {
                 auraBubble = ChatAppearance.defaultAura
                 neoBubble = ChatAppearance.defaultNeoBubble
                 neoBubbleTransparency = ChatAppearance.defaultNeoBubbleTransparency
+                neoLeadBubble = ChatAppearance.defaultNeoLeadBubble
+                neoLeadText = ChatAppearance.defaultNeoLeadText
+                neoLeadTransparency = ChatAppearance.defaultNeoLeadBubbleTransparency
                 userText = ChatAppearance.defaultUserText
                 auraText = ChatAppearance.defaultAuraText
                 bubbleTransparency = ChatAppearance.defaultBubbleTransparency

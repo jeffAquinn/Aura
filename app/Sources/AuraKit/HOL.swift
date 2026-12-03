@@ -374,6 +374,9 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     public let agents: [NeoAgentStatus]
     public let tasks: [NeoTaskStatusRow]
     public let events: [NeoEvent]
+    /// Neo's card (2026-12-03): his engine, its model and this session's permissions, as the
+    /// server that enforces them states them.
+    public var lead: NeoLeadCard? = nil
     /// The development loop's saved record (W1b), shown by the HOL Terminal (W3). Nil before a
     /// Neo session starts.
     public var workflow: NeoWorkflowState? = nil
@@ -390,6 +393,19 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     public func workflowLabel(_ key: String) -> String {
         workflowLabels?.first { $0.key == key }?.name ?? key
     }
+}
+
+public struct NeoLeadCard: Codable, Sendable, Equatable {
+    public let engine: String  // "Claude Code" | "Codex"
+    public let model: String  // "" until the engine reports it (Codex doesn't)
+    public let permissions: [String]
+
+    public init(engine: String, model: String, permissions: [String]) {
+        self.engine = engine; self.model = model; self.permissions = permissions
+    }
+
+    /// "Claude Code · claude-opus-5-5", or "Codex · account default" when the model is unknown.
+    public var runsOn: String { engine + " · " + (model.isEmpty ? "account default" : model) }
 }
 
 public struct NeoWorkflowLabel: Codable, Sendable, Equatable {
@@ -464,6 +480,8 @@ public struct HOLConversationEntry: Equatable, Sendable, Identifiable {
     public let kind: Kind
     public var text: String
     public var steps: [String] = []
+    /// Neo's card when he wrote this reply (his model and permissions then).
+    public var lead: NeoLeadCard? = nil
 }
 
 /// A ChatView developer turn failed before it could produce a normal HOL result.
@@ -979,9 +997,9 @@ public final class HOLStore {
         say(.you, message)
         do {
             let result = try await transport.sendHOLMessage(terminal.id, message: message, stagedPath: stagedPath)
+            publishNeo(result.neo ?? neo)  // first, so Neo's reply carries the card it was written under
             appendOutput(result.output, mirrorToChat: mirrorToChat)
             pendingChanges = result.changes
-            publishNeo(result.neo ?? neo)
             lastError = nil
             return result
         } catch {
@@ -1042,9 +1060,9 @@ public final class HOLStore {
         do {
             let result = try await transport.sendHOLMessage(terminal.id, message: feedback.leadMessage, stagedPath: nil)
             reviewerFeedback.append(feedback)
+            publishNeo(result.neo ?? neo)
             appendOutput(result.output)
             pendingChanges = result.changes
-            publishNeo(result.neo ?? neo)
             lastError = nil
             return true
         } catch {
@@ -1307,7 +1325,7 @@ public final class HOLStore {
         guard !line.isEmpty else { return }
         if activeEngine == nil { return say(.shell, line) }
         if line.hasPrefix("Neo: ") {
-            say(.neo, String(line.dropFirst(5)), steps: neoSteps)
+            say(.neo, String(line.dropFirst(5)), steps: neoSteps, lead: neo?.lead)
             neoSteps = []
             batchReply = conversation.indices.last
         } else if line.hasPrefix("Neo → ") || line.hasPrefix("Neo ← ") || line.hasPrefix("Refused: Neo → ") {
@@ -1319,8 +1337,10 @@ public final class HOLStore {
         }
     }
 
-    private func say(_ kind: HOLConversationEntry.Kind, _ text: String, steps: [String] = []) {
-        conversation.append(HOLConversationEntry(id: conversation.count, kind: kind, text: text, steps: steps))
+    private func say(_ kind: HOLConversationEntry.Kind, _ text: String, steps: [String] = [],
+                     lead: NeoLeadCard? = nil) {
+        conversation.append(HOLConversationEntry(id: conversation.count, kind: kind, text: text, steps: steps,
+                                                 lead: lead))
     }
 
     private func publishNeo(_ state: NeoOrchestrationState?) {

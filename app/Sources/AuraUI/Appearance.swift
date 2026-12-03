@@ -503,6 +503,11 @@ public enum ChatAppearance {
     /// Empty means Neo agent bubbles follow Aura's normal ChatView bubble color.
     public static let neoBubbleKey = "chatNeoAgentBubble"
     public static let neoBubbleTransparencyKey = "chatNeoAgentBubbleTransparency"
+    /// Neo's own message card (2026-12-03), in ChatView and the HOL Terminal: separate from Aura's,
+    /// Trinity's (Aura's bubbles while Neo runs) and the crew's agent cards. Empty text: automatic.
+    public static let neoLeadBubbleKey = "chatNeoBubble"
+    public static let neoLeadTextKey = "chatNeoText"
+    public static let neoLeadBubbleTransparencyKey = "chatNeoBubbleTransparency"
     public static let userTextKey = "chatUserText"
     public static let auraTextKey = "chatAuraText"
     public static let holTextKey = "chatHOLText"
@@ -533,6 +538,9 @@ public enum ChatAppearance {
     public static let defaultUserText = "#000000"
     public static let defaultAuraText = "#000000"
     public static let defaultNeoBubble = "#0B5D2A"
+    public static let defaultNeoLeadBubble = "#0B5D2A"  // Matrix green
+    public static let defaultNeoLeadText = ""  // black or white, whichever reads on the bubble
+    public static let defaultNeoLeadBubbleTransparency = 0.25
     /// Neo agent cards are intentionally lighter than ordinary chat cards so the agent icons and
     /// status text remain visually prominent over the ChatView background.
     public static let defaultNeoBubbleTransparency = 0.8

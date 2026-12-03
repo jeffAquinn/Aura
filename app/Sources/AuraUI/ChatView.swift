@@ -867,7 +867,7 @@ private struct BubbleEdgeModifier: ViewModifier {
     }
 }
 
-private extension View {
+extension View {  // module-wide: Neo's card (NeoMessageCard.swift) uses the same edge
     func bubbleEdge(_ color: Color, radius: CGFloat) -> some View {
         modifier(BubbleEdgeModifier(color: color, radius: radius))
     }
@@ -914,6 +914,8 @@ struct ItemView: View {
                         .padding(.trailing, 6)
                 }
             }
+        case .aura where item.speaker == "neo":
+            NeoMessageCard(text: item.text, lead: store.holNeo?.lead)  // Neo's own card, not Trinity's
         case .aura:
             AuraMessage(item: item, store: store, avatar: avatar, vaultRoot: vaultRoot)
             if store.holSessionActive, let handoff = NeoHandoff.extract(from: item.text) {

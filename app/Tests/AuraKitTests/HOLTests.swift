@@ -428,6 +428,26 @@ struct HOLStoreTests {
         #expect(store.conversation.isEmpty)
     }
 
+    /// The user (2026-12-03): Neo's card names his engine, model and this session's permissions, as
+    /// the server states them. Each reply keeps the card it was written under.
+    @Test func neosRepliesCarryHisCard() async throws {
+        let json = #"{"dispatch_policy":"sequential","human_approval_required":true,"mandate":"safe","agents":[],"tasks":[],"events":[],"lead":{"engine":"Claude Code","model":"claude-opus-5-5","permissions":["Read-only workspace (plan-only)","No computer use"]}}"#
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let state = try decoder.decode(NeoOrchestrationState.self, from: Data(json.utf8))
+        #expect(state.lead == NeoLeadCard(engine: "Claude Code", model: "claude-opus-5-5",
+                                          permissions: ["Read-only workspace (plan-only)", "No computer use"]))
+
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.nextOutput = ["Neo: Signal green."]
+        transport.nextNeo = state
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("Reply signal green.")
+        #expect(store.conversation.last?.lead?.model == "claude-opus-5-5")
+    }
+
     @Test func cancellingARefusedAllowSendsNothing() async {
         let transport = HOLMutableTransport(nextOverview: overview())
         transport.refuseUnreviewed = true

@@ -30,7 +30,8 @@ COMPUTER_MCP = Path(__file__).with_name("computer_mcp.py")  # Neo's Phase 5 tool
 @dataclass
 class EngineEvent:
     kind: str  # "status" (an action), "message" (the engine's own words), "result", "error",
-    #            "delegate" (Neo handed work to a crew subagent), "report" (a tool result for the lead)
+    #            "delegate" (Neo handed work to a crew subagent), "report" (a tool result for the lead),
+    #            "model" (the model the engine runs on, when it says)
     text: str = ""
     cost_usd: float | None = None  # on "result" (Claude Code)
     ok: bool = True
@@ -120,6 +121,8 @@ class ClaudeCode(Engine):
             return []
         # A subagent's own turns carry the id of the Agent call that started them.
         parent = str(e.get("parent_tool_use_id") or "")
+        if e.get("type") == "system" and e.get("subtype") == "init" and not parent and e.get("model"):
+            return [EngineEvent("model", str(e["model"])[:80])]  # the model this run uses (Neo's card)
         if e.get("type") == "assistant":
             out = []
             for part in (e.get("message") or {}).get("content", []):

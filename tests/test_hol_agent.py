@@ -856,6 +856,45 @@ def test_neos_reply_is_labelled_neo_and_the_plan_only_notice_shows_when_it_chang
     agent.stop("terminal")
 
 
+def test_claude_codes_init_line_names_its_model():
+    from aura.developer.engines import ClaudeCode, EngineEvent
+
+    line = json.dumps({"type": "system", "subtype": "init", "model": "claude-opus-5-5", "tools": []})
+    assert ClaudeCode().parse(line) == [EngineEvent("model", "claude-opus-5-5")]
+
+
+def test_neos_card_shows_his_model_and_this_sessions_permissions(settings):
+    """The user (2026-12-03): Neo's card names the model he runs on and every permission he has in
+    this session. The server states them, since it enforces them."""
+    agent, developer = _forwarding(settings, [])
+    session = agent.sessions["terminal"]
+    lead = agent.neo_state("terminal")["lead"]
+    assert lead["engine"] == "Codex" and lead["model"] == ""  # not reported yet
+    assert any("read-only" in p.lower() for p in lead["permissions"])  # no ticket: plan-only
+    assert any("Allow" in p for p in lead["permissions"])  # nothing reaches the Vault without the user
+    assert "Network: example.invalid only" in lead["permissions"]  # the engine's hosts only
+    assert any("No computer use" in p for p in lead["permissions"])
+
+    run = developer.container.run
+
+    def reports_model(engine, workspace, run_dir, prompt, budget, timeout, on_event, *args, **kwargs):
+        from aura.developer.engines import EngineEvent
+
+        on_event(EngineEvent("model", "gpt-6-codex"))
+        return run(engine, workspace, run_dir, prompt, budget, timeout, on_event, *args, **kwargs)
+
+    developer.container.run = reports_model
+    agent.send("terminal", "Hello.")
+    session.computer.move("requested")
+    from aura.developer.computer import GrantedApp
+
+    session.computer.move("approved", [GrantedApp("com.apple.finder", "Finder")])
+    lead = agent.neo_state("terminal")["lead"]
+    assert lead["model"] == "gpt-6-codex"
+    assert any("Computer use: Finder" in p for p in lead["permissions"])
+    agent.stop("terminal")
+
+
 @pytest.mark.parametrize("engine", ["codex", "claude"])
 def test_in_check_first_and_implement_neo_may_change_files(settings, engine):
     agent, developer, _ticket = _ticketed(settings, ["failed", "passed"])  # Check first fails → Implement

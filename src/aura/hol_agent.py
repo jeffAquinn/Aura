@@ -102,6 +102,7 @@ class AgentSession:
     review_cumulative: str = ""  # H4: every change since the last Ship, when tickets are stacked
     review_ticket: str = ""  # the ticket review_diff and review_cumulative belong to
     plan_notice: str = ""  # the plan-only reason last shown to the user; shown again only when it changes
+    model: str = ""  # the model Neo's engine reported on its last run ("" until it says)
     staged_source: Path | None = None
     neo: NeoOrchestration = field(default_factory=NeoOrchestration)
     created: str = field(default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds"))
@@ -239,7 +240,9 @@ class HolAgent:
             used: list[str] = []  # Phase 5: this turn's computer actions, allowed or refused
 
             def on_event(event: EngineEvent) -> None:
-                if event.kind == "delegate":
+                if event.kind == "model" and not event.tool_id:
+                    session.model = event.text
+                elif event.kind == "delegate":
                     crew_task = session.neo.record_delegation(event.agent, event.text)
                     if crew_task is not None:
                         delegated[event.tool_id] = crew_task
@@ -961,6 +964,7 @@ class HolAgent:
         session = self._session(terminal_id)
         state = session.neo.state()
         state["computer"] = session.computer.view()  # Phase 5: Neo's computer use
+        state["lead"] = self._lead_card(session)
         if session.ledger is not None:
             state["workflow"] = session.ledger.state()  # the same record that is saved (A2)
             state["plan_only"] = self._plan_only(session)[0]  # W5: the next turn's workspace is read-only
@@ -969,6 +973,30 @@ class HolAgent:
             # rename dictionary keys such as check_first.
             state["workflow_labels"] = [{"key": key, "name": name} for key, name in stage_labels().items()]
         return state
+
+    def _lead_card(self, session: AgentSession) -> dict:
+        """What Neo's card shows (the user's request, 2026-12-03): his engine, the model it reported,
+        and every permission he has this session, stated by the server that enforces them."""
+        engine = self.developer.engines.get(session.engine)
+        plan_only, _ = self._plan_only(session)
+        head = self._active_ticket(session)
+        permissions = [
+            "Read-only workspace (plan-only)" if plan_only else
+            f"May edit the workspace copy ({head.id if head else 'ticket'} in "
+            f"{session.ledger.stage_label(head.stage) if head and session.ledger else 'an edit stage'})",
+            "Nothing reaches the Vault without your Allow",
+            "Network: " + (", ".join(engine.hosts) if engine is not None else "none") + " only",
+        ]
+        if session.engine == "claude":
+            permissions.append("May ask Agent Smith, Agent Jones and Agent Brown (read-only reviewers)")
+        if session.staged_source is not None:
+            permissions.append("Reads the staged source (read-only)")
+        if session.computer.state == "approved":
+            permissions.append("Computer use: " + ", ".join(app.name or app.bundle_id for app in session.computer.apps))
+        else:
+            permissions.append("No computer use")
+        return {"engine": engine.label if engine is not None else session.engine, "model": session.model,
+                "permissions": permissions}
 
     def _refresh_workspace(self, session: AgentSession) -> None:
         """Replace the disposable copy only after a complete fresh copy is ready."""

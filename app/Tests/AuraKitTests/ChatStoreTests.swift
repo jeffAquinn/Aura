@@ -181,6 +181,7 @@ struct ChatStoreTests {
         #expect(calls.map(\.0) == ["codex", "codex"])
         #expect(calls.map(\.1) == ["First turn", "Second turn"])
         #expect(fake.developers.isEmpty)
+        #expect(s.items.filter { $0.role == .aura }.allSatisfy { $0.speaker == "neo" })  // Neo's own card
         #expect(s.items.filter { $0.role == .aura }.map(\.text) == ["First turn answered", "Second turn answered"])
     }
 

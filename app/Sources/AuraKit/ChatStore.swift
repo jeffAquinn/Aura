@@ -29,6 +29,9 @@ public final class ChatStore {
         public var incoming: IncomingMessage?  // a live Slack or Discord message
         public var developer: String?  // the user's message went to this Developer ("claude", "codex")
         public var origin: String?  // the user wrote it somewhere else ("slack"): shown with a badge
+        /// Who wrote an assistant message when it isn't ChatView's own persona: "neo" for Neo's
+        /// replies from the HOL session, shown on his own card (2026-12-03).
+        public var speaker: String?
         public var answeredElsewhere: String?  // an approval card answered from there ("slack")
         public var advice: ModelAdvice?  // an advice card's advice
         public var adviceAnswer: String?  // how the user answered it ("keep"); nil until answered
@@ -1038,7 +1041,9 @@ public final class ChatStore {
         // The server labels the lead's reply "Neo: " whichever engine runs him (2026-12-03).
         for line in result.output where !line.isEmpty {
             if line.hasPrefix("Neo: ") {
-                items.append(Item(role: .aura, text: String(line.dropFirst(5)), developer: developer))
+                var reply = Item(role: .aura, text: String(line.dropFirst(5)), developer: developer)
+                reply.speaker = "neo"
+                items.append(reply)
             } else {
                 items.append(Item(role: .status, text: line))
             }

@@ -1132,10 +1132,7 @@ private struct HOLConversationRow: View {
                 bubble("You", fill: MatrixTerminalTheme.green.opacity(0.24))
             }
         case .neo:
-            HStack {
-                bubble("Neo", fill: MatrixTerminalTheme.panel)
-                Spacer(minLength: 72)
-            }
+            NeoMessageCard(text: entry.text, lead: entry.lead, steps: entry.steps)
         case .aura:
             Text("Aura · " + entry.text)
                 .font(.caption)
