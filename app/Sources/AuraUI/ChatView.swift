@@ -1622,7 +1622,7 @@ struct InputBar: View {
         if store.isAnsweringElsewhere { return "Aura is answering from Slack…" }
         if store.phase == .awaitingApproval { return "Answer the approval request first" }
         if let developer = store.developer, let engine = EngineInfo.named(developer) {
-            return "Ask \(engine.label), through \(store.persona.name)…"
+            return "Ask \(engine.label) in this session…"
         }
         return "Ask \(store.persona.name)…"
     }
@@ -1633,9 +1633,9 @@ struct InputBar: View {
     }
 }
 
-/// Who the next message goes to: Aura (who may still decide to bring in a Developer), or straight to
-/// Claude Code or Codex through Aura. Either way, sending a task and every file it changes need the
-/// user's approval. The choice stays until it's changed.
+/// Who the next message goes to: Aura (who may still decide to bring in a Developer), or a
+/// continuing isolated Claude Code or Codex session through Aura. Developer file changes still
+/// need the user's approval. The choice stays until it's changed.
 struct DeveloperPicker: View {
     let store: ChatStore
     static let symbol = "chevron.left.forwardslash.chevron.right"
@@ -1657,8 +1657,8 @@ struct DeveloperPicker: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(store.developer == nil ? "Send to \(store.persona.name), or hand it to Claude Code or Codex"
-              : "Direct handoff to \(EngineInfo.named(store.developer ?? "")?.label ?? "a Developer"): Aura's chat model is bypassed. Add 'Folder: path' on its own line to use a smaller vault folder.")
+        .help(store.developer == nil ? "Send to \(store.persona.name), or start a Claude Code or Codex session"
+              : "Start or continue an isolated \(EngineInfo.named(store.developer ?? "")?.label ?? "Developer") session through Aura; changed files still need approval.")
         .accessibilityLabel(accessibilityLabel)
     }
 
@@ -1667,7 +1667,7 @@ struct DeveloperPicker: View {
               let engine = EngineInfo.named(developer) else {
             return "Send to \(store.persona.name), Claude Code, or Codex"
         }
-        return "Direct handoff to \(engine.label); Aura's chat model is bypassed"
+        return "Continue an isolated \(engine.label) session through Aura; Aura's chat model is bypassed"
     }
 }
 

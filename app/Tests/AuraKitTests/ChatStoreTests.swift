@@ -157,6 +157,52 @@ struct ChatStoreTests {
         #expect(fake.developers.last == .some(nil) && s.items.last { $0.role == .user }?.developer == nil)
     }
 
+    @Test func selectedDeveloperUsesThePersistentHOLCallbackAcrossTurns() async {
+        let fake = FakeTransport()
+        let s = store(fake)
+        var calls: [(String, String)] = []
+        s.onDeveloperMessage = { engine, message in
+            calls.append((engine, message))
+            return HOLMessageResult(output: ["Codex: \(message) answered"], changes: [])
+        }
+        s.developer = "codex"
+
+        #expect(s.send("First turn"))
+        await s.turnTask?.value
+        #expect(s.send("Second turn"))
+        await s.turnTask?.value
+
+        #expect(calls.map(\.0) == ["codex", "codex"])
+        #expect(calls.map(\.1) == ["First turn", "Second turn"])
+        #expect(fake.developers.isEmpty)
+        #expect(s.items.filter { $0.role == .aura }.map(\.text) == ["First turn answered", "Second turn answered"])
+    }
+
+    @Test func persistentDeveloperChangesUseTheChatApprovalCallback() async {
+        let s = store(FakeTransport())
+        let change = HOLChange(path: "Notes.md", kind: "modify", description: "Notes.md (+1 −0)", added: 1, removed: 0)
+        var decisions: [[Bool]] = []
+        s.onDeveloperMessage = { _, _ in
+            HOLMessageResult(output: ["Codex: changed Notes.md"], changes: [change])
+        }
+        s.onDeveloperDecision = { allowed in
+            decisions.append(allowed)
+            return HOLMessageResult(output: ["Codex: review complete"], changes: [])
+        }
+        s.developer = "codex"
+
+        #expect(s.send("Change it"))
+        await s.turnTask?.value
+        #expect(s.phase == .awaitingApproval && s.items.last?.isFileChanges == true)
+
+        s.decide([true])
+        await s.turnTask?.value
+
+        #expect(decisions == [[true]])
+        #expect(s.phase == .idle)
+        #expect(s.items.last?.text == "review complete")
+    }
+
     @Test func aChatModelOverrideAppliesToAuraButNotDeveloperTurns() async {
         let fake = FakeTransport(chat: [[.thinking, .done], [.thinking, .done]])
         let s = store(fake)

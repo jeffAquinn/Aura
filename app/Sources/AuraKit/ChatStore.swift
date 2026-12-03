@@ -128,6 +128,11 @@ public final class ChatStore {
     /// Explicit approval callback for a Neo task already marked pending by the HOL Lead. Ordinary
     /// ChatView messages never invoke this path.
     @ObservationIgnored public var onDecideHOLTask: (@MainActor (String, Bool) async -> Bool)?
+    /// A selected Codex/Claude turn is sent through the approved HOL session instead of the
+    /// one-shot /v1/chat ask_developer handoff. The desktop host installs these callbacks.
+    @ObservationIgnored public var onDeveloperMessage: (@MainActor (String, String) async throws -> HOLMessageResult)?
+    @ObservationIgnored public var onDeveloperDecision: (@MainActor ([Bool]) async throws -> HOLMessageResult)?
+    @ObservationIgnored public var onStopDeveloper: (@MainActor () async -> Void)?
     public private(set) var holSessionActive = false
     public private(set) var forwardingHOLFeedback = false
     /// Read-only HOL capability decisions mirrored into the ChatView audit stream.
@@ -166,6 +171,8 @@ public final class ChatStore {
     /// returns, otherwise an immediate retry can race the server's turn lock and receive 409.
     @ObservationIgnored private var stopCleanupTask: Task<Void, Never>?
     @ObservationIgnored private var stopCleanupPending = false
+    @ObservationIgnored private var developerApprovalPending = false
+    @ObservationIgnored private var developerTurnActive = false
 
     public init() {}
 
@@ -225,8 +232,9 @@ public final class ChatStore {
         .joined(separator: "\n\n")
     }
 
-    /// Mirrors only already-sanitized output from a Human-Out-of-Loop terminal.  This is a
-    /// read-only observability path: ordinary ChatView messages never travel to the container.
+    /// Mirrors only already-sanitized output from a Human-Out-of-Loop terminal. This remains a
+    /// read-only observability path for ordinary Aura chat; selected Developer turns use the
+    /// explicit persistent-session callbacks above and render their own result.
     public func mirrorHOLTranscript(_ lines: [String]) {
         let update = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !update.isEmpty else { return }
@@ -363,7 +371,11 @@ public final class ChatStore {
         speech?.stop()  // a new message interrupts whatever Aura was saying
         speech?.beginReply()
         speakingItem = nil
-        run(transport.chat(text, developer: developer, model: developer == nil ? chatModel : nil))
+        if let developer, let onDeveloperMessage {
+            runDeveloper(text, developer: developer, send: onDeveloperMessage)
+        } else {
+            run(transport.chat(text, developer: developer, model: developer == nil ? chatModel : nil))
+        }
         return true
     }
 
@@ -375,7 +387,7 @@ public final class ChatStore {
     /// The same, where an answer can approve with edits (only fields the tool allows; the server
     /// checks).
     public func decide(decisions: [ApprovalDecision]) {
-        guard phase == .awaitingApproval, let transport,
+        guard phase == .awaitingApproval,
               let i = items.lastIndex(where: { $0.role == .approval && $0.decisions == nil }),
               decisions.count == items[i].actions.count
         else { return }
@@ -384,7 +396,12 @@ public final class ChatStore {
         items[i].edited = edited
         speech?.stop()
         speech?.beginReply()
-        run(edited ? transport.approve(decisions: decisions) : transport.approve(decisions.map(\.approved)))
+        if developerApprovalPending, let onDeveloperDecision {
+            developerApprovalPending = false
+            runDeveloperDecision(decisions.map(\.approved), decide: onDeveloperDecision)
+        } else if let transport {
+            run(edited ? transport.approve(decisions: decisions) : transport.approve(decisions.map(\.approved)))
+        }
     }
 
     /// Stop the reply being generated and stop speaking it. The server stops the turn (and a
@@ -402,6 +419,16 @@ public final class ChatStore {
             stopCleanupPending = true
             stopCleanupTask = Task { [weak self] in
                 _ = try? await transport.stopTurn(id: remote)
+                self?.finishStopCleanup()
+            }
+            return
+        }
+        if developerTurnActive, let onStopDeveloper {
+            phase = .stopping
+            stopCleanupPending = true
+            stopCleanupTask = Task { [weak self] in
+                await onStopDeveloper()
+                self?.turnTask?.cancel()
                 self?.finishStopCleanup()
             }
             return
@@ -969,6 +996,66 @@ public final class ChatStore {
     }
 
     // MARK: - events
+
+    private func runDeveloper(_ text: String, developer: String,
+                              send: @escaping @MainActor (String, String) async throws -> HOLMessageResult) {
+        phase = .thinking
+        developerTurnActive = true
+        turnTask = Task { [weak self] in
+            do {
+                let result = try await send(developer, text)
+                self?.applyDeveloperResult(result, developer: developer)
+            } catch is CancellationError {
+            } catch {
+                self?.items.append(Item(role: .error, text: FriendlyMessage.describe(error)))
+            }
+            self?.developerTurnActive = false
+            if self?.phase != .awaitingApproval && self?.phase != .stopping {
+                self?.phase = .idle
+            }
+        }
+    }
+
+    private func runDeveloperDecision(_ decisions: [Bool],
+                                      decide: @escaping @MainActor ([Bool]) async throws -> HOLMessageResult) {
+        phase = .thinking
+        developerTurnActive = true
+        turnTask = Task { [weak self] in
+            do {
+                let result = try await decide(decisions)
+                self?.applyDeveloperResult(result, developer: self?.developer ?? "codex")
+            } catch is CancellationError {
+            } catch {
+                self?.items.append(Item(role: .error, text: FriendlyMessage.describe(error)))
+            }
+            self?.developerTurnActive = false
+            if self?.phase != .awaitingApproval && self?.phase != .stopping {
+                self?.phase = .idle
+            }
+        }
+    }
+
+    private func applyDeveloperResult(_ result: HOLMessageResult, developer: String) {
+        let label = EngineInfo.named(developer)?.label ?? developer
+        for line in result.output where !line.isEmpty {
+            if line.hasPrefix("\(label): ") {
+                items.append(Item(role: .aura, text: String(line.dropFirst(label.count + 2)), developer: developer))
+            } else {
+                items.append(Item(role: .status, text: line))
+            }
+        }
+        if !result.changes.isEmpty {
+            let actions = result.changes.map { change in
+                PendingAction(tool: "apply_change", description: change.description,
+                              args: ["path": .string(change.path), "change": .string(change.kind)])
+            }
+            items.append(Item(role: .approval, text: "", actions: actions))
+            developerApprovalPending = true
+            phase = .awaitingApproval
+        } else if phase != .stopping {
+            phase = .idle
+        }
+    }
 
     private func run(_ events: AsyncThrowingStream<AuraEvent, Error>) {
         phase = .thinking

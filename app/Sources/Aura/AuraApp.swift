@@ -51,6 +51,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let hol else { return false }
             return await hol.decideNeoTask(approvalID: approvalID, approve: approve)
         }
+        store.onDeveloperMessage = { [weak hol] engine, message in
+            guard let hol else { throw HOLSessionError("The HOL session is unavailable.") }
+            return try await hol.sendChatMessage(message, engine: engine)
+        }
+        store.onDeveloperDecision = { [weak hol] allowed in
+            guard let hol else { throw HOLSessionError("The HOL session is unavailable.") }
+            return try await hol.decideChatChanges(allowed)
+        }
+        store.onStopDeveloper = { [weak hol] in
+            await hol?.stopTerminal()
+        }
         return hol
     }()
     private var holWindow: NSWindow?
@@ -110,6 +121,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // existing overview; no polling, container action, or approval state is changed.
             Task { await self?.hol.refresh() }
         }
+        // Install ChatView's persistent Developer callbacks before the panel can accept input.
+        // The HOL store is lazy because its window is optional, but the ChatView route needs the
+        // same session seam from its very first selected Codex/Claude message.
+        _ = hol
         store.onBuildStarted = { [weak self] _ in self?.checkAlerts() }
         feed.onMessages = { [weak self] in self?.messagesArrived($0) }
         store.onRemoteAnswer = { [weak self] in self?.answeredInSlack($0) }

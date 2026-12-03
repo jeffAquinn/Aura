@@ -411,6 +411,14 @@ public struct HOLMessageResult: Codable, Sendable, Equatable {
     }
 }
 
+/// A ChatView developer turn failed before it could produce a normal HOL result.
+public struct HOLSessionError: Error, LocalizedError, Sendable, Equatable {
+    public let message: String
+
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
+}
+
 /// Read-only Phase 3A capability state.  This models approval intent only; it does not expose
 /// computer-use APIs or make any side effect possible.
 public enum HOLCapabilityState: String, Codable, Sendable, Equatable, CaseIterable {
@@ -645,8 +653,9 @@ public final class HOLStore {
     @ObservationIgnored private var terminalPoll: Task<Void, Never>?
     /// Only the newest refresh may publish state; refreshes can overlap after a deployment.
     @ObservationIgnored private var refreshGeneration = 0
-    /// The desktop host may mirror this safe terminal output elsewhere.  It is deliberately
-    /// one-way: ChatView input is never forwarded to a HOL container.
+    /// The desktop host may mirror this safe terminal output elsewhere. ChatView Developer input
+    /// uses the explicit sendChatMessage seam; this callback is still only a terminal-output
+    /// mirror and never authorizes work.
     @ObservationIgnored public var onOutput: ([String]) -> Void = { _ in }
     @ObservationIgnored public var onSessionStateChange: (Bool) -> Void = { _ in }
     @ObservationIgnored public var onCapabilityEvent: (HOLCapabilityEvent) -> Void = { _ in }
@@ -732,14 +741,15 @@ public final class HOLStore {
         }
     }
 
-    public func start(_ session: HOLSession) async {
+    @discardableResult
+    public func start(_ session: HOLSession, mirrorToChat: Bool = true) async -> HOLRun? {
         guard launchDecision != .declined else {
             lastError = "Neo Protocol was declined for this session. Start a new HOL session to try again."
-            return
+            return nil
         }
         guard let transport = transport(), let overview, coherence == .complete else {
             lastError = "Refresh HOL before preparing a session."
-            return
+            return nil
         }
         let launch: NeoSessionLaunch?
         if let selectedEngine {
@@ -747,7 +757,7 @@ public final class HOLStore {
                 launch = try NeoSessionLaunch(engine: selectedEngine, decision: .launched)
             } catch {
                 lastError = FriendlyMessage.describe(error)
-                return
+                return nil
             }
         } else {
             launch = nil
@@ -766,9 +776,10 @@ public final class HOLStore {
             launchDeclineReason = nil
             publishNeo(run.neo)
             onSessionStateChange(true)
-            appendOutput(run.output + run.terminal.output)
+            appendOutput(run.output + run.terminal.output, mirrorToChat: mirrorToChat)
             startPolling()
             lastError = nil
+            return run
         } catch {
             launchDecision = .pending
             // The server rejected an availability validator. Refresh once so the user can make a
@@ -782,6 +793,7 @@ public final class HOLStore {
             } else {
                 lastError = FriendlyMessage.describe(error)
             }
+            return nil
         }
     }
 
@@ -827,17 +839,48 @@ public final class HOLStore {
         } catch { lastError = FriendlyMessage.describe(error) }
     }
 
-    public func sendMessage(_ message: String, stagedPath: String? = nil) async {
-        guard let transport = transport(), let terminal, activeEngine != nil else { return }
+    @discardableResult
+    public func sendMessage(_ message: String, stagedPath: String? = nil, mirrorToChat: Bool = true) async -> HOLMessageResult? {
+        guard let transport = transport(), let terminal, activeEngine != nil else { return nil }
         busy = true
         defer { busy = false }
         do {
             let result = try await transport.sendHOLMessage(terminal.id, message: message, stagedPath: stagedPath)
-            appendOutput(result.output)
+            appendOutput(result.output, mirrorToChat: mirrorToChat)
             pendingChanges = result.changes
             publishNeo(result.neo ?? neo)
             lastError = nil
-        } catch { lastError = FriendlyMessage.describe(error) }
+            return result
+        } catch { lastError = FriendlyMessage.describe(error); return nil }
+    }
+
+    /// ChatView's Codex/Claude picker uses the same approved, isolated HOL session as the
+    /// terminal. The terminal remains the single server-side execution seam; this only changes
+    /// which UI owns the returned transcript and approval card.
+    public func sendChatMessage(_ message: String, engine: String) async throws -> HOLMessageResult {
+        var startup: [String] = []
+        if terminal?.running != true {
+            await refresh()
+            selectedEngine = engine
+            guard let overview, let session = overview.sessions.first(where: { $0.name == selectedSession }) ?? overview.sessions.first else {
+                throw HOLSessionError(lastError ?? "No approved HOL session is available.")
+            }
+            guard let run = await start(session, mirrorToChat: false) else {
+                throw HOLSessionError(lastError ?? "The approved HOL session could not be started.")
+            }
+            startup = run.output + run.terminal.output
+        } else if activeEngine != engine {
+            let activeLabel = activeEngine.map { EngineInfo.named($0)?.label ?? $0 } ?? "different Developer"
+            let requestedLabel = EngineInfo.named(engine)?.label ?? engine
+            throw HOLSessionError("A \(activeLabel) HOL session is already running. Stop it before choosing \(requestedLabel).")
+        }
+        guard pendingChanges.isEmpty else {
+            throw HOLSessionError("Review or deny the pending file changes before sending another message.")
+        }
+        guard let result = await sendMessage(message, mirrorToChat: false) else {
+            throw HOLSessionError(lastError ?? "The Developer session could not answer.")
+        }
+        return HOLMessageResult(output: startup + result.output, changes: result.changes, neo: result.neo)
     }
 
     /// Sends only an explicit Reviewer action through the existing HOL message endpoint.  The
@@ -928,16 +971,30 @@ public final class HOLStore {
     }
 
     public func decideChanges(_ allowed: [Bool]) async {
-        guard let transport = transport(), let terminal, !pendingChanges.isEmpty else { return }
+        _ = await decideChangesReturning(allowed, mirrorToChat: true)
+    }
+
+    @discardableResult
+    private func decideChangesReturning(_ allowed: [Bool], mirrorToChat: Bool) async -> HOLMessageResult? {
+        guard let transport = transport(), let terminal, !pendingChanges.isEmpty else { return nil }
         busy = true
         defer { busy = false }
         do {
             let result = try await transport.decideHOLChanges(terminal.id, allowed: allowed)
-            appendOutput(result.output)
+            appendOutput(result.output, mirrorToChat: mirrorToChat)
             pendingChanges = result.changes
             publishNeo(result.neo ?? neo)
             lastError = nil
-        } catch { lastError = FriendlyMessage.describe(error) }
+            return result
+        } catch { lastError = FriendlyMessage.describe(error); return nil }
+    }
+
+    /// Answers a ChatView-owned file card through the same HOL endpoint used by the terminal.
+    public func decideChatChanges(_ allowed: [Bool]) async throws -> HOLMessageResult {
+        guard let result = await decideChangesReturning(allowed, mirrorToChat: false) else {
+            throw HOLSessionError(lastError ?? "The HOL file decision could not be applied.")
+        }
+        return result
     }
 
     /// Answers only an explicitly pending Neo task. The existing HOL file-change endpoint remains
@@ -1013,10 +1070,10 @@ public final class HOLStore {
         }
     }
 
-    private func appendOutput(_ lines: [String]) {
+    private func appendOutput(_ lines: [String], mirrorToChat: Bool = true) {
         guard !lines.isEmpty else { return }
         output += lines
-        onOutput(lines)
+        if mirrorToChat { onOutput(lines) }
     }
 
     private func publishNeo(_ state: NeoOrchestrationState?) {
