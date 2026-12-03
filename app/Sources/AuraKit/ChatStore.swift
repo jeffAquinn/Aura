@@ -235,20 +235,16 @@ public final class ChatStore {
     /// Mirrors only already-sanitized output from a Human-Out-of-Loop terminal. This remains a
     /// read-only observability path for ordinary Aura chat; selected Developer turns use the
     /// explicit persistent-session callbacks above and render their own result.
+    /// Keeps Neo's HOL output, bounded, for the Forward panel. The user (2026-12-03): ChatView is the
+    /// conversation with Trinity, so Neo's output isn't a card in it; the HOL Terminal shows it.
     public func mirrorHOLTranscript(_ lines: [String]) {
         let update = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !update.isEmpty else { return }
-        if let index = items.indices.last, items[index].role == .hol {
-            items[index].text = boundedHOLTranscript(items[index].text + "\n" + update)
-        } else {
-            items.append(Item(role: .hol, text: boundedHOLTranscript(update)))
-        }
+        holTranscript = boundedHOLTranscript(holTranscript.map { $0 + "\n" + update } ?? update)
     }
 
     /// The latest bounded, read-only Lead transcript mirrored from the HOL terminal.
-    public var holTranscript: String? {
-        items.last(where: { $0.role == .hol })?.text
-    }
+    public private(set) var holTranscript: String?
 
     public var canForwardHOLFeedback: Bool {
         holSessionActive && onForwardHOLFeedback != nil && holTranscript != nil && !forwardingHOLFeedback
@@ -269,6 +265,7 @@ public final class ChatStore {
 
     public func setHOLSessionActive(_ active: Bool) {
         if active && !holSessionActive {
+            holTranscript = nil  // a new session: never forward the last session's output
             personaBeforeNeo = persona
             persona = PersonaInfo(
                 name: "Trinity",

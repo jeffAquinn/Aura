@@ -470,17 +470,25 @@ struct ChatStoreTests {
         """)
     }
 
-    @Test func holOutputIsReadOnlyTranscriptAndIsBounded() {
+    /// The user (2026-12-03): ChatView is the conversation with Trinity. Neo's HOL output is kept,
+    /// bounded, for the Forward panel, but it is no longer a card in ChatView's conversation.
+    @Test func holOutputIsKeptForForwardingButNotShownInChatView() {
         let s = ChatStore()
         s.mirrorHOLTranscript(["Session started", "Running approved task"])
         s.mirrorHOLTranscript(["Finished safely"])
-        #expect(roles(s) == [.hol])
-        #expect(s.items[0].text == "Session started\nRunning approved task\nFinished safely")
-        #expect(s.conversationText().contains("[HOL session]\nSession started"))
+        #expect(s.items.isEmpty)
+        #expect(s.holTranscript == "Session started\nRunning approved task\nFinished safely")
 
         s.mirrorHOLTranscript([String(repeating: "x", count: 25_000)])
-        #expect(s.items[0].text.hasPrefix("… earlier HOL output omitted …\n"))
-        #expect(s.items[0].text.count <= 24_034)
+        #expect(s.holTranscript?.hasPrefix("… earlier HOL output omitted …\n") == true)
+        #expect((s.holTranscript?.count ?? 0) <= 24_034)
+
+        // A Phase 5 audit line is never taken for Neo's transcript.
+        s.recordHOLCapabilityEvent(HOLCapabilityEvent(kind: .requested, state: .requested))
+        #expect(s.holTranscript?.hasPrefix("… earlier HOL output omitted …") == true)
+
+        s.setHOLSessionActive(true)  // a new session starts with no transcript of the last one
+        #expect(s.holTranscript == nil)
     }
 
     @Test func holNeoProjectionCreatesOneAttributedBubblePerAgentAndGatesApproval() {
@@ -590,8 +598,8 @@ struct ChatStoreTests {
     @Test func ordinaryChatDoesNotForwardAndExplicitReviewerActionForwardsOnce() async {
         let fake = FakeTransport(chat: [[.thinking, .done]])
         let s = store(fake)
+        s.setHOLSessionActive(true)  // as the app does it: the session starts, then its output arrives
         s.mirrorHOLTranscript(["Lead output"])
-        s.setHOLSessionActive(true)
         var forwarded: [(String, String)] = []
         s.onForwardHOLFeedback = { transcript, annotation in
             forwarded.append((transcript, annotation))
