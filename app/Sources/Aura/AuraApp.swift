@@ -53,6 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let hol else { return false }
             return await hol.decideNeoTask(approvalID: approvalID, approve: approve)
         }
+        store.onLaunchNeo = { [weak hol] in  // ChatView launches Neo with the defaults (2026-12-03)
+            guard let hol else { throw HOLSessionError("The HOL session is unavailable.") }
+            return try await hol.launchForChatView()
+        }
         store.onDeveloperMessage = { [weak hol] engine, message in
             guard let hol else { throw HOLSessionError("The HOL session is unavailable.") }
             return try await hol.sendChatMessage(message, engine: engine)

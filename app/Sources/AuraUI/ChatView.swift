@@ -111,6 +111,7 @@ public struct ChatView: View {
         .background { AuraThemeBackdrop(starfield: backdrop) }
         .environment(\.chatText, ChatAppearance.textStyle(size: fontSize, style: fontStyle))
         .environment(\.bubbles, chatBubbles)
+        .environment(\.openHOLTerminal, OpenHOLTerminalAction(onOpenHOLTerminal))
         // Starfield needs light system text and controls over the dark image. Other themes keep
         // the user's current system appearance and their existing text/bubble settings.
         .environment(\.colorScheme, selectedTheme == .starfield ? selectedSoftUIVariant.colorScheme : systemColorScheme)
@@ -880,6 +881,7 @@ struct ItemView: View {
     var vaultRoot: String? = nil  // a value, so a status refresh doesn't redraw every bubble
     @Environment(\.chatText) private var chat
     @Environment(\.bubbles) private var bubbles
+    @Environment(\.openHOLTerminal) private var openHOLTerminal
     @AppStorage(ChatAppearance.avatarSizeKey) private var avatarSize = ChatAppearance.defaultAvatarSize
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
 
@@ -914,6 +916,13 @@ struct ItemView: View {
                         .padding(.trailing, 6)
                 }
             }
+        case .aura where item.speaker == "notice":  // Neo launched: Aura's note, not a reply
+            Label(item.text, systemImage: "bolt.horizontal.circle")
+                .font(chat.font(0.82))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .multilineTextAlignment(.center)
+                .textSelection(.enabled)
         case .aura where item.speaker == "neo":
             NeoMessageCard(text: item.text, lead: item.lead)  // Neo's own card, as he wrote this reply
         case .aura:
@@ -946,11 +955,17 @@ struct ItemView: View {
                 AdviceCard(item: item, advice: advice, store: store)
             }
         case .error:
-            Label(item.text, systemImage: "exclamationmark.triangle.fill")
-                .font(chat.font(0.92))
-                .foregroundStyle(.orange)
-                .padding(.leading, 32)
-                .contextMenu { MessageMenu(item: item, store: store) }
+            VStack(alignment: .leading, spacing: 6) {
+                Label(item.text, systemImage: "exclamationmark.triangle.fill")
+                    .font(chat.font(0.92))
+                    .foregroundStyle(.orange)
+                    .contextMenu { MessageMenu(item: item, store: store) }
+                if item.opensHOLTerminal {
+                    Button("Open HOL Terminal…") { openHOLTerminal() }
+                        .help("Finish Neo's missing phases there, then send your message again")
+                }
+            }
+            .padding(.leading, 32)
         case .task:
             TaskCard(skill: item.text, taskID: item.actions.first?.description)
         case .build:
@@ -1369,6 +1384,16 @@ public struct OpenWorkshopAction: Sendable {
 public extension EnvironmentValues {
     /// Provided by the app.
     @Entry var openWorkshop = OpenWorkshopAction { _ in }
+    /// Opens the HOL Terminal (a missing Neo phase is finished there).
+    @Entry var openHOLTerminal = OpenHOLTerminalAction {}
+}
+
+/// ChatView's HOL Terminal opener, for its rows. Called only from views, on the main actor.
+public struct OpenHOLTerminalAction: @unchecked Sendable {
+    private let handler: () -> Void
+
+    public init(_ handler: @escaping () -> Void) { self.handler = handler }
+    @MainActor public func callAsFunction() { handler() }
 }
 
 /// Tool activity: smaller and quieter than Aura's speech.

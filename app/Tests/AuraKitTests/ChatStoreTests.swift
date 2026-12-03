@@ -249,6 +249,63 @@ struct ChatStoreTests {
         #expect(s.items.first { $0.speaker == "neo" }?.text == "Hello.")
     }
 
+    /// The user (2026-12-03): with no Neo session, choosing Codex in ChatView launches Neo with the
+    /// defaults (Claude Code), and Codex is Trinity: the message goes to her, not to Neo.
+    @Test func codexInChatViewLaunchesNeoThenTalksToTrinity() async {
+        let fake = FakeTransport(chat: [[.text("Trinity here."), .done]])
+        let s = store(fake)
+        var neoTurns = 0
+        s.onDeveloperMessage = { _, _ in neoTurns += 1; return HOLMessageResult(output: [], changes: [], neo: nil) }
+        s.onLaunchNeo = {
+            s.setHOLSessionActive(true)
+            return ["Phase 4 and Phase 5 are optional."]
+        }
+        s.developer = "codex"
+        #expect(s.send("Plan the login fix"))
+        await s.turnTask?.value
+        #expect(neoTurns == 0)
+        #expect(fake.sent == ["Plan the login fix"] && fake.developers == ["codex"])
+        #expect(s.items.contains { $0.speaker == "notice" && $0.text == "Phase 4 and Phase 5 are optional." })
+        #expect(s.items.last?.text == "Trinity here.")
+    }
+
+    /// Code review (2026-12-03): Stop while Neo launches from ChatView asks Trinity nothing and
+    /// shows no error; if Neo did start, the notice still says so.
+    @Test func stopDuringANeoLaunchAsksTrinityNothing() async {
+        let fake = FakeTransport(chat: [[.text("Trinity here."), .done]])
+        let s = store(fake)
+        var release: CheckedContinuation<Void, Never>?
+        s.onLaunchNeo = {
+            await withCheckedContinuation { release = $0 }
+            return ["Neo Protocol launched."]
+        }
+        s.developer = "codex"
+        #expect(s.send("Plan the login fix"))
+        while release == nil { await Task.yield() }
+        s.stop()
+        release?.resume()
+        await s.turnTask?.value
+        #expect(fake.sent.isEmpty)
+        #expect(!s.items.contains { $0.role == .error })
+        #expect(s.items.last?.text == "Neo Protocol launched.")
+        #expect(s.phase == .idle)
+    }
+
+    /// A launch refused for missing phases says which, offers the HOL Terminal, and sends nothing.
+    @Test func aLaunchMissingPhasesSaysWhichAndSendsNothing() async {
+        let fake = FakeTransport(chat: [])
+        let s = store(fake)
+        s.onLaunchNeo = { throw NeoLaunchIncomplete(missing: ["Phase 3 · Container boundary: Start Docker Desktop."]) }
+        s.developer = "codex"
+        #expect(s.send("Plan the login fix"))
+        await s.turnTask?.value
+        let error = s.items.last
+        #expect(error?.role == .error && error?.text.contains("Start Docker Desktop.") == true)
+        #expect(error?.opensHOLTerminal == true)
+        #expect(fake.sent.isEmpty)
+        #expect(s.phase == .idle)
+    }
+
     @Test func persistentDeveloperChangesUseTheChatApprovalCallback() async {
         let s = store(FakeTransport())
         let change = HOLChange(path: "Notes.md", kind: "modify", description: "Notes.md (+1 −0)", added: 1, removed: 0)

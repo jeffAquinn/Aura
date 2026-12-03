@@ -448,6 +448,69 @@ struct HOLStoreTests {
         #expect(store.conversation.last?.lead?.model == "claude-opus-5-5")
     }
 
+    /// The user (2026-12-03): the Neo Protocol defaults are the neo_session_protocol workflow and
+    /// Claude Code as Neo's engine.
+    @Test func theDefaultsAreNeoSessionProtocolOnClaudeCode() async {
+        var ready = overview()
+        ready = HOLOverview(snapshot: ready.snapshot, vaultProject: ready.vaultProject,
+                            sessions: [HOLSession(name: "aura_review", purpose: "Review.", runner: "codex", prompt: ""),
+                                       HOLSession(name: "neo_session_protocol", purpose: "Neo.", runner: "codex", prompt: "")],
+                            savepoints: [], defaults: ready.defaults, catalog: ready.catalog, notice: "")
+        let store = HOLStore { HOLMutableTransport(nextOverview: ready) }
+        await store.refresh()
+        #expect(store.selectedSession == "neo_session_protocol")
+        #expect(store.selectedEngine == "claude")
+    }
+
+    /// Codex chosen in ChatView launches Neo with the defaults: Neo on Claude Code, whatever Trinity
+    /// runs on. The optional phases are offered once he is running.
+    @Test func chatViewLaunchesNeoWithTheDefaults() async throws {
+        let ready = overview()
+        let transport = HOLMutableTransport(nextOverview: HOLOverview(
+            snapshot: ready.snapshot, vaultProject: ready.vaultProject, sessions: ready.sessions, savepoints: [],
+            defaults: ready.defaults, catalog: ready.catalog, notice: "",
+            developers: [HOLEngine(name: "claude", label: "Claude Code", problem: nil),
+                         HOLEngine(name: "codex", label: "Codex", problem: nil)]))
+        transport.startEngine = "claude"
+        let store = HOLStore { transport }
+        store.selectedEngine = "codex"  // a choice left in the HOL Terminal doesn't override the default
+        let lines = try await store.launchForChatView()
+        #expect(transport.starts.first?.engine == "claude")
+        #expect(store.activeSession == "neo_session_protocol" && store.activeEngine == "claude")
+        #expect(lines.contains { $0.contains("Phase 4") } && lines.contains { $0.contains("Phase 5") })
+        #expect(transport.messages.isEmpty)  // the message itself goes to Trinity, not Neo
+        #expect(try await store.launchForChatView().isEmpty)  // already running: nothing to launch
+    }
+
+    /// A launch from ChatView names each required phase that isn't ready, and starts nothing.
+    @Test func chatViewNamesTheMissingPhases() async {
+        let ready = overview("aura_review")
+        let transport = HOLMutableTransport(nextOverview: HOLOverview(
+            snapshot: ready.snapshot, vaultProject: ready.vaultProject, sessions: ready.sessions, savepoints: [],
+            defaults: ready.defaults, catalog: ready.catalog, notice: "",
+            developers: [HOLEngine(name: "claude", label: "Claude Code", problem: "Start Docker Desktop.")]))
+        let store = HOLStore { transport }
+        do {
+            _ = try await store.launchForChatView()
+            Issue.record("expected the launch to be refused")
+        } catch let error as NeoLaunchIncomplete {
+            #expect(error.missing.contains { $0.hasPrefix("Phase 1") && $0.contains("neo_session_protocol") })
+            #expect(error.missing.contains { $0.hasPrefix("Phase 3") && $0.contains("Start Docker Desktop.") })
+            #expect(!error.missing.contains { $0.hasPrefix("Phase 2") })
+        } catch {
+            Issue.record("unexpected error \(error)")
+        }
+        #expect(transport.starts.isEmpty)
+
+        transport.nextOverview = HOLOverview(
+            snapshot: ready.snapshot, vaultProject: ready.vaultProject, sessions: overview().sessions, savepoints: [],
+            defaults: ready.defaults, catalog: ready.catalog, notice: "",
+            developers: [HOLEngine(name: "claude", label: "Claude Code", problem: "Sign in to Claude Code.")])
+        await #expect(throws: NeoLaunchIncomplete(missing: ["Phase 2 · Neo's Coding Engine: Claude Code isn't ready. Sign in to Claude Code."])) {
+            _ = try await store.launchForChatView()
+        }
+    }
+
     @Test func cancellingARefusedAllowSendsNothing() async {
         let transport = HOLMutableTransport(nextOverview: overview())
         transport.refuseUnreviewed = true

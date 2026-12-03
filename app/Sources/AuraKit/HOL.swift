@@ -484,6 +484,17 @@ public struct HOLConversationEntry: Equatable, Sendable, Identifiable {
     public var lead: NeoLeadCard? = nil
 }
 
+/// A Neo launch from ChatView refused because a required phase isn't ready: one line per phase,
+/// written for the user ("Phase 3 · Container boundary: Start Docker Desktop.").
+public struct NeoLaunchIncomplete: Error, LocalizedError, Sendable, Equatable {
+    public let missing: [String]
+
+    public init(missing: [String]) { self.missing = missing }
+    public var errorDescription: String? {
+        "Neo can't launch yet. " + missing.joined(separator: " ") + " Open the HOL Terminal to finish these phases."
+    }
+}
+
 /// A ChatView developer turn failed before it could produce a normal HOL result.
 public struct HOLSessionError: Error, LocalizedError, Sendable, Equatable {
     public let message: String
@@ -701,9 +712,13 @@ public final class HOLStore {
     /// The currently selected approved declarative HOL session. Empty means no eligible session
     /// exists; the first eligible session is selected automatically after refresh.
     public var selectedSession = ""
-    /// nil selects the ordinary offline terminal; a value routes through Aura's isolated
-    /// account-backed Developer container rather than exposing credentials to that terminal.
-    public var selectedEngine: String?
+    /// The Neo Protocol defaults (the user, 2026-12-03): this workflow, with Neo on Claude Code.
+    public static let defaultWorkflow = "neo_session_protocol"
+    public static let defaultEngine = "claude"
+    /// Neo's engine, Claude Code by default. nil (chosen in Phase 2) selects the ordinary offline
+    /// terminal; a value routes through Aura's isolated account-backed Developer container rather
+    /// than exposing credentials to that terminal.
+    public var selectedEngine: String? = HOLStore.defaultEngine
     public var effort = "none"
     public private(set) var output: [String] = []
     /// The same output, read as a conversation: what the HOL Terminal shows.
@@ -1007,6 +1022,44 @@ public final class HOLStore {
             say(.aura, lastError ?? "")  // the conversation says Neo's turn failed, and why
             return nil
         }
+    }
+
+    /// ChatView launches Neo with the defaults (the user, 2026-12-03): the neo_session_protocol
+    /// workflow and Claude Code, whichever engine ChatView chose (that one becomes Trinity's). Phases
+    /// 1–3 must be ready, or the launch is refused naming each missing one; nothing starts. Returns
+    /// the startup lines and the offer of the optional phases, or nothing when Neo is already running.
+    public func launchForChatView() async throws -> [String] {
+        if terminal?.running == true { return [] }
+        guard !busy else { throw HOLSessionError("The HOL Terminal is busy. Try again in a moment.") }
+        await refresh()
+        guard let overview, coherence == .complete else {
+            throw HOLSessionError(lastError ?? "Aura's HOL service isn't responding. Try again in a moment.")
+        }
+        var missing: [String] = []
+        let workflow = overview.sessions.first { $0.name == Self.defaultWorkflow }
+        if workflow == nil {
+            missing.append("Phase 1 · Neo Session Launch: the \(Self.defaultWorkflow) workflow isn't deployed and enabled.")
+        }
+        let engine = overview.developers.first { $0.name == Self.defaultEngine }
+        if engine == nil {
+            missing.append("Phase 2 · Neo's Coding Engine: Claude Code isn't available.")
+        } else if let problem = engine?.problem {
+            missing.append(problem.localizedCaseInsensitiveContains("docker")
+                           ? "Phase 3 · Container boundary: \(problem)"
+                           : "Phase 2 · Neo's Coding Engine: Claude Code isn't ready. \(problem)")
+        }
+        guard missing.isEmpty, let workflow else { throw NeoLaunchIncomplete(missing: missing) }
+        selectedSession = workflow.name
+        selectedEngine = Self.defaultEngine
+        guard await start(workflow, mirrorToChat: false) != nil else {
+            throw HOLSessionError(lastError ?? "The Neo session could not be started.")
+        }
+        let version = workflow.version.map { " \($0)" } ?? ""
+        return ["Neo Protocol launched: \(workflow.name)\(version), with Neo on Claude Code. ChatView is Trinity.",
+                "Optional, in the HOL Terminal: Phase 4 stages a source for Neo (a repo, library or folder), and"
+                + " Phase 5 lets him use apps on this Mac.",
+                "Neo works on a copy of your Aura_Vault. Claude Code may send what it reads to Anthropic, and"
+                + " changes reach the Vault only after you allow each one."]
     }
 
     /// ChatView's Codex/Claude picker uses the same approved, isolated HOL session as the
@@ -1350,6 +1403,6 @@ public final class HOLStore {
 
     private func syncSelectedSession(with sessions: [HOLSession]) {
         if sessions.contains(where: { $0.name == selectedSession }) { return }
-        selectedSession = sessions.first?.name ?? ""
+        selectedSession = sessions.first(where: { $0.name == Self.defaultWorkflow })?.name ?? sessions.first?.name ?? ""
     }
 }

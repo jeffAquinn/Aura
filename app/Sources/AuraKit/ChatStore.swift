@@ -30,10 +30,13 @@ public final class ChatStore {
         public var developer: String?  // the user's message went to this Developer ("claude", "codex")
         public var origin: String?  // the user wrote it somewhere else ("slack"): shown with a badge
         /// Who wrote an assistant message when it isn't ChatView's own persona: "neo" for Neo's
-        /// replies from the HOL session, shown on his own card (2026-12-03).
+        /// replies from the HOL session, shown on his own card (2026-12-03); "notice" for Aura's
+        /// note that Neo launched (never merged with a reply).
         public var speaker: String?
         /// Neo's card when he wrote this reply (his model and permissions then).
         public var lead: NeoLeadCard?
+        /// An error the HOL Terminal can fix (a missing Neo phase): the row offers to open it.
+        public var opensHOLTerminal = false
         public var answeredElsewhere: String?  // an approval card answered from there ("slack")
         public var advice: ModelAdvice?  // an advice card's advice
         public var adviceAnswer: String?  // how the user answered it ("keep"); nil until answered
@@ -137,6 +140,10 @@ public final class ChatStore {
     /// one-shot /v1/chat ask_developer handoff. The desktop host installs these callbacks.
     @ObservationIgnored public var onDeveloperMessage: (@MainActor (String, String) async throws -> HOLMessageResult)?
     @ObservationIgnored public var onDeveloperDecision: (@MainActor ([Bool]) async throws -> HOLMessageResult)?
+    /// With no Neo session, a Codex/Claude Code choice launches Neo with the defaults and then talks
+    /// to Trinity (the user, 2026-12-03). Returns the lines to show; throws `NeoLaunchIncomplete`.
+    @ObservationIgnored public var onLaunchNeo: (@MainActor () async throws -> [String])?
+    private var launchingNeo = false  // Stop then lets the launch finish but asks Trinity nothing
     @ObservationIgnored public var onStopDeveloper: (@MainActor () async -> Void)?
     public private(set) var holSessionActive = false
     public private(set) var forwardingHOLFeedback = false
@@ -375,7 +382,9 @@ public final class ChatStore {
         // the HOL session (65a76f1). Sending it to Neo's session instead refused the turn, or made
         // it a Neo turn (bug, 2026-12-03).
         let trinity = holSessionActive && holNeo != nil
-        if let developer, let onDeveloperMessage, !trinity {
+        if let developer, !holSessionActive, let onLaunchNeo {
+            launchNeoThenTrinity(text, developer: developer, launch: onLaunchNeo)
+        } else if let developer, let onDeveloperMessage, !trinity {
             runDeveloper(text, developer: developer, send: onDeveloperMessage)
         } else {
             run(transport.chat(text, developer: developer, model: developer == nil ? chatModel : nil))
@@ -425,6 +434,10 @@ public final class ChatStore {
                 _ = try? await transport.stopTurn(id: remote)
                 self?.finishStopCleanup()
             }
+            return
+        }
+        if launchingNeo {  // a session start can't be taken back halfway: Trinity just isn't asked
+            phase = .stopping
             return
         }
         if developerTurnActive, let onStopDeveloper {
@@ -1016,6 +1029,37 @@ public final class ChatStore {
             self?.developerTurnActive = false
             if self?.phase != .awaitingApproval && self?.phase != .stopping {
                 self?.phase = .idle
+            }
+        }
+    }
+
+    private func launchNeoThenTrinity(_ text: String, developer: String,
+                                      launch: @escaping @MainActor () async throws -> [String]) {
+        phase = .thinking
+        launchingNeo = true
+        turnTask = Task { [weak self] in
+            let outcome: Result<[String], Error>
+            do { outcome = .success(try await launch()) } catch { outcome = .failure(error) }
+            guard let self else { return }
+            self.launchingNeo = false
+            let stopped = self.phase == .stopping
+            switch outcome {
+            case let .success(lines):
+                for line in lines where !line.isEmpty {
+                    var notice = Item(role: .aura, text: line)
+                    notice.speaker = "notice"
+                    self.items.append(notice)
+                }
+                guard !stopped, let transport = self.transport else { self.phase = .idle; return }
+                self.run(transport.chat(text, developer: developer, model: nil))  // Trinity, on this engine
+                await self.turnTask?.value
+            case let .failure(error):
+                if !stopped && !(error is CancellationError) {
+                    var item = Item(role: .error, text: FriendlyMessage.describe(error))
+                    item.opensHOLTerminal = error is NeoLaunchIncomplete
+                    self.items.append(item)
+                }
+                self.phase = .idle
             }
         }
     }
