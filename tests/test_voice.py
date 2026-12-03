@@ -30,8 +30,8 @@ def store(tmp_path) -> VoiceStore:
     return s
 
 
-def test_speech_is_off_by_default(tmp_path):
-    assert VoiceStore(tmp_path, AuditLog(tmp_path / "a.jsonl")).load() == VoiceProfile(speak=False)
+def test_current_voice_profile_is_the_install_default(tmp_path):
+    assert VoiceStore(tmp_path, AuditLog(tmp_path / "a.jsonl")).load() == VoiceProfile()
 
 
 def test_listing_hides_novelty_voices_and_puts_quality_first(store):
@@ -57,7 +57,7 @@ def test_voices_are_found_by_id_name_or_part_of_a_name(store, wanted, voice_id):
 def test_update_changes_only_the_fields_given_and_clamps(store):
     store.update(by="user", voice="Daniel", speed=1.3)
     p = store.update(by="aura", volume=5.0, pitch=0.1)
-    assert p == VoiceProfile(voice="com.apple.voice.premium.en-GB.Daniel", speed=1.3, pitch=0.5, volume=1.0, speak=False)
+    assert p == VoiceProfile(voice="com.apple.voice.premium.en-GB.Daniel", speed=1.3, pitch=0.5, volume=1.0, speak=True)
     assert store.load() == p  # persisted
     assert [e["by"] for e in store.audit.entries()] == ["user", "aura"]
 
@@ -114,7 +114,13 @@ def test_settings_voice_and_persona_endpoints(settings):
     c = client_for(settings)
     assert c.post("/v1/voices", json={"voices": CATALOG}, headers=AUTH).json() == {"registered": 5}
     s = c.get("/v1/settings", headers=AUTH).json()
-    assert s["voice"]["speak"] is False and s["persona"]["name"] == "Aura" and s["voices_registered"] == 5
+    assert s["voice"] == {
+        "voice": "kokoro:af_bella",
+        "speed": 1.1241002457865168,
+        "pitch": 1.0,
+        "volume": 1.0,
+        "speak": True,
+    } and s["persona"]["name"] == "Aura" and s["voices_registered"] == 5
     assert s["neural_voices"] == 11
 
     r = c.put("/v1/voice", json={"voice": "Daniel", "speak": True}, headers=AUTH)

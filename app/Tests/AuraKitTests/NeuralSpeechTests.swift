@@ -73,8 +73,8 @@ struct NeuralSpeechEngineTests {
         router.speak("Hi from Heart.", profile: VoiceProfile(voice: "kokoro:af_heart"))
         router.speak("Hi from Voice 6.", profile: VoiceProfile(voice: "com.apple.voice.enhanced.en-US.Voice6"))
         router.speak("Hi from the default.", profile: VoiceProfile())
-        #expect(neural.spoken == ["Hi from Heart."])
-        #expect(system.spoken == ["Hi from Voice 6.", "Hi from the default."])
+        #expect(neural.spoken == ["Hi from Heart.", "Hi from the default."])
+        #expect(system.spoken == ["Hi from Voice 6."])
         router.stop()
         #expect(system.stops == 1 && neural.stops == 1)
     }

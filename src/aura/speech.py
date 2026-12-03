@@ -34,7 +34,7 @@ VOICES: list[tuple[str, str, str, str]] = [
     ("af_alloy", "Alloy", "en-US", "C"),
     ("af_sky", "Sky", "en-US", "C-"),
 ]
-DEFAULT_VOICE = PREFIX + "af_heart"
+DEFAULT_VOICE = PREFIX + "af_bella"
 
 
 class SpeechUnavailable(RuntimeError):

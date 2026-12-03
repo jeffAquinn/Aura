@@ -19,11 +19,11 @@ QUALITY_RANK = {"neural": 0, "premium": 1, "enhanced": 2, "default": 3}
 
 @dataclass(frozen=True)
 class VoiceProfile:
-    voice: str | None = None  # a catalog id; None = the system default voice
-    speed: float = 1.0
+    voice: str | None = "kokoro:af_bella"  # a catalog id; None = the system default voice
+    speed: float = 1.1241002457865168
     pitch: float = 1.0
-    volume: float = 0.9
-    speak: bool = False  # Gemma's mandate: spoken replies are off until the user turns them on
+    volume: float = 1.0
+    speak: bool = True
 
 
 class VoiceError(ValueError):

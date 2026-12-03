@@ -521,7 +521,7 @@ public struct RecoveryItem: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// How Aura sounds. Owned by the server (voice.json); spoken replies are off by default.
+/// How Aura sounds. Owned by the server (voice.json); these are the install-time defaults.
 public struct VoiceProfile: Codable, Sendable, Equatable {
     public var voice: String?
     public var speed: Double
@@ -529,7 +529,8 @@ public struct VoiceProfile: Codable, Sendable, Equatable {
     public var volume: Double
     public var speak: Bool
 
-    public init(voice: String? = nil, speed: Double = 1, pitch: Double = 1, volume: Double = 0.9, speak: Bool = false) {
+    public init(voice: String? = "kokoro:af_bella", speed: Double = 1.1241002457865168,
+                pitch: Double = 1, volume: Double = 1, speak: Bool = true) {
         self.voice = voice
         self.speed = speed
         self.pitch = pitch

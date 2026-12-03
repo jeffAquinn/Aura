@@ -194,7 +194,7 @@ struct SpeechControllerTests {
             "event: voice", #"data: {"voice": null, "speed": 1.2, "pitch": 1.0, "volume": 0.5, "speak": true}"#,
             "event: persona", #"data: {"name": "Nova"}"#,
         ].compactMap { parser.feed($0) }
-        #expect(events == [.voice(VoiceProfile(speed: 1.2, volume: 0.5, speak: true)), .persona(name: "Nova")])
+        #expect(events == [.voice(VoiceProfile(voice: nil, speed: 1.2, volume: 0.5, speak: true)), .persona(name: "Nova")])
     }
 }
 
