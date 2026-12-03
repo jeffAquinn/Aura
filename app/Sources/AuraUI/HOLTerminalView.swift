@@ -144,8 +144,8 @@ public struct HOLTerminalView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             neoIntake
-            neoAgentRoster
             capabilityGate
+            neoAgentRoster
             Section("Phase 7 · Evidence and recovery") {
                 Button("Save point before changes") { Task { await store.savepoint() } }.disabled(store.busy)
                 if let points = store.overview?.savepoints, !points.isEmpty {
@@ -374,7 +374,7 @@ public struct HOLTerminalView: View {
     }
 
     private var neoAgentRoster: some View {
-        Section("Phase 5 · Neo crew") {
+        Section("Phase 6 · Neo crew") {
             Text("Neo leads the HOL work; Trinity plans, reviews and routes tasks from ChatView; Aura provides Oracle guidance. The remaining roles are governed projections with read-only activity here.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -698,7 +698,7 @@ public struct HOLTerminalView: View {
     }
 
     private var capabilityGate: some View {
-        Section("Phase 6 · Security boundary") {
+        Section("Phase 5 · Security boundary") {
             VStack(alignment: .leading, spacing: 7) {
                 Label(capabilityTitle, systemImage: capabilitySymbol)
                     .font(.headline)

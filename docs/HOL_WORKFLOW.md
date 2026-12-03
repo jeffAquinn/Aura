@@ -26,7 +26,7 @@ A request moves through the stages above in order. Check first, Implement, Verif
 
 The HOL Terminal presents the same lifecycle in its left control pane, one number per phase:
 1 Neo Session Launch, 2 Neo's Coding Engine (Claude Code or Codex), 3 Container boundary,
-4 Ingestion and staging, 5 Neo crew, 6 Security boundary, and 7 Evidence and recovery. Neo's
+4 Ingestion and staging, 5 Security boundary, 6 Neo crew, and 7 Evidence and recovery. Neo's
 engine has no separate provider, model or effort choice: the selected Claude Code or Codex account
 decides those. The existing server-owned Launch/Decline decision remains the only path to
 starting the container.
