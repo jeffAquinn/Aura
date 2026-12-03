@@ -1468,6 +1468,30 @@ def test_starting_revisions_go_when_the_next_workflow_starts(settings):
     agent.stop("terminal")
 
 
+def test_two_held_tickets_ship_as_one_reviewed_revision(settings):
+    """H6 (F5): T-A and T-B pass Review one after the other on held work, and one Allow ships both
+    as the reviewed revision. The Ship record lists both tickets; the commit holds both tickets' files."""
+    agent, _developer, session = _stack(settings, lambda aura: (aura / "notes.txt").write_text("T-B"),
+                                        statuses=["failed", "failed", "passed", "failed", "passed", "passed", "passed"])
+    agent.send("terminal", "Now T-B.")
+    first, second = session.ledger.tickets.values()
+    assert (first.stage, second.stage) == ("passed", "passed")
+    assert sorted(c.path for c in session.pending) == ["Aura/answer.txt", "Aura/notes.txt"]
+    answer = (session.work / "Aura" / "answer.txt").read_text()  # T-A's reviewed content
+
+    agent.decide("terminal", [True, True])
+
+    (record,) = agent.ships.all().values()
+    assert record["reviewed"] is True and record["tickets"] == [first.id, second.id]
+    project = settings.project_sandbox_dir
+    assert (project / "answer.txt").read_text() == answer
+    assert (project / "notes.txt").read_text() == "T-B"
+    assert session.ledger.stage == "learn"
+    rechecks = [e.ticket for e in session.ledger.evidence if e.stage == "ship" and e.kind == "check"]
+    assert rechecks == [first.id, second.id]  # the Final Integrity Check re-ran both
+    agent.stop("terminal")
+
+
 def test_a_deny_that_fails_to_apply_records_no_decision(settings, monkeypatch):
     agent, _developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
     session = agent.sessions["terminal"]
