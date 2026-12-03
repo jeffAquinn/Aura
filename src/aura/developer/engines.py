@@ -16,12 +16,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from aura.developer.computer import INSIDE as COMPUTER_INSIDE
+from aura.developer.computer import MAILBOX as COMPUTER_MAILBOX
 from aura.secrets import Secrets
 
 CODEX_VERSION = "0.171.0"
 CLAUDE_VERSION = "2.1.330"
 CODEX_HOME = Path("~/.codex").expanduser()
 VERIFY_HOOK = Path(__file__).with_name("verify_hook.py")  # the Stop-hook reminder (W4c), run only in the container
+COMPUTER_MCP = Path(__file__).with_name("computer_mcp.py")  # Neo's Phase 5 tools (computer.py)
 
 
 @dataclass
@@ -153,10 +156,14 @@ class ClaudeCodeWithCrew(ClaudeCode):
     Only here is the Agent tool allowed; Vault tasks keep it blocked. Nesting is off, so only Neo
     delegates. The crew inherit Neo's tools, which stay confined to the container's workspace."""
 
-    def __init__(self, agents: dict[str, dict[str, Any]], verify: dict[str, str] | None = None):
-        """`verify`: the active ticket's {"ticket", "check"}, for the Stop-hook reminder (W4c)."""
+    def __init__(self, agents: dict[str, dict[str, Any]], verify: dict[str, str] | None = None,
+                 computer: bool = False):
+        """`verify`: the active ticket's {"ticket", "check"}, for the Stop-hook reminder (W4c).
+        `computer`: the user approved Phase 5 for this session, so Neo gets the aura-computer tools
+        and their mailbox (computer.py). Without it, neither exists in the container."""
         self.agents = agents
         self.verify = verify
+        self.computer = computer
 
     # Claude Code's managed settings (W4c): mounted read-only at /etc/claude-code, outside /work, so
     # nothing Neo writes can change them. allowManagedHooksOnly makes Claude Code ignore every hook
@@ -171,7 +178,13 @@ class ClaudeCodeWithCrew(ClaudeCode):
         return settings
 
     def mounts(self, run_dir: Path) -> list[tuple[Path, str]]:
-        return [*super().mounts(run_dir), (run_dir / self.MANAGED, "/etc/claude-code:ro")]
+        mounts = [*super().mounts(run_dir), (run_dir / self.MANAGED, "/etc/claude-code:ro")]
+        if self.computer:
+            # Two mount points, so the container can't swap either folder for a link; the server
+            # writes only into responses, which the container can only read (security review).
+            mounts += [(run_dir / COMPUTER_MAILBOX / "requests", f"{COMPUTER_INSIDE}/requests"),
+                       (run_dir / COMPUTER_MAILBOX / "responses", f"{COMPUTER_INSIDE}/responses:ro")]
+        return mounts
 
     def prepare(self, run_dir: Path) -> None:
         super().prepare(run_dir)
@@ -182,6 +195,8 @@ class ClaudeCodeWithCrew(ClaudeCode):
         if "hooks" in self.managed_settings():
             shutil.copyfile(VERIFY_HOOK, folder / "verify_hook.py")
             (folder / "aura-check.json").write_text(json.dumps({**self.verify, "cwd": "/work"}), encoding="utf-8")
+        if self.computer:
+            shutil.copyfile(COMPUTER_MCP, folder / "computer_mcp.py")  # read-only, beside the settings
 
     def finish(self, run_dir: Path) -> None:
         shutil.rmtree(run_dir / self.MANAGED, ignore_errors=True)
@@ -192,6 +207,10 @@ class ClaudeCodeWithCrew(ClaudeCode):
         disallowed = argv.index("--disallowedTools")
         argv.remove("Agent")  # from the disallowed list (its only occurrence)
         argv.insert(disallowed, "Agent")  # ... to the end of --allowedTools, just before --disallowedTools
+        if self.computer:
+            argv.insert(disallowed + 1, "mcp__aura-computer")  # every tool of that one server
+            argv[argv.index("--mcp-config") + 1] = json.dumps({"mcpServers": {"aura-computer": {
+                "command": "python3", "args": ["/etc/claude-code/computer_mcp.py"]}}})
         return [*argv, "--agents", json.dumps(self.agents, separators=(",", ":"))]
 
     def env_names(self) -> list[str]:

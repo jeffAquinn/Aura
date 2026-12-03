@@ -483,3 +483,61 @@ struct NeoHandoffCheckTests {
         #expect(NeoHandoff.check(from: "Checklist: not a check") == nil)
     }
 }
+
+// HOL Phase 5: Neo's computer use, the app's testable half (Computer.swift).
+struct ComputerUseTests {
+    @Test func keyCombosParseToKeyCodesAndModifierFlags() {
+        #expect(KeyCombo.parse("cmd+s") == KeyCombo(keyCode: 1, flags: 0x0010_0000))
+        #expect(KeyCombo.parse("Cmd + Shift + Z") == KeyCombo(keyCode: 6, flags: 0x0010_0000 | 0x0002_0000))
+        #expect(KeyCombo.parse("return")?.keyCode == 36)
+        #expect(KeyCombo.parse("cmd+") == nil)
+        #expect(KeyCombo.parse("hyper+s") == nil)
+        #expect(KeyCombo.parse("f13") == nil)
+        #expect(KeyCombo.parse("cmd+space") == nil)  // Spotlight: outside the named app
+        #expect(KeyCombo.parse("cmd+option+escape") == nil)
+        #expect(KeyCombo.parse("f11") == nil && KeyCombo.parse("fn+f") == nil)
+        #expect(KeyCombo.parse("f")?.keyCode == 3)
+    }
+
+    @Test func aPointMustFallInsideTheFrontWindow() {
+        let window = CGRect(x: 100, y: 50, width: 400, height: 300)
+        #expect(ComputerScope.point(x: 10, y: 20, in: window) == CGPoint(x: 110, y: 70))
+        #expect(ComputerScope.point(x: 400, y: 20, in: window) == nil)
+        #expect(ComputerScope.point(x: -1, y: 20, in: window) == nil)
+    }
+
+    @Test func theAppRefusesAnActionForAnAppOutsideTheGrant() async {
+        final class Transport: ComputerChannel, @unchecked Sendable {
+            var actions: [ComputerAction?]
+            var results: [ComputerResult] = []
+            init(_ actions: [ComputerAction?]) { self.actions = actions }
+            func nextComputerAction() async throws -> ComputerAction? { actions.removeFirst() }
+            func sendComputerResult(_ result: ComputerResult) async throws { results.append(result) }
+        }
+        struct Performer: ComputerPerforming {
+            func perform(_ action: ComputerAction) async -> ComputerResult {
+                ComputerResult(actionId: action.actionId, ok: true, text: "did \(action.tool)")
+            }
+        }
+        let transport = Transport([
+            ComputerAction(actionId: "a1", tool: "click", app: "com.apple.dt.Xcode", apps: ["com.apple.dt.Xcode"], x: 1, y: 1),
+            ComputerAction(actionId: "a2", tool: "click", app: "com.apple.Safari", apps: ["com.apple.dt.Xcode"], x: 1, y: 1),
+        ])
+        let loop = ComputerActionLoop(transport: { transport }, performer: Performer())
+        await loop.step()
+        await loop.step()
+        #expect(transport.results.map(\.ok) == [true, false])
+        #expect(transport.results[1].error.contains("isn't in the grant"))
+    }
+
+    @Test func theGrantDecodesFromTheServersSnakeCase() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let grant = try decoder.decode(HOLComputerGrant.self, from: Data("""
+        {"state":"approved","apps":[{"bundle_id":"com.apple.dt.Xcode","name":"Xcode"}],"requested_at":"x",
+         "approved_at":"y","revoked_at":"","actions":3,"refused":1,"excluded":["com.apple.Safari"]}
+        """.utf8))
+        #expect(grant.apps == [HOLComputerGrant.App(bundleId: "com.apple.dt.Xcode", name: "Xcode")])
+        #expect(grant.capabilityState == .approved && grant.actions == 3)
+    }
+}

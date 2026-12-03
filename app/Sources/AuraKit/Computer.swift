@@ -1,0 +1,187 @@
+import Foundation
+
+// HOL Phase 5: Neo's computer use (Aura/docs/specs/phase5-neo-computer-use-design.md).
+// The server owns the grant and checks every action first; Aura.app long-polls for checked actions,
+// re-checks the scope itself (defence in depth), acts, and answers. This file is the testable half:
+// the models, the key and point rules, and the loop. The macOS calls live in the app target.
+
+/// Phase 5's grant for one HOL session, as the server reports it.
+public struct HOLComputerGrant: Codable, Sendable, Equatable {
+    public struct App: Codable, Sendable, Equatable, Hashable {
+        public let bundleId: String
+        public let name: String
+        public init(bundleId: String, name: String) { self.bundleId = bundleId; self.name = name }
+    }
+
+    public var state: String
+    public var apps: [App]
+    public var actions: Int
+    public var refused: Int
+    public var excluded: [String]
+
+    public init(state: String = "unavailable", apps: [App] = [], actions: Int = 0, refused: Int = 0,
+                excluded: [String] = []) {
+        self.state = state; self.apps = apps; self.actions = actions; self.refused = refused; self.excluded = excluded
+    }
+
+    /// The local capability record's state for the same server state (ChatView's capability log).
+    public var capabilityState: HOLCapabilityState {
+        switch state {
+        case "requested": .requested
+        case "approved": .approved
+        case "revoked": .revoked
+        default: .unavailable
+        }
+    }
+}
+
+/// One action the server has already checked against the grant.
+public struct ComputerAction: Codable, Sendable, Equatable {
+    public let actionId: String
+    public let tool: String
+    public var app: String?
+    public var apps: [String]
+    public var x: Int?
+    public var y: Int?
+    public var button: String?
+    public var dy: Int?
+    public var text: String?
+    public var combo: String?
+
+    public init(actionId: String, tool: String, app: String? = nil, apps: [String] = [], x: Int? = nil,
+                y: Int? = nil, button: String? = nil, dy: Int? = nil, text: String? = nil, combo: String? = nil) {
+        self.actionId = actionId; self.tool = tool; self.app = app; self.apps = apps; self.x = x; self.y = y
+        self.button = button; self.dy = dy; self.text = text; self.combo = combo
+    }
+}
+
+/// Aura.app's answer. `png` is a base64 PNG for a screenshot.
+public struct ComputerResult: Codable, Sendable, Equatable {
+    public let actionId: String
+    public let ok: Bool
+    public var error: String = ""
+    public var text: String = ""
+    public var png: String = ""
+
+    public init(actionId: String, ok: Bool, error: String = "", text: String = "", png: String = "") {
+        self.actionId = actionId; self.ok = ok; self.error = error; self.text = text; self.png = png
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case actionId = "action_id", ok, error, text, png
+    }
+}
+
+/// A key or shortcut such as "cmd+s": the macOS virtual key code and modifier flags (CGEventFlags raw values).
+public struct KeyCombo: Equatable, Sendable {
+    public let keyCode: UInt16
+    public let flags: UInt64
+
+    public static let modifiers: [String: UInt64] = [
+        "cmd": 0x0010_0000, "shift": 0x0002_0000, "ctrl": 0x0004_0000, "alt": 0x0008_0000,
+    ]
+    public static let keys: [String: UInt16] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
+        "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25,
+        "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "return": 36,
+        "enter": 36, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46,
+        ".": 47, "tab": 48, "space": 49, "`": 50, "delete": 51, "backspace": 51, "escape": 53, "esc": 53,
+        "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109,
+        "f11": 103, "f12": 111, "home": 115, "pageup": 116, "end": 119, "pagedown": 121, "left": 123,
+        "right": 124, "down": 125, "up": 126,
+    ]
+
+    /// System-wide shortcuts that act outside the named app (Spotlight, the app switcher, Mission
+    /// Control, screenshots, Force Quit, hiding): refused here too, as on the server (computer.py).
+    public static let systemShortcuts: Set<String> = [
+        "cmd+space", "ctrl+space", "cmd+alt+space", "cmd+tab", "cmd+shift+tab", "cmd+`", "cmd+shift+`",
+        "cmd+alt+escape", "cmd+alt+esc", "cmd+shift+3", "cmd+shift+4", "cmd+shift+5", "cmd+shift+6", "ctrl+up",
+        "ctrl+down", "ctrl+left", "ctrl+right", "cmd+ctrl+q", "cmd+ctrl+f", "cmd+h", "cmd+alt+h", "cmd+m", "cmd+alt+d",
+    ]
+
+    /// Parses "cmd+shift+s"; nil for anything else, system shortcuts and fn/F-keys included. The
+    /// server allows the same set (computer.py KEY and SYSTEM_SHORTCUTS).
+    public static func parse(_ combo: String) -> KeyCombo? {
+        let normal = combo.lowercased().replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "option", with: "alt")
+        guard !systemShortcuts.contains(normal) else { return nil }
+        let parts = normal.split(separator: "+", omittingEmptySubsequences: false)
+        guard let last = parts.last, !last.isEmpty, parts.count <= 5, let code = keys[String(last)],
+              !String(last).hasPrefix("f") || last.count == 1 else { return nil }
+        var flags: UInt64 = 0
+        for part in parts.dropLast() {
+            guard let flag = modifiers[String(part)] else { return nil }
+            flags |= flag
+        }
+        return KeyCombo(keyCode: code, flags: flags)
+    }
+}
+
+/// The scope rule for clicks and scrolls: a point relative to the app's front window must fall inside it.
+public enum ComputerScope {
+    /// The global point (top-left origin, in points) for `x`,`y` inside `window`, or nil when outside it.
+    public static func point(x: Int, y: Int, in window: CGRect) -> CGPoint? {
+        guard x >= 0, y >= 0, CGFloat(x) < window.width, CGFloat(y) < window.height else { return nil }
+        return CGPoint(x: window.minX + CGFloat(x), y: window.minY + CGFloat(y))
+    }
+
+    /// Whether the action names an app the server's grant listed (re-checked here before acting).
+    public static func allows(_ action: ComputerAction) -> Bool {
+        guard let app = action.app else { return action.tool == "list_windows" }
+        return action.apps.contains(app)
+    }
+}
+
+/// The server side of the loop: Phase 5's long-poll (AuraTransport provides it).
+public protocol ComputerChannel: Sendable {
+    /// The next action the server has checked, or nil after its long-poll ends with none.
+    func nextComputerAction() async throws -> ComputerAction?
+    func sendComputerResult(_ result: ComputerResult) async throws
+}
+
+/// What actually performs an action on this Mac (the app target's ComputerActuator; fakes in tests).
+public protocol ComputerPerforming: Sendable {
+    func perform(_ action: ComputerAction) async -> ComputerResult
+}
+
+/// Long-polls the server for checked actions and answers each one. Runs while the app does.
+public actor ComputerActionLoop {
+    private let transport: @Sendable () -> (any ComputerChannel)?
+    private let performer: any ComputerPerforming
+    private var task: Task<Void, Never>?
+
+    public init(transport: @escaping @Sendable () -> (any ComputerChannel)?, performer: any ComputerPerforming) {
+        self.transport = transport
+        self.performer = performer
+    }
+
+    public func start() {
+        guard task == nil else { return }
+        task = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if await !self.step() { try? await Task.sleep(for: .seconds(2)) }
+            }
+        }
+    }
+
+    public func stop() {
+        task?.cancel()
+        task = nil
+    }
+
+    /// One poll: perform and answer the next action. Returns false when the server couldn't be reached.
+    @discardableResult
+    public func step() async -> Bool {
+        guard let transport = transport() else { return false }
+        do {
+            guard let action = try await transport.nextComputerAction() else { return true }
+            let result = ComputerScope.allows(action)
+                ? await performer.perform(action)
+                : ComputerResult(actionId: action.actionId, ok: false, error: "Aura.app refused: that app isn't in the grant.")
+            try await transport.sendComputerResult(result)
+            return true
+        } catch {
+            return false
+        }
+    }
+}

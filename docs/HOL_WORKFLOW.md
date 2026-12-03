@@ -53,3 +53,28 @@ Aura skills run only after Workshop approval, in their own no-network sandbox. A
 ## Selecting skills
 
 Use the fewest skills that answer the next decision. A typical defect session is `diagnosing_bugs` → focused implementation → verification. A larger feature can be `wayfinder` → `grill_with_docs` → `to_tickets` → `implement_spec` → implementation → handoff. If a material product decision remains unresolved, stop and ask the user rather than guessing.
+
+## Phase 5: Neo's computer use
+
+Phase 5 (Security boundary) gives Neo screenshots, the mouse and the keyboard on the user's Mac, for
+the current session, in the apps the user names. The design is in
+`Aura_Vault/Aura/docs/specs/phase5-neo-computer-use-design.md`.
+
+- **The grant belongs to the server.** It runs Request, Approve (naming the apps), Deny, Revoke and
+  Reset. Approve refuses browsers (browser use stays in ChatView), Aura itself, System Settings,
+  terminals, Keychain Access and password managers. The grant ends with the session.
+- **The path from Neo to the Mac.** Neo's container still has no route to the Mac. While the grant
+  is approved, Neo's Claude Code gets the `aura-computer` MCP tools (`computer_mcp.py`) and a mailbox
+  folder mounted at `/aura-computer`. The server's `ComputerBridge` checks each request against the
+  grant, the named apps and a rate cap (2 actions a second, 600 a session), and logs it. Aura.app
+  long-polls `/v1/computer/next` and re-checks the scope:
+  - a screenshot shows only the app's front window;
+  - a click must fall inside that window;
+  - typing needs the app frontmost and never goes into a password field.
+
+  Then it acts with ScreenCaptureKit and CGEvent.
+- **Revoke** refuses at once, including actions already waiting for the app.
+- **Permissions:** Accessibility (mouse and keyboard) and Screen Recording (screenshots), granted to
+  `app/build/Aura.app`. The app is signed ad hoc, so each rebuild drops these grants until they're
+  given again.
+- **Codex** doesn't get the tools yet.

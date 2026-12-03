@@ -1139,6 +1139,26 @@ class HolDecisionIn(BaseModel):
     allowed: list[bool] = Field(max_length=200)  # vault_tasks.MAX_CHANGES
 
 
+class HolComputerApp(BaseModel):
+    bundle_id: str = Field(min_length=1, max_length=200)
+    name: str = Field(default="", max_length=100)
+
+
+class HolComputerIn(BaseModel):
+    """The user's Phase 5 action (Neo's computer use): request, approve with the apps, deny, revoke, reset."""
+    action: Literal["request", "approve", "deny", "revoke", "reset"]
+    apps: list[HolComputerApp] = Field(default_factory=list, max_length=20)
+
+
+class ComputerResultIn(BaseModel):
+    """Aura.app's answer to one computer action. A screenshot is a base64 PNG."""
+    action_id: str = Field(min_length=8, max_length=64)
+    ok: bool
+    error: str = Field(default="", max_length=1_000)
+    text: str = Field(default="", max_length=20_000)
+    png: str = Field(default="", max_length=12_000_000)
+
+
 class HolOverrideIn(BaseModel):
     reason: str = Field(min_length=1, max_length=500)  # the user's reason, recorded in the ledger (W6)
 
@@ -2262,6 +2282,38 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))
+
+    # ── Phase 5: Neo's computer use. Aura.app long-polls for actions the server has checked ────────
+    computer_moves = {"request": "requested", "approve": "approved", "deny": "unavailable",
+                      "revoke": "revoked", "reset": "unavailable"}
+
+    @app.get("/v1/hol/terminals/{terminal_id}/computer")
+    def hol_terminal_computer(terminal_id: str) -> Response:
+        try:
+            return JSONResponse(hol_agent.computer(terminal_id))
+        except HolAgentError as e:
+            return _error(409, str(e))
+
+    @app.post("/v1/hol/terminals/{terminal_id}/computer")
+    def hol_terminal_computer_move(terminal_id: str, body: HolComputerIn) -> Response:
+        try:
+            apps = [app.model_dump() for app in body.apps]
+            return JSONResponse(hol_agent.move_computer(terminal_id, computer_moves[body.action], apps))
+        except HolAgentError as e:
+            return _error(409, str(e))
+
+    @app.get("/v1/computer/next")
+    def computer_next() -> Response:
+        """The next checked action for Aura.app to perform, or 204 after 20 seconds without one."""
+        action = hol_agent.computer_actions.next(20.0)
+        return JSONResponse(action) if action is not None else Response(status_code=204)
+
+    @app.post("/v1/computer/result")
+    def computer_result(body: ComputerResultIn) -> Response:
+        result = {"ok": body.ok, "error": body.error, "text": body.text, "png": body.png}
+        if not hol_agent.computer_actions.complete(body.action_id, result):
+            return _error(409, "That action is no longer waiting: it timed out or Phase 5 was revoked.")
+        return JSONResponse({"ok": True})
 
     @app.post("/v1/hol/terminals/{terminal_id}/override")
     def hol_terminal_override(terminal_id: str, body: HolOverrideIn) -> Response:

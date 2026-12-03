@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the chat UI needs from the server. `AuraClient` is the real one; tests use a fake.
-public protocol AuraTransport: Sendable {
+public protocol AuraTransport: ComputerChannel {
     func chat(_ text: String) -> AsyncThrowingStream<AuraEvent, Error>
     /// A message the user handed to a Developer in the chat box ("claude" or "codex"; nil: Aura decides).
     func chat(_ text: String, developer: String?) -> AsyncThrowingStream<AuraEvent, Error>
@@ -127,6 +127,9 @@ public protocol AuraTransport: Sendable {
     func pushHOLHistory() async throws -> HOLHistory
     func discardKeptHOL(_ id: String) async throws
     func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState
+    /// Phase 5 (Neo's computer use): the session's grant, and the user's explicit moves of it.
+    func holComputer(_ id: String) async throws -> HOLComputerGrant
+    func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant
 }
 
 /// Defaults so test fakes only implement what they exercise.
@@ -233,6 +236,10 @@ extension AuraTransport {
     public func pushHOLHistory() async throws -> HOLHistory { throw AuraClientError.badResponse }
     public func discardKeptHOL(_ id: String) async throws { throw AuraClientError.badResponse }
     public func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState { throw AuraClientError.badResponse }
+    public func holComputer(_ id: String) async throws -> HOLComputerGrant { throw AuraClientError.badResponse }
+    public func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant { throw AuraClientError.badResponse }
+    public func nextComputerAction() async throws -> ComputerAction? { nil }
+    public func sendComputerResult(_ result: ComputerResult) async throws {}
 }
 
 /// The ids that bind what the user does to what the server is doing: the turn being streamed
@@ -460,6 +467,34 @@ public final class AuraClient: AuraTransport {
 
     public func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState {
         try Self.decoder.decode(HOLTerminalState.self, from: await send(request("/v1/hol/terminals/\(id)/stop", body: [String: String]())))
+    }
+
+    public func holComputer(_ id: String) async throws -> HOLComputerGrant {
+        try Self.decoder.decode(HOLComputerGrant.self, from: await send(request("/v1/hol/terminals/\(id)/computer")))
+    }
+
+    public func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant {
+        struct Body: Encodable {
+            struct App: Encodable { let bundle_id: String; let name: String }
+            let action: String
+            let apps: [App]
+        }
+        let body = Body(action: action, apps: apps.map { Body.App(bundle_id: $0.bundleId, name: $0.name) })
+        return try Self.decoder.decode(HOLComputerGrant.self,
+                                       from: await send(request("/v1/hol/terminals/\(id)/computer", body: body)))
+    }
+
+    public func nextComputerAction() async throws -> ComputerAction? {
+        var r = request("/v1/computer/next")
+        r.timeoutInterval = 40  // the server answers 204 after 20 seconds without an action
+        let (data, response) = try await session.data(for: r)
+        if (response as? HTTPURLResponse)?.statusCode == 204 { return nil }
+        try Self.check(response, data)
+        return try Self.decoder.decode(ComputerAction.self, from: data)
+    }
+
+    public func sendComputerResult(_ result: ComputerResult) async throws {
+        _ = try await send(request("/v1/computer/result", body: result))
     }
 
     public func newConversation() async throws {

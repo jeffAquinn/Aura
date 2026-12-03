@@ -341,6 +341,8 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     public var workflowLabels: [NeoWorkflowLabel]? = nil
     /// W5: the next Neo turn runs with the workspace read-only (no ticket in Check first or Implement).
     public var planOnly: Bool? = nil
+    /// Phase 5: the session's computer-use grant (Neo's mouse, keyboard and screenshots).
+    public var computer: HOLComputerGrant? = nil
 
     public func workflowLabel(_ key: String) -> String {
         workflowLabels?.first { $0.key == key }?.name ?? key
@@ -647,6 +649,9 @@ public final class HOLStore {
     public private(set) var neo: NeoOrchestrationState?
     /// Read-only representation of the human approval boundary.  It does not enable actuation.
     public private(set) var capabilityGate = HOLCapabilityGate()
+    /// Phase 5: the running session's computer-use grant, as the server last reported it.
+    public var computerGrant: HOLComputerGrant? { neo?.computer ?? movedComputer }
+    private var movedComputer: HOLComputerGrant?
 
     @ObservationIgnored private let transport: () -> (any AuraTransport)?
     @ObservationIgnored private let securityGovernor: any HOLSecurityGovernor
@@ -666,6 +671,36 @@ public final class HOLStore {
                 securityGovernor: any HOLSecurityGovernor = HOLReadOnlySecurityGovernor()) {
         self.transport = transport
         self.securityGovernor = securityGovernor
+    }
+
+    /// Phase 5: the user's explicit move of the running session's computer-use grant: "request",
+    /// "approve" (with the apps Neo may use), "deny", "revoke" or "reset". The server owns the grant
+    /// and checks every action; the local record follows only once the server accepted the move.
+    @discardableResult
+    public func moveComputer(_ action: String, apps: [HOLComputerGrant.App] = []) async -> Bool {
+        guard let transport = transport(), let terminal, terminal.running else {
+            lastError = "Launch a Neo session first: Phase 5's grant belongs to a running session."
+            return false
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            let grant = try await transport.moveHOLComputer(terminal.id, action: action, apps: apps)
+            neo?.computer = grant
+            movedComputer = grant
+            switch action {
+            case "request": requestCapability()
+            case "approve": approveCapability()
+            case "deny": denyCapability()
+            case "revoke": revokeCapability()
+            default: resetCapability()
+            }
+            lastError = nil
+            return true
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            return false
+        }
     }
 
     /// Explicit human action: request the read-only capability state for review.
@@ -1065,6 +1100,7 @@ public final class HOLStore {
             activeSession = nil
             pendingChanges = []
             reviewerFeedback = []
+            movedComputer = nil  // Phase 5's grant ends with the session
             publishNeo(nil)
             onSessionStateChange(false)
         }

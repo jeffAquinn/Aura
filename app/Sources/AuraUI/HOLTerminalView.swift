@@ -1,5 +1,6 @@
 import AuraKit
 import AppKit
+import ApplicationServices
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -11,6 +12,7 @@ public struct HOLTerminalView: View {
     let chatStore: ChatStore?
     let openWorkshop: () -> Void
     @State private var command = ""
+    @State private var computerApps: Set<HOLComputerGrant.App> = []  // Phase 5's picker
     @State private var neoSource = ""
     @State private var neoStagedSource: NeoStagedSource?
     @State private var neoIntakeBusy = false
@@ -697,73 +699,116 @@ public struct HOLTerminalView: View {
         }
     }
 
+    /// Phase 5: Neo's computer use. The server owns the session's grant and checks every action;
+    /// this app performs them (ComputerActuator) only inside the apps named here.
     private var capabilityGate: some View {
         Section("Phase 5 · Security boundary") {
+            let grant = store.computerGrant ?? HOLComputerGrant()
             VStack(alignment: .leading, spacing: 7) {
-                Label(capabilityTitle, systemImage: capabilitySymbol)
+                Label(computerTitle(grant), systemImage: computerSymbol(grant))
                     .font(.headline)
-                    .foregroundStyle(capabilityColor)
-                Text(capabilityDescription)
+                    .foregroundStyle(computerColor(grant))
+                Text(computerDescription(grant))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                switch store.capabilityGate.state {
-                case .unavailable:
-                    Button("Request capability") { store.requestCapability() }
-                        .disabled(store.busy)
-                case .requested:
-                    HStack {
-                        Button("Approve (inactive)") { store.approveCapability() }
+                if store.terminal?.running != true {
+                    Text("Launch a Neo session first: the grant belongs to a running session.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    switch grant.state {
+                    case "requested":
+                        Text("Apps Neo may use this session (browsers stay in ChatView):")
+                            .font(.caption.weight(.semibold))
+                        ForEach(grantableApps(excluding: grant.excluded), id: \.bundleId) { app in
+                            Toggle(app.name, isOn: Binding(
+                                get: { computerApps.contains(app) },
+                                set: { on in if on { computerApps.insert(app) } else { computerApps.remove(app) } }))
+                                .font(.caption)
+                        }
+                        HStack {
+                            Button("Approve for this session") {
+                                Task { await store.moveComputer("approve", apps: Array(computerApps)) }
+                            }
+                            .disabled(store.busy || computerApps.isEmpty)
+                            Button("Deny") { Task { await store.moveComputer("deny") } }
+                                .disabled(store.busy)
+                        }
+                    case "approved":
+                        Text("Allowed: " + grant.apps.map(\.name).joined(separator: ", "))
+                            .font(.caption.weight(.semibold))
+                        Text("\(grant.actions) action(s), \(grant.refused) refused. Each one is shown in the terminal and logged.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Button("Stop / Revoke", role: .destructive) { Task { await store.moveComputer("revoke") } }
                             .disabled(store.busy)
-                        Button("Deny") { store.denyCapability() }
+                    case "revoked":
+                        Button("Reset") { computerApps = []; Task { await store.moveComputer("reset") } }
+                            .disabled(store.busy)
+                    default:
+                        Button("Request computer use") { Task { await store.moveComputer("request") } }
                             .disabled(store.busy)
                     }
-                case .approved:
-                    Button("Stop / Revoke", role: .destructive) { store.revokeCapability() }
-                        .disabled(store.busy)
-                case .revoked:
-                    Button("Reset for next session") { store.resetCapability() }
-                        .disabled(store.busy)
+                    Label(AXIsProcessTrusted() ? "Accessibility: allowed (mouse and keyboard)"
+                          : "Accessibility: not allowed. Neo can't click or type until you allow Aura.",
+                          systemImage: AXIsProcessTrusted() ? "checkmark.circle" : "exclamationmark.triangle")
+                        .font(.caption2)
+                        .foregroundStyle(AXIsProcessTrusted() ? Color.secondary : Color.orange)
+                    Label(CGPreflightScreenCaptureAccess() ? "Screen Recording: allowed (screenshots)"
+                          : "Screen Recording: not allowed. Neo can't take screenshots until you allow Aura.",
+                          systemImage: CGPreflightScreenCaptureAccess() ? "checkmark.circle" : "exclamationmark.triangle")
+                        .font(.caption2)
+                        .foregroundStyle(CGPreflightScreenCaptureAccess() ? Color.secondary : Color.orange)
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("HOL computer-use capability gate, read-only. \(capabilityTitle). No actuation is enabled.")
+            .accessibilityLabel("HOL Phase 5, Neo's computer use. \(computerTitle(grant)).")
         }
     }
 
-    private var capabilityTitle: String {
-        switch store.capabilityGate.state {
-        case .unavailable: "Unavailable"
-        case .requested: "Requested — awaiting human approval"
-        case .approved: "Approved (inactive — no actuation)"
-        case .revoked: "Revoked — inactive"
+    /// Running apps the user can grant: regular apps, minus those the server excludes.
+    private func grantableApps(excluding excluded: [String]) -> [HOLComputerGrant.App] {
+        NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular }
+            .compactMap { app in
+                guard let id = app.bundleIdentifier, !excluded.contains(id) else { return nil }
+                return HOLComputerGrant.App(bundleId: id, name: app.localizedName ?? id)
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private func computerTitle(_ grant: HOLComputerGrant) -> String {
+        switch grant.state {
+        case "requested": "Requested: choose the apps, then approve"
+        case "approved": "Approved: Neo can use the named apps"
+        case "revoked": "Revoked: Neo has no computer use"
+        default: "Off: Neo has no computer use"
         }
     }
 
-    private var capabilityDescription: String {
-        switch store.capabilityGate.state {
-        case .unavailable: "No computer-use capability is exposed. Requesting only records a human-reviewed intent."
-        case .requested: "A request is pending. Only an explicit human action can approve or deny it."
-        case .approved: "This is an approval record only. Mouse, keyboard, screenshots, browsers, and network remain unavailable."
-        case .revoked: "The human stopped the capability record. Reset it explicitly before a later session can request it again."
+    private func computerDescription(_ grant: HOLComputerGrant) -> String {
+        switch grant.state {
+        case "requested": "Neo gets screenshots, mouse and keyboard in the apps you tick, for this session only."
+        case "approved": "Screenshots show only these apps' front windows; clicks outside them, browsers and password fields are refused. Revoke stops the next action."
+        case "revoked": "You stopped Neo's computer use. Reset before asking again."
+        default: "Neo works in its container with no access to your screen, mouse or keyboard."
         }
     }
 
-    private var capabilitySymbol: String {
-        switch store.capabilityGate.state {
-        case .unavailable: "lock.shield"
-        case .requested: "questionmark.shield"
-        case .approved: "checkmark.shield"
-        case .revoked: "xmark.shield"
+    private func computerSymbol(_ grant: HOLComputerGrant) -> String {
+        switch grant.state {
+        case "requested": "questionmark.shield"
+        case "approved": "checkmark.shield"
+        case "revoked": "xmark.shield"
+        default: "lock.shield"
         }
     }
 
-    private var capabilityColor: Color {
-        switch store.capabilityGate.state {
-        case .unavailable: .secondary
-        case .requested: .orange
-        case .approved: .yellow
-        case .revoked: .red
+    private func computerColor(_ grant: HOLComputerGrant) -> Color {
+        switch grant.state {
+        case "requested": .orange
+        case "approved": .yellow
+        case "revoked": .red
+        default: .secondary
         }
     }
 

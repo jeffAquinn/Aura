@@ -1,0 +1,358 @@
+"""Neo's computer use: HOL Phase 5, the Security boundary (Aura/docs/specs/phase5-neo-computer-use-design.md).
+
+The user's decisions (2026-12-02): approval is per session, scope is the apps the user names, and
+browser use stays in ChatView. Neo's container still has no route to this Mac. A request travels as
+a file:
+
+    Neo's MCP tool (computer_mcp.py, in the container)
+      -> /aura-computer/requests/<id>.json          (a per-run folder, mounted only while approved)
+      -> ComputerBridge (here, on the server): grant, scope and rate checks; every action audited
+      -> ActionQueue -> Aura.app, which long-polls, re-checks the scope, and acts
+      -> /aura-computer/responses/<id>.json
+
+The grant lives here, on the server, per HOL session. Revoke refuses at once, including requests
+already waiting for the app.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+STATES = ("unavailable", "requested", "approved", "revoked")
+MOVES = {("unavailable", "requested"), ("requested", "approved"), ("requested", "unavailable"),
+         ("approved", "revoked"), ("revoked", "unavailable")}
+TOOLS = ("list_windows", "screenshot", "click", "type_text", "key", "scroll")
+PER_SECOND = 2  # rate cap (design Q3): actions in any one second
+PER_SESSION = 600  # and in a whole session
+MAX_TEXT = 2_000
+ACTION_TIMEOUT = 30.0  # seconds the bridge waits for Aura.app to act
+MAILBOX = "computer"  # the per-run folder, mounted at /aura-computer
+INSIDE = "/aura-computer"
+
+# Browser use stays in ChatView (the user's decision); Aura itself, settings, shells and password
+# managers are never Neo's to drive (design §4, Q2).
+EXCLUDED = {
+    "com.apple.Safari": "a browser (browser use stays in ChatView)",
+    "com.apple.SafariTechnologyPreview": "a browser (browser use stays in ChatView)",
+    "com.google.Chrome": "a browser (browser use stays in ChatView)",
+    "com.google.Chrome.canary": "a browser (browser use stays in ChatView)",
+    "org.mozilla.firefox": "a browser (browser use stays in ChatView)",
+    "com.microsoft.edgemac": "a browser (browser use stays in ChatView)",
+    "company.thebrowser.Browser": "a browser (browser use stays in ChatView)",
+    "com.brave.Browser": "a browser (browser use stays in ChatView)",
+    "com.operasoftware.Opera": "a browser (browser use stays in ChatView)",
+    "local.aura.Aura": "Aura itself",
+    "com.apple.systempreferences": "System Settings",
+    "com.apple.Terminal": "a terminal",
+    "com.googlecode.iterm2": "a terminal",
+    "com.apple.keychainaccess": "Keychain Access",
+    "com.apple.Passwords": "a password manager",
+    "com.1password.1password": "a password manager",
+    "com.agilebits.onepassword7": "a password manager",
+    "com.bitwarden.desktop": "a password manager",
+}
+# System-wide shortcuts that act outside the named app (Spotlight, the app switcher, Mission Control,
+# screenshots, Force Quit, input sources): refused, since they would escape the grant (security review).
+SYSTEM_SHORTCUTS = {"cmd+space", "ctrl+space", "cmd+alt+space", "cmd+option+space", "cmd+tab", "cmd+shift+tab",
+                    "cmd+`", "cmd+shift+`", "cmd+alt+escape", "cmd+option+escape", "cmd+alt+esc", "cmd+option+esc",
+                    "cmd+shift+3", "cmd+shift+4", "cmd+shift+5", "cmd+shift+6", "ctrl+up", "ctrl+down", "ctrl+left",
+                    "ctrl+right", "cmd+ctrl+q", "cmd+ctrl+f", "cmd+h", "cmd+alt+h", "cmd+option+h", "cmd+m",
+                    "cmd+alt+d", "cmd+option+d"}
+REQUEST_ID = re.compile(r"^[a-f0-9]{8,64}$")
+BUNDLE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,199}$")
+KEY = re.compile(r"^(?:(?:cmd|ctrl|alt|option|shift)\+){0,4}"  # no fn, and no F-keys (Mission Control)
+                 r"(?:[a-z0-9]|return|enter|tab|space|escape|esc|delete|backspace|"
+                 r"up|down|left|right|home|end|pageup|pagedown|[\-=\[\];',./`\\])$")
+
+
+class ComputerError(Exception):
+    pass
+
+
+@dataclass
+class GrantedApp:
+    bundle_id: str
+    name: str
+
+
+@dataclass
+class ComputerGrant:
+    """Phase 5's state for one HOL session. Only explicit user actions move it."""
+
+    state: str = "unavailable"
+    apps: list[GrantedApp] = field(default_factory=list)
+    requested_at: str = ""
+    approved_at: str = ""
+    revoked_at: str = ""
+    actions: int = 0
+    refused: int = 0
+
+    def move(self, to: str, apps: list[GrantedApp] | None = None) -> None:
+        if (self.state, to) not in MOVES:
+            raise ComputerError(f"Phase 5 can't go from {self.state} to {to}.")
+        now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        if to == "approved":
+            chosen = list(apps or [])
+            if not chosen:
+                raise ComputerError("Name at least one app Neo may use.")
+            for app in chosen:
+                if not BUNDLE.match(app.bundle_id):
+                    raise ComputerError(f"'{app.bundle_id}' isn't an app identifier.")
+                if app.bundle_id in EXCLUDED:
+                    raise ComputerError(f"{app.name or app.bundle_id} is {EXCLUDED[app.bundle_id]}, which Neo "
+                                        "can't use.")
+            self.apps, self.approved_at = chosen, now
+        elif to == "requested":
+            self.requested_at, self.apps = now, []
+        elif to == "revoked":
+            self.revoked_at = now
+        else:  # unavailable: denied, or reset after a revoke
+            self.apps, self.requested_at, self.approved_at, self.revoked_at = [], "", "", ""
+        self.state = to
+
+    def allows(self, bundle_id: str) -> bool:
+        return self.state == "approved" and any(app.bundle_id == bundle_id for app in self.apps)
+
+    def view(self) -> dict[str, Any]:
+        return {**asdict(self), "excluded": sorted(EXCLUDED)}
+
+
+class ActionQueue:
+    """The hand-over between the bridge and Aura.app, which long-polls for the next action."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._waiting: list[dict[str, Any]] = []
+        self._results: dict[str, dict[str, Any]] = {}
+        self._open: set[str] = set()
+
+    def submit(self, action: dict[str, Any], timeout: float, cancelled: Callable[[], bool]) -> dict[str, Any]:
+        """`action["session"]` names the HOL session, so revoking one session drops only its actions."""
+        action = {**action, "action_id": uuid.uuid4().hex}
+        with self._cond:
+            self._waiting.append(action)
+            self._open.add(action["action_id"])
+            self._cond.notify_all()
+            deadline = time.monotonic() + timeout
+            while action["action_id"] not in self._results:
+                left = deadline - time.monotonic()
+                if left <= 0 or cancelled():
+                    self._drop(action["action_id"])
+                    return {"ok": False, "error": ("Phase 5 was revoked." if cancelled() else
+                                                   "Aura.app didn't act in time. Is the app open, with "
+                                                   "Accessibility and Screen Recording allowed?")}
+                self._cond.wait(min(left, 0.2))
+            self._open.discard(action["action_id"])
+            return self._results.pop(action["action_id"])
+
+    def _drop(self, action_id: str) -> None:
+        self._waiting = [a for a in self._waiting if a["action_id"] != action_id]
+        self._open.discard(action_id)
+
+    def next(self, timeout: float) -> dict[str, Any] | None:
+        """The next action for Aura.app, or None after `timeout` seconds."""
+        with self._cond:
+            deadline = time.monotonic() + timeout
+            while not self._waiting:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                self._cond.wait(left)
+            return self._waiting.pop(0)
+
+    def complete(self, action_id: str, result: dict[str, Any]) -> bool:
+        with self._cond:
+            if action_id not in self._open:
+                return False  # unknown, timed out, or revoked: the result is dropped
+            self._results[action_id] = result
+            self._cond.notify_all()
+            return True
+
+    def cancel_all(self, session: str | None = None) -> None:
+        """Drop waiting actions: one session's, or every session's when `session` is None."""
+        with self._cond:
+            self._waiting = [a for a in self._waiting if session is not None and a.get("session") != session]
+            self._cond.notify_all()
+
+
+class ComputerBridge:
+    """Serves one Neo run's mailbox: checks each request against the session's grant, then hands it
+    to Aura.app. Every request is reported (`on_action`) and audited, allowed or not."""
+
+    def __init__(self, grant: ComputerGrant, queue: ActionQueue, mailbox: Path,
+                 on_action: Callable[[dict[str, Any]], None], clock: Callable[[], float] = time.monotonic,
+                 session: str = ""):
+        self.grant, self.queue, self.mailbox, self.on_action, self.clock = grant, queue, mailbox, on_action, clock
+        self.session = session
+        self._recent: list[float] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def prepare(self) -> None:
+        """Fresh, real folders for this run. Whatever was there (a link the container planted in an
+        earlier run included) is removed without being followed."""
+        self.mailbox.mkdir(parents=True, exist_ok=True)
+        for name in ("requests", "responses"):
+            folder = self.mailbox / name
+            if folder.is_symlink() or folder.is_file():
+                folder.unlink()
+            elif folder.exists():
+                shutil.rmtree(folder)  # rmtree never follows links inside the tree
+            folder.mkdir()
+
+    def start(self) -> None:
+        self.prepare()
+        self._thread = threading.Thread(target=self._serve, name="aura-computer-bridge", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            if not self.poll_once():
+                self._stop.wait(0.05)
+
+    def poll_once(self) -> bool:
+        """Answer every waiting request. Returns whether there were any."""
+        folder = self.mailbox / "requests"
+        if folder.is_symlink() or not folder.is_dir():
+            return False  # never follow a link out of the mailbox
+        names = sorted(name for name in os.listdir(folder) if name.endswith(".json"))
+        for name in names:
+            request_id = name[:-5]
+            if not REQUEST_ID.match(request_id):
+                continue  # not ours: left alone, never read or deleted
+            request = self._read_request(folder / name)
+            if request is None:
+                continue
+            self._write_response(request_id, self.handle(request))
+        return bool(names)
+
+    @staticmethod
+    def _read_request(path: Path) -> dict[str, Any] | None:
+        """A request file, read without following links: only a regular file counts."""
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            if path.is_symlink():
+                path.unlink(missing_ok=True)  # removes the link itself, never its target
+            return None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                raw = handle.read(64_000)
+        finally:
+            os.close(fd)
+        path.unlink(missing_ok=True)
+        try:
+            request = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return {}
+        return request if isinstance(request, dict) else {}
+
+    def _write_response(self, request_id: str, response: dict[str, Any]) -> None:
+        """Into responses, which the container can only read: a fresh file (O_EXCL, no links), then renamed."""
+        folder = self.mailbox / "responses"
+        if folder.is_symlink() or not folder.is_dir():
+            return
+        tmp = folder / f".{secrets.token_hex(8)}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(response))
+        os.replace(tmp, folder / f"{request_id}.json")
+
+    def handle(self, request: dict[str, Any]) -> dict[str, Any]:
+        tool = str(request.get("tool") or "")
+        args = request.get("args") if isinstance(request.get("args"), dict) else {}
+        app = str(args.get("app") or "")
+        try:
+            action = self._check(tool, args, app)
+        except ComputerError as error:
+            self.grant.refused += 1
+            self.on_action({"tool": tool, "app": app, "allowed": False, "reason": str(error)})
+            return {"ok": False, "error": str(error)}
+        self.grant.actions += 1
+        self._recent.append(self.clock())
+        self.on_action({"tool": tool, "app": app, "allowed": True, "detail": _detail(tool, args)})
+        result = self.queue.submit({**action, "session": self.session}, ACTION_TIMEOUT,
+                                   lambda: self.grant.state != "approved")
+        if not result.get("ok"):
+            self.on_action({"tool": tool, "app": app, "allowed": True, "failed": str(result.get("error") or "")})
+        return result
+
+    def _check(self, tool: str, args: dict[str, Any], app: str) -> dict[str, Any]:
+        if self.grant.state != "approved":
+            raise ComputerError("Phase 5 isn't approved for this session, so Neo has no computer use.")
+        if tool not in TOOLS:
+            raise ComputerError(f"Unknown computer tool '{tool}'.")
+        now = self.clock()
+        self._recent = [t for t in self._recent if now - t < 1.0]
+        if len(self._recent) >= PER_SECOND:
+            raise ComputerError(f"Too fast: at most {PER_SECOND} actions a second.")
+        if self.grant.actions >= PER_SESSION:
+            raise ComputerError(f"This session has used its {PER_SESSION} actions.")
+        apps = [a.bundle_id for a in self.grant.apps]
+        if tool == "list_windows":
+            return {"tool": tool, "apps": apps}
+        if not self.grant.allows(app):
+            raise ComputerError(f"'{app}' isn't one of the apps the user named in Phase 5 ({', '.join(apps)}).")
+        action: dict[str, Any] = {"tool": tool, "app": app, "apps": apps}
+        if tool in ("click", "scroll"):
+            action["x"], action["y"] = _coordinate(args.get("x")), _coordinate(args.get("y"))
+        if tool == "click":
+            button = str(args.get("button") or "left")
+            if button not in ("left", "right", "double"):
+                raise ComputerError("A click's button is left, right or double.")
+            action["button"] = button
+        if tool == "scroll":
+            dy = args.get("dy")
+            if not isinstance(dy, int) or isinstance(dy, bool) or not -50 <= dy <= 50:
+                raise ComputerError("Scroll by a whole number of lines from -50 to 50.")
+            action["dy"] = dy
+        if tool == "type_text":
+            text = args.get("text")
+            if not isinstance(text, str) or not text or len(text) > MAX_TEXT:
+                raise ComputerError(f"Type 1 to {MAX_TEXT} characters.")
+            action["text"] = text
+        if tool == "key":
+            combo = str(args.get("combo") or "").lower().replace(" ", "")
+            if not KEY.match(combo):
+                raise ComputerError(f"'{combo}' isn't a key Aura can press (for example cmd+s, return, tab).")
+            if combo in SYSTEM_SHORTCUTS or combo.replace("option", "alt") in SYSTEM_SHORTCUTS:
+                raise ComputerError(f"'{combo}' is a system shortcut that acts outside the named apps.")
+            action["combo"] = combo
+        return action
+
+
+def _coordinate(value: Any) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 10_000:
+        raise ComputerError("Coordinates are whole points from 0 to 10000, inside the app's window.")
+    return value
+
+
+def _detail(tool: str, args: dict[str, Any]) -> str:
+    """What the terminal and log show. Typed text is never logged, only its length."""
+    if tool in ("click", "scroll"):
+        return f"at {args.get('x')},{args.get('y')}" + (f" {args.get('button', 'left')}" if tool == "click" else
+                                                        f" by {args.get('dy')}")
+    if tool == "type_text":
+        return f"{len(str(args.get('text') or ''))} characters"
+    if tool == "key":
+        return str(args.get("combo") or "")
+    return ""

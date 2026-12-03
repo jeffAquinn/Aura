@@ -23,6 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var shownAlerts: [String] = []
     private var shownBuilds: [String] = []  // builds ready for review, in the menu
     private var buildCheck: Timer?
+    /// HOL Phase 5: performs the computer actions the server has checked against the user's grant.
+    private var computerLoop: ComputerActionLoop?
     private lazy var workshop = WorkshopStore { [weak self] in self?.store.transport }
     private var workshopWindow: NSWindow?
     private lazy var hol: HOLStore = {
@@ -211,6 +213,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             feed.start(client)  // a new server: follow its live messages from the start
             store.followMirror()  // and its turns, so a Slack command shows here as it runs
             observer.transport = client  // a new server: the Observer follows it from its history
+            if let old = computerLoop { Task { await old.stop() } }
+            let loop = ComputerActionLoop(transport: { client }, performer: ComputerActuator())
+            computerLoop = loop
+            Task { await loop.start() }  // Phase 5: idle unless the user approved Neo's computer use
             if observerWindow != nil { Task { await observer.start() } }
             alertTimer?.invalidate()  // the Continuous Audit runs in the server; show its alerts here
             alertTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
@@ -226,6 +232,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         case .failed:  // technical reason is in app.log; the server restarts itself
             feed.stop()
+            if let old = computerLoop { Task { await old.stop() } }
+            computerLoop = nil
             observer.transport = nil  // stops following until the next server
             store.connectionLost(FriendlyMessage.reconnecting)
         case .stopped:
