@@ -201,6 +201,45 @@ class ClaudeCodeWithCrew(ClaudeCode):
         return {**super().env_values(secrets), "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"}
 
 
+class ClaudeCodeReviewer(ClaudeCode):
+    """Claude Code for one reviewer in Aura's review pass (workflow-loop W6, A3): read-only by
+    construction, not by request.
+
+    Only Read, Glob and Grep are allowed, and in dontAsk mode every other tool is refused: no edit
+    or write, no shell, no delegation (no Agent tool and no --agents), no web and no MCP server. The
+    workspace is also mounted read-only for the run. Managed settings with allowManagedHooksOnly and
+    no hooks mean a hook planted in /work can't run either. Each reviewer is a fresh process, so it
+    starts with no context of Neo's."""
+
+    READ_ONLY_TOOLS = ("Read", "Glob", "Grep")
+    REFUSED_TOOLS = ("Edit", "Write", "NotebookEdit", "Bash", "Agent", "WebFetch", "WebSearch")
+    MANAGED = ClaudeCodeWithCrew.MANAGED
+
+    def command(self, prompt: str, budget_usd: float) -> list[str]:
+        return [
+            "claude", "-p", prompt, "--no-session-persistence",
+            "--output-format", "stream-json", "--verbose",
+            "--permission-mode", "dontAsk", "--permission-prompts", "none",
+            "--allowedTools", *self.READ_ONLY_TOOLS,
+            "--disallowedTools", *self.REFUSED_TOOLS,
+            "--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}',
+        ]  # fmt: skip
+
+    def mounts(self, run_dir: Path) -> list[tuple[Path, str]]:
+        return [*super().mounts(run_dir), (run_dir / self.MANAGED, "/etc/claude-code:ro")]
+
+    def prepare(self, run_dir: Path) -> None:
+        super().prepare(run_dir)
+        folder = run_dir / self.MANAGED
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        (folder / "managed-settings.json").write_text(json.dumps({"allowManagedHooksOnly": True}), encoding="utf-8")
+
+    def finish(self, run_dir: Path) -> None:
+        shutil.rmtree(run_dir / self.MANAGED, ignore_errors=True)
+        super().finish(run_dir)
+
+
 def _describe_tool(name: str, args: dict[str, Any]) -> str:
     path = _short(str(args.get("file_path") or args.get("path") or ""))
     if name == "Write":

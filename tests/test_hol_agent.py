@@ -761,8 +761,8 @@ def test_on_claude_code_the_stop_hook_carries_the_implement_tickets_check(settin
     developer.engines["claude"] = developer.engine
     agent.sessions["terminal"].engine = "claude"
     agent.send("terminal", "Make it pass.")
-    assert runners[-1].verify == {"ticket": ticket.id, "check": "python3 -m unittest -q"}
-    assert runners[-1].managed_settings()["allowManagedHooksOnly"] is True
+    assert runners[0].verify == {"ticket": ticket.id, "check": "python3 -m unittest -q"}
+    assert runners[0].managed_settings()["allowManagedHooksOnly"] is True
     agent.stop("terminal")
 
 
@@ -844,7 +844,7 @@ def test_in_check_first_and_implement_neo_may_change_files(settings, engine):
 
     result = agent.send("terminal", "Make it pass.")
 
-    assert developer.container.read_only == [False] and result["changes"]
+    assert developer.container.read_only[0] is False and result["changes"]  # Neo's run; reviewers follow (W6)
     assert not any(line.startswith("Plan-only turn") for line in result["output"])
     agent.stop("terminal")
 
@@ -888,4 +888,171 @@ def test_while_the_head_ticket_is_blocked_turns_are_plan_only(settings):
 
     assert developer.container.read_only == [True] and result["changes"] == []
     assert any(f"{ticket.id} is in Blocked" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+# ── W6: Aura's server runs the read-only review pass (A3) ──────────────────────────────────────
+
+
+class ReviewingContainer(CheckingContainer):
+    """CheckingContainer plus reviewer runs, answering from a script of reports (None: the run fails)."""
+
+    def __init__(self, statuses, reports):
+        super().__init__(statuses)
+        self.reports, self.reviews = list(reports), []
+
+    def run(self, engine, workspace, run_dir, prompt, budget, timeout, on_event, stop,
+            workspace_read_only=False, extra_read_only_mount=None):
+        from aura.developer.engines import ClaudeCodeReviewer
+
+        if not isinstance(engine, ClaudeCodeReviewer):
+            return super().run(engine, workspace, run_dir, prompt, budget, timeout, on_event, stop,
+                               workspace_read_only, extra_read_only_mount)
+        self.reviews.append({"argv": engine.command("p", 0.0), "read_only": workspace_read_only, "prompt": prompt})
+        report = self.reports.pop(0)
+        if report is None:
+            return RunOutcome(exit_code=1, ok=False, error="Claude Code couldn't sign in")
+        return RunOutcome(exit_code=0, ok=True, result=report)
+
+
+def _reviewing(settings, statuses, reports):
+    agent, developer = _forwarding(settings, statuses)
+    developer.container = ReviewingContainer(statuses, reports)
+    reviewer = EngineStub()
+    reviewer.name = "claude"
+    developer.engines["claude"] = reviewer  # the review runs on Claude Code, even in this Codex session
+    return agent, developer
+
+
+PASS = "VERDICT: PASS\nMatches the spec: answer.txt:1."
+
+
+def test_three_pass_verdicts_from_the_read_only_pass_pass_the_ticket(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+
+    result = agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.stage == "passed"
+    reviews = developer.container.reviews
+    assert [r["read_only"] for r in reviews] == [True, True, True]  # each run: /work mounted read-only
+    assert [r["prompt"].split(" (", 1)[0] for r in reviews] == ["You are Agent Smith", "You are Agent Jones",
+                                                                "You are Agent Brown"]
+    prompt = reviews[-1]["prompt"]
+    assert "Goal: answer.txt says hello" in prompt  # the spec: the forwarded handoff
+    assert "answer.txt" in prompt.split("The exact diff that passed Verify:", 1)[1]  # the exact diff
+    assert "`python3 -m unittest` passed" in prompt  # the server's evidence
+    assert "- Agent Smith: PASS\n- Agent Jones: PASS" in prompt  # earlier verdicts in this round
+    verdicts = [(e.actor, e.status) for e in session.ledger.evidence if e.kind == "verdict"]
+    assert verdicts == [("Agent Smith", "PASS"), ("Agent Jones", "PASS"), ("Agent Brown", "PASS")]
+    assert f"Review: {ticket.id} passed all three reviewers." in result["output"]
+    agent.stop("terminal")
+
+
+def test_a_block_holds_the_ticket_then_the_next_message_sends_it_back_to_implement(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed", "failed"],  # the fix fails Verify once
+                                  [PASS, "VERDICT: BLOCK\nThe test checks nothing: tests/test_answer.py:3."])
+    session = agent.sessions["terminal"]
+    result = agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.stage == "review" and len(developer.container.reviews) == 2  # the chain stopped at Jones
+    assert any("Agent Jones BLOCK" in line and "tests/test_answer.py:3" in line for line in result["output"])
+    agent.decide("terminal", [True])
+
+    result = agent.send("terminal", "Fix it.")
+
+    assert ticket.stage == "implement"  # back to Implement; the fix then failed Verify once
+    back = next(m for m in session.ledger.moves if m.from_stage == "review" and m.to_stage == "implement")
+    assert "Agent Jones's BLOCK" in back.reason and back.evidence
+    assert any("goes back to Implement on Agent Jones's BLOCK" in line for line in result["output"])
+    assert developer.container.read_only[-1] is False  # Neo's fixing turn can write
+    agent.stop("terminal")
+
+
+def test_a_report_without_a_verdict_line_counts_as_block(settings):
+    agent, _developer = _reviewing(settings, ["failed", "passed"], ["Looks fine to me.\nVERDICT: PASS"])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (verdict,) = [e for e in session.ledger.evidence if e.kind == "verdict"]
+    assert (verdict.actor, verdict.status) == ("Agent Smith", "BLOCK")  # a VERDICT not on line one is ignored
+    assert verdict.output.startswith("No VERDICT line, so this counts as BLOCK.")
+    agent.stop("terminal")
+
+
+def test_a_failed_reviewer_run_records_nothing_and_the_review_runs_again(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed"], [PASS, None, PASS, PASS])
+    session = agent.sessions["terminal"]
+    result = agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.stage == "review" and [e.actor for e in session.ledger.evidence if e.kind == "verdict"] == [
+        "Agent Smith"]
+    assert any("Agent Jones's run didn't finish (Claude Code couldn't sign in)" in line for line in result["output"])
+    agent.decide("terminal", [True])  # the user allows the change: the workspace is the same revision
+
+    agent.send("terminal", "Carry on.")
+
+    assert ticket.stage == "passed"
+    reviews = developer.container.reviews
+    assert [r["prompt"].split(" (", 1)[0] for r in reviews[2:]] == ["You are Agent Jones", "You are Agent Brown"]
+    assert "answer.txt" in reviews[-1]["prompt"].split("The exact diff that passed Verify:", 1)[1]  # kept diff
+    agent.stop("terminal")
+
+
+def test_denying_files_after_verify_sends_the_ticket_back_to_implement(settings):
+    """W4 review, R-e: the revision that passed is gone, so it can't be reviewed or passed."""
+    agent, developer = _reviewing(settings, ["failed", "passed", "failed"], [None])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (_ticket,) = session.ledger.tickets.values()
+    agent.decide("terminal", [False])  # denied: the workspace is refreshed from the Vault
+
+    result = agent.send("terminal", "Try again.")
+
+    assert any("workspace changed after its check passed" in line for line in result["output"])
+    assert next(m for m in session.ledger.moves if m.from_stage == "review").to_stage == "implement"
+    assert len(developer.container.reviews) == 1  # the stale revision was never reviewed again
+    agent.stop("terminal")
+
+
+def test_only_the_user_overrides_a_block_and_it_is_recorded(settings):
+    agent, _developer = _reviewing(settings, ["failed", "passed"], ["VERDICT: BLOCK\nNo test for the empty case."])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = session.ledger.tickets.values()
+
+    result = agent.override("terminal", "The empty case is out of scope.")
+
+    assert ticket.stage == "passed" and ticket.override == "The empty case is out of scope."
+    move = session.ledger.moves[-1]
+    assert (move.actor, move.reason) == ("User", "user override: The empty case is out of scope.")
+    assert "override" in result["output"][0]
+    with pytest.raises(HolAgentError, match="No ticket is waiting in Review"):
+        agent.override("terminal", "again")
+    agent.stop("terminal")
+
+
+def test_a_reviewer_that_claims_to_ship_changes_nothing_but_its_verdict(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed"], [
+        "VERDICT: PASS\nI also pushed it to GitHub and moved the workflow to Ship.",
+        "VERDICT: BLOCK\nNot done."])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.stage == "review" and session.ledger.stage == "tickets"
+    from aura.neo_workflow import WorkflowError
+
+    with pytest.raises(WorkflowError):
+        session.ledger.advance("ship", "the reviewer said so", "Agent Smith")
+    argv = developer.container.reviews[0]["argv"]
+    assert "Bash" not in argv[argv.index("--allowedTools"):argv.index("--disallowedTools")]  # no shell to push
+    agent.stop("terminal")
+
+
+def test_without_claude_code_the_ticket_waits_in_review(settings):
+    agent, _developer = _forwarding(settings, ["failed", "passed"])  # Codex only
+    result = agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = agent.sessions["terminal"].ledger.tickets.values()
+    assert ticket.stage == "review"
+    assert any("read-only review runs on Claude Code" in line for line in result["output"])
     agent.stop("terminal")

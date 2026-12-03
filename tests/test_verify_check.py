@@ -150,3 +150,38 @@ def test_the_server_writes_the_check_folder_into_the_read_only_file(tmp_path):
     engine.prepare(tmp_path)
     agreed = json.loads((tmp_path / ClaudeCodeWithCrew.MANAGED / "aura-check.json").read_text())
     assert agreed == {"ticket": "T-1", "check": "true", "cwd": "/work"}
+
+
+# ── W6: the reviewer's Claude Code can only read ──────────────────────────────────────────────
+
+
+def test_a_reviewer_can_only_read_and_can_neither_delegate_nor_run_hooks(tmp_path):
+    from aura.developer.engines import ClaudeCodeReviewer
+
+    engine = ClaudeCodeReviewer()
+    argv = engine.command("Review it.", 0.0)
+    allowed = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
+    refused = argv[argv.index("--disallowedTools") + 1:argv.index("--strict-mcp-config")]
+    assert allowed == ["Read", "Glob", "Grep"]  # a denied write: Edit and Write aren't allowed
+    assert {"Edit", "Write", "NotebookEdit", "Bash", "Agent", "WebFetch", "WebSearch"} <= set(refused)
+    assert "--agents" not in argv  # a delegated write: there is no one to delegate to
+    assert argv[argv.index("--permission-mode") + 1] == "dontAsk"  # anything not allowed is refused
+    assert argv[argv.index("--mcp-config") + 1] == '{"mcpServers": {}}'
+
+    engine.prepare(tmp_path)
+    settings = json.loads((tmp_path / "claude-managed" / "managed-settings.json").read_text())
+    assert settings == {"allowManagedHooksOnly": True}  # no hooks, and none from /work
+    assert (tmp_path / "claude-managed", "/etc/claude-code:ro") in engine.mounts(tmp_path)
+    engine.finish(tmp_path)
+    assert not (tmp_path / "claude-managed").exists()
+
+
+def test_outside_review_neo_and_the_crew_keep_their_full_tools():
+    from aura.developer.engines import ClaudeCodeWithCrew
+    from aura.neo_agents import crew_agents
+
+    agents = crew_agents()
+    argv = ClaudeCodeWithCrew(agents).command("Work.", 0.0)
+    allowed = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
+    assert {"Edit", "Write", "Bash", "Agent"} <= set(allowed)
+    assert all("tools" not in agent for agent in agents.values())  # the crew inherit all of Neo's tools

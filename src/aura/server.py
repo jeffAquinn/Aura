@@ -1139,6 +1139,10 @@ class HolDecisionIn(BaseModel):
     allowed: list[bool] = Field(max_length=200)  # vault_tasks.MAX_CHANGES
 
 
+class HolOverrideIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)  # the user's reason, recorded in the ledger (W6)
+
+
 def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kokoro | None = None) -> FastAPI:
     if len(token) < MIN_TOKEN_CHARS:
         raise ValueError(f"token must be at least {MIN_TOKEN_CHARS} characters")
@@ -2257,6 +2261,15 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             result = hol_agent.decide(terminal_id, body.allowed)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
+            return _error(409, str(e))
+
+    @app.post("/v1/hol/terminals/{terminal_id}/override")
+    def hol_terminal_override(terminal_id: str, body: HolOverrideIn) -> Response:
+        """The user passes the ticket in Review over a reviewer's BLOCK, with a reason (W6, A3)."""
+        try:
+            result = hol_agent.override(terminal_id, body.reason)
+            return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
+        except HolAgentError as e:
             return _error(409, str(e))
 
     # ── Aura_Vault/Aura's history and the user's own GitHub repository (the user acting directly) ──

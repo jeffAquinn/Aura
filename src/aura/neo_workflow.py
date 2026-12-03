@@ -120,6 +120,7 @@ class Ticket:
     scope: list[str] = field(default_factory=list)
     stage: str = "check_first"
     override: str = ""  # a recorded user override of a BLOCK
+    spec: str = ""  # the forwarded handoff the reviewers judge the change against (W6, A3)
 
 
 class WorkflowLedger:
@@ -198,7 +199,7 @@ class WorkflowLedger:
 
     # ── tickets ───────────────────────────────────────────────────────────────────────────────
 
-    def open_ticket(self, title: str, check: str, scope: list[str] | None = None) -> Ticket:
+    def open_ticket(self, title: str, check: str, scope: list[str] | None = None, spec: str = "") -> Ticket:
         with self._lock:
             if self.stage not in ("plan", "tickets"):
                 raise WorkflowError("Tickets are planned in the Plan stage.")
@@ -206,7 +207,8 @@ class WorkflowLedger:
                 raise WorkflowError("A ticket needs a title.")
             # A ticket may open without an agreed check (a handoff with no Check: line). Its check is
             # then recorded as "missing", and Verify can never complete (A1).
-            ticket = Ticket(f"T-{uuid.uuid4().hex[:6]}", title.strip()[:200], check.strip()[:1_000], list(scope or []))
+            ticket = Ticket(f"T-{uuid.uuid4().hex[:6]}", title.strip()[:200], check.strip()[:1_000], list(scope or []),
+                            spec=spec.strip()[:8_000])
             self.tickets[ticket.id] = ticket
             move = Move(ticket.id, "", "check_first", "ticket planned", "Trinity", at=_now())
             self.moves.append(move)
@@ -214,7 +216,7 @@ class WorkflowLedger:
             self._announce(("workflow_ticket", ticket), ("workflow_move", move))
             return ticket
 
-    def accept_handoff(self, title: str, check: str, scope: list[str]) -> Ticket:
+    def accept_handoff(self, title: str, check: str, scope: list[str], spec: str = "") -> Ticket:
         """The user forwarded Trinity's handoff (W4b): open its ticket. The Forward is the recorded
         reason for Intake, Explore and Plan (the handoff names the goal, scope, non-goals and
         acceptance, and the user pressed Forward), so the workflow moves to its tickets."""
@@ -227,7 +229,7 @@ class WorkflowLedger:
                     self.advance(to, reason, USER)
             if self.stage not in ("plan", "tickets"):
                 raise WorkflowError("This workflow is past its tickets; start a new session for new work.")
-            ticket = self.open_ticket(title, check, scope)
+            ticket = self.open_ticket(title, check, scope, spec)
             if self.stage == "plan":
                 self.advance("tickets", reason, USER)
             return ticket
@@ -292,6 +294,9 @@ class WorkflowLedger:
                 raise WorkflowError("Only the user can override a BLOCK.")
             if ticket.stage != "review" or not reason.strip():
                 raise WorkflowError("An override needs a ticket in Review and the user's reason.")
+            if self.revision_changed(ticket):
+                raise WorkflowError("The workspace changed after Verify: the override would pass a different "
+                                    "revision. Send the ticket back to Implement.")
             ticket.override = reason.strip()[:500]
             move = Move(ticket.id, "review", "passed", f"user override: {ticket.override}", USER, at=_now())
             self.moves.append(move)
@@ -299,6 +304,26 @@ class WorkflowLedger:
             self._save()
             self._announce(("workflow_move", move))
             return move
+
+    def revision_changed(self, ticket: Ticket) -> bool:
+        """Whether the workspace differs from the revision whose check passed Verify (W4 review, R-e):
+        for example, after the user denied some of its files. Needs the snapshot provider."""
+        passed = self._latest(ticket, "verify", "check")
+        return self.snapshot is not None and (passed is None or passed.snapshot != self.snapshot())
+
+    def blocking(self, ticket: Ticket) -> list[Evidence]:
+        """The BLOCK verdicts given on the revision that passed Verify (older rounds don't count)."""
+        passed = self._latest(ticket, "verify", "check")
+        verdicts = [self._latest(ticket, "review", "verdict", name) for name in REVIEW_CHAIN]
+        return [v for v in verdicts if v is not None and v.status == "BLOCK" and passed is not None
+                and v.snapshot == passed.snapshot]
+
+    def verdicts(self, ticket: Ticket) -> dict[str, Evidence]:
+        """Each reviewer's verdict on the revision that passed Verify, in chain order."""
+        passed = self._latest(ticket, "verify", "check")
+        latest = {name: self._latest(ticket, "review", "verdict", name) for name in REVIEW_CHAIN}
+        return {name: v for name, v in latest.items() if v is not None and passed is not None
+                and v.snapshot == passed.snapshot}
 
     def _ticket(self, ticket_id: str) -> Ticket:
         ticket = self.tickets.get(ticket_id)
@@ -334,9 +359,14 @@ class WorkflowLedger:
             passed = self._latest(ticket, "verify", "check")
             verdicts = [self._latest(ticket, "review", "verdict", name) for name in REVIEW_CHAIN]
             if to_stage == "implement":
-                if not any(v is not None and v.status == "BLOCK" for v in verdicts):
+                if snapshot and passed is not None and passed.snapshot != snapshot:
+                    return [passed.id]  # the revision changed after Verify (R-e): it is checked again
+                blocks = self.blocking(ticket)
+                if not blocks:
                     raise WorkflowError("A ticket goes back from Review only on a reviewer's BLOCK.")
-                return [v.id for v in verdicts if v is not None and v.status == "BLOCK"]
+                return [v.id for v in blocks]
+            if passed is not None and snapshot and passed.snapshot != snapshot:
+                raise WorkflowError("The workspace changed after Verify: this isn't the revision that passed.")
             if passed is None or any(v is None or v.status != "PASS" or v.snapshot != passed.snapshot
                                      for v in verdicts):
                 raise WorkflowError("Review needs PASS from Agent Smith, Agent Jones and Agent Brown on the "

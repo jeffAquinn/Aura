@@ -25,14 +25,15 @@ from pathlib import Path
 from aura.audit import AuditLog
 from aura.developer import vault_tasks as vt
 from aura.developer.container import CHECK_TIMEOUT
-from aura.developer.engines import ClaudeCodeWithCrew, Engine, EngineEvent
+from aura.developer.engines import ClaudeCodeReviewer, ClaudeCodeWithCrew, Engine, EngineEvent
 from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
 from aura.neo_log import ENGINES, NeoLog
-from aura.neo_workflow import TERMINAL, Ticket, WorkflowError, WorkflowLedger, stage_labels, workspace_snapshot
+from aura.neo_workflow import (TERMINAL, Ticket, WorkflowError, WorkflowLedger, stage_labels,
+                               workspace_snapshot)
 from aura.vault_git import VaultRepo
-from aura.neo_agents import (CREW, HOL_DIVER_LEAD, WORKFLOW_STAGES, VERDICT, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
-                             SHARED_MANDATE, crew_agents, crew_skill_files, crew_slug, stage_names,
+from aura.neo_agents import (CREW, HOL_DIVER_LEAD, USER, WORKFLOW_STAGES, VERDICT, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
+                             SHARED_MANDATE, crew_agents, crew_skill_files, crew_slug, review_prompt, stage_names,
                              workflow_brief)
 from aura.tools.vault import Vault, VaultError
 
@@ -64,6 +65,7 @@ class AgentSession:
     primary_thread_id: str = ""
     transcript: list[tuple[str, str]] = field(default_factory=list)
     pending: list[vt.Change] = field(default_factory=list)
+    review_diff: str = ""  # the diff that passed Verify, kept for the review pass and its retries (W6)
     staged_source: Path | None = None
     neo: NeoOrchestration = field(default_factory=NeoOrchestration)
     created: str = field(default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds"))
@@ -171,6 +173,7 @@ class HolAgent:
                     opened = self._open_handoff_ticket(session, envelope.feedback_summary)
             if opened:
                 session.transcript.append(("Aura", opened[0]))
+            opened += self._resume_review(session)  # W6: a BLOCK or a changed revision goes back first
             head = self._active_ticket(session)
             was = head.stage if head is not None else ""
             opened += self._check_ticket(session, changed=False, before_turn=True)  # Neo reads it in its prompt
@@ -255,6 +258,7 @@ class HolAgent:
             if session.pending:
                 session.neo.request_file_review(len(session.pending))
             checked = self._check_ticket(session, changed=bool(session.pending))
+            checked += self._review_ticket(session)  # W6: Verify passed → the read-only review pass
             self.audit.record("hol_agent_message", terminal=terminal_id, engine=engine.name,
                               characters=len(message), changes=len(session.pending))
             self.log.record(session.root.name, session.created, "neo_turn", engine=engine.name,
@@ -334,7 +338,7 @@ class HolAgent:
         scope = [part.strip() for part in fields.get("scope", "").split(",") if part.strip()]
         try:
             check = fields.get("check", "").strip().strip("`").strip()  # Trinity may write it as code
-            ticket = session.ledger.accept_handoff(title, check, scope)
+            ticket = session.ledger.accept_handoff(title, check, scope, spec=handoff)
         except WorkflowError as error:
             return [f"No ticket was opened: {error}"]
         check = f"agreed check `{ticket.check}`" if ticket.check else "no agreed check (the handoff has no Check: line)"
@@ -379,6 +383,114 @@ class HolAgent:
         detail = self.masker.mask(outcome.output.strip()[-600:]) if outcome is not None and outcome.output else ""
         session.transcript.append(("Aura", line + (f"\nCheck output (end):\n{detail}" if detail else "")))
         return [line]
+
+    # ── Review (workflow-loop W6, A3): Aura's server runs the read-only review pass ────────────────
+
+    def _review_ticket(self, session: AgentSession) -> list[str]:
+        """Run Smith, Jones and Brown, each alone in a fresh Claude Code process that can only read,
+        on the revision that passed Verify. Their verdicts are recorded by the server; three PASS
+        verdicts pass the ticket, and the chain stops at the first BLOCK (the ticket stays in Review
+        until the user's next message or override)."""
+        ticket, ledger = self._active_ticket(session), session.ledger
+        if ticket is None or ledger is None or ticket.stage != "review":
+            return []
+        if session.pending:
+            session.review_diff = "\n\n".join(change.describe() for change in session.pending)
+        if ledger.blocking(ticket) or ledger.revision_changed(ticket):
+            return []  # handled before the next turn (_resume_review)
+        claude = self.developer.engines.get("claude")
+        problem = ("Claude Code isn't set up" if claude is None
+                   else self.developer.container.problem() or claude.problem(self.developer.secrets))
+        if problem:
+            line = (f"Review: {ticket.id} waits in Review. The read-only review runs on Claude Code, which isn't "
+                    f"ready: {problem} It runs again before your next message.")
+            session.transcript.append(("Aura", line))
+            return [line]
+        passed = next(e for e in reversed(ledger.evidence)
+                      if e.ticket == ticket.id and e.stage == "verify" and e.kind == "check")
+        evidence = (f"{passed.id}: `{passed.command}` {passed.status} in {passed.cwd or '/work'} at {passed.at}.\n"
+                    f"Output (end):\n{passed.output[-1_500:] or '(none)'}")
+        done = ledger.verdicts(ticket)
+        earlier = {name: verdict.status for name, verdict in done.items()}
+        lines: list[str] = []
+        try:
+            for name in REVIEW_CHAIN:
+                if name in done:
+                    continue  # passed already in this round (a retry after a failed run)
+                prompt = review_prompt(name, ticket.spec, session.review_diff, evidence, earlier,
+                                       self.developer.settings.project_dir)
+                outcome = self.developer.container.run(ClaudeCodeReviewer(), session.work, self._run_dir(session),
+                                                       prompt, 0.0, self.developer.timeout, lambda _event: None,
+                                                       session.stop, workspace_read_only=True)
+                if not outcome.ok:
+                    why = outcome.error or ("stopped" if outcome.stopped else "timed out" if outcome.timed_out
+                                            else f"exit code {outcome.exit_code}")
+                    lines.append(f"Review: {name}'s run didn't finish ({why}). {ticket.id} stays in Review, and the "
+                                 "review runs again before your next message.")
+                    break
+                report = self.masker.mask(outcome.result or "").strip()
+                first = report.splitlines()[0] if report else ""
+                match = VERDICT.search(first)  # the first line only: a quoted VERDICT elsewhere doesn't count
+                verdict = match.group(1).upper() if match else "BLOCK"
+                if match is None:
+                    report = "No VERDICT line, so this counts as BLOCK.\n" + report
+                item = ledger.record(ticket.id, "verdict", verdict, output=report, actor=name)
+                earlier[name] = verdict
+                reason = next((line for line in report.splitlines()[1:] if line.strip()), "")
+                lines.append(f"Review: {name} {verdict} ({item.id})" + (f": {reason.strip()[:200]}" if reason else "."))
+                if verdict == "BLOCK":
+                    session.transcript.append(("Aura", f"{name}'s review BLOCKED {ticket.id}:\n{report[:2_000]}"))
+                    lines.append(f"{ticket.id} stays in Review with {name}'s BLOCK. Your next message sends it back "
+                                 "to Implement for Neo to fix, then Verify and a fresh Review. Or override the "
+                                 "BLOCK with your reason.")
+                    break
+            else:
+                ledger.move(ticket.id, "passed", "Agent Smith, Agent Jones and Agent Brown passed it", "Aura")
+                lines.append(f"Review: {ticket.id} passed all three reviewers.")
+        except WorkflowError as error:
+            lines.append(f"The workflow record refused a move for {ticket.id}: {error}")
+        session.transcript.append(("Aura", "\n".join(lines)))
+        return lines
+
+    def _resume_review(self, session: AgentSession) -> list[str]:
+        """Before a turn, for a ticket in Review: a BLOCK on the passed revision, or a revision that
+        changed after Verify (the user denied files: W4 review, R-e), sends it back to Implement;
+        otherwise an unfinished review runs again."""
+        ticket, ledger = self._active_ticket(session), session.ledger
+        if ticket is None or ledger is None or ticket.stage != "review":
+            return []
+        try:
+            if ledger.revision_changed(ticket):
+                ledger.move(ticket.id, "implement", "the workspace changed after Verify", "Aura")
+                line = (f"{ticket.id} goes back to Implement: the workspace changed after its check passed (some "
+                        "files were denied), so that revision is gone. Then Verify and a fresh Review.")
+            elif blocks := ledger.blocking(ticket):
+                names = ", ".join(block.actor for block in blocks)
+                ledger.move(ticket.id, "implement", f"{names}'s BLOCK; the user continued", USER)
+                line = (f"{ticket.id} goes back to Implement on {names}'s BLOCK. Fix the findings, then Verify "
+                        "and a fresh Review.")
+            else:
+                return self._review_ticket(session)
+        except WorkflowError as error:
+            line = f"The workflow record refused a move for {ticket.id}: {error}"
+        session.transcript.append(("Aura", line))
+        return [line]
+
+    def override(self, terminal_id: str, reason: str) -> dict:
+        """The user passes the ticket in Review over its BLOCK, with a reason. The ledger records it,
+        and only the user may do this (A3)."""
+        session = self._session(terminal_id)
+        ticket, ledger = self._active_ticket(session), session.ledger
+        if ticket is None or ledger is None or ticket.stage != "review":
+            raise HolAgentError("No ticket is waiting in Review.")
+        try:
+            ledger.override_block(ticket.id, reason, USER)
+        except WorkflowError as error:
+            raise HolAgentError(str(error)) from error
+        line = f"{ticket.id} passed on your override of its review: {ticket.override}"
+        session.transcript.append(("Aura", line))
+        self.audit.record("hol_agent_review_overridden", terminal=terminal_id, ticket=ticket.id)
+        return {"output": [line], "changes": [self._change(change) for change in session.pending]}
 
     @staticmethod
     def _after_check(ledger: WorkflowLedger, ticket: Ticket, stage: str, status: str, said: str) -> str:
@@ -685,14 +797,14 @@ class HolAgent:
     def _crew_brief() -> str:
         lines = "\n".join(f"- {crew_slug(role.name)} ({role.name}): {role.domain}; stages: "
                           f"{', '.join(stage_names(role.name))}" for role in CREW)
-        chain = ", then ".join(crew_slug(name) for name in REVIEW_CHAIN)
+        chain = ", ".join(REVIEW_CHAIN)
         return ("Your crew are Claude Code subagents. Delegate focused work to them with the Agent tool, using "
                 "the subagent_type shown; each has its own context and your tools (they can edit and run tests), "
                 "and returns a report:\n"
                 f"{lines}\n"
-                f"After you change files, and before you finish the turn, delegate the diff review to {chain}, "
-                "passing each the changed paths and the previous verdicts. Include their VERDICT lines in your "
-                "summary. A BLOCK means you fix the issue or explain why not; it never approves anything. "
+                f"The formal review is not yours to run: once the agreed check passes, Aura's server has {chain} "
+                "review the change in a separate read-only pass, and records their verdicts (W6). You may still "
+                "ask them for advice during your turn; that advice is not a verdict and approves nothing. "
                 "Aura's approved skills are installed as Claude Code skills in /work/.claude/skills; you and the "
                 "crew use them when they fit. Each crew member speaks from its Neo Protocol persona. ")
 

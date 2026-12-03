@@ -258,3 +258,53 @@ def test_a_ticket_without_a_check_can_never_pass_verify(tmp_path):
     ledger.record(ticket.id, "check", "missing", "S0", actor="Aura")
     with pytest.raises(WorkflowError):
         ledger.move(ticket.id, "implement", "no check", "Neo")
+
+
+# ── W6: Review is bound to the revision that passed Verify (R-e) ───────────────────────────────
+
+
+def test_review_cannot_pass_a_revision_other_than_the_one_that_passed_verify(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    through_verify(ledger, ticket, "S1")
+    review(ledger, ticket, {"Agent Smith": "PASS", "Agent Jones": "PASS", "Agent Brown": "PASS"})
+    with pytest.raises(WorkflowError, match="changed after Verify"):
+        ledger.move(ticket.id, "passed", "all three passed", "Aura", snapshot="S2")  # files denied since
+    ledger.move(ticket.id, "implement", "the workspace changed after Verify", "Aura", snapshot="S2")
+    assert ticket.stage == "implement"
+
+
+def test_a_block_from_an_earlier_round_does_not_send_the_next_round_back(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    through_verify(ledger, ticket, "S1")
+    review(ledger, ticket, {"Agent Smith": "BLOCK"}, "S1")
+    ledger.move(ticket.id, "implement", "Smith's BLOCK", USER, snapshot="S1")
+    ledger.move(ticket.id, "verify", "fixed", "Neo")
+    ledger.record(ticket.id, "check", "passed", "S2", command=ticket.check, actor="Aura")
+    ledger.move(ticket.id, "review", "check passed", "Aura", snapshot="S2")
+
+    assert ledger.blocking(ticket) == [] and ledger.verdicts(ticket) == {}
+    with pytest.raises(WorkflowError, match="only on a reviewer's BLOCK"):
+        ledger.move(ticket.id, "implement", "old BLOCK", USER, snapshot="S2")
+
+
+def test_with_a_workspace_an_override_needs_the_revision_that_passed_verify(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "answer.txt").write_text("hello")
+    ledger = WorkflowLedger(tmp_path / "workflow.json", "h-1", snapshot=lambda: workspace_snapshot(work))
+    ledger.advance("explore", "outcome confirmed", "Trinity")
+    ledger.advance("plan", "files named", "Neo")
+    ticket = ledger.open_ticket("answer.txt says hello", "true", spec="Goal: hello")
+    ledger.advance("tickets", "go", USER)
+    ledger.record(ticket.id, "check", "failed", actor="Aura")
+    ledger.move(ticket.id, "implement", "fails", "Aura")
+    ledger.move(ticket.id, "verify", "changed", "Neo")
+    ledger.record(ticket.id, "check", "passed", actor="Aura")
+    ledger.move(ticket.id, "review", "passed", "Aura")
+    ledger.record(ticket.id, "verdict", "BLOCK", actor="Agent Smith")
+    assert ticket.spec == "Goal: hello" and not ledger.revision_changed(ticket)
+
+    (work / "answer.txt").write_text("denied")  # the user denied the file: the workspace was refreshed
+    assert ledger.revision_changed(ticket)
+    with pytest.raises(WorkflowError, match="changed after Verify"):
+        ledger.override_block(ticket.id, "ship it anyway", USER)

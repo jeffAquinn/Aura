@@ -112,3 +112,40 @@ records `plan_only` on each turn. To change files, forward Trinity's handoff: it
 Claude Code's `--permission-mode plan` is not used. The read-only mount already enforces the rule
 for every tool, and plan mode's handling of read-only shell commands in a headless run is
 unverified.
+
+## The review pass (W6)
+
+When a ticket's check passes Verify, Aura's server runs the review itself. Agent Smith, Agent Jones
+and Agent Brown each review the change in turn, each in a fresh Claude Code process with no context
+from Neo.
+
+**What each reviewer gets:**
+- the forwarded handoff, saved on the ticket as its spec;
+- the exact diff that passed Verify;
+- the server's check evidence;
+- the verdicts given earlier in this round.
+
+**What a reviewer can do.** Read-only is enforced, not requested:
+- the workspace is mounted read-only;
+- only Read, Glob and Grep are allowed, in `dontAsk` mode;
+- Edit, Write, Bash, Agent, WebFetch and WebSearch are refused;
+- there are no subagents, no MCP servers, and no hooks (managed settings with
+  `allowManagedHooksOnly`).
+
+Codex can't be restricted this way, so the review always runs on Claude Code. Without Claude Code,
+the ticket waits in Review.
+
+**How the verdicts count:**
+- The server records each verdict (`VERDICT: PASS` or `BLOCK` on the report's first line) in the
+  ledger. A report without that line counts as BLOCK. A run that fails records nothing, and the
+  review runs again before the next message.
+- Three PASS verdicts pass the ticket. The chain stops at the first BLOCK, and the ticket stays in
+  Review.
+- After a BLOCK, the user's next message sends the ticket back to Implement, and from there through
+  Verify and a fresh Review. Instead, the user can override the BLOCK with a reason
+  (`POST /v1/hol/terminals/{id}/override`). Only the user can do that, and the ledger records it.
+- A ticket can pass only on the revision that passed Verify. If the user denies files after Verify,
+  the ticket goes back to Implement.
+
+Outside this pass, Neo's crew keep all of Neo's tools. Neo can still ask a reviewer for advice
+during its turn, but that advice is not a verdict.
