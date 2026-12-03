@@ -71,6 +71,54 @@ def test_omlx_snapshot_uses_live_activity_and_prefill_safety_margin(monkeypatch)
     assert result.pressure_level == "elevated"
 
 
+def test_switching_an_owned_omlx_daemon_restarts_it_before_the_new_model(monkeypatch, settings):
+    class Process:
+        next_pid = 100
+
+        def __init__(self):
+            type(self).next_pid += 1
+            self.pid = type(self).next_pid
+            self.terminated = False
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            self.terminated = True
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            self.terminated = True
+
+    class Probe:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def connect_ex(self, _address):
+            return 1
+
+    old = Process()
+    created = []
+    server = OmlxServer(settings)
+    server._proc, server._owned, server._ready, server.model = old, True, True, "old"
+    monkeypatch.setattr(server, "installed", lambda: True)
+    monkeypatch.setattr(server, "loaded", lambda model: False)
+    health = iter([False, False, True])  # a fresh daemon takes a moment to answer (review: the old
+    monkeypatch.setattr(server, "_healthy", lambda: next(health))  # test answered at once, hiding a bug)
+    monkeypatch.setattr("aura.omlx_server.time.sleep", lambda _s: None)
+    monkeypatch.setattr("aura.omlx_server.socket.socket", lambda *args, **kwargs: Probe())
+    monkeypatch.setattr("aura.omlx_server.subprocess.Popen", lambda *args, **kwargs: created.append(Process()) or created[-1])
+
+    server.ensure("new")
+
+    assert old.terminated and created and server.model == "new" and server._proc is created[-1]
+
+
 # oMLX's own guard has the last word; these are its refusals as seen on 2026-11-30 and 2026-12-02.
 PREFILL_REFUSED = ("Error code: 400 - oMLX prefill memory guard rejected this prompt: Prefill would require ~17.01 GB peak "
                    "(current 16.69 GB + KV+SDPA 330.41 MB) but the prefill limit is 16.80 GB (dynamic ceiling 17.32 GB "

@@ -204,9 +204,11 @@ class OmlxServer:
         if not self.installed():
             raise OmlxServerError("oMLX is not installed. Install it from Aura Models → Local, then try again.")
         if self._ready and self._proc is not None:
-            self.model = model
-            self.touch()
-            return
+            # oMLX can serve multiple model IDs from one daemon, but that also permits the prior
+            # model's weights to remain resident. Aura owns this daemon and promises one local
+            # model at a time, so replace the process before admitting the new model.
+            self.stop("another oMLX model was chosen")
+            self._wanted = model  # stop() clears it; the start below must still be wanted (review)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             if probe.connect_ex((self.host, self.port)) == 0:
                 if self._healthy():

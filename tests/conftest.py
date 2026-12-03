@@ -58,6 +58,28 @@ def _isolate_from_real_keychain(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_from_real_ollama(request, monkeypatch):
+    """No ordinary test may reach the Ollama on this Mac. Settings default to localhost:11434, and a
+    test that picked or switched a model could otherwise unload the user's loaded models (code
+    review, 2026-12-02). A blocked call fails like an Ollama that isn't running. `live` tests are
+    exempt: they use the real services on purpose."""
+    if request.node.get_closest_marker("live"):
+        return
+    import httpx
+
+    def guard(real):
+        def call(*args, **kwargs):
+            url = str(kwargs.get("url") or (args[1] if real is httpx.request and len(args) > 1 else args[0] if args else ""))
+            if ":11434" in url:
+                raise httpx.ConnectError(f"tests never reach the real Ollama ({url})")
+            return real(*args, **kwargs)
+        return call
+
+    for name in ("get", "post", "request", "stream"):
+        monkeypatch.setattr(httpx, name, guard(getattr(httpx, name)))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_from_real_vault(tmp_path, monkeypatch):
     # Settings.from_env() (used by live tests) must never resolve to the real vault or log.
     monkeypatch.setenv("AURA_VAULT_DIR", str(tmp_path / "vault"))

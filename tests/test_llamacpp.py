@@ -205,6 +205,80 @@ def test_picking_a_model_in_the_chat_box_prepares_it(settings):
     assert client.post("/v1/models/prepare", json=BONSAI.public()).status_code == 401
 
 
+def test_picking_an_ollama_model_unloads_other_resident_models_first(settings, monkeypatch):
+    aura, _ = make_aura(settings)
+    aura.toolbox.local_server = Preparing()
+    calls: list[tuple[str, str, str | int]] = []
+
+    class Keeper:
+        def __init__(self, _url, model, keep_alive):
+            self.model, self.keep_alive = model, keep_alive
+
+        def warm(self) -> bool:
+            calls.append(("warm", self.model, self.keep_alive))
+            return True
+
+    monkeypatch.setattr(server_module, "ModelKeeper", Keeper)
+    monkeypatch.setattr(server_module, "loaded_ollama_models", lambda _settings: ["old:latest"])
+    monkeypatch.setattr(server_module, "usable_ollama_models", lambda _settings: {"new:latest"})
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    aura._injected_model = False
+
+    selected = ModelChoice("ollama", "new:latest")
+    assert client.post("/v1/models/prepare", json=selected.public(), headers=AUTH).status_code == 202
+    deadline = time.monotonic() + 5
+    while len(calls) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert calls == [("warm", "old:latest", 0), ("warm", "new:latest", settings.model_keep_alive)]
+
+
+def test_a_stale_model_pick_cannot_run_after_a_newer_pick_starts(settings):
+    import threading
+
+    first = ModelChoice("llamacpp", "first")
+    second = ModelChoice("llamacpp", "second")
+
+    class BlockingPreparing:
+        def __init__(self):
+            self.prepared: list[ModelChoice] = []
+            self.started = threading.Event()
+            self.second_attempt = threading.Event()
+            self.release = threading.Event()
+            self.stopped: list[str] = []
+
+        def prepare(self, choice: ModelChoice, cancel=None) -> None:
+            if choice == second:
+                self.second_attempt.set()
+            self.prepared.append(choice)
+            if choice == first:
+                self.started.set()
+                assert self.release.wait(2)
+
+        def stop(self, reason: str) -> None:
+            self.stopped.append(reason)
+
+    aura, _ = make_aura(settings)
+    preparing = BlockingPreparing()
+    aura.toolbox.local_server = preparing
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    aura._injected_model = False
+    try:
+        assert client.post("/v1/models/prepare", json=first.public(), headers=AUTH).status_code == 202
+        assert preparing.started.wait(1)
+        assert client.post("/v1/models/prepare", json=second.public(), headers=AUTH).status_code == 202
+        assert not preparing.second_attempt.wait(0.2)
+        assert preparing.prepared == [first]
+    finally:
+        preparing.release.set()
+
+    deadline = time.monotonic() + 5
+    while not preparing.second_attempt.is_set() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert preparing.prepared == [first, second]
+    assert preparing.stopped == ["a newer model was chosen"]
+
+
 def test_the_status_follows_the_chat_box_pick_and_shows_a_model_loading(settings):
     ModelRouting(settings).replace(choices() | {"startup": BONSAI})
     aura, _ = make_aura(settings)

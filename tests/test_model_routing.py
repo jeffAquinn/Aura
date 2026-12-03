@@ -436,3 +436,41 @@ def test_switching_sleep_mode_on_loads_nothing_until_aura_is_idle(settings, monk
 
     disabled = client.put("/v1/models/sleep", json={"enabled": False, "model": "qwen3:8b"}, headers=AUTH)
     assert disabled.status_code == 200 and calls[-1] == ("qwen3:8b", settings.model_keep_alive)
+
+
+def test_changing_the_sleep_model_while_asleep_unloads_first_and_never_blocks_the_request(settings, monkeypatch):
+    """Code review of the Sleep Mode switch: evict, then keep only the new model, in the background."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    release, calls = threading.Event(), []
+
+    class Keeper:
+        def __init__(self, _url, model, keep_alive):
+            self.model, self.keep_alive = model, keep_alive
+
+        def warm(self) -> bool:
+            calls.append((self.model, self.keep_alive))
+            if self.keep_alive == -1:
+                assert release.wait(5)  # loading a large model takes a while
+            return True
+
+    monkeypatch.setattr(server_module, "installed_ollama_models", lambda _settings: ["old:latest", "new:latest"])
+    monkeypatch.setattr(server_module, "loaded_ollama_models", lambda _settings: ["old:latest"])
+    monkeypatch.setattr(server_module, "ModelKeeper", Keeper)
+    aura, _ = make_aura(settings)
+    app = create_app(aura, TOKEN, NoopKeeper())
+    client = TestClient(app, base_url="http://127.0.0.1")
+    client.put("/v1/models/sleep", json={"enabled": True, "model": "old:latest"}, headers=AUTH)
+    app.state.sleeper = SimpleNamespace(asleep=True)
+    try:
+        started = time.monotonic()
+        changed = client.put("/v1/models/sleep", json={"enabled": True, "model": "new:latest"}, headers=AUTH)
+        assert changed.status_code == 200 and time.monotonic() - started < 2
+    finally:
+        release.set()
+    deadline = time.monotonic() + 5
+    while len(calls) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert calls == [("old:latest", 0), ("new:latest", -1)]

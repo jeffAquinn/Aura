@@ -1244,26 +1244,55 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     turn = threading.Lock()  # one turn at a time: Aura has a single user and conversation
     app.state.turn = turn
     app.state.download_progress = Progress()
+    app.state.model_pull = threading.Lock()  # one disk-heavy Ollama pull at a time
+    app.state.model_prepare_generation = 0
+    app.state.model_prepare_generation_lock = threading.Lock()
+    # A picker request is asynchronous because loading a local model can take minutes. The
+    # transition itself must still be exclusive: an older request must not unload or replace the
+    # model selected by a newer request after the newer request has started.
+    app.state.model_prepare_lock = threading.RLock()
+
+    def unload_ollama_models(keep: str | None = None,
+                             reason: str = "another model was chosen") -> None:
+        """Unload every resident Ollama model except the one about to be selected."""
+        for name in loaded_ollama_models(aura.settings):
+            if name == keep:
+                continue
+            if ModelKeeper(aura.settings.base_url, name, 0).warm():
+                aura.toolbox.audit.record("local_model_unloaded", model=name, provider="ollama",
+                                          reason=reason)
+
+    def prepare_selected_model(choice: ModelChoice) -> None:
+        """Evict every local model that cannot coexist with the selected model."""
+        ollama_models = local_models("ollama") if choice.provider == "ollama" else None
+        if ollama_models is not None and choice.model not in ollama_models:
+            raise LocalModelError(f"Aura can't find the Ollama model '{choice.model}'.")
+        unload_ollama_models(keep=choice.model if choice.provider == "ollama" else None)
+
+    def warm_selected_model(choice: ModelChoice) -> None:
+        """Preload a picker-selected Ollama model after the old local models are gone."""
+        if choice.provider != "ollama":
+            return
+        ollama_models = local_models("ollama")
+        if choice.model not in ollama_models:
+            raise LocalModelError(f"Aura can't find the Ollama model '{choice.model}'.")
+        ModelKeeper(aura.settings.base_url, choice.model, aura.settings.model_keep_alive).warm()
+
     if not supplied_keeper and not aura._injected_model:
         # Aura runs llama-server itself for a llama.cpp model, and stops it when another model is
         # chosen, when idle, and when Aura quits (docs/model-settings.md §11). Tests don't.
         def unload_ollama() -> None:
             """Before a llama.cpp model loads, unload Ollama's models, so the two never compete for
             GPU memory (a llama-server "Compute error" was seen with gemma4:26b's 16 GB loaded)."""
-            for name in loaded_ollama_models(aura.settings):
-                if ModelKeeper(aura.settings.base_url, name, 0).warm():
-                    aura.toolbox.audit.record("local_model_unloaded", model=name, provider="ollama",
-                                              reason="a llama.cpp model is loading")
+            unload_ollama_models(reason="a llama.cpp model is loading")
 
-        aura.toolbox.local_server = LocalModelServer(aura.settings, aura.toolbox.audit, busy=turn.locked,
-                                                     before_load=unload_ollama)
+        aura.toolbox.local_server = LocalModelServer(
+            aura.settings, aura.toolbox.audit, busy=turn.locked, before_load=unload_ollama,
+            before_prepare=prepare_selected_model, prepare_lock=app.state.model_prepare_lock)
     llama: LocalModelServer | None = aura.toolbox.local_server
     broadcast = TurnBroadcast()  # every turn as shown, for the mirror feed (GET /v1/turns/live)
     app.state.broadcast = broadcast
     aura.toolbox.audit.listen(broadcast.publish_activity)  # and Aura's activity, for the Observer
-    app.state.model_pull = threading.Lock()  # one disk-heavy Ollama pull at a time
-    app.state.model_prepare_generation = 0
-    app.state.model_prepare_generation_lock = threading.Lock()
     def cancel_turn() -> None:
         aura.toolbox.developer.stop_tasks()
         cancel = getattr(keeper, "cancel", None)
@@ -1287,6 +1316,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             log.exception("couldn't save the chat")
     app.state.last_active = 0.0  # time.monotonic() of the last chat or approval
     sleeper: IdleSleep | None = None  # set below for the installed app (not tests)
+    app.state.sleeper = None  # the same, where Sleep Mode changes read it (a test can stand one in)
 
     def mark_active() -> None:
         """A message, an approval or a model pick: Aura isn't idle."""
@@ -1299,13 +1329,25 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         Sleep Mode takes effect after the idle time (IdleSleep), not when it is switched on;
         while Aura is already asleep, the change applies at once."""
         normal = aura.settings.model_keep_alive
-        asleep = sleeper is not None and sleeper.asleep
+        asleep = bool(getattr(app.state.sleeper, "asleep", False))
+        if asleep:
+            # While asleep, changing the resident Sleep model is itself a model switch. Do not
+            # warm the previous resident and the new resident together: evict first, then keep
+            # exactly the newly selected model alive. Loading can take minutes, so it runs in the
+            # background (the settings request returns at once) under the model-transition lock.
+            def switch() -> None:
+                with app.state.model_prepare_lock:
+                    if current.enabled:
+                        unload_ollama_models(keep=current.model, reason="Sleep Mode model changed")
+                        ModelKeeper(aura.settings.base_url, current.model, -1).warm()
+                    else:
+                        unload_ollama_models(reason="Sleep Mode disabled")
+
+            threading.Thread(target=switch, name="aura-sleep-model", daemon=True).start()
+            return
         if previous.enabled and (not current.enabled or previous.model != current.model):
             # Disabling Sleep Mode returns the old model to Aura's ordinary idle lifecycle.
             ModelKeeper(aura.settings.base_url, previous.model, normal).warm_soon()
-        if current.enabled and asleep:
-            # A negative keep_alive is Ollama's per-request "keep resident" setting.
-            ModelKeeper(aura.settings.base_url, current.model, -1).warm_soon()
 
     def load_local(choice: ModelChoice, generation: int | None = None) -> None:
         """Load a chosen local model now (at launch, or when the chat box picks one): a llama.cpp
@@ -1319,18 +1361,24 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             with app.state.model_prepare_generation_lock:
                 return generation == app.state.model_prepare_generation
         try:
-            if llama is not None:
+            with app.state.model_prepare_lock:
                 if not current():
                     log.info("skipping stale local model preparation for %s:%s", choice.provider, choice.model)
                     return
-                llama.prepare(choice)
-                # A newer picker choice may have arrived while a large model was loading. Do not
-                # leave the stale runtime resident; the current generation will prepare its choice.
+                if llama is not None:
+                    llama.prepare(choice)
+                    # A newer picker choice may have arrived while a large model was loading. Do not
+                    # leave the stale runtime resident; the current generation will prepare its choice.
+                    if not current():
+                        llama.stop("a newer model was chosen")
+                        return
+                # The real LocalModelServer performs this inside its shared transition lock. Test
+                # doubles and injected stand-ins do not have that hook, so keep the fallback here.
+                if llama is None or not isinstance(llama, LocalModelServer):
+                    prepare_selected_model(choice)
                 if not current():
-                    llama.stop("a newer model was chosen")
                     return
-            if choice.provider == "ollama" and current() and choice.model in local_models("ollama"):
-                ModelKeeper(aura.settings.base_url, choice.model, aura.settings.model_keep_alive).warm_soon()
+                warm_selected_model(choice)
         except LocalModelError as e:
             log.warning("couldn't load %s: %s", choice.model, e)
 
@@ -1354,6 +1402,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             release=ollama(aura.settings.model_keep_alive),
             stop_llama=lambda reason: llama.stop(reason) if llama is not None else None,
         )
+        app.state.sleeper = sleeper
 
         def sleep_when_idle() -> None:
             while True:

@@ -13,13 +13,16 @@ from aura.model_routing import ModelChoice
 
 class LocalModelServer:
     def __init__(self, settings: Any, audit: Any = None, busy: Callable[[], bool] = lambda: False,
-                 before_load: Callable[[], None] = lambda: None):
+                 before_load: Callable[[], None] = lambda: None,
+                 before_prepare: Callable[[ModelChoice], None] = lambda _choice: None,
+                 prepare_lock: threading.RLock | None = None):
         self.llama = LlamaServer(settings, audit, busy=busy, before_load=before_load)
         self.mlx = MlxServer(settings, audit, busy=busy, before_load=before_load)
         self.omlx = OmlxServer(settings, audit, busy=busy, before_load=before_load)
+        self.before_prepare = before_prepare
         # Picker preparation and the first turn can overlap. Keep the three provider lifecycles
         # serialized so an older background prepare cannot stop a newer provider underneath it.
-        self._prepare_lock = threading.RLock()
+        self._prepare_lock = prepare_lock or threading.RLock()
 
     @property
     def model(self) -> str | None:
@@ -46,6 +49,7 @@ class LocalModelServer:
 
     def prepare(self, choice: ModelChoice, cancel: Any = None) -> None:
         with self._prepare_lock:
+            self.before_prepare(choice)
             if choice.provider == "llamacpp":
                 self.mlx.stop("another model was chosen")
                 self.omlx.stop("another model was chosen")
