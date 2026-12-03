@@ -457,6 +457,16 @@ public struct HOLMessageResult: Codable, Sendable, Equatable {
 }
 
 /// A ChatView developer turn failed before it could produce a normal HOL result.
+/// One entry of the HOL Terminal's conversation with Neo (the user's request, 2026-12-03): your
+/// message, Neo's reply with the steps he took, one of Aura's notices, or a shell session's output.
+public struct HOLConversationEntry: Equatable, Sendable, Identifiable {
+    public enum Kind: Equatable, Sendable { case you, neo, aura, shell }
+    public let id: Int
+    public let kind: Kind
+    public var text: String
+    public var steps: [String] = []
+}
+
 public struct HOLSessionError: Error, LocalizedError, Sendable, Equatable {
     public let message: String
 
@@ -678,6 +688,10 @@ public final class HOLStore {
     public var selectedEngine: String?
     public var effort = "none"
     public private(set) var output: [String] = []
+    /// The same output, read as a conversation: what the HOL Terminal shows.
+    public private(set) var conversation: [HOLConversationEntry] = []
+    /// Neo's steps (crew delegations, computer actions) seen before his reply in the same batch.
+    private var neoSteps: [String] = []
     public private(set) var terminal: HOLTerminalState?
     public private(set) var lastError: String?
     public private(set) var coherence: HOLCoherence = .connecting
@@ -942,6 +956,7 @@ public final class HOLStore {
 
     public func send(_ command: String) async {
         guard let transport = transport(), let terminal else { return }
+        say(.you, "$ " + command)
         do {
             let state = try await transport.sendHOLCommand(terminal.id, command: command)
             accept(state)
@@ -954,6 +969,7 @@ public final class HOLStore {
         guard let transport = transport(), let terminal, activeEngine != nil else { return nil }
         busy = true
         defer { busy = false }
+        say(.you, message)
         do {
             let result = try await transport.sendHOLMessage(terminal.id, message: message, stagedPath: stagedPath)
             appendOutput(result.output, mirrorToChat: mirrorToChat)
@@ -1010,6 +1026,8 @@ public final class HOLStore {
         }
         busy = true
         defer { busy = false }
+        say(.you, feedback.forwardedHandoff != nil ? "Forwarded Trinity's handoff from ChatView."
+            : "Forwarded feedback from ChatView" + (annotation.isEmpty ? "." : ": \(annotation)"))
         do {
             let result = try await transport.sendHOLMessage(terminal.id, message: feedback.leadMessage, stagedPath: nil)
             reviewerFeedback.append(feedback)
@@ -1261,7 +1279,33 @@ public final class HOLStore {
     private func appendOutput(_ lines: [String], mirrorToChat: Bool = true) {
         guard !lines.isEmpty else { return }
         output += lines
+        lines.forEach(read)
+        if !neoSteps.isEmpty {  // steps with no reply (a failed or stopped turn) stay visible
+            say(.aura, neoSteps.joined(separator: "\n"))
+            neoSteps = []
+        }
         if mirrorToChat { onOutput(lines) }
+    }
+
+    /// One output line into the conversation. The server writes Neo's reply as "Neo: ", his steps
+    /// as "Neo → " (and "Refused: Neo → ") before it and his last step as "Neo · " after it.
+    private func read(_ line: String) {
+        guard !line.isEmpty else { return }
+        if activeEngine == nil { return say(.shell, line) }
+        if line.hasPrefix("Neo: ") {
+            say(.neo, String(line.dropFirst(5)), steps: neoSteps)
+            neoSteps = []
+        } else if line.hasPrefix("Neo → ") || line.hasPrefix("Refused: Neo → ") {
+            neoSteps.append(line)
+        } else if line.hasPrefix("Neo · "), let last = conversation.indices.last, conversation[last].kind == .neo {
+            conversation[last].steps.append(line)
+        } else {
+            say(.aura, line)
+        }
+    }
+
+    private func say(_ kind: HOLConversationEntry.Kind, _ text: String, steps: [String] = []) {
+        conversation.append(HOLConversationEntry(id: conversation.count, kind: kind, text: text, steps: steps))
     }
 
     private func publishNeo(_ state: NeoOrchestrationState?) {

@@ -54,9 +54,10 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
     var nextNeo: NeoOrchestrationState?
     var liveDecisions: [[Bool]] = []
     var holds: [String] = []
+    var nextOutput: [String]?
     func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult {
         messages.append(message)
-        return HOLMessageResult(output: ["Feedback received"], changes: nextChanges, neo: nextNeo)
+        return HOLMessageResult(output: nextOutput ?? ["Feedback received"], changes: nextChanges, neo: nextNeo)
     }
     var refuseHold = false
     func holdHOLChanges(_ id: String) async throws -> HOLMessageResult {
@@ -367,6 +368,27 @@ struct HOLStoreTests {
         transport.refuseComputer = nil
         #expect(await neo.moveComputer("request"))
         #expect(neo.computerError == nil && neo.computerGrant?.state == "requested")
+    }
+
+    /// The user (2026-12-03): the HOL Terminal reads as a conversation with Neo. Your message, then
+    /// Aura's notice, then Neo's reply with the steps he took folded under it.
+    @Test func theTerminalFollowsNeoAsAConversation() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.nextOutput = ["Plan-only turn: no ticket is open. The workspace was read-only.",
+                                "Neo → Agent Smith: Review the diff", "Neo: Signal green.", "Neo · Running: ls"]
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("Neo, reply signal green.")
+
+        #expect(store.conversation.map(\.kind) == [.you, .aura, .neo])
+        #expect(store.conversation[0].text == "Neo, reply signal green.")
+        #expect(store.conversation[2].text == "Signal green.")
+        #expect(store.conversation[2].steps == ["Neo → Agent Smith: Review the diff", "Neo · Running: ls"])
+
+        transport.nextOutput = ["Neo → Agent Jones: Review"]  // steps with no reply (a failed turn) stay visible
+        await store.sendMessage("Again.")
+        #expect(store.conversation.last?.kind == .aura && store.conversation.last?.text == "Neo → Agent Jones: Review")
     }
 
     @Test func cancellingARefusedAllowSendsNothing() async {

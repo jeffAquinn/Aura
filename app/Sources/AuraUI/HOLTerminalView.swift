@@ -468,27 +468,18 @@ public struct HOLTerminalView: View {
                         preflight
                         neoOrchestration
                         reviewerFeedback
-                        if store.output.isEmpty {
+                        if store.conversation.isEmpty {
                             Text(readiness.emptyOutputMessage)
                                 .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.68))
                         } else {
-                            ForEach(Array(store.output.enumerated()), id: \.offset) { _, line in
-                                MatrixTerminalCard {
-                                    Text(line)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .textSelection(.enabled)
-                                        .lineSpacing(3)
-                                        .padding(.horizontal, ChatAppearance.textPadding(textPadding))
-                                        .padding(.vertical, ChatAppearance.verticalTextPadding(textPadding))
-                                        .foregroundStyle(MatrixTerminalTheme.whiteGreen)
-                                }
+                            // The user (2026-12-03): the terminal follows Neo as a conversation.
+                            // ChatView is the conversation with Trinity.
+                            ForEach(store.conversation) { entry in
+                                HOLConversationRow(entry: entry, padding: textPadding)
                             }
                         }
                         terminalCursor
                         if !store.pendingChanges.isEmpty { changes }
-                        if let chatStore {
-                            HOLChatMirror(store: chatStore)
-                        }
                     }
                     .font(.system(size: 13, design: .monospaced))
                     .padding()
@@ -497,8 +488,8 @@ public struct HOLTerminalView: View {
                 .scrollPosition($terminalPosition)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .onScrollPhaseChange { _, new in terminalScrollPhase = new }
-                // Both windows are driven by the same ChatStore. Keeping the terminal at its
-                // end while it is being followed makes streaming replies readable here too.
+                // Keeping the terminal at its end while it is being followed keeps Neo's latest
+                // reply in view.
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 48
                 } action: { _, atBottom in
@@ -507,11 +498,11 @@ public struct HOLTerminalView: View {
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
                     if terminalFollowing { terminalPosition.scrollTo(edge: .bottom) }
                 }
-                .onChange(of: chatStore?.items.count) { old, new in
-                    guard let old, let new, new > old else { return }
+                .onChange(of: store.conversation.count) { old, new in
+                    guard new > old else { return }
                     // Sending a message starts following again, matching ChatView. A manual
-                    // scroll upward remains respected while the other side is replying.
-                    if chatStore?.items.last?.role == .user { terminalFollowing = true }
+                    // scroll upward remains respected while Neo is replying.
+                    if store.conversation.last?.kind == .you { terminalFollowing = true }
                     guard terminalFollowing else { return }
                     terminalPosition.scrollTo(edge: .bottom)
                     Task { @MainActor in
@@ -1129,64 +1120,71 @@ public struct HOLTerminalView: View {
 /// A read-only projection of the main ChatView conversation. The terminal and ChatView observe
 /// the same ChatStore, so streaming text and newly appended turns arrive in both windows without
 /// giving the terminal a second way to send chat input or answer approval cards.
-private struct HOLChatMirror: View {
-    let store: ChatStore
-
-    private var visibleItems: [ChatStore.Item] {
-        // HOL output already has its own terminal presentation above. Omitting that projection
-        // here avoids showing the same lead output twice while preserving the actual dialogue.
-        store.items.filter { $0.role != .hol }
-    }
+/// One entry of the HOL Terminal's conversation with Neo: your messages on the right, Neo's
+/// replies on the left with his steps folded under them, Aura's notices centred, and a shell
+/// session's output as terminal text.
+private struct HOLConversationRow: View {
+    let entry: HOLConversationEntry
+    let padding: Double
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
-                Label("ChatView live mirror", systemImage: "bubble.left.and.bubble.right.fill")
-                    .font(.headline)
-                    .foregroundStyle(MatrixTerminalTheme.brightGreen)
-                Spacer()
-                Text("READ ONLY")
-                    .font(.caption2.weight(.bold).monospaced())
-                    .foregroundStyle(MatrixTerminalTheme.green.opacity(0.8))
+        switch entry.kind {
+        case .you:
+            HStack {
+                Spacer(minLength: 72)
+                bubble("You", fill: MatrixTerminalTheme.green.opacity(0.24))
             }
-            Text("The conversation below follows the same live transcript as ChatView.")
+        case .neo:
+            HStack {
+                bubble("Neo", fill: MatrixTerminalTheme.panel)
+                Spacer(minLength: 72)
+            }
+        case .aura:
+            Text("Aura · " + entry.text)
                 .font(.caption)
-                .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.7))
-            Divider().overlay(MatrixTerminalTheme.green.opacity(0.55))
-            if visibleItems.isEmpty {
-                Text("Waiting for the first ChatView message…")
-                    .font(.caption)
-                    .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.62))
-                    .padding(.vertical, 8)
-            } else {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
-                        HOLChatBubble(item: item, title: title(for: item))
-                            .padding(.top, index == 0 ? 0 : 4)
-                    }
-                }
+                .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.62))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .textSelection(.enabled)
+                .padding(.vertical, 2)
+        case .shell:
+            MatrixTerminalCard {
+                Text(entry.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .lineSpacing(3)
+                    .foregroundStyle(MatrixTerminalTheme.whiteGreen)
             }
         }
-        .padding(12)
-        .background(MatrixTerminalTheme.panel)
-        .overlay(Rectangle().stroke(MatrixTerminalTheme.border, lineWidth: 1))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Read-only live mirror of the ChatView conversation")
     }
 
-    private func title(for item: ChatStore.Item) -> String {
-        switch item.role {
-        case .user: "You"
-        case .aura: store.persona.name
-        case .status: "Activity"
-        case .approval: "Approval"
-        case .error: "Error"
-        case .task: "Audit"
-        case .build: "Build"
-        case .incoming: "Incoming message"
-        case .hol: "HOL"
-        case .advice: "Model advice"
+    private func bubble(_ who: String, fill: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(who)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(MatrixTerminalTheme.brightGreen)
+            Text(entry.text)
+                .textSelection(.enabled)
+                .lineSpacing(3)
+                .foregroundStyle(MatrixTerminalTheme.whiteGreen)
+                .fixedSize(horizontal: false, vertical: true)
+            if !entry.steps.isEmpty {
+                DisclosureGroup("\(entry.steps.count) step\(entry.steps.count == 1 ? "" : "s")") {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(entry.steps.enumerated()), id: \.offset) { _, step in
+                            Text(step).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.caption)
+                .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.75))
+            }
         }
+        .padding(.horizontal, ChatAppearance.textPadding(padding))
+        .padding(.vertical, ChatAppearance.verticalTextPadding(padding))
+        .background(fill, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(MatrixTerminalTheme.border, lineWidth: 1))
     }
 }
 
