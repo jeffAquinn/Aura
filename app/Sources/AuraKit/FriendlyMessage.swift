@@ -36,6 +36,9 @@ public enum FriendlyMessage {
                 return "Aura ran into a problem. Please try again."
             }
         }
+        if let error = error as? HOLSessionError {
+            return error.message  // the HOL session's own reason, written for the user
+        }
         if let error = error as? URLError {
             switch error.code {
             case .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet,

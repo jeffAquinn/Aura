@@ -184,6 +184,47 @@ struct ChatStoreTests {
         #expect(s.items.filter { $0.role == .aura }.map(\.text) == ["First turn answered", "Second turn answered"])
     }
 
+    /// Bug (2026-12-03): with a Neo session live, ChatView's Codex/Claude Code choice went into Neo's
+    /// HOL session instead of Trinity. With Neo on Claude Code it was refused, shown as "Something
+    /// went wrong"; with Neo on Codex the message became a plan-only Neo turn. While Neo runs, the
+    /// chat box is Trinity: the message goes to the server's chat route with the Developer named.
+    @Test func whileNeoRunsTheDevelopersChoiceGoesToTrinityNotNeo() async {
+        let fake = FakeTransport(chat: [[.thinking, .done]])
+        let s = store(fake)
+        var neoCalls = 0
+        s.onDeveloperMessage = { _, _ in neoCalls += 1; return HOLMessageResult(output: [], changes: []) }
+        s.setHOLSessionActive(true)
+        s.mirrorHOLNeo(NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true,
+                                             mandate: "safe", budget: nil, threads: nil, agents: [], tasks: [],
+                                             events: []))
+        s.developer = "codex"
+
+        #expect(s.send("Plan: answer.txt should say hello."))
+        await s.turnTask?.value
+
+        #expect(neoCalls == 0)
+        #expect(fake.developers == ["codex"])  // the server's Trinity path, Codex as her engine
+    }
+
+    /// A shell-only HOL session has no Neo, so there is no Trinity: the choice still uses the HOL callback.
+    @Test func aShellOnlySessionKeepsTheHOLCallback() async {
+        let fake = FakeTransport()
+        let s = store(fake)
+        var neoCalls = 0
+        s.onDeveloperMessage = { _, _ in neoCalls += 1; return HOLMessageResult(output: [], changes: []) }
+        s.setHOLSessionActive(true)
+        s.developer = "codex"
+        #expect(s.send("Hello"))
+        await s.turnTask?.value
+        #expect(neoCalls == 1 && fake.developers.isEmpty)
+    }
+
+    /// The HOL callback's own reason is shown, never the generic "Something went wrong".
+    @Test func aHOLSessionErrorShowsItsOwnReason() {
+        let error = HOLSessionError("A Claude Code HOL session is already running. Stop it before choosing Codex.")
+        #expect(FriendlyMessage.describe(error) == error.message)
+    }
+
     @Test func persistentDeveloperChangesUseTheChatApprovalCallback() async {
         let s = store(FakeTransport())
         let change = HOLChange(path: "Notes.md", kind: "modify", description: "Notes.md (+1 −0)", added: 1, removed: 0)

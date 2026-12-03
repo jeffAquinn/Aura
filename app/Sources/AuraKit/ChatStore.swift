@@ -371,7 +371,12 @@ public final class ChatStore {
         speech?.stop()  // a new message interrupts whatever Aura was saying
         speech?.beginReply()
         speakingItem = nil
-        if let developer, let onDeveloperMessage {
+        // While Neo runs, the chat box is Trinity: a Developer choice is her engine, and the server's
+        // chat route runs her read-only on Neo's workspace. Only without Neo does the choice go to
+        // the HOL session (65a76f1). Sending it to Neo's session instead refused the turn, or made
+        // it a Neo turn (bug, 2026-12-03).
+        let trinity = holSessionActive && holNeo != nil
+        if let developer, let onDeveloperMessage, !trinity {
             runDeveloper(text, developer: developer, send: onDeveloperMessage)
         } else {
             run(transport.chat(text, developer: developer, model: developer == nil ? chatModel : nil))
