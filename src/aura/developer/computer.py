@@ -151,8 +151,9 @@ class ActionQueue:
                 if left <= 0 or cancelled():
                     self._drop(action["action_id"])
                     return {"ok": False, "error": ("Phase 5 was revoked." if cancelled() else
-                                                   "Aura.app didn't act in time. Is the app open, with "
-                                                   "Accessibility and Screen Recording allowed?")}
+                                                   "Aura.app didn't act in time. Is the app open, with its "
+                                                   "mouse-and-keyboard and Screen Recording permissions "
+                                                   "allowed (Phase 5 shows both)?")}
                 self._cond.wait(min(left, 0.2))
             self._open.discard(action["action_id"])
             return self._results.pop(action["action_id"])

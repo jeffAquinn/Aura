@@ -1,6 +1,5 @@
 import AuraKit
 import AppKit
-import ApplicationServices
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -748,20 +747,36 @@ public struct HOLTerminalView: View {
                         Button("Request computer use") { Task { await store.moveComputer("request") } }
                             .disabled(store.busy)
                     }
-                    Label(AXIsProcessTrusted() ? "Accessibility: allowed (mouse and keyboard)"
-                          : "Accessibility: not allowed. Neo can't click or type until you allow Aura.",
-                          systemImage: AXIsProcessTrusted() ? "checkmark.circle" : "exclamationmark.triangle")
-                        .font(.caption2)
-                        .foregroundStyle(AXIsProcessTrusted() ? Color.secondary : Color.orange)
-                    Label(CGPreflightScreenCaptureAccess() ? "Screen Recording: allowed (screenshots)"
-                          : "Screen Recording: not allowed. Neo can't take screenshots until you allow Aura.",
-                          systemImage: CGPreflightScreenCaptureAccess() ? "checkmark.circle" : "exclamationmark.triangle")
-                        .font(.caption2)
-                        .foregroundStyle(CGPreflightScreenCaptureAccess() ? Color.secondary : Color.orange)
+                    permissionRow(CGPreflightPostEventAccess(), "Mouse and keyboard",
+                                  missing: "Neo can't click or type until macOS allows Aura to control them.") {
+                        CGRequestPostEventAccess()
+                    }
+                    permissionRow(CGPreflightScreenCaptureAccess(), "Screen Recording",
+                                  missing: "Neo can't take screenshots until macOS allows Aura.") {
+                        CGRequestScreenCaptureAccess()
+                    }
+                    Text("macOS shows its own prompt and opens the right pane in System Settings. After allowing, "
+                         + "quit and reopen Aura. Input Monitoring isn't needed: Aura never reads your keystrokes.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("HOL Phase 5, Neo's computer use. \(computerTitle(grant)).")
+        }
+    }
+
+    private func permissionRow(_ allowed: Bool, _ name: String, missing: String,
+                               ask: @escaping () -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Label(allowed ? "\(name): allowed" : "\(name): not allowed. \(missing)",
+                  systemImage: allowed ? "checkmark.circle" : "exclamationmark.triangle")
+                .font(.caption2)
+                .foregroundStyle(allowed ? Color.secondary : Color.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            if !allowed {
+                Button("Ask macOS") { ask() }.font(.caption2)
+            }
         }
     }
 

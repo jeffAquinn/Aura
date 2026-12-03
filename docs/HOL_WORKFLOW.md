@@ -69,12 +69,20 @@ the current session, in the apps the user names. The design is in
   grant, the named apps and a rate cap (2 actions a second, 600 a session), and logs it. Aura.app
   long-polls `/v1/computer/next` and re-checks the scope:
   - a screenshot shows only the app's front window;
-  - a click must fall inside that window;
-  - typing needs the app frontmost and never goes into a password field.
+  - a click must fall inside that window, and the topmost window at that point must be the app's;
+  - typing needs the app frontmost, refuses while secure input (a password field) is on, and sends
+    keystrokes only to the app's process (`postToPid`). They never reach Spotlight or system
+    shortcuts.
 
   Then it acts with ScreenCaptureKit and CGEvent.
 - **Revoke** refuses at once, including actions already waiting for the app.
-- **Permissions:** Accessibility (mouse and keyboard) and Screen Recording (screenshots), granted to
-  `app/build/Aura.app`. The app is signed ad hoc, so each rebuild drops these grants until they're
-  given again.
+- **Permissions:**
+  - Mouse and keyboard: macOS's post-event permission, checked with `CGPreflightPostEventAccess` and
+    asked for with `CGRequestPostEventAccess`. System Settings names its pane differently across
+    macOS versions, and the request opens the right one.
+  - Screenshots: Screen Recording.
+  - Accessibility isn't used, so it isn't needed. Input Monitoring (reading keystrokes) isn't
+    needed either.
+  - The grants belong to `app/build/Aura.app`, which is signed ad hoc, so each rebuild drops them
+    until they're given again.
 - **Codex** doesn't get the tools yet.

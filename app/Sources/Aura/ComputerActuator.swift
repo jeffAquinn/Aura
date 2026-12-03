@@ -1,6 +1,6 @@
 import AppKit
-import ApplicationServices
 import AuraKit
+import Carbon.HIToolbox
 import ScreenCaptureKit
 
 /// HOL Phase 5: performs Neo's computer actions on this Mac, after Aura's server has checked them
@@ -8,8 +8,10 @@ import ScreenCaptureKit
 /// scope itself: screenshots contain only the named app's front window, a click or scroll must fall
 /// inside that window, and typing needs that app frontmost and never goes into a password field.
 ///
-/// Permissions: Accessibility for the mouse and keyboard, Screen Recording for screenshots. Both
-/// belong to this signed app; an ad hoc rebuild drops them until they're granted again.
+/// Permissions: macOS's post-event grant for the mouse and keyboard (CGPreflightPostEventAccess /
+/// CGRequestPostEventAccess; System Settings names its pane differently across macOS versions), and
+/// Screen Recording for screenshots. No Accessibility (AX) API is used, so it isn't needed. Both
+/// grants belong to this signed app; an ad hoc rebuild drops them until they're granted again.
 struct ComputerActuator: ComputerPerforming {
     func perform(_ action: ComputerAction) async -> ComputerResult {
         do {
@@ -51,7 +53,7 @@ struct ComputerActuator: ComputerPerforming {
                 throw Refusal(message: "That point is outside \(app.localizedName ?? bundle)'s front window "
                               + "(\(Int(window.bounds.width))×\(Int(window.bounds.height)) points).")
             }
-            // Whatever is under the point must belong to the app: a panel such as Spotlight's on top
+            // The topmost window at the point must be the app's: a panel such as Spotlight's on top
             // of its window would otherwise take the click (security review).
             guard owner(at: point) == app.processIdentifier else {
                 throw Refusal(message: "Something else is on top of \(app.localizedName ?? bundle) at that point.")
@@ -61,9 +63,10 @@ struct ComputerActuator: ComputerPerforming {
         case "type_text":
             try needAccessibility()
             try await bringToFront(app)
-            try focusBelongs(to: app)
-            if focusIsSecure() { throw Refusal(message: "The focused field is a password field; Neo can't type there.") }
-            type(action.text ?? "")
+            if IsSecureEventInputEnabled() {
+                throw Refusal(message: "A password field has the keyboard (secure input is on); Neo can't type now.")
+            }
+            type(action.text ?? "", to: app.processIdentifier)
             return ComputerResult(actionId: id, ok: true, text: "typed \((action.text ?? "").count) characters")
         case "key":
             try needAccessibility()
@@ -71,8 +74,7 @@ struct ComputerActuator: ComputerPerforming {
                 throw Refusal(message: "That key isn't allowed: system shortcuts act outside the named apps.")
             }
             try await bringToFront(app)
-            try focusBelongs(to: app)
-            press(combo)
+            press(combo, to: app.processIdentifier)
             return ComputerResult(actionId: id, ok: true, text: "pressed \(action.combo ?? "")")
         default:
             throw Refusal(message: "Unknown action \(action.tool).")
@@ -124,12 +126,13 @@ struct ComputerActuator: ComputerPerforming {
 
     // MARK: - input
 
+    /// macOS's permission to post mouse and keyboard events. Asking shows macOS's own prompt, which
+    /// opens the right pane in System Settings for this macOS version.
     private func needAccessibility() throws {
-        guard AXIsProcessTrusted() else {
-            let prompt = "AXTrustedCheckOptionPrompt"  // kAXTrustedCheckOptionPrompt; the global isn't concurrency-safe
-            _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
-            throw Refusal(message: "Aura needs Accessibility to use the mouse and keyboard: System Settings → "
-                          + "Privacy & Security → Accessibility, then reopen Aura.")
+        guard CGPreflightPostEventAccess() else {
+            CGRequestPostEventAccess()
+            throw Refusal(message: "Aura needs macOS's permission to control the mouse and keyboard. macOS just asked: "
+                          + "allow Aura in the System Settings pane it opens, then quit and reopen Aura.")
         }
     }
 
@@ -146,36 +149,17 @@ struct ComputerActuator: ComputerPerforming {
         }
     }
 
-    /// The keyboard focus must be inside the app: Spotlight's panel, say, can take it while the app
-    /// still counts as frontmost (security review).
-    private func focusBelongs(to app: NSRunningApplication) throws {
-        let system = AXUIElementCreateSystemWide()
-        var focused: CFTypeRef?
-        var pid: pid_t = 0
-        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-              let element = focused, CFGetTypeID(element) == AXUIElementGetTypeID(),
-              AXUIElementGetPid(element as! AXUIElement, &pid) == .success, pid == app.processIdentifier else {
-            throw Refusal(message: "The keyboard focus isn't in \(app.localizedName ?? "the app"), so nothing was typed.")
-        }
-    }
-
-    /// The process that owns the screen element at a global point.
+    /// The process owning the topmost on-screen window at a global point (front-to-back window list).
     private func owner(at point: CGPoint) -> pid_t? {
-        var element: AXUIElement?
-        var pid: pid_t = 0
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &element) == .success,
-              let element, AXUIElementGetPid(element, &pid) == .success else { return nil }
-        return pid
-    }
-
-    private func focusIsSecure() -> Bool {
-        let system = AXUIElementCreateSystemWide()
-        var focused: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-              let element = focused else { return false }
-        var subrole: CFTypeRef?
-        AXUIElementCopyAttributeValue(element as! AXUIElement, kAXSubroleAttribute as CFString, &subrole)
-        return (subrole as? String) == (kAXSecureTextFieldSubrole as String)
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        for row in info {
+            guard let raw = row[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: raw), bounds.contains(point),
+                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
+            return row[kCGWindowOwnerPID as String] as? pid_t
+        }
+        return nil
     }
 
     private func click(at point: CGPoint, button: String) {
@@ -200,23 +184,25 @@ struct ComputerActuator: ComputerPerforming {
             .post(tap: .cghidEventTap)
     }
 
-    private func type(_ text: String) {
+    /// Keystrokes go to the app's process only, never the system-wide stream, so they can't reach
+    /// Spotlight or trigger system shortcuts (security review).
+    private func type(_ text: String, to pid: pid_t) {
         let source = CGEventSource(stateID: .hidSystemState)
         for chunk in Array(text.utf16).chunked(into: 16) {
             for isDown in [true, false] {
                 let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: isDown)
                 event?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-                event?.post(tap: .cghidEventTap)
+                event?.postToPid(pid)
             }
         }
     }
 
-    private func press(_ combo: KeyCombo) {
+    private func press(_ combo: KeyCombo, to pid: pid_t) {
         let source = CGEventSource(stateID: .hidSystemState)
         for isDown in [true, false] {
             let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(combo.keyCode), keyDown: isDown)
             event?.flags = CGEventFlags(rawValue: combo.flags)
-            event?.post(tap: .cghidEventTap)
+            event?.postToPid(pid)
         }
     }
 }
