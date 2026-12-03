@@ -1265,6 +1265,63 @@ def test_a_reopen_that_cannot_be_saved_still_refuses_the_ship(settings, monkeypa
     agent.stop("terminal")
 
 
+BLOCK_SCOPE = "VERDICT: BLOCK\nREADME.md is out of scope."
+
+
+def test_hold_after_a_failed_verify_keeps_the_work(settings):
+    """H3: Neo's next turn builds on its held files; Verify then Review follow with no restart."""
+    agent, developer = _reviewing(settings, ["failed", "failed", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    agent.hold("terminal")
+    seen = []
+    run = developer.container.run
+
+    def neo(engine, workspace, *args, **kwargs):
+        seen.append((workspace / "Aura" / "answer.txt").read_text())
+        return run(engine, workspace, *args, **kwargs)
+
+    developer.container.run = neo
+    agent.send("terminal", "Finish it.")
+
+    (ticket,) = session.ledger.tickets.values()
+    assert seen[0] == "changed by the isolated assistant"  # Neo's turn started from its held work
+    assert ticket.stage == "passed" and len(developer.container.checks) == 3  # Check first ran once
+    agent.stop("terminal")
+
+
+def test_hold_after_a_block_then_fix_and_fresh_review(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed", "passed"], [PASS, BLOCK_SCOPE, PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = session.ledger.tickets.values()
+    block = next(e for e in session.ledger.evidence if e.status == "BLOCK")
+    agent.hold("terminal")
+
+    agent.send("terminal", "Fix the BLOCK.")
+
+    back = next(m for m in session.ledger.moves if m.from_stage == "review" and m.to_stage == "implement")
+    assert back.reason == "Agent Jones's BLOCK; the user continued" and block.id in back.evidence
+    assert ticket.stage == "passed"
+    fresh = [e.actor for e in session.ledger.evidence if e.kind == "verdict"][2:]
+    assert fresh == ["Agent Smith", "Agent Jones", "Agent Brown"]  # a fresh round on the fixed revision
+    agent.stop("terminal")
+
+
+def test_a_turn_that_changes_nothing_on_held_files_runs_no_check(settings):
+    """H3: "changed" means changed in this turn, not "differs from the Vault"."""
+    agent, developer, session = _held(settings)
+    checks = len(developer.container.checks)
+    developer.container.run = lambda *args, **kwargs: RunOutcome(exit_code=0, ok=True, result="Thinking only.")
+
+    agent.send("terminal", "What would you change?")
+
+    assert len(developer.container.checks) == checks  # the held revision isn't checked again
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.stage == "implement"
+    agent.stop("terminal")
+
+
 def test_a_deny_that_fails_to_apply_records_no_decision(settings, monkeypatch):
     agent, _developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
     session = agent.sessions["terminal"]
