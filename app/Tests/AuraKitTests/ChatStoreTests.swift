@@ -118,7 +118,13 @@ struct ChatStoreTests {
     /// Wait (bounded) for the store's turn task to reach a state; tests run in parallel on the
     /// main actor, so a fixed number of yields is not enough.
     private func eventually(_ condition: () -> Bool) async -> Bool {
-        for _ in 0..<10_000 where !condition() { await Task.yield() }
+        // Bounded by time, not a yield count: under the full parallel suite 10,000 yields could run
+        // out before the turn finished (a flaky liveMessagesBecomeCardsButNeverSplitAReply, 2026-12-02).
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline {
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(1))
+        }
         return condition()
     }
 
