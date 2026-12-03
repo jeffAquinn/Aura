@@ -308,3 +308,37 @@ def test_with_a_workspace_an_override_needs_the_revision_that_passed_verify(tmp_
     assert ledger.revision_changed(ticket)
     with pytest.raises(WorkflowError, match="changed after Verify"):
         ledger.override_block(ticket.id, "ship it anyway", USER)
+
+
+def test_only_a_failed_recheck_at_ship_reopens_a_passed_ticket(tmp_path):
+    """H5 (Aura's ruling, Q2): `passed` has one way out, the server's Final Integrity Check at Ship."""
+    ledger, ticket = planned(tmp_path)
+    through_verify(ledger, ticket)
+    review(ledger, ticket, {"Agent Smith": "PASS", "Agent Jones": "PASS", "Agent Brown": "PASS"})
+    ledger.move(ticket.id, "passed", "three PASS verdicts", "Aura", snapshot="S1")
+    with pytest.raises(WorkflowError, match="Final Integrity Check"):
+        ledger.move(ticket.id, "implement", "reopen without evidence", "Aura", snapshot="S1")
+
+    item = ledger.recheck(ticket.id, "failed", "S2", command=ticket.check, cwd="/work", output="1 failed")
+    assert (item.stage, item.kind, item.status, item.actor) == ("ship", "check", "failed", "Aura")
+    with pytest.raises(WorkflowError, match="server"):
+        ledger.move(ticket.id, "implement", "the user reopens it", USER, snapshot="S2")
+
+    move = ledger.move(ticket.id, "implement", "Final Integrity Check failed at Ship", "Aura", snapshot="S2")
+
+    assert ticket.stage == "implement" and move.evidence == [item.id]
+    with pytest.raises(WorkflowError, match="passed ticket"):  # only a passed ticket is re-checked
+        ledger.recheck(ticket.id, "failed", "S3", command=ticket.check)
+
+
+def test_a_stale_failed_recheck_never_reopens_a_ticket(tmp_path):
+    """H5 review: the failed re-run must be on the revision now, and after the ticket last passed."""
+    ledger, ticket = planned(tmp_path)
+    through_verify(ledger, ticket)
+    review(ledger, ticket, {"Agent Smith": "PASS", "Agent Jones": "PASS", "Agent Brown": "PASS"})
+    ledger.move(ticket.id, "passed", "three PASS verdicts", "Aura", snapshot="S1")
+    ledger.recheck(ticket.id, "failed", "S2", command=ticket.check)
+    with pytest.raises(WorkflowError, match="this revision"):  # re-run on S2, the workspace is now S3
+        ledger.move(ticket.id, "implement", "Final Integrity Check failed at Ship", "Aura", snapshot="S3")
+    with pytest.raises(WorkflowError, match="Unknown check status"):
+        ledger.recheck(ticket.id, "PASS", "S3", command=ticket.check)

@@ -115,6 +115,7 @@ class HolAgent:
         self.log = NeoLog(vault.root, self.masker)  # Aura_Vault/Neo_Logs: the session history
         self.sessions: dict[str, AgentSession] = {}
         self._lock = threading.RLock()
+        self._deciding: set[str] = set()  # ended sessions whose decision is running (outside the lock)
         self.computer_actions = ActionQueue()  # Phase 5: what Aura.app long-polls for (computer.py)
         self.ships = ShipRecords(developer.settings.data_dir / "ships.json")  # W8b: what Push checks
 
@@ -382,11 +383,14 @@ class HolAgent:
                         ledger is not None and ledger.security_checked(tickets))
 
     def _ship(self, session_id: str, created: str, engine: str, ledger: WorkflowLedger | None, copy: vt.Copy,
-              work: Path, changes: list[vt.Change], allowed: list[bool], override: str, event: str) -> list[str]:
+              work: Path, changes: list[vt.Change], allowed: list[bool], override: str, event: str,
+              stop: threading.Event | None = None) -> list[str]:
         """Apply the user's per-file decisions as a Ship (live and ended sessions alike): the gate
         first, before anything is written; then the commit, the Ship record, the ledger and the logs."""
         override = self.masker.mask(override)  # it goes into the history, which is pushed to GitHub
         gate = self._ship_gate(ledger, allowed, override)
+        if gate.kind == "reviewed":
+            self._final_integrity_check(ledger, gate, work, stop or threading.Event(), live=stop is not None)
         # W10 F6: Deny of every file is recorded, against the revision the user saw (taken before applying)
         denied = ledger.reviewed_revision() if gate.kind == "none" and ledger is not None and changes else None
         notes = (self._release_notes(ledger, gate, vt.unified(self.vault, copy, work, changes))
@@ -426,6 +430,37 @@ class HolAgent:
                         why=gate.revision.why, override=gate.override)
         return lines
 
+    def _final_integrity_check(self, ledger: WorkflowLedger, gate: ShipGate, work: Path, stop: threading.Event,
+                               live: bool) -> None:
+        """Run every passed ticket's agreed check again on the revision about to ship, before anything
+        is written (H5). A check that ran and failed reopens its ticket (`passed → implement`); one that
+        couldn't run (Docker, a timeout, Stop) leaves the ticket passed. Either refuses the Ship."""
+        failed: list[Ticket] = []
+        unrun: list[str] = []
+        for ticket in gate.revision.passed:
+            outcome = self.developer.container.run_check(work, ticket.check, CHECK_TIMEOUT, stop)
+            ledger.recheck(ticket.id, outcome.status, command=ticket.check, cwd="/work", output=outcome.output)
+            if outcome.status == "failed":
+                failed.append(ticket)
+            elif outcome.status != "passed":
+                unrun.append(f"{ticket.id} ({outcome.status.replace('_', ' ')})")
+        if not failed and not unrun:
+            return
+        ids = [ticket.id for ticket in failed]
+        self.audit.record("hol_final_integrity_check_failed", tickets=ids, unrun=len(unrun))
+        try:
+            for ticket in failed:
+                ledger.move(ticket.id, "implement", "Final Integrity Check failed at Ship", "Aura")
+        except (WorkflowError, OSError) as error:  # the Ship is refused whatever the record managed to save
+            self.audit.record("hol_final_integrity_reopen_failed", tickets=ids, error_type=type(error).__name__)
+        fix = ("Deny the files, Hold them so Neo can fix it, or give a reason to ship them unreviewed." if live
+               else "Deny the files, or give a reason to ship them unreviewed.")
+        if failed:
+            raise ShipRefused(f"Not shipped: the Final Integrity Check failed for {', '.join(ids)}, which goes back "
+                              f"to Implement. {fix}")
+        raise ShipRefused(f"Not shipped: the Final Integrity Check couldn't run for {', '.join(unrun)}. Nothing "
+                          "changed; try again.")
+
     def decide(self, terminal_id: str, allowed: list[bool], override: str = "") -> dict:
         session = self._session(terminal_id)
         if session.working:
@@ -433,7 +468,7 @@ class HolAgent:
         if len(allowed) != len(session.pending):
             raise HolAgentError("Choose allow or deny for every pending file change.")
         lines = self._ship(session.root.name, session.created, session.engine, session.ledger, session.copy,
-                           session.work, session.pending, allowed, override, "decision")
+                           session.work, session.pending, allowed, override, "decision", session.stop)
         session.neo.resolve_file_review(any(allowed))
         session.neo.review_changes(len(allowed), sum(allowed))
         self.audit.record("hol_agent_changes_decided", terminal=terminal_id, allowed=sum(allowed),
@@ -954,18 +989,28 @@ class HolAgent:
 
     def decide_kept(self, session_id: str, allowed: list[bool], override: str = "") -> dict:
         """Apply the user's per-file decisions for an ended session, then forget it. The same Ship
-        rule applies as in a live session (W8b), from the session's saved workflow record."""
+        rule applies as in a live session (W8b), from the session's saved workflow record.
+
+        The session is marked as being decided, so the lock isn't held while its Final Integrity
+        Check runs in containers (H5 review): other sessions and the kept list stay usable."""
         with self._lock:
             root, copy, work = self._load_kept(session_id)
+            if session_id in self._deciding:
+                raise HolAgentError("This ended session is being decided; wait for that to finish.")
             changes = vt.collect(self.vault, copy, work)
             if len(allowed) != len(changes):
                 raise HolAgentError("Choose allow or deny for every kept file change.")
+            self._deciding.add(session_id)
+        try:
             record = self._record(root)
             created = record.get("created", "")
             ledger = self._ledger(root, created, lambda: work) if (root / "workflow.json").is_file() else None
             lines = self._ship(session_id, created, record.get("engine", ""), ledger, copy, work, changes, allowed,
                                override, "kept_decision")
             self._remove(root)
+        finally:
+            with self._lock:
+                self._deciding.discard(session_id)
         self.audit.record("hol_agent_kept_changes_decided", session=session_id, allowed=sum(allowed),
                           denied=len(allowed) - sum(allowed))
         return {"output": lines, "changes": []}
@@ -973,6 +1018,8 @@ class HolAgent:
     def discard_kept(self, session_id: str) -> None:
         with self._lock:
             root, _, _ = self._load_kept(session_id)
+            if session_id in self._deciding:
+                raise HolAgentError("This ended session is being decided; wait for that to finish.")
             created = self._record(root).get("created", "")
             self.log.record(session_id, created, "kept_discarded")
             self.log.summarize(session_id, created)

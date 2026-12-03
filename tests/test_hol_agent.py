@@ -12,7 +12,7 @@ from aura.audit import AuditLog
 from aura.developer.container import RunOutcome
 from aura.developer.engines import Engine
 from aura.developer import vault_tasks as vt
-from aura.hol_agent import HolAgent, HolAgentError
+from aura.hol_agent import HolAgent, HolAgentError, ShipRefused
 from aura.secrets import Secrets
 from aura.tools.vault import Vault
 
@@ -1174,6 +1174,97 @@ def test_hold_is_not_offered_in_check_first(settings):
     agent.stop("terminal")
 
 
+def test_a_failed_recheck_at_ship_reopens_the_ticket(settings):
+    """H5: Allow re-runs every passed ticket's check first. A failure refuses the Ship, writes
+    nothing, and reopens the ticket as a Final Integrity Check failure (Aura's ruling, Q2)."""
+    agent, developer = _reviewing(settings, ["failed", "passed", "failed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.stage == "passed"
+
+    with pytest.raises(ShipRefused, match="Final Integrity Check"):
+        agent.decide("terminal", [True])
+
+    assert ticket.stage == "implement"
+    recheck = next(e for e in session.ledger.evidence if e.stage == "ship" and e.kind == "check")
+    assert recheck.status == "failed" and recheck.ticket == ticket.id
+    back = session.ledger.moves[-1]
+    assert (back.from_stage, back.to_stage, back.actor) == ("passed", "implement", "Aura")
+    assert back.reason == "Final Integrity Check failed at Ship" and back.evidence == [recheck.id]
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"  # nothing was written
+    assert len(developer.container.checks) == 3 and session.pending  # the files still wait for a decision
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("status", ["interrupted", "timed_out"])
+def test_a_recheck_that_could_not_run_keeps_the_ticket_passed(settings, status):
+    """H5 review: only a check that ran and failed reopens a ticket; Docker restarting doesn't."""
+    agent, _developer = _reviewing(settings, ["failed", "passed", status], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = session.ledger.tickets.values()
+
+    with pytest.raises(ShipRefused, match="try again"):
+        agent.decide("terminal", [True])
+
+    assert ticket.stage == "passed"
+    agent.stop("terminal")
+
+
+def test_the_recheck_runs_with_the_sessions_stop(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    seen = []
+    run_check = developer.container.run_check
+    developer.container.run_check = lambda work, command, timeout, stop: (seen.append(stop),
+                                                                          run_check(work, command, timeout, stop))[1]
+    agent.decide("terminal", [True])
+    assert seen == [session.stop]  # Stop ends a hanging re-run
+    agent.stop("terminal")
+
+
+def test_a_kept_recheck_runs_outside_the_agents_lock_and_says_no_hold(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed", "failed"], [PASS, PASS, PASS])
+    root = agent.sessions["terminal"].root
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    agent.stop("terminal")
+    others = []
+    run_check = developer.container.run_check
+
+    def slow(work, command, timeout, stop):
+        other = threading.Thread(target=lambda: others.append(agent.kept()))
+        other.start()
+        other.join(timeout=5)
+        assert not other.is_alive()  # the agent stays usable while the re-run runs
+        with pytest.raises(HolAgentError, match="being decided"):
+            agent.discard_kept(root.name)
+        return run_check(work, command, timeout, stop)
+
+    developer.container.run_check = slow
+    with pytest.raises(ShipRefused) as refused:
+        agent.decide_kept(root.name, [True])
+    assert "Hold" not in str(refused.value) and others
+    assert root.exists()  # refused: the kept files are still there to decide
+
+
+def test_a_reopen_that_cannot_be_saved_still_refuses_the_ship(settings, monkeypatch):
+    agent, _developer = _reviewing(settings, ["failed", "passed", "failed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+
+    def broken(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(session.ledger, "move", broken)
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True])
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    monkeypatch.undo()
+    agent.stop("terminal")
+
+
 def test_a_deny_that_fails_to_apply_records_no_decision(settings, monkeypatch):
     agent, _developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
     session = agent.sessions["terminal"]
@@ -1211,7 +1302,7 @@ def test_a_record_that_cannot_be_kept_never_stops_the_removal(settings, monkeypa
 
 
 def test_a_stopped_shipped_session_keeps_its_workflow_record(settings):
-    agent, _developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    agent, _developer = _reviewing(settings, ["failed", "passed", "passed"], [PASS, PASS, PASS])  # + the re-run
     root = agent.sessions["terminal"].root
     agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
     agent.decide("terminal", [True])  # the reviewed Ship

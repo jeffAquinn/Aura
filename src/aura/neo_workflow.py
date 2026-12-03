@@ -49,7 +49,7 @@ TICKET_MOVES: dict[str, set[str]] = {
     "verify": {"review", "implement", "blocked", "cancelled"},  # a failed check goes back to Implement
     "review": {"passed", "implement", "blocked", "cancelled"},  # a BLOCK goes back to Implement
     "blocked": {"check_first", "implement", "cancelled"},
-    "passed": set(),
+    "passed": {"implement"},  # only the server, on a failed Final Integrity Check at Ship (H5)
     "cancelled": set(),
 }
 TERMINAL = {"passed", "cancelled"}
@@ -110,6 +110,7 @@ class Move:
     actor: str
     evidence: list[str] = field(default_factory=list)
     at: str = ""
+    after: int = 0  # how many evidence items existed when the move was made (orders moves and evidence)
 
 
 @dataclass
@@ -286,6 +287,20 @@ class WorkflowLedger:
                                          snapshot, ticket.check, command[:1_000], cwd[:500], output, actor, _now(),
                                          key))  # a retry with a different result appends
 
+    def recheck(self, ticket_id: str, status: str, snapshot: str | None = None, *, command: str = "",
+                cwd: str = "", output: str = "") -> Evidence:
+        """Save the server's Final Integrity Check of a passed ticket at Ship (H5): its agreed check,
+        run again on the revision about to ship. Recorded at the workflow's Ship stage."""
+        with self._lock:
+            ticket = self._ticket(ticket_id)
+            if status not in CHECK_STATUSES:
+                raise WorkflowError(f"Unknown check status: {status}.")
+            if ticket.stage != "passed":
+                raise WorkflowError("Only a passed ticket is re-checked at Ship.")
+            return self._append(Evidence(f"E-{len(self.evidence) + 1:04d}", ticket.id, "ship", "check", status,
+                                         self._current(snapshot), ticket.check, command[:1_000], cwd[:500],
+                                         self.masker.mask(output)[:MAX_OUTPUT], CHECK_ACTOR, _now()))
+
     def move(self, ticket_id: str, to_stage: str, reason: str, actor: str, *, snapshot: str | None = None) -> Move:
         """Move a ticket, if the move is allowed and its gate evidence exists for `snapshot`."""
         with self._lock:
@@ -294,7 +309,8 @@ class WorkflowLedger:
                 raise WorkflowError(f"Ticket {ticket.id} can't move from {ticket.stage} to {to_stage}.")
             current = self.snapshot() if self.snapshot is not None else (snapshot or "")
             used = self._gate(ticket, to_stage, current, actor)
-            move = Move(ticket.id, ticket.stage, to_stage, reason.strip()[:500] or to_stage, actor, used, _now())
+            move = Move(ticket.id, ticket.stage, to_stage, reason.strip()[:500] or to_stage, actor, used, _now(),
+                        len(self.evidence))
             self.moves.append(move)
             ticket.stage = to_stage
             self._save()
@@ -313,7 +329,8 @@ class WorkflowLedger:
                 raise WorkflowError("The workspace changed after Verify: the override would pass a different "
                                     "revision. Send the ticket back to Implement.")
             ticket.override = reason.strip()[:500]
-            move = Move(ticket.id, "review", "passed", f"user override: {ticket.override}", USER, at=_now())
+            move = Move(ticket.id, "review", "passed", f"user override: {ticket.override}", USER, at=_now(),
+                        after=len(self.evidence))
             self.moves.append(move)
             ticket.stage = "passed"
             self._save()
@@ -417,6 +434,17 @@ class WorkflowLedger:
         """The evidence that allows this move, or WorkflowError. Returns the evidence ids used."""
         if to_stage in ("blocked", "cancelled") or (ticket.stage == "blocked"):
             return []
+        if ticket.stage == "passed":  # H5: the one way out of passed (Aura's ruling, Q2)
+            recheck = self._latest(ticket, "ship", "check")
+            if recheck is None or recheck.status != "failed":
+                raise WorkflowError("A passed ticket reopens only on a failed Final Integrity Check at Ship.")
+            passed_at = next(m.after for m in reversed(self.moves) if m.subject == ticket.id and m.to_stage == "passed")
+            if self.evidence.index(recheck) < passed_at or (snapshot and recheck.snapshot != snapshot):
+                raise WorkflowError("That Final Integrity Check isn't on this revision since the ticket passed: "
+                                    "run it again.")
+            if actor != CHECK_ACTOR:
+                raise WorkflowError("Only the server reopens a passed ticket: it ran the Final Integrity Check.")
+            return [recheck.id]
         if ticket.stage == "check_first" and to_stage == "implement":
             check = self._latest(ticket, "check_first", "check")
             if check is None or check.status != "failed":

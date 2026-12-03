@@ -22,7 +22,7 @@ def git(root, *args) -> str:
 
 def _passed(settings, two_files: bool = False):
     """A session whose one ticket passed Review (three PASS on the revision that passed Verify)."""
-    agent, developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    agent, developer = _reviewing(settings, ["failed", "passed", "passed"], [PASS, PASS, PASS])  # the last: the Final Integrity Check (H5)
     if two_files:
         run = developer.container.run
 
@@ -300,7 +300,7 @@ class FakeSkills:
 def _with_skills(settings, answers, reports=(PASS, PASS, PASS)):
     from types import SimpleNamespace
 
-    agent, developer = _reviewing(settings, ["failed", "passed"], list(reports))
+    agent, developer = _reviewing(settings, ["failed", "passed", "passed"], list(reports))
     skills = FakeSkills(answers)
     developer.workshop = SimpleNamespace(manager=skills)
     agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
@@ -400,7 +400,7 @@ def test_the_skills_get_the_whole_diff_not_the_cards_trimmed_one(settings):
     parsing that would read the next file's headers as content and miss the file."""
     from types import SimpleNamespace
 
-    agent, developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    agent, developer = _reviewing(settings, ["failed", "passed", "passed"], [PASS, PASS, PASS])
     run = developer.container.run
 
     def long_change(engine, workspace, *args, **kwargs):
