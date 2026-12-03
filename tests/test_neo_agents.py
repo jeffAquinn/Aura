@@ -215,6 +215,15 @@ def test_smith_checks_sender_session_and_type_not_phrases():
         graph.begin_request(envelope_message(type_="shell_command"), reviewer=True)
 
 
+def test_smith_requires_explicit_chatview_provenance_before_accepting_context():
+    graph = NeoOrchestration()
+    envelope = ReviewEnvelope("handoff-test", "Morpheus", "safe feedback", (), "now",
+                              ("session:neo_session_protocol", "type:reviewer_feedback"))
+
+    with pytest.raises(NeoGraphError, match="not an explicit ChatView forward"):
+        graph.accept_review_envelope(envelope, expected_session="neo_session_protocol")
+
+
 def test_a_stage_that_does_not_accept_forwarded_context_is_blocked():
     graph = NeoOrchestration()
     envelope = ReviewEnvelope.from_forwarded_message(envelope_message())
@@ -225,8 +234,15 @@ def test_a_stage_that_does_not_accept_forwarded_context_is_blocked():
 def test_jones_requires_human_approval_and_provenance():
     graph = NeoOrchestration()
     envelope = ReviewEnvelope("handoff-test", "Morpheus", "safe feedback", (), "now", (), False)
-    with pytest.raises(NeoGraphError, match="Agent Jones blocked"):
+    with pytest.raises(NeoGraphError, match="Agent Smith blocked"):  # no provenance: Smith stops it first
         graph.accept_review_envelope(envelope)
+
+    # Provenance in order, approval missing: Smith passes it, and Jones's own check must block it.
+    graph = NeoOrchestration()
+    unapproved = ReviewEnvelope("handoff-test", "Morpheus", "safe feedback", (), "now",
+                                ("session:neo_session_protocol", "source:ChatView-explicit-forward"), False)
+    with pytest.raises(NeoGraphError, match="Agent Jones blocked"):
+        graph.accept_review_envelope(unapproved)
 
 
 def test_graph_rejects_unknown_roles_and_cycles():
