@@ -448,6 +448,16 @@ struct NeoWorkflowStateTests {
         #expect(state.workflowLabel("closed") == "closed")
     }
 
+    @Test func thePlanOnlyFlagDecodes() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let state = try decoder.decode(NeoOrchestrationState.self, from: Data("""
+        {"dispatch_policy":"sequential","human_approval_required":true,"mandate":"safe","agents":[],"tasks":[],"events":[],
+         "plan_only":true}
+        """.utf8))
+        #expect(state.planOnly == true)
+    }
+
     @Test func aStateWithoutAWorkflowStillDecodes() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

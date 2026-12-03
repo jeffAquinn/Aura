@@ -50,6 +50,7 @@ def test_git_history_is_never_copied_into_a_workspace(tmp_path):
         assert not any(".git" in path.parts for path in [*files, *folders])
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_allowed_neo_changes_become_one_commit_and_denied_ones_dont(settings):
     project = settings.project_sandbox_dir
     project.mkdir(parents=True)

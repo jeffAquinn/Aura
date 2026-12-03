@@ -615,7 +615,7 @@ public struct HOLTerminalView: View {
                     }
                     if let workflow = neo.workflow {
                         Divider().overlay(.white.opacity(0.15))
-                        NeoWorkflowPanel(workflow: workflow, label: neo.workflowLabel)
+                        NeoWorkflowPanel(workflow: workflow, label: neo.workflowLabel, planOnly: neo.planOnly)
                     }
                     ForEach(neo.agents) { agent in
                         MatrixAgentCard(agent: agent,
@@ -1283,6 +1283,7 @@ enum HOLTerminalReadiness: Equatable {
 struct NeoWorkflowPanel: View {
     let workflow: NeoWorkflowState
     let label: (String) -> String
+    var planOnly: Bool? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -1292,6 +1293,12 @@ struct NeoWorkflowPanel: View {
                 Text(label(workflow.stage).uppercased())
                     .font(.caption2.weight(.bold).monospaced())
                     .foregroundStyle(MatrixTerminalTheme.brightGreen)
+            }
+            if let planOnly {
+                Label(planOnly ? "Plan-only: Neo's next turn can't change files" : "Edits allowed: Check first or Implement",
+                      systemImage: planOnly ? "lock.fill" : "pencil")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(planOnly ? MatrixTerminalTheme.amber : MatrixTerminalTheme.brightGreen)
             }
             if workflow.tickets.isEmpty {
                 Text("No tickets yet. Tickets are planned in the Plan stage.")

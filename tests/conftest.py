@@ -155,3 +155,14 @@ def make_aura(
 
 def tool_turn(*calls: dict) -> AIMessage:
     return AIMessage(content="", tool_calls=list(calls))
+
+
+@pytest.fixture
+def editing_turns(monkeypatch):
+    """Treat every Neo turn as one in Implement, with the workspace writable (W5).
+
+    For tests about something other than the loop (the approval flow, kept changes, staged sources,
+    the crew), which predate plan-only turns. The plan-only rule itself is tested without this."""
+    from aura.hol_agent import HolAgent
+
+    monkeypatch.setattr(HolAgent, "_plan_only", staticmethod(lambda session: (False, "")))

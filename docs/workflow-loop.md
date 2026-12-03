@@ -94,3 +94,21 @@ evidence that allowed each move. Only the moves the contract permits are accepte
     pass, but that explanation isn't checked. What is enforced is the server's run after the turn.
 
 Design and Aura's review: `Aura/docs/specs/w4-verify-gate-design.md` in Aura_Vault.
+
+## Plan-only turns (W5)
+
+Neo changes files only while the ticket at the head of the queue is in Check first or Implement, the
+stages whose `edits` flag is set in `WORKFLOW_STAGES`. Every other Neo turn is plan-only:
+
+- ordinary chat with no ticket;
+- Intake, Explore and Plan;
+- a ticket in Verify, Review or `blocked`.
+
+On a plan-only turn, Neo's container mounts `/work` read-only. The kernel refuses every write,
+whether from Claude Code's tools, the shell, a crew subagent, or Codex. Neo's prompt and the terminal
+say the turn is plan-only and why. The HOL panel shows "Plan-only" or "Edits allowed", and Neo_Logs
+records `plan_only` on each turn. To change files, forward Trinity's handoff: it opens a ticket.
+
+Claude Code's `--permission-mode plan` is not used. The read-only mount already enforces the rule
+for every tool, and plan mode's handling of read-only shell commands in a headless run is
+unverified.

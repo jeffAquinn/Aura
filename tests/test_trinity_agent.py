@@ -36,6 +36,7 @@ def live_neo(settings):
     return developer, hol_agent, audit
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_trinity_reads_neos_workspace_read_only_and_answers_while_neo_is_busy(settings):
     developer, hol_agent, audit = live_neo(settings)
     session = hol_agent.sessions["terminal"]

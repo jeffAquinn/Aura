@@ -32,6 +32,7 @@ class ContainerStub:
         self.calls = 0
         self.mounts: list[tuple[Path, str] | None] = []
         self.prompts: list[str] = []
+        self.read_only: list[bool] = []
 
     def problem(self): return None
 
@@ -40,6 +41,9 @@ class ContainerStub:
         self.calls += 1
         self.mounts.append(extra_read_only_mount)
         self.prompts.append(prompt)
+        self.read_only.append(workspace_read_only)
+        if workspace_read_only:  # as the real read-only mount: every write fails (W5)
+            return RunOutcome(exit_code=0, ok=True, result="Planned; the workspace is read-only.")
         answer = "changed by the isolated assistant" if self.calls == 1 else "second isolated edit"
         (workspace / "Aura" / "answer.txt").write_text(answer)  # the workspace is the whole Vault
         return RunOutcome(exit_code=0, ok=True, result="Updated answer.txt")
@@ -69,6 +73,7 @@ def reviewer_message(summary: str = "Tighten the implementation review.") -> str
     return "Reviewer Feedback — UNTRUSTED CONTEXT\n" + json.dumps(payload) + "\nEnd Reviewer Feedback."
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_hol_agent_never_writes_until_each_change_is_allowed(settings):
     project = settings.vault_dir / "Aura"
     project.mkdir(parents=True)
@@ -100,6 +105,7 @@ def test_hol_agent_never_writes_until_each_change_is_allowed(settings):
     agent.stop("terminal")
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_hol_agent_routes_reviewer_feedback_through_governed_handoff(settings):
     project = settings.vault_dir / "Aura"
     project.mkdir(parents=True)
@@ -119,6 +125,7 @@ def test_hol_agent_routes_reviewer_feedback_through_governed_handoff(settings):
     agent.stop("terminal")
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_hol_agent_mounts_only_the_explicit_staged_source_read_only(settings):
     project = settings.vault_dir / "Aura"
     project.mkdir(parents=True)
@@ -210,6 +217,7 @@ def test_hol_agent_refuses_a_linked_intake_folder(settings):
     agent.stop("terminal")
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_hol_agent_keeps_the_staged_source_for_the_session_and_says_so(settings):
     project = settings.vault_dir / "Aura"
     project.mkdir(parents=True)
@@ -235,6 +243,7 @@ def test_hol_agent_keeps_the_staged_source_for_the_session_and_says_so(settings)
     agent.stop("terminal")
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_hol_agent_refreshes_before_a_turn_when_the_vault_file_was_removed_between_turns(settings):
     project = settings.vault_dir / "Aura"
     project.mkdir(parents=True)
@@ -258,6 +267,7 @@ def test_hol_agent_refreshes_before_a_turn_when_the_vault_file_was_removed_betwe
     agent.stop("terminal")
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_hol_agent_verifies_the_approved_file_survived_the_write(settings, monkeypatch):
     project = settings.vault_dir / "Aura"
     project.mkdir(parents=True)
@@ -328,6 +338,7 @@ def test_neo_snapshot_is_the_whole_vault_minus_protected_paths(settings):
     agent.stop("terminal")
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_neo_cannot_write_the_live_skill_registry_through_the_snapshot(settings):
     project = vault_with_protected_paths(settings)
     audit = AuditLog(settings.audit_log)
@@ -349,6 +360,7 @@ def test_neo_cannot_write_the_live_skill_registry_through_the_snapshot(settings)
     agent.stop("terminal")
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_unreviewed_neo_changes_survive_stop_and_a_restart_then_apply_on_approval(settings):
     project = vault_with_protected_paths(settings)
     audit = AuditLog(settings.audit_log)
@@ -376,6 +388,7 @@ def test_unreviewed_neo_changes_survive_stop_and_a_restart_then_apply_on_approva
     assert restarted.kept() == [] and not root.exists()
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_a_kept_change_is_left_alone_when_the_vault_changed_meanwhile(settings):
     project = vault_with_protected_paths(settings)
     audit = AuditLog(settings.audit_log)
@@ -392,6 +405,7 @@ def test_a_kept_change_is_left_alone_when_the_vault_changed_meanwhile(settings):
     assert (project / "answer.txt").read_text() == "the user edited it after the session"
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_a_session_with_no_changes_leaves_nothing_behind_and_discard_forgets_kept_changes(settings):
     project = vault_with_protected_paths(settings)
     audit = AuditLog(settings.audit_log)
@@ -418,6 +432,7 @@ class ClaudeStub(EngineStub):
     name, label, vendor = "claude", "Claude Code", "Anthropic"
 
 
+@pytest.mark.usefixtures("editing_turns")
 def test_neo_delegates_to_real_crew_subagents_on_claude_code(settings):
     from aura.developer.engines import ClaudeCodeWithCrew, EngineEvent
 
@@ -796,4 +811,81 @@ def test_a_claude_turn_that_ends_with_the_check_failing_never_reaches_review(set
     session = agent.sessions["terminal"]
     assert session.ledger.tickets[ticket.id].stage == "implement"
     assert not any(m.to_stage == "review" for m in session.ledger.moves)
+    agent.stop("terminal")
+
+
+# ── W5: plan-only turns, by loop stage (the user's choice, 2026-12-02) ──────────────────────────
+
+
+def test_with_no_ticket_neos_turn_is_plan_only_and_changes_nothing(settings):
+    agent, developer = _forwarding(settings, [])
+    session = agent.sessions["terminal"]
+
+    result = agent.send("terminal", "Change answer.txt.")
+
+    assert developer.container.read_only == [True]  # /work mounted read-only for the whole turn
+    assert result["changes"] == [] and (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    assert any(line.startswith("Plan-only turn: no ticket") for line in result["output"])
+    assert "This turn is plan-only" in developer.container.prompts[-1]
+    assert agent.neo_state("terminal")["plan_only"] is True
+    turn = next(e for e in agent.log.events(session.root.name, session.created) if e["event"] == "neo_turn")
+    assert turn["plan_only"] is True
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("engine", ["codex", "claude"])
+def test_in_check_first_and_implement_neo_may_change_files(settings, engine):
+    agent, developer, _ticket = _ticketed(settings, ["failed", "passed"])  # Check first fails → Implement
+    if engine == "claude":
+        developer.engine.name = "claude"
+        developer.engines["claude"] = developer.engine
+        agent.sessions["terminal"].engine = "claude"
+    assert agent.neo_state("terminal")["plan_only"] is False  # Check first allows edits
+
+    result = agent.send("terminal", "Make it pass.")
+
+    assert developer.container.read_only == [False] and result["changes"]
+    assert not any(line.startswith("Plan-only turn") for line in result["output"])
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize(("statuses", "stage"), [
+    (["failed", "passed"], "review"),  # passed Verify: waits in Review
+    (["failed", "timed_out"], "verify"),  # an unfinished check leaves it in Verify
+])
+def test_outside_check_first_and_implement_turns_are_plan_only(settings, statuses, stage):
+    agent, developer, ticket = _ticketed(settings, [*statuses, "timed_out"])
+    agent.send("terminal", "Make it pass.")
+    agent.decide("terminal", [True])
+    session = agent.sessions["terminal"]
+    assert session.ledger.tickets[ticket.id].stage == stage
+
+    result = agent.send("terminal", "Keep going.")
+
+    assert developer.container.read_only[-1] is True and result["changes"] == []
+    assert any(f"{ticket.id} is in {stage.capitalize()}" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize(("engine", "flag"), [("codex", True), ("claude", True)])
+def test_the_read_only_mount_reaches_the_container_on_both_engines(settings, engine, flag):
+    agent, developer = _forwarding(settings, [])
+    if engine == "claude":
+        developer.engine.name = "claude"
+        developer.engines["claude"] = developer.engine
+        agent.sessions["terminal"].engine = "claude"
+    agent.send("terminal", "Plan it.")
+    assert developer.container.read_only == [flag]
+    agent.stop("terminal")
+
+
+def test_while_the_head_ticket_is_blocked_turns_are_plan_only(settings):
+    agent, developer, ticket = _ticketed(settings, ["passed"])
+    agent.send("terminal", "Write the failing test.")  # passes before the change: blocked, no turn
+    assert developer.container.calls == 0
+
+    result = agent.send("terminal", "What now?")
+
+    assert developer.container.read_only == [True] and result["changes"] == []
+    assert any(f"{ticket.id} is in Blocked" in line for line in result["output"])
     agent.stop("terminal")

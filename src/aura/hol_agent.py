@@ -31,7 +31,7 @@ from aura.masking import Masker, PATTERNS_ONLY
 from aura.neo_log import ENGINES, NeoLog
 from aura.neo_workflow import TERMINAL, Ticket, WorkflowError, WorkflowLedger, stage_labels, workspace_snapshot
 from aura.vault_git import VaultRepo
-from aura.neo_agents import (CREW, HOL_DIVER_LEAD, VERDICT, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
+from aura.neo_agents import (CREW, HOL_DIVER_LEAD, WORKFLOW_STAGES, VERDICT, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
                              SHARED_MANDATE, crew_agents, crew_skill_files, crew_slug, stage_names,
                              workflow_brief)
 from aura.tools.vault import Vault, VaultError
@@ -40,6 +40,7 @@ MAX_FILES = 10_000
 MAX_BYTES = 512 * 1024 * 1024
 MAX_TRANSCRIPT = 24_000
 MAX_MESSAGE = 8_000
+EDIT_STAGES = frozenset(stage.key for stage in WORKFLOW_STAGES if stage.edits)  # Check first, Implement (W5)
 HANDOFF_FIELDS = frozenset({"goal", "scope", "non-goals", "acceptance", "check", "crew"})  # Trinity's handoff lines
 SESSIONS_FOLDER = "hol-sessions"  # under Aura's data folder; one folder per Neo session
 RECORD = "session.json"
@@ -170,10 +171,10 @@ class HolAgent:
                     opened = self._open_handoff_ticket(session, envelope.feedback_summary)
             if opened:
                 session.transcript.append(("Aura", opened[0]))
-            opened += self._check_ticket(session, changed=False, before_turn=True)  # Neo reads it in its prompt
             head = self._active_ticket(session)
-            if head is not None and head.stage == "blocked" and session.ledger is not None and any(
-                    m.subject == head.id and m.to_stage == "blocked" for m in session.ledger.moves[-1:]):
+            was = head.stage if head is not None else ""
+            opened += self._check_ticket(session, changed=False, before_turn=True)  # Neo reads it in its prompt
+            if head is not None and was == "check_first" and head.stage == "blocked":
                 # The check passed before any change (finding 1): the user decides, Neo doesn't start.
                 session.neo.complete(neo_task, "not started: the agreed check passes before the change")
                 self.log.record(session.root.name, session.created, "neo_turn_skipped", message=message,
@@ -211,6 +212,14 @@ class HolAgent:
             intake_mount = None
             if session.staged_source is not None:
                 intake_mount = (session.staged_source, "/neo-intake/source")
+            # W5: Neo changes files only while the head ticket is in a stage that allows edits
+            # (Check first, Implement). Every other turn runs with /work mounted read-only, which
+            # refuses writes from every tool, the shell and the crew alike (A1).
+            plan_only, why = self._plan_only(session)
+            if plan_only:
+                session.transcript.append(("Aura", (f"This turn is plan-only: {why} The workspace is mounted "
+                                                    "read-only, so any write fails. Investigate, plan, and say "
+                                                    "what should change.")))
             task = self._turn_prompt(session, message, intake_mount is not None)
             # Neo is the development lead, but the HOL Terminal remains the only governed seam
             # into Claude Code/Codex.  Keep this runtime check beside the actual engine call so a
@@ -227,6 +236,7 @@ class HolAgent:
                                             verify=remind)  # the Stop-hook reminder (W4c)
             outcome = self.developer.container.run(runner, session.work, self._run_dir(session), task, 0.0,
                                                    self.developer.timeout, on_event, session.stop,
+                                                   workspace_read_only=plan_only,
                                                    extra_read_only_mount=intake_mount)
             if outcome.stopped or session.stop.is_set():
                 session.neo.stop_active("the human stopped the Developer turn")
@@ -249,9 +259,11 @@ class HolAgent:
                               characters=len(message), changes=len(session.pending))
             self.log.record(session.root.name, session.created, "neo_turn", engine=engine.name,
                             message=message, handoff=self._forwarded_handoff(session) if reviewer else "",
-                            answer=answer, crew=crew, verdicts=verdicts,
+                            answer=answer, crew=crew, verdicts=verdicts, plan_only=plan_only,
                             changes=[change.headline() for change in session.pending])
             output = [*opened, *crew, f"{engine.label}: {answer}", *checked]
+            if plan_only:
+                output.insert(len(opened), f"Plan-only turn: {why} The workspace was read-only.")
             if session.pending and engine.name == "claude":
                 missing = session.neo.missing_reviews(crew_start)
                 if missing:
@@ -297,6 +309,17 @@ class HolAgent:
         if session.ledger is None or session.ledger.stage != "tickets":
             return None
         return next((ticket for ticket in session.ledger.tickets.values() if ticket.stage not in TERMINAL), None)
+
+    @staticmethod
+    def _plan_only(session: AgentSession) -> tuple[bool, str]:
+        """Whether this turn must be plan-only (W5, the user's choice: by loop stage), and why."""
+        head = HolAgent._active_ticket(session)
+        if head is not None and head.stage in EDIT_STAGES:
+            return False, ""
+        if head is None:
+            return True, "no ticket is in Check first or Implement. Forward a handoff to change files."
+        label = session.ledger.stage_label(head.stage) if session.ledger is not None else head.stage
+        return True, f"{head.id} is in {label}, and files change only in Check first or Implement."
 
     def _open_handoff_ticket(self, session: AgentSession, handoff: str) -> list[str]:
         """The user forwarded Trinity's handoff (W4b): its Goal, Scope and Check: lines open a ticket."""
@@ -380,6 +403,7 @@ class HolAgent:
         state = session.neo.state()
         if session.ledger is not None:
             state["workflow"] = session.ledger.state()  # the same record that is saved (A2)
+            state["plan_only"] = self._plan_only(session)[0]  # W5: the next turn's workspace is read-only
             # Display names from WORKFLOW_STAGES (W3), as pairs: the app's snake-case decoder would
             # rename dictionary keys such as check_first.
             state["workflow_labels"] = [{"key": key, "name": name} for key, name in stage_labels().items()]

@@ -339,6 +339,8 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     public var workflow: NeoWorkflowState? = nil
     /// Stage display names generated from WORKFLOW_STAGES on the server.
     public var workflowLabels: [NeoWorkflowLabel]? = nil
+    /// W5: the next Neo turn runs with the workspace read-only (no ticket in Check first or Implement).
+    public var planOnly: Bool? = nil
 
     public func workflowLabel(_ key: String) -> String {
         workflowLabels?.first { $0.key == key }?.name ?? key
