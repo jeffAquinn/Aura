@@ -56,12 +56,12 @@ SAFE_REPLACEMENTS = (
     (re.compile(r"[“”]"), '"'),
     (re.compile(r"[‘’]"), "'"),
     (re.compile(r"\bin order to\b", re.I), "to"),
-    (re.compile(r"\bit is important to note that\s*", re.I), ""),
+    # A removed phrase hands its capital to the next word ("It is important to note that the" -> "The").
+    (re.compile(r"\bit is important to note that\s*(\S)", re.I), r"\1"),
     (re.compile(r"\bserves as\b", re.I), "is"),
     (re.compile(r"\bstands as\b", re.I), "is"),
     (re.compile(r"\butilize\b", re.I), "use"),
-    (re.compile(r"\bleverage\b", re.I), "use"),
-)
+)  # "leverage" isn't here: as a noun it must stay, and only a person can tell (it is still flagged, R31)
 
 
 def _snippet(text: str, start: int, end: int) -> str:
@@ -103,9 +103,18 @@ def mechanically_rewrite(text: str) -> tuple[str, int]:
     revised = text
     changes = 0
     for pattern, replacement in SAFE_REPLACEMENTS:
-        revised, count = pattern.subn(replacement, revised)
+        revised, count = pattern.subn(lambda match, new=replacement: _same_case(match, new), revised)
         changes += count
     return revised, changes
+
+
+def _same_case(match: re.Match, replacement: str) -> str:
+    """The replacement in the matched text's case (W7, Aura's reproduction: "Utilize the tool."
+    became "use the tool."). A replacement of \\1 keeps the captured character after a removed phrase."""
+    new = match.expand(replacement)
+    if match.group(0)[:1].isupper() and new[:1].islower():
+        return new[:1].upper() + new[1:]
+    return new
 
 
 def _review(text: str) -> str:

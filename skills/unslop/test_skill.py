@@ -13,7 +13,7 @@ def test_review_reports_stable_rule_identifiers():
 def test_rewrite_makes_only_mechanical_changes():
     source = "In order to utilize it, this serves as “proof.”"
     output = run({"text": source, "mode": "rewrite"})
-    assert "to use it, this is \"proof.\"" in output
+    assert "To use it, this is \"proof.\"" in output  # the sentence keeps its capital (W7)
     assert "Applied 5 mechanical edit(s)." in output
 
 
@@ -45,3 +45,19 @@ def test_input_limit_and_no_hidden_io_helpers():
         assert str(MAX_TEXT_CHARS) in str(error)
     revised, count = mechanically_rewrite("Plain text.")
     assert revised == "Plain text." and count == 0
+
+
+def test_a_replacement_keeps_the_case_of_what_it_replaces():
+    """W7, Aura's reproduction: "Utilize the tool." became "use the tool."."""
+    assert mechanically_rewrite("Utilize the tool.")[0] == "Use the tool."
+    assert mechanically_rewrite("We utilize it. In order to win, serve.")[0] == "We use it. To win, serve."
+
+
+def test_a_removed_phrase_hands_its_capital_to_the_next_word_and_nothing_else_changes_case():
+    revised, _ = mechanically_rewrite("It is important to note that the cache is cold. e.g. iPhone stays.")
+    assert revised == "The cache is cold. e.g. iPhone stays."
+
+
+def test_leverage_is_flagged_but_never_rewritten():
+    revised, count = mechanically_rewrite("Our leverage is small, so we leverage the cache.")
+    assert revised == "Our leverage is small, so we leverage the cache." and count == 0

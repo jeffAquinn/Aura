@@ -3,6 +3,7 @@
 import re
 
 MAX_TICKETS = 10
+MARKER = re.compile(r"^(?:[-•*]\s*|\d{1,3}[.)]\s+)")
 
 
 def clean(value: object) -> str:
@@ -10,7 +11,9 @@ def clean(value: object) -> str:
 
 
 def items(plan: str) -> list[str]:
-    raw = [clean(p).lstrip("-•0123456789. ") for p in re.split(r"\n+|;", plan)]
+    # Only a list marker ("- ", "• ", "3. ", "2) ") is removed; digits that belong to the item stay
+    # (W7, Aura's reproduction: "404 response" became "response").
+    raw = [MARKER.sub("", clean(p)) for p in re.split(r"\n+|;", plan)]
     return [p for p in raw if p][:MAX_TICKETS]
 
 

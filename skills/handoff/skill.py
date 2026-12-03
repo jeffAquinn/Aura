@@ -3,11 +3,15 @@
 import re
 
 SECRET = re.compile(r"(?i)(sk-[a-z0-9_-]{8,}|(?:api[_ -]?key|token|password)\s*[:=]\s*)[^\s,;]+")
+# Token shapes that carry no "key=" label (W7, Aura's reproduction: a GitHub-style token passed through).
+TOKEN = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}"
+                   r"|tvly-[A-Za-z0-9_-]{10,}|AKIA[0-9A-Z]{16}|glpat-[A-Za-z0-9_-]{20,})"
+                   r"|(?i:\bbearer\s+)[A-Za-z0-9._~+/=-]{16,}")
 MAX = 6_000
 
 
 def clean(text: str) -> str:
-    text = SECRET.sub("[redacted]", str(text or ""))
+    text = TOKEN.sub("[redacted]", SECRET.sub("[redacted]", str(text or "")))
     return re.sub(r"\s+", " ", text).strip()[:MAX]
 
 
