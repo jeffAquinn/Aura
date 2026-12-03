@@ -299,6 +299,13 @@ struct ChatAppearanceSettings: View {
         BubbleColorRow(title: "Aura's text color", hex: $auraText)
         BubbleColorRow(title: "Neo's bubbles", hex: $neoLeadBubble)
         BubbleColorRow(title: "Neo's text color", hex: $neoLeadText)
+        if !neoLeadText.isEmpty {
+            HStack {
+                Spacer()
+                Button("Automatic text color") { neoLeadText = "" }
+                    .help("Black or white, whichever reads on Neo's bubble")
+            }
+        }
         LabeledContent("Neo's bubble transparency") {
             HStack {
                 Slider(value: $neoLeadTransparency, in: 0...1, step: 0.05)

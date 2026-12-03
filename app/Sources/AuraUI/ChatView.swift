@@ -915,7 +915,7 @@ struct ItemView: View {
                 }
             }
         case .aura where item.speaker == "neo":
-            NeoMessageCard(text: item.text, lead: store.holNeo?.lead)  // Neo's own card, not Trinity's
+            NeoMessageCard(text: item.text, lead: item.lead)  // Neo's own card, as he wrote this reply
         case .aura:
             AuraMessage(item: item, store: store, avatar: avatar, vaultRoot: vaultRoot)
             if store.holSessionActive, let handoff = NeoHandoff.extract(from: item.text) {

@@ -985,13 +985,14 @@ class HolAgent:
             f"May edit the workspace copy ({head.id if head else 'ticket'} in "
             f"{session.ledger.stage_label(head.stage) if head and session.ledger else 'an edit stage'})",
             "Nothing reaches the Vault without your Allow",
-            "Network: " + (", ".join(engine.hosts) if engine is not None else "none") + " only",
+            "Network: " + (", ".join(engine.hosts) + " only" if engine is not None and engine.hosts else "none"),
         ]
-        if session.engine == "claude":
-            permissions.append("May ask Agent Smith, Agent Jones and Agent Brown (read-only reviewers)")
+        if session.engine == "claude":  # only Claude Code runs with the crew (ClaudeCodeWithCrew)
+            permissions.append("May delegate to his crew (" + ", ".join(role.name for role in CREW)
+                               + "), who work with his own tools in the same workspace")
         if session.staged_source is not None:
             permissions.append("Reads the staged source (read-only)")
-        if session.computer.state == "approved":
+        if session.computer.state == "approved" and session.engine == "claude":  # the tools reach Claude Code only
             permissions.append("Computer use: " + ", ".join(app.name or app.bundle_id for app in session.computer.apps))
         else:
             permissions.append("No computer use")

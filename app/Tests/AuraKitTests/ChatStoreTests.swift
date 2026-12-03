@@ -226,6 +226,29 @@ struct ChatStoreTests {
         #expect(FriendlyMessage.describe(error) == error.message)
     }
 
+    /// Code review (2026-12-03): each Neo reply keeps the card it was written under, and streamed
+    /// Aura or Trinity text never merges into Neo's card.
+    @Test func neosRepliesKeepTheirCardAndStayApart() async {
+        let fake = FakeTransport(chat: [[.text("Trinity here."), .done]])
+        let s = store(fake)
+        let card = NeoLeadCard(engine: "Codex", model: "", permissions: ["Read-only workspace (plan-only)"])
+        var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                          budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        state.lead = card
+        s.onDeveloperMessage = { _, _ in HOLMessageResult(output: ["Neo: Hello."], changes: [], neo: state) }
+        s.developer = "codex"
+        #expect(s.send("Hi Neo"))
+        await s.turnTask?.value
+        let neo = s.items.last { $0.speaker == "neo" }
+        #expect(neo?.lead == card)
+
+        s.developer = nil
+        #expect(s.send("Hi Aura"))
+        await s.turnTask?.value
+        #expect(s.items.last?.text == "Trinity here." && s.items.last?.speaker == nil)
+        #expect(s.items.first { $0.speaker == "neo" }?.text == "Hello.")
+    }
+
     @Test func persistentDeveloperChangesUseTheChatApprovalCallback() async {
         let s = store(FakeTransport())
         let change = HOLChange(path: "Notes.md", kind: "modify", description: "Notes.md (+1 −0)", added: 1, removed: 0)

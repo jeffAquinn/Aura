@@ -891,7 +891,30 @@ def test_neos_card_shows_his_model_and_this_sessions_permissions(settings):
     session.computer.move("approved", [GrantedApp("com.apple.finder", "Finder")])
     lead = agent.neo_state("terminal")["lead"]
     assert lead["model"] == "gpt-6-codex"
-    assert any("Computer use: Finder" in p for p in lead["permissions"])
+    assert "No computer use" in lead["permissions"]  # approved, but Codex turns never get the tools
+    agent.stop("terminal")
+
+
+def test_neos_card_states_his_crews_real_reach_and_computer_use_only_on_claude_code(settings):
+    """Code review (2026-12-03): on Claude Code the whole crew can be delegated to, with Neo's own
+    tools; computer use reaches only Claude Code turns."""
+    from aura.developer.computer import GrantedApp
+    from aura.neo_agents import CREW
+
+    agent, developer = _forwarding(settings, [])
+    session = agent.sessions["terminal"]
+    session.computer.move("requested")
+    session.computer.move("approved", [GrantedApp("com.apple.finder", "Finder")])
+    codex = agent.neo_state("terminal")["lead"]["permissions"]
+    assert not any(p.startswith("Computer use:") for p in codex)  # Codex turns never get the tools
+    assert not any("crew" in p.lower() for p in codex)
+
+    session.engine = "claude"
+    developer.engines["claude"] = developer.engine
+    claude = agent.neo_state("terminal")["lead"]["permissions"]
+    crew = next(p for p in claude if "crew" in p.lower())
+    assert all(role.name in crew for role in CREW) and "his own tools" in crew
+    assert "Computer use: Finder" in claude
     agent.stop("terminal")
 
 

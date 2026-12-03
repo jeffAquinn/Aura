@@ -1189,10 +1189,10 @@ public final class HOLStore {
         defer { busy = false }
         do {
             let result = try await transport.holdHOLChanges(terminal.id)
+            publishNeo(result.neo ?? neo)
             appendOutput(result.output, mirrorToChat: true)
             pendingChanges = result.changes
             changesHeld = true
-            publishNeo(result.neo ?? neo)
             shipRefusal = nil
             lastError = nil
         } catch {
@@ -1210,9 +1210,9 @@ public final class HOLStore {
         defer { busy = false }
         do {
             let result = try await transport.decideHOLChanges(terminal.id, allowed: allowed, override: override)
+            publishNeo(result.neo ?? neo)
             appendOutput(result.output, mirrorToChat: mirrorToChat)
             pendingChanges = result.changes
-            publishNeo(result.neo ?? neo)
             shipRefusal = nil
             lastError = nil
             return result
