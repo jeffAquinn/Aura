@@ -370,8 +370,9 @@ WORKFLOW_STAGES: tuple[WorkflowStage, ...] = (
                   "Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review.",
                   "Trinity", REVIEW_CHAIN, ("diff_scope_review", "spec_review", "security_controls"), "verify", per_slice=True),
     WorkflowStage(7, "ship", "Ship", "Land the change safely.",
-                  "The user allowed or denied each file; allowed changes are committed; pushing waits for the "
-                  "user's press.", USER, ("Dozer",), ("release_notes",), "gate"),
+                  "Allow commits only the reviewed revision, unless the user gives a reason to ship it unreviewed; "
+                  "Push runs Dozer's pre-push checks and waits for the user's press.", USER, ("Dozer",),
+                  ("release_notes",), "gate"),
     WorkflowStage(8, "learn", "Learn", "Leave the next session better than this one.",
                   "A handoff is written, and a retro if the session struggled.",
                   "Trinity", ("Dozer",), ("handoff", "retro", "unslop"), "handoff"),

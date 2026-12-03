@@ -29,7 +29,7 @@ agents (anthropic.com/engineering/building-effective-agents), and Claude Code co
 | 4 | Implement (per slice) | One vertical slice. | Only files in the slice's scope changed. | Neo | — | `fullstack_implementer` |
 | 5 | Verify (per slice) | Prove the slice works. | The check passes; the command and its output are recorded. | Neo | Tank, Dozer | `vault_integrity`, `model_context_guard` |
 | 6 | Review (per slice) | Fresh eyes on the diff against the spec. | Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review. | Trinity | Agent Smith, Agent Jones, Agent Brown | `diff_scope_review`, `spec_review`, `security_controls` |
-| 7 | Ship | Land the change safely. | The user allowed or denied each file; allowed changes are committed; pushing waits for the user's press. | User | Dozer | `release_notes` |
+| 7 | Ship | Land the change safely. | Allow commits only the reviewed revision, unless the user gives a reason to ship it unreviewed; Push runs Dozer's pre-push checks and waits for the user's press. | User | Dozer | `release_notes` |
 | 8 | Learn | Leave the next session better than this one. | A handoff is written, and a retro if the session struggled. | Trinity | Dozer | `handoff`, `retro`, `unslop` |
 <!-- workflow:end -->
 
@@ -42,8 +42,12 @@ agents (anthropic.com/engineering/building-effective-agents), and Claude Code co
   Implement). Every change still reaches the Vault only after the user's per-file decision.
 - **Review.** Agent Smith, Agent Jones and Agent Brown review from fresh context with read-only tools,
   against the spec. Outside review they keep their full tools.
-- **Ship.** The user decides each file. Allowed changes are committed to `Aura_Vault/Aura`'s history;
-  a push to the user's GitHub repository happens only on their press.
+- **Ship.** The user decides each file. Allow commits to `Aura_Vault/Aura`'s history only the
+  revision that passed Review, all of its files. Anything else needs the user's reason and is recorded
+  as unreviewed. Deny is never gated. A push to the user's GitHub repository happens only on their
+  press, after Dozer's pre-push checks. A commit that isn't reviewed, has no Ship record, needs
+  Aura's architect review or wasn't checked by `security_controls` is pushed only when the user
+  confirms it. See `Aura/docs/specs/w8b-ship-gate-design.md` in the Vault.
 - **Stopping.** Aura, as the Oracle, can stop the loop at any gate when the user's intent is unclear.
 
 ## The record

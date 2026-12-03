@@ -16,7 +16,7 @@ Every HOL session follows the loop in [workflow-loop.md](workflow-loop.md): Neo 
 | 4 Implement (per slice) | Neo | — | `fullstack_implementer` | Only files in the slice's scope changed. |
 | 5 Verify (per slice) | Neo | Tank, Dozer | `vault_integrity`, `model_context_guard` | The check passes; the command and its output are recorded. |
 | 6 Review (per slice) | Trinity | Agent Smith, Agent Jones, Agent Brown | `diff_scope_review`, `spec_review`, `security_controls` | Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review. |
-| 7 Ship | User | Dozer | `release_notes` | The user allowed or denied each file; allowed changes are committed; pushing waits for the user's press. |
+| 7 Ship | User | Dozer | `release_notes` | Allow commits only the reviewed revision, unless the user gives a reason to ship it unreviewed; Push runs Dozer's pre-push checks and waits for the user's press. |
 | 8 Learn | Trinity | Dozer | `handoff`, `retro`, `unslop` | A handoff is written, and a retro if the session struggled. |
 <!-- hol-workflow:end -->
 
