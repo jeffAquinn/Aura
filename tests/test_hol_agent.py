@@ -835,6 +835,27 @@ def test_with_no_ticket_neos_turn_is_plan_only_and_changes_nothing(settings):
     agent.stop("terminal")
 
 
+def test_neos_reply_is_labelled_neo_and_the_plan_only_notice_shows_when_it_changes(settings):
+    """The user (2026-12-03): the HOL Terminal says "Neo:", not the engine's name, and Aura's
+    plan-only notice appears once, then again only when the reason changes. Neo still gets the
+    notice in his prompt on every plan-only turn. Trinity reads Neo's lines labelled "Neo"."""
+    agent, developer = _forwarding(settings, [])
+    session = agent.sessions["terminal"]
+
+    first = agent.send("terminal", "Hello.")
+    second = agent.send("terminal", "Hello again.")
+
+    assert any(line.startswith("Neo: ") for line in first["output"])
+    assert not any(line.startswith("Codex: ") for line in first["output"] + second["output"])
+    assert sum(line.startswith("Plan-only turn") for line in first["output"]) == 1
+    assert not any(line.startswith("Plan-only turn") for line in second["output"])  # unchanged: not repeated
+    assert sum("This turn is plan-only" in prompt for prompt in developer.container.prompts) == 2
+    assert ("Neo", first["output"][-1][len("Neo: "):]) in session.transcript or any(
+        who == "Neo" for who, _ in session.transcript)
+    assert not any(who in ("Codex", "Claude Code") for who, _ in session.transcript)
+    agent.stop("terminal")
+
+
 @pytest.mark.parametrize("engine", ["codex", "claude"])
 def test_in_check_first_and_implement_neo_may_change_files(settings, engine):
     agent, developer, _ticket = _ticketed(settings, ["failed", "passed"])  # Check first fails → Implement

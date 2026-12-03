@@ -1041,10 +1041,10 @@ public final class ChatStore {
     }
 
     private func applyDeveloperResult(_ result: HOLMessageResult, developer: String) {
-        let label = EngineInfo.named(developer)?.label ?? developer
+        // The server labels the lead's reply "Neo: " whichever engine runs him (2026-12-03).
         for line in result.output where !line.isEmpty {
-            if line.hasPrefix("\(label): ") {
-                items.append(Item(role: .aura, text: String(line.dropFirst(label.count + 2)), developer: developer))
+            if line.hasPrefix("Neo: ") {
+                items.append(Item(role: .aura, text: String(line.dropFirst(5)), developer: developer))
             } else {
                 items.append(Item(role: .status, text: line))
             }

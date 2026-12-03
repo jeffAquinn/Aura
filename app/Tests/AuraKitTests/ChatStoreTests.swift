@@ -169,7 +169,7 @@ struct ChatStoreTests {
         var calls: [(String, String)] = []
         s.onDeveloperMessage = { engine, message in
             calls.append((engine, message))
-            return HOLMessageResult(output: ["Codex: \(message) answered"], changes: [])
+            return HOLMessageResult(output: ["Neo: \(message) answered"], changes: [])
         }
         s.developer = "codex"
 
@@ -230,11 +230,11 @@ struct ChatStoreTests {
         let change = HOLChange(path: "Notes.md", kind: "modify", description: "Notes.md (+1 −0)", added: 1, removed: 0)
         var decisions: [[Bool]] = []
         s.onDeveloperMessage = { _, _ in
-            HOLMessageResult(output: ["Codex: changed Notes.md"], changes: [change])
+            HOLMessageResult(output: ["Neo: changed Notes.md"], changes: [change])
         }
         s.onDeveloperDecision = { allowed in
             decisions.append(allowed)
-            return HOLMessageResult(output: ["Codex: review complete"], changes: [])
+            return HOLMessageResult(output: ["Neo: review complete"], changes: [])
         }
         s.developer = "codex"
 

@@ -101,6 +101,7 @@ class AgentSession:
     review_diff: str = ""  # the diff that passed Verify, kept for the review pass and its retries (W6)
     review_cumulative: str = ""  # H4: every change since the last Ship, when tickets are stacked
     review_ticket: str = ""  # the ticket review_diff and review_cumulative belong to
+    plan_notice: str = ""  # the plan-only reason last shown to the user; shown again only when it changes
     staged_source: Path | None = None
     neo: NeoOrchestration = field(default_factory=NeoOrchestration)
     created: str = field(default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds"))
@@ -320,7 +321,9 @@ class HolAgent:
             answer = self.masker.mask(outcome.result if outcome.result not in ("", "done") else (spoken[-1] if spoken else ""))
             answer = answer.strip() or f"{engine.label} completed the turn."
             session.neo.complete(neo_task, f"{engine.label} completed the bounded turn", outcome.cost_usd)
-            session.transcript.extend([("User", message), (engine.label, answer)])
+            # The user (2026-12-03): the lead is Neo whichever engine runs him, in the HOL Terminal and
+            # in the transcript Trinity reads.
+            session.transcript.extend([("User", message), ("Neo", answer)])
             session.pending = vt.collect(self.vault, session.copy, session.work)
             session.held = False  # held files and this turn's changes wait for one decision together
             if session.pending:
@@ -334,13 +337,15 @@ class HolAgent:
                             message=message, handoff=self._forwarded_handoff(session) if reviewer else "",
                             answer=answer, crew=crew, verdicts=verdicts, plan_only=plan_only,
                             changes=[change.headline() for change in session.pending])
-            output = [*opened, *crew, *used, f"{engine.label}: {answer}", *checked]
-            if plan_only:
+            output = [*opened, *crew, *used, f"Neo: {answer}", *checked]
+            # Shown once, then only when the reason changes (Neo still gets it in every prompt).
+            if plan_only and why != session.plan_notice:
                 output.insert(len(opened), f"Plan-only turn: {why} The workspace was read-only.")
+            session.plan_notice = why if plan_only else ""
             if session.pending:
                 output.append(f"{len(session.pending)} file change(s) are waiting for your HOL review.")
             elif status:
-                output.append(f"{engine.label}: {status[-1]}")
+                output.append(f"Neo · {status[-1]}")  # his last step, shown under his reply
             return {"output": output, "changes": [self._change(change) for change in session.pending]}
         except NeoGraphError as error:
             session.neo.stop_active("the Reviewer-to-Lead handoff was blocked")
