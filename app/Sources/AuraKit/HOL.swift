@@ -732,6 +732,13 @@ public final class HOLStore {
         self.securityGovernor = securityGovernor
     }
 
+    /// Phase 5 applies only to a running session with Neo on Claude Code or Codex: the server
+    /// keeps the grant on Neo's session, and a shell-only session has none.
+    public var computerAvailable: Bool { terminal?.running == true && activeEngine != nil }
+    /// Why the last Phase 5 action failed, shown in the Phase 5 section itself (the panel's general
+    /// error line sits below Phase 7, out of sight, which made a refused Request look like a no-op).
+    public private(set) var computerError: String?
+
     /// Phase 5: the user's explicit move of the running session's computer-use grant: "request",
     /// "approve" (with the apps Neo may use), "deny", "revoke" or "reset". The server owns the grant
     /// and checks every action; the local record follows only once the server accepted the move.
@@ -739,6 +746,13 @@ public final class HOLStore {
     public func moveComputer(_ action: String, apps: [HOLComputerGrant.App] = []) async -> Bool {
         guard let transport = transport(), let terminal, terminal.running else {
             lastError = "Launch a Neo session first: Phase 5's grant belongs to a running session."
+            computerError = lastError
+            return false
+        }
+        guard activeEngine != nil else {
+            lastError = "This session runs the shell only, so there is no Neo to grant computer use to. Stop it and "
+                + "launch Neo with Claude Code or Codex as the Developer."
+            computerError = lastError
             return false
         }
         busy = true
@@ -755,9 +769,11 @@ public final class HOLStore {
             default: resetCapability()
             }
             lastError = nil
+            computerError = nil
             return true
         } catch {
             lastError = FriendlyMessage.describe(error)
+            computerError = lastError
             return false
         }
     }
@@ -1236,6 +1252,7 @@ public final class HOLStore {
             pendingChanges = []
             reviewerFeedback = []
             movedComputer = nil  // Phase 5's grant ends with the session
+            computerError = nil
             publishNeo(nil)
             onSessionStateChange(false)
         }

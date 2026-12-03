@@ -757,9 +757,19 @@ public struct HOLTerminalView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let error = store.computerError {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if store.terminal?.running != true {
                     Text("Launch a Neo session first: the grant belongs to a running session.")
                         .font(.caption).foregroundStyle(.secondary)
+                } else if !store.computerAvailable {
+                    Text("This session runs the shell only. Computer use is granted to Neo, so stop it and launch "
+                         + "Neo with Claude Code or Codex as the Developer.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     switch grant.state {
                     case "requested":

@@ -35,8 +35,16 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         starts.append(request)
         if let startError { throw startError }
         return HOLRun(session: name, workingDirectory: "/vault/Aura", model: request.model, effort: request.effort,
-                      prompt: "Review", output: [], engine: "codex",
+                      prompt: "Review", output: [], engine: startEngine,
                       terminal: HOLTerminalState(id: "term-1", running: true, output: [], next: 0))
+    }
+    var startEngine: String? = "codex"
+    var computerMoves: [String] = []
+    var refuseComputer: String?
+    func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant {
+        if let refuseComputer { throw AuraClientError.http(status: 409, message: refuseComputer) }
+        computerMoves.append(action)
+        return HOLComputerGrant(state: action == "request" ? "requested" : "unavailable")
     }
     func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState {
         stopCalls += 1
@@ -332,6 +340,33 @@ struct HOLStoreTests {
         await store.sendMessage("change a")
         await store.holdChanges()
         #expect(store.lastError != nil && !store.holdAvailable && store.hasUndecidedChanges)
+    }
+
+    /// Phase 5 bug (2026-12-03): a shell-only HOL session has no Neo, so the server refuses the
+    /// grant. The app offered "Request computer use" anyway and showed the refusal at the bottom of
+    /// the panel, so the click seemed to do nothing.
+    @Test func computerUseNeedsANeoSessionAndSaysWhyInPhase5() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.startEngine = nil  // started as the shell only
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        #expect(store.terminal?.running == true && !store.computerAvailable)
+        #expect(await store.moveComputer("request") == false)
+        #expect(transport.computerMoves.isEmpty)  // nothing sent: there is no Neo to grant it to
+        #expect(store.computerError?.contains("Claude Code or Codex") == true)
+
+        transport.startEngine = "claude"
+        transport.refuseComputer = "This HOL session has no selected connected assistant."
+        let neo = HOLStore { transport }
+        await neo.refresh()
+        await neo.start(overview().sessions[0])
+        #expect(neo.computerAvailable)
+        #expect(await neo.moveComputer("request") == false)
+        #expect(neo.computerError?.contains("no selected connected assistant") == true)  // shown in Phase 5
+        transport.refuseComputer = nil
+        #expect(await neo.moveComputer("request"))
+        #expect(neo.computerError == nil && neo.computerGrant?.state == "requested")
     }
 
     @Test func cancellingARefusedAllowSendsNothing() async {
