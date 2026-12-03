@@ -1030,12 +1030,6 @@ class NeoOrchestration:
         task.detail = (report or "").strip()[:500] or "report received"
         self._emit("reported", task, task.detail)
 
-    def missing_reviews(self, since: int) -> list[str]:
-        """Review-chain roles with no subagent report among the tasks after index `since`."""
-        reported = {task.assigned_agent for task in self.tasks[since:]
-                    if task.id.startswith("crew-") and task.status in {"completed", "blocked"}}
-        return [name for name in REVIEW_CHAIN if name not in reported]
-
     def review_changes(self, count: int, allowed: int) -> None:
         trinity = self._task("Present pending file changes for human review", "Trinity", prefix="review",
                              dependencies=[self.tasks[-1].id] if self.tasks else None)

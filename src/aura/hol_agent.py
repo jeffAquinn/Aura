@@ -48,6 +48,7 @@ MAX_MESSAGE = 8_000
 EDIT_STAGES = frozenset(stage.key for stage in WORKFLOW_STAGES if stage.edits)  # Check first, Implement (W5)
 HANDOFF_FIELDS = frozenset({"goal", "scope", "non-goals", "acceptance", "check", "crew"})  # Trinity's handoff lines
 SESSIONS_FOLDER = "hol-sessions"  # under Aura's data folder; one folder per Neo session
+WORKFLOWS_FOLDER = "hol-workflows"  # a session's workflow records, kept after its folder is removed (W10 F6)
 RECORD = "session.json"
 # Where the app stages Neo intake (NeoIntake.folderComponent); the only mountable source.
 NEO_INTAKE_FOLDER = "The_Interface_Many/Neo/Incoming"
@@ -216,7 +217,6 @@ class HolAgent:
             spoken: list[str] = []
             crew: list[str] = []  # Neo → crew delegations and their reports, for the terminal
             delegated: dict[str, NeoTask] = {}  # Agent tool call id -> the crew role's task
-            crew_start = len(session.neo.tasks)
             verdicts: dict[str, str] = {}  # this turn's review-chain verdicts, for the log
             used: list[str] = []  # Phase 5: this turn's computer actions, allowed or refused
 
@@ -315,10 +315,6 @@ class HolAgent:
             output = [*opened, *crew, *used, f"{engine.label}: {answer}", *checked]
             if plan_only:
                 output.insert(len(opened), f"Plan-only turn: {why} The workspace was read-only.")
-            if session.pending and engine.name == "claude":
-                missing = session.neo.missing_reviews(crew_start)
-                if missing:
-                    output.append("Review chain incomplete: " + ", ".join(missing) + " did not report on these changes.")
             if session.pending:
                 output.append(f"{len(session.pending)} file change(s) are waiting for your HOL review.")
             elif status:
@@ -377,6 +373,8 @@ class HolAgent:
         first, before anything is written; then the commit, the Ship record, the ledger and the logs."""
         override = self.masker.mask(override)  # it goes into the history, which is pushed to GitHub
         gate = self._ship_gate(ledger, allowed, override)
+        # W10 F6: Deny of every file is recorded, against the revision the user saw (taken before applying)
+        denied = ledger.reviewed_revision() if gate.kind == "none" and ledger is not None and changes else None
         notes = (self._release_notes(ledger, gate, vt.unified(self.vault, copy, work, changes))
                  if gate.kind == "reviewed" else None)
         lines = vt.apply(self.vault, copy, work, changes, allowed)
@@ -390,6 +388,10 @@ class HolAgent:
         commit = self._after_decision(session_id, created, engine, changes, allowed, lines, event,
                                       gate.trailers(), notes)
         if gate.kind == "none":
+            if denied is not None:  # only once the decision has been applied and logged
+                ledger.note(ledger.stage, "decision", "declined" if denied.reviewed else "denied", denied.snapshot,
+                            ("declined the Ship of the reviewed revision" if denied.reviewed else
+                             f"denied every file ({denied.why})") + ": " + ", ".join(c.path for c in changes[:20]))
             return lines
         files = [c.path for c, ok in zip(changes, allowed) if ok]
         reviewed = gate.kind == "reviewed"
@@ -651,15 +653,17 @@ class HolAgent:
         if ticket is None or ledger is None or ticket.stage != "review":
             return []
         try:
-            if ledger.revision_changed(ticket):
+            if blocks := ledger.blocking(ticket):  # first, so the move names the BLOCK even after a Deny (W10 F4)
+                names = ", ".join(block.actor for block in blocks)
+                changed = ledger.revision_changed(ticket)
+                ledger.move(ticket.id, "implement", f"{names}'s BLOCK; "
+                            + ("the workspace changed after Verify" if changed else "the user continued"), USER)
+                line = (f"{ticket.id} goes back to Implement on {names}'s BLOCK. Fix the findings, then Verify "
+                        "and a fresh Review.")
+            elif ledger.revision_changed(ticket):
                 ledger.move(ticket.id, "implement", "the workspace changed after Verify", "Aura")
                 line = (f"{ticket.id} goes back to Implement: the workspace changed after its check passed (some "
                         "files were denied), so that revision is gone. Then Verify and a fresh Review.")
-            elif blocks := ledger.blocking(ticket):
-                names = ", ".join(block.actor for block in blocks)
-                ledger.move(ticket.id, "implement", f"{names}'s BLOCK; the user continued", USER)
-                line = (f"{ticket.id} goes back to Implement on {names}'s BLOCK. Fix the findings, then Verify "
-                        "and a fresh Review.")
             else:
                 return self._review_ticket(session)
         except WorkflowError as error:
@@ -772,7 +776,7 @@ class HolAgent:
         shutil.rmtree(self._run_dir(session), ignore_errors=True)
         kept = bool(vt.collect(self.vault, session.copy, session.work))
         if not kept:
-            shutil.rmtree(session.root, ignore_errors=True)
+            self._remove(session.root)
         self.log.record(session.root.name, session.created, "session_stopped", kept=kept)
         self.log.summarize(session.root.name, session.created)
         self.audit.record("hol_agent_stopped", terminal=terminal_id, engine=session.engine, kept_for_review=kept)
@@ -901,7 +905,7 @@ class HolAgent:
             ledger = self._ledger(root, created, lambda: work) if (root / "workflow.json").is_file() else None
             lines = self._ship(session_id, created, record.get("engine", ""), ledger, copy, work, changes, allowed,
                                override, "kept_decision")
-            shutil.rmtree(root, ignore_errors=True)
+            self._remove(root)
         self.audit.record("hol_agent_kept_changes_decided", session=session_id, allowed=sum(allowed),
                           denied=len(allowed) - sum(allowed))
         return {"output": lines, "changes": []}
@@ -912,8 +916,22 @@ class HolAgent:
             created = self._record(root).get("created", "")
             self.log.record(session_id, created, "kept_discarded")
             self.log.summarize(session_id, created)
-            shutil.rmtree(root, ignore_errors=True)
+            self._remove(root)
         self.audit.record("hol_agent_kept_changes_discarded", session=session_id)
+
+    def _remove(self, root: Path) -> None:
+        """Remove a session's folder, keeping its workflow records (workflow*.json) under
+        WORKFLOWS_FOLDER first, so the ledger outlives the session (W10 F6)."""
+        records = sorted(root.glob("workflow*.json"))
+        try:
+            if records:
+                kept = self.developer.settings.data_dir / WORKFLOWS_FOLDER / root.name
+                kept.mkdir(parents=True, exist_ok=True)
+                for path in records:
+                    shutil.copyfile(path, kept / path.name)
+        except OSError as error:  # best effort: Neo_Logs still has every move; the session still ends
+            self.audit.record("hol_workflow_record_not_kept", session=root.name, error_type=type(error).__name__)
+        shutil.rmtree(root, ignore_errors=True)
 
     def stop_all(self) -> None:
         with self._lock:

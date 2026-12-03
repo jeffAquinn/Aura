@@ -466,7 +466,8 @@ def test_neo_delegates_to_real_crew_subagents_on_claude_code(settings):
     assert "agent-smith (Agent Smith)" in developer.container.prompts[-1]
     assert result["output"][:4] == ["Neo → Agent Smith: Review the diff", "Agent Smith: VERDICT: PASS",
                                     "Neo → Agent Jones: Audit provenance", "Agent Jones: VERDICT: PASS"]
-    assert any("Review chain incomplete: Agent Brown" in line for line in result["output"])
+    # W10 F1: the server's read-only pass is the review; Neo's in-turn crew advice is never counted as one
+    assert not any("Review chain incomplete" in line for line in result["output"])
     assert not any("Smith thinking aloud" in line for line in result["output"])
     state = agent.neo_state("terminal")
     smith = next(row for row in state["review_chain"] if row["reviewer"] == "Agent Smith")
@@ -1013,6 +1014,103 @@ def test_denying_files_after_verify_sends_the_ticket_back_to_implement(settings)
     assert next(m for m in session.ledger.moves if m.from_stage == "review").to_stage == "implement"
     assert len(developer.container.reviews) == 1  # the stale revision was never reviewed again
     agent.stop("terminal")
+
+
+def test_a_block_then_deny_cites_the_block_when_the_ticket_goes_back(settings):
+    """W10 F4: after a BLOCK the user denies the files (the live path); the move back still names the BLOCK."""
+    agent, _developer = _reviewing(settings, ["failed", "passed", "failed"],
+                                   [PASS, "VERDICT: BLOCK\nREADME.md is out of scope."])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = session.ledger.tickets.values()
+    block = next(e for e in session.ledger.evidence if e.kind == "verdict" and e.status == "BLOCK")
+    agent.decide("terminal", [False])
+
+    result = agent.send("terminal", "Fix it.")
+
+    back = next(m for m in session.ledger.moves if m.from_stage == "review" and m.to_stage == "implement")
+    assert "Agent Jones's BLOCK" in back.reason and block.id in back.evidence
+    assert "workspace changed after Verify" in back.reason  # what is known; not which files were denied
+    assert any("Agent Jones's BLOCK" in line for line in result["output"])
+    assert ticket.stage == "implement"
+    agent.stop("terminal")
+
+
+def test_declining_the_ship_of_a_reviewed_revision_is_recorded(settings):
+    """W10 F6: Deny of every file of the reviewed revision is a declined Ship, and the ledger says so."""
+    agent, _developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+
+    agent.decide("terminal", [False])
+
+    note = session.ledger.evidence[-1]
+    assert (note.ticket, note.kind, note.status) == (session.ledger.id, "decision", "declined")
+    assert "Aura/answer.txt" in note.output and session.ledger.stage == "tickets"
+    agent.stop("terminal")
+
+
+def test_a_decided_kept_session_keeps_its_workflow_record(settings):
+    """W10 F6: deciding a kept session removes its folder but keeps its workflow record."""
+    agent, _developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    root = agent.sessions["terminal"].root
+    workflow_id = agent.sessions["terminal"].ledger.id
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    agent.stop("terminal")
+
+    agent.decide_kept(root.name, [False])
+
+    assert not root.exists()
+    kept = json.loads((settings.data_dir / "hol-workflows" / root.name / "workflow.json").read_text())
+    assert kept["id"] == workflow_id and kept["evidence"][-1]["status"] == "declined"
+
+
+def test_a_deny_that_fails_to_apply_records_no_decision(settings, monkeypatch):
+    agent, _developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    before = len(session.ledger.evidence)
+
+    def broken(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("aura.hol_agent.vt.apply", broken)
+    with pytest.raises(OSError):
+        agent.decide("terminal", [False])
+
+    assert len(session.ledger.evidence) == before  # no "declined" for a decision that didn't finish
+    monkeypatch.undo()
+    agent.stop("terminal")
+
+
+def test_a_record_that_cannot_be_kept_never_stops_the_removal(settings, monkeypatch):
+    """Review finding: keeping the workflow record is best effort; the session still ends cleanly."""
+    agent, _developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    root = agent.sessions["terminal"].root
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    agent.stop("terminal")
+
+    def broken(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("aura.hol_agent.shutil.copyfile", broken)
+    decided = agent.decide_kept(root.name, [False])
+
+    assert decided["output"] and not root.exists() and agent.kept() == []
+    events = [json.loads(line)["event"] for line in settings.audit_log.read_text().splitlines()]
+    assert "hol_workflow_record_not_kept" in events and "hol_agent_kept_changes_decided" in events
+
+
+def test_a_stopped_shipped_session_keeps_its_workflow_record(settings):
+    agent, _developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    root = agent.sessions["terminal"].root
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    agent.decide("terminal", [True])  # the reviewed Ship
+    agent.stop("terminal")
+
+    assert not root.exists()
+    kept = json.loads((settings.data_dir / "hol-workflows" / root.name / "workflow.json").read_text())
+    assert kept["stage"] == "learn"
 
 
 def test_only_the_user_overrides_a_block_and_it_is_recorded(settings):

@@ -437,9 +437,11 @@ class WorkflowLedger:
             passed = self._latest(ticket, "verify", "check")
             verdicts = [self._latest(ticket, "review", "verdict", name) for name in REVIEW_CHAIN]
             if to_stage == "implement":
-                if snapshot and passed is not None and passed.snapshot != snapshot:
-                    return [passed.id]  # the revision changed after Verify (R-e): it is checked again
                 blocks = self.blocking(ticket)
+                if snapshot and passed is not None and passed.snapshot != snapshot:
+                    # the revision changed after Verify (R-e): it is checked again. A BLOCK on the
+                    # revision that passed is still cited (W10 F4: the user denied the blocked files).
+                    return [passed.id, *(v.id for v in blocks)]
                 if not blocks:
                     raise WorkflowError("A ticket goes back from Review only on a reviewer's BLOCK.")
                 return [v.id for v in blocks]
