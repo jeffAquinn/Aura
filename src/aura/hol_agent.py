@@ -14,6 +14,7 @@ for explicit per-file decisions before anything reaches the Vault.
 
 from __future__ import annotations
 
+import difflib
 import itertools
 import json
 import shutil
@@ -98,6 +99,8 @@ class AgentSession:
     held: bool = False  # the user held the pending files for the next turn (W10 F3/F5, H1)
     working: bool = False  # a Neo turn is running on this session's workspace
     review_diff: str = ""  # the diff that passed Verify, kept for the review pass and its retries (W6)
+    review_cumulative: str = ""  # H4: every change since the last Ship, when tickets are stacked
+    review_ticket: str = ""  # the ticket review_diff and review_cumulative belong to
     staged_source: Path | None = None
     neo: NeoOrchestration = field(default_factory=NeoOrchestration)
     created: str = field(default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds"))
@@ -191,6 +194,11 @@ class HolAgent:
             # the next turn.  It must know its workspace changed rather than infer from stale chat.
             session.transcript.append(("Aura", notice))
             raise HolAgentError(notice)
+        head = self._active_ticket(session)
+        if head is not None and head.stage == "check_first":
+            # H4: saved before the turn starts, so a failure is a clean refusal (a ticket a forwarded
+            # handoff opens is saved in _check_ticket, before its first check).
+            self._save_ticket_start(session, head)
         engine = self.developer.engines[session.engine]
         if problem := (self.developer.container.problem() or engine.problem(self.developer.secrets)):
             raise HolAgentError(f"{engine.label} isn't ready: {problem}")
@@ -471,8 +479,17 @@ class HolAgent:
             raise HolAgentError("Neo is working on these files; decide them when the turn ends.")
         if len(allowed) != len(session.pending):
             raise HolAgentError("Choose allow or deny for every pending file change.")
-        lines = self._ship(session.root.name, session.created, session.engine, session.ledger, session.copy,
-                           session.work, session.pending, allowed, override, "decision", session.stop)
+        try:
+            lines = self._ship(session.root.name, session.created, session.engine, session.ledger, session.copy,
+                               session.work, session.pending, allowed, override, "decision", session.stop)
+        except ShipRefused:
+            # H4 review: a ticket the Final Integrity Check reopened starts again from this revision,
+            # so later tickets' changes never count as its own.
+            for ticket in (session.ledger.tickets.values() if session.ledger is not None else []):
+                last = next((m for m in reversed(session.ledger.moves) if m.subject == ticket.id), None)
+                if ticket.stage == "implement" and last is not None and last.from_stage == "passed":
+                    self._save_ticket_start(session, ticket, replace=True)
+            raise
         session.neo.resolve_file_review(any(allowed))
         session.neo.review_changes(len(allowed), sum(allowed))
         self.audit.record("hol_agent_changes_decided", terminal=terminal_id, allowed=sum(allowed),
@@ -498,12 +515,16 @@ class HolAgent:
             return "Hold needs the session's workflow record. Allow or Deny the files."
         head = self._active_ticket(session)
         if head is not None:
-            # Implement or Review only (a failed Verify, a BLOCK): held edits must never reach a
-            # before-change check (H1 review), and Verify is never a resting stage.
-            if head.stage in ("implement", "review"):
+            # Implement or Review (a failed Verify, a BLOCK), or a ticket whose Check first hasn't run
+            # yet, so the files are earlier tickets' work it stacks on (H4). Held edits for a ticket
+            # must never reach its own before-change check (H1 review); Verify is never a resting stage.
+            waiting = (head.stage == "check_first" and self._start_manifest(session, head) is None
+                       and any(t.stage == "passed" for t in session.ledger.tickets.values()))
+            if head.stage in ("implement", "review") or waiting:
                 return None
-            return (f"Hold applies in Implement or Review, and {head.id} is in "
-                    f"{session.ledger.stage_label(head.stage)}. Allow or Deny the files.")
+            return (f"Hold applies in Implement or Review, or to a ticket that stacks on earlier tickets' work "
+                    f"before its Check first runs. {head.id} is in {session.ledger.stage_label(head.stage)}. "
+                    "Allow or Deny the files.")
         if session.ledger.stage == "tickets":
             return ("Every ticket is passed or cancelled, so these files are ready to Ship or Deny. Hold is for "
                     "work still in progress.")
@@ -576,6 +597,7 @@ class HolAgent:
         ledger = session.ledger
         if ledger.stage == "learn":
             ledger.advance("closed", "the user forwarded new work", USER)
+        shutil.rmtree(session.root / "starts", ignore_errors=True)  # the shipped workflow's tickets' starts
         number = next(n for n in itertools.count(1) if not (session.root / f"workflow-{n}.json").exists())
         (session.root / "workflow.json").replace(session.root / f"workflow-{number}.json")  # never overwrites
         session.ledger = self._ledger(session.root, session.created, lambda: session.work,
@@ -606,6 +628,8 @@ class HolAgent:
                 line = (f"{heading}: {ticket.id} has no agreed check, so Verify can't complete. Ask Trinity for a "
                         "handoff with a Check: line.")
             else:
+                if stage == "check_first":
+                    self._save_ticket_start(session, ticket)  # H4: once, before its first check
                 outcome = self.developer.container.run_check(session.work, ticket.check, CHECK_TIMEOUT, session.stop)
                 ledger.record(ticket.id, "check", outcome.status, command=ticket.check, cwd="/work",
                               output=outcome.output, actor="Aura")
@@ -628,8 +652,10 @@ class HolAgent:
         ticket, ledger = self._active_ticket(session), session.ledger
         if ticket is None or ledger is None or ticket.stage != "review":
             return []
-        if session.pending:
-            session.review_diff = "\n\n".join(change.describe() for change in session.pending)
+        if session.pending or session.review_ticket != ticket.id:  # a retry keeps its ticket's diffs
+            session.review_cumulative = "\n\n".join(change.describe() for change in session.pending)
+            session.review_diff = self._ticket_diff(session, ticket)
+            session.review_ticket = ticket.id
         if ledger.blocking(ticket) or ledger.revision_changed(ticket):
             return []  # handled before the next turn (_resume_review)
         claude = self.developer.engines.get("claude")
@@ -652,7 +678,7 @@ class HolAgent:
                 if name in done:
                     continue  # passed already in this round (a retry after a failed run)
                 prompt = review_prompt(name, ticket.spec, session.review_diff, evidence, earlier,
-                                       self.developer.settings.project_dir)
+                                       self.developer.settings.project_dir, *self._stacked_context(session, ticket))
                 outcome = self.developer.container.run(ClaudeCodeReviewer(), session.work, self._run_dir(session),
                                                        prompt, 0.0, self.developer.timeout, lambda _event: None,
                                                        session.stop, workspace_read_only=True)
@@ -685,6 +711,93 @@ class HolAgent:
             lines.append(f"The workflow record refused a move for {ticket.id}: {error}")
         session.transcript.append(("Aura", "\n".join(lines)))
         return lines
+
+    # ── stacked tickets (H4): each ticket's own diff, from the revision it started on ──────────────
+
+    @staticmethod
+    def _ticket_start(session: AgentSession, ticket: Ticket) -> Path:
+        return session.root / "starts" / ticket.id
+
+    def _start_manifest(self, session: AgentSession, ticket: Ticket) -> dict | None:
+        """The saved start of a ticket: {"files": {path: existed}, "moves": n}, or None if not saved."""
+        try:
+            raw = json.loads((self._ticket_start(session, ticket) / "manifest.json").read_text(encoding="utf-8"))
+            return raw if isinstance(raw.get("files"), dict) else None
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def _save_ticket_start(self, session: AgentSession, ticket: Ticket, replace: bool = False) -> None:
+        """Keep the held files a ticket starts on (earlier tickets' work), so its own diff can be told
+        from theirs. Files that aren't held start as the Vault's, which the copy already records.
+        Written whole or not at all; a failure refuses the turn before anything runs (H4 review)."""
+        start = self._ticket_start(session, ticket)
+        if not replace and self._start_manifest(session, ticket) is not None:
+            return
+        tmp = start.with_name(start.name + ".tmp")
+        files: dict[str, bool] = {}  # path -> whether the file existed at the start
+        try:
+            shutil.rmtree(tmp, ignore_errors=True)
+            tmp.mkdir(parents=True)
+            for change in session.pending:
+                if change.kind.endswith("folder"):
+                    continue
+                source = session.work / change.path
+                files[change.path] = source.is_file()
+                if source.is_file():
+                    (tmp / "files" / change.path).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source, tmp / "files" / change.path)
+            moves = len(session.ledger.moves) if session.ledger is not None else 0
+            (tmp / "manifest.json").write_text(json.dumps({"files": files, "moves": moves}), encoding="utf-8")
+            shutil.rmtree(start, ignore_errors=True)
+            tmp.replace(start)
+        except OSError as error:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise HolAgentError(f"{ticket.id}'s starting revision couldn't be saved ({type(error).__name__}), so "
+                                "nothing ran. Send again.") from error
+        if files and session.ledger is not None:
+            session.ledger.record(ticket.id, "note", "recorded", actor="Aura",
+                                  output="starting revision: held files " + ", ".join(sorted(files)[:20]))
+
+    def _ticket_diff(self, session: AgentSession, ticket: Ticket) -> str:
+        """The change from the ticket's starting revision to the workspace now (the revision that
+        passed Verify, when Review runs), trimmed like the card's. Without held files at the start,
+        that is every pending change."""
+        start = self._ticket_start(session, ticket)
+        held = (self._start_manifest(session, ticket) or {}).get("files", {})
+        out: list[str] = []
+        pending = {change.path: change for change in session.pending}
+        for path in sorted(set(pending) | set(held)):
+            if path not in held:  # it started as the Vault's: its change against the Vault is the ticket's
+                out.append(pending[path].describe())
+                continue
+            old = (start / "files" / path).read_bytes() if held[path] else None
+            now = session.work / path
+            new = now.read_bytes() if now.is_file() else None
+            if old == new:
+                continue  # an earlier ticket's file this ticket didn't touch
+            try:
+                old_lines = old.decode("utf-8").splitlines() if old is not None else []
+                new_lines = new.decode("utf-8").splitlines() if new is not None else []
+            except UnicodeDecodeError:
+                out.append(f"change '{path}' (binary)")
+                continue
+            lines = list(difflib.unified_diff(old_lines, new_lines, f"a/{path}" if old is not None else "/dev/null",
+                                              f"b/{path}" if new is not None else "/dev/null", lineterm=""))
+            out.append("\n".join(vt._trim(lines)))
+        return "\n\n".join(out)
+
+    def _stacked_context(self, session: AgentSession, ticket: Ticket) -> tuple[str, str]:
+        """(cumulative diff, earlier tickets' specs) for a ticket that started on earlier tickets' held
+        work, or two empty strings. "Earlier" means passed before this ticket started."""
+        manifest = self._start_manifest(session, ticket)
+        if session.ledger is None or manifest is None or not manifest["files"]:
+            return "", ""
+        passed_at = {m.subject: i for i, m in enumerate(session.ledger.moves) if m.to_stage == "passed"}
+        earlier = "\n\n".join(f"- {t.id} ({t.title}):\n{t.spec or '(no spec saved)'}"
+                               for t in session.ledger.tickets.values()
+                               if t.id != ticket.id and t.stage == "passed"
+                               and passed_at.get(t.id, len(session.ledger.moves)) < manifest.get("moves", 0))
+        return session.review_cumulative, earlier
 
     # ── the offline skills Aura's server runs (W8b §3): advisory, they never vote or block ─────────
 

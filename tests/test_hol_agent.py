@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 from pathlib import Path
 
@@ -1169,7 +1170,7 @@ def test_hold_is_not_offered_in_check_first(settings):
     (ticket,) = agent.sessions["terminal"].ledger.tickets.values()
     assert ticket.stage == "check_first" and agent.sessions["terminal"].pending
 
-    with pytest.raises(HolAgentError, match="Implement or Review"):
+    with pytest.raises(HolAgentError, match="before its Check first runs"):
         agent.hold("terminal")
     agent.stop("terminal")
 
@@ -1319,6 +1320,151 @@ def test_a_turn_that_changes_nothing_on_held_files_runs_no_check(settings):
     assert len(developer.container.checks) == checks  # the held revision isn't checked again
     (ticket,) = session.ledger.tickets.values()
     assert ticket.stage == "implement"
+    agent.stop("terminal")
+
+
+def test_a_stacked_tickets_reviewers_see_both_diffs(settings):
+    """H4 (Aura's ruling, Q4): T-B builds on T-A's held work. T-B's reviewers judge T-B's own diff
+    against its spec, with the cumulative diff since the last Ship and T-A's spec as context."""
+    agent, developer = _reviewing(settings, ["failed", "failed", "passed", "failed", "passed"], [PASS] * 6)
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest tests.a\n"))  # T-A fails Verify
+    agent.hold("terminal")
+    agent.send("terminal", _handoff("Check: python3 -m unittest tests.b\n"))  # opens T-B; T-A passes
+    first, second = session.ledger.tickets.values()
+    assert (first.stage, second.stage) == ("passed", "check_first")
+    assert agent.neo_state("terminal")["hold_allowed"] is True  # T-B hasn't started: the files are T-A's
+    agent.hold("terminal")
+    run = developer.container.run
+
+    def neo_b(engine, workspace, *args, **kwargs):
+        from aura.developer.engines import ClaudeCodeReviewer
+
+        if not isinstance(engine, ClaudeCodeReviewer):
+            (workspace / "Aura" / "notes.txt").write_text("T-B's note")
+            return RunOutcome(exit_code=0, ok=True, result="Added notes.txt")
+        return run(engine, workspace, *args, **kwargs)
+
+    developer.container.run = neo_b
+    agent.send("terminal", "Now T-B.")
+
+    assert second.stage == "passed"
+    start = next(e for e in session.ledger.evidence if e.ticket == second.id and e.kind == "note")
+    assert "Aura/answer.txt" in start.output  # T-B's starting revision held T-A's file
+    prompt = developer.container.reviews[-1]["prompt"]
+    own = prompt.split("this ticket's own changes:", 1)[1]
+    context = prompt.split("Cumulative diff since the last Ship", 1)[1].split("this ticket's own changes:", 1)[0]
+    assert "notes.txt" in own and "answer.txt" not in own
+    assert "notes.txt" in context and "answer.txt" in context
+    assert "tests.a" in prompt.split("Earlier tickets in this workflow", 1)[1]  # T-A's spec
+    assert "not on an earlier ticket's files as such" in prompt
+    agent.stop("terminal")
+
+
+def _stack(settings, b_writes, statuses=None, reports=None):
+    """T-A fails Verify, is held, passes when T-B is forwarded; T-B is held and then worked by b_writes."""
+    agent, developer = _reviewing(settings, statuses or ["failed", "failed", "passed", "failed", "passed"],
+                                  reports or [PASS] * 6)
+    agent.send("terminal", _handoff("Check: python3 -m unittest tests.a\n"))
+    agent.hold("terminal")
+    agent.send("terminal", _handoff("Check: python3 -m unittest tests.b\n"))
+    agent.hold("terminal")
+    run = developer.container.run
+
+    def neo_b(engine, workspace, *args, **kwargs):
+        from aura.developer.engines import ClaudeCodeReviewer
+
+        if isinstance(engine, ClaudeCodeReviewer):
+            return run(engine, workspace, *args, **kwargs)
+        b_writes(workspace / "Aura")
+        return RunOutcome(exit_code=0, ok=True, result="T-B done")
+
+    developer.container.run = neo_b
+    return agent, developer, agent.sessions["terminal"]
+
+
+def test_a_lone_ticket_never_gets_the_stacked_framing(settings):
+    """H4 review: stacking is decided by the ticket's start, not by comparing two diff strings."""
+    agent, developer = _reviewing(settings, ["failed", "passed"], [PASS] * 3)
+
+    def neo(engine, workspace, *args, **kwargs):
+        from aura.developer.engines import ClaudeCodeReviewer
+
+        if isinstance(engine, ClaudeCodeReviewer):
+            return ReviewingContainer.run(developer.container, engine, workspace, *args, **kwargs)
+        (workspace / "Aura" / "notes").mkdir()
+        (workspace / "Aura" / "notes" / "x.md").write_text("x")  # Path and str sorting disagree here
+        (workspace / "Aura" / "notes-old.md").write_text("old")
+        return RunOutcome(exit_code=0, ok=True, result="done")
+
+    developer.container.run = neo
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    assert "builds on earlier tickets" not in developer.container.reviews[-1]["prompt"]
+    agent.stop("terminal")
+
+
+def test_a_stacked_tickets_own_diff_is_trimmed(settings):
+    agent, developer, _session = _stack(settings, lambda aura: (aura / "answer.txt").write_text(
+        "\n".join(f"rewritten {n}" for n in range(5_000))))
+    agent.send("terminal", "Now T-B.")
+    own = developer.container.reviews[-1]["prompt"].split("this ticket's own changes:", 1)[1]
+    assert len(own.splitlines()) < 200 and "more lines" in own
+    agent.stop("terminal")
+
+
+def test_a_start_that_cannot_be_saved_refuses_the_turn_and_leaves_nothing(settings, monkeypatch):
+    agent, developer, session = _stack(settings, lambda aura: (aura / "notes.txt").write_text("T-B"))
+    real = shutil.copyfile
+    monkeypatch.setattr("aura.hol_agent.shutil.copyfile", lambda *a, **k: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(HolAgentError, match="starting revision"):
+        agent.send("terminal", "Now T-B.")
+    second = list(session.ledger.tickets.values())[1]
+    assert not (session.root / "starts" / second.id).exists()
+    monkeypatch.setattr("aura.hol_agent.shutil.copyfile", real)
+    agent.send("terminal", "Now T-B.")
+    own = developer.container.reviews[-1]["prompt"].split("this ticket's own changes:", 1)[1]
+    assert "answer.txt" not in own  # the start was saved properly on the retry
+    agent.stop("terminal")
+
+
+def test_a_ticket_reopened_at_ship_starts_again_from_the_final_revision(settings):
+    """H4 review: after a Final Integrity Check reopens T-A, T-B's changes aren't T-A's own."""
+    agent, _developer, session = _stack(settings, lambda aura: (aura / "notes.txt").write_text("T-B"),
+                                        statuses=["failed", "failed", "passed", "failed", "passed", "failed", "passed"])
+    agent.send("terminal", "Now T-B.")
+    first, _second = session.ledger.tickets.values()
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True, True])  # T-A's re-run fails, T-B's passes
+    assert first.stage == "implement"
+    manifest = json.loads((session.root / "starts" / first.id / "manifest.json").read_text())
+    assert "Aura/notes.txt" in manifest["files"]  # T-B's note is part of T-A's new start
+    agent.stop("terminal")
+
+
+def test_the_review_diff_never_carries_over_from_another_ticket(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed"], [PASS, None, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))  # Jones's run fails: stays in Review
+    agent.decide("terminal", [True], override="test: allowed before Review")
+    session.review_diff, session.review_ticket = "STALE FROM ANOTHER TICKET", "T-other"
+
+    agent.send("terminal", "Carry on.")
+
+    assert "STALE FROM ANOTHER TICKET" not in developer.container.reviews[-1]["prompt"]
+    agent.stop("terminal")
+
+
+def test_starting_revisions_go_when_the_next_workflow_starts(settings):
+    agent, _developer = _reviewing(settings, ["failed", "passed", "passed", "failed", "failed"], [PASS] * 3)
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    agent.decide("terminal", [True])  # the reviewed Ship
+    (shipped,) = session.ledger.tickets.values()
+    assert (session.root / "starts" / shipped.id).exists()
+
+    agent.send("terminal", _handoff("Check: python3 -m unittest tests.next\n"))
+
+    assert not (session.root / "starts" / shipped.id).exists()
     agent.stop("terminal")
 
 

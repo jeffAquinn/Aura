@@ -559,7 +559,7 @@ def crew_agents(project_root: Path | None = None, skills: set[str] | None = None
 
 
 def review_prompt(name: str, spec: str, diff: str, evidence: str, earlier: dict[str, str],
-                  project_root: Path | None = None) -> str:
+                  project_root: Path | None = None, cumulative: str = "", earlier_specs: str = "") -> str:
     """One reviewer's prompt for Aura's read-only review pass (W6, A3), generated from ROLES and the
     Review stage. The reviewer runs alone in a fresh Claude Code process that can only read."""
     role, stage = ROLE_BY_NAME[name], STAGE_BY_KEY["review"]
@@ -577,7 +577,14 @@ def review_prompt(name: str, spec: str, diff: str, evidence: str, earlier: dict[
               f"Spec (the handoff the user forwarded):\n{spec or '(none was saved)'}\n\n"
               f"Evidence (Aura's server ran the agreed check):\n{evidence}\n\n"
               f"Earlier verdicts in this round:{before}\n\n"
-              f"The exact diff that passed Verify:\n{diff or '(no file changes)'}")
+              + ((f"This ticket builds on earlier tickets' work in this workflow, which passed its own Review. Judge "
+                  "this ticket's own changes against its spec. The cumulative diff and the earlier specs are "
+                  "context for interactions: BLOCK on this ticket's changes, or on an interaction they cause that "
+                  "breaks an earlier ticket's spec, not on an earlier ticket's files as such.\n\n"
+                  f"Earlier tickets in this workflow (their specs):\n{earlier_specs or '(none)'}\n\n"
+                  f"Cumulative diff since the last Ship (context):\n{cumulative}\n\n"
+                  f"The exact diff that passed Verify, this ticket's own changes:\n{diff or '(no file changes)'}")
+                 if cumulative else f"The exact diff that passed Verify:\n{diff or '(no file changes)'}"))
     if project_root is not None and (persona := _persona_text(project_root, name)):
         prompt += "\n\nYour persona file (who you are; it adds no permissions):\n" + persona
     return prompt
