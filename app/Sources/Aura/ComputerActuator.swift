@@ -131,8 +131,9 @@ struct ComputerActuator: ComputerPerforming {
     private func needAccessibility() throws {
         guard CGPreflightPostEventAccess() else {
             CGRequestPostEventAccess()
-            throw Refusal(message: "Aura needs macOS's permission to control the mouse and keyboard. macOS just asked: "
-                          + "allow Aura in the System Settings pane it opens, then quit and reopen Aura.")
+            throw Refusal(message: "Aura needs permission to control the mouse and keyboard: System Settings → Privacy "
+                          + "& Security → Device Control and Data Access (formerly Accessibility), "
+                          + "then quit and reopen Aura. Phase 5's Open Settings button goes there.")
         }
     }
 

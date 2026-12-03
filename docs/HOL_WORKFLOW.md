@@ -78,11 +78,12 @@ the current session, in the apps the user names. The design is in
 - **Revoke** refuses at once, including actions already waiting for the app.
 - **Permissions:**
   - Mouse and keyboard: macOS's post-event permission, checked with `CGPreflightPostEventAccess` and
-    asked for with `CGRequestPostEventAccess`. System Settings names its pane differently across
-    macOS versions, and the request opens the right one.
+    asked for with `CGRequestPostEventAccess`. On macOS 27.2 it is granted in Privacy & Security →
+    "Device Control and Data Access" (anchor `Privacy_Accessibility`, formerly Accessibility).
+    Phase 5's Open Settings button opens that pane directly, because the request stays silent once
+    macOS has asked before.
   - Screenshots: Screen Recording.
-  - Accessibility isn't used, so it isn't needed. Input Monitoring (reading keystrokes) isn't
-    needed either.
+  - No Accessibility API is called, and Input Monitoring (reading keystrokes) isn't needed.
   - The grants belong to `app/build/Aura.app`, which is signed ad hoc, so each rebuild drops them
     until they're given again.
 - **Codex** doesn't get the tools yet.

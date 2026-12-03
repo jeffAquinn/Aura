@@ -750,13 +750,16 @@ public struct HOLTerminalView: View {
                     permissionRow(CGPreflightPostEventAccess(), "Mouse and keyboard",
                                   missing: "Neo can't click or type until macOS allows Aura to control them.") {
                         CGRequestPostEventAccess()
+                        openPrivacyPane("Privacy_Accessibility")  // "Allow assistive applications to control the computer"
                     }
                     permissionRow(CGPreflightScreenCaptureAccess(), "Screen Recording",
                                   missing: "Neo can't take screenshots until macOS allows Aura.") {
                         CGRequestScreenCaptureAccess()
+                        openPrivacyPane("Privacy_ScreenCapture")
                     }
-                    Text("macOS shows its own prompt and opens the right pane in System Settings. After allowing, "
-                         + "quit and reopen Aura. Input Monitoring isn't needed: Aura never reads your keystrokes.")
+                    Text("Open Settings shows the pane: mouse and keyboard control is granted in \"Device Control "
+                         + "and Data Access\" (formerly Accessibility); screenshots in Screen Recording. If Aura isn't listed, use + and choose app/build/Aura.app. Then quit and reopen "
+                         + "Aura. Input Monitoring isn't needed: Aura never reads your keystrokes.")
                         .font(.caption2).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -775,8 +778,17 @@ public struct HOLTerminalView: View {
                 .foregroundStyle(allowed ? Color.secondary : Color.orange)
                 .fixedSize(horizontal: false, vertical: true)
             if !allowed {
-                Button("Ask macOS") { ask() }.font(.caption2)
+                Button("Open Settings") { ask() }.font(.caption2)
             }
+        }
+    }
+
+    /// Opens System Settings at a Privacy & Security pane. The anchors come from this macOS's
+    /// SecurityPrivacyExtension (27.2: Privacy_Accessibility, Privacy_ScreenCapture). Asking with
+    /// CGRequest…Access alone stays silent once macOS has asked before.
+    private func openPrivacyPane(_ anchor: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
+            NSWorkspace.shared.open(url)
         }
     }
 
