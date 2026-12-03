@@ -5,11 +5,11 @@ description: Document-grounded intake interview before planning or coding an Aur
 
 # Grill with docs
 
-Claude Code version of Aura's `grill_with_docs` skill. Don't edit code or hand off implementation during this skill. The output is an agreed specification.
+Claude Code version of Aura's `grill_with_docs` skill: loop stage 0, Intake (`docs/workflow-loop.md`). Don't edit code or hand off implementation during this skill. The output is an agreed specification.
 
 ## 1. Read the durable context (silently)
 
-Read whatever exists in scope: `README.md`, `docs/sprint-*-design.md` (the latest design shows the current architecture and the architect's decisions: Gemma's through 2026-11-26, Aura's since), ADRs, glossaries, coding standards, and the module docstrings of the code involved. Note the existing terms so you reuse them rather than coin competing ones.
+Read whatever exists in scope: `README.md`, `docs/sprint-*-design.md` (the latest design shows the current architecture and the architect's decisions), the specs in `~/Documents/Aura_Vault/Aura/docs/specs/`, ADRs, glossaries, coding standards, and the module docstrings of the code involved. Note the existing terms so you reuse them rather than coin competing ones.
 
 ## 2. Brief the user
 
@@ -30,4 +30,4 @@ Wait for each answer before asking the next question. Use AskUserQuestion when t
 
 ## 4. Propose
 
-When the answers are clear, propose a short specification: outcome, scope, non-goals, constraints, acceptance evidence, and any glossary or design-doc additions. Ask for approval. If the change touches Aura's security model or architecture, point out that Aura, the project architect, reviews it first (see the sprint workflow in memory). Once the spec is approved, continue with `to-tickets` or `implement-spec`.
+When the answers are clear, propose a short specification: outcome, scope, non-goals, constraints, acceptance evidence, and any glossary or design-doc additions. The acceptance evidence must include at least one runnable check: a command that fails before the change and passes after it (the Plan gate). If only a live or manual check can prove it, say so and name it. Ask for approval. If the change touches Aura's security model or architecture, point out that Aura, the project architect, reviews it first (see the sprint workflow in memory). Once the spec is approved, continue with `to-tickets` or `implement-spec`.

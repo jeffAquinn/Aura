@@ -5,7 +5,7 @@ description: Evidence-first diagnosis of a reported bug, flaky test, or performa
 
 # Diagnosing bugs
 
-Claude Code version of Aura's `diagnosing_bugs` skill. A plausible explanation is not a diagnosis: do not edit code to fix the bug until the reproduction and discriminating evidence exist.
+Claude Code version of Aura's `diagnosing_bugs` skill: loop stage 3, Check first, for a bug (`docs/workflow-loop.md`). The reproduction, ideally a failing test, is the ticket's check: the fix then goes through Implement, Verify and Review like any slice. A plausible explanation is not a diagnosis: do not edit code to fix the bug until the reproduction and discriminating evidence exist.
 
 Work through the phases in order. At each gate, write down the evidence (command, output, file:line) before moving on.
 

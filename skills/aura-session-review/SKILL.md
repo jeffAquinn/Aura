@@ -11,6 +11,11 @@ Use Aura as the product architect and adversarial reviewer. Claude Code or Codex
 
 This is a selective pipeline, not an instruction to run every available skill. Start each bounded request by naming the smallest applicable phases and the evidence that unlocks the next one.
 
+The phases follow the development loop (`docs/workflow-loop.md`):
+- **Start** covers Intake, Explore and Plan (stages 0 to 2). Aura plans, and the user approves.
+- **Implement** covers Check first, Implement and Verify (stages 3 to 5). Claude Code or Codex does the work.
+- **Aura review and handoff** covers Review, Ship and Learn (stages 6 to 8).
+
 | Need | Use before implementation | Stop condition |
 | --- | --- | --- |
 | Unclear, cross-cutting objective | `wayfinder` | Outcome, scope, constraints, and proof are explicit. |
@@ -33,14 +38,14 @@ Do not claim a skill ran unless its actual output is in the conversation. In the
 
 1. Inspect the affected code and any applicable tests before editing.
 2. State the refined scope to the user, then implement the smallest coherent change with the Edit and Write tools.
-3. Verify in proportion to risk. Use focused tests first; run the app build for native UI or packaging changes. Put pytest temporary state in a named `/private/tmp/aura-pytest-*` directory and remove that exact directory after completion.
+3. Verify in proportion to risk. Write the check first and see it fail, then use focused tests; run the app build for native UI or packaging changes. `scripts/verify.sh` must exit 0 before any commit. Put pytest temporary state in a named `/private/tmp/aura-pytest-*` directory and remove that exact directory after completion.
 4. Apply the circuit breaker: after three consecutive attempts that produce the same no-progress state or error, stop automation, report the command and evidence, and ask the user for direction.
 
 ## Aura review and handoff
 
 1. Send Aura the implementation facts: changed behavior, authority boundaries, diff scope, tests/build output, and any known limitations. Ask for an adversarial post-implementation review; Aura must not edit files.
 2. Read the full review. Fix only a concrete defect within the agreed scope. Otherwise record Aura's residual risks as a possible next bounded task; do not expand the current change merely because a future improvement exists.
-3. If the user has authorized autonomous Git publishing in the current conversation, stage only files belonging to this change, run `git diff --cached --check`, commit, and push. Preserve unrelated dirty files and do not stage them.
+3. Ship as CLAUDE.md says: once `verify.sh` exits 0, stage the files belonging to this change, run `git diff --cached --check`, commit, and push without asking. Commit other agents' uncommitted work separately, with its own message, after reading its diff. Tags wait for Aura's review and the user's OK.
 
 ## Completion standard
 

@@ -6,26 +6,34 @@ Aura is a local Mac agent: a Python backend (`src/aura`, run with `uv`) and a Sw
 
 Before starting a task, decide which skills apply and invoke them with the Skill tool. Don't rely on memory of what they say. Scale the process to the risk: a typo fix needs no skill, while a new feature goes through several. In one line, say which skill you're using and why.
 
+Work follows the same loop as Aura's agents (`docs/workflow-loop.md`). A stage ends when its gate's evidence exists. Skip a stage only when its gate is already met, and say so. Stages 3 to 6 repeat for each ticket.
+
+| # | Stage | When | Skill | Gate (evidence before moving on) |
+|---|---|---|---|---|
+| 0 | Intake | Large or vague objective, multi-session work, a new sprint; or a request unclear about outcome, scope or acceptance | `wayfinder`, then `grill-with-docs` | The user confirmed the outcome, scope and non-goals |
+| 1 | Explore | Before changing anything; a new concept, a rename, or two terms that overlap | `domain-modeling` when terms matter | The relevant files, terms and risks are named. No file has changed |
+| 2 | Plan | An approved spec touching more than about three files or several steps | `to-tickets` | A spec with a runnable acceptance check, tickets with `Check:` lines, and the user's go |
+| 3 | Check first | Each ticket; for a bug, the reproduction | `diagnosing-bugs` for bugs | The check runs and fails for the expected reason |
+| 4 | Implement | Writing the code for agreed work | `implement-spec` | Only files in the ticket's scope changed |
+| 5 | Verify | Each ticket, then before every commit | `scripts/verify.sh` | The check passes and `verify.sh` exits 0; the commands and their output are reported |
+| 6 | Review | Code complete, before reporting done | `simplify`, then `code-review` on the diff; `security-review` as well for the Security Governor, approvals, sandbox, Keychain, connections or tool permissions | Confirmed findings fixed, each with a test |
+| 7 | Ship | The cycle's work is verified and reviewed | commit and push (see below) | Committed and pushed; the hash is reported |
+| 8 | Learn | End of a long or unfinished session; a save point; repeated failures, corrections or a hard-won fix | `handoff`; offer `retro` | A handoff or save point exists, and a retro if the session struggled |
+
+Whenever it applies:
+
 | Situation | Skill |
 |---|---|
-| Large or vague objective, multi-session work, a new sprint | `wayfinder`, then `grill-with-docs` |
-| New feature, or a request unclear about outcome, scope or acceptance | `grill-with-docs` (interview, then a spec for approval) |
-| A new concept, a rename, or two terms that overlap | `domain-modeling` |
-| Approved spec touching more than about three files or several steps | `to-tickets` |
-| Writing the code for agreed work | `implement-spec` (vertical slices, verify each one) |
-| Bug, failing or flaky test, regression, slowness | `diagnosing-bugs`: reproduce before fixing |
 | A Claude/Anthropic API, SDK or model question (for example, the Claude Code engine in `src/aura/developer`) | `claude-api` |
-| Code complete, before reporting done | `simplify`, then `code-review` on the diff |
-| Changes to the Security Governor, approvals, sandbox, Keychain, connections or tool permissions | `security-review` as well |
 | A change to a skill-manifest rule (`skills.py` `load_manifest`, `hol.py`) | `uv run python scripts/check-live-skills.py` (read-only) before it ships |
 | Confirming a UI or app change works for real | `run`. For the native app, see `aura-session-review` |
 | README, docs, Aura review packets, UI strings, long commit messages | `unslop` before they ship |
 | A session with an Aura plan and review | `aura-session-review` |
-| End of a long or unfinished session; a save point; a review packet for Aura | `handoff` |
-| Repeated failures, corrections from the user, or a hard-won fix | offer `retro` |
 | Charts or dashboards | `dataviz` |
 
-Skills don't override these rules: the user decides on commits, pushes, and sprint order, and nothing is published or sent without asking. Only use `code-review` at the `max` or `ultra` level when the user asks for it.
+**Ship.** The user authorized this on 2026-11-27: at the end of each development cycle, once `verify.sh` exits 0, commit and push to the branch in use without asking. That includes other agents' uncommitted work on that branch, after reading its diff, in a separate commit with its own message. Leave build output (`.build/`) and the Workshop's `aura/skill-*` staging branches alone. Tags wait for Aura's review and the user's OK; they are annotated and named for the work, like `w8b-ship-gate`. Specs and review packets for Aura go in `~/Documents/Aura_Vault/Aura/docs/specs/`, with a copy in `~/Documents/Aura_Vault/_scratch/`.
+
+Skills don't override these rules: sprint order is the user's call, and nothing is published or sent anywhere but the project's own git remote without asking. Only use `code-review` at the `max` or `ultra` level when the user asks for it.
 
 ## Project rules
 

@@ -5,7 +5,7 @@ description: Break an approved Aura plan or spec into small, reviewable implemen
 
 # To tickets
 
-Claude Code version of Aura's `to_tickets` skill. The tickets are drafts for the user to confirm, not an authoritative work graph.
+Claude Code version of Aura's `to_tickets` skill: loop stage 2, Plan (`docs/workflow-loop.md`). The tickets are drafts for the user to confirm, not an authoritative work graph.
 
 ## Steps
 
@@ -18,10 +18,13 @@ Claude Code version of Aura's `to_tickets` skill. The tickets are drafts for the
 
 ```
 ### T<n> — <imperative title>
-- Scope: <files / modules>
+Goal: <one observable outcome>
+Scope: <file or folder>, <file or folder>
+Check: <one command that fails now and passes when the ticket is done>
 - Blocked by: none | T<k> (<why>) | confirm
-- Acceptance: <one observable outcome> — verified by <test / command / UI check>
 - Non-goal: <the tempting adjacent cleanup it must not absorb>
 ```
+
+`Goal:`, `Scope:` and `Check:` are the lines a forwarded handoff uses to open a ticket in Neo's workflow record (W4b). The server reads them as plain `key: value` lines, so keep them unbulleted, separate scope entries with commas, and send one ticket per handoff. The server runs the `Check:` line as a command. When no command can prove the ticket (a live or manual check), leave the `Check:` line out and say under Non-goal how it will be shown.
 
 If a ticket changes security boundaries, approvals, or architecture, note "needs Aura review". Once the tickets are confirmed, use TaskCreate to track them in this session if that tool is available, and then `implement-spec`.
