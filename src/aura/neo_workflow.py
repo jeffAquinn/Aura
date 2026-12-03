@@ -123,6 +123,24 @@ class Ticket:
     spec: str = ""  # the forwarded handoff the reviewers judge the change against (W6, A3)
 
 
+ARCHITECT_FLAG = "flagged"  # a skill's evidence status: security_controls asks for Aura's architect review
+
+
+@dataclass
+class Revision:
+    """reviewed_revision()'s answer: the snapshot, and either why it isn't reviewed, or the passed
+    tickets (in the order they passed) and the check the reviewed revision passed."""
+
+    snapshot: str
+    why: str = ""
+    passed: list[Ticket] = field(default_factory=list)
+    check: Evidence | None = None
+
+    @property
+    def reviewed(self) -> bool:
+        return not self.why
+
+
 class WorkflowLedger:
     """The saved record of one workflow: its stage, its tickets, every move and every piece of evidence."""
 
@@ -264,12 +282,9 @@ class WorkflowLedger:
                            and e.kind == kind and e.actor == actor), None)
             if latest is not None and latest.key == key:
                 return latest  # the same result again (a duplicate delivery): recorded once
-            item = Evidence(f"E-{len(self.evidence) + 1:04d}", ticket.id, ticket.stage, kind, status, snapshot,
-                            ticket.check, command[:1_000], cwd[:500], output, actor, _now(), key)
-            self.evidence.append(item)  # a retry with a different result appends
-            self._save()
-            self._announce(("workflow_evidence", item))
-            return item
+            return self._append(Evidence(f"E-{len(self.evidence) + 1:04d}", ticket.id, ticket.stage, kind, status,
+                                         snapshot, ticket.check, command[:1_000], cwd[:500], output, actor, _now(),
+                                         key))  # a retry with a different result appends
 
     def move(self, ticket_id: str, to_stage: str, reason: str, actor: str, *, snapshot: str | None = None) -> Move:
         """Move a ticket, if the move is allowed and its gate evidence exists for `snapshot`."""
@@ -304,6 +319,69 @@ class WorkflowLedger:
             self._save()
             self._announce(("workflow_move", move))
             return move
+
+    # ── Ship (W8b): the user's Allow commits only the reviewed revision ─────────────────────────
+
+    def reviewed_revision(self) -> Revision:
+        """Whether the workspace is the revision a reviewed Ship may commit (W8b), and if not, why.
+
+        Every ticket must be passed or cancelled, at least one passed (the Ship rule), and the
+        workspace must still be the revision the last passed ticket was verified and reviewed on.
+        The workspace is hashed once here; callers reuse `current`."""
+        with self._lock:
+            current = self.snapshot() if self.snapshot is not None else ""
+            if self.stage in ("ship", "learn", "closed"):
+                return Revision(current, "This workflow has already shipped; forward new work to start the next one.")
+            if self.stage != "tickets" or not self.tickets:
+                return Revision(current, "No ticket was planned in this session, so nothing was reviewed.")
+            if head := next((t for t in self.tickets.values() if t.stage not in TERMINAL), None):
+                return Revision(current, f"Ticket {head.id} ({head.title}) is in {self.stage_label(head.stage)}: "
+                                         "Review hasn't passed.")
+            order = {m.subject: i for i, m in enumerate(self.moves) if m.to_stage == "passed"}
+            passed = sorted((t for t in self.tickets.values() if t.stage == "passed"), key=lambda t: order.get(t.id, -1))
+            if not passed:
+                return Revision(current, "Every ticket was cancelled, so nothing was reviewed.")
+            check = self._latest(passed[-1], "verify", "check")
+            if check is None:
+                return Revision(current, "The last passed ticket has no passing check on record.")
+            if self.snapshot is not None and check.snapshot != current:
+                return Revision(current, "The workspace changed after Review, so these files aren't the revision "
+                                         "that was reviewed.")
+            return Revision(check.snapshot, "", passed, check)
+
+    def ship(self, revision: Revision, commit: str, files: list[str]) -> None:
+        """Record the user's reviewed Ship of `revision`, then move on to Learn (only the user's
+        decision moves the workflow to Learn). advance() re-checks the Ship rule itself."""
+        with self._lock:
+            if not revision.reviewed:
+                raise WorkflowError(revision.why or "That isn't the reviewed revision.")
+            self.advance("ship", "the user allowed every file of the reviewed revision", USER)
+            self.note("ship", "decision", "shipped", revision.snapshot,
+                      f"commit {commit or '(no files under Aura/)'}; " + ", ".join(files[:20]))
+            self.advance("learn", "shipped", USER)
+
+    def architect_review_required(self, tickets: list[str]) -> bool:
+        """Whether Review's security_controls run flagged any of these tickets (W8b §3)."""
+        return any(e.kind == "skill" and e.status == ARCHITECT_FLAG and e.ticket in tickets for e in self.evidence)
+
+    def security_checked(self, tickets: list[str]) -> bool:
+        """Whether security_controls answered (ok or flagged) for every one of these tickets. A run
+        that failed, wasn't installed or rejected its input checked nothing, so Push lists the commit."""
+        answered = {e.ticket for e in self.evidence
+                    if e.kind == "skill" and e.command == "security_controls" and e.status in ("ok", ARCHITECT_FLAG)}
+        return bool(tickets) and all(t in answered for t in tickets)
+
+    def note(self, stage: str, kind: str, status: str, snapshot: str, output: str, actor: str = USER) -> None:
+        """Workflow-level evidence (the ticket field holds the workflow id)."""
+        with self._lock:
+            self._append(Evidence(f"E-{len(self.evidence) + 1:04d}", self.id, stage, kind, status, snapshot,
+                                  output=self.masker.mask(output)[:MAX_OUTPUT], actor=actor, at=_now()))
+
+    def _append(self, item: Evidence) -> Evidence:
+        self.evidence.append(item)
+        self._save()
+        self._announce(("workflow_evidence", item))
+        return item
 
     def revision_changed(self, ticket: Ticket) -> bool:
         """Whether the workspace differs from the revision whose check passed Verify (W4 review, R-e):

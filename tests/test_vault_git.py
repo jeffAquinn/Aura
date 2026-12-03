@@ -72,7 +72,7 @@ def test_allowed_neo_changes_become_one_commit_and_denied_ones_dont(settings):
 
     result = agent.send("terminal", "Change answer.txt and other.txt.")
     order = [change["path"] for change in result["changes"]]
-    agent.decide("terminal", [path == "Aura/answer.txt" for path in order])
+    agent.decide("terminal", [path == "Aura/answer.txt" for path in order], override="test: allowed before Review")
 
     subject, *_ = git(project, "log", "-1", "--format=%B").splitlines()
     assert subject == "neo: 1 change allowed"
@@ -178,3 +178,17 @@ def test_the_server_refuses_auras_own_repository_as_the_push_target(settings):
     assert connected.status_code == 200, connected.text
     assert connected.json()["remote"] == "https://github.com/someone/aura-vault"
     shutil.rmtree(settings.project_sandbox_dir / ".git")
+
+
+def test_connecting_the_same_repository_again_keeps_what_was_pushed(tmp_path):
+    """W8b (code review): forgetting origin/main is for a new repository, not the same URL again,
+    which would list the whole history for confirmation once more."""
+    (tmp_path / "a.txt").write_text("a")
+    repo = VaultRepo(tmp_path, AuditLog(tmp_path.parent / "audit.jsonl"))
+    repo.ensure()
+    url = "https://github.com/me/aura-vault.git"
+    repo.set_remote(url, set())
+    subprocess.run(["git", "-C", str(tmp_path), "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+
+    assert repo.set_remote(url, set())["unpushed"] == 0
+    assert repo.set_remote("https://github.com/me/other.git", set())["unpushed"] == 1

@@ -25,6 +25,7 @@ public struct HOLTerminalView: View {
     @State private var keptAllowed: [String: Bool] = [:]  // "<session>|<change>" -> allow; default Deny
     @State private var githubURL = ""
     @State private var confirmPush = false
+    @State private var shipReason = ""  // W8b: the user's reason to ship unreviewed files
     @State private var hasPresentedNeoLaunchPrompt = false
     @State private var terminalPosition = ScrollPosition(edge: .bottom)
     @State private var terminalFollowing = true
@@ -187,14 +188,23 @@ public struct HOLTerminalView: View {
                 if let remote = history.remote {
                     Text("Your GitHub repository: \(remote)").font(.caption2).textSelection(.enabled)
                     Button(history.unpushed == 0 ? "Up to date on GitHub" : "Push \(history.unpushed) to GitHub…") {
-                        confirmPush = true
+                        Task { confirmPush = await store.checkBeforePush() }  // Dozer's checks first (W8b)
                     }
                     .disabled(store.busy || history.unpushed == 0)
                     .confirmationDialog("Push to GitHub?", isPresented: $confirmPush, titleVisibility: .visible) {
-                        Button("Push") { Task { await store.pushHistory() } }
+                        let listed = store.pushCheck?.listed ?? []
+                        Button(listed.isEmpty ? "Push" : "Confirm \(listed.count) and push") { Task { await store.pushHistory() } }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("This sends the files in Aura_Vault/Aura and \(history.unpushed) commit\(history.unpushed == 1 ? "" : "s") of their history to \(remote), using this Mac's GitHub sign-in. Aura never force-pushes.")
+                        Text(Self.pushMessage(history: history, remote: remote, check: store.pushCheck))
+                    }
+                    if let check = store.pushCheck, !check.listed.isEmpty, !confirmPush {
+                        // A push refused because the list changed: show the new list to confirm.
+                        Text("Dozer's checks: \(check.listed.count) commit\(check.listed.count == 1 ? "" : "s") to confirm before pushing.")
+                            .font(.caption2).foregroundStyle(.orange)
+                        ForEach(check.listed) { commit in
+                            Text("\(commit.short) \(commit.subject): \(commit.why)").font(.caption2.monospaced()).lineLimit(2)
+                        }
                     }
                 } else {
                     Text("Create an empty repository on GitHub for this history (not Aura's own repository), then paste its URL.")
@@ -208,6 +218,41 @@ public struct HOLTerminalView: View {
                         }
                         .disabled(store.busy || githubURL.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
+                }
+            }
+        }
+    }
+
+    /// The push confirmation: where it goes and what, then Dozer's list of commits that need the
+    /// user's OK (W8b): no Ship record, shipped unreviewed, or flagged for Aura's architect review.
+    static func pushMessage(history: HOLHistory, remote: String, check: HOLPushCheck?) -> String {
+        var text = "This sends the files in Aura_Vault/Aura and \(history.unpushed) commit\(history.unpushed == 1 ? "" : "s") "
+            + "of their history to \(remote), using this Mac's GitHub sign-in. Aura never force-pushes."
+        let listed = check?.listed ?? []
+        if listed.isEmpty {
+            text += "\n\nDozer's checks: every commit was reviewed."
+        } else {
+            text += "\n\nDozer's checks list \(listed.count) commit\(listed.count == 1 ? "" : "s") that weren't reviewed. "
+                + "Pushing confirms them:\n" + listed.map { "• \($0.short) \($0.subject): \($0.why)" }.joined(separator: "\n")
+        }
+        return text
+    }
+
+    /// W8b: Allow was refused because the files aren't the reviewed revision. Nothing was written.
+    /// The files stay pending; the user can leave them or ship them unreviewed with a reason.
+    @ViewBuilder private func shipRefusalBox(_ target: HOLShipRefusal.Target) -> some View {
+        if let refusal = store.shipRefusal, refusal.target == target {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(refusal.reason).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                TextField("Reason to ship these files unreviewed", text: $shipReason).textFieldStyle(.roundedBorder)
+                HStack {
+                    Button("Ship unreviewed") {
+                        let reason = shipReason
+                        shipReason = ""
+                        Task { await store.shipUnreviewed(reason: reason) }
+                    }
+                    .disabled(store.busy || shipReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Cancel") { shipReason = ""; store.cancelShip() }
                 }
             }
         }
@@ -234,6 +279,7 @@ public struct HOLTerminalView: View {
                 Button("Discard", role: .destructive) { Task { await store.discardKept(review.id) } }
             }
             .disabled(store.busy)
+            shipRefusalBox(.kept(review.id))
         }
     }
 
@@ -1027,6 +1073,7 @@ public struct HOLTerminalView: View {
                 Task { await store.decideChanges(allowed) }
             }
             .disabled(store.busy)
+            shipRefusalBox(.live)
         }
         .padding(12)
         .background(MatrixTerminalTheme.panel)

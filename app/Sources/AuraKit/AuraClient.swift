@@ -120,11 +120,17 @@ public protocol AuraTransport: ComputerChannel {
     func holTerminal(_ id: String, after: Int) async throws -> HOLTerminalState
     func sendHOLCommand(_ id: String, command: String) async throws -> HOLTerminalState
     func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult
-    func decideHOLChanges(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult
-    func decideKeptHOL(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult
+    /// `override`: the user's reason to ship files that aren't the reviewed revision (W8b); empty
+    /// otherwise. Without one, such an Allow is refused with `AuraClientError.shipRefused`.
+    func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult
+    func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult
     func holHistory() async throws -> HOLHistory
     func setHOLRemote(_ url: String) async throws -> HOLHistory
-    func pushHOLHistory() async throws -> HOLHistory
+    /// Dozer's pre-push checks (W8b): what the user sees before pressing Push.
+    func holHistoryCheck() async throws -> HOLPushCheck
+    /// `confirm`: the full hashes of the listed commits the user confirmed. A stale or partial
+    /// list is refused with `AuraClientError.pushCheck` and the current list.
+    func pushHOLHistory(confirm: [String]) async throws -> HOLHistory
     func discardKeptHOL(_ id: String) async throws
     func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState
     /// Phase 5 (Neo's computer use): the session's grant, and the user's explicit moves of it.
@@ -229,11 +235,12 @@ extension AuraTransport {
     public func holTerminal(_ id: String, after: Int) async throws -> HOLTerminalState { throw AuraClientError.badResponse }
     public func sendHOLCommand(_ id: String, command: String) async throws -> HOLTerminalState { throw AuraClientError.badResponse }
     public func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
-    public func decideHOLChanges(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
-    public func decideKeptHOL(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
+    public func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
+    public func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func holHistory() async throws -> HOLHistory { throw AuraClientError.badResponse }
     public func setHOLRemote(_ url: String) async throws -> HOLHistory { throw AuraClientError.badResponse }
-    public func pushHOLHistory() async throws -> HOLHistory { throw AuraClientError.badResponse }
+    public func holHistoryCheck() async throws -> HOLPushCheck { throw AuraClientError.badResponse }
+    public func pushHOLHistory(confirm: [String]) async throws -> HOLHistory { throw AuraClientError.badResponse }
     public func discardKeptHOL(_ id: String) async throws { throw AuraClientError.badResponse }
     public func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState { throw AuraClientError.badResponse }
     public func holComputer(_ id: String) async throws -> HOLComputerGrant { throw AuraClientError.badResponse }
@@ -262,11 +269,16 @@ final class TurnIDs: @unchecked Sendable {
 
 public enum AuraClientError: Error, LocalizedError, Equatable {
     case http(status: Int, message: String)
+    /// W8b: Allow was refused because the files aren't the reviewed revision; the message says why.
+    case shipRefused(message: String)
+    /// W8b: Push was refused until the user confirms Dozer's current list.
+    case pushCheck(message: String, check: HOLPushCheck)
     case badResponse
 
     public var errorDescription: String? {
         switch self {
         case let .http(status, message): "Aura Server said \(status): \(message)"
+        case let .shipRefused(message), let .pushCheck(message, _): message
         case .badResponse: "Aura Server sent an unexpected response."
         }
     }
@@ -441,12 +453,16 @@ public final class AuraClient: AuraTransport {
         return try Self.decoder.decode(HOLMessageResult.self, from: await send(request("/v1/hol/terminals/\(id)/message", body: body)))
     }
 
-    public func decideHOLChanges(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult {
-        try Self.decoder.decode(HOLMessageResult.self, from: await send(request("/v1/hol/terminals/\(id)/decide", body: ["allowed": allowed])))
+    private struct Decision: Encodable { let allowed: [Bool]; let override: String }
+
+    public func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
+        try Self.decoder.decode(HOLMessageResult.self, from: await send(request(
+            "/v1/hol/terminals/\(id)/decide", body: Decision(allowed: allowed, override: override))))
     }
 
-    public func decideKeptHOL(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult {
-        try Self.decoder.decode(HOLMessageResult.self, from: await send(request("/v1/hol/kept/\(id)/decide", body: ["allowed": allowed])))
+    public func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
+        try Self.decoder.decode(HOLMessageResult.self, from: await send(request(
+            "/v1/hol/kept/\(id)/decide", body: Decision(allowed: allowed, override: override))))
     }
 
     public func discardKeptHOL(_ id: String) async throws {
@@ -461,8 +477,12 @@ public final class AuraClient: AuraTransport {
         try Self.decoder.decode(HOLHistory.self, from: await send(request("/v1/hol/history/remote", body: ["url": url])))
     }
 
-    public func pushHOLHistory() async throws -> HOLHistory {
-        try Self.decoder.decode(HOLHistory.self, from: await send(request("/v1/hol/history/push", body: [String: String]())))
+    public func holHistoryCheck() async throws -> HOLPushCheck {
+        try Self.decoder.decode(HOLPushCheck.self, from: await send(request("/v1/hol/history/check")))
+    }
+
+    public func pushHOLHistory(confirm: [String]) async throws -> HOLHistory {
+        try Self.decoder.decode(HOLHistory.self, from: await send(request("/v1/hol/history/push", body: ["confirm": confirm])))
     }
 
     public func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState {
@@ -828,9 +848,11 @@ public final class AuraClient: AuraTransport {
     private static func check(_ response: URLResponse, _ body: Data) throws {
         guard let http = response as? HTTPURLResponse else { throw AuraClientError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
-            struct ErrorBody: Decodable { let error: String }
-            let message = (try? JSONDecoder().decode(ErrorBody.self, from: body))?.error
-                ?? String(decoding: body, as: UTF8.self)
+            struct ErrorBody: Decodable { let error: String; let shipRefused: Bool?; let pushCheck: HOLPushCheck? }
+            let parsed = try? Self.decoder.decode(ErrorBody.self, from: body)
+            if let parsed, parsed.shipRefused == true { throw AuraClientError.shipRefused(message: parsed.error) }
+            if let parsed, let check = parsed.pushCheck { throw AuraClientError.pushCheck(message: parsed.error, check: check) }
+            let message = parsed?.error ?? String(decoding: body, as: UTF8.self)
             throw AuraClientError.http(status: http.statusCode, message: message)
         }
     }

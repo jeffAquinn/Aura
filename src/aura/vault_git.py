@@ -77,7 +77,8 @@ class VaultRepo:
         return True
 
     def commit(self, message: str, paths: list[str] | None = None) -> str | None:
-        """Commit `paths` (relative to the repo; None: everything). Returns the commit, or None."""
+        """Commit `paths` (relative to the repo; None: everything). Returns the commit's full hash
+        (W8b keys its Ship records by it), or None."""
         if not self.ensure():
             return None
         try:
@@ -91,11 +92,11 @@ class VaultRepo:
                 return None  # nothing changed
             self._run("commit", "-q", "-m", message).check_returncode()
             self._run("gc", "-q", "--auto")
-            sha = self._run("rev-parse", "--short", "HEAD").stdout.strip()
+            sha = self._run("rev-parse", "HEAD").stdout.strip()
         except (OSError, subprocess.SubprocessError) as error:
             self.audit.record("hol_git_failed", step="commit", error=type(error).__name__)
             return None
-        self.audit.record("hol_git_committed", commit=sha, files=len(paths or []))
+        self.audit.record("hol_git_committed", commit=sha[:7], files=len(paths or []))
         return sha
 
     # ── the user's own GitHub repository ───────────────────────────────────────────────────────
@@ -108,9 +109,7 @@ class VaultRepo:
         commits = [dict(zip(("sha", "subject", "date"), line.split("\x1f"))) for line in log if line.count("\x1f") == 2]
         count = int(self._run("rev-list", "--count", "HEAD").stdout.strip() or 0)
         remote = self._run("remote", "get-url", "origin").stdout.strip() or None
-        pushed = self._run("rev-parse", "--verify", "-q", "refs/remotes/origin/main").returncode == 0
-        unpushed = (int(self._run("rev-list", "--count", "origin/main..HEAD").stdout.strip() or 0)
-                    if pushed else count)
+        unpushed = int(self._run("rev-list", "--count", self._unpushed_range()).stdout.strip() or 0)
         return {"initialized": True, "commits": commits, "count": count, "remote": remote, "unpushed": unpushed}
 
     def set_remote(self, url: str, forbidden: set[str]) -> dict:
@@ -124,18 +123,38 @@ class VaultRepo:
         if not self.ensure():
             raise RepoError("Aura_Vault/Aura's history isn't set up yet. Launch a Neo session first.")
         url = url.strip()
-        verb = "set-url" if self._run("remote", "get-url", "origin").returncode == 0 else "add"
+        current = self._run("remote", "get-url", "origin")
+        if current.returncode == 0 and current.stdout.strip() == url:  # the same repository: nothing to forget
+            return self.status()
+        verb = "set-url" if current.returncode == 0 else "add"
         self._run("remote", verb, "origin", url).check_returncode()
+        if verb == "set-url":  # a new repository: forget the old one's main, so Dozer's checks cover everything (W8b)
+            self._run("update-ref", "-d", "refs/remotes/origin/main")
         self.audit.record("hol_git_remote_set", remote=url)
         return self.status()
 
-    def push(self) -> dict:
-        """Push main to the user's repository: no force, no hooks, the Mac's own git sign-in."""
+    def unpushed(self) -> list[tuple[str, str]]:
+        """(full hash, subject) of each commit GitHub doesn't have yet, oldest first (W8b)."""
+        if self.git is None or not (self.root / ".git").is_dir():
+            return []
+        rows = self._run("log", "--reverse", "--format=%H%x1f%s", self._unpushed_range())
+        return [tuple(line.split("\x1f", 1)) for line in rows.stdout.splitlines() if "\x1f" in line]
+
+    def _unpushed_range(self) -> str:
+        """What GitHub doesn't have yet: after origin/main, or everything before the first push."""
+        pushed = self._run("rev-parse", "--verify", "-q", "refs/remotes/origin/main").returncode == 0
+        return "origin/main..HEAD" if pushed else "HEAD"
+
+    def push(self, head: str | None = None) -> dict:
+        """Push main to the user's repository: no force, no hooks, the Mac's own git sign-in.
+        With `head`, exactly that commit becomes main on GitHub (the one Dozer's checks covered),
+        even if a newer commit lands while the push runs (W8b)."""
         status = self.status()
         if not status["remote"]:
             raise RepoError("Connect your GitHub repository first.")
+        target = ("origin", f"{head}:refs/heads/main") if head else ("-u", "origin", "main")
         try:
-            result = self._run("push", "--porcelain", "-u", "origin", "main", sign_in=True, timeout=PUSH_TIMEOUT)
+            result = self._run("push", "--porcelain", *target, sign_in=True, timeout=PUSH_TIMEOUT)
         except (OSError, subprocess.SubprocessError) as error:
             self.audit.record("hol_git_push_failed", remote=status["remote"], error=type(error).__name__)
             raise RepoError("Git couldn't reach GitHub. Check the connection and try again.") from error

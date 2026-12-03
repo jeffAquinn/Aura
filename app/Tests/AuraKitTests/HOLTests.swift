@@ -42,13 +42,28 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         stopCalls += 1
         return HOLTerminalState(id: id, running: false, output: ["stopped"], next: 1)
     }
+    var nextChanges: [HOLChange] = []
+    var liveDecisions: [[Bool]] = []
     func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult {
         messages.append(message)
-        return HOLMessageResult(output: ["Feedback received"], changes: [])
+        return HOLMessageResult(output: ["Feedback received"], changes: nextChanges)
+    }
+    func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
+        if refuseUnreviewed && override.isEmpty && allowed.contains(true) {
+            throw AuraClientError.shipRefused(message: "Not shipped: No ticket was planned in this session, so nothing was reviewed.")
+        }
+        liveDecisions.append(allowed)
+        return HOLMessageResult(output: [], changes: [])
     }
     var keptDecisions: [(String, [Bool])] = []
     var discarded: [String] = []
-    func decideKeptHOL(_ id: String, allowed: [Bool]) async throws -> HOLMessageResult {
+    var overrides: [String] = []
+    var refuseUnreviewed = false
+    func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
+        if refuseUnreviewed && override.isEmpty && allowed.contains(true) {
+            throw AuraClientError.shipRefused(message: "Not shipped: No ticket was planned in this session, so nothing was reviewed.")
+        }
+        overrides.append(override)
         keptDecisions.append((id, allowed))
         return HOLMessageResult(output: ["Updated 'Aura/answer.txt'"], changes: [])
     }
@@ -63,7 +78,14 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         historyState = HOLHistory(initialized: true, commits: historyState.commits, count: 2, remote: url, unpushed: 2)
         return historyState
     }
-    func pushHOLHistory() async throws -> HOLHistory {
+    var check = HOLPushCheck(head: nil, commits: [], needsConfirmation: [])
+    var confirmations: [[String]] = []
+    func holHistoryCheck() async throws -> HOLPushCheck { check }
+    func pushHOLHistory(confirm: [String]) async throws -> HOLHistory {
+        confirmations.append(confirm)
+        if !check.clear && confirm.sorted() != check.needsConfirmation.sorted() {
+            throw AuraClientError.pushCheck(message: "Dozer's checks list 1 commit to confirm before pushing.", check: check)
+        }
         pushes += 1
         historyState = HOLHistory(initialized: true, commits: historyState.commits, count: 2,
                                   remote: historyState.remote, unpushed: 0)
@@ -215,6 +237,84 @@ struct HOLStoreTests {
         #expect(transport.keptDecisions.first?.0 == "h-1234abcd")
         #expect(transport.keptDecisions.first?.1 == [true, false])
         #expect(transport.discarded == ["h-5678efgh"])
+    }
+
+    /// W8b: an Allow that isn't the reviewed revision is refused; the user's reason ships it.
+    @Test func aRefusedAllowWaitsForTheUsersReasonThenShipsUnreviewed() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.refuseUnreviewed = true
+        let store = HOLStore { transport }
+        await store.decideKept("h-1234abcd", allowed: [true])
+        #expect(transport.keptDecisions.isEmpty)
+        #expect(store.shipRefusal?.target == .kept("h-1234abcd"))
+        #expect(store.shipRefusal?.reason.contains("nothing was reviewed") == true)
+
+        await store.shipUnreviewed(reason: "   ")  // an empty reason sends nothing
+        #expect(transport.keptDecisions.isEmpty)
+        await store.shipUnreviewed(reason: " a typo fix ")
+        #expect(transport.overrides == ["a typo fix"])
+        #expect(transport.keptDecisions.first?.1 == [true] && store.shipRefusal == nil)
+    }
+
+    /// W8b (code review): a refusal names the files it was for. A new turn replaces the pending
+    /// list, so the old refusal goes and "Ship unreviewed" can't send it against other files.
+    @Test func aNewTurnDropsALiveRefusalSoItCantShipOtherFiles() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.refuseUnreviewed = true
+        transport.nextChanges = [HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0)]
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("change a")
+        await store.decideChanges([true])
+        #expect(store.shipRefusal?.target == .live)
+
+        transport.nextChanges = [HOLChange(path: "Aura/b.txt", kind: "modify", description: "b", added: 1, removed: 0)]
+        await store.sendMessage("now change b")
+        #expect(store.shipRefusal == nil)
+        await store.shipUnreviewed(reason: "a typo fix")
+        #expect(transport.liveDecisions.isEmpty)
+    }
+
+    @Test func cancellingARefusedAllowSendsNothing() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.refuseUnreviewed = true
+        let store = HOLStore { transport }
+        await store.decideKept("h-1234abcd", allowed: [true])
+        store.cancelShip()
+        #expect(store.shipRefusal == nil && transport.keptDecisions.isEmpty)
+    }
+
+    /// W8b: Dozer's pre-push checks list commits that aren't reviewed; Push sends exactly that list.
+    @Test func pushSendsTheConfirmedListFromDozersChecks() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        let listed = HOLPushCheck.Commit(commit: String(repeating: "a", count: 40), short: "aaaaaaa", subject: "neo: typo",
+                                         status: "unreviewed", why: "shipped unreviewed: typo")
+        transport.check = HOLPushCheck(head: listed.commit, commits: [listed], needsConfirmation: [listed.commit])
+        let store = HOLStore { transport }
+        await store.refresh()
+        #expect(await store.connectGitHub("https://github.com/me/aura-vault"))
+
+        #expect(await store.checkBeforePush())
+        #expect(store.pushCheck?.listed == [listed])
+        await store.pushHistory()
+        #expect(transport.confirmations == [[listed.commit]] && transport.pushes == 1)
+        #expect(store.pushCheck == nil)
+    }
+
+    @Test func aPushRefusedForANewListShowsTheNewList() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        let store = HOLStore { transport }
+        await store.refresh()
+        #expect(await store.connectGitHub("https://github.com/me/aura-vault"))
+        #expect(await store.checkBeforePush())  // clear when the user looked
+        let late = HOLPushCheck.Commit(commit: String(repeating: "b", count: 40), short: "bbbbbbb", subject: "made outside",
+                                       status: "no_record", why: "not made by Aura's Allow (no Ship record)")
+        transport.check = HOLPushCheck(head: late.commit, commits: [late], needsConfirmation: [late.commit])
+
+        await store.pushHistory()
+        #expect(transport.pushes == 0 && store.pushCheck?.listed == [late])
+        #expect(store.lastError?.contains("Dozer's checks") == true)
     }
 
     @Test func startBuildsTypedNeoLaunchForSelectedDeveloper() async {

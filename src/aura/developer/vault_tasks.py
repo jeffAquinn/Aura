@@ -93,6 +93,25 @@ class Copy:
     profile: str = "task"  # which paths _walk leaves out: "task" (Vault tasks) or "hol" (Neo sessions)
 
 
+def unified(vault: Vault, copy: Copy, work: Path, changes: list[Change]) -> str:
+    """The changes as one complete unified diff, read from the files, for the offline skills (W8b).
+    Not the card's diff: that one is trimmed, so its hunk counts don't match its lines, and a skill
+    parsing it would read the next file's headers as content. Binary files and folders have no lines."""
+    _, origin = source_folder(vault, copy.folder)
+    out: list[str] = []
+    for c in changes:
+        if c.binary or c.kind.endswith("folder"):
+            continue
+        rel = c.source or (c.path if copy.folder == "." else PurePosixPath(c.path).relative_to(copy.folder).as_posix())
+        old = _text(origin / rel) if c.kind != "create" and (origin / rel).is_file() else []
+        new = _text(work / rel) if c.kind != "delete" and (work / rel).is_file() else []
+        if old is None or new is None:
+            continue
+        out.extend(difflib.unified_diff(old, new, "/dev/null" if c.kind == "create" else f"a/{c.path}",
+                                        "/dev/null" if c.kind == "delete" else f"b/{c.path}", lineterm=""))
+    return "\n".join(out)
+
+
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 

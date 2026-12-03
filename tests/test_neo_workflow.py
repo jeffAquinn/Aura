@@ -117,8 +117,13 @@ def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, mo
     assert [change["path"] for change in kept[0]["changes"]] == ["Aura/answer.txt"]
     assert (project / "answer.txt").read_text() == "original"
 
-    # 6. The user allows it: only now does the Vault change.
-    decided = client.post(f"/v1/hol/kept/{kept[0]['id']}/decide", json={"allowed": [True]}, headers=AUTH).json()
+    # 6. The user allows it: only now does the Vault change. No ticket reviewed it, so Allow is
+    # refused (W8b) until the user gives a reason to ship it unreviewed.
+    refused = client.post(f"/v1/hol/kept/{kept[0]['id']}/decide", json={"allowed": [True]}, headers=AUTH)
+    assert refused.status_code == 409 and refused.json()["ship_refused"] is True
+    assert (project / "answer.txt").read_text() == "original"
+    decided = client.post(f"/v1/hol/kept/{kept[0]['id']}/decide",
+                          json={"allowed": [True], "override": "Trinity reviewed it in ChatView"}, headers=AUTH).json()
     assert "Updated 'Aura/answer.txt'" in decided["output"]
     assert (project / "answer.txt").read_text() == "hello"
     import subprocess

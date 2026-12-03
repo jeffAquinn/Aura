@@ -54,16 +54,18 @@ from aura.masking import PATTERNS_ONLY, Masker
 from aura.config import Settings
 from aura.persona import TRINITY_PERSONA
 from aura.trinity_agent import TrinityAgent, TrinityError
+from aura.ship_records import prepush_report
 from aura.vault_git import RepoError, VaultRepo, github_name
+
 from aura.model_routing import (
     LOCAL_HOSTS, LOCAL_PROVIDERS, ROLES, ModelChoice, ModelRouting, Provider, SleepMode, infer_role,
-    local_root,
+    local_root, valid_model_name,
 )
 from aura.governor.continuous import DEEP
 from aura.developer.workflow import DeveloperError
 from aura.governor.workshop import WorkshopError
 from aura.hol import HolError, HolManager
-from aura.hol_agent import HolAgent, HolAgentError
+from aura.hol_agent import HolAgent, HolAgentError, ShipRefused
 from aura.hol_terminal import HolTerminal, HolTerminalError
 from aura.connections import ConnectionsError
 from aura.secrets import KEYS, SecretError
@@ -78,6 +80,7 @@ from aura.progress import Progress
 KEEP_ALIVE = "10m"
 MIN_TOKEN_CHARS = 32
 log = logging.getLogger("aura.server")
+HISTORY_LOG = "vault-history"  # Neo_Logs folder for Dozer's pre-push checks (not tied to one session)
 
 
 # ── Smart-Warm ──────────────────────────────────────────────────────────────────────────────
@@ -1131,12 +1134,23 @@ class HolMessageIn(BaseModel):
     staged_path: str | None = Field(default=None, max_length=4_096)
 
 
+class HolPushIn(BaseModel):
+    # W8b: the full hashes of the listed commits the user confirmed after Dozer's checks
+    confirm: list[str] = Field(default_factory=list, max_length=20_000)  # a long pre-W8b history, listed once
+
+
 class HolRemoteIn(BaseModel):
     url: str = Field(min_length=1, max_length=300)
 
 
 class HolDecisionIn(BaseModel):
     allowed: list[bool] = Field(max_length=200)  # vault_tasks.MAX_CHANGES
+    override: str = Field(default="", max_length=500)  # W8b: the user's reason to ship unreviewed files
+
+
+def _ship_refused(error: Exception) -> JSONResponse:
+    """W8b: Allow was refused (not the reviewed revision); the app offers Deny or a reason."""
+    return JSONResponse({"error": str(error), "ship_refused": True}, status_code=409)
 
 
 class HolComputerApp(BaseModel):
@@ -2327,8 +2341,10 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 hol_agent.stop(terminal_id)
                 sync_trinity()
                 return _error(409, "This HOL terminal has stopped.")
-            result = hol_agent.decide(terminal_id, body.allowed)
+            result = hol_agent.decide(terminal_id, body.allowed, body.override)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
+        except ShipRefused as e:
+            return _ship_refused(e)
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))
 
@@ -2398,18 +2414,42 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         except RepoError as e:
             return _error(409, str(e))
 
+    @app.get("/v1/hol/history/check")
+    def hol_history_check() -> dict:
+        """Dozer's pre-push checks (W8b): what the app shows before the user presses Push."""
+        return prepush_report(history_repo(), hol_agent.ships)
+
     @app.post("/v1/hol/history/push")
-    def hol_history_push() -> Response:
+    def hol_history_push(body: HolPushIn | None = None) -> Response:
         # The app's confirmation names the repository and what is sent before this runs (R2).
+        # W8b: Dozer's checks run here, on the server, every time; a commit that isn't reviewed is
+        # pushed only when the user confirmed exactly the listed commits. Only the checked head is sent.
+        repo = history_repo()
+        report = prepush_report(repo, hol_agent.ships)
+        confirmed = sorted(set(body.confirm)) if body is not None else []
+        ok = report["clear"] or confirmed == sorted(report["needs_confirmation"])
+        fields = {"commits": len(report["commits"]), "listed": [c[:12] for c in report["needs_confirmation"]],
+                  "confirmed": bool(confirmed), "allowed": ok}
+        aura.toolbox.audit.record("hol_prepush_checked", **fields)
+        hol_agent.log.record(HISTORY_LOG, "", "dozer_prepush", **fields)  # "": this month's folder
+        if not ok:
+            n = len(report["needs_confirmation"])
+            return JSONResponse({"error": f"Dozer's checks list {n} commit{'s' if n != 1 else ''} to confirm "
+                                          "before pushing. Confirm the list, then push.",
+                                 "push_check": report}, status_code=409)
+        if report["head"] is None:  # nothing unpushed: never push an unchecked main
+            return JSONResponse(repo.status())
         try:
-            return JSONResponse(history_repo().push())
+            return JSONResponse(repo.push(report["head"]))
         except RepoError as e:
             return _error(409, str(e))
 
     @app.post("/v1/hol/kept/{session_id}/decide")
     def decide_kept_hol(session_id: str, body: HolDecisionIn) -> Response:
         try:
-            return JSONResponse(hol_agent.decide_kept(session_id, body.allowed))
+            return JSONResponse(hol_agent.decide_kept(session_id, body.allowed, body.override))
+        except ShipRefused as e:
+            return _ship_refused(e)
         except HolAgentError as e:
             return _error(409, str(e))
 

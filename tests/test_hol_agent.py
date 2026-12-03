@@ -97,7 +97,7 @@ def test_hol_agent_never_writes_until_each_change_is_allowed(settings):
     assert thread["agent_name"] == "Neo" and thread["engine"] == "codex"
     assert thread["status"] == "idle" and thread["turns"] == 1
 
-    decided = agent.decide("terminal", [True])
+    decided = agent.decide("terminal", [True], override="test: allowed before Review")
     assert "Updated 'Aura/answer.txt'" in decided["output"]
     assert (project / "answer.txt").read_text() == "changed by the isolated assistant"
     settled = next(task for task in agent.neo_state("terminal")["tasks"] if task["id"] == approval["id"])
@@ -253,7 +253,7 @@ def test_hol_agent_refreshes_before_a_turn_when_the_vault_file_was_removed_betwe
 
     agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
     agent.send("terminal", "Change answer.txt.")
-    agent.decide("terminal", [True])
+    agent.decide("terminal", [True], override="test: allowed before Review")
     (project / "answer.txt").unlink()  # A user or another local process changes the Vault after re-sync.
 
     with pytest.raises(HolAgentError, match="isolated workspace was refreshed"):
@@ -286,7 +286,7 @@ def test_hol_agent_verifies_the_approved_file_survived_the_write(settings, monke
         return result
 
     monkeypatch.setattr(Path, "replace", replace_then_external_write)
-    decided = agent.decide("terminal", [True])
+    decided = agent.decide("terminal", [True], override="test: allowed before Review")
 
     assert "did not match the approved content after writing" in decided["output"][0]
     assert (project / "answer.txt").read_text() == "changed outside Aura"
@@ -381,7 +381,7 @@ def test_unreviewed_neo_changes_survive_stop_and_a_restart_then_apply_on_approva
     assert [row["id"] for row in kept] == [root.name]
     assert [change["path"] for change in kept[0]["changes"]] == ["Aura/answer.txt"]
 
-    decided = restarted.decide_kept(root.name, [True])
+    decided = restarted.decide_kept(root.name, [True], override="test: allowed before Review")
 
     assert "Updated 'Aura/answer.txt'" in decided["output"]
     assert (project / "answer.txt").read_text() == "changed by the isolated assistant"
@@ -399,7 +399,7 @@ def test_a_kept_change_is_left_alone_when_the_vault_changed_meanwhile(settings):
     (project / "answer.txt").write_text("the user edited it after the session")
 
     session_id = agent.kept()[0]["id"]
-    decided = agent.decide_kept(session_id, [True])
+    decided = agent.decide_kept(session_id, [True], override="test: allowed before Review")
 
     assert any(line.startswith("Not applied") for line in decided["output"])
     assert (project / "answer.txt").read_text() == "the user edited it after the session"
@@ -786,7 +786,7 @@ def test_a_second_ticket_waits_while_the_first_is_in_review(settings):
     agent, developer = _forwarding(settings, ["failed", "passed"])
     session = agent.sessions["terminal"]
     agent.send("terminal", _handoff("Check: python3 -m unittest tests.test_answer\n"))
-    agent.decide("terminal", [True])
+    agent.decide("terminal", [True], override="test: allowed before Review")
     (first,) = session.ledger.tickets.values()
     assert first.stage == "review"
 
@@ -856,7 +856,7 @@ def test_in_check_first_and_implement_neo_may_change_files(settings, engine):
 def test_outside_check_first_and_implement_turns_are_plan_only(settings, statuses, stage):
     agent, developer, ticket = _ticketed(settings, [*statuses, "timed_out"])
     agent.send("terminal", "Make it pass.")
-    agent.decide("terminal", [True])
+    agent.decide("terminal", [True], override="test: allowed before Review")
     session = agent.sessions["terminal"]
     assert session.ledger.tickets[ticket.id].stage == stage
 
@@ -958,7 +958,7 @@ def test_a_block_holds_the_ticket_then_the_next_message_sends_it_back_to_impleme
     (ticket,) = session.ledger.tickets.values()
     assert ticket.stage == "review" and len(developer.container.reviews) == 2  # the chain stopped at Jones
     assert any("Agent Jones BLOCK" in line and "tests/test_answer.py:3" in line for line in result["output"])
-    agent.decide("terminal", [True])
+    agent.decide("terminal", [True], override="test: allowed before Review")
 
     result = agent.send("terminal", "Fix it.")
 
@@ -988,7 +988,7 @@ def test_a_failed_reviewer_run_records_nothing_and_the_review_runs_again(setting
     assert ticket.stage == "review" and [e.actor for e in session.ledger.evidence if e.kind == "verdict"] == [
         "Agent Smith"]
     assert any("Agent Jones's run didn't finish (Claude Code couldn't sign in)" in line for line in result["output"])
-    agent.decide("terminal", [True])  # the user allows the change: the workspace is the same revision
+    agent.decide("terminal", [True], override="test: allowed before Review")  # the user allows the change: the workspace is the same revision
 
     agent.send("terminal", "Carry on.")
 

@@ -62,6 +62,14 @@ class SkillError(ValueError):
     pass
 
 
+class SkillNotInstalled(SkillError):
+    pass
+
+
+class SkillFlagged(SkillError):
+    pass
+
+
 # The one fixed, declarative HOL runner, by every name it has had. "aura_session_review" is its
 # name before da389e4 (2026-12-01); skills offered as HOL sessions then still carry it, and their
 # approvals are bound to those exact bytes, so the old name stays valid instead of forcing an edit.
@@ -321,20 +329,51 @@ class SkillManager:
         image = self.approvals()[skill.name]["image"]
 
         def call(**kwargs: Any) -> str:
-            if (self.approvals().get(skill.name) or {}).get("flag"):  # flagged mid-turn: never run
-                return f"The {skill.name} skill was disabled by the Continuous Audit (a new security problem). It didn't run."
             try:
-                result = self.sandbox.run(CALL.format(args=json.dumps(kwargs)), image=image,
-                                          mounts=((skill.path, "/skill"),), vault=m["permissions"]["vault"] == "read")  # fmt: skip
+                result = self._run_in_sandbox(skill, image, kwargs)
+            except SkillFlagged:
+                return f"The {skill.name} skill was disabled by the Continuous Audit (a new security problem). It didn't run."
             except SandboxUnavailable as e:
                 return f"The skill couldn't run: {e}"
-            self.audit.record("skill_run", skill=skill.name, exit_code=result.exit_code)
             return format_result(result, self.sandbox.timeout)
 
         return StructuredTool.from_function(
             func=call, name=f"skill_{skill.name}", args_schema=Args,
             description=f"{m['purpose']} (an installed skill; runs in the sandbox)",
         )  # fmt: skip
+
+    def _run_in_sandbox(self, skill: Skill, image: str, inputs: dict[str, Any]):
+        """Every skill run goes through here. A skill flagged since it loaded never runs."""
+        if (self.approvals().get(skill.name) or {}).get("flag"):
+            raise SkillFlagged(f"{skill.name} was disabled by the Continuous Audit")
+        m = skill.manifest or {}
+        result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image,
+                                  mounts=((skill.path, "/skill"),), vault=m["permissions"]["vault"] == "read")
+        self.audit.record("skill_run", skill=skill.name, exit_code=result.exit_code)
+        return result
+
+    def run_json(self, name: str, inputs: dict[str, str]) -> dict[str, Any]:
+        """Run one loaded skill with its string inputs and return its JSON answer (W8b: the server's
+        own advisory runs at Review and Ship). Raises SkillError when the skill isn't loaded, can't
+        run, or doesn't answer with a JSON object."""
+        skill = next((s for s in self.loaded() if s.name == name), None)
+        if skill is None:
+            raise SkillNotInstalled(f"{name} isn't installed")
+        approved = self.approvals().get(name) or {}
+        wanted = set((skill.manifest or {}).get("inputs", {}))
+        try:
+            result = self._run_in_sandbox(skill, approved["image"], {k: v for k, v in inputs.items() if k in wanted})
+        except SandboxUnavailable as e:
+            raise SkillError(f"the sandbox isn't available: {e}") from e
+        if result.timed_out or result.exit_code != 0:
+            raise SkillError(f"{name} failed (exit code {result.exit_code})")
+        try:
+            answer = json.loads(result.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError) as e:
+            raise SkillError(f"{name} didn't answer with JSON") from e
+        if not isinstance(answer, dict):
+            raise SkillError(f"{name} didn't answer with a JSON object")
+        return answer
 
     def run_tests(self, folder: Path, image: str, vault: bool) -> list[dict[str, str]]:
         """The skill's own tests, inside its own image."""

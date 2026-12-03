@@ -14,6 +14,7 @@ for explicit per-file decisions before anything reaches the Vault.
 
 from __future__ import annotations
 
+import itertools
 import json
 import shutil
 import threading
@@ -30,8 +31,10 @@ from aura.developer.engines import ClaudeCodeReviewer, ClaudeCodeWithCrew, Engin
 from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
 from aura.neo_log import ENGINES, NeoLog
-from aura.neo_workflow import (TERMINAL, Ticket, WorkflowError, WorkflowLedger, stage_labels,
+from aura.neo_workflow import (ARCHITECT_FLAG, TERMINAL, Revision, Ticket, WorkflowError, WorkflowLedger, stage_labels,
                                workspace_snapshot)
+from aura.ship_records import ShipRecords
+from aura.skills import SkillError, SkillNotInstalled
 from aura.vault_git import VaultRepo
 from aura.neo_agents import (CREW, HOL_DIVER_LEAD, USER, WORKFLOW_STAGES, VERDICT, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
                              SHARED_MANDATE, crew_agents, crew_skill_files, crew_slug, review_prompt, stage_names,
@@ -52,6 +55,31 @@ NEO_INTAKE_FOLDER = "The_Interface_Many/Neo/Incoming"
 
 class HolAgentError(ValueError):
     pass
+
+
+class ShipRefused(HolAgentError):
+    """Allow was refused because the files aren't the reviewed revision (W8b). The user can Deny,
+    or ship them unreviewed by giving a reason."""
+
+
+@dataclass
+class ShipGate:
+    """What the user's Allow is: nothing allowed, the reviewed revision, or an unreviewed override."""
+
+    kind: str  # "none", "reviewed" or "unreviewed"
+    revision: Revision = field(default_factory=lambda: Revision(""))  # the snapshot, and why it isn't reviewed
+    override: str = ""
+    tickets: list[str] = field(default_factory=list)
+    architect: bool = False  # security_controls flagged a change that needs Aura's architect review
+    checked: bool = False  # security_controls answered for every ticket (failing or missing: Push lists it)
+
+    def trailers(self) -> list[str]:
+        if self.kind == "reviewed":
+            return ["Ship: reviewed", f"Reviewed-revision: {self.revision.snapshot[:16]}"]
+        if self.kind == "unreviewed":
+            reason = " ".join(self.override.split())[:200] or " ".join(self.revision.why.split())[:200]
+            return ["Ship: unreviewed", "Ship-override: " + reason]
+        return []
 
 
 @dataclass
@@ -85,6 +113,7 @@ class HolAgent:
         self.sessions: dict[str, AgentSession] = {}
         self._lock = threading.RLock()
         self.computer_actions = ActionQueue()  # Phase 5: what Aura.app long-polls for (computer.py)
+        self.ships = ShipRecords(developer.settings.data_dir / "ships.json")  # W8b: what Push checks
 
     def engines(self) -> list[dict]:
         # ``problem`` already includes Docker readiness and account sign-in state.  It is public
@@ -119,11 +148,7 @@ class HolAgent:
             else ("workspace_read", "workspace_write", "command_execution"),
         )
         session.primary_thread_id = primary.id
-        # Neo_Logs gets each saved ticket, move and piece of evidence (W3).
-        session.ledger = WorkflowLedger(root / "workflow.json", root.name, self.masker,
-                                        listener=lambda event, row: self.log.record(root.name, session.created,
-                                                                                    event, **row),
-                                        snapshot=lambda: workspace_snapshot(session.work))  # the ledger's own
+        session.ledger = self._ledger(root, session.created, lambda: session.work)
         self._save_record(session)
         with self._lock:
             self.sessions[terminal_id] = session
@@ -309,15 +334,90 @@ class HolAgent:
         finally:
             self.developer._busy.release()
 
-    def decide(self, terminal_id: str, allowed: list[bool]) -> dict:
+    def _ledger(self, root: Path, created: str, work, workflow_id: str | None = None) -> WorkflowLedger:
+        """A session's workflow record (root/workflow.json). Neo_Logs gets each saved ticket, move and
+        piece of evidence (W3); the ledger takes its own workspace snapshots (W4 review, finding 4)."""
+        path = root / "workflow.json"
+        if workflow_id is None:
+            try:  # a session that shipped and started again keeps its newer workflow id
+                workflow_id = str(json.loads(path.read_text(encoding="utf-8"))["id"])
+            except (OSError, ValueError, KeyError, TypeError):
+                workflow_id = root.name
+        return WorkflowLedger(path, workflow_id, self.masker,
+                              listener=lambda event, row: self.log.record(root.name, created, event, **row),
+                              snapshot=lambda: workspace_snapshot(work()))
+
+    # ── Ship (W8b): the user's Allow commits only the reviewed revision ─────────────────────────────
+
+    @staticmethod
+    def _ship_gate(ledger: WorkflowLedger | None, allowed: list[bool], override: str) -> ShipGate:
+        """Refuse an Allow that isn't the reviewed revision, unless the user gave a reason. Denying
+        every file is never gated, and the approval card still defaults to Deny."""
+        if not any(allowed):
+            return ShipGate("none")
+        revision = (ledger.reviewed_revision() if ledger is not None
+                    else Revision("", "No ticket was planned in this session, so nothing was reviewed."))
+        if revision.reviewed and not all(allowed):
+            revision = Revision(revision.snapshot, "Only some of the files are allowed, and part of a revision isn't "
+                                                   "the revision that was reviewed.")
+        if revision.reviewed:
+            tickets = [t.id for t in revision.passed]
+            return ShipGate("reviewed", revision, tickets=tickets, architect=ledger.architect_review_required(tickets),
+                            checked=ledger.security_checked(tickets))
+        if not override.strip():
+            raise ShipRefused(f"Not shipped: {revision.why} Deny the files, or give a reason to ship them unreviewed.")
+        tickets = list(ledger.tickets) if ledger is not None else []
+        return ShipGate("unreviewed", revision, override.strip()[:500], tickets,
+                        ledger is not None and ledger.architect_review_required(tickets),
+                        ledger is not None and ledger.security_checked(tickets))
+
+    def _ship(self, session_id: str, created: str, engine: str, ledger: WorkflowLedger | None, copy: vt.Copy,
+              work: Path, changes: list[vt.Change], allowed: list[bool], override: str, event: str) -> list[str]:
+        """Apply the user's per-file decisions as a Ship (live and ended sessions alike): the gate
+        first, before anything is written; then the commit, the Ship record, the ledger and the logs."""
+        override = self.masker.mask(override)  # it goes into the history, which is pushed to GitHub
+        gate = self._ship_gate(ledger, allowed, override)
+        notes = (self._release_notes(ledger, gate, vt.unified(self.vault, copy, work, changes))
+                 if gate.kind == "reviewed" else None)
+        lines = vt.apply(self.vault, copy, work, changes, allowed)
+        missed = sum(line.startswith("Not applied") for line in lines)
+        if gate.kind == "reviewed" and missed:  # what lands isn't the reviewed revision: never record it as reviewed
+            gate = ShipGate("unreviewed", Revision(gate.revision.snapshot, f"{missed} of the allowed file"
+                                                   f"{'s' if missed != 1 else ''} couldn't be applied, so the "
+                                                   "commit isn't the reviewed revision."),
+                            gate.override, gate.tickets, gate.architect, gate.checked)
+            notes = None
+        commit = self._after_decision(session_id, created, engine, changes, allowed, lines, event,
+                                      gate.trailers(), notes)
+        if gate.kind == "none":
+            return lines
+        files = [c.path for c, ok in zip(changes, allowed) if ok]
+        reviewed = gate.kind == "reviewed"
+        if commit:  # the server's Ship record, keyed by the full hash: what Push checks
+            self.ships.add(commit, reviewed=reviewed, snapshot=gate.revision.snapshot, session=session_id,
+                           tickets=gate.tickets, override=gate.override, architect_review_required=gate.architect,
+                           security_checked=gate.checked)
+        if ledger is not None:
+            if reviewed:
+                ledger.ship(gate.revision, commit or "", files)
+            else:
+                ledger.note(ledger.stage, "decision", "unreviewed", gate.revision.snapshot,
+                            f"override: {gate.override} (not reviewed: {gate.revision.why}) commit {commit or '-'}; "
+                            + ", ".join(files[:20]))
+        self.audit.record("hol_ship", session=session_id, reviewed=reviewed, commit=commit or "",
+                          files=len(files), override=bool(gate.override))
+        self.log.record(session_id, created, "ship", reviewed=reviewed, commit=commit or "",
+                        why=gate.revision.why, override=gate.override)
+        return lines
+
+    def decide(self, terminal_id: str, allowed: list[bool], override: str = "") -> dict:
         session = self._session(terminal_id)
         if len(allowed) != len(session.pending):
             raise HolAgentError("Choose allow or deny for every pending file change.")
+        lines = self._ship(session.root.name, session.created, session.engine, session.ledger, session.copy,
+                           session.work, session.pending, allowed, override, "decision")
         session.neo.resolve_file_review(any(allowed))
-        lines = vt.apply(self.vault, session.copy, session.work, session.pending, allowed)
         session.neo.review_changes(len(allowed), sum(allowed))
-        self._after_decision(session.root.name, session.created, session.engine, session.pending, allowed, lines,
-                             "decision")
         self.audit.record("hol_agent_changes_decided", terminal=terminal_id, allowed=sum(allowed),
                           denied=len(allowed) - sum(allowed))
         session.pending = []
@@ -360,6 +460,8 @@ class HolAgent:
         scope = [part.strip() for part in fields.get("scope", "").split(",") if part.strip()]
         try:
             check = fields.get("check", "").strip().strip("`").strip()  # Trinity may write it as code
+            if session.ledger.stage in ("learn", "closed"):  # W8b: shipped; new work is the next workflow
+                self._next_workflow(session)
             ticket = session.ledger.accept_handoff(title, check, scope, spec=handoff)
         except WorkflowError as error:
             return [f"No ticket was opened: {error}"]
@@ -368,6 +470,16 @@ class HolAgent:
         waits = (f" It waits behind {head.id} ({session.ledger.stage_label(head.stage)})."
                  if head is not None and head.id != ticket.id else "")
         return [f"Ticket {ticket.id} opened from Trinity's handoff: {ticket.title}, with {check}.{waits}"]
+
+    def _next_workflow(self, session: AgentSession) -> None:
+        """Close a shipped workflow, keep its record beside the session, and start the next one."""
+        ledger = session.ledger
+        if ledger.stage == "learn":
+            ledger.advance("closed", "the user forwarded new work", USER)
+        number = next(n for n in itertools.count(1) if not (session.root / f"workflow-{n}.json").exists())
+        (session.root / "workflow.json").replace(session.root / f"workflow-{number}.json")  # never overwrites
+        session.ledger = self._ledger(session.root, session.created, lambda: session.work,
+                                      f"{session.root.name}.{number + 1}")
 
     def _check_ticket(self, session: AgentSession, changed: bool, before_turn: bool = False) -> list[str]:
         """Run the active ticket's agreed check in its own container and move the ticket by the result.
@@ -431,7 +543,7 @@ class HolAgent:
         passed = next(e for e in reversed(ledger.evidence)
                       if e.ticket == ticket.id and e.stage == "verify" and e.kind == "check")
         evidence = (f"{passed.id}: `{passed.command}` {passed.status} in {passed.cwd or '/work'} at {passed.at}.\n"
-                    f"Output (end):\n{passed.output[-1_500:] or '(none)'}")
+                    f"Output (end):\n{passed.output[-1_500:] or '(none)'}") + self._review_skills(session, ticket, passed.snapshot)
         done = ledger.verdicts(ticket)
         earlier = {name: verdict.status for name, verdict in done.items()}
         lines: list[str] = []
@@ -473,6 +585,63 @@ class HolAgent:
             lines.append(f"The workflow record refused a move for {ticket.id}: {error}")
         session.transcript.append(("Aura", "\n".join(lines)))
         return lines
+
+    # ── the offline skills Aura's server runs (W8b §3): advisory, they never vote or block ─────────
+
+    def _skill(self, name: str, inputs: dict[str, str]) -> tuple[str, dict | None, str]:
+        """(status, answer, summary). Status: ok, invalid, not_installed or failed. Nothing here
+        stops the stage."""
+        manager = getattr(getattr(self.developer, "workshop", None), "manager", None)
+        if manager is None:
+            return "not_installed", None, f"{name} isn't installed"
+        try:
+            answer = manager.run_json(name, inputs)
+        except SkillNotInstalled as error:
+            return "not_installed", None, str(error)
+        except SkillError as error:
+            return "failed", None, str(error)
+        except Exception as error:  # noqa: BLE001 (advisory: a skill run never stops Review or Ship)
+            return "failed", None, f"{name} failed ({type(error).__name__})"
+        if not answer.get("valid"):
+            return "invalid", answer, "; ".join(map(str, answer.get("errors") or [])) or "invalid input"
+        return "ok", answer, str(answer.get("summary") or "")
+
+    def _review_skills(self, session: AgentSession, ticket: Ticket, snapshot: str) -> str:
+        """Run spec_review and security_controls once on the revision that passed Verify, record
+        their answers as evidence, and return their summaries for the reviewers' Evidence section."""
+        ledger = session.ledger
+        done = {e.command: e for e in ledger.evidence  # a run that failed or wasn't installed runs again
+                if e.ticket == ticket.id and e.kind == "skill" and e.snapshot == snapshot
+                and e.status not in ("failed", "not_installed")}
+        if not {"spec_review", "security_controls"} <= set(done):
+            diff = vt.unified(self.vault, session.copy, session.work, session.pending)
+            inputs = {"spec_review": {"spec": ticket.spec, "diff": diff, "scope": json.dumps(ticket.scope)},
+                      "security_controls": {"diff": diff}}
+            for name, given in inputs.items():
+                if name not in done:
+                    status, answer, summary = self._skill(name, given)
+                    if name == "security_controls" and answer and answer.get("architect_review_required") is True:
+                        status = ARCHITECT_FLAG  # the one place the architect flag is set (read at Ship)
+                    done[name] = ledger.record(ticket.id, "skill", status, command=name, output=summary, actor="Aura")
+        lines = [f"- {name} ({item.status}): {item.output.strip() or '(no summary)'}" for name, item in done.items()]
+        return "\n\nAdvisory: offline skills (they flag; they don't judge or vote):\n" + "\n".join(lines)
+
+    def _release_notes(self, ledger: WorkflowLedger, gate: ShipGate, diff: str) -> tuple[str, str] | None:
+        """release_notes' commit subject and body for a reviewed Ship, or None (today's message)."""
+        tickets, check = gate.revision.passed, gate.revision.check
+        verdicts: dict[str, str] = {}
+        for ticket in tickets:
+            verdicts.update({name.removeprefix("Agent "): e.status for name, e in ledger.verdicts(ticket).items()})
+        status, answer, summary = self._skill("release_notes", {
+            "diff": diff,
+            "title": "; ".join(t.title for t in tickets)[:200] or "Neo's change",
+            "verdicts": json.dumps(verdicts),
+            "check_evidence": f"`{check.command}` {check.status}" if check else ""})
+        ledger.note("ship", "skill", status, gate.revision.snapshot, f"release_notes: {summary[:1_000]}", actor="Aura")
+        subject = " ".join(str((answer or {}).get("subject") or "").split())  # one line, whatever the skill sent
+        if status != "ok" or not subject:
+            return None
+        return subject[:72], str(answer.get("body") or "")
 
     def _resume_review(self, session: AgentSession) -> list[str]:
         """Before a turn, for a ticket in Review: a BLOCK on the passed revision, or a revision that
@@ -661,15 +830,18 @@ class HolAgent:
         return envelope.feedback_summary if envelope is not None and envelope.kind == "handoff" else ""
 
     def _after_decision(self, session_id: str, created: str, engine: str, changes: list[vt.Change],
-                        allowed: list[bool], lines: list[str], event: str) -> None:
+                        allowed: list[bool], lines: list[str], event: str, trailers: list[str] | None = None,
+                        notes: tuple[str, str] | None = None) -> str | None:
         """Log the user's decisions, commit the allowed ones under Aura/, refresh the summary."""
         allowed_paths = [change.path for change, ok in zip(changes, allowed) if ok]
-        commit = self._commit(session_id, created, engine, allowed_paths)
+        commit = self._commit(session_id, created, engine, allowed_paths, trailers or [], notes)
         self.log.record(session_id, created, event, engine=engine, lines=lines, allowed=allowed_paths,
                         denied=[change.path for change, ok in zip(changes, allowed) if not ok], commit=commit or "")
         self.log.summarize(session_id, created)
+        return commit
 
-    def _commit(self, session_id: str, created: str, engine: str, paths: list[str]) -> str | None:
+    def _commit(self, session_id: str, created: str, engine: str, paths: list[str],
+                trailers: list[str] | None = None, notes: tuple[str, str] | None = None) -> str | None:
         """One concise commit in Aura/'s history for the allowed changes inside it."""
         project = self.developer.settings.project_sandbox_dir
         try:
@@ -688,7 +860,10 @@ class HolAgent:
         if verdicts:
             body.append("Review: " + ", ".join(f"{name} {verdict}" for name, verdict in verdicts.items()) + ".")
         subject = f"neo: {goal[:60]}" if goal else f"neo: {len(inside)} change{'s' if len(inside) != 1 else ''} allowed"
-        return VaultRepo(project, self.audit).commit(subject + "\n\n" + "\n".join(body), inside)
+        if notes is not None:  # W8b: release_notes drafted it from the reviewed diff
+            subject, body = f"neo: {notes[0]}", [*notes[1].splitlines(), "", *body]  # keep Files and Review
+        tail = "\n\n" + "\n".join(trailers) if trailers else ""  # W8b: Ship: reviewed / unreviewed
+        return VaultRepo(project, self.audit).commit(subject + "\n\n" + "\n".join(body) + tail, inside)
 
     def _live_ids(self) -> set[str]:
         with self._lock:
@@ -713,17 +888,19 @@ class HolAgent:
                             "changes": [self._change(change) for change in changes]})
         return sorted(out, key=lambda row: row["created"], reverse=True)
 
-    def decide_kept(self, session_id: str, allowed: list[bool]) -> dict:
-        """Apply the user's per-file decisions for an ended session, then forget it."""
+    def decide_kept(self, session_id: str, allowed: list[bool], override: str = "") -> dict:
+        """Apply the user's per-file decisions for an ended session, then forget it. The same Ship
+        rule applies as in a live session (W8b), from the session's saved workflow record."""
         with self._lock:
             root, copy, work = self._load_kept(session_id)
             changes = vt.collect(self.vault, copy, work)
             if len(allowed) != len(changes):
                 raise HolAgentError("Choose allow or deny for every kept file change.")
-            lines = vt.apply(self.vault, copy, work, changes, allowed)
             record = self._record(root)
-            self._after_decision(session_id, record.get("created", ""), record.get("engine", ""), changes, allowed,
-                                 lines, "kept_decision")
+            created = record.get("created", "")
+            ledger = self._ledger(root, created, lambda: work) if (root / "workflow.json").is_file() else None
+            lines = self._ship(session_id, created, record.get("engine", ""), ledger, copy, work, changes, allowed,
+                               override, "kept_decision")
             shutil.rmtree(root, ignore_errors=True)
         self.audit.record("hol_agent_kept_changes_decided", session=session_id, allowed=sum(allowed),
                           denied=len(allowed) - sum(allowed))

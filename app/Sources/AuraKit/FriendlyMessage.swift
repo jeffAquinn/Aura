@@ -30,6 +30,8 @@ public enum FriendlyMessage {
                 case 422: return "Aura couldn't read that request. Please try again."
                 default: return "Aura ran into a problem. Please try again."
                 }
+            case let .shipRefused(message), let .pushCheck(message, _):
+                return message  // the server's own reason, written for the user (W8b)
             case .badResponse:
                 return "Aura ran into a problem. Please try again."
             }

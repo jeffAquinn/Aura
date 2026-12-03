@@ -105,6 +105,46 @@ public struct HOLHistory: Codable, Sendable, Equatable {
     }
 }
 
+/// Dozer's pre-push checks (W8b): each commit GitHub doesn't have yet, and which of them need the
+/// user's confirmation (no Ship record, shipped unreviewed, flagged for Aura's architect review, or
+/// not checked by security_controls).
+public struct HOLPushCheck: Codable, Sendable, Equatable {
+    public struct Commit: Codable, Sendable, Equatable, Identifiable {
+        public let commit: String
+        public let short: String
+        public let subject: String
+        public let status: String  // reviewed, unreviewed, no_record, architect or unchecked
+        public let why: String
+        public var id: String { commit }
+        public init(commit: String, short: String, subject: String, status: String, why: String) {
+            self.commit = commit; self.short = short; self.subject = subject; self.status = status; self.why = why
+        }
+    }
+
+    public let head: String?
+    public let commits: [Commit]
+    public let needsConfirmation: [String]
+
+    public init(head: String?, commits: [Commit], needsConfirmation: [String]) {
+        self.head = head; self.commits = commits; self.needsConfirmation = needsConfirmation
+    }
+
+    /// Every commit was reviewed: Push needs no list confirmed.
+    public var clear: Bool { needsConfirmation.isEmpty }
+
+    /// The commits the user is asked to confirm, in order.
+    public var listed: [Commit] { commits.filter { needsConfirmation.contains($0.commit) } }
+}
+
+/// W8b: an Allow the server refused because the files aren't the reviewed revision. The user can
+/// leave them pending (Deny stays the default) or ship them unreviewed with a reason.
+public struct HOLShipRefusal: Sendable, Equatable {
+    public enum Target: Sendable, Equatable { case live, kept(String) }
+    public let reason: String
+    public let target: Target
+    public let allowed: [Bool]
+}
+
 public struct HOLVaultSnapshot: Codable, Sendable, Equatable {
     public let files: Int
     public let bytes: Int
@@ -643,7 +683,15 @@ public final class HOLStore {
     public private(set) var activeSession: String?
     public private(set) var launchDecision: NeoSessionLaunchDecision = .pending
     public private(set) var launchDeclineReason: String?
-    public private(set) var pendingChanges: [HOLChange] = []
+    public private(set) var pendingChanges: [HOLChange] = [] {
+        // A refused Allow belongs to the files it named: a new pending list (another turn, Stop, a
+        // new session) drops it, so "Ship unreviewed" can never send it against different files.
+        didSet { if shipRefusal?.target == .live { shipRefusal = nil } }
+    }
+    /// W8b: the last Allow the server refused, waiting for the user's reason or Cancel.
+    public private(set) var shipRefusal: HOLShipRefusal?
+    /// W8b: Dozer's pre-push checks, fetched when the user asks to push.
+    public private(set) var pushCheck: HOLPushCheck?
     public private(set) var reviewerFeedback: [HOLReviewerFeedback] = []
     /// Logical Neo role/task state. Roles are display and audit labels, never permissions.
     public private(set) var neo: NeoOrchestrationState?
@@ -966,31 +1014,70 @@ public final class HOLStore {
         }
     }
 
-    /// Pushes the history after the user confirmed what is sent and where (R2).
+    /// Runs Dozer's pre-push checks, so the confirmation can list what needs the user's OK (W8b).
+    /// True when the check came back.
+    @discardableResult
+    public func checkBeforePush() async -> Bool {
+        guard let transport = transport() else { return false }
+        busy = true
+        defer { busy = false }
+        do {
+            pushCheck = try await transport.holHistoryCheck()
+            lastError = nil
+            return true
+        } catch { lastError = FriendlyMessage.describe(error); return false }
+    }
+
+    /// Pushes the history after the user confirmed what is sent and where (R2), and, for commits
+    /// Dozer's checks listed, exactly that list (W8b). The server checks again: a list that changed
+    /// meanwhile is refused and shown again.
     public func pushHistory() async {
         guard let transport = transport() else { return }
         busy = true
         defer { busy = false }
         do {
             let before = history?.unpushed ?? 0
-            history = try await transport.pushHOLHistory()
+            history = try await transport.pushHOLHistory(confirm: pushCheck?.needsConfirmation ?? [])
             appendOutput(["Pushed \(before) commit\(before == 1 ? "" : "s") of Aura_Vault/Aura to \(history?.remote ?? "GitHub")."])
+            pushCheck = nil
             lastError = nil
+        } catch let AuraClientError.pushCheck(message, check) {
+            pushCheck = check
+            lastError = message
         } catch { lastError = FriendlyMessage.describe(error) }
     }
 
     /// Applies the user's per-file decisions for an ended Neo session's kept changes.
-    public func decideKept(_ id: String, allowed: [Bool]) async {
+    public func decideKept(_ id: String, allowed: [Bool], override: String = "") async {
         guard let transport = transport() else { return }
         busy = true
         do {
-            let result = try await transport.decideKeptHOL(id, allowed: allowed)
+            let result = try await transport.decideKeptHOL(id, allowed: allowed, override: override)
             appendOutput(result.output)
+            shipRefusal = nil
+            lastError = nil
+        } catch let AuraClientError.shipRefused(message) {
+            shipRefusal = HOLShipRefusal(reason: message, target: .kept(id), allowed: allowed)
             lastError = nil
         } catch { lastError = FriendlyMessage.describe(error) }
         busy = false
         await refresh()
     }
+
+    /// Ships the refused files unreviewed, with the user's reason (W8b). The reason is recorded in
+    /// the commit, the server's Ship record, the audit log and Neo_Logs.
+    public func shipUnreviewed(reason: String) async {
+        guard let refusal = shipRefusal else { return }
+        let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !reason.isEmpty else { return }
+        switch refusal.target {
+        case .live: _ = await decideChangesReturning(refusal.allowed, mirrorToChat: true, override: reason)
+        case let .kept(id): await decideKept(id, allowed: refusal.allowed, override: reason)
+        }
+    }
+
+    /// Leaves the refused files pending: nothing was written.
+    public func cancelShip() { shipRefusal = nil }
 
     /// Forgets an ended Neo session's kept changes without touching the Vault.
     public func discardKept(_ id: String) async {
@@ -1010,17 +1097,22 @@ public final class HOLStore {
     }
 
     @discardableResult
-    private func decideChangesReturning(_ allowed: [Bool], mirrorToChat: Bool) async -> HOLMessageResult? {
+    private func decideChangesReturning(_ allowed: [Bool], mirrorToChat: Bool, override: String = "") async -> HOLMessageResult? {
         guard let transport = transport(), let terminal, !pendingChanges.isEmpty else { return nil }
         busy = true
         defer { busy = false }
         do {
-            let result = try await transport.decideHOLChanges(terminal.id, allowed: allowed)
+            let result = try await transport.decideHOLChanges(terminal.id, allowed: allowed, override: override)
             appendOutput(result.output, mirrorToChat: mirrorToChat)
             pendingChanges = result.changes
             publishNeo(result.neo ?? neo)
+            shipRefusal = nil
             lastError = nil
             return result
+        } catch let AuraClientError.shipRefused(message) {
+            shipRefusal = HOLShipRefusal(reason: message, target: .live, allowed: allowed)
+            lastError = message  // ChatView's card shows this; the HOL Terminal offers the reason field
+            return nil
         } catch { lastError = FriendlyMessage.describe(error); return nil }
     }
 
