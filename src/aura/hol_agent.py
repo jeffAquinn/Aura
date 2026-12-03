@@ -249,7 +249,8 @@ class HolAgent:
                     if crew_task is not None:
                         session.neo.record_report(crew_task, self.masker.mask(event.text))
                         first = self.masker.mask(event.text).strip().splitlines()[:1]
-                        crew.append(f"{crew_task.assigned_agent}: {first[0][:200] if first else 'report received'}")
+                        # "Neo ←": the report answers his delegation, so the terminal folds it with his steps
+                        crew.append(f"Neo ← {crew_task.assigned_agent}: {first[0][:200] if first else 'report received'}")
                         if match := VERDICT.search(event.text or ""):
                             verdicts[crew_task.assigned_agent] = match.group(1).upper()
                 elif event.tool_id:
@@ -337,15 +338,15 @@ class HolAgent:
                             message=message, handoff=self._forwarded_handoff(session) if reviewer else "",
                             answer=answer, crew=crew, verdicts=verdicts, plan_only=plan_only,
                             changes=[change.headline() for change in session.pending])
-            output = [*opened, *crew, *used, f"Neo: {answer}", *checked]
+            # His last step follows his reply directly, so the terminal shows it under the reply.
+            last_step = [f"Neo · {status[-1]}"] if status and not session.pending else []
+            output = [*opened, *crew, *used, f"Neo: {answer}", *last_step, *checked]
             # Shown once, then only when the reason changes (Neo still gets it in every prompt).
             if plan_only and why != session.plan_notice:
                 output.insert(len(opened), f"Plan-only turn: {why} The workspace was read-only.")
             session.plan_notice = why if plan_only else ""
             if session.pending:
                 output.append(f"{len(session.pending)} file change(s) are waiting for your HOL review.")
-            elif status:
-                output.append(f"Neo · {status[-1]}")  # his last step, shown under his reply
             return {"output": output, "changes": [self._change(change) for change in session.pending]}
         except NeoGraphError as error:
             session.neo.stop_active("the Reviewer-to-Lead handoff was blocked")

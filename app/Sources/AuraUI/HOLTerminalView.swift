@@ -1117,9 +1117,6 @@ public struct HOLTerminalView: View {
 
 }
 
-/// A read-only projection of the main ChatView conversation. The terminal and ChatView observe
-/// the same ChatStore, so streaming text and newly appended turns arrive in both windows without
-/// giving the terminal a second way to send chat input or answer approval cards.
 /// One entry of the HOL Terminal's conversation with Neo: your messages on the right, Neo's
 /// replies on the left with his steps folded under them, Aura's notices centred, and a shell
 /// session's output as terminal text.

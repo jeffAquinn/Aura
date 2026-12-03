@@ -55,7 +55,9 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
     var liveDecisions: [[Bool]] = []
     var holds: [String] = []
     var nextOutput: [String]?
+    var failMessage: Error?
     func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult {
+        if let failMessage { throw failMessage }
         messages.append(message)
         return HOLMessageResult(output: nextOutput ?? ["Feedback received"], changes: nextChanges, neo: nextNeo)
     }
@@ -389,6 +391,41 @@ struct HOLStoreTests {
         transport.nextOutput = ["Neo → Agent Jones: Review"]  // steps with no reply (a failed turn) stay visible
         await store.sendMessage("Again.")
         #expect(store.conversation.last?.kind == .aura && store.conversation.last?.text == "Neo → Agent Jones: Review")
+    }
+
+    /// Code review (2026-12-03): crew reports and Neo's last step fold under his reply even when a
+    /// check line follows it; a failed turn says so; a forwarded note shows what was forwarded; a
+    /// new session starts with an empty conversation.
+    @Test func theConversationKeepsNeosStepsTogetherAndShowsFailures() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.nextOutput = ["Neo → Agent Smith: Review", "Neo ← Agent Smith: VERDICT: PASS", "Neo: Done.",
+                                "Neo · Running: pytest", "T1 check passed"]
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("Work.")
+        #expect(store.conversation.map(\.kind) == [.you, .neo, .aura])
+        #expect(store.conversation[1].steps == ["Neo → Agent Smith: Review", "Neo ← Agent Smith: VERDICT: PASS",
+                                                "Neo · Running: pytest"])
+
+        transport.nextOutput = ["Neo: Done.", "T1 check passed", "Neo · Running: pytest"]  // any order
+        await store.sendMessage("Again.")
+        #expect(store.conversation.last?.kind == .aura && store.conversation.last?.text == "T1 check passed")
+        #expect(store.conversation[store.conversation.count - 2].steps == ["Neo · Running: pytest"])
+
+        transport.nextOutput = ["Feedback received"]
+        _ = await store.sendReviewFeedback(transcriptSnippet: "Neo said x", annotation: "check the tests")
+        #expect(store.conversation.contains { $0.kind == .you && $0.text == "Forwarded feedback from ChatView: check the tests" })
+
+        transport.failMessage = AuraClientError.http(status: 409, message: "Codex timed out before completing this message.")
+        await store.sendMessage("Once more.")
+        #expect(store.conversation.last?.kind == .aura)
+        #expect(store.conversation.last?.text.contains("timed out") == true)
+
+        transport.failMessage = nil
+        await store.stopTerminal()
+        await store.start(overview().sessions[0])
+        #expect(store.conversation.isEmpty)
     }
 
     @Test func cancellingARefusedAllowSendsNothing() async {

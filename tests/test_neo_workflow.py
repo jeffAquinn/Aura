@@ -99,6 +99,7 @@ def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, mo
     assert isinstance(neo_run["engine"], ClaudeCodeWithCrew) and neo_run["read_only"] is False
     assert "Goal: say hello in answer.txt" in neo_run["prompt"]
     assert "Neo → Agent Smith: Review the diff" in neo["output"]
+    assert "Neo ← Agent Smith: VERDICT: PASS" in neo["output"]  # the report folds with his steps
     assert not any("Review chain incomplete" in line for line in neo["output"])
     assert "hold_allowed" in neo["neo"]
     mixed = client.post(f"/v1/hol/terminals/{terminal}/decide", json={"hold": True, "override": "ship it"},

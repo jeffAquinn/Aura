@@ -232,9 +232,6 @@ public final class ChatStore {
         .joined(separator: "\n\n")
     }
 
-    /// Mirrors only already-sanitized output from a Human-Out-of-Loop terminal. This remains a
-    /// read-only observability path for ordinary Aura chat; selected Developer turns use the
-    /// explicit persistent-session callbacks above and render their own result.
     /// Keeps Neo's HOL output, bounded, for the Forward panel. The user (2026-12-03): ChatView is the
     /// conversation with Trinity, so Neo's output isn't a card in it; the HOL Terminal shows it.
     public func mirrorHOLTranscript(_ lines: [String]) {

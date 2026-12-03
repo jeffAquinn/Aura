@@ -465,8 +465,8 @@ def test_neo_delegates_to_real_crew_subagents_on_claude_code(settings):
 
     assert isinstance(runners[0], ClaudeCodeWithCrew)
     assert "agent-smith (Agent Smith)" in developer.container.prompts[-1]
-    assert result["output"][:4] == ["Neo → Agent Smith: Review the diff", "Agent Smith: VERDICT: PASS",
-                                    "Neo → Agent Jones: Audit provenance", "Agent Jones: VERDICT: PASS"]
+    assert result["output"][:4] == ["Neo → Agent Smith: Review the diff", "Neo ← Agent Smith: VERDICT: PASS",
+                                    "Neo → Agent Jones: Audit provenance", "Neo ← Agent Jones: VERDICT: PASS"]
     # W10 F1: the server's read-only pass is the review; Neo's in-turn crew advice is never counted as one
     assert not any("Review chain incomplete" in line for line in result["output"])
     assert not any("Smith thinking aloud" in line for line in result["output"])
@@ -850,8 +850,8 @@ def test_neos_reply_is_labelled_neo_and_the_plan_only_notice_shows_when_it_chang
     assert sum(line.startswith("Plan-only turn") for line in first["output"]) == 1
     assert not any(line.startswith("Plan-only turn") for line in second["output"])  # unchanged: not repeated
     assert sum("This turn is plan-only" in prompt for prompt in developer.container.prompts) == 2
-    assert ("Neo", first["output"][-1][len("Neo: "):]) in session.transcript or any(
-        who == "Neo" for who, _ in session.transcript)
+    reply = next(line for line in first["output"] if line.startswith("Neo: "))
+    assert ("Neo", reply[len("Neo: "):]) in session.transcript
     assert not any(who in ("Codex", "Claude Code") for who, _ in session.transcript)
     agent.stop("terminal")
 

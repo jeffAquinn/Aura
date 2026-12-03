@@ -456,7 +456,6 @@ public struct HOLMessageResult: Codable, Sendable, Equatable {
     }
 }
 
-/// A ChatView developer turn failed before it could produce a normal HOL result.
 /// One entry of the HOL Terminal's conversation with Neo (the user's request, 2026-12-03): your
 /// message, Neo's reply with the steps he took, one of Aura's notices, or a shell session's output.
 public struct HOLConversationEntry: Equatable, Sendable, Identifiable {
@@ -467,6 +466,7 @@ public struct HOLConversationEntry: Equatable, Sendable, Identifiable {
     public var steps: [String] = []
 }
 
+/// A ChatView developer turn failed before it could produce a normal HOL result.
 public struct HOLSessionError: Error, LocalizedError, Sendable, Equatable {
     public let message: String
 
@@ -690,8 +690,10 @@ public final class HOLStore {
     public private(set) var output: [String] = []
     /// The same output, read as a conversation: what the HOL Terminal shows.
     public private(set) var conversation: [HOLConversationEntry] = []
-    /// Neo's steps (crew delegations, computer actions) seen before his reply in the same batch.
+    /// Neo's steps (crew delegations and reports, computer actions) seen before his reply.
     private var neoSteps: [String] = []
+    /// Neo's reply in the batch being read: his last step ("Neo · ") folds under it.
+    private var batchReply: Int?
     public private(set) var terminal: HOLTerminalState?
     public private(set) var lastError: String?
     public private(set) var coherence: HOLCoherence = .connecting
@@ -894,6 +896,8 @@ public final class HOLStore {
             terminal = run.terminal
             activeEngine = run.engine
             activeSession = session.name
+            conversation = []  // the terminal follows this session's conversation
+            neoSteps = []
             pendingChanges = []
             reviewerFeedback = []
             launchDecision = .launched
@@ -961,7 +965,10 @@ public final class HOLStore {
             let state = try await transport.sendHOLCommand(terminal.id, command: command)
             accept(state)
             lastError = nil
-        } catch { lastError = FriendlyMessage.describe(error) }
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            say(.aura, lastError ?? "")
+        }
     }
 
     @discardableResult
@@ -977,7 +984,11 @@ public final class HOLStore {
             publishNeo(result.neo ?? neo)
             lastError = nil
             return result
-        } catch { lastError = FriendlyMessage.describe(error); return nil }
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            say(.aura, lastError ?? "")  // the conversation says Neo's turn failed, and why
+            return nil
+        }
     }
 
     /// ChatView's Codex/Claude picker uses the same approved, isolated HOL session as the
@@ -1026,7 +1037,7 @@ public final class HOLStore {
         }
         busy = true
         defer { busy = false }
-        say(.you, feedback.forwardedHandoff != nil ? "Forwarded Trinity's handoff from ChatView."
+        say(.you, feedback.forwardedHandoff ? "Forwarded Trinity's handoff from ChatView."
             : "Forwarded feedback from ChatView" + (annotation.isEmpty ? "." : ": \(annotation)"))
         do {
             let result = try await transport.sendHOLMessage(terminal.id, message: feedback.leadMessage, stagedPath: nil)
@@ -1038,6 +1049,7 @@ public final class HOLStore {
             return true
         } catch {
             lastError = FriendlyMessage.describe(error)
+            say(.aura, lastError ?? "")  // the conversation says the turn failed, and why
             return false
         }
     }
@@ -1279,6 +1291,7 @@ public final class HOLStore {
     private func appendOutput(_ lines: [String], mirrorToChat: Bool = true) {
         guard !lines.isEmpty else { return }
         output += lines
+        batchReply = nil
         lines.forEach(read)
         if !neoSteps.isEmpty {  // steps with no reply (a failed or stopped turn) stay visible
             say(.aura, neoSteps.joined(separator: "\n"))
@@ -1287,18 +1300,20 @@ public final class HOLStore {
         if mirrorToChat { onOutput(lines) }
     }
 
-    /// One output line into the conversation. The server writes Neo's reply as "Neo: ", his steps
-    /// as "Neo → " (and "Refused: Neo → ") before it and his last step as "Neo · " after it.
+    /// One output line into the conversation. The server writes Neo's reply as "Neo: ", his
+    /// delegations and computer actions as "Neo → " (or "Refused: Neo → "), crew reports as "Neo ← ",
+    /// and his last step as "Neo · ". Everything else is one of Aura's notices.
     private func read(_ line: String) {
         guard !line.isEmpty else { return }
         if activeEngine == nil { return say(.shell, line) }
         if line.hasPrefix("Neo: ") {
             say(.neo, String(line.dropFirst(5)), steps: neoSteps)
             neoSteps = []
-        } else if line.hasPrefix("Neo → ") || line.hasPrefix("Refused: Neo → ") {
+            batchReply = conversation.indices.last
+        } else if line.hasPrefix("Neo → ") || line.hasPrefix("Neo ← ") || line.hasPrefix("Refused: Neo → ") {
             neoSteps.append(line)
-        } else if line.hasPrefix("Neo · "), let last = conversation.indices.last, conversation[last].kind == .neo {
-            conversation[last].steps.append(line)
+        } else if line.hasPrefix("Neo · ") {
+            if let reply = batchReply { conversation[reply].steps.append(line) } else { neoSteps.append(line) }
         } else {
             say(.aura, line)
         }
