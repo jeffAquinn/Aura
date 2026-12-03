@@ -100,6 +100,12 @@ def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, mo
     assert "Goal: say hello in answer.txt" in neo_run["prompt"]
     assert "Neo → Agent Smith: Review the diff" in neo["output"]
     assert not any("Review chain incomplete" in line for line in neo["output"])
+    assert "hold_allowed" in neo["neo"]
+    mixed = client.post(f"/v1/hol/terminals/{terminal}/decide", json={"hold": True, "override": "ship it"},
+                        headers=AUTH)
+    assert mixed.status_code == 422  # H1: Hold is its own decision, never mixed with Allow or an override
+    empty = client.post(f"/v1/hol/terminals/{terminal}/decide", json={}, headers=AUTH)
+    assert empty.status_code == 422  # a decision names every file, or is a Hold
     assert [change["path"] for change in neo["changes"]] == ["Aura/answer.txt"]
     reviews = {row["reviewer"]: row["verdict"] for row in neo["neo"]["review_chain"]}
     assert set(reviews.values()) == {"subagent_pass"}
@@ -119,6 +125,8 @@ def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, mo
 
     # 6. The user allows it: only now does the Vault change. No ticket reviewed it, so Allow is
     # refused (W8b) until the user gives a reason to ship it unreviewed.
+    no_hold = client.post(f"/v1/hol/kept/{kept[0]['id']}/decide", json={"hold": True}, headers=AUTH)
+    assert no_hold.status_code == 409 and "live session" in no_hold.json()["error"]  # H1: no next turn to hold for
     refused = client.post(f"/v1/hol/kept/{kept[0]['id']}/decide", json={"allowed": [True]}, headers=AUTH)
     assert refused.status_code == 409 and refused.json()["ship_refused"] is True
     assert (project / "answer.txt").read_text() == "original"

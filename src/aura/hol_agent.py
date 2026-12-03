@@ -95,6 +95,8 @@ class AgentSession:
     primary_thread_id: str = ""
     transcript: list[tuple[str, str]] = field(default_factory=list)
     pending: list[vt.Change] = field(default_factory=list)
+    held: bool = False  # the user held the pending files for the next turn (W10 F3/F5, H1)
+    working: bool = False  # a Neo turn is running on this session's workspace
     review_diff: str = ""  # the diff that passed Verify, kept for the review pass and its retries (W6)
     staged_source: Path | None = None
     neo: NeoOrchestration = field(default_factory=NeoOrchestration)
@@ -165,7 +167,7 @@ class HolAgent:
         if not message or len(message) > MAX_MESSAGE or "\0" in message:
             raise HolAgentError(f"Enter a message of 1-{MAX_MESSAGE} non-null characters.")
         session = self._session(terminal_id)
-        if session.pending:
+        if session.pending and not session.held:
             raise HolAgentError("Review or deny the pending file changes before sending another message.")
         if staged_path is not None:
             # The intake stays mounted for the rest of the session: the Ingestion turn stages it
@@ -174,6 +176,11 @@ class HolAgent:
             self.audit.record("hol_agent_intake_staged", terminal=terminal_id,
                               source=session.staged_source.relative_to(self.vault.root).as_posix())
         if drift := vt.baseline_drift(self.vault, session.copy):
+            if session.held:  # never refresh held work away (Aura's ruling, Q3): the user decides it first
+                self.audit.record("hol_agent_vault_drift_held", terminal=terminal_id, changes=len(drift))
+                raise HolAgentError("Aura_Vault changed outside this HOL session (" + "; ".join(drift[:3])
+                                    + ") while files are held, so the held work no longer matches it. Allow or "
+                                    "Deny the held files, then send again.")
             self._refresh_workspace(session)
             self.audit.record("hol_agent_vault_drift", terminal=terminal_id, changes=len(drift))
             summary = "; ".join(drift[:3])
@@ -189,6 +196,7 @@ class HolAgent:
         if self.developer.running() or not self.developer._busy.acquire(blocking=False):
             raise HolAgentError("Claude Code or Codex is busy with another Aura job; wait for it to finish.")
         reviewer = "Reviewer Feedback — UNTRUSTED CONTEXT" in message
+        session.working = True  # held files can't be decided while Neo works on them (H1 review)
         try:
             neo_task = session.neo.begin_request(message, reviewer=reviewer, thread_id=session.primary_thread_id,
                                                  expected_session=session.skill)
@@ -302,6 +310,7 @@ class HolAgent:
             session.neo.complete(neo_task, f"{engine.label} completed the bounded turn", outcome.cost_usd)
             session.transcript.extend([("User", message), (engine.label, answer)])
             session.pending = vt.collect(self.vault, session.copy, session.work)
+            session.held = False  # held files and this turn's changes wait for one decision together
             if session.pending:
                 session.neo.request_file_review(len(session.pending))
             checked = self._check_ticket(session, changed=bool(session.pending))
@@ -328,6 +337,11 @@ class HolAgent:
             self.log.record(session.root.name, session.created, "neo_turn_failed", message=message, error=str(error))
             raise
         finally:
+            session.working = False
+            if session.held:  # the turn didn't finish: list what is really in the workspace now (H1 review)
+                now = vt.collect(self.vault, session.copy, session.work)
+                if [c.describe() for c in now] != [c.describe() for c in session.pending]:
+                    session.pending, session.held = now, False  # changed under the hold: decide it again
             self.developer._busy.release()
 
     def _ledger(self, root: Path, created: str, work, workflow_id: str | None = None) -> WorkflowLedger:
@@ -414,6 +428,8 @@ class HolAgent:
 
     def decide(self, terminal_id: str, allowed: list[bool], override: str = "") -> dict:
         session = self._session(terminal_id)
+        if session.working:
+            raise HolAgentError("Neo is working on these files; decide them when the turn ends.")
         if len(allowed) != len(session.pending):
             raise HolAgentError("Choose allow or deny for every pending file change.")
         lines = self._ship(session.root.name, session.created, session.engine, session.ledger, session.copy,
@@ -422,11 +438,54 @@ class HolAgent:
         session.neo.review_changes(len(allowed), sum(allowed))
         self.audit.record("hol_agent_changes_decided", terminal=terminal_id, allowed=sum(allowed),
                           denied=len(allowed) - sum(allowed))
-        session.pending = []
+        session.pending, session.held = [], False
         # Recopy from the Vault after the decision.  This drops denied edits and gives the next
         # isolated run a fresh, hash-checked baseline while keeping only the bounded transcript.
         self._refresh_workspace(session)
         return {"output": lines, "changes": []}
+
+    # ── Hold (W10 F3/F5, H1): keep Neo's files in the workspace for the next turn ─────────────────
+
+    def _hold_problem(self, session: AgentSession) -> str | None:
+        """Why Hold can't apply now, or None. Hold is for a ticket's work in progress; once every
+        ticket is passed or cancelled the files are Shipped or Denied (Aura's ruling, Q1)."""
+        if session.working:
+            return "Neo is working on these files; decide them when the turn ends."
+        if not session.pending:
+            return "There are no file changes to hold."
+        if session.held:
+            return "These files are already held for the next turn."
+        if session.ledger is None:
+            return "Hold needs the session's workflow record. Allow or Deny the files."
+        head = self._active_ticket(session)
+        if head is not None:
+            # Implement or Review only (a failed Verify, a BLOCK): held edits must never reach a
+            # before-change check (H1 review), and Verify is never a resting stage.
+            if head.stage in ("implement", "review"):
+                return None
+            return (f"Hold applies in Implement or Review, and {head.id} is in "
+                    f"{session.ledger.stage_label(head.stage)}. Allow or Deny the files.")
+        if session.ledger.stage == "tickets":
+            return ("Every ticket is passed or cancelled, so these files are ready to Ship or Deny. Hold is for "
+                    "work still in progress.")
+        return "Hold is for a ticket's work in progress, and no ticket is open. Allow or Deny the files."
+
+    def hold(self, terminal_id: str) -> dict:
+        """The user's Hold: the pending files stay in the workspace, undecided, and nothing reaches the
+        Vault. Each file still needs Allow before it does; the card still defaults to Deny."""
+        session = self._session(terminal_id)
+        if problem := self._hold_problem(session):
+            raise HolAgentError(problem)
+        paths = [change.path for change in session.pending]
+        session.ledger.note(session.ledger.stage, "decision", "held", session.ledger.snapshot(),
+                            "held for the next turn: " + ", ".join(paths[:20]))
+        session.held = True
+        self.audit.record("hol_agent_changes_held", terminal=terminal_id, files=len(paths))
+        self.log.record(session.root.name, session.created, "held", files=paths)
+        line = (f"{len(paths)} file change{'s' if len(paths) != 1 else ''} held for the next turn. Nothing reached "
+                "Aura_Vault; Neo builds on them, and each file still needs your Allow before it ships.")
+        session.transcript.append(("Aura", line))
+        return {"output": [line], "changes": [self._change(change) for change in session.pending]}
 
     # ── the Verify gate (workflow-loop W4a): Aura's server runs the agreed check ───────────────────
 
@@ -747,6 +806,7 @@ class HolAgent:
         if session.ledger is not None:
             state["workflow"] = session.ledger.state()  # the same record that is saved (A2)
             state["plan_only"] = self._plan_only(session)[0]  # W5: the next turn's workspace is read-only
+            state["hold_allowed"] = self._hold_problem(session) is None  # H1: the card shows Hold only then
             # Display names from WORKFLOW_STAGES (W3), as pairs: the app's snake-case decoder would
             # rename dictionary keys such as check_first.
             state["workflow_labels"] = [{"key": key, "name": name} for key, name in stage_labels().items()]

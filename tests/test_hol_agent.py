@@ -1065,6 +1065,115 @@ def test_a_decided_kept_session_keeps_its_workflow_record(settings):
     assert kept["id"] == workflow_id and kept["evidence"][-1]["status"] == "declined"
 
 
+def test_hold_and_deny_are_recorded_in_the_ledger(settings):
+    """H1: Hold keeps Neo's files in the workspace, writes nothing to the Vault, records `held`,
+    and lets the next message through. A later Deny is recorded too."""
+    agent, _developer = _reviewing(settings, ["failed", "failed", "failed"], [])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))  # Check first fails, then Verify fails
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.stage == "implement" and agent.neo_state("terminal")["hold_allowed"] is True
+
+    result = agent.hold("terminal")
+
+    note = session.ledger.evidence[-1]
+    assert (note.ticket, note.kind, note.status) == (session.ledger.id, "decision", "held")
+    assert "Aura/answer.txt" in note.output and any("held" in line for line in result["output"])
+    assert (session.work / "Aura" / "answer.txt").read_text() == "changed by the isolated assistant"
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"  # nothing reached the Vault
+    assert agent.neo_state("terminal")["hold_allowed"] is False  # already held
+
+    agent.send("terminal", "Carry on.")  # accepted: the held files don't block the next message
+
+    assert session.pending  # this turn's files wait for a decision again
+    agent.decide("terminal", [False])
+    assert session.ledger.evidence[-1].status == "denied"
+    agent.stop("terminal")
+
+
+def test_hold_is_refused_where_it_cannot_apply(settings):
+    agent, _developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    with pytest.raises(HolAgentError, match="no file changes"):
+        agent.hold("terminal")
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))  # passes all three reviewers
+
+    assert agent.neo_state("terminal")["hold_allowed"] is False
+    with pytest.raises(HolAgentError, match="Ship or Deny"):  # every ticket passed, the queue is empty
+        agent.hold("terminal")
+    root = agent.sessions["terminal"].root
+    agent.stop("terminal")
+    with pytest.raises(HolAgentError):
+        agent.hold("terminal")  # no live session
+    assert agent.kept()[0]["id"] == root.name  # Hold never applies to an ended session's files
+
+
+def _held(settings):
+    """A ticket whose Verify failed, with Neo's files held (H1)."""
+    agent, developer = _reviewing(settings, ["failed", "failed", "failed"], [])
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    agent.hold("terminal")
+    return agent, developer, agent.sessions["terminal"]
+
+
+def test_held_files_survive_and_vault_drift_refuses_the_turn(settings):
+    """Review finding (H2 folded into H1): a Vault change never silently refreshes held work away."""
+    agent, _developer, session = _held(settings)
+    (settings.vault_dir / "Aura" / "other.txt").write_text("edited outside the session")
+
+    with pytest.raises(HolAgentError, match="held"):
+        agent.send("terminal", "Carry on.")
+
+    assert (session.work / "Aura" / "answer.txt").read_text() == "changed by the isolated assistant"
+    assert session.held and [c.path for c in session.pending] == ["Aura/answer.txt"]
+    agent.stop("terminal")
+
+
+def test_a_failed_turn_on_held_files_shows_what_is_really_there(settings):
+    """Review finding: after a turn that didn't finish, the card lists the workspace as it is now."""
+    agent, developer, session = _held(settings)
+
+    def broken(engine, workspace, run_dir, prompt, budget, timeout, on_event, stop, **kwargs):
+        (workspace / "Aura" / "answer.txt").write_text("half-written by Neo")
+        return RunOutcome(exit_code=1, ok=False, error="Claude Code couldn't finish")
+
+    developer.container.run = broken
+    with pytest.raises(HolAgentError):
+        agent.send("terminal", "Carry on.")
+
+    assert not session.held  # the user decides again, on what is really there
+    assert "half-written by Neo" in session.pending[0].describe()
+    agent.stop("terminal")
+
+
+def test_held_files_cannot_be_decided_while_neo_works_on_them(settings):
+    agent, developer, _session = _held(settings)
+    refusals = []
+
+    def run(engine, workspace, run_dir, prompt, budget, timeout, on_event, stop, **kwargs):
+        for attempt in (lambda: agent.decide("terminal", [True], override="now"), lambda: agent.hold("terminal")):
+            with pytest.raises(HolAgentError, match="working") as refused:
+                attempt()
+            refusals.append(str(refused.value))
+        return RunOutcome(exit_code=0, ok=True, result="done")
+
+    developer.container.run = run
+    agent.send("terminal", "Carry on.")
+    assert len(refusals) == 2
+    agent.stop("terminal")
+
+
+def test_hold_is_not_offered_in_check_first(settings):
+    """Review finding: held edits must never reach a before-change check."""
+    agent, _developer = _reviewing(settings, ["interrupted", "interrupted"], [])
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = agent.sessions["terminal"].ledger.tickets.values()
+    assert ticket.stage == "check_first" and agent.sessions["terminal"].pending
+
+    with pytest.raises(HolAgentError, match="Implement or Review"):
+        agent.hold("terminal")
+    agent.stop("terminal")
+
+
 def test_a_deny_that_fails_to_apply_records_no_decision(settings, monkeypatch):
     agent, _developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
     session = agent.sessions["terminal"]

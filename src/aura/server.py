@@ -36,7 +36,7 @@ import openai
 import uvicorn
 from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from aura.brain import (CHAT_INPUT_TRANSPORT_MAX_CHARS, ApprovalNeeded, Aura, Event, InputLimitError,
                         StaleApproval, Status)
@@ -1144,8 +1144,17 @@ class HolRemoteIn(BaseModel):
 
 
 class HolDecisionIn(BaseModel):
-    allowed: list[bool] = Field(max_length=200)  # vault_tasks.MAX_CHANGES
+    allowed: list[bool] | None = Field(default=None, max_length=200)  # vault_tasks.MAX_CHANGES
     override: str = Field(default="", max_length=500)  # W8b: the user's reason to ship unreviewed files
+    hold: bool = False  # H1: keep the files for the next turn; its own decision, never mixed with Allow
+
+    @model_validator(mode="after")
+    def _one_decision(self) -> HolDecisionIn:
+        if self.hold and (self.allowed is not None or self.override):
+            raise ValueError("Hold is its own decision: send it without allowed or override.")
+        if not self.hold and self.allowed is None:
+            raise ValueError("Choose allow or deny for every file, or hold them.")
+        return self
 
 
 def _ship_refused(error: Exception) -> JSONResponse:
@@ -2341,7 +2350,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 hol_agent.stop(terminal_id)
                 sync_trinity()
                 return _error(409, "This HOL terminal has stopped.")
-            result = hol_agent.decide(terminal_id, body.allowed, body.override)
+            result = (hol_agent.hold(terminal_id) if body.hold
+                      else hol_agent.decide(terminal_id, body.allowed or [], body.override))
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except ShipRefused as e:
             return _ship_refused(e)
@@ -2446,8 +2456,10 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     @app.post("/v1/hol/kept/{session_id}/decide")
     def decide_kept_hol(session_id: str, body: HolDecisionIn) -> Response:
+        if body.hold:  # H1: an ended session has no next turn to hold the files for
+            return _error(409, "Hold needs a live session: an ended session's files are Allowed or Denied.")
         try:
-            return JSONResponse(hol_agent.decide_kept(session_id, body.allowed, body.override))
+            return JSONResponse(hol_agent.decide_kept(session_id, body.allowed or [], body.override))
         except ShipRefused as e:
             return _ship_refused(e)
         except HolAgentError as e:
