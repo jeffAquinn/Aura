@@ -1,0 +1,11 @@
+name = "security_controls"
+version = "1.0.0"
+purpose = "List the Aura security controls a diff touches, with file and line locations, the gaps (no test changed, a dangerous call, a possible secret), and whether Aura's architect review is required. It reads only the supplied diff."
+dependencies = []
+
+[inputs]
+diff = "the unified diff that passed Verify"
+
+[permissions]
+network = false
+vault = "none"

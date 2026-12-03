@@ -1,0 +1,13 @@
+name = "acceptance_check"
+version = "1.0.0"
+purpose = "Turn a ticket's agreed check into a defined record: whether it is a runnable command or an observable scenario, what evidence Verify must record, and what makes it unusable. It reads only the supplied text and never runs the check."
+dependencies = []
+
+[inputs]
+goal = "the ticket's goal in one sentence"
+check = "the agreed check, usually the handoff's Check: line"
+scope = "optional JSON array of the ticket's file paths"
+
+[permissions]
+network = false
+vault = "none"

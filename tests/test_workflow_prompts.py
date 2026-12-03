@@ -17,6 +17,7 @@ from aura.neo_agents import (
     CREW,
     HOL_DIVER_LEAD,
     WORKFLOW_STAGES,
+    NeoOrchestration,
     crew_agents,
     crew_slug,
     hol_workflow_markdown,
@@ -28,8 +29,10 @@ from aura.trinity_agent import TrinityAgent
 HOL_DOC = Path(__file__).resolve().parents[1] / "docs" / "HOL_WORKFLOW.md"
 
 
-def _neo_prompt(engine: str) -> str:
-    session = SimpleNamespace(transcript=[], prompt="Approved session.", engine=engine)
+def _neo_prompt(engine: str, skill_status: dict | None = None) -> str:
+    neo = NeoOrchestration()
+    neo.skill_status = skill_status or {}
+    session = SimpleNamespace(transcript=[], prompt="Approved session.", engine=engine, neo=neo)
     return HolAgent._turn_prompt(HolAgent, session, "Start.")  # type: ignore[arg-type]
 
 
@@ -87,3 +90,12 @@ def test_the_hol_workflow_table_is_generated_from_the_code():
     end = text.index("<!-- hol-workflow:end -->")
     assert text[start:end] == hol_workflow_markdown(), (
         "docs/HOL_WORKFLOW.md is out of date: paste aura.neo_agents.hol_workflow_markdown() between its markers.")
+
+
+def test_the_roster_names_only_skills_the_workshop_has_loaded():
+    """W8a: new skills wait in the Skills Inbox, so no prompt may point an agent at one before the
+    user approves it."""
+    status = {"Agent Smith": [{"skill": "diff_scope_review", "status": "loaded"},
+                              {"skill": "security_controls", "status": "missing"}]}
+    smith = next(line for line in _neo_prompt("claude_code", status).splitlines() if line.startswith("- Agent Smith:"))
+    assert "skills=diff_scope_review;" in smith and "security_controls" not in smith

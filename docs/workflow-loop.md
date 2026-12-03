@@ -24,12 +24,12 @@ agents (anthropic.com/engineering/building-effective-agents), and Claude Code co
 |---|---|---|---|---|---|---|
 | 0 | Intake | Know what done means. | The user has confirmed the outcome, scope and non-goals. | Trinity | Apoc | `grill_with_docs`, `wayfinder` |
 | 1 | Explore | Understand the code and docs before changing anything. | The relevant files, terms and risks are named. No file has changed. | Neo | Mouse, Morpheus | `domain_modeling`, `synthesize`, `pdf_text` |
-| 2 | Plan | A small plan the user approved. | A spec with an acceptance check and tickets exists, and the user said go. | Trinity | Switch | `to_tickets`, `implement_spec` |
-| 3 | Check first (per slice) | A check that proves the slice works, failing before the change. | The plan's check runs and fails for the expected reason. | Neo | — | `diagnosing_bugs` |
+| 2 | Plan | A small plan the user approved. | A spec with an acceptance check and tickets exists, and the user said go. | Trinity | Switch | `to_tickets`, `implement_spec`, `acceptance_check` |
+| 3 | Check first (per slice) | A check that proves the slice works, failing before the change. | The plan's check runs and fails for the expected reason. | Neo | — | `acceptance_check`, `diagnosing_bugs` |
 | 4 | Implement (per slice) | One vertical slice. | Only files in the slice's scope changed. | Neo | — | `fullstack_implementer` |
 | 5 | Verify (per slice) | Prove the slice works. | The check passes; the command and its output are recorded. | Neo | Tank, Dozer | `vault_integrity`, `model_context_guard` |
-| 6 | Review (per slice) | Fresh eyes on the diff against the spec. | Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review. | Trinity | Agent Smith, Agent Jones, Agent Brown | `diff_scope_review` |
-| 7 | Ship | Land the change safely. | The user allowed or denied each file; allowed changes are committed; pushing waits for the user's press. | User | Dozer | — |
+| 6 | Review (per slice) | Fresh eyes on the diff against the spec. | Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review. | Trinity | Agent Smith, Agent Jones, Agent Brown | `diff_scope_review`, `spec_review`, `security_controls` |
+| 7 | Ship | Land the change safely. | The user allowed or denied each file; allowed changes are committed; pushing waits for the user's press. | User | Dozer | `release_notes` |
 | 8 | Learn | Leave the next session better than this one. | A handoff is written, and a retro if the session struggled. | Trinity | Dozer | `handoff`, `retro`, `unslop` |
 <!-- workflow:end -->
 

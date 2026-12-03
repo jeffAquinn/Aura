@@ -1,0 +1,13 @@
+name = "spec_review"
+version = "1.0.0"
+purpose = "Number a spec's requirements and map each one to the diff lines that name it, so a reviewer can check the diff against the spec. It reports touched or untouched, never met, and lists files outside the scope."
+dependencies = []
+
+[inputs]
+spec = "the approved spec or ticket text"
+diff = "the unified diff that passed Verify"
+scope = "optional JSON array of the approved file paths"
+
+[permissions]
+network = false
+vault = "none"

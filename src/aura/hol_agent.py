@@ -802,9 +802,12 @@ class HolAgent:
     def _turn_prompt(self, session: AgentSession, message: str, has_staged_source: bool = False) -> str:
         history = "\n".join(f"{who}: {text}" for who, text in session.transcript)
         history = history[-MAX_TRANSCRIPT:]
+        # Only skills the Workshop has loaded are named, so no prompt points at a skill that isn't
+        # installed yet (W8a: new skills wait in the Skills Inbox until the user approves them).
+        loaded = session.neo.loaded_skills()
         roster = "\n".join(
             f"- {role.name}: {role.domain} — {role.personality}; stages={', '.join(stage_names(role.name))}; "
-            f"lanes={','.join(role.lanes) or 'governance-only'}; skills={','.join(role.skills) or 'none'}; "
+            f"lanes={','.join(role.lanes) or 'governance-only'}; skills={','.join(s for s in role.skills if s in loaded) or 'none'}; "
             f"handoff={','.join(role.handoff_to) or 'none'}; artifact={role.handoff_artifact}"
             for role in ROLE_BY_NAME.values()
         )
@@ -844,8 +847,7 @@ class HolAgent:
 
         Only skills the Workshop has approved and enabled ("loaded" at preflight) are written. The
         folder is a top-level dot-folder, so it is never collected as a change or written back."""
-        loaded = {row["skill"] for rows in session.neo.skill_status.values() for row in rows
-                  if row.get("status") == "loaded"}
+        loaded = session.neo.loaded_skills()
         files = crew_skill_files(self.developer.settings.project_dir, self.developer.settings.skills_dir, loaded)
         root = session.work / ".claude" / "skills"
         shutil.rmtree(root, ignore_errors=True)

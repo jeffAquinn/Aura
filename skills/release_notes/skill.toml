@@ -1,0 +1,14 @@
+name = "release_notes"
+version = "1.0.0"
+purpose = "Draft a commit subject, body and changelog entry from the reviewed diff, with each file's added and removed lines. Without reviewer verdicts and check evidence it is marked a draft and claims nothing about verification."
+dependencies = []
+
+[inputs]
+diff = "the unified diff that passed Verify and Review"
+title = "what the change does, in a few words"
+verdicts = "optional JSON object of reviewer verdicts, such as {\"Smith\": \"PASS\"}"
+check_evidence = "optional output of the agreed check that passed"
+
+[permissions]
+network = false
+vault = "none"

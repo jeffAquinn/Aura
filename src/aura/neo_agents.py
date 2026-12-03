@@ -20,9 +20,9 @@ from typing import Any
 # team contract, not imports or permission grants: the existing Workshop/Governor path remains the
 # only authority that can run a skill.
 TEAM_SKILLS = frozenset({
-    "diagnosing_bugs", "diff_scope_review", "domain_modeling", "fullstack_implementer", "grill_with_docs", "handoff", "implement_spec",
-    "model_context_guard", "pdf_text", "retro", "synthesize", "to_tickets", "unslop", "vault_integrity",
-    "wayfinder",
+    "acceptance_check", "diagnosing_bugs", "diff_scope_review", "domain_modeling", "fullstack_implementer", "grill_with_docs",
+    "handoff", "implement_spec", "model_context_guard", "pdf_text", "release_notes", "retro", "security_controls", "spec_review",
+    "synthesize", "to_tickets", "unslop", "vault_integrity", "wayfinder",
 })
 TEAM_PHASES = frozenset({"orient", "diagnose", "specify", "gate", "implement", "verify", "handoff"})
 TEAM_LANES = frozenset({"product", "architecture", "backend", "frontend", "data", "integration",
@@ -223,7 +223,7 @@ ROLES: tuple[NeoRole, ...] = (
     NeoRole("Neo", "lead developer: implements the approved slice through the HOL Developer engine",
             "The One", "Leads implementation; never approves its own output.",
             "implement", ("architecture", "backend", "frontend", "data", "integration"),
-            ("implement_spec", "domain_modeling", "diagnosing_bugs"),
+            ("implement_spec", "domain_modeling", "diagnosing_bugs", "acceptance_check"),
             ("Trinity", "Agent Smith", DEVELOPER_BOUNDARY), "implementation_evidence", "neo_orchestration",
             False, True),
     NeoRole("Morpheus", "review facilitation", "The Guide", "Frames review context only; never actuates.",
@@ -245,17 +245,18 @@ ROLES: tuple[NeoRole, ...] = (
             "specify", ("dependencies", "data", "architecture"), ("synthesize", "domain_modeling"),
             ("Trinity", "Neo"), "dependency_map", "neo_orchestration"),
     NeoRole("Switch", "ticket breakdown and status routing", "The Dispatcher", "Cannot reorder or bypass the graph.",
-            "specify", ("delivery", "integration"), ("to_tickets", "wayfinder"), ("Trinity", "Neo"), "ticket_set",
+            "specify", ("delivery", "integration"), ("to_tickets", "wayfinder", "acceptance_check"), ("Trinity", "Neo"), "ticket_set",
             "neo_orchestration"),
     NeoRole("Dozer", "event and evidence logging", "The Chronicler", "Only records approved state transitions.",
-            "handoff", ("observability", "release"), ("handoff", "retro"), ("Agent Jones", "Trinity"),
+            "handoff", ("observability", "release"), ("handoff", "retro", "release_notes"), ("Agent Jones", "Trinity"),
             "session_record", "neo_orchestration"),
     NeoRole("Agent Smith", "adversarial review of the diff and its boundaries", "The Adversary",
             "Rejects prompt injection, scope creep and self-escalation.",
-            "verify", ("security", "platform"), ("diff_scope_review", "model_context_guard", "vault_integrity"),
+            "verify", ("security", "platform"), ("diff_scope_review", "security_controls", "spec_review", "model_context_guard",
+                                            "vault_integrity"),
             ("Agent Jones",), "security_findings", "hol_preflight"),
     NeoRole("Agent Jones", "approval and provenance audit", "The Auditor", "Blocks incomplete approval or evidence chains.",
-            "gate", ("governance", "security", "release"), ("implement_spec", "vault_integrity"),
+            "gate", ("governance", "security", "release"), ("implement_spec", "vault_integrity", "acceptance_check"),
             ("Agent Brown", "Trinity"), "approval_record", "file_review"),
     NeoRole("Agent Brown", "ChatView isolation", "The Boundary Keeper", "Blocks Reviewer-to-actuation conflation.",
             "gate", ("frontend", "chat"), (), ("Trinity", "Neo"), "projection_state", "chatview_projection"),
@@ -355,10 +356,10 @@ WORKFLOW_STAGES: tuple[WorkflowStage, ...] = (
                   "Neo", ("Mouse", "Morpheus"), ("domain_modeling", "synthesize", "pdf_text"), "orient"),
     WorkflowStage(2, "plan", "Plan", "A small plan the user approved.",
                   "A spec with an acceptance check and tickets exists, and the user said go.",
-                  "Trinity", ("Switch",), ("to_tickets", "implement_spec"), "specify"),
+                  "Trinity", ("Switch",), ("to_tickets", "implement_spec", "acceptance_check"), "specify"),
     WorkflowStage(3, "check_first", "Check first", "A check that proves the slice works, failing before the change.",
                   "The plan's check runs and fails for the expected reason.",
-                  "Neo", (), ("diagnosing_bugs",), "diagnose", edits=True, per_slice=True),
+                  "Neo", (), ("acceptance_check", "diagnosing_bugs"), "diagnose", edits=True, per_slice=True),
     WorkflowStage(4, "implement", "Implement", "One vertical slice.",
                   "Only files in the slice's scope changed.",
                   "Neo", (), ("fullstack_implementer",), "implement", edits=True, per_slice=True),
@@ -367,10 +368,10 @@ WORKFLOW_STAGES: tuple[WorkflowStage, ...] = (
                   "Neo", ("Tank", "Dozer"), ("vault_integrity", "model_context_guard"), "verify", per_slice=True),
     WorkflowStage(6, "review", "Review", "Fresh eyes on the diff against the spec.",
                   "Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review.",
-                  "Trinity", REVIEW_CHAIN, ("diff_scope_review",), "verify", per_slice=True),
+                  "Trinity", REVIEW_CHAIN, ("diff_scope_review", "spec_review", "security_controls"), "verify", per_slice=True),
     WorkflowStage(7, "ship", "Ship", "Land the change safely.",
                   "The user allowed or denied each file; allowed changes are committed; pushing waits for the "
-                  "user's press.", USER, ("Dozer",), (), "gate"),
+                  "user's press.", USER, ("Dozer",), ("release_notes",), "gate"),
     WorkflowStage(8, "learn", "Learn", "Leave the next session better than this one.",
                   "A handoff is written, and a retro if the session struggled.",
                   "Trinity", ("Dozer",), ("handoff", "retro", "unslop"), "handoff"),
@@ -862,6 +863,11 @@ class NeoOrchestration:
             ]
             for role in ROLES
         }
+
+    def loaded_skills(self) -> set[str]:
+        """The skills the Workshop had approved and enabled at preflight. Prompts name only these, so
+        none points at a skill still waiting in the Skills Inbox (W8a)."""
+        return {row["skill"] for rows in self.skill_status.values() for row in rows if row.get("status") == "loaded"}
 
     def preflight(self, skill_manager: Any | None = None) -> None:
         """Record HOL checks and a read-only SkillManager snapshot; neither grants execution."""

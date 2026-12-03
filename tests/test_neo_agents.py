@@ -57,7 +57,7 @@ def test_every_role_has_a_valid_full_stack_lane_skill_and_handoff_contract():
 
     neo = next(role for role in ROLES if role.name == "Neo")
     assert {"backend", "frontend", "data", "integration"} <= set(neo.lanes)
-    assert neo.skills == ("implement_spec", "domain_modeling", "diagnosing_bugs")
+    assert neo.skills == ("implement_spec", "domain_modeling", "diagnosing_bugs", "acceptance_check")  # W8a: Neo leads Check first
 
 
 def test_neo_leads_development_and_trinity_plans_reviews_and_routes():
