@@ -1291,7 +1291,7 @@ def test_hold_after_a_failed_verify_keeps_the_work(settings):
 
 
 def test_hold_after_a_block_then_fix_and_fresh_review(settings):
-    agent, developer = _reviewing(settings, ["failed", "passed", "passed"], [PASS, BLOCK_SCOPE, PASS, PASS, PASS])
+    agent, _developer = _reviewing(settings, ["failed", "passed", "passed"], [PASS, BLOCK_SCOPE, PASS, PASS, PASS])
     session = agent.sessions["terminal"]
     agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
     (ticket,) = session.ledger.tickets.values()
