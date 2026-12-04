@@ -63,7 +63,7 @@ from aura.model_routing import (
     LOCAL_HOSTS, LOCAL_PROVIDERS, ROLES, ModelChoice, ModelRouting, Provider, SleepMode, infer_role,
     local_root, valid_model_name,
 )
-from aura.neo_belief import is_neo, neo_card_refusal, neo_refusal
+from aura.neo_belief import ACTOR_HEADER, is_neo, neo_card_refusal, neo_refusal
 from aura.governor.continuous import DEEP
 from aura.developer.workflow import DeveloperError
 from aura.governor.workshop import WorkshopError
@@ -779,6 +779,10 @@ class Guard:
         actor = "aura"
         if scope["type"] == "http":
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+            if sum(k.lower() == ACTOR_HEADER.encode() for k, _ in scope["headers"]) > 1:
+                # The Guard reads the last copy and a route the first: one actor per request (security review).
+                await _error(400, "Send at most one X-Aura-Actor header.")(scope, receive, send)
+                return
             if (response := self.problem(scope["method"], headers)
                     or self.neo_problem(scope["method"], scope["path"], headers)) is not None:
                 await response(scope, receive, send)

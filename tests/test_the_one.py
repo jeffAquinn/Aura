@@ -71,6 +71,10 @@ def test_the_server_refuses_neos_header_on_the_core(settings):
     reply = client.post("/v1/hol/terminals/t1/belief", json={"level": "the_one"},
                         headers={"Authorization": f"Bearer {token}"})
     assert reply.status_code != 403  # the user's own request goes on to the route
+    # Two actor headers: the Guard would read the last and the route the first (security review).
+    reply = client.post("/v1/approvals", json={"approvals": []},
+                        headers=[("Authorization", f"Bearer {token}"), ("X-Aura-Actor", "user"), ("X-Aura-Actor", "neo")])
+    assert reply.status_code == 400
 
 
 def test_aura_is_grantable_only_at_the_one(tmp_path):
