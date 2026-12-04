@@ -105,6 +105,8 @@ def test_slack_approves_a_search_end_to_end(env, tmp_path):  # noqa: F811
     assert f"```\n{query}\n```" in posted[-1][1] and searched == []
     remote.handle(dm("allow"))
     assert searched == [query] and posted[-1][1] == "Sunny."
+    approval = next(e for e in reversed(aura.toolbox.audit.entries()) if e["event"] == "approval")
+    assert approval["actor"] == "user"  # B5: the user's answer in Slack, not Aura's
 
 
 def test_a_query_slack_would_mask_cant_be_approved_from_slack(env, tmp_path):  # noqa: F811

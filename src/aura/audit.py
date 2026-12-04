@@ -9,7 +9,9 @@ the chain began are counted, never failed. It shows tampering; it doesn't preven
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import functools
 import hashlib
 import json
 import logging
@@ -55,6 +57,17 @@ def acting_as(actor: str) -> Iterator[None]:
         yield
     finally:
         _ACTOR.reset(token)
+
+
+def attributed_to(actor: str) -> Callable[[Callable[..., T]], Callable[..., T]]:
+    """A function whose every entry is `actor`'s: `acting_as(actor)` around each call."""
+    def wrap(fn: Callable[..., T]) -> Callable[..., T]:
+        @functools.wraps(fn)
+        def call(*args: Any, **kwargs: Any) -> T:
+            with acting_as(actor):
+                return fn(*args, **kwargs)
+        return call
+    return wrap
 
 
 def line_hash(line: str) -> str:
@@ -112,23 +125,9 @@ class AuditLog:
 
     def _newest(self) -> str:
         if self._last is None:
-            last = self._last_line()
-            self._last = line_hash(last) if last is not None else GENESIS
+            last = self._tail_lines(1)
+            self._last = line_hash(last[-1]) if last else GENESIS
         return self._last
-
-    def _last_line(self) -> str | None:
-        if not self.path.exists():
-            return None
-        with self.path.open("rb") as f:
-            end = f.seek(0, 2)
-            pos, data = end, b""
-            while pos > 0 and data.strip(b"\n").count(b"\n") < 1:
-                step = min(4096, pos)
-                pos -= step
-                f.seek(pos)
-                data = f.read(step) + data
-        rows = [row for row in data.decode("utf-8", errors="replace").split("\n") if row.strip()]
-        return rows[-1] if rows else None
 
     def _write_head(self, digest: str) -> None:
         tmp = self.head_path.with_name(self.head_path.name + ".tmp")
@@ -141,35 +140,41 @@ class AuditLog:
     def verify(self) -> dict[str, Any]:
         """Proof of Integrity: walk the chain. `broken_at` names the first entry that doesn't link to
         the one before it (1-based line), or the end when entries were cut off after the head."""
-        with self._lock:
-            rows = ([row for row in self.path.read_text(encoding="utf-8", errors="replace").split("\n") if row.strip()]
-                    if self.path.exists() else [])
+        with self._lock:  # only the size and head: entries recorded after this aren't checked this time
+            size = self.path.stat().st_size if self.path.exists() else 0
             try:
                 head = self.head_path.read_text(encoding="utf-8").strip()
             except OSError:
                 head = ""
-        before = chained = 0
+        before = chained = number = 0
         previous = GENESIS
-        for number, row in enumerate(rows, 1):
-            try:
-                entry = json.loads(row)
-            except ValueError:
-                entry = None
-            has_link = isinstance(entry, dict) and "prev" in entry
-            if not has_link and chained == 0:
-                before += 1
-            elif not has_link or entry["prev"] != previous:
-                why = "this entry isn't valid" if not has_link else "it doesn't link to the entry before it"
-                return {"intact": False, "chained": chained, "before_chain": before,
-                        "broken_at": {"line": number, "ts": (entry or {}).get("ts", ""), "why": why}}
-            else:
-                chained += 1
-            previous = line_hash(row)
-        if head and rows and line_hash(rows[-1]) != head:
-            return {"intact": False, "chained": chained, "before_chain": before,
-                    "broken_at": {"line": len(rows), "ts": "", "why": "the log ends before its last recorded "
-                                  "entry, or that entry was changed"}}
-        return {"intact": True, "chained": chained, "before_chain": before, "broken_at": None}
+
+        def result(line: int = 0, ts: str = "", why: str = "") -> dict[str, Any]:
+            broken = {"line": line, "ts": ts, "why": why} if why else None
+            return {"intact": broken is None, "chained": chained, "before_chain": before, "broken_at": broken}
+
+        with (self.path.open("rb") if size else contextlib.nullcontext(None)) as f:
+            while f is not None and f.tell() < size:  # streamed: the log can be large
+                row = f.readline().rstrip(b"\n")
+                if not row.strip():
+                    continue
+                number += 1
+                try:
+                    entry = json.loads(row)
+                except ValueError:
+                    entry = None
+                has_link = isinstance(entry, dict) and "prev" in entry
+                if not has_link and chained == 0:
+                    before += 1
+                elif not has_link or entry["prev"] != previous:
+                    return result(number, (entry or {}).get("ts", ""),
+                                  "this entry isn't valid" if not has_link else "it doesn't link to the entry before it")
+                else:
+                    chained += 1
+                previous = hashlib.sha256(row).hexdigest()  # the bytes `record` hashed (`line_hash`)
+        if head and number and previous != head:
+            return result(number, "", "the log ends before its last recorded entry, or that entry was changed")
+        return result()
 
     def recent(self, n: int) -> list[dict[str, Any]]:
         """The newest `n` entries, oldest first (a line that isn't valid JSON is skipped)."""
@@ -182,23 +187,27 @@ class AuditLog:
         with self._lock:
             return self._tail(n), mark()
 
-    def _tail(self, n: int, block: int = 64 * 1024) -> list[dict[str, Any]]:
-        """Read back from the end only as far as `n` lines need: the log is never rotated."""
+    def _tail_lines(self, n: int, block: int = 64 * 1024) -> list[str]:
+        """The newest `n` lines as written, read back from the end only as far as they need (the log
+        is never rotated). Split on newlines only, as written: a line may hold U+2028."""
         if n <= 0 or not self.path.exists():
             return []
         with self.path.open("rb") as f:
             end = f.seek(0, 2)
             data, pos = b"", end
-            while pos > 0 and data.count(b"\n") <= n:
+            while pos > 0 and data.strip(b"\n").count(b"\n") < n:
                 step = min(block, pos)
                 pos -= step
                 f.seek(pos)
                 data = f.read(step) + data
-        lines = [line for line in data.decode("utf-8", errors="replace").splitlines() if line.strip()]
+        lines = [line for line in data.decode("utf-8", errors="replace").split("\n") if line.strip()]
         if pos > 0:
             lines = lines[1:]  # the first may be cut part-way
+        return lines[-n:]
+
+    def _tail(self, n: int, block: int = 64 * 1024) -> list[dict[str, Any]]:
         out = []
-        for line in lines[-n:]:
+        for line in self._tail_lines(n, block):
             try:
                 out.append(json.loads(line))
             except ValueError:

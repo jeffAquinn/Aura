@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from aura.audit import acting_as
 from aura.tools.egress import QUERY_LINE
 
 log = logging.getLogger(__name__)
@@ -192,8 +193,9 @@ class RemoteChat:
                     return
                 answered = aura.approval_id
                 try:
-                    events = aura.resume([word == "allow"] * len(actions), approval_id=aura.approval_id,
-                                         turn_id=turn and turn.id, cancel=turn and turn.cancel)  # fmt: skip
+                    with acting_as("user"):  # B5: the user's answer, given in Slack
+                        events = aura.resume([word == "allow"] * len(actions), approval_id=aura.approval_id,
+                                             turn_id=turn and turn.id, cancel=turn and turn.cancel)  # fmt: skip
                 except StaleApproval as e:
                     self._answer(ask, turn, f"{e} Nothing was done.")
                     return

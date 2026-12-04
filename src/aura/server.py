@@ -63,7 +63,7 @@ from aura.model_routing import (
     LOCAL_HOSTS, LOCAL_PROVIDERS, ROLES, ModelChoice, ModelRouting, Provider, SleepMode, infer_role,
     local_root, valid_model_name,
 )
-from aura.neo_belief import ACTOR_HEADER, neo_card_refusal, neo_refusal
+from aura.neo_belief import is_neo, neo_card_refusal, neo_refusal
 from aura.governor.continuous import DEEP
 from aura.developer.workflow import DeveloperError
 from aura.governor.workshop import WorkshopError
@@ -770,7 +770,7 @@ class Guard:
     @staticmethod
     def neo_problem(method: str, path: str, headers: dict[str, str]) -> JSONResponse | None:
         """The ONE: a request the app sent while carrying out Neo's action never reaches the core."""
-        if headers.get(ACTOR_HEADER, "").strip().lower() != "neo":
+        if not is_neo(headers):
             return None
         why = neo_refusal(method, path)
         return _error(403, why) if why else None
@@ -785,7 +785,7 @@ class Guard:
                 return
             # B5: what a request records is the user's, or Neo's when the app carries out his action.
             # A turn's own work is put back to Aura in `stream_turn`.
-            actor = "neo" if headers.get(ACTOR_HEADER, "").strip().lower() == "neo" else "user"
+            actor = "neo" if is_neo(headers) else "user"
         with acting_as(actor):
             await self.app(scope, receive, send)
 
@@ -805,9 +805,10 @@ def encode(ev: Event) -> str:
 _END = object()
 
 
-def aura_step(events: Iterator[Event]) -> Any:
-    """The turn's next event. Its work is Aura's (B5), though the request that started it was the user's."""
-    with acting_as("aura"):
+def turn_step(events: Iterator[Event], actor: str) -> Any:
+    """The turn's next event. Its work is the turn's actor's (B5: Aura, or Trinity), though the
+    request that started it was the user's or Neo's."""
+    with acting_as(actor):
         return next(events, _END)
 
 
@@ -819,7 +820,7 @@ def stream_turn(
     masker: Masker = PATTERNS_ONLY, selected_model: ModelChoice | None = None,
     cloud_availability: CloudModelAvailability | None = None, vault_root: Path | None = None,
     broadcast: TurnBroadcast | None = None, said: str | None = None, provider: str = "ollama",
-    on_end: Callable[[str, str, ApprovalNeeded | None], None] | None = None,
+    on_end: Callable[[str, str, ApprovalNeeded | None], None] | None = None, actor: str = "aura",
 ) -> StreamingResponse:
     """Stream a turn's events as SSE. The turn ends (and its lock is released) exactly once: when
     the run ends, when it is stopped (POST /v1/stop: a `stopped` event, then `done`), or when the
@@ -831,7 +832,9 @@ def stream_turn(
 
     `on_end(state, reply, card)`: called once as the turn ends, before its lock is released, with
     the masked reply and the card it raised, if any (a Slack card answered on the Mac: the rest
-    goes back to Slack). Its failure is logged and never stops the turn from ending."""
+    goes back to Slack). Its failure is logged and never stops the turn from ending.
+
+    `actor`: who the turn's work is recorded as (B5), its steps, cleanup and `on_end` included."""
 
     view = TurnView(turn, masker, broadcast.publish if broadcast is not None else None)
     ended = threading.Event()
@@ -845,7 +848,8 @@ def stream_turn(
 
         def run() -> None:
             try:
-                on_end(state or ("stopped" if turn.cancelled else "done"), "".join(view.reply), view.card)
+                with acting_as(actor):
+                    on_end(state or ("stopped" if turn.cancelled else "done"), "".join(view.reply), view.card)
             except Exception:  # noqa: BLE001
                 log.exception("couldn't send the rest of the turn back to where it began")
 
@@ -875,7 +879,7 @@ def stream_turn(
                 # The agent loop is synchronous; step it in a worker thread, one event at a time.
                 # A step can take minutes (Claude Code at work): keep the connection alive meanwhile.
                 while not turn.cancelled:
-                    pending = asyncio.ensure_future(anyio.to_thread.run_sync(aura_step, events))
+                    pending = asyncio.ensure_future(anyio.to_thread.run_sync(turn_step, events, actor))
                     while not pending.done():
                         # llama.cpp can spend a long time in prompt prefill without emitting a
                         # token. Give that wait an honest, provider-specific heartbeat so the UI
@@ -925,7 +929,7 @@ def stream_turn(
                     )})
                 else:
                     yield out("error", {"message": "Something went wrong while Aura was working. Please try again."})
-            await _close(events, pending)
+            await _close(events, pending, actor)
             await finish(state)
             lifecycle.end(turn, state, error)
             yield out("done")
@@ -934,7 +938,7 @@ def stream_turn(
                 turn.cancel.set()
                 lifecycle.on_cancel()
                 with anyio.CancelScope(shield=True):  # let the step end before closing the run
-                    await _close(events, pending)
+                    await _close(events, pending, actor)
                     await finish("abandoned")
                 lifecycle.end(turn, "abandoned")
                 view.show("done", {"state": "abandoned"})  # the mirror feed still sees the turn end
@@ -947,12 +951,13 @@ def stream_turn(
     )
 
 
-async def _close(events: Iterator[Event], pending: asyncio.Future | None) -> None:
-    """The cleanup boundary: wait for the step in progress, then close the agent run."""
+async def _close(events: Iterator[Event], pending: asyncio.Future | None, actor: str = "aura") -> None:
+    """The cleanup boundary: wait for the step in progress, then close the agent run (as `actor`)."""
     if pending is not None and not pending.done():
         await asyncio.wait({pending})
     try:
-        events.close()  # type: ignore[attr-defined]  # stop the agent run
+        with acting_as(actor):
+            events.close()  # type: ignore[attr-defined]  # stop the agent run
     except (AttributeError, ValueError, RuntimeError):
         pass
 
@@ -1696,7 +1701,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 save_chat()
 
             return stream_turn(events, lifecycle, t, keeper, check_cold=False, masker=masker,
-                               broadcast=broadcast, said=body.text, provider=body.developer, on_end=remember)
+                               broadcast=broadcast, said=body.text, provider=body.developer, on_end=remember,
+                               actor="trinity")
         try:
             chosen, route_notice, developer = choose_turn_model(body.text, body.developer, body.model)
             aura.validate_chat_input(body.text)
@@ -1725,7 +1731,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     @app.post("/v1/approvals")
     def approvals(body: ApprovalsIn, request: Request) -> Response:
-        if request.headers.get(ACTOR_HEADER, "").strip().lower() == "neo":  # The ONE: never a core card
+        if is_neo(request.headers):  # The ONE: never a core card
             why = neo_card_refusal((aura.pending() or {}).get("actions") or [])
             if why:
                 return _error(403, why)
@@ -2516,7 +2522,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 hol_agent.stop(terminal_id)
                 sync_trinity()
                 return _error(409, "This HOL terminal has stopped.")
-            if request.headers.get(ACTOR_HEADER, "").strip().lower() == "neo":  # The ONE: his rules, his name
+            if is_neo(request.headers):  # The ONE: his rules, his name
                 result = hol_agent.decide_for_neo(terminal_id, body.allowed or [], body.hold, body.override)
             else:
                 result = (hol_agent.hold(terminal_id) if body.hold

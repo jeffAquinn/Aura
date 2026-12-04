@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 LEVELS = ("low", "medium", "high", "the_one")
 LABELS = {"low": "Low", "medium": "Medium", "high": "High", "the_one": "The ONE"}
@@ -38,6 +39,11 @@ PROTECTED = re.compile(
 # refused everywhere except these: the app's own result plumbing, Stop, talking to Aura or to himself,
 # and the two cards, which are checked themselves (`neo_card_refusal`; HolAgent.decide_for_neo).
 ACTOR_HEADER = "x-aura-actor"
+
+
+def is_neo(headers: Any) -> bool:
+    """Whether a request carries Neo's actor header (a dict with lower-case keys, or Starlette's headers)."""
+    return str(headers.get(ACTOR_HEADER, "")).strip().lower() == "neo"
 NEO_MAY = re.compile(
     r"^/v1/(computer/result|stop|plans/stop|chat|chat/capacity|approvals|hol/terminals/[^/]+/(decide|message))/?$")
 CORE = ("That is Aura's core, which stays the user's at every Belief level, The ONE included. "

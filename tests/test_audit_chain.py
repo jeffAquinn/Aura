@@ -76,7 +76,7 @@ def test_a_request_is_the_users_or_neos_and_a_turns_work_is_auras(tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from aura.server import Guard, aura_step
+    from aura.server import Guard, turn_step
 
     log = AuditLog(tmp_path / "actions.jsonl")
 
@@ -89,7 +89,7 @@ def test_a_request_is_the_users_or_neos_and_a_turns_work_is_auras(tmp_path):
     @app.post("/v1/chat")
     def chat() -> dict:
         log.record("asked")
-        aura_step(turn())
+        turn_step(turn(), "aura")
         return {}
 
     app.add_middleware(Guard, token="tok")
@@ -103,11 +103,19 @@ def test_a_request_is_the_users_or_neos_and_a_turns_work_is_auras(tmp_path):
                       ("idle_sweep", "aura")]
 
 
-def test_neos_own_decision_is_recorded_as_his(tmp_path):
+def test_neos_decisions_and_computer_actions_are_recorded_as_his(tmp_path):
+    from aura.audit import attributed_to
     from aura.hol_agent import HolAgent
 
     log = AuditLog(tmp_path / "actions.jsonl")
-    agent = object.__new__(HolAgent)
-    agent._apply_neo_decision = lambda *args: log.record("vault_change_applied") or ["done"]
-    assert agent._neo_decides(object(), "allow", "his reason") == ["done"]
-    assert log.entries()[-1]["actor"] == "neo"
+    attributed_to("neo")(lambda: log.record("vault_change_applied"))()
+    log.record("after")
+    assert [e["actor"] for e in log.entries()] == ["neo", "aura"]
+    assert all(hasattr(getattr(HolAgent, name), "__wrapped__") for name in ("_neo_decides", "_computer_action"))
+
+
+def test_the_chain_continues_across_a_restart_when_an_entry_holds_a_line_separator(tmp_path):
+    path = tmp_path / "actions.jsonl"
+    AuditLog(path).record("note", text="one\u2028two")  # written raw (ensure_ascii=False)
+    AuditLog(path).record("next")  # restarted: the newest line is read back whole
+    assert AuditLog(path).verify()["intact"]

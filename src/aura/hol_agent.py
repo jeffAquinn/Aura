@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from aura.audit import AuditLog, acting_as
+from aura.audit import AuditLog, acting_as, attributed_to
 from aura.developer import vault_tasks as vt
 from aura.developer.computer import (MAILBOX, ActionQueue, ComputerBridge, ComputerError, ComputerGrant, StandingGrant,
                                      parse_apps)
@@ -771,9 +771,10 @@ class HolAgent:
                     continue  # passed already in this round (a retry after a failed run)
                 prompt = review_prompt(name, ticket.spec, session.review_diff, evidence, earlier,
                                        self.developer.settings.project_dir, *self._stacked_context(session, ticket))
-                outcome = self.developer.container.run(ClaudeCodeReviewer(), session.work, self._run_dir(session),
-                                                       prompt, 0.0, self.developer.timeout, lambda _event: None,
-                                                       session.stop, workspace_read_only=True)
+                with acting_as(name):  # B5: the crew member's run is recorded as theirs
+                    outcome = self.developer.container.run(ClaudeCodeReviewer(), session.work, self._run_dir(session),
+                                                           prompt, 0.0, self.developer.timeout, lambda _event: None,
+                                                           session.stop, workspace_read_only=True)
                 if not outcome.ok:
                     why = outcome.error or ("stopped" if outcome.stopped else "timed out" if outcome.timed_out
                                             else f"exit code {outcome.exit_code}")
@@ -1099,12 +1100,9 @@ class HolAgent:
         self.log.record(session.root.name, session.created, "computer_grant", state=state, **extra,
                         apps=", ".join(app.name or app.bundle_id for app in session.computer.apps))
 
+    @attributed_to("neo")  # B5: it runs on the bridge's own thread
     def _computer_action(self, session: AgentSession, row: dict, used: list[str]) -> None:
         """Every Neo computer action, allowed or refused: audited, logged, and shown in the terminal."""
-        with acting_as("neo"):  # the bridge's own thread: B5 attribution
-            self._record_computer_action(session, row, used)
-
-    def _record_computer_action(self, session: AgentSession, row: dict, used: list[str]) -> None:
         if row.get("failed"):
             line = f"Neo → {row['tool']} in {row['app'] or 'the allowed apps'} failed: {row['failed']}"
         elif row.get("allowed"):
@@ -1212,14 +1210,10 @@ class HolAgent:
         return Evidence(revision.reviewed, revision.why, [t.id for t in revision.passed if t.override],
                         session.ledger.architect_review_required(tickets))
 
+    @attributed_to("neo")  # B5: everything it records, the files it applies included
     def _neo_decides(self, session: AgentSession, decision: str, reason: str, user_held: bool = False) -> list[str]:
         """Apply Neo's own decision through the user's code paths, if his level allows it; otherwise
-        the files wait for the user with the reason. Either way it is audited, logged and shown, as his
-        (B5: everything it records, the files it applies included, says `actor: neo`)."""
-        with acting_as("neo"):
-            return self._apply_neo_decision(session, decision, reason, user_held)
-
-    def _apply_neo_decision(self, session: AgentSession, decision: str, reason: str, user_held: bool) -> list[str]:
+        the files wait for the user with the reason. Either way it is audited, logged and shown, as his."""
         level, changes = session.belief, list(session.pending)
         if not changes:
             return [f"Neo asked to {decision}, but there are no file changes to decide."]
