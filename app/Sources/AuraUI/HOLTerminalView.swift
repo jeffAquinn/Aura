@@ -15,6 +15,7 @@ public struct HOLTerminalView: View {
     let requestSkill: (_ name: String, _ why: String) -> Void
     @State private var command = ""
     @State private var computerApps: Set<HOLComputerGrant.App> = []  // Choice 6's picker
+    @State private var runningApps = 0  // bumped when an app opens or quits: the picker lists open apps only
     @State private var confirmTheOne = false  // The ONE asks twice (belief levels, T6)
     @State private var expandedChoice: HOLChoiceID?  // one Choice open at a time (HOL Choices redesign)
     @State private var toolsOpen = false
@@ -1057,6 +1058,9 @@ public struct HOLTerminalView: View {
                         Text("Apps Neo may use (browsers stay in ChatView). Your approval lasts for later sessions until you revoke it:")
                             .font(.caption.weight(.semibold))
                             .fixedSize(horizontal: false, vertical: true)
+                        Text("Only open apps are listed. To add one, open it: it appears here.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         ForEach(grantableApps(excluding: grant.excluded), id: \.bundleId) { app in
                             Toggle(app.name, isOn: Binding(
                                 get: { computerApps.contains(app) },
@@ -1071,6 +1075,11 @@ public struct HOLTerminalView: View {
                             Button("Deny") { Task { await store.moveComputer("deny") } }
                                 .disabled(store.busy)
                         }
+                        .id(runningApps)  // redraws the list above too
+                        .onReceive(NSWorkspace.shared.notificationCenter.publisher(
+                            for: NSWorkspace.didLaunchApplicationNotification)) { _ in runningApps += 1 }
+                        .onReceive(NSWorkspace.shared.notificationCenter.publisher(
+                            for: NSWorkspace.didTerminateApplicationNotification)) { _ in runningApps += 1 }
                     case "approved":
                         Text(grant.approvedLine)
                             .font(.caption.weight(.semibold))
