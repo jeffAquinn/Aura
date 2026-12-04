@@ -1757,6 +1757,11 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         Idempotent: stopping nothing, or a turn that already ended, changes nothing."""
         return lifecycle.stop(body.turn_id)
 
+    @app.get("/v1/activity/integrity")
+    def activity_integrity() -> dict:
+        """Proof of Integrity (Trust Ledger B4): whether the audit log's hash chain is intact."""
+        return aura.toolbox.audit.verify()
+
     @app.get("/v1/activity")
     def activity(limit: int = Query(200, ge=0, le=1000)) -> dict:
         """The Observer's history: the newest audit entries (masked as written, with their kind),

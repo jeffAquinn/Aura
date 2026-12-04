@@ -1,11 +1,22 @@
-"""Append-only JSONL audit log of everything Aura does that matters."""
+"""Append-only JSONL audit log of everything Aura does that matters.
+
+Proof of Integrity (Trust Ledger B4/B5, approved by Aura 2026-12-04): each entry carries `prev`, the
+SHA-256 of the line before it, so an edited, inserted or removed entry breaks the chain at the next
+one, and `<log>.head` holds the newest entry's hash, so cutting entries off the end is found too.
+Each entry also says who acted (`actor`): the user, Aura, Neo or a crew member. Entries written before
+the chain began are counted, never failed. It shows tampering; it doesn't prevent it.
+"""
 
 from __future__ import annotations
 
+import contextvars
+import hashlib
 import json
 import logging
+import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypeVar
@@ -32,6 +43,24 @@ KINDS = (("containers", ("container_", "sandbox_", "docker_", "developer_image_"
                       "conversation_tainted")))  # fmt: skip
 
 
+GENESIS = "0" * 64
+_ACTOR: contextvars.ContextVar[str] = contextvars.ContextVar("aura_actor", default="aura")
+
+
+@contextmanager
+def acting_as(actor: str) -> Iterator[None]:
+    """Entries recorded inside are attributed to `actor` unless they name one themselves."""
+    token = _ACTOR.set(actor)
+    try:
+        yield
+    finally:
+        _ACTOR.reset(token)
+
+
+def line_hash(line: str) -> str:
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
 def category(event: str) -> str:
     """Which part of Aura an audit event belongs to: alerts, containers, egress, vault,
     connections, actions, or other."""
@@ -54,6 +83,8 @@ class AuditLog:
         # Tool calls may run in parallel threads. Reentrant: a listener runs under it (below).
         self._lock = threading.RLock()
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
+        self.head_path = path.with_name(path.name + ".head")
+        self._last: str | None = None  # the newest line's hash, read from the file on first use
 
     def listen(self, listener: Callable[[dict[str, Any]], None]) -> None:
         """Also hand every entry, masked as written, to `listener` (the Observer's live feed). It
@@ -62,18 +93,83 @@ class AuditLog:
         self._listeners.append(listener)
 
     def record(self, event: str, **fields: Any) -> None:
-        entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": event}
+        entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": event,
+                 "actor": str(fields.pop("actor", None) or _ACTOR.get())}
         entry.update(self.masker.mask_value(fields))  # never a credential, even one pasted into a message
-        line = json.dumps(entry, ensure_ascii=False, default=str)
         with self._lock:
+            entry["prev"] = self._newest()
+            line = json.dumps(entry, ensure_ascii=False, default=str)
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as f:
                 f.write(line + "\n")
+            self._last = line_hash(line)
+            self._write_head(self._last)
             for listener in list(self._listeners):
                 try:
                     listener(json.loads(line))  # exactly what was written
                 except Exception:
                     log.exception("an audit listener failed")
+
+    def _newest(self) -> str:
+        if self._last is None:
+            last = self._last_line()
+            self._last = line_hash(last) if last is not None else GENESIS
+        return self._last
+
+    def _last_line(self) -> str | None:
+        if not self.path.exists():
+            return None
+        with self.path.open("rb") as f:
+            end = f.seek(0, 2)
+            pos, data = end, b""
+            while pos > 0 and data.strip(b"\n").count(b"\n") < 1:
+                step = min(4096, pos)
+                pos -= step
+                f.seek(pos)
+                data = f.read(step) + data
+        rows = [row for row in data.decode("utf-8", errors="replace").split("\n") if row.strip()]
+        return rows[-1] if rows else None
+
+    def _write_head(self, digest: str) -> None:
+        tmp = self.head_path.with_name(self.head_path.name + ".tmp")
+        try:
+            tmp.write_text(digest, encoding="utf-8")
+            os.replace(tmp, self.head_path)
+        except OSError:
+            log.exception("couldn't write the audit log's head")
+
+    def verify(self) -> dict[str, Any]:
+        """Proof of Integrity: walk the chain. `broken_at` names the first entry that doesn't link to
+        the one before it (1-based line), or the end when entries were cut off after the head."""
+        with self._lock:
+            rows = ([row for row in self.path.read_text(encoding="utf-8", errors="replace").split("\n") if row.strip()]
+                    if self.path.exists() else [])
+            try:
+                head = self.head_path.read_text(encoding="utf-8").strip()
+            except OSError:
+                head = ""
+        before = chained = 0
+        previous = GENESIS
+        for number, row in enumerate(rows, 1):
+            try:
+                entry = json.loads(row)
+            except ValueError:
+                entry = None
+            has_link = isinstance(entry, dict) and "prev" in entry
+            if not has_link and chained == 0:
+                before += 1
+            elif not has_link or entry["prev"] != previous:
+                why = "this entry isn't valid" if not has_link else "it doesn't link to the entry before it"
+                return {"intact": False, "chained": chained, "before_chain": before,
+                        "broken_at": {"line": number, "ts": (entry or {}).get("ts", ""), "why": why}}
+            else:
+                chained += 1
+            previous = line_hash(row)
+        if head and rows and line_hash(rows[-1]) != head:
+            return {"intact": False, "chained": chained, "before_chain": before,
+                    "broken_at": {"line": len(rows), "ts": "", "why": "the log ends before its last recorded "
+                                  "entry, or that entry was changed"}}
+        return {"intact": True, "chained": chained, "before_chain": before, "broken_at": None}
 
     def recent(self, n: int) -> list[dict[str, Any]]:
         """The newest `n` entries, oldest first (a line that isn't valid JSON is skipped)."""

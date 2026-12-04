@@ -1,0 +1,70 @@
+"""Proof of Integrity (Trust Ledger B4/B5, approved by Aura 2026-12-04): every audit entry is linked to
+the one before it by hash, and says who acted. Spec: Aura_Vault/Aura/docs/specs/
+neo-protocol-trust-ledger-design.md."""
+
+import json
+
+from aura.audit import AuditLog, acting_as
+
+
+def lines(path):
+    return path.read_text().splitlines()
+
+
+def test_each_entry_links_to_the_one_before_and_a_restart_continues_the_chain(tmp_path):
+    path = tmp_path / "actions.jsonl"
+    log = AuditLog(path)
+    log.record("first")
+    log.record("second")
+    AuditLog(path).record("third")  # Aura restarted
+    assert log.verify()["intact"] and log.verify()["chained"] == 3
+    entries = [json.loads(line) for line in lines(path)]
+    assert all("prev" in entry for entry in entries) and len({e["prev"] for e in entries}) == 3
+
+
+def test_an_edited_or_removed_entry_is_found(tmp_path):
+    path = tmp_path / "actions.jsonl"
+    log = AuditLog(path)
+    for n in range(5):
+        log.record("step", n=n)
+    rows = lines(path)
+    rows[2] = rows[2].replace('"n": 2', '"n": 9')
+    path.write_text("\n".join(rows) + "\n")
+    result = log.verify()
+    assert not result["intact"] and result["broken_at"]["line"] == 4  # the entry after the edit no longer links
+    path.write_text("\n".join(lines(path)[:2]) + "\n")  # the newest entries cut off
+    result = AuditLog(path).verify()
+    assert not result["intact"] and "ends before" in result["broken_at"]["why"]
+
+
+def test_entries_from_before_the_chain_are_counted_not_failed(tmp_path):
+    path = tmp_path / "actions.jsonl"
+    path.write_text('{"ts": "t", "event": "old"}\n{"ts": "t", "event": "older"}\n')
+    log = AuditLog(path)
+    log.record("new")
+    result = log.verify()
+    assert result["intact"] and result["before_chain"] == 2 and result["chained"] == 1
+
+
+def test_every_entry_says_who_acted(tmp_path):
+    log = AuditLog(tmp_path / "actions.jsonl")
+    log.record("by_default")
+    with acting_as("neo"):
+        log.record("in_neos_turn")
+        log.record("named", actor="user")
+    actors = [json.loads(line)["actor"] for line in lines(tmp_path / "actions.jsonl")]
+    assert actors == ["aura", "neo", "user"]
+
+
+def test_the_server_reports_the_ledger(settings):
+    from conftest import make_aura
+    from fastapi.testclient import TestClient
+
+    from aura.server import create_app
+
+    token = "t0ken-" + "c" * 40
+    aura, _ = make_aura(settings)
+    client = TestClient(create_app(aura, token, None), base_url="http://127.0.0.1")
+    aura.toolbox.audit.record("something")
+    reply = client.get("/v1/activity/integrity", headers={"Authorization": f"Bearer {token}"}).json()
+    assert reply["intact"] is True and reply["chained"] >= 1
