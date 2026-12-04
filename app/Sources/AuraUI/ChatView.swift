@@ -1638,8 +1638,8 @@ struct InputBar: View {
     var body: some View {
         HStack(alignment: .center, spacing: 0) {
             HStack(spacing: 4) {
-                DeveloperPicker(store: store, chipWidth: store.developer == nil ? 26 : 80)
-                if store.developer == nil { ChatModelPicker(store: store, chipWidth: 96) }
+                DeveloperPicker(store: store, chipWidth: store.developer == nil ? 32 : 80)
+                if store.developer == nil { ChatModelPicker(store: store, chipWidth: 90) }
             }
             // Keep the controls visually centered in their own left-hand lane whether it holds
             // Aura's two selectors or one chosen Developer.
@@ -1824,7 +1824,6 @@ struct DeveloperPicker: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .fixedSize()
         .help(store.developer == nil ? "Send to \(store.persona.name), or start a Claude Code or Codex session"
               : "Start or continue an isolated \(EngineInfo.named(store.developer ?? "")?.label ?? "Developer") session through Aura; changed files still need approval.")
         .accessibilityLabel(accessibilityLabel)
@@ -1862,7 +1861,8 @@ struct DeveloperChip: View {
         }
         .font(.system(size: 11, weight: .semibold))
         .foregroundStyle(bubbles.userText)
-        .padding(.horizontal, 7)
+        .padding(.leading, developer == nil ? 9 : 7)
+        .padding(.trailing, developer == nil ? 5 : 7)
         .frame(width: width, height: 26, alignment: developer == nil ? .center : .leading)
         .clipped()
         .background(developer == nil ? Color.clear : Color.accentColor.opacity(0.14), in: .capsule)
@@ -2013,7 +2013,6 @@ struct ChatModelPicker: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .fixedSize()
         .disabled(store.developer != nil || catalog == nil)
         .help(store.developer != nil ? "Developer turns use their selected coding harness"
               : "\(store.chatModel?.model ?? "Automatic"): choose the model for your Aura messages, or Automatic to pick one by task")
