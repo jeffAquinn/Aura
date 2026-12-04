@@ -16,6 +16,7 @@ public struct ChatView: View {
     let onOpenAuditLog: () -> Void
     let onOpenObserver: () -> Void
     let speechInput: WhisperInputController?
+    let audioRouting: AuraAudioRouting?
     @Environment(\.colorScheme) private var systemColorScheme
     @AppStorage(Theme.key) private var themeRaw = Theme.installDefault.rawValue
     @AppStorage(SoftUI.variantKey) private var softUIVariantRaw = SoftUIVariant.installDefault.rawValue
@@ -67,7 +68,8 @@ public struct ChatView: View {
                 wordmark: Image? = nil, onRestart: @escaping () -> Void,
                 onOpenHOLTerminal: @escaping () -> Void = {}, onOpenWorkstation: @escaping () -> Void = {},
                 onOpenVault: @escaping () -> Void = {}, onOpenAuditLog: @escaping () -> Void = {},
-                onOpenObserver: @escaping () -> Void = {}, speechInput: WhisperInputController? = nil) {
+                onOpenObserver: @escaping () -> Void = {}, speechInput: WhisperInputController? = nil,
+                audioRouting: AuraAudioRouting? = nil) {
         self.store = store
         self.avatar = avatar
         self.backdrop = backdrop
@@ -79,13 +81,14 @@ public struct ChatView: View {
         self.onOpenAuditLog = onOpenAuditLog
         self.onOpenObserver = onOpenObserver
         self.speechInput = speechInput
+        self.audioRouting = audioRouting
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             HeaderView(store: store, avatar: displayedAvatar, wordmark: wordmark, onRestart: onRestart, onOpenHOLTerminal: onOpenHOLTerminal,
                        onOpenWorkstation: onOpenWorkstation, onOpenVault: onOpenVault, onOpenAuditLog: onOpenAuditLog,
-                       onOpenObserver: onOpenObserver)
+                       onOpenObserver: onOpenObserver, audioRouting: audioRouting)
             if case let .offline(message) = store.connection {
                 OfflineBanner(message: message, onRestart: onRestart)
             }
@@ -168,6 +171,7 @@ struct HeaderView: View {
     let onOpenVault: () -> Void
     let onOpenAuditLog: () -> Void
     let onOpenObserver: () -> Void
+    let audioRouting: AuraAudioRouting?
     @State private var showSettings = false
     @State private var confirmRestart = false
     @StateObject private var usage = AuraRuntimeUsage()
@@ -182,7 +186,7 @@ struct HeaderView: View {
     init(store: ChatStore, avatar: Image?, wordmark: Image? = nil, onRestart: @escaping () -> Void = {},
          onOpenHOLTerminal: @escaping () -> Void = {}, onOpenWorkstation: @escaping () -> Void = {},
          onOpenVault: @escaping () -> Void = {}, onOpenAuditLog: @escaping () -> Void = {},
-         onOpenObserver: @escaping () -> Void = {}) {
+         onOpenObserver: @escaping () -> Void = {}, audioRouting: AuraAudioRouting? = nil) {
         self.store = store
         self.avatar = avatar
         self.wordmark = wordmark
@@ -192,6 +196,7 @@ struct HeaderView: View {
         self.onOpenVault = onOpenVault
         self.onOpenAuditLog = onOpenAuditLog
         self.onOpenObserver = onOpenObserver
+        self.audioRouting = audioRouting
     }
 
     var body: some View {
@@ -275,7 +280,9 @@ struct HeaderView: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Open settings and Aura panels")
-            .popover(isPresented: $showSettings, arrowEdge: .bottom) { SettingsView(store: store) }
+            .popover(isPresented: $showSettings, arrowEdge: .bottom) {
+                SettingsView(store: store, audioRouting: audioRouting)
+            }
             .confirmationDialog("Restart Aura Server?", isPresented: $confirmRestart, titleVisibility: .visible) {
                 Button("Restart Server", role: .destructive, action: onRestart)
                 Button("Cancel", role: .cancel) {}

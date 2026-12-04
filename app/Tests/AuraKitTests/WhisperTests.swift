@@ -30,9 +30,11 @@ private final class StubStreamingBinding: WhisperStreamingBinding {
 private final class StubInputCapture: WhisperInputCapturing, @unchecked Sendable {
     private var onSamples: WhisperInputSampleHandler?
     private(set) var started = false
+    private(set) var inputDeviceID: UInt32?
 
-    func start(onSamples: @escaping WhisperInputSampleHandler) throws {
+    func start(inputDeviceID: UInt32?, onSamples: @escaping WhisperInputSampleHandler) throws {
         self.onSamples = onSamples
+        self.inputDeviceID = inputDeviceID
         started = true
     }
 
@@ -190,6 +192,28 @@ struct WhisperTests {
         #expect(controller.state == .idle)
         #expect(updates.last == "Existing draft final transcript")
         #expect(commands.isEmpty)
+    }
+
+    @Test @MainActor func inputControllerPassesTheSelectedRuntimeDeviceToCapture() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aura-routed-input-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = directory.appendingPathComponent("ggml-medium.bin")
+        try Data("model".utf8).write(to: model)
+
+        let engine = WhisperStreamingEngine(
+            configuration: WhisperConfiguration(modelURL: model, executableURL: URL(fileURLWithPath: "/bin/echo")),
+            binding: StubStreamingBinding()
+        )
+        let capture = StubInputCapture()
+        let controller = WhisperInputController(engine: engine, capture: capture, requestPermission: { true })
+
+        controller.setInputDevice(42)
+        controller.start(baseText: "", onUpdate: { _ in }, onCommand: { _ in })
+        await waitForInputController { controller.state == .recording && capture.started }
+
+        #expect(capture.inputDeviceID == 42)
+        controller.cancel()
     }
 
     @Test @MainActor func inputControllerExecutesVoiceCommandOnlyAfterFinalization() async throws {

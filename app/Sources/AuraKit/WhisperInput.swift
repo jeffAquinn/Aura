@@ -91,8 +91,13 @@ public enum WhisperInputError: Error, LocalizedError, Equatable, Sendable {
 typealias WhisperInputSampleHandler = @Sendable ([Float]) -> Void
 
 protocol WhisperInputCapturing: AnyObject {
-    func start(onSamples: @escaping WhisperInputSampleHandler) throws
+    func start(inputDeviceID: UInt32?, onSamples: @escaping WhisperInputSampleHandler) throws
+    func setInputDevice(_ deviceID: UInt32?) throws
     func stop()
+}
+
+extension WhisperInputCapturing {
+    func setInputDevice(_ deviceID: UInt32?) throws {}
 }
 
 /// Shared press-to-talk coordinator for ChatView and HOLTerminalView. It owns one streaming
@@ -109,6 +114,7 @@ public final class WhisperInputController {
     @ObservationIgnored private var sampleContinuation: AsyncStream<[Float]>.Continuation?
     @ObservationIgnored private var sessionTask: Task<Void, Never>?
     @ObservationIgnored private var baseText = ""
+    @ObservationIgnored private var inputDeviceID: UInt32?
     @ObservationIgnored private var receivedAudioSignal = false
     @ObservationIgnored private var onUpdate: ((String) -> Void)?
     @ObservationIgnored private var onCommand: ((WhisperInputCommand) -> Void)?
@@ -125,6 +131,19 @@ public final class WhisperInputController {
         self.engine = engine
         self.capture = capture
         self.requestPermission = requestPermission
+    }
+
+    public func setInputDevice(_ deviceID: UInt32?) {
+        inputDeviceID = deviceID
+        guard state == .recording else { return }
+        do {
+            try capture.setInputDevice(deviceID)
+        } catch {
+            state = .failed(error.localizedDescription)
+            capture.stop()
+            sampleContinuation?.finish()
+            sampleContinuation = nil
+        }
     }
 
     public var isActive: Bool { state.isActive }
@@ -220,7 +239,7 @@ public final class WhisperInputController {
             let stream = AsyncStream<[Float]> { continuation in
                 sampleContinuation = continuation
             }
-            try capture.start { [weak self] samples in
+            try capture.start(inputDeviceID: inputDeviceID) { [weak self] samples in
                 Task { @MainActor [weak self] in
                     if samples.contains(where: { abs($0) > 0.00001 }) {
                         self?.receivedAudioSignal = true
@@ -297,8 +316,8 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
     private var converter: AVAudioConverter?
     private var active = false
 
-    func start(onSamples: @escaping @Sendable ([Float]) -> Void) throws {
-        guard let deviceID = Self.availableInputDevice() else {
+    func start(inputDeviceID: UInt32?, onSamples: @escaping @Sendable ([Float]) -> Void) throws {
+        guard let deviceID = inputDeviceID ?? Self.availableInputDevice() else {
             throw WhisperInputError.noInputDevice
         }
         let input = audioEngine.inputNode
@@ -351,6 +370,25 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
             input.removeTap(onBus: 0)
             self.converter = nil
             throw WhisperInputError.captureFailed(error.localizedDescription)
+        }
+    }
+
+    func setInputDevice(_ deviceID: UInt32?) throws {
+        guard let targetDeviceID = deviceID ?? Self.availableInputDevice(),
+              let audioUnit = audioEngine.inputNode.audioUnit else {
+            throw WhisperInputError.noInputDevice
+        }
+        var selectedDevice = targetDeviceID
+        let status = AudioUnitSetProperty(
+            audioUnit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &selectedDevice,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+        guard status == noErr else {
+            throw WhisperInputError.captureFailed("Aura could not rebind the microphone input device (status \(status)).")
         }
     }
 

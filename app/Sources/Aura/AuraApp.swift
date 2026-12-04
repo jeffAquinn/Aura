@@ -15,6 +15,7 @@ struct AuraApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = ChatStore()
     private let speechInput = WhisperInputController()
+    private let audioRouting = AuraAudioRouting()
     private var server: ServerManager?
     private var statusItem: StatusItemController!
     private var panel: AuraPanel!
@@ -102,6 +103,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppearanceInstallDefaults.register()
         NSApp.setActivationPolicy(.accessory)
+        audioRouting.onInputDeviceChanged = { [weak self] deviceID in
+            self?.speechInput.setInputDevice(deviceID)
+        }
+        audioRouting.startMonitoring()
+        speechInput.setInputDevice(audioRouting.activeInputDevice?.objectID)
         let avatar = Bundle.main.image(forResource: "Avatar").map { Image(nsImage: $0) }
         let starfield = Bundle.main.image(forResource: "Starfield").map { Image(nsImage: $0) }
         let wordmark = Bundle.main.image(forResource: "Header").map { Image(nsImage: $0) }
@@ -124,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.openAuditLog()
         }, onOpenObserver: { [weak self] in
             self?.openObserver()
-        }, speechInput: speechInput)
+        }, speechInput: speechInput, audioRouting: audioRouting)
         .environment(\.openWorkshop, OpenWorkshopAction { [weak self] taskID in self?.openWorkshop(taskID) })
         .environment(\.openConnections, OpenConnectionsAction { [weak self] id in self?.openConnections(id) })
         .environment(\.openModels, OpenModelsAction { [weak self] page, model in self?.openModels(page, model: model) })

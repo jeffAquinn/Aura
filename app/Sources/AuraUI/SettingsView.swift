@@ -5,6 +5,7 @@ import SwiftUI
 /// Voice, appearance, persona and keys. Changes made here are the user acting directly: no approval.
 struct SettingsView: View {
     let store: ChatStore
+    let audioRouting: AuraAudioRouting?
     @AppStorage(Theme.key) private var theme = Theme.installDefault.rawValue
     @AppStorage(SoftUI.variantKey) private var softUIVariant = SoftUIVariant.installDefault.rawValue
     @AppStorage(Theme.backgroundTransparencyKey) private var backgroundTransparency = Theme.defaultBackgroundTransparency
@@ -13,6 +14,11 @@ struct SettingsView: View {
     @State private var pitch = 1.0
     @State private var volume = 0.9
     @State private var confirmReset = false
+
+    init(store: ChatStore, audioRouting: AuraAudioRouting? = nil) {
+        self.store = store
+        self.audioRouting = audioRouting
+    }
 
     var body: some View {
         Form {
@@ -38,6 +44,9 @@ struct SettingsView: View {
                     Spacer()
                     Link("Get higher-quality voices…", destination: Self.spokenContentSettings).font(.caption)
                 }
+            }
+            if let audioRouting {
+                AudioRoutingSection(routing: audioRouting)
             }
             Section("Appearance") {
                 Picker("Theme", selection: $theme) {
@@ -124,6 +133,65 @@ struct SettingsView: View {
                 if !editing { Task { await store.updateVoice(patch(value.wrappedValue)) } }
             }
         }
+    }
+}
+
+/// Aura-scoped device selection. The input picker is live for Whisper; output selection is kept
+/// as a local preference for Aura playback and never changes macOS's system-wide default output.
+private struct AudioRoutingSection: View {
+    let routing: AuraAudioRouting
+
+    private var inputSelection: Binding<String> {
+        Binding(
+            get: { routing.preferredInputUID ?? "" },
+            set: { routing.selectInput(uid: $0.isEmpty ? nil : $0) }
+        )
+    }
+
+    private var outputSelection: Binding<String> {
+        Binding(
+            get: { routing.preferredOutputUID ?? "" },
+            set: { routing.selectOutput(uid: $0.isEmpty ? nil : $0) }
+        )
+    }
+
+    var body: some View {
+        Section("Aura Audio") {
+            LabeledContent("Microphone access") {
+                Label(routing.microphonePermission.label,
+                      systemImage: routing.microphonePermission.symbol)
+                    .foregroundStyle(routing.microphonePermission == .denied ? .orange : .secondary)
+            }
+            Picker("Input for Whisper", selection: inputSelection) {
+                Text("Automatic").tag("")
+                ForEach(routing.inputDevices) { device in
+                    Text(device.name).tag(device.uid)
+                }
+            }
+            LabeledContent("Active input") {
+                Text(routing.activeInputDevice?.name ?? "Unavailable")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text(routing.inputStatus)
+                .font(.caption)
+                .foregroundStyle(routing.inputDevices.isEmpty || routing.microphonePermission == .denied
+                                  ? .orange : .secondary)
+            Picker("Preferred output", selection: outputSelection) {
+                Text("Automatic").tag("")
+                ForEach(routing.outputDevices) { device in
+                    Text(device.name).tag(device.uid)
+                }
+            }
+            Text("Aura remembers this preference without changing macOS's system-wide output.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if routing.inputDevices.isEmpty || routing.outputDevices.isEmpty {
+                Button("Refresh devices") { routing.refresh() }
+                    .font(.caption)
+            }
+        }
+        .task { routing.startMonitoring() }
     }
 }
 
