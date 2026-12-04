@@ -33,7 +33,8 @@ if security find-certificate -c "$NAME" -p "$KEYCHAIN" > /dev/null 2>&1; then
   trap 'rm -f "$CERT"' EXIT
   security find-certificate -c "$NAME" -p "$KEYCHAIN" > "$CERT"
   trust "$CERT"
-  echo "Trusted \"$NAME\". Next: scripts/build-app.sh."
+  echo "Trusted \"$NAME\". Next: scripts/build-app.sh (if macOS asks whether codesign may use the"
+  echo "key, choose Always Allow), then grant Aura Accessibility and Screen Recording once more."
   exit 0
 fi
 
@@ -58,10 +59,13 @@ PASS="$("$OPENSSL" rand -hex 16)"  # protects the .p12 only while it exists in t
   -passout "pass:$PASS" -out "$WORK/identity.p12"
 
 security import "$WORK/identity.p12" -k "$KEYCHAIN" -P "$PASS" -T /usr/bin/codesign >/dev/null
-# Lets codesign use the key without a keychain prompt on every build (asks for the password once).
-if [ "${AURA_SKIP_TRUST:-}" != "1" ]; then
-  echo "macOS will ask for your login password so codesign can use the key without asking each build."
-  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -l "$NAME" "$KEYCHAIN" >/dev/null
+# Lets codesign use the key without a keychain prompt. It reads the password from a terminal, so it
+# is skipped without one (Claude Code's `!`). macOS then asks once, at the first build, whether
+# codesign may use the key: "Always Allow" covers every later build.
+if [ "${AURA_SKIP_TRUST:-}" != "1" ] && [ -t 0 ]; then
+  echo "Type your login password so codesign can use the key without asking:"
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -l "$NAME" "$KEYCHAIN" >/dev/null ||
+    echo "Skipped: macOS will ask once at the first build instead. Choose Always Allow."
 fi
 trust "$WORK/cert.pem"
 echo "Made \"$NAME\". Next: scripts/build-app.sh, then grant Aura Accessibility and Screen Recording"
