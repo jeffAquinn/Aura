@@ -767,8 +767,14 @@ public struct HOLTerminalView: View {
                 } else {
                     switch grant.state {
                     case "requested":
-                        Text("Apps Neo may use this session (browsers stay in ChatView):")
+                        Text("Apps Neo may use this session (browsers stay in ChatView). The apps you approved last time are ticked:")
                             .font(.caption.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onAppear {  // a convenience only: Approve is still the user's click
+                                if computerApps.isEmpty {
+                                    computerApps = ComputerAppMemory().pretick(available: grantableApps(excluding: grant.excluded))
+                                }
+                            }
                         ForEach(grantableApps(excluding: grant.excluded), id: \.bundleId) { app in
                             Toggle(app.name, isOn: Binding(
                                 get: { computerApps.contains(app) },
@@ -777,6 +783,7 @@ public struct HOLTerminalView: View {
                         }
                         HStack {
                             Button("Approve for this session") {
+                                ComputerAppMemory().remember(Array(computerApps))  // ticked again next session
                                 Task { await store.moveComputer("approve", apps: Array(computerApps)) }
                             }
                             .disabled(store.busy || computerApps.isEmpty)

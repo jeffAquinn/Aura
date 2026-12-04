@@ -876,3 +876,22 @@ struct ComputerUseTests {
         #expect(grant.capabilityState == .approved && grant.actions == 3)
     }
 }
+
+/// Phase 5 convenience (2026-12-03): the apps the user last approved are ticked again next
+/// time, if they're running and still allowed. Approve stays the user's click every session.
+struct ComputerAppMemoryTests {
+    let xcode = HOLComputerGrant.App(bundleId: "com.apple.dt.Xcode", name: "Xcode")
+    let notes = HOLComputerGrant.App(bundleId: "com.apple.Notes", name: "Notes")
+    let safari = HOLComputerGrant.App(bundleId: "com.apple.Safari", name: "Safari")
+
+    @Test func theLastApprovedAppsAreTickedAgainOnlyIfRunningAndAllowed() throws {
+        let defaults = try #require(UserDefaults(suiteName: "aura-test-\(UUID().uuidString)"))
+        let memory = ComputerAppMemory(defaults: defaults)
+        #expect(memory.pretick(available: [xcode, notes]).isEmpty)  // nothing approved yet
+        memory.remember([xcode, safari])
+        // Safari isn't offered (browsers are excluded) and Notes was never approved.
+        #expect(memory.pretick(available: [xcode, notes]) == [xcode])
+        #expect(ComputerAppMemory(defaults: defaults).pretick(available: [xcode]) == [xcode])  // survives a restart
+        #expect(memory.pretick(available: [notes]).isEmpty)  // Xcode isn't running
+    }
+}

@@ -185,3 +185,25 @@ public actor ComputerActionLoop {
         }
     }
 }
+
+/// The apps the user last approved for Neo's computer use, kept on this Mac (UserDefaults) only to
+/// tick them again in the next session's picker. It never grants anything: the grant still starts
+/// at unavailable each session, and only the user's Request and Approve move it.
+public struct ComputerAppMemory {
+    public static let key = "aura.computer.lastApprovedApps"
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    public func remember(_ apps: [HOLComputerGrant.App]) {
+        defaults.set(try? JSONEncoder().encode(apps), forKey: Self.key)
+    }
+
+    /// The remembered apps among those offered now (running, and not excluded by the server).
+    public func pretick(available: [HOLComputerGrant.App]) -> Set<HOLComputerGrant.App> {
+        guard let data = defaults.data(forKey: Self.key),
+              let apps = try? JSONDecoder().decode([HOLComputerGrant.App].self, from: data) else { return [] }
+        let ids = Set(apps.map(\.bundleId))
+        return Set(available.filter { ids.contains($0.bundleId) })
+    }
+}
