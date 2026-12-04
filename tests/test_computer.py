@@ -363,3 +363,146 @@ def test_revoking_one_session_leaves_another_sessions_actions_waiting():
     queue._waiting = [{"action_id": "a", "session": "t1"}, {"action_id": "b", "session": "t2"}]
     queue.cancel_all("t1")
     assert [a["action_id"] for a in queue._waiting] == ["b"]
+
+
+# ── Standing approval (the user's choice, 2026-12-04): approved apps stay approved until revoked ──
+
+
+def test_an_approval_stands_for_later_sessions_until_the_user_revokes_it(settings, monkeypatch):
+    from conftest import make_aura
+    from fastapi.testclient import TestClient
+    from test_trinity import TerminalStub
+
+    import aura.server as server_module
+    from aura.developer.engines import ClaudeCode
+    from aura.hol import BUILTIN_NAME, HolManager
+    from aura.server import create_app
+
+    token = "t0ken-" + "z" * 40
+    auth = {"Authorization": f"Bearer {token}"}
+    project = settings.project_sandbox_dir
+    project.mkdir(parents=True)
+    monkeypatch.setattr(server_module, "HolTerminal", TerminalStub)
+    monkeypatch.setattr(HolManager, "start", lambda self, name, model, effort: {
+        "session": name, "working_directory": str(project), "model": model, "effort": effort,
+        "prompt": "Run.", "output": []})
+    monkeypatch.setattr(ClaudeCode, "problem", lambda self, secrets: None)
+    aura, _ = make_aura(settings)
+    aura.toolbox.developer.container = ComputerDocker()
+    client = TestClient(create_app(aura, token, None), base_url="http://127.0.0.1")
+
+    def start():
+        overview = client.get("/v1/hol", headers=auth).json()
+        terminal = client.post(f"/v1/hol/{BUILTIN_NAME}/start", json={"snapshot": overview["snapshot"],
+                                                                      "engine": "claude"}, headers=auth)
+        terminal_id = terminal.json()["terminal"]["id"]
+        return terminal_id, f"/v1/hol/terminals/{terminal_id}/computer"
+
+    first, route = start()
+    assert client.get(route, headers=auth).json()["state"] == "unavailable"  # nothing approved yet
+    client.post(route, json={"action": "request"}, headers=auth)
+    client.post(route, json={"action": "approve", "apps": [{"bundle_id": "com.apple.dt.Xcode", "name": "Xcode"}]},
+                headers=auth)
+    stored = settings.data_dir / "computer_grant.json"
+    assert stored.is_file() and stored.stat().st_mode & 0o777 == 0o600  # Aura's data folder, never the Vault
+    client.post(f"/v1/hol/terminals/{first}/stop", json={}, headers=auth)
+
+    second, route = start()  # no Request, no Approve: the standing approval applies
+    grant = client.get(route, headers=auth).json()
+    assert grant["state"] == "approved" and grant["standing"] is True
+    assert grant["apps"] == [{"bundle_id": "com.apple.dt.Xcode", "name": "Xcode"}]
+    assert '"standing": true' in settings.audit_log.read_text()  # still audited, as every grant is
+
+    assert client.post(route, json={"action": "revoke"}, headers=auth).json()["state"] == "revoked"
+    assert not stored.exists()  # the user's Revoke ends the standing approval
+    client.post(f"/v1/hol/terminals/{second}/stop", json={}, headers=auth)
+    third, route = start()
+    assert client.get(route, headers=auth).json()["state"] == "unavailable"
+    client.post(f"/v1/hol/terminals/{third}/stop", json={}, headers=auth)
+
+
+def test_revoke_in_one_session_ends_computer_use_in_every_session(tmp_path):
+    # Simplify review (2026-12-04): a session that started from the standing approval must not stay
+    # approved after the user revokes it elsewhere, and a new approval reaches them too.
+    from types import SimpleNamespace
+
+    from aura.hol_agent import HolAgent
+
+    agent = object.__new__(HolAgent)
+    agent.computer_actions = ActionQueue()
+    agent.standing_computer = __import__("aura.developer.computer", fromlist=["StandingGrant"]).StandingGrant(
+        tmp_path / "computer_grant.json")
+    agent.audit = SimpleNamespace(record=lambda *a, **k: None)
+    agent.log = SimpleNamespace(record=lambda *a, **k: None)
+    xcode = GrantedApp("com.apple.dt.Xcode", "Xcode")
+    sessions = {name: SimpleNamespace(terminal_id=name, root=tmp_path / name, created="now",
+                                      computer=ComputerGrant.standing_approval([xcode]))
+                for name in ("one", "two")}
+    agent.sessions = sessions
+    agent._session = lambda terminal_id: sessions[terminal_id]
+    agent._lock = __import__("threading").Lock()
+
+    agent.move_computer("two", "revoked")
+    assert sessions["one"].computer.state == "revoked" and not sessions["one"].computer.allows(xcode.bundle_id)
+
+    sessions["one"].computer = ComputerGrant.standing_approval([xcode])
+    sessions["two"].computer = ComputerGrant()
+    sessions["two"].computer.move("requested")
+    agent.move_computer("two", "approved", [{"bundle_id": "com.apple.Notes", "name": "Notes"}])
+    assert sessions["one"].computer.apps == [GrantedApp("com.apple.Notes", "Notes")]  # one decision, everywhere
+
+
+def test_a_stored_approval_never_grants_an_excluded_app_and_a_damaged_one_grants_nothing(tmp_path):
+    from aura.developer.computer import StandingGrant
+
+    path = tmp_path / "computer_grant.json"
+    standing = StandingGrant(path)
+    assert standing.load() == []
+    standing.save([GrantedApp("com.apple.dt.Xcode", "Xcode")])
+    assert standing.load() == [GrantedApp("com.apple.dt.Xcode", "Xcode")]
+    # A file edited by hand (or an exclusion added since): excluded and malformed apps are dropped.
+    path.write_text(json.dumps({"apps": [{"bundle_id": "com.apple.Safari", "name": "Safari"},
+                                         {"bundle_id": "../../etc", "name": "x"},
+                                         {"bundle_id": "com.apple.Notes", "name": "Notes"}]}))
+    assert standing.load() == [GrantedApp("com.apple.Notes", "Notes")]
+    path.write_text("{not json")
+    assert standing.load() == []
+    path.unlink()
+    path.symlink_to(tmp_path / "elsewhere.json")  # a link is never followed
+    (tmp_path / "elsewhere.json").write_text(json.dumps({"apps": [{"bundle_id": "com.apple.Notes"}]}))
+    assert standing.load() == []
+    standing.clear()
+    assert not path.exists() and (tmp_path / "elsewhere.json").exists()
+
+
+def test_one_lock_covers_the_stored_approval_and_every_sessions_grant(tmp_path):
+    # Code review (2026-12-04): a Revoke must not miss a session that is starting or being revoked
+    # at the same moment, so the cascade runs under the lock that adding a session also holds.
+    import threading
+    from types import SimpleNamespace
+
+    from aura.developer.computer import StandingGrant
+    from aura.hol_agent import HolAgent
+
+    agent = object.__new__(HolAgent)
+    agent.computer_actions = ActionQueue()
+    agent.standing_computer = StandingGrant(tmp_path / "computer_grant.json")
+    agent.audit = SimpleNamespace(record=lambda *a, **k: None)
+    agent.log = SimpleNamespace(record=lambda *a, **k: None)
+    agent._lock = threading.RLock()
+    held = []
+
+    class Watched(ComputerGrant):
+        def move(self, to, apps=None):
+            held.append(agent._lock._is_owned())
+            super().move(to, apps)
+
+    xcode = GrantedApp("com.apple.dt.Xcode", "Xcode")
+    sessions = {name: SimpleNamespace(terminal_id=name, root=tmp_path / name, created="now",
+                                      computer=Watched(state="approved", apps=[xcode], standing=True))
+                for name in ("one", "two", "three")}
+    sessions["two"].computer.state = "revoked"  # revoked elsewhere meanwhile: skipped, never an error
+    agent.sessions = sessions
+    agent._session = lambda terminal_id: sessions[terminal_id]
+    agent.move_computer("one", "revoked")
+    assert held == [True, True] and sessions["three"].computer.state == "revoked"

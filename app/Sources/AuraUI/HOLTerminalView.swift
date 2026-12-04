@@ -1054,14 +1054,9 @@ public struct HOLTerminalView: View {
                 } else {
                     switch grant.state {
                     case "requested":
-                        Text("Apps Neo may use this session (browsers stay in ChatView). The apps you approved last time are ticked:")
+                        Text("Apps Neo may use (browsers stay in ChatView). Your approval lasts for later sessions until you revoke it:")
                             .font(.caption.weight(.semibold))
                             .fixedSize(horizontal: false, vertical: true)
-                            .onAppear {  // a convenience only: Approve is still the user's click
-                                if computerApps.isEmpty {
-                                    computerApps = ComputerAppMemory().pretick(available: grantableApps(excluding: grant.excluded))
-                                }
-                            }
                         ForEach(grantableApps(excluding: grant.excluded), id: \.bundleId) { app in
                             Toggle(app.name, isOn: Binding(
                                 get: { computerApps.contains(app) },
@@ -1069,8 +1064,7 @@ public struct HOLTerminalView: View {
                                 .font(.caption)
                         }
                         HStack {
-                            Button("Approve for this session") {
-                                ComputerAppMemory().remember(Array(computerApps))  // ticked again next session
+                            Button("Approve") {
                                 Task { await store.moveComputer("approve", apps: Array(computerApps)) }
                             }
                             .disabled(store.busy || computerApps.isEmpty)
@@ -1078,11 +1072,15 @@ public struct HOLTerminalView: View {
                                 .disabled(store.busy)
                         }
                     case "approved":
-                        Text("Allowed: " + grant.apps.map(\.name).joined(separator: ", "))
+                        Text(grant.approvedLine)
                             .font(.caption.weight(.semibold))
+                        if grant.isStanding {
+                            Text("Approved in an earlier session. Revoke ends it for later sessions too.")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
                         Text("\(grant.actions) action(s), \(grant.refused) refused. Each one is shown in the terminal and logged.")
                             .font(.caption2).foregroundStyle(.secondary)
-                        Button("Stop / Revoke", role: .destructive) { Task { await store.moveComputer("revoke") } }
+                        Button("Revoke", role: .destructive) { Task { await store.moveComputer("revoke") } }
                             .disabled(store.busy)
                     case "revoked":
                         Button("Reset") { computerApps = []; Task { await store.moveComputer("reset") } }

@@ -29,7 +29,8 @@ from pathlib import Path
 
 from aura.audit import AuditLog
 from aura.developer import vault_tasks as vt
-from aura.developer.computer import MAILBOX, ActionQueue, ComputerBridge, ComputerError, ComputerGrant, GrantedApp
+from aura.developer.computer import (MAILBOX, ActionQueue, ComputerBridge, ComputerError, ComputerGrant, StandingGrant,
+                                     parse_apps)
 from aura.developer.container import CHECK_TIMEOUT
 from aura.developer.engines import (DECIDE_FOLDER, WEB_MAILBOX, ClaudeCodeReviewer, ClaudeCodeWithCrew, Engine, EngineEvent,
                                     WithDecideTool, WithWebTools)
@@ -154,6 +155,8 @@ class HolAgent:
         self._lock = threading.RLock()
         self._deciding: set[str] = set()  # ended sessions whose decision is running (outside the lock)
         self.computer_actions = ActionQueue()  # Phase 5: what Aura.app long-polls for (computer.py)
+        # The user's standing approval (2026-12-04): new sessions start approved for these apps.
+        self.standing_computer = StandingGrant(developer.settings.data_dir / "computer_grant.json")
         self.ships = ShipRecords(developer.settings.data_dir / "ships.json")  # W8b: what Push checks
         # The Web Reader (tools/web.py WebReading), set by the server: Neo and Trinity read pages
         # through it, for hosts the user approves. None: no web tools in their runs.
@@ -201,10 +204,15 @@ class HolAgent:
         session.blueprint = blueprint
         session.ledger = self._ledger(root, session.created, lambda: session.work)
         self._save_record(session)
-        with self._lock:
+        with self._lock:  # with the stored approval, so a Revoke at this moment can't miss this session
+            # Approved until the user revokes it (2026-12-04). Only Claude Code gets the computer tools.
+            if engine_name == "claude" and (standing := self.standing_computer.load()):
+                session.computer = ComputerGrant.standing_approval(standing)
             self.sessions[terminal_id] = session
         self.log.record(session.root.name, session.created, "session_started", engine=engine_name, skill=skill,
                         files=len(copy.files), bytes=copy.bytes, belief=belief)
+        if session.computer.standing:
+            self._record_grant(session, "approved", standing=True)
         self.audit.record("hol_agent_started", terminal=terminal_id, skill=skill, engine=engine_name,
                           files=len(copy.files), bytes=copy.bytes, belief=belief,
                           **({"blueprint": blueprint.kind, "skills": list(blueprint.skills)} if blueprint else {}))
@@ -1000,19 +1008,37 @@ class HolAgent:
     def move_computer(self, terminal_id: str, to: str, apps: list[dict] | None = None) -> dict:
         """The user's explicit Phase 5 action: request, approve (naming the apps), deny, revoke, reset."""
         session = self._session(terminal_id)
-        chosen = [GrantedApp(str(app.get("bundle_id") or "").strip(), str(app.get("name") or "").strip()[:100])
-                  for app in (apps or [])[:20]]
-        try:
-            session.computer.move(to, chosen)
-        except ComputerError as error:
-            raise HolAgentError(str(error)) from error
-        if to != "approved":
-            self.computer_actions.cancel_all(terminal_id)  # Revoke refuses at once, waiting actions included
-        names = ", ".join(app.name or app.bundle_id for app in session.computer.apps)
-        self.audit.record("hol_computer_grant", terminal=terminal_id, state=to,
+        # One standing decision (2026-12-04): an approval stands for later sessions and reaches the
+        # sessions that started from it; the user's Revoke ends it everywhere. A session's end doesn't.
+        # All under the lock that starting a session holds, so none is missed or moved twice.
+        with self._lock:
+            try:
+                session.computer.move(to, parse_apps(apps))
+            except ComputerError as error:
+                raise HolAgentError(str(error)) from error
+            if to != "approved":
+                self.computer_actions.cancel_all(terminal_id)  # Revoke refuses at once, waiting actions included
+            self._record_grant(session, to)
+            others = [s for s in self.sessions.values() if s is not session and s.computer.state == "approved"]
+            if to == "approved":
+                self.standing_computer.save(session.computer.apps)
+                for other in others:
+                    if other.computer.standing:
+                        other.computer.apps = list(session.computer.apps)
+                        self._record_grant(other, "approved", standing=True)
+            elif to == "revoked":
+                self.standing_computer.clear()
+                for other in others:
+                    other.computer.move("revoked")
+                    self.computer_actions.cancel_all(other.terminal_id)
+                    self._record_grant(other, "revoked")
+            return session.computer.view()
+
+    def _record_grant(self, session: AgentSession, state: str, **extra: object) -> None:
+        self.audit.record("hol_computer_grant", terminal=session.terminal_id, state=state, **extra,
                           apps=[app.bundle_id for app in session.computer.apps])
-        self.log.record(session.root.name, session.created, "computer_grant", state=to, apps=names)
-        return session.computer.view()
+        self.log.record(session.root.name, session.created, "computer_grant", state=state, **extra,
+                        apps=", ".join(app.name or app.bundle_id for app in session.computer.apps))
 
     def _computer_action(self, session: AgentSession, row: dict, used: list[str]) -> None:
         """Every Neo computer action, allowed or refused: audited, logged, and shown in the terminal."""
@@ -1257,13 +1283,15 @@ class HolAgent:
         """End the container session. Changes still awaiting a decision are kept for later review."""
         with self._lock:
             session = self.sessions.pop(terminal_id, None)
+            # This session's grant ends with it. The user's standing approval (computer_grant.json)
+            # stays for later sessions: only their Revoke ends that.
+            if session is not None and session.computer.state == "approved":
+                session.computer.move("revoked")
+                self.computer_actions.cancel_all(terminal_id)
         if session is None:
             return
         session.stop.set()
         session.belief = "low"  # the level ends with the session
-        if session.computer.state == "approved":  # Phase 5's grant ends with the session
-            session.computer.move("revoked")
-            self.computer_actions.cancel_all(terminal_id)
         # The engine's run files (a copy of a sign-in, for Codex) never outlive the session, nor do
         # the skills installed for it (Return to Aura clears them, even when changes are kept).
         shutil.rmtree(self._run_dir(session), ignore_errors=True)

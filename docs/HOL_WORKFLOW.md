@@ -135,13 +135,23 @@ becomes a request file, and Aura's server reads the page with the Web Reader
 
 ## Choice 6: Neo's computer use
 
-Computer use (Choice 6; Phase 5 in the earlier specs) gives Neo screenshots, the mouse and the keyboard on the user's Mac, for
-the current session, in the apps the user names. The design is in
+Computer use (Choice 6; Phase 5 in the earlier specs) gives Neo screenshots, the mouse and the keyboard on the user's Mac, in
+the apps the user names. The design is in
 `Aura_Vault/Aura/docs/specs/phase5-neo-computer-use-design.md`.
 
 - **The grant belongs to the server.** It runs Request, Approve (naming the apps), Deny, Revoke and
   Reset. Approve refuses browsers (browser use stays in ChatView), Aura itself, System Settings,
-  terminals, Keychain Access and password managers. The grant ends with the session.
+  terminals, Keychain Access and password managers.
+- **An approval stands until the user revokes it** (2026-12-04). Approve saves the apps in
+  `computer_grant.json` in Aura's data folder (never the Vault; readable only by the user). Each new
+  Claude Code session starts approved for them (Codex has no computer tools), and the grant shows
+  that it is a standing approval. Revoke ends it in every open session and for later ones; with no
+  session open, start one and revoke there. Ending a session doesn't end it. A stored app that is excluded, or a
+  damaged or linked file, grants nothing. Every grant and action is still audited.
+- **macOS permissions.** Mouse and keyboard control and Screen Recording are macOS's own grants to
+  the app's signature. `scripts/make-signing-identity.sh` (run once) makes a local signing identity,
+  and `scripts/build-app.sh` signs with it, so macOS keeps those grants across rebuilds. An ad hoc
+  build changes the app's identity every time, and macOS asks again.
 - **The path from Neo to the Mac.** Neo's container still has no route to the Mac. While the grant
   is approved, Neo's Claude Code gets the `aura-computer` MCP tools (`computer_mcp.py`) and a mailbox
   folder mounted at `/aura-computer`. The server's `ComputerBridge` checks each request against the

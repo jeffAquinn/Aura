@@ -10,8 +10,10 @@ a file:
       -> ActionQueue -> Aura.app, which long-polls, re-checks the scope, and acts
       -> /aura-computer/responses/<id>.json
 
-The grant lives here, on the server, per HOL session. Revoke refuses at once, including requests
-already waiting for the app.
+Each HOL session's grant lives here, on the server. Revoke refuses at once, including requests
+already waiting for the app. Since 2026-12-04 (the user's choice) an approval stands for later
+sessions until the user revokes it: StandingGrant keeps the approved apps in Aura's data folder, and
+each new session starts approved for them.
 """
 
 from __future__ import annotations
@@ -81,10 +83,62 @@ class ComputerError(Exception):
     pass
 
 
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def read_json_nofollow(path: Path, limit: int) -> dict[str, Any] | None:
+    """A JSON object from a regular file, read without following links and at most `limit` bytes.
+    None when there's no such file; {} when it isn't a JSON object."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            raw = handle.read(limit)
+    finally:
+        os.close(fd)
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def write_json_atomic(path: Path, value: dict[str, Any], mode: int) -> None:
+    """A fresh file (O_EXCL, never through a link) renamed over `path`: a crash leaves the old one."""
+    tmp = path.parent / f".{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(value))
+    os.replace(tmp, path)
+
+
 @dataclass
 class GrantedApp:
     bundle_id: str
     name: str
+
+    @classmethod
+    def from_row(cls, row: dict[str, Any]) -> GrantedApp:
+        return cls(str(row.get("bundle_id") or "").strip(), str(row.get("name") or "").strip()[:100])
+
+
+def parse_apps(rows: Any) -> list[GrantedApp]:
+    """At most 20 apps from the app's (or the stored file's) rows; anything not a row is skipped."""
+    return [GrantedApp.from_row(row) for row in (rows if isinstance(rows, list) else [])[:20] if isinstance(row, dict)]
+
+
+def refusal(app: GrantedApp) -> str | None:
+    """Why the app can't be granted, or None when it can: the one rule for live and stored grants."""
+    if not BUNDLE.match(app.bundle_id):
+        return f"'{app.bundle_id}' isn't an app identifier."
+    if app.bundle_id in EXCLUDED:
+        return f"{app.name or app.bundle_id} is {EXCLUDED[app.bundle_id]}, which Neo can't use."
+    return None
 
 
 @dataclass
@@ -98,21 +152,19 @@ class ComputerGrant:
     revoked_at: str = ""
     actions: int = 0
     refused: int = 0
+    standing: bool = False  # approved from the user's standing approval, not in this session
 
     def move(self, to: str, apps: list[GrantedApp] | None = None) -> None:
         if (self.state, to) not in MOVES:
             raise ComputerError(f"Computer use can't go from {self.state} to {to}.")
-        now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        now = _now()
         if to == "approved":
             chosen = list(apps or [])
             if not chosen:
                 raise ComputerError("Name at least one app Neo may use.")
             for app in chosen:
-                if not BUNDLE.match(app.bundle_id):
-                    raise ComputerError(f"'{app.bundle_id}' isn't an app identifier.")
-                if app.bundle_id in EXCLUDED:
-                    raise ComputerError(f"{app.name or app.bundle_id} is {EXCLUDED[app.bundle_id]}, which Neo "
-                                        "can't use.")
+                if why := refusal(app):
+                    raise ComputerError(why)
             self.apps, self.approved_at = chosen, now
         elif to == "requested":
             self.requested_at, self.apps = now, []
@@ -120,7 +172,12 @@ class ComputerGrant:
             self.revoked_at = now
         else:  # unavailable: denied, or reset after a revoke
             self.apps, self.requested_at, self.approved_at, self.revoked_at = [], "", "", ""
-        self.state = to
+        self.state, self.standing = to, False  # any move by the user is this session's own
+
+    @classmethod
+    def standing_approval(cls, apps: list[GrantedApp]) -> ComputerGrant:
+        """A new session's grant from the user's standing approval."""
+        return cls(state="approved", apps=list(apps), approved_at=_now(), standing=True)
 
     def allows(self, bundle_id: str) -> bool:
         return self.state == "approved" and any(app.bundle_id == bundle_id for app in self.apps)
@@ -247,36 +304,20 @@ class ComputerBridge:
     @staticmethod
     def _read_request(path: Path) -> dict[str, Any] | None:
         """A request file, read without following links: only a regular file counts."""
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError:
+        request = read_json_nofollow(path, 64_000)
+        if request is None:
             if path.is_symlink():
                 path.unlink(missing_ok=True)  # removes the link itself, never its target
             return None
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return None
-            with os.fdopen(fd, "rb", closefd=False) as handle:
-                raw = handle.read(64_000)
-        finally:
-            os.close(fd)
         path.unlink(missing_ok=True)
-        try:
-            request = json.loads(raw.decode("utf-8"))
-        except ValueError:
-            return {}
-        return request if isinstance(request, dict) else {}
+        return request
 
     def _write_response(self, request_id: str, response: dict[str, Any]) -> None:
         """Into responses, which the container can only read: a fresh file (O_EXCL, no links), then renamed."""
         folder = self.mailbox / "responses"
         if folder.is_symlink() or not folder.is_dir():
             return
-        tmp = folder / f".{secrets.token_hex(8)}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(response))
-        os.replace(tmp, folder / f"{request_id}.json")
+        write_json_atomic(folder / f"{request_id}.json", response, 0o644)
 
     def handle(self, request: dict[str, Any]) -> dict[str, Any]:
         tool = str(request.get("tool") or "")
@@ -357,3 +398,30 @@ def _detail(tool: str, args: dict[str, Any]) -> str:
     if tool == "key":
         return str(args.get("combo") or "")
     return ""
+
+
+class StandingGrant:
+    """The apps the user approved, kept until they revoke (the user's choice, 2026-12-04). One file in
+    Aura's data folder, readable only by the user, never in the Vault. Read defensively: a link, a
+    damaged file or an app that is excluded (or no longer an app identifier) grants nothing."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def load(self) -> list[GrantedApp]:
+        stored = read_json_nofollow(self.path, 16_000) or {}
+        apps: list[GrantedApp] = []
+        for app in parse_apps(stored.get("apps")):
+            if refusal(app) is None and app not in apps:
+                apps.append(app)
+        return apps
+
+    def save(self, apps: list[GrantedApp]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(self.path, {"apps": [asdict(app) for app in apps]}, 0o600)
+
+    def clear(self) -> None:
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass

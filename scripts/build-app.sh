@@ -1,5 +1,7 @@
 #!/bin/sh
-# Build app/build/Aura.app: compile, bundle with Info.plist and assets, sign ad hoc.
+# Build app/build/Aura.app: compile, bundle with Info.plist and assets, and sign it: with the local
+# identity from scripts/make-signing-identity.sh when it exists (macOS then keeps Accessibility and
+# Screen Recording across rebuilds), otherwise ad hoc.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${CONFIG:-release}"
@@ -38,5 +40,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - "$APP" >/dev/null
+IDENTITY="${AURA_SIGN_IDENTITY:-Aura Local Code Signing}"
+if security find-identity -v -p codesigning | grep -q "\"$IDENTITY\""; then
+  codesign --force --sign "$IDENTITY" "$APP" >/dev/null
+else
+  codesign --force --sign - "$APP" >/dev/null
+  echo "Signed ad hoc: macOS will ask for Accessibility and Screen Recording again after this build." >&2
+  echo "Run scripts/make-signing-identity.sh once to keep them across rebuilds." >&2
+fi
 echo "$APP"
