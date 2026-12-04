@@ -943,6 +943,9 @@ class ChatIn(BaseModel):
     developer: Literal["claude", "codex"] | None = None  # chosen in the chat box: hand this to that Developer
     # A user-selected model overrides role routing for this one Aura chat turn only.
     model: ModelChoiceIn | None = None
+    # ChatView meant this for Trinity (a Neo session it believes is live). Refused, never handed to a
+    # Developer, if the session has already ended (code review, 2026-12-03).
+    trinity: bool = False
 
 
 class ModelChoiceIn(BaseModel):
@@ -1606,6 +1609,9 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         if t is None:
             return busy()
         mark_active()
+        if body.trinity and not aura.trinity:
+            lifecycle.end(t, "refused", "no Neo session")
+            return _error(409, "Neo's session has ended, so Trinity isn't here. Choose who to send to again.")
         if body.developer is not None and aura.trinity:
             # A Neo session is live: Codex or Claude Code in the chat box is Trinity's engine, reading
             # Neo's workspace read-only. It never becomes a Vault task or reaches Neo by itself.

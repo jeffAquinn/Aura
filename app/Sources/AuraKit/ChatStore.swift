@@ -144,6 +144,12 @@ public final class ChatStore {
     /// to Trinity (the user, 2026-12-03). Returns the lines to show; throws `NeoLaunchIncomplete`.
     @ObservationIgnored public var onLaunchNeo: (@MainActor () async throws -> [String])?
     private var launchingNeo = false  // Stop then lets the launch finish but asks Trinity nothing
+    /// Trinity's engine when "Send to" is Trinity herself during a Neo session: Codex if it is ready,
+    /// else Claude Code; Codex when neither is, so the server says why (code review, 2026-12-03).
+    public static func trinityEngine(among engines: [EngineInfo]?) -> String {
+        let ready = Set((engines ?? []).filter { $0.problem == nil }.map(\.name))
+        return ["codex", "claude"].first { ready.contains($0) } ?? "codex"
+    }
     @ObservationIgnored public var onStopDeveloper: (@MainActor () async -> Void)?
     public private(set) var holSessionActive = false
     public private(set) var forwardingHOLFeedback = false
@@ -244,9 +250,16 @@ public final class ChatStore {
         .joined(separator: "\n\n")
     }
 
-    /// Keeps Neo's HOL output, bounded, for the Forward panel. The user (2026-12-03): ChatView is the
-    /// conversation with Trinity, so Neo's output isn't a card in it; the HOL Terminal shows it.
+    /// Keeps Neo's HOL output, bounded, for the Forward panel. Neo and Trinity work back and forth
+    /// (the user, 2026-12-03): while his session runs, his replies from the HOL Terminal also show
+    /// here on his own card. His steps and Aura's notices stay in the terminal.
     public func mirrorHOLTranscript(_ lines: [String]) {
+        for line in lines where holSessionActive && line.hasPrefix("Neo: ") {
+            var reply = Item(role: .aura, text: String(line.dropFirst(5)))
+            reply.speaker = "neo"
+            reply.lead = holNeo?.lead
+            items.append(reply)
+        }
         let update = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !update.isEmpty else { return }
         holTranscript = boundedHOLTranscript(holTranscript.map { $0 + "\n" + update } ?? update)
@@ -382,7 +395,12 @@ public final class ChatStore {
         // the HOL session (65a76f1). Sending it to Neo's session instead refused the turn, or made
         // it a Neo turn (bug, 2026-12-03).
         let trinity = holSessionActive && holNeo != nil
-        if let developer, !holSessionActive, let onLaunchNeo {
+        // While Neo runs, Trinity always answers on an engine that can read his workspace: Codex
+        // when "Send to" is Trinity herself, never Aura's chat model (the user, 2026-12-03).
+        let developer = trinity ? (developer ?? Self.trinityEngine(among: developerInfo?.engines)) : developer
+        if trinity, let developer {
+            run(transport.trinityChat(text, engine: developer))
+        } else if let developer, !holSessionActive, let onLaunchNeo {
             launchNeoThenTrinity(text, developer: developer, launch: onLaunchNeo)
         } else if let developer, let onDeveloperMessage, !trinity {
             runDeveloper(text, developer: developer, send: onDeveloperMessage)
@@ -1051,7 +1069,7 @@ public final class ChatStore {
                     self.items.append(notice)
                 }
                 guard !stopped, let transport = self.transport else { self.phase = .idle; return }
-                self.run(transport.chat(text, developer: developer, model: nil))  // Trinity, on this engine
+                self.run(transport.trinityChat(text, engine: developer))  // Trinity, on this engine
                 await self.turnTask?.value
             case let .failure(error):
                 if !stopped && !(error is CancellationError) {

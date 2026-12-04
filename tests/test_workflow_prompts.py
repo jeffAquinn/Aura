@@ -32,13 +32,14 @@ HOL_DOC = Path(__file__).resolve().parents[1] / "docs" / "HOL_WORKFLOW.md"
 def _neo_prompt(engine: str, skill_status: dict | None = None) -> str:
     neo = NeoOrchestration()
     neo.skill_status = skill_status or {}
-    session = SimpleNamespace(transcript=[], prompt="Approved session.", engine=engine, neo=neo)
+    session = SimpleNamespace(transcript=[], chatview=[], prompt="Approved session.", engine=engine, neo=neo)
     return HolAgent._turn_prompt(HolAgent, session, "Start.")  # type: ignore[arg-type]
 
 
 def _trinity_prompt() -> str:
-    session = SimpleNamespace(pending=[], transcript=[], root=Path("/tmp/session"))
-    return TrinityAgent._prompt(SimpleNamespace(transcripts={}), session, "Plan it.", "Codex")  # type: ignore[arg-type]
+    session = SimpleNamespace(pending=[], transcript=[], chatview=[], root=Path("/tmp/session"))
+    me = SimpleNamespace(hol_agent=SimpleNamespace(progress=lambda session: "No workflow is open yet."))
+    return TrinityAgent._prompt(me, session, "Plan it.", "Codex")  # type: ignore[arg-type]
 
 
 def _has_the_whole_loop(text: str) -> None:

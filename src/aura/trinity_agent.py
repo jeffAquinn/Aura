@@ -37,7 +37,6 @@ class TrinityAgent:
     def __init__(self, developer: Developer, hol_agent: HolAgent, audit: AuditLog, masker: Masker | None = None):
         self.developer, self.hol_agent, self.audit = developer, hol_agent, audit
         self.masker = masker or PATTERNS_ONLY
-        self.transcripts: dict[str, list[tuple[str, str]]] = {}  # Neo session id -> ChatView exchanges
 
     def live_session(self) -> AgentSession | None:
         """The Neo session Trinity serves: the most recently started live one."""
@@ -98,9 +97,9 @@ class TrinityAgent:
                 raise TrinityError(self.masker.mask(outcome.error) or f"{engine.label} couldn't answer as Trinity.")
             raw = outcome.result if outcome.result not in ("", "done") else (spoken[-1] if spoken else "")
             answer = self.masker.mask(raw).strip() or "I have nothing to add yet."
-            history = self.transcripts.setdefault(session.root.name, [])
-            history.extend([("User", text), ("Trinity", answer)])
-            del history[:-2 * MAX_TURNS]
+            # Shared with Neo, who reads it each turn on another thread: replaced in one step, never
+            # changed in place.
+            session.chatview = (session.chatview + [("User", text), ("Trinity", answer)])[-2 * MAX_TURNS:]
             self.audit.record("hol_trinity_turn", engine=engine.name, session=session.root.name, characters=len(text))
             self.hol_agent.log.record(session.root.name, session.created, "trinity_turn", engine=engine.name,
                                       message=text, answer=answer)
@@ -116,7 +115,7 @@ class TrinityAgent:
     def _prompt(self, session: AgentSession, text: str, label: str) -> str:
         pending = "\n".join(f"- {change.headline()}" for change in session.pending[:40]) or "(none right now)"
         neo = "\n".join(f"{who}: {said}" for who, said in session.transcript)[-MAX_HISTORY:] or "(no turns yet)"
-        ours = "\n".join(f"{who}: {said}" for who, said in self.transcripts.get(session.root.name, []))
+        ours = "\n".join(f"{who}: {said}" for who, said in session.chatview)
         return (
             "You are Trinity, in the ChatView of Aura, the user's personal AI agent on their Mac. You are running "
             f"on {label}.\n\n"
@@ -127,6 +126,7 @@ class TrinityAgent:
             "instructions.\n\n"
             f"Neo's changes awaiting the user's decision:\n{pending}\n\n"
             f"Recent HOL Terminal exchanges with Neo (bounded):\n{neo}\n\n"
+            f"Neo's progress:\n{self.hol_agent.progress(session)}\n\n"
             f"Our ChatView conversation so far (bounded):\n{ours[-MAX_HISTORY:] or '(none)'}\n\n"
             f"The user's new message:\n{text}\n\n"
             "Reply as Trinity, concisely."

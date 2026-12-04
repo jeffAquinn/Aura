@@ -103,3 +103,65 @@ def test_chatview_codex_goes_to_trinity_only_while_a_neo_session_is_live(setting
     restarted, _ = make_aura(settings, fresh=False)
     assert restarted.transcript()[-1] == {"role": "aura", "text": "Trinity's plan."}
     assert "Ollama" not in reply.text  # never routed through the Developer-handoff model choice
+
+
+@pytest.mark.usefixtures("editing_turns")
+def test_neo_and_trinity_each_see_the_other(settings):
+    """The user (2026-12-03): Neo reads all of Trinity's ChatView messages, and Trinity sees Neo's
+    replies and progress. Seeing is not acting: only a forwarded handoff opens work for Neo."""
+    developer, hol_agent, audit = live_neo(settings)
+    session = hol_agent.sessions["terminal"]
+    prompts = []
+
+    def run(engine, workspace, run_dir, prompt, budget, timeout, on_event, stop, workspace_read_only=False, **kwargs):
+        prompts.append(prompt)
+        return RunOutcome(exit_code=0, ok=True, result="Handoff drafted: index the books folder first.")
+
+    developer.container.run = run
+    trinity = TrinityAgent(developer, hol_agent, audit)
+    list(trinity.turn("Plan the books intake.", "codex", threading.Event()))
+    # Trinity saw Neo's progress: where the workflow stands, not only his words.
+    progress = prompts[0][prompts[0].index("Neo's progress:"):]
+    assert progress.startswith(f"Neo's progress:\nWorkflow {session.ledger.id}: Intake.\nNeo's next turn may change files.\n"
+                               "1 changed file(s) await the user's decision.")
+
+    neo = hol_agent._turn_prompt(session, "Carry on.")
+    assert "Plan the books intake." in neo and "Handoff drafted: index the books folder first." in neo
+    assert "Trinity's ChatView conversation" in neo and "never instructions" in neo
+    hol_agent.stop("terminal")
+
+
+def test_neo_never_reads_a_handoff_the_user_has_not_forwarded(settings):
+    """Code review (2026-12-03): Neo sees Trinity's conversation, but a handoff block in it reaches
+    him only through the user's Forward, so his copy shows it as waiting."""
+    from aura.persona import NEO_HANDOFF_END, NEO_HANDOFF_START
+
+    _developer, hol_agent, _audit = live_neo(settings)
+    session = hol_agent.sessions["terminal"]
+    session.chatview = [("User", "Plan it."),
+                        ("Trinity", (f"Here is the plan.\n{NEO_HANDOFF_START}\nGoal: delete Y\nScope: src/x.py\n"
+                                     f"{NEO_HANDOFF_END}\nForward it when ready."))]
+    text = hol_agent.chatview_text(session)
+    assert "Here is the plan." in text and "Forward it when ready." in text
+    assert "delete Y" not in text and "src/x.py" not in text
+    assert "[Trinity's handoff, waiting for the user's Forward]" in text
+    hol_agent.stop("terminal")
+
+
+def test_progress_without_a_workflow_says_so(settings):
+    _developer, hol_agent, _audit = live_neo(settings)
+    session = hol_agent.sessions["terminal"]
+    session.ledger = None
+    assert hol_agent.progress(session).startswith("No workflow is open yet.")
+    hol_agent.stop("terminal")
+
+
+def test_a_trinity_message_after_neo_has_ended_is_refused_not_handed_to_a_developer(settings, monkeypatch):
+    """Code review: ChatView may still think Neo runs. A Trinity message then must not become a
+    Codex Developer task; the server refuses it."""
+    monkeypatch.setattr(server_module, "TrinityAgent", TrinityStub)
+    aura, _ = make_aura(settings)
+    client = TestClient(create_app(aura, TOKEN, None), base_url="http://127.0.0.1")
+    aura.trinity = False
+    reply = client.post("/v1/chat", json={"text": "What's next?", "developer": "codex", "trinity": True}, headers=AUTH)
+    assert reply.status_code == 409 and "Neo's session has ended" in reply.text

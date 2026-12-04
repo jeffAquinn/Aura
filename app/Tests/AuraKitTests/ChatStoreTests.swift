@@ -48,6 +48,12 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
         return play(chatScripts.isEmpty ? [] : chatScripts.removeFirst())
     }
 
+    private(set) var trinityTurns: [String] = []  // the engine of each message marked for Trinity
+    func trinityChat(_ text: String, engine: String) -> AsyncThrowingStream<AuraEvent, Error> {
+        trinityTurns.append(engine)
+        return chat(text, developer: engine, model: nil)
+    }
+
     func approve(_ approvals: [Bool]) -> AsyncThrowingStream<AuraEvent, Error> {
         self.approvals.append(approvals)
         return play(approveScripts.isEmpty ? [] : approveScripts.removeFirst())
@@ -557,7 +563,7 @@ struct ChatStoreTests {
         let s = ChatStore()
         s.mirrorHOLTranscript(["Session started", "Running approved task"])
         s.mirrorHOLTranscript(["Finished safely"])
-        #expect(s.items.isEmpty)
+        #expect(s.items.isEmpty)  // the terminal's own lines stay in the HOL Terminal
         #expect(s.holTranscript == "Session started\nRunning approved task\nFinished safely")
 
         s.mirrorHOLTranscript([String(repeating: "x", count: 25_000)])
@@ -570,6 +576,43 @@ struct ChatStoreTests {
 
         s.setHOLSessionActive(true)  // a new session starts with no transcript of the last one
         #expect(s.holTranscript == nil)
+    }
+
+    /// The user (2026-12-03): Neo and Trinity work back and forth, so Neo's replies from the HOL
+    /// Terminal show in ChatView on his own card, and Trinity always runs on an engine while he works.
+    @Test func neosRepliesShowInChatViewAndTrinityRunsOnCodex() async {
+        let fake = FakeTransport(chat: [[.text("Trinity here."), .done]])
+        let s = store(fake)
+        var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                          budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        state.lead = NeoLeadCard(engine: "Claude Code", model: "claude-opus-5-5", permissions: ["No computer use"])
+        s.setHOLSessionActive(true)
+        s.mirrorHOLNeo(state)
+        s.mirrorHOLTranscript(["Neo → Agent Smith: review", "Neo: Index drafted.", "Neo · Wrote 2 files"])
+        let neo = s.items.filter { $0.speaker == "neo" }
+        #expect(neo.map(\.text) == ["Index drafted."] && neo.first?.lead == state.lead)
+        #expect(s.items.count == 1)  // his steps and Aura's notices stay in the terminal
+
+        s.developer = nil  // "Send to" Trinity
+        #expect(s.send("Review Neo's index"))
+        await s.turnTask?.value
+        #expect(fake.developers == ["codex"])  // Trinity on Codex, never Aura's chat model
+        #expect(fake.trinityTurns == ["codex"])  // marked for Trinity: refused, not handed on, if Neo ended
+
+        s.setHOLSessionActive(false)
+        s.mirrorHOLTranscript(["Neo: A late line."])  // the last poll after the session ended
+        #expect(!s.items.contains { $0.text == "A late line." })
+    }
+
+    /// Code review (2026-12-03): "Send to" Trinity uses an engine that is ready: Codex first, else
+    /// Claude Code; Codex (and the server's reason) when neither is.
+    @Test func trinityUsesAnEngineThatIsReady() {
+        let codex = EngineInfo(name: "codex", label: "Codex", vendor: "OpenAI", capsCost: false, problem: "Sign in")
+        let claude = EngineInfo(name: "claude", label: "Claude Code", vendor: "Anthropic", capsCost: true, problem: nil)
+        #expect(ChatStore.trinityEngine(among: [codex, claude]) == "claude")
+        #expect(ChatStore.trinityEngine(among: [claude]) == "claude")
+        #expect(ChatStore.trinityEngine(among: nil) == "codex")
+        #expect(ChatStore.trinityEngine(among: [codex]) == "codex")
     }
 
     @Test func holNeoProjectionCreatesOneAttributedBubblePerAgentAndGatesApproval() {

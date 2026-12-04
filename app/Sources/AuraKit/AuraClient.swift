@@ -32,6 +32,9 @@ public protocol AuraTransport: ComputerChannel {
     func downloadProgress() async throws -> DownloadProgress
     /// An explicit model applies to this Aura turn only. Developer turns do not accept it.
     func chat(_ text: String, developer: String?, model: ModelChoice?) -> AsyncThrowingStream<AuraEvent, Error>
+    /// A message for Trinity on `engine` during a Neo session. The server refuses it if the session
+    /// has ended, rather than handing it to that Developer (code review, 2026-12-03).
+    func trinityChat(_ text: String, engine: String) -> AsyncThrowingStream<AuraEvent, Error>
     /// The active model's safe composer capacity, after history and reply headroom are reserved.
     func chatInputCapacity() async throws -> ChatInputCapacity
     func registerVoices(_ voices: [VoiceInfo]) async throws
@@ -311,6 +314,11 @@ public final class AuraClient: AuraTransport {
     public func chat(_ text: String, developer: String?, model: ModelChoice?) -> AsyncThrowingStream<AuraEvent, Error> {
         struct Body: Encodable, Sendable { let text: String; let developer: String?; let model: ModelChoice? }
         return stream("/v1/chat", body: Body(text: text, developer: developer, model: model))
+    }
+
+    public func trinityChat(_ text: String, engine: String) -> AsyncThrowingStream<AuraEvent, Error> {
+        struct Body: Encodable, Sendable { let text: String; let developer: String; let trinity: Bool }
+        return stream("/v1/chat", body: Body(text: text, developer: engine, trinity: true))
     }
 
     struct Answer<A: Encodable & Sendable>: Encodable, Sendable {
@@ -904,5 +912,13 @@ public final class AuraClient: AuraTransport {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+}
+
+
+public extension AuraTransport {
+    /// Transports without a Trinity route send it as an ordinary Developer choice.
+    func trinityChat(_ text: String, engine: String) -> AsyncThrowingStream<AuraEvent, Error> {
+        chat(text, developer: engine, model: nil)
     }
 }
