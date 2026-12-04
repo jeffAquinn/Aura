@@ -9,7 +9,6 @@ the chain began are counted, never failed. It shows tampering; it doesn't preven
 
 from __future__ import annotations
 
-import contextlib
 import contextvars
 import fcntl
 import functools
@@ -18,7 +17,7 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,6 +72,69 @@ def attributed_to(actor: str) -> Callable[[Callable[..., T]], Callable[..., T]]:
 
 def line_hash(line: str) -> str:
     return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
+def write_head(path: Path, digest: str) -> None:
+    """A chain's head file: the newest entry's hash, replaced whole."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(digest, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        log.exception("couldn't write the head of %s", path.name)
+
+
+def read_head(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def check_chain(rows: Iterable[bytes], head: str | None,
+                seen: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+    """Walk one hash chain (the audit log, or a Neo_Logs session): each row as written, without its
+    newline. `broken_at` names the first entry that doesn't link to the one before it (1-based line),
+    or the end when entries were cut off after the head (`head` None: none is kept, only links are
+    checked). Rows before the chain began are counted."""
+    before = chained = number = 0
+    previous = earlier = GENESIS  # the newest line's hash, and the one before it
+
+    def result(line: int = 0, ts: str = "", why: str = "") -> dict[str, Any]:
+        broken = {"line": line, "ts": ts, "why": why} if why else None
+        return {"intact": broken is None, "chained": chained, "before_chain": before, "broken_at": broken}
+
+    for row in rows:
+        if not row.strip():
+            continue
+        number += 1
+        try:
+            entry = json.loads(row)
+        except ValueError:
+            entry = None
+        has_link = isinstance(entry, dict) and "prev" in entry
+        if not has_link and chained == 0:
+            before += 1
+        elif not has_link or entry["prev"] != previous:
+            when = str(entry.get("ts") or entry.get("at") or "") if isinstance(entry, dict) else ""
+            return result(number, when, "this entry isn't valid" if not has_link
+                          else "it doesn't link to the entry before it")
+        else:
+            chained += 1
+        if seen is not None and isinstance(entry, dict):
+            seen(entry)
+        earlier, previous = previous, hashlib.sha256(row).hexdigest()  # the bytes `record` hashed
+    if head is None:
+        return result()
+    if head and head != GENESIS and number == 0:
+        return result(0, "", "the log is empty or missing, but its head names an entry")
+    if chained and not head:
+        return result(number, "", "the head file, which marks the newest entry, is missing")
+    # One behind is allowed: the head is written just after its entry, so Aura may have stopped between.
+    if head and number and head not in (previous, earlier):
+        return result(number, "", "the log ends before its last recorded entry, or that entry was changed")
+    return result()
 
 
 def category(event: str) -> str:
@@ -183,56 +245,22 @@ class AuditLog:
         return self._last
 
     def _write_head(self, digest: str) -> None:
-        tmp = self.head_path.with_name(self.head_path.name + ".tmp")
-        try:
-            tmp.write_text(digest, encoding="utf-8")
-            os.replace(tmp, self.head_path)
-        except OSError:
-            log.exception("couldn't write the audit log's head")
+        write_head(self.head_path, digest)
 
-    def verify(self) -> dict[str, Any]:
-        """Proof of Integrity: walk the chain. `broken_at` names the first entry that doesn't link to
-        the one before it (1-based line), or the end when entries were cut off after the head."""
+    def verify(self, seen: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+        """Proof of Integrity: walk the chain (`check_chain`). `seen` is handed each valid entry, so a
+        caller reads the ledger anchors in the same pass."""
         with self._lock:  # only the size and head: entries recorded after this aren't checked this time
             size = self.path.stat().st_size if self.path.exists() else 0
-            try:
-                head = self.head_path.read_text(encoding="utf-8").strip()
-            except OSError:
-                head = ""
-        before = chained = number = 0
-        previous = earlier = GENESIS  # the newest line's hash, and the one before it
+            head = read_head(self.head_path)
+        def rows() -> Iterator[bytes]:
+            if not size:
+                return
+            with self.path.open("rb") as f:
+                while f.tell() < size:  # streamed: the log can be large
+                    yield f.readline().rstrip(b"\n")
 
-        def result(line: int = 0, ts: str = "", why: str = "") -> dict[str, Any]:
-            broken = {"line": line, "ts": ts, "why": why} if why else None
-            return {"intact": broken is None, "chained": chained, "before_chain": before, "broken_at": broken}
-
-        with (self.path.open("rb") if size else contextlib.nullcontext(None)) as f:
-            while f is not None and f.tell() < size:  # streamed: the log can be large
-                row = f.readline().rstrip(b"\n")
-                if not row.strip():
-                    continue
-                number += 1
-                try:
-                    entry = json.loads(row)
-                except ValueError:
-                    entry = None
-                has_link = isinstance(entry, dict) and "prev" in entry
-                if not has_link and chained == 0:
-                    before += 1
-                elif not has_link or entry["prev"] != previous:
-                    return result(number, entry.get("ts", "") if isinstance(entry, dict) else "",
-                                  "this entry isn't valid" if not has_link else "it doesn't link to the entry before it")
-                else:
-                    chained += 1
-                earlier, previous = previous, hashlib.sha256(row).hexdigest()  # the bytes `record` hashed
-        if head and head != GENESIS and number == 0:
-            return result(0, "", "the log is empty or missing, but its head names an entry")
-        if chained and not head:
-            return result(number, "", "the head file, which marks the newest entry, is missing")
-        # One behind is allowed: the head is written just after its entry, so Aura may have stopped between.
-        if head and number and head not in (previous, earlier):
-            return result(number, "", "the log ends before its last recorded entry, or that entry was changed")
-        return result()
+        return check_chain(rows(), head, seen)
 
     def recent(self, n: int) -> list[dict[str, Any]]:
         """The newest `n` entries, oldest first (a line that isn't valid JSON is skipped)."""

@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from aura.audit import AuditLog, acting_as, attributed_to
+from aura.integrity import ANCHOR, check
 from aura.developer import vault_tasks as vt
 from aura.developer.computer import (MAILBOX, ActionQueue, ComputerBridge, ComputerError, ComputerGrant, StandingGrant,
                                      parse_apps)
@@ -65,6 +66,7 @@ HANDOFF_FIELDS = frozenset({"goal", "scope", "non-goals", "acceptance", "check",
 # A handoff block in Trinity's ChatView conversation (unfinished blocks too, to the end of her reply).
 HANDOFF_BLOCK = re.compile(re.escape(NEO_HANDOFF_START) + r".*?(?:" + re.escape(NEO_HANDOFF_END) + r"|\Z)", re.DOTALL)
 SESSIONS_FOLDER = "hol-sessions"  # under Aura's data folder; one folder per Neo session
+NEO_LOG_HEADS = "neo-log-heads"  # each Neo_Logs session's newest hash (Trust Ledger T4)
 WORKFLOWS_FOLDER = "hol-workflows"  # a session's workflow records, kept after its folder is removed (W10 F6)
 RECORD = "session.json"
 # Where the app stages Neo intake (NeoIntake.folderComponent); the only mountable source.
@@ -152,7 +154,9 @@ class HolAgent:
     def __init__(self, developer: Developer, vault: Vault, audit: AuditLog, masker: Masker | None = None):
         self.developer, self.vault, self.audit = developer, vault, audit
         self.masker = masker or PATTERNS_ONLY
-        self.log = NeoLog(vault.root, self.masker)  # Aura_Vault/Neo_Logs: the session history
+        # Aura_Vault/Neo_Logs: the session history, each file a hash chain whose heads stay in the
+        # data folder, out of every agent's reach (Trust Ledger T4).
+        self.log = NeoLog(vault.root, self.masker, heads=developer.settings.data_dir / NEO_LOG_HEADS)
         self.sessions: dict[str, AgentSession] = {}
         self._lock = threading.RLock()
         self._deciding: set[str] = set()  # ended sessions whose decision is running (outside the lock)
@@ -450,7 +454,9 @@ class HolAgent:
                 workflow_id = root.name
         return WorkflowLedger(path, workflow_id, self.masker,
                               listener=lambda event, row: self.log.record(root.name, created, event, **row),
-                              snapshot=lambda: workspace_snapshot(work()))
+                              snapshot=lambda: workspace_snapshot(work()),
+                              anchor=lambda digest: self.audit.record(ANCHOR, session=root.name, workflow=workflow_id,
+                                                                      sha256=digest, actor="aura"))
 
     # ── Ship (W8b): the user's Allow commits only the reviewed revision ─────────────────────────────
 
@@ -1379,6 +1385,12 @@ class HolAgent:
                 "within_limits": len(files) <= MAX_FILES and sum(p.stat().st_size for p in files) <= MAX_BYTES}
 
     # ── changes kept after a session ended ─────────────────────────────────────────────────────
+
+    def integrity(self) -> dict:
+        """Proof of Integrity over the audit log, Neo_Logs and every workflow record, live or kept."""
+        kept = self.developer.settings.data_dir / WORKFLOWS_FOLDER
+        ledgers = [*self.sessions_dir.glob("*/workflow.json"), *kept.glob("*/workflow.json")]
+        return check(self.audit, self.log, ledgers)
 
     @property
     def sessions_dir(self) -> Path:

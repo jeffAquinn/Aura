@@ -147,12 +147,14 @@ class WorkflowLedger:
 
     def __init__(self, path: Path, workflow_id: str, masker: Masker | None = None,
                  listener: Callable[[str, dict[str, Any]], None] | None = None,
-                 snapshot: Callable[[], str] | None = None):
+                 snapshot: Callable[[], str] | None = None, anchor: Callable[[str], None] | None = None):
         """`listener(event, row)` hears each saved ticket, move and piece of evidence (W3: Neo_Logs),
-        after it is saved; a failing listener never stops the record."""
+        after it is saved; a failing listener never stops the record. `anchor(sha256)` is given the
+        saved file's hash each time (Trust Ledger T4: it goes into the audit chain)."""
         self.path, self.id = path, workflow_id
         self.masker = masker or PATTERNS_ONLY
         self.listener = listener
+        self.anchor = anchor
         # With a workspace, the ledger computes every snapshot itself, so a caller can't hand it a
         # stale or invented one (Aura's W4 review, finding 4). Without one (tests), callers pass them.
         self.snapshot = snapshot
@@ -180,8 +182,11 @@ class WorkflowLedger:
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.state(), indent=1), encoding="utf-8")
+        data = json.dumps(self.state(), indent=1).encode("utf-8")
+        tmp.write_bytes(data)
         tmp.replace(self.path)
+        if self.anchor is not None:
+            self.anchor(hashlib.sha256(data).hexdigest())
 
     def _announce(self, *rows: tuple[str, Any]) -> None:
         if self.listener is None:

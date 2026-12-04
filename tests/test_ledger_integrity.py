@@ -1,0 +1,72 @@
+"""Proof of Integrity covers everything (Trust Ledger T4, Aura's ruling 5, 2026-12-04): each Neo_Logs
+session file is chained entry by entry like the audit log, and each save of a session's workflow.json
+puts its hash in the audit chain (`ledger_anchor`). Spec: Aura_Vault/Aura/docs/specs/
+neo-protocol-trust-ledger-design.md."""
+
+import gzip
+import hashlib
+import json
+
+from aura.audit import AuditLog
+from aura.neo_log import NeoLog
+from aura.neo_workflow import WorkflowLedger
+
+CREATED = "2026-12-04T18:00:00+00:00"
+
+
+def rewrite(path, rows):
+    with gzip.open(path, "wt", encoding="utf-8") as out:
+        out.write("".join(row + "\n" for row in rows))
+
+
+def raw_rows(path):
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        return [line.rstrip("\n") for line in f if line.strip()]
+
+
+def test_a_neo_log_is_chained_and_an_edit_or_a_cut_is_found(tmp_path):
+    heads = tmp_path / "heads"
+    log = NeoLog(tmp_path / "vault", heads=heads)
+    log.record("h-1", CREATED, "session_started", engine="claude")
+    log.record("h-1", CREATED, "neo_turn", message="hi")
+    NeoLog(tmp_path / "vault", heads=heads).record("h-1", CREATED, "held", files=["a.md"])  # Aura restarted
+    log.record("h-2", CREATED, "session_started", engine="codex")
+    assert log.verify() == {"files": 2, "chained": 4, "broken": []}
+
+    path = log.path("h-1", CREATED)
+    rows = raw_rows(path)
+    rewrite(path, [rows[0], rows[1].replace("hi", "bye"), rows[2]])
+    [broken] = log.verify()["broken"]
+    assert broken["session"] == "h-1" and broken["line"] == 3
+
+    rewrite(path, rows[:2])  # the last entry cut off
+    [broken] = log.verify()["broken"]
+    assert "ends before" in broken["why"]
+
+
+def test_each_save_of_a_workflow_record_is_anchored_with_its_hash(tmp_path):
+    anchors = []
+    ledger = WorkflowLedger(tmp_path / "workflow.json", "w-1", anchor=anchors.append)
+    ledger.advance("explore", "the user agreed", "user")
+    ledger.advance("plan", "the files are named", "Neo")
+    assert len(anchors) == 2 and anchors[-1] == hashlib.sha256((tmp_path / "workflow.json").read_bytes()).hexdigest()
+
+
+def test_the_check_covers_the_audit_log_neo_logs_and_workflow_records(tmp_path):
+    from aura.integrity import check
+
+    audit = AuditLog(tmp_path / "actions.jsonl")
+    log = NeoLog(tmp_path / "vault", heads=tmp_path / "heads")
+    log.record("h-1", CREATED, "session_started")
+    record = tmp_path / "hol-workflows" / "h-1" / "workflow.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps({"id": "w-1", "stage": "intake"}))
+    audit.record("ledger_anchor", session="h-1", sha256=hashlib.sha256(record.read_bytes()).hexdigest())
+
+    report = check(audit, log, [record])
+    assert report["intact"] and report["chained"] == 1
+    assert report["neo_logs"]["files"] == 1 and report["ledgers"] == {"anchored": 1, "broken": []}
+
+    record.write_text(json.dumps({"id": "w-1", "stage": "ship"}))  # edited after its last save
+    report = check(audit, log, [record])
+    assert not report["intact"] and report["ledgers"]["broken"][0]["session"] == "h-1"

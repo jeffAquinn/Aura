@@ -5,6 +5,10 @@ gzip member per event, so appending never rewrites the file) and keeps a one-pag
 `<session>.md`, beside it. Events cover Neo's turns, crew delegations and reports, Trinity's turns,
 forwarded handoffs, and the user's decisions. `Neo_Logs` is left out of Neo's snapshot, so writing
 here never looks like an outside Vault change.
+
+Proof of Integrity (Trust Ledger T4, Aura's ruling 5): each session file is a hash chain, like the
+audit log: every event carries `prev`, and the session's head lives in `heads/` (the data folder,
+which no agent reaches), so an edited, removed or cut-off event is found (`verify`).
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from aura.audit import GENESIS, check_chain, line_hash, read_head, write_head
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.neo_workflow import stage_labels
 
@@ -25,10 +30,20 @@ ENGINES = {"claude": "Claude Code", "codex": "Codex"}
 
 
 class NeoLog:
-    def __init__(self, vault_root: Path, masker: Masker | None = None):
+    def __init__(self, vault_root: Path, masker: Masker | None = None, heads: Path | None = None):
         self.root = vault_root / FOLDER
         self.masker = masker or PATTERNS_ONLY
+        self.heads = heads  # each session's newest hash; None: chained without heads (cut-offs not found)
         self._lock = threading.Lock()
+        self._last: dict[Path, str] = {}  # each file's newest line's hash, read from the file on first use
+
+    def _head(self, path: Path) -> Path | None:
+        return self.heads / (path.name.removesuffix(".jsonl.gz") + ".head") if self.heads is not None else None
+
+    @staticmethod
+    def _rows(path: Path) -> list[str]:
+        with gzip.open(path, "rt", encoding="utf-8", newline="\n") as handle:
+            return [line.rstrip("\n") for line in handle if line.strip()]
 
     def _base(self, session_id: str, created: str) -> Path:
         month = created[:7] if len(created) >= 7 else datetime.now(UTC).strftime("%Y-%m")
@@ -54,9 +69,17 @@ class NeoLog:
             with self._lock:
                 path = self.path(session_id, created)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                with gzip.open(path, "at", encoding="utf-8", compresslevel=9) as out:
-                    out.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        except OSError:
+                if path not in self._last:
+                    rows = self._rows(path) if path.exists() else []
+                    self._last[path] = line_hash(rows[-1]) if rows else GENESIS
+                entry["prev"] = self._last[path]
+                line = json.dumps(entry, ensure_ascii=False)
+                with gzip.open(path, "at", encoding="utf-8", compresslevel=9, newline="\n") as out:
+                    out.write(line + "\n")
+                self._last[path] = line_hash(line)
+                if (head := self._head(path)) is not None:
+                    write_head(head, self._last[path])
+        except (OSError, EOFError, ValueError):
             pass
 
     def events(self, session_id: str, created: str) -> list[dict[str, Any]]:
@@ -66,6 +89,26 @@ class NeoLog:
                 return [json.loads(line) for line in handle if line.strip()]
         except (OSError, ValueError):
             return []
+
+    def verify(self) -> dict[str, Any]:
+        """Proof of Integrity for every session file: how many, how many chained events, and each
+        broken one (the session, and the line and reason as `check_chain` gives them)."""
+        files = chained = 0
+        broken: list[dict[str, Any]] = []
+        for path in sorted(self.root.glob("*/*.jsonl.gz")) if self.root.is_dir() else []:
+            files += 1
+            head = self._head(path)
+            session = path.name.removesuffix(".jsonl.gz")
+            try:
+                rows = [row.encode("utf-8") for row in self._rows(path)]
+            except (OSError, EOFError, ValueError):
+                broken.append({"session": session, "line": 0, "ts": "", "why": "the file can't be read to its end"})
+                continue
+            result = check_chain(rows, read_head(head) if head is not None else None)
+            chained += result["chained"]
+            if result["broken_at"]:
+                broken.append({"session": session, **result["broken_at"]})
+        return {"files": files, "chained": chained, "broken": broken}
 
     @staticmethod
     def _workflow(events: list[dict[str, Any]]) -> list[str]:

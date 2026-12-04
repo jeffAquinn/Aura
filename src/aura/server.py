@@ -1781,8 +1781,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     @app.get("/v1/activity/integrity")
     def activity_integrity() -> dict:
-        """Proof of Integrity (Trust Ledger B4): whether the audit log's hash chain is intact."""
-        return aura.toolbox.audit.verify()
+        """Proof of Integrity (Trust Ledger B4, T4): the audit log's chain, Neo_Logs and the workflow records."""
+        return hol_agent.integrity()
 
     @app.get("/v1/activity")
     def activity(limit: int = Query(200, ge=0, le=1000)) -> dict:
