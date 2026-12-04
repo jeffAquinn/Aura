@@ -35,6 +35,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>NSDocumentsFolderUsageDescription</key>
   <string>Aura keeps its vault, the only folder it can work in, inside your Documents folder.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Aura uses the microphone only for local talk-to-text transcription when you press the microphone control.</string>
   <key>AuraProjectDir</key><string>$ROOT</string>
 </dict>
 </plist>
