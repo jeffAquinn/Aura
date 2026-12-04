@@ -144,8 +144,8 @@ def test_only_allowed_changes_are_written_never_over_a_newer_file(tmp_path):
     assert (root / "new.md").read_text() == "new\n"
     assert any("Not applied: change 'c.md'" in line and "changed after the task started" in line for line in lines)
     assert any(line.startswith("Denied (left as it was): change 'b.md'") for line in lines)
-    log = (tmp_path / "a.jsonl").read_text()
-    assert '"vault_change_applied", "path": "a.md"' in log and '"vault_change_denied", "path": "b.md"' in log
+    logged = {(e["event"], e.get("path")) for e in AuditLog(tmp_path / "a.jsonl").entries()}
+    assert {("vault_change_applied", "a.md"), ("vault_change_denied", "b.md")} <= logged
 
 
 def test_a_task_copies_one_folder_inside_the_vault_within_limits(tmp_path, monkeypatch):

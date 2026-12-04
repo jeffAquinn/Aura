@@ -39,6 +39,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
+from aura.audit import acting_as
 from aura.brain import (CHAT_INPUT_TRANSPORT_MAX_CHARS, ApprovalNeeded, Aura, Event, InputLimitError,
                         StaleApproval, Status, build_model)
 from aura.broadcast import TurnBroadcast, TurnView, frame
@@ -775,13 +776,18 @@ class Guard:
         return _error(403, why) if why else None
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        actor = "aura"
         if scope["type"] == "http":
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
             if (response := self.problem(scope["method"], headers)
                     or self.neo_problem(scope["method"], scope["path"], headers)) is not None:
                 await response(scope, receive, send)
                 return
-        await self.app(scope, receive, send)
+            # B5: what a request records is the user's, or Neo's when the app carries out his action.
+            # A turn's own work is put back to Aura in `stream_turn`.
+            actor = "neo" if headers.get(ACTOR_HEADER, "").strip().lower() == "neo" else "user"
+        with acting_as(actor):
+            await self.app(scope, receive, send)
 
 
 # ── the streaming protocol ──────────────────────────────────────────────────────────────────
@@ -797,6 +803,12 @@ def encode(ev: Event) -> str:
 
 
 _END = object()
+
+
+def aura_step(events: Iterator[Event]) -> Any:
+    """The turn's next event. Its work is Aura's (B5), though the request that started it was the user's."""
+    with acting_as("aura"):
+        return next(events, _END)
 
 
 KEEPALIVE = 20.0  # seconds: a comment line while a long tool works (the app gives up after 300 s of silence)
@@ -863,7 +875,7 @@ def stream_turn(
                 # The agent loop is synchronous; step it in a worker thread, one event at a time.
                 # A step can take minutes (Claude Code at work): keep the connection alive meanwhile.
                 while not turn.cancelled:
-                    pending = asyncio.ensure_future(anyio.to_thread.run_sync(next, events, _END))
+                    pending = asyncio.ensure_future(anyio.to_thread.run_sync(aura_step, events))
                     while not pending.done():
                         # llama.cpp can spend a long time in prompt prefill without emitting a
                         # token. Give that wait an honest, provider-specific heartbeat so the UI

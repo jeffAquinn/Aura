@@ -68,3 +68,46 @@ def test_the_server_reports_the_ledger(settings):
     aura.toolbox.audit.record("something")
     reply = client.get("/v1/activity/integrity", headers={"Authorization": f"Bearer {token}"}).json()
     assert reply["intact"] is True and reply["chained"] >= 1
+
+
+def test_a_request_is_the_users_or_neos_and_a_turns_work_is_auras(tmp_path):
+    """B5 at the server: the Guard attributes what a request records, through the worker thread a sync
+    route runs in; a chat turn's own steps are Aura's even though the user's request started them."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from aura.server import Guard, aura_step
+
+    log = AuditLog(tmp_path / "actions.jsonl")
+
+    def turn():
+        log.record("tool_ran")
+        yield "event"
+
+    app = FastAPI()
+
+    @app.post("/v1/chat")
+    def chat() -> dict:
+        log.record("asked")
+        aura_step(turn())
+        return {}
+
+    app.add_middleware(Guard, token="tok")
+    client = TestClient(app, base_url="http://127.0.0.1")
+    auth = {"Authorization": "Bearer tok"}
+    assert client.post("/v1/chat", json={}, headers=auth).status_code == 200
+    assert client.post("/v1/chat", json={}, headers={**auth, "X-Aura-Actor": "neo"}).status_code == 200
+    log.record("idle_sweep")  # outside any request: Aura's own
+    actors = [(e["event"], e["actor"]) for e in log.entries()]
+    assert actors == [("asked", "user"), ("tool_ran", "aura"), ("asked", "neo"), ("tool_ran", "aura"),
+                      ("idle_sweep", "aura")]
+
+
+def test_neos_own_decision_is_recorded_as_his(tmp_path):
+    from aura.hol_agent import HolAgent
+
+    log = AuditLog(tmp_path / "actions.jsonl")
+    agent = object.__new__(HolAgent)
+    agent._apply_neo_decision = lambda *args: log.record("vault_change_applied") or ["done"]
+    assert agent._neo_decides(object(), "allow", "his reason") == ["done"]
+    assert log.entries()[-1]["actor"] == "neo"

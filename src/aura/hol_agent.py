@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from aura.audit import AuditLog
+from aura.audit import AuditLog, acting_as
 from aura.developer import vault_tasks as vt
 from aura.developer.computer import (MAILBOX, ActionQueue, ComputerBridge, ComputerError, ComputerGrant, StandingGrant,
                                      parse_apps)
@@ -373,10 +373,11 @@ class HolAgent:
                                             lambda row: self._computer_action(session, row, used),
                                             session=session.terminal_id)
                     bridge.start()
-                outcome = self.developer.container.run(runner, session.work, self._run_dir(session), task, 0.0,
-                                                       self.developer.timeout, on_event, session.stop,
-                                                       workspace_read_only=plan_only,
-                                                       extra_read_only_mount=intake_mount)
+                with acting_as("neo"):  # B5: what his engine does is recorded as his
+                    outcome = self.developer.container.run(runner, session.work, self._run_dir(session), task, 0.0,
+                                                           self.developer.timeout, on_event, session.stop,
+                                                           workspace_read_only=plan_only,
+                                                           extra_read_only_mount=intake_mount)
             finally:
                 if bridge is not None:
                     bridge.stop()
@@ -406,8 +407,8 @@ class HolAgent:
             checked += self._review_ticket(session)  # W6: Verify passed → the read-only review pass
             if (intent := self._read_decision(session)) is not None:  # belief levels, T4
                 checked += self._neo_decides(session, *intent, user_held=user_held)
-            self.audit.record("hol_agent_message", terminal=terminal_id, engine=engine.name,
-                              characters=len(message), changes=len(session.pending))
+            self.audit.record("hol_agent_message", terminal=terminal_id, engine=engine.name, actor="neo",
+                              level=session.belief, characters=len(message), changes=len(session.pending))
             self.log.record(session.root.name, session.created, "neo_turn", engine=engine.name,
                             message=message, handoff=self._forwarded_handoff(session) if reviewer else "",
                             answer=answer, crew=crew, verdicts=verdicts, plan_only=plan_only,
@@ -1100,6 +1101,10 @@ class HolAgent:
 
     def _computer_action(self, session: AgentSession, row: dict, used: list[str]) -> None:
         """Every Neo computer action, allowed or refused: audited, logged, and shown in the terminal."""
+        with acting_as("neo"):  # the bridge's own thread: B5 attribution
+            self._record_computer_action(session, row, used)
+
+    def _record_computer_action(self, session: AgentSession, row: dict, used: list[str]) -> None:
         if row.get("failed"):
             line = f"Neo → {row['tool']} in {row['app'] or 'the allowed apps'} failed: {row['failed']}"
         elif row.get("allowed"):
@@ -1209,7 +1214,12 @@ class HolAgent:
 
     def _neo_decides(self, session: AgentSession, decision: str, reason: str, user_held: bool = False) -> list[str]:
         """Apply Neo's own decision through the user's code paths, if his level allows it; otherwise
-        the files wait for the user with the reason. Either way it is audited, logged and shown."""
+        the files wait for the user with the reason. Either way it is audited, logged and shown, as his
+        (B5: everything it records, the files it applies included, says `actor: neo`)."""
+        with acting_as("neo"):
+            return self._apply_neo_decision(session, decision, reason, user_held)
+
+    def _apply_neo_decision(self, session: AgentSession, decision: str, reason: str, user_held: bool) -> list[str]:
         level, changes = session.belief, list(session.pending)
         if not changes:
             return [f"Neo asked to {decision}, but there are no file changes to decide."]
@@ -1224,7 +1234,7 @@ class HolAgent:
             rule = f"{rule}; goals review PASS" if ok else f"the goals review didn't pass ({why})"
         if ok and (session.stop.is_set() or session.belief != level):  # the user stopped or changed the level
             ok, rule = False, "the user stopped the session or changed the level before it applied"
-        self.audit.record("hol_belief_decision", terminal=session.terminal_id, level=level, decision=decision,
+        self.audit.record("hol_belief_decision", terminal=session.terminal_id, level=level, by="neo", decision=decision,
                           applied=ok, rule=rule[:300], files=len(changes), lines=changed_lines(changes))
         self.log.record(session.root.name, session.created, "belief_decision", level=level, decision=decision,
                         applied=ok, rule=rule, reason=reason, files=[c.path for c in changes])

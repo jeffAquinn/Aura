@@ -74,9 +74,10 @@ def setup(tmp_path, monkeypatch):
 
 
 def last(server: LlamaServer) -> dict:
-    """The newest entry in the server's audit log, without its timestamp."""
+    """The newest entry in the server's audit log, without the ledger's own fields (time, actor, chain link)."""
     entry = dict(server.audit.entries()[-1])
-    entry.pop("ts")
+    for key in ("ts", "actor", "prev"):
+        entry.pop(key, None)
     return entry
 
 
