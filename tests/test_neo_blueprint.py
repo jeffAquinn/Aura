@@ -31,11 +31,14 @@ AVAILABLE = {
     "acceptance_check": "Turn a ticket's check into a defined record.",
     "unslop": "Review prose for AI-writing patterns.",
     "handoff": "Write a concise handoff of the session.",
+    "pdf_text": "Extract the text of a PDF file in the vault, page by page.",
+    "vault_integrity": "Check that a change to a vault file did exactly what was intended.",
 }
 
 
-def test_there_are_six_kinds_in_a_fixed_order():
-    assert [k.name for k in KINDS] == ["Research & Design", "Discovery & Analysis", "Build", "Fix", "Write", "Review"]
+def test_there_are_seven_kinds_in_a_fixed_order():
+    assert [k.name for k in KINDS] == ["Research & Design", "Discovery & Analysis", "Build", "Fix", "Write", "Review",
+                                       "Gather & Curate"]
 
 
 @pytest.mark.parametrize(("goal", "kind"), [
@@ -45,6 +48,10 @@ def test_there_are_six_kinds_in_a_fixed_order():
     ("The login test fails since yesterday; find the bug and fix it", "Fix"),
     ("Write the release notes and tidy the README prose", "Write"),
     ("Review the diff of the last change against its spec", "Review"),
+    # The user's goal (2026-12-04), typo included: it matched no kind and fell to Build.
+    ("Neo needs to scrap high value data, organize that data in the Neo/Knowledge and Neo/Wisdom",
+     "Gather & Curate"),
+    ("Organizing the scraped articles into notes", "Gather & Curate"),
 ])
 def test_the_plain_match_finds_the_kind_and_its_approved_skills(goal, kind):
     blueprint = match(goal, AVAILABLE)
@@ -70,13 +77,47 @@ def test_the_proposal_sees_the_source_description_never_its_contents(tmp_path):
     assert match("Have a look at this", AVAILABLE, described).kind == "Discovery & Analysis"
 
 
+def test_a_staged_source_that_isnt_code_leans_to_gather_and_curate():
+    site = "The staged source is a folder named docs-site: 40 files, 2.1 MB; most common file types: .md (40)."
+    assert match("Have a look at this", AVAILABLE, site).kind == "Gather & Curate"
+    page = "The staged source is a file named article.pdf (.pdf, 1.2 MB)."
+    assert match("Have a look at this", AVAILABLE, page).kind == "Gather & Curate"
+    code_file = "The staged source is a file named parser.py (.py, 12.0 KB)."
+    assert match("Have a look at this", AVAILABLE, code_file).kind == "Discovery & Analysis"
+    # A clear goal still wins over the lean (code review 2026-12-04: a staged pdf turned these into Gather).
+    assert match("The login test fails; fix the bug", AVAILABLE, site).kind == "Fix"
+    assert match("Review this spec", AVAILABLE, page).kind == "Review"
+    assert match("Build an extra settings page", AVAILABLE, page).kind == "Build"
+    # A folder of documents with one script in it is still documents.
+    mostly_docs = "The staged source is a folder named notes: 201 files, 3.0 MB; most common file types: .md (200), .py (1)."
+    assert match("Read this", AVAILABLE, mostly_docs).kind == "Gather & Curate"
+
+
+@pytest.mark.parametrize(("goal", "kind"), [
+    # Code review 2026-12-04: a shared six-letter prefix isn't a form of the word.
+    ("Implement the specific export", "Build"),
+    ("Review the investment report", "Review"),
+    ("Fix the organization data import", "Fix"),
+])
+def test_only_forms_of_a_kind_word_count(goal, kind):
+    assert match(goal, AVAILABLE).kind == kind
+
+
+def test_a_goal_that_matches_no_kind_is_flagged_as_unmatched():
+    blueprint = match("Hello there", AVAILABLE)
+    assert blueprint.kind == "Build"  # still a kind the user can switch, as before
+    assert blueprint.unmatched is True
+    assert match("Implement the export feature", AVAILABLE).unmatched is False
+
+
 def test_a_model_reply_is_checked_against_the_kinds_and_the_approved_skills():
     reply = json.dumps({"kind": "Build", "tasks": ["Plan it", "Build it", "Check it"],
                         "skills": ["implement_spec", "rm_rf_everything", "to_tickets"],
                         "gaps": [{"name": "graph_analysis", "why": "map the dependency graph"}]})
     blueprint = parse_proposal(reply, "Build the export", AVAILABLE)
     assert blueprint is not None and blueprint.proposed_by == "model"
-    assert blueprint.skills == ["implement_spec", "to_tickets"]  # an unknown skill is never ticked
+    # An unknown skill is never ticked; the model's picks come first, then the kind's suggested ones.
+    assert blueprint.skills == ["implement_spec", "to_tickets", "acceptance_check"]
     assert {g["name"] for g in blueprint.gaps} >= {"graph_analysis", "rm_rf_everything"}
     assert parse_proposal(json.dumps({"kind": "Party", "tasks": [], "skills": []}), "x", AVAILABLE) is None
     assert parse_proposal("not json", "x", AVAILABLE) is None
@@ -93,8 +134,10 @@ class _Model:
         if self.error:
             raise self.error
 
+        reply = self.reply.pop(0) if isinstance(self.reply, list) else self.reply
+
         class Answer:
-            content = self.reply
+            content = reply
         return Answer()
 
 
@@ -134,6 +177,68 @@ def test_the_header_and_the_active_skill_come_from_the_blueprint():
     assert active_skill("check_first", blueprint.skills) == "diagnosing_bugs"
     assert active_skill("plan", blueprint.skills) == "implement_spec"
     assert active_skill("ship", blueprint.skills) is None
+    assert "Knowledge/Neo" not in text
+
+
+def test_a_gather_and_curate_header_tells_neo_where_curated_notes_go():
+    text = header(Blueprint("Gather & Curate", "Curate the staged site", ["Survey the source"], ["synthesize"]))
+    assert "/neo-intake/source" in text and "read-only" in text
+    assert "/work/Knowledge/Neo" in text and "/work/Wisdom/Neo" in text
+    assert "cite" in text and "Ship" in text  # provenance, and nothing lands until the user allows it
+    # Code review 2026-12-04: nothing may be staged, and web reading may be off: the note says "if".
+    assert "If the user staged a source" in text and "if you have them" in text
+
+
+# ── G3 (2026-12-04): the model's proposal keeps the kind's skills, knows Neo's tools, retries once ──
+
+
+def test_the_model_proposal_ticks_the_kinds_skills_as_well_as_its_own():
+    reply = json.dumps({"kind": "Gather & Curate", "tasks": ["Read", "Curate"], "skills": ["domain_modeling"],
+                        "gaps": [{"name": "web_scraping_logic", "why": "scrape pages"},
+                                 {"name": "data_scraping", "why": "x"}, {"name": "graph_layout", "why": "y"},
+                                 {"name": "webhook_testing", "why": "z"},
+                                 {"name": "transcript_scrapbook", "why": "a real gap"},
+                                 {"name": "crawler_policy_review", "why": "a real gap"}]})
+    blueprint = parse_proposal(reply, "Curate it", AVAILABLE)
+    assert blueprint is not None and blueprint.skills[0] == "domain_modeling"
+    assert set(blueprint.skills) == {"domain_modeling", "synthesize", "pdf_text", "vault_integrity"}
+    # Reading the web is Neo's Web Reader, a tool: never a missing skill.
+    assert {g["name"] for g in blueprint.gaps} == {"graph_layout", "webhook_testing", "transcript_scrapbook",
+                                                   "crawler_policy_review"}
+
+
+def test_the_prompt_names_neos_tools_and_asks_for_every_helpful_skill():
+    prompt = proposal_prompt("Curate it", AVAILABLE)
+    assert "Choose few" not in prompt and "untick" in prompt
+    assert "read_page" in prompt and "never list" in prompt
+    assert "Gather & Curate" in prompt and "synthesize" in prompt.split("Kinds:")[1].split("Approved skills:")[0]
+
+
+def test_a_kind_name_the_model_left_unquoted_is_repaired():
+    # The 12B's reply, measured 2026-12-04: valid JSON except the kind.
+    reply = '```json\n{\n  "kind": Gather & Curate,\n  "tasks": ["Read"],\n  "skills": ["synthesize"]\n}\n```'
+    blueprint = parse_proposal(reply, "Curate it", AVAILABLE)
+    assert blueprint is not None and blueprint.kind == "Gather & Curate"
+    assert parse_proposal('{"kind": Party Time, "tasks": []}', "x", AVAILABLE) is None
+
+
+def test_a_broken_model_reply_is_retried_once(monkeypatch):
+    good = json.dumps({"kind": "Gather & Curate", "tasks": ["Read"], "skills": [], "gaps": []})
+    broken = '{"kind": "Gather & Curate", "skills": ["domain_modeling", "wayfinder\n  ]}'
+    model = _Model([broken, good])
+    assert propose("Curate it", AVAILABLE, model=model).proposed_by == "model"
+    assert len(model.prompts) == 2
+    twice = _Model([broken, broken])
+    assert propose("Curate it", AVAILABLE, model=twice).proposed_by == "match" and len(twice.prompts) == 2
+    # Code review 2026-12-04: a slow first reply isn't retried, so a fallback never takes twice as long.
+    clock = iter([0.0, 90.0])
+    monkeypatch.setattr("aura.neo_blueprints.time.monotonic", lambda: next(clock))
+    slow = _Model([broken, good])
+    assert propose("Curate it", AVAILABLE, model=slow).proposed_by == "match" and len(slow.prompts) == 1
+    monkeypatch.undo()
+    # A model that errors isn't asked again: the error may be a timeout already 120 s long.
+    failing = _Model(error=TimeoutError())
+    assert propose("Curate it", AVAILABLE, model=failing).proposed_by == "match" and len(failing.prompts) == 1
 
 
 # ── B3/B4: the session installs only the confirmed skills; the user may add one mid-session ──────

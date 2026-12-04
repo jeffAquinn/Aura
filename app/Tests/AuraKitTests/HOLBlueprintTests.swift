@@ -19,6 +19,24 @@ struct HOLBlueprintTests {
         #expect(blueprint.activeSkill == nil)
     }
 
+    /// Gather & Curate (2026-12-04): the seventh kind, and a plain match that found no kind says so.
+    @Test func gatherAndCurateIsAKindAndAnUnmatchedGoalIsNamed() throws {
+        #expect(NeoBlueprint.kinds.last == "Gather & Curate" && NeoBlueprint.kinds.count == 7)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let unmatched = try decoder.decode(NeoBlueprint.self, from: Data("""
+        {"kind": "Build", "goal": "Hello", "proposed_by": "match", "unmatched": true}
+        """.utf8))
+        #expect(unmatched.unmatched && unmatched.proposedByNote?.contains("No kind matched") == true)
+        // Code review 2026-12-04: once the user picks a kind, the note asking them to choose goes.
+        let store = HOLStore { HOLMutableTransport(nextOverview: holTestOverview()) }
+        store.blueprint = unmatched
+        store.setBlueprintKind("Write")
+        #expect(store.blueprint?.unmatched == false && store.blueprint?.proposedByNote?.contains("No kind") != true)
+        let matched = try decoder.decode(NeoBlueprint.self, from: Self.proposal)
+        #expect(!matched.unmatched && matched.proposedByNote == "Proposed by Aura.")
+    }
+
     @Test func theStartRequestCarriesTheBlueprintOnlyForNeo() throws {
         let blueprint = NeoBlueprint(kind: "Fix", goal: "Fix it", tasks: ["Fix"], skills: ["diagnosing_bugs"])
         let launch = try NeoSessionLaunch(engine: "claude", decision: .launched)

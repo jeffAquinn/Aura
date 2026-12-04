@@ -2347,7 +2347,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     def proposal_model() -> Any | None:
         """Aura's model for a blueprint proposal: only a local one, so the goal never leaves this Mac
-        unannounced (R2). One call, no tools, bounded in time; anything else gets the plain match."""
+        unannounced (R2). No tools, bounded in time (a quick broken reply is asked for once more,
+        neo_blueprints.propose); anything else gets the plain match."""
         if aura.active_model.provider not in ("ollama", "llamacpp", "mlx", "omlx"):
             return None
         if proposing["call"] is not None and not proposing["call"].done():

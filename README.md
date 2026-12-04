@@ -144,8 +144,11 @@ session in plain sentences and holds Launch. Save points, recovery and the crew 
 collapsed Tools group. See `docs/HOL_WORKFLOW.md`.
 
 Choice 1 is now the **Goal** (2026-12-03, approved by Aura). You describe what you want; Aura proposes
-a blueprint: one of six kinds of work (Research & Design, Discovery & Analysis, Build, Fix, Write,
-Review), its tasks, and the approved skills that fit. You change it and confirm it, and only the skills
+a blueprint: one of seven kinds of work (Research & Design, Discovery & Analysis, Build, Fix, Write,
+Review, Gather & Curate), its tasks, and the approved skills that fit. **Gather & Curate**
+(2026-12-04) is for whatever you stage in Choice 3: Neo reads it and writes cited notes into
+`Knowledge/Neo` (facts) and `Wisdom/Neo` (lessons), which reach your Vault only when you allow each
+file at Ship. You change it and confirm it, and only the skills
 you confirm are installed for Neo and his crew. A skill the goal needs that isn't approved shows as a
 gap, and Request opens it in the Workshop. While the session runs you can add an approved skill, and
 **Return to Aura** ends it. Launching from ChatView shows the blueprint as a card first.

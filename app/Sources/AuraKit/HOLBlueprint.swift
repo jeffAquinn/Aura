@@ -14,14 +14,18 @@ public struct NeoBlueprint: Codable, Sendable, Equatable {
     public var source: String
     /// "model" (Aura's local model), "match" (the plain word match), or "user" once confirmed.
     public var proposedBy: String
+    /// The plain match found none of any kind's words: the kind is only a placeholder to change.
+    public var unmatched: Bool
     /// While the session runs (Stage B): the loop stage and the confirmed skill it uses.
     public var stage: String?
     public var activeSkill: String?
 
     public init(kind: String, goal: String, tasks: [String], skills: [String], gaps: [NeoBlueprintGap] = [],
-                source: String = "", proposedBy: String = "user", stage: String? = nil, activeSkill: String? = nil) {
+                source: String = "", proposedBy: String = "user", unmatched: Bool = false, stage: String? = nil,
+                activeSkill: String? = nil) {
         self.kind = kind; self.goal = goal; self.tasks = tasks; self.skills = skills; self.gaps = gaps
-        self.source = source; self.proposedBy = proposedBy; self.stage = stage; self.activeSkill = activeSkill
+        self.source = source; self.proposedBy = proposedBy; self.unmatched = unmatched; self.stage = stage
+        self.activeSkill = activeSkill
     }
 
     public init(from decoder: Decoder) throws {
@@ -33,6 +37,7 @@ public struct NeoBlueprint: Codable, Sendable, Equatable {
         gaps = try values.decodeIfPresent([NeoBlueprintGap].self, forKey: .gaps) ?? []
         source = try values.decodeIfPresent(String.self, forKey: .source) ?? ""
         proposedBy = try values.decodeIfPresent(String.self, forKey: .proposedBy) ?? "user"
+        unmatched = try values.decodeIfPresent(Bool.self, forKey: .unmatched) ?? false
         stage = try values.decodeIfPresent(String.self, forKey: .stage)
         activeSkill = try values.decodeIfPresent(String.self, forKey: .activeSkill)
     }
@@ -44,13 +49,16 @@ public struct NeoBlueprint: Codable, Sendable, Equatable {
     public var proposedByNote: String? {
         switch proposedBy {
         case "model": "Proposed by Aura."
-        case "match": "Proposed by matching words: Aura's local model isn't available."
+        case "match": unmatched
+            ? "No kind matched your words: choose the kind of work."
+            : "Proposed by matching words: Aura's local model wasn't available or its reply couldn't be read."
         default: nil
         }
     }
 
-    /// The six kinds, in the server's order (neo_blueprints.KINDS); the user may switch between them.
-    public static let kinds = ["Research & Design", "Discovery & Analysis", "Build", "Fix", "Write", "Review"]
+    /// The seven kinds, in the server's order (neo_blueprints.KINDS); the user may switch between them.
+    public static let kinds = ["Research & Design", "Discovery & Analysis", "Build", "Fix", "Write", "Review",
+                               "Gather & Curate"]
 }
 
 public struct NeoBlueprintGap: Codable, Sendable, Equatable, Identifiable {

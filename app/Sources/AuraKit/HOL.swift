@@ -869,6 +869,7 @@ public final class HOLStore {
     public func setBlueprintKind(_ kind: String) {
         guard NeoBlueprint.kinds.contains(kind), blueprint?.kind != kind else { return }
         blueprint?.kind = kind
+        blueprint?.unmatched = false  // the user chose: the note asking them to choose goes
         blueprintConfirmed = false
     }
 

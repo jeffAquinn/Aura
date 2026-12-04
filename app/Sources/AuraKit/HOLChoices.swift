@@ -109,7 +109,9 @@ public struct HOLChoices: Equatable, Sendable {
                 + "and the skills Neo gets. You confirm it.",
             detail: "Write your goal in your own words, or start from one of the approved workflows. Aura reads it, "
                 + "with a description of the source staged in Choice 3 (never its contents), and proposes one of "
-                + "six kinds of work: Research & Design, Discovery & Analysis, Build, Fix, Write or Review. The "
+                + "seven kinds of work: Research & Design, Discovery & Analysis, Build, Fix, Write, Review, or "
+                + "Gather & Curate (Neo reads what you staged in Choice 3 and files cited notes in Knowledge/Neo "
+                + "and Wisdom/Neo, which reach your Vault only when you allow them at Ship). The "
                 + "proposal lists the tasks and ticks the approved skills that fit; change them before you confirm. "
                 + "Only the skills you confirm are installed for Neo and his crew. A gap is a skill the goal needs "
                 + "that isn't approved: Request opens it in the Workshop, where the audit and your approval work as "

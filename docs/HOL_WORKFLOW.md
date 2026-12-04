@@ -56,11 +56,19 @@ and the code is `src/aura/neo_blueprints.py`.
 - **Stage A.** You describe the goal, or start from an approved workflow, which fills in its purpose
   and ticks its skill. **Propose blueprint** asks Aura. Aura's local model sees the goal, the approved
   team skills' purposes, and a one-sentence description of the source staged in Choice 3 (its kind,
-  name, size and file types, never its contents). The model proposes one of six kinds: Research &
-  Design, Discovery & Analysis, Build, Fix, Write or Review. Its reply is checked: an unknown kind
-  falls back to a plain match of words, and a skill that isn't approved is never ticked. When no
-  local model is active (or the active model is a cloud one), the plain match proposes, and the row
-  says so.
+  name, size and file types, never its contents). The model proposes one of seven kinds: Research &
+  Design, Discovery & Analysis, Build, Fix, Write, Review or Gather & Curate. It is told that reading
+  web pages and the staged source are Neo's tools, not skills. Its reply is checked: the kind's
+  suggested skills are ticked along with the model's picks, a skill that isn't approved is never
+  ticked, and a gap that only names web reading is dropped. A reply that doesn't parse is asked for
+  once more; after two, or when no local model is active (or the active model is a cloud one), the
+  plain match of words proposes, and the row says so. The plain match accepts word forms ("scraped",
+  "organizing") and leans to Discovery & Analysis for a staged code source and to Gather & Curate
+  for any other staged source. When it finds no kind at all, the row asks you to choose one.
+- **Gather & Curate.** Neo reads the Choice 3 source at `/neo-intake/source` (read-only) and writes
+  Markdown notes into his Vault copy: facts and reference notes in `Knowledge/Neo`, lessons and
+  principles in `Wisdom/Neo`. Each note cites its source and is a ticket whose check confirms the
+  file. Nothing reaches the Vault until you allow each file at Ship.
 - **Confirm.** You can change the kind, the tasks and the ticked skills; any change, or a new goal,
   needs confirming again. Launch sends the confirmed blueprint. The server checks every skill is
   approved and enabled and refuses the start otherwise, naming the skill.
