@@ -695,8 +695,8 @@ class ReviewEnvelope:
         digest = hashlib.sha256(f"{session_id}:{summary}".encode()).hexdigest()[:16]
         return cls(
             id=f"handoff-{digest}",
-            reviewer_agent="Trinity" if kind == "handoff" else "Morpheus",
-            feedback_summary=summary[:4_000],
+            reviewer_agent="Trinity" if kind == "handoff" else "Morpheus",  # Morpheus is assigned the review task
+            feedback_summary=summary[:12_000],  # the app's limits: note 4,000 + Trinity's reply 7,900
             suggested_task_changes=changes[:20],
             timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             provenance_chain=(f"session:{session_id[:240]}", "source:ChatView-explicit-forward",

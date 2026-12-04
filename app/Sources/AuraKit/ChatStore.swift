@@ -250,7 +250,8 @@ public final class ChatStore {
         .joined(separator: "\n\n")
     }
 
-    /// Keeps Neo's HOL output, bounded, for the Forward panel. Neo and Trinity work back and forth
+    /// Keeps Neo's HOL output, bounded (Copy and diagnostics; Forward sends Trinity's reply instead,
+    /// since Neo has his own output). Neo and Trinity work back and forth
     /// (the user, 2026-12-03): while his session runs, his replies from the HOL Terminal also show
     /// here on his own card. His steps and Aura's notices stay in the terminal.
     public func mirrorHOLTranscript(_ lines: [String]) {
@@ -265,12 +266,32 @@ public final class ChatStore {
         holTranscript = boundedHOLTranscript(holTranscript.map { $0 + "\n" + update } ?? update)
     }
 
-    /// The latest bounded, read-only Lead transcript mirrored from the HOL terminal.
+    /// The latest bounded, read-only output mirrored from the HOL Terminal (not forwarded to Neo).
     public private(set) var holTranscript: String?
 
     public var canForwardHOLFeedback: Bool {
-        holSessionActive && onForwardHOLFeedback != nil && holTranscript != nil && !forwardingHOLFeedback
+        holSessionActive && onForwardHOLFeedback != nil && !forwardingHOLFeedback && !isBusy  // never half a reply
     }
+
+    /// The user's messages that went to Trinity (code review, 2026-12-03): her replies are the ones
+    /// that answer these, wherever the list is cleared or reloaded.
+    private var trinityTurns: Set<UUID> = []
+    /// The Trinity turn whose reply was last forwarded to Neo, so a later note doesn't resend it.
+    private var forwardedTrinityTurn: UUID?
+
+    /// The latest Trinity turn and her whole reply to it (every text part, joined).
+    private var latestTrinityTurn: (turn: UUID, reply: String, parts: [UUID])? {
+        guard holSessionActive, let start = items.lastIndex(where: { $0.role == .user && trinityTurns.contains($0.id) })
+        else { return nil }
+        let after = items[(start + 1)...]
+        let end = after.firstIndex { $0.role == .user } ?? items.endIndex
+        let parts = items[(start + 1)..<end].filter { $0.role == .aura && $0.speaker == nil && !$0.text.isEmpty }
+        guard !parts.isEmpty, end == items.endIndex else { return nil }  // a later message isn't hers
+        return (items[start].id, parts.map(\.text).joined(separator: "\n\n"), parts.map(\.id))
+    }
+
+    /// Trinity's latest reply in this Neo session: what "Forward to Neo" sends with the user's note.
+    public var trinityLatestReply: String? { latestTrinityTurn?.reply }
 
     /// Records a capability transition without granting or invoking any capability.
     public func recordHOLCapabilityEvent(_ event: HOLCapabilityEvent) {
@@ -288,6 +309,8 @@ public final class ChatStore {
     public func setHOLSessionActive(_ active: Bool) {
         if active && !holSessionActive {
             holTranscript = nil  // a new session: never forward the last session's output
+            trinityTurns = []
+            forwardedTrinityTurn = nil
             personaBeforeNeo = persona
             persona = PersonaInfo(
                 name: "Trinity",
@@ -321,18 +344,32 @@ public final class ChatStore {
         }
     }
 
-    /// Explicitly forwards the current read-only Lead transcript plus the user's annotation.
     /// This is intentionally a separate action from `send(_:)`.
-    public func forwardHOLFeedback(annotation: String) {
-        guard holSessionActive, !forwardingHOLFeedback, let transcript = holTranscript,
-              let sender = onForwardHOLFeedback else { return }
+    /// "Forward to Neo": Trinity's latest reply and the user's note, as reviewer feedback. It sent the
+    /// HOL Terminal's own output until the live run (2026-12-03), which at the start is only the
+    /// container's startup lines; Neo already sees his own output.
+    public func forwardHOLFeedback(annotation: String, sent onSent: @escaping @MainActor (Bool) -> Void = { _ in }) {
+        guard canForwardHOLFeedback, let sender = onForwardHOLFeedback else { return }
+        let latest = latestTrinityTurn
+        // A reply Neo already has (forwarded here, or as a handoff) isn't sent again: just the note.
+        let alreadySent = latest.map { $0.turn == forwardedTrinityTurn || !forwardedHandoffs.isDisjoint(with: $0.parts) } ?? true
+        let transcript = alreadySent ? "" : latest?.reply ?? ""
+        guard !transcript.isEmpty || !annotation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            reviewerFeedbackError = "Wait for Trinity's reply, or add a note for Neo."
+            return
+        }
         forwardingHOLFeedback = true
         reviewerFeedbackError = nil
         Task { @MainActor [weak self] in
             let sent = await sender(transcript, annotation)
             guard let self else { return }
-            if !sent { reviewerFeedbackError = "Reviewer feedback was not forwarded. Check the active HOL session." }
+            if sent {
+                if !transcript.isEmpty { forwardedTrinityTurn = latest?.turn }
+            } else {
+                reviewerFeedbackError = "It was not forwarded to Neo. Check that his session is running."
+            }
             forwardingHOLFeedback = false
+            onSent(sent)
         }
     }
 
@@ -398,7 +435,9 @@ public final class ChatStore {
         // While Neo runs, Trinity always answers on an engine that can read his workspace: Codex
         // when "Send to" is Trinity herself, never Aura's chat model (the user, 2026-12-03).
         let developer = trinity ? (developer ?? Self.trinityEngine(among: developerInfo?.engines)) : developer
+        reviewerFeedbackError = nil  // a new message: an old Forward problem no longer applies
         if trinity, let developer {
+            trinityTurns.insert(items[items.count - 1].id)  // the user's message just added
             run(transport.trinityChat(text, engine: developer))
         } else if let developer, !holSessionActive, let onLaunchNeo {
             launchNeoThenTrinity(text, developer: developer, launch: onLaunchNeo)
@@ -1069,6 +1108,9 @@ public final class ChatStore {
                     self.items.append(notice)
                 }
                 guard !stopped, let transport = self.transport else { self.phase = .idle; return }
+                if let asked = self.items.last(where: { $0.role == .user && $0.text == text }) {
+                    self.trinityTurns.insert(asked.id)
+                }
                 self.run(transport.trinityChat(text, engine: developer))  // Trinity, on this engine
                 await self.turnTask?.value
             case let .failure(error):

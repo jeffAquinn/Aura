@@ -648,7 +648,7 @@ public struct HOLReviewerFeedback: Codable, Sendable, Equatable {
         self.type = forwardedHandoff ? "trinity_handoff" : "reviewer_feedback"
         self.sender = "user"
         self.sessionID = Self.bounded(sessionID, maximum: 240)
-        self.payload = Payload(transcriptSnippet: Self.bounded(transcriptSnippet, maximum: 8_000),
+        self.payload = Payload(transcriptSnippet: Self.bounded(transcriptSnippet, maximum: 7_900),
                                userAnnotation: Self.bounded(userAnnotation, maximum: 4_000))
     }
 
@@ -680,7 +680,8 @@ public struct HOLReviewerFeedback: Codable, Sendable, Equatable {
     private static func bounded(_ value: String, maximum: Int) -> String {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard value.count > maximum else { return value }
-        return "… omitted …\n" + String(value.suffix(maximum - 12))
+        // The start, where a plan states its goal; the server keeps the same (code review, 2026-12-03).
+        return String(value.prefix(maximum - 14)) + "\n… (cut here)"
     }
 }
 
@@ -1097,13 +1098,13 @@ public final class HOLStore {
     public func sendReviewFeedback(transcriptSnippet: String, annotation: String, handoff: Bool = false) async -> Bool {
         guard let transport = transport(), let terminal, terminal.running, activeEngine != nil,
               let activeSession, !busy else {
-            lastError = "Start a connected HOL Lead session before forwarding Reviewer feedback."
+            lastError = "Start Neo's session before forwarding to him."
             return false
         }
         let feedback = HOLReviewerFeedback(sessionID: activeSession, transcriptSnippet: transcriptSnippet, userAnnotation: annotation,
                                            forwardedHandoff: handoff)
         guard !feedback.transcriptSnippet.isEmpty || !feedback.userAnnotation.isEmpty else {
-            lastError = "Add a note or wait for HOL lead output before forwarding feedback."
+            lastError = "Wait for Trinity's reply, or add a note for Neo."
             return false
         }
         busy = true

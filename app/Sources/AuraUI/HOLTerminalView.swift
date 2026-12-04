@@ -376,7 +376,7 @@ public struct HOLTerminalView: View {
                     }
                     Button("Begin Neo cycle") { beginNeoCycle(staged) }
                         .disabled(store.terminal?.running != true || store.activeEngine == nil || store.busy || store.hasUndecidedChanges)
-                        .help("Send only the staged /vault path to the approved HOL Lead for Ingestion and Decoding")
+                        .help("Send only the staged /vault path to Neo for Ingestion and Decoding")
                 }
                 if neoIntakeBusy { ProgressView("Staging…").controlSize(.small) }
                 if let error = neoIntakeError {

@@ -719,11 +719,15 @@ struct ChatStoreTests {
         #expect(s.persona.name == "Aura")
     }
 
+    /// Live run (2026-12-03): "Forward to HOL Lead" sent Neo the terminal's startup output, twice.
+    /// "Forward to Neo" sends Trinity's latest reply and the user's note.
     @Test func ordinaryChatDoesNotForwardAndExplicitReviewerActionForwardsOnce() async {
-        let fake = FakeTransport(chat: [[.thinking, .done]])
+        let fake = FakeTransport(chat: [[.text("Trinity's intake brief."), .done]])
         let s = store(fake)
         s.setHOLSessionActive(true)  // as the app does it: the session starts, then its output arrives
-        s.mirrorHOLTranscript(["Lead output"])
+        s.mirrorHOLNeo(NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                             budget: nil, threads: nil, agents: [], tasks: [], events: []))
+        s.mirrorHOLTranscript(["Approved session started in a disposable, no-network container."])
         var forwarded: [(String, String)] = []
         s.onForwardHOLFeedback = { transcript, annotation in
             forwarded.append((transcript, annotation))
@@ -737,7 +741,71 @@ struct ChatStoreTests {
         s.forwardHOLFeedback(annotation: "Please refine this.")
         _ = await eventually { !s.forwardingHOLFeedback }
         #expect(forwarded.count == 1)
-        #expect(forwarded[0].0.contains("Lead output") && forwarded[0].1 == "Please refine this.")
+        #expect(forwarded[0].0 == "Trinity's intake brief." && forwarded[0].1 == "Please refine this.")
+        #expect(s.trinityLatestReply == "Trinity's intake brief.")
+    }
+
+    /// Code review (2026-12-03): "Forward to Neo" sends Trinity's whole reply to her latest turn,
+    /// never a half-written one, never Aura's, and never one Neo already has.
+    @Test func forwardToNeoSendsTrinitysWholeLatestReplyOnce() async {
+        let fake = FakeTransport(chat: [
+            [.text("Plan: index books/."), .status("Reading books/"), .text("Done."), .done],
+            [.text("Aura answers this one."), .done],
+        ])
+        let s = store(fake)
+        var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                          budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        state.lead = nil
+        var forwarded: [(String, String)] = []
+        s.onForwardHOLFeedback = { transcript, annotation in forwarded.append((transcript, annotation)); return true }
+        s.setHOLSessionActive(true)
+        s.mirrorHOLNeo(state)
+        s.developer = "codex"
+        #expect(s.send("Plan the intake"))
+        await s.turnTask?.value
+        #expect(s.trinityLatestReply == "Plan: index books/.\n\nDone.")  // every part of her reply
+
+        s.forwardHOLFeedback(annotation: "Go ahead.")
+        _ = await eventually { !s.forwardingHOLFeedback }
+        s.forwardHOLFeedback(annotation: "Also check the tests.")
+        _ = await eventually { !s.forwardingHOLFeedback }
+        #expect(forwarded.map(\.0) == ["Plan: index books/.\n\nDone.", ""])  // the reply goes once
+
+        s.mirrorHOLNeo(nil)  // a shell-only moment: Aura's chat model answers, not Trinity
+        s.developer = nil
+        #expect(s.send("Hello?"))
+        await s.turnTask?.value
+        #expect(s.trinityLatestReply == nil)
+    }
+
+    @Test func forwardToNeoWaitsWhileTrinityWrites() async {
+        let fake = FakeTransport(chat: [[.text("Half a pl")]])
+        fake.hangChat = true
+        let s = store(fake)
+        s.onForwardHOLFeedback = { _, _ in true }
+        s.setHOLSessionActive(true)
+        s.mirrorHOLNeo(NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                             budget: nil, threads: nil, agents: [], tasks: [], events: []))
+        s.developer = "codex"
+        #expect(s.send("Plan it"))
+        _ = await eventually { s.isBusy }
+        #expect(!s.canForwardHOLFeedback)
+        s.stop()
+        await s.turnTask?.value
+    }
+
+    @Test func forwardToNeoFollowsANewChat() async {
+        let fake = FakeTransport(chat: [[.text("One."), .done], [.text("Two."), .done], [.text("Three."), .done]])
+        let s = store(fake)
+        s.setHOLSessionActive(true)
+        s.mirrorHOLNeo(NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                             budget: nil, threads: nil, agents: [], tasks: [], events: []))
+        s.developer = "codex"
+        for text in ["a", "b"] { #expect(s.send(text)); await s.turnTask?.value }
+        await s.newConversation()
+        #expect(s.send("c"))
+        await s.turnTask?.value
+        #expect(s.trinityLatestReply == "Three.")
     }
 
     @Test func holCapabilityEventsAreVisibleAndQueryableInTheAuditStream() {

@@ -1119,8 +1119,8 @@ struct NeoAgentBubble: View {
     }
 }
 
-/// The only ChatView affordance that can send context back to the isolated HOL Lead.  The Lead
-/// transcript remains read-only, and forwarding requires this deliberate human action.
+/// "Forward to Neo": sends Trinity's latest reply and the user's note to Neo as reviewer feedback.
+/// Nothing reaches Neo from here without this deliberate action.
 struct ReviewerFeedbackCard: View {
     let store: ChatStore
     @State private var annotation = ""
@@ -1129,14 +1129,14 @@ struct ReviewerFeedbackCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Review the HOL Lead", systemImage: "arrowshape.turn.up.right.fill")
+            Label("Forward to Neo", systemImage: "arrowshape.turn.up.right.fill")
                 .font(chat.font(0.86, weight: .semibold))
-            Text("Lead output is read-only here. Add an optional note, then explicitly forward it as untrusted Reviewer feedback.")
+            Text("Sends Trinity's latest reply and your note to Neo for review. To give him work, press Forward handoff to Neo under Trinity's handoff.")
                 .font(chat.font(0.78))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let transcript = store.holTranscript {
-                Text(transcript)
+            if let reply = store.trinityLatestReply {
+                Text(reply)
                     .font(chat.font(0.76))
                     .foregroundStyle(bubbles.auraText.opacity(0.82))
                     .lineLimit(6)
@@ -1146,7 +1146,7 @@ struct ReviewerFeedbackCard: View {
                     .background(bubbles.auraBackground.opacity(0.5), in: .rect(cornerRadius: 9))
                     .auraDepthBorder(RoundedRectangle(cornerRadius: 9), color: bubbles.auraBorder, intensity: 0.75)
             }
-            TextField("Reviewer note (optional)", text: $annotation, axis: .vertical)
+            TextField("Note for Neo (optional)", text: $annotation, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...5)
             HStack {
@@ -1157,10 +1157,11 @@ struct ReviewerFeedbackCard: View {
                 }
                 Spacer()
                 Button {
-                    store.forwardHOLFeedback(annotation: annotation)
-                    annotation = ""
+                    store.forwardHOLFeedback(annotation: annotation) { sent in
+                        if sent { annotation = "" }  // kept if it didn't go, so it needn't be retyped
+                    }
                 } label: {
-                    Label(store.forwardingHOLFeedback ? "Forwarding…" : "Forward to HOL Lead", systemImage: "paperplane.fill")
+                    Label(store.forwardingHOLFeedback ? "Forwarding…" : "Forward to Neo", systemImage: "paperplane.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!store.canForwardHOLFeedback || store.forwardingHOLFeedback)
@@ -1172,7 +1173,7 @@ struct ReviewerFeedbackCard: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Reviewer feedback card. HOL Lead output is read-only. Forwarding requires an explicit action.")
+        .accessibilityLabel("Forward to Neo card. Sends Trinity's latest reply and your note to Neo only when you press Forward.")
     }
 }
 
@@ -1215,7 +1216,7 @@ struct NeoHandoffCard: View {
                 Button {
                     store.forwardNeoHandoff(from: item)
                 } label: {
-                    Label(sent ? "Forwarded to Neo" : (store.forwardingHOLFeedback ? "Forwarding…" : "Forward to Neo"),
+                    Label(sent ? "Handoff forwarded to Neo" : (store.forwardingHOLFeedback ? "Forwarding…" : "Forward handoff to Neo"),
                           systemImage: sent ? "checkmark.circle.fill" : "paperplane.fill")
                 }
                 .buttonStyle(.borderedProminent)
