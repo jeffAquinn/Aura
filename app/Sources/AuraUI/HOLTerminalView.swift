@@ -183,6 +183,8 @@ public struct HOLTerminalView: View {
         .background(Color.black.opacity(0.82))
         .tint(MatrixTerminalTheme.green)
         .foregroundStyle(MatrixTerminalTheme.whiteGreen)
+        .textFieldStyle(MatrixTerminalTextFieldStyle())
+        .buttonStyle(MatrixTerminalButtonStyle())
     }
 
     /// Aura_Vault/Aura's Neo Protocol history and the user's own GitHub repository. Pushing sends
@@ -223,7 +225,7 @@ public struct HOLTerminalView: View {
                     Link("Create a repository on GitHub", destination: URL(string: "https://github.com/new")!)
                         .font(.caption2)
                     HStack {
-                        TextField("https://github.com/you/aura-vault", text: $githubURL).textFieldStyle(.roundedBorder)
+                        TextField("https://github.com/you/aura-vault", text: $githubURL)
                         Button("Connect") {
                             Task { if await store.connectGitHub(githubURL) { githubURL = "" } }
                         }
@@ -255,7 +257,7 @@ public struct HOLTerminalView: View {
         if let refusal = store.shipRefusal, refusal.target == target {
             VStack(alignment: .leading, spacing: 6) {
                 Text(refusal.reason).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                TextField("Reason to ship these files unreviewed", text: $shipReason).textFieldStyle(.roundedBorder)
+                TextField("Reason to ship these files unreviewed", text: $shipReason)
                 HStack {
                     Button("Ship unreviewed") {
                         let reason = shipReason
@@ -421,7 +423,7 @@ public struct HOLTerminalView: View {
                     } label: {
                         Label("Return to Aura", systemImage: "arrow.uturn.backward.circle.fill")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(MatrixTerminalButtonStyle())
                     .help("Ends the session: the container and its skills are removed, Belief returns to Low, computer use ends, and ChatView is Aura again. Changes you haven't decided are kept.")
                     .disabled(store.busy)
                 } else if store.launchDecision == .declined {
@@ -430,7 +432,7 @@ public struct HOLTerminalView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Button("Launch Neo Session") { showNeoLaunchPrompt = true }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(MatrixTerminalButtonStyle())
                         .accessibilityHint("Shows the Docker requirement before starting the Neo session.")
                         .disabled(store.busy || store.coherence != .complete || choices.launchBlocker != nil || session == nil)
                 }
@@ -456,10 +458,13 @@ public struct HOLTerminalView: View {
     /// Stage A: the goal, Aura's proposal, and the user's edits before Confirm.
     private var goalEditor: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("Describe what you want Neo to do", text: Binding(get: { store.goal }, set: { store.goal = $0 }),
+            TextField(
+                "Describe what you want Neo to do",
+                text: Binding(get: { store.goal }, set: { store.goal = $0 }),
                       axis: .vertical)
                 .lineLimit(2...6)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(MatrixTerminalTextFieldStyle())
+                .font(.caption)
                 .accessibilityLabel("Your goal for the Neo session")
             HStack {
                 Menu("Start from a workflow") {
@@ -499,7 +504,7 @@ public struct HOLTerminalView: View {
             .help("The kind of work. It sets the suggested skills; your ticks below decide.")
             Text("Tasks, one per line").font(.caption.weight(.semibold))
             TextField("Tasks", text: $tasksDraft, axis: .vertical)
-                .lineLimit(2...6).textFieldStyle(.roundedBorder).font(.caption)
+                .lineLimit(2...6).textFieldStyle(MatrixTerminalTextFieldStyle()).font(.caption)
                 .onChange(of: tasksDraft) { _, text in store.setBlueprintTasks(text) }
                 .onAppear { tasksDraft = blueprint.tasks.joined(separator: "\n") }
                 .onChange(of: store.proposingBlueprint) { _, proposing in  // a new proposal: its tasks
@@ -535,7 +540,7 @@ public struct HOLTerminalView: View {
                 }
             }
             Button(store.blueprintConfirmed ? "Blueprint confirmed" : "Confirm blueprint") { store.confirmBlueprint() }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(MatrixTerminalButtonStyle())
                 .disabled(store.blueprintConfirmed)
                 .help("Only the skills ticked here are installed for Neo and his crew.")
         }
@@ -612,7 +617,6 @@ public struct HOLTerminalView: View {
         Group {
             VStack(alignment: .leading, spacing: 8) {
                 TextField("URL, repo, library, or dependency", text: $neoSource)
-                    .textFieldStyle(.roundedBorder)
                     .onSubmit { stageNeoSource() }
                 HStack {
                     Button("Stage source") { stageNeoSource() }
@@ -798,6 +802,7 @@ public struct HOLTerminalView: View {
             }
         }
         .background(Color.black)
+        .buttonStyle(MatrixTerminalButtonStyle())
         .safeAreaInset(edge: .bottom) { commandBar }
     }
 
@@ -856,7 +861,7 @@ public struct HOLTerminalView: View {
         HStack(spacing: 10) {
             Text(store.activeEngine == nil ? "$ " : "› ").font(.system(.body, design: .monospaced)).foregroundStyle(.green)
             TextField(store.activeEngine == nil ? "Enter a command for the Vault container" : "Message the selected assistant", text: $command)
-                .textFieldStyle(.plain)
+                .textFieldStyle(MatrixTerminalTextFieldStyle())
                 .font(.system(.body, design: .monospaced))
                 .onSubmit { send() }
                 .disabled(store.terminal?.running != true || store.hasUndecidedChanges || store.busy)
@@ -867,6 +872,7 @@ public struct HOLTerminalView: View {
         .background(Color.black.opacity(0.94))
         .overlay(alignment: .top) { Rectangle().fill(MatrixTerminalTheme.green.opacity(0.65)).frame(height: 1) }
         .tint(MatrixTerminalTheme.green)
+        .buttonStyle(MatrixTerminalButtonStyle())
     }
 
     private var reviewerFeedback: some View {

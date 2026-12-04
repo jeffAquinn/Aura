@@ -16,6 +16,41 @@ public enum MatrixTerminalTheme {
     /// User-facing transparency for the mirrored ChatView bubbles in the HOL window.
     public static let chatBubbleTransparency = 0.70
     public static let chatBubbleOpacity = 1 - chatBubbleTransparency
+    /// HOL inputs use the terminal green at 90% transparency (10% fill opacity).
+    public static let inputFillOpacity = 0.10
+}
+
+/// The shared text-input treatment for the HOL Terminal. Keeping this as a style makes
+/// multi-line fields and the command bar use the same visible green surface.
+public struct MatrixTerminalTextFieldStyle: TextFieldStyle {
+    public init() {}
+
+    public func _body(configuration: TextField<Self._Label>) -> some View {
+        configuration
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(MatrixTerminalTheme.green.opacity(MatrixTerminalTheme.inputFillOpacity), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(MatrixTerminalTheme.green.opacity(0.45), lineWidth: 1))
+            .foregroundStyle(MatrixTerminalTheme.whiteGreen)
+    }
+}
+
+/// The shared green, 90%-transparent button treatment for HOL input actions.
+public struct MatrixTerminalButtonStyle: ButtonStyle {
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .foregroundStyle(MatrixTerminalTheme.whiteGreen)
+            .background(
+                MatrixTerminalTheme.green.opacity(configuration.isPressed ? 0.18 : MatrixTerminalTheme.inputFillOpacity),
+                in: RoundedRectangle(cornerRadius: 5)
+            )
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(MatrixTerminalTheme.green.opacity(0.52), lineWidth: 1))
+            .opacity(configuration.isPressed ? 0.82 : 1)
+    }
 }
 
 /// A low-contrast, deterministic code rain texture inspired by the 1999 Matrix terminal.
