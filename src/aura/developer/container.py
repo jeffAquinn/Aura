@@ -37,6 +37,21 @@ USER 1000
 WORKDIR /work
 """
 NETWORK, PROXY = "aura-dev", "aura-dev-egress"
+# Each Developer run gets its own egress allowlist (Neo and Trinity run at the same time): a name and
+# an address of its own, taken from the top of the network's /24, away from Docker's own addresses,
+# which it hands out from the bottom. Process-wide, so every DevContainer shares the one record; a
+# proxy another Aura process runs is skipped, never removed. This keeps runs from replacing each
+# other's allowlist; it doesn't isolate them (all proxies share the internal network).
+PROXY_SLOTS = 32
+_proxy_lock = threading.Lock()
+_proxy_slots: set[int] = set()
+
+
+@dataclass(frozen=True)
+class EgressProxy:
+    name: str
+    ip: str
+    slot: int
 CHECK_TIMEOUT = 300.0  # seconds for one run of an agreed check (W4a)
 CHECK_OUTPUT = 4_000  # characters of a check's output kept: the end, where failures are reported
 SUBNETS = ("172.30.99.0/24", "172.31.199.0/24", "10.213.47.0/24", "192.168.213.0/24")  # first free one
@@ -187,27 +202,31 @@ class DevContainer:
             return outcome
         name = f"aura-dev-{uuid.uuid4().hex[:8]}"
         engine.prepare(run_dir)
-        limits = container_limits(self.argv(docker, name, engine, workspace, run_dir, [], workspace_read_only,
-                                            extra_read_only_mount))
         started: float | None = None  # set once the container is really about to run
+        proxy: EgressProxy | None = None
         ended = False  # the run returned an outcome (or a known failure), rather than raising
         try:
-            self._start_proxy(docker, engine.hosts)
+            proxy = self._start_proxy(docker, engine.hosts)
+            limits = container_limits(self.argv(docker, name, engine, workspace, run_dir, [], workspace_read_only,
+                                                extra_read_only_mount, proxy_ip=proxy.ip))
             self.audit.record("container_started", container=name, kind="developer", engine=engine.name,
                               allowed_hosts=list(engine.hosts),
                               workspace="read-only" if workspace_read_only else "read-write", **limits)  # fmt: skip
             started = time.monotonic()
             outcome = self._run_engine(docker, name, engine, workspace, run_dir, prompt, budget_usd,
                                        timeout, on_event, stop, workspace_read_only,
-                                       extra_read_only_mount)  # fmt: skip
+                                       extra_read_only_mount, proxy_ip=proxy.ip)  # fmt: skip
             ended = True
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             outcome.error = str(e)
             ended = True
         finally:
             try:
-                subprocess.run([docker, "rm", "-f", name], capture_output=True)
-                outcome.egress = self._stop_proxy(docker)
+                try:
+                    subprocess.run([docker, "rm", "-f", name], capture_output=True)
+                finally:
+                    if proxy is not None:  # its address is freed whatever the removal did
+                        outcome.egress = self._stop_proxy(docker, proxy)
                 engine.finish(run_dir)
             finally:
                 # Every container that started ends in the log, even when an error escapes.
@@ -222,10 +241,37 @@ class DevContainer:
                           stopped=outcome.stopped, egress_denied=denied[:20])  # fmt: skip
         return outcome
 
-    def _start_proxy(self, docker: str, hosts: tuple[str, ...]) -> None:
-        subprocess.run([docker, "rm", "-f", PROXY], capture_output=True)
+    def _start_proxy(self, docker: str, hosts: tuple[str, ...]) -> EgressProxy:
+        """Start this run's own allowlist. Another run's is never replaced or removed."""
+        with _proxy_lock:
+            slot = None
+            for n in range(PROXY_SLOTS):
+                if n in _proxy_slots or self._proxy_running(docker, f"{PROXY}-{n}"):
+                    continue
+                slot = n
+                break
+            if slot is None:
+                raise SandboxUnavailable("too many Developer runs at once; wait for one to finish")
+            _proxy_slots.add(slot)
+        proxy = EgressProxy(f"{PROXY}-{slot}", f"{self.proxy_ip.rsplit('.', 1)[0]}.{250 - slot}", slot)
+        try:
+            self._launch_proxy(docker, proxy, hosts)
+        except BaseException:
+            self._stop_proxy(docker, proxy)
+            raise
+        return proxy
+
+    @staticmethod
+    def _proxy_running(docker: str, name: str) -> bool:
+        """Whether a proxy of that name is running (another Aura process's run): never take it over."""
+        state = subprocess.run([docker, "inspect", "-f", "{{.State.Running}}", name], capture_output=True, text=True,
+                               check=False)
+        return state.stdout.strip() == "true"
+
+    def _launch_proxy(self, docker: str, proxy: EgressProxy, hosts: tuple[str, ...]) -> None:
+        subprocess.run([docker, "rm", "-f", proxy.name], capture_output=True)  # a crashed run's leftover
         started = subprocess.run(
-            [docker, "run", "-d", "--name", PROXY, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            [docker, "run", "-d", "--name", proxy.name, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
              "--memory", "128m", "--pids-limit", "128", "--read-only",
              "-e", f"ALLOW_HOSTS={','.join(hosts)}", "-v", f"{EGRESS}:/egress.py:ro",
              DEFAULT_IMAGE, "python", "/egress.py"],
@@ -233,20 +279,26 @@ class DevContainer:
         )  # fmt: skip
         if started.returncode != 0:
             raise SandboxUnavailable(f"couldn't start the egress allowlist: {started.stderr[-300:]}")
-        joined = subprocess.run([docker, "network", "connect", "--ip", self.proxy_ip, NETWORK, PROXY],
+        joined = subprocess.run([docker, "network", "connect", "--ip", proxy.ip, NETWORK, proxy.name],
                                 capture_output=True, text=True)  # fmt: skip
         if joined.returncode != 0:
             raise SandboxUnavailable(f"couldn't connect the egress allowlist: {joined.stderr[-300:]}")
         for _ in range(50):
-            logs = subprocess.run([docker, "logs", PROXY], capture_output=True, text=True).stdout
+            logs = subprocess.run([docker, "logs", proxy.name], capture_output=True, text=True).stdout
             if "READY" in logs:
                 return
             time.sleep(0.1)
         raise SandboxUnavailable("the egress allowlist didn't start")
 
-    def _stop_proxy(self, docker: str) -> list[str]:
-        logs = subprocess.run([docker, "logs", PROXY], capture_output=True, text=True).stdout
-        subprocess.run([docker, "rm", "-f", PROXY], capture_output=True)
+    def _stop_proxy(self, docker: str, proxy: EgressProxy) -> list[str]:
+        """This run's allowlist log, then remove it and free its address."""
+        logs = ""
+        try:
+            logs = subprocess.run([docker, "logs", proxy.name], capture_output=True, text=True).stdout
+            subprocess.run([docker, "rm", "-f", proxy.name], capture_output=True)
+        finally:
+            with _proxy_lock:
+                _proxy_slots.discard(proxy.slot)
         return [line for line in logs.splitlines() if line.startswith(("ALLOW", "DENY"))]
 
     def run_check(self, workspace: Path, command: str, timeout: float, stop: threading.Event) -> CheckOutcome:
@@ -271,13 +323,16 @@ class DevContainer:
 
     def argv(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path,
              command: list[str], workspace_read_only: bool = False,
-             extra_read_only_mount: tuple[Path, str] | None = None) -> list[str]:  # fmt: skip
-        """The isolated `docker run` for an engine (the leak test runs plain commands in it too)."""
+             extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "") -> list[str]:  # fmt: skip
+        """The isolated `docker run` for an engine (the leak test runs plain commands in it too).
+        `proxy_ip` is this run's own allowlist; without one the vendor hosts reach nothing."""
+        if engine.hosts and not proxy_ip:
+            raise SandboxUnavailable("a Developer run needs its own egress allowlist")
         intake_mount = [] if extra_read_only_mount is None else [
             "-v", f"{extra_read_only_mount[0]}:{extra_read_only_mount[1]}:ro"
         ]
         return [docker, "run", "--rm", "--name", name, "--network", NETWORK,
-                *[a for h in engine.hosts for a in ("--add-host", f"{h}:{self.proxy_ip}")],
+                *[a for h in engine.hosts for a in ("--add-host", f"{h}:{proxy_ip}")],
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--memory", "4g", "--cpus", "4", "--pids-limit", "512",
                 "--read-only", "--tmpfs", "/tmp:rw,size=512m", "--tmpfs", "/home/node:rw,size=512m,uid=1000,gid=1000",
@@ -290,10 +345,10 @@ class DevContainer:
     def _run_engine(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path, prompt: str,
                     budget_usd: float, timeout: float, on_event: Callable[[EngineEvent], None],
                     stop: threading.Event, workspace_read_only: bool = False,
-                    extra_read_only_mount: tuple[Path, str] | None = None) -> RunOutcome:  # fmt: skip
+                    extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "") -> RunOutcome:  # fmt: skip
         outcome = RunOutcome()
         argv = self.argv(docker, name, engine, workspace, run_dir, engine.command(prompt, budget_usd),
-                         workspace_read_only, extra_read_only_mount)
+                         workspace_read_only, extra_read_only_mount, proxy_ip=proxy_ip)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", ""),
                **engine.env_values(self.secrets)}  # fmt: skip
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)

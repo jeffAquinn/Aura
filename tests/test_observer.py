@@ -138,7 +138,7 @@ def test_a_sandbox_run_with_docker_down_says_no_container_ran(tmp_path, monkeypa
     assert audit.entries()[-1]["event"] == "container_finished" and audit.entries()[-1]["never_started"] is True
 
 
-def _developer(tmp_path, monkeypatch, run_engine, start_proxy=lambda docker, hosts: None):
+def _developer(tmp_path, monkeypatch, run_engine, start_proxy=None):
     """Offline: Docker, the egress proxy and the engine itself are stood in for; the records are real."""
     import subprocess
     import threading
@@ -152,8 +152,8 @@ def _developer(tmp_path, monkeypatch, run_engine, start_proxy=lambda docker, hos
     audit = AuditLog(tmp_path / "audit.jsonl")
     box = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
     monkeypatch.setattr(box, "ensure", lambda status: "docker")
-    monkeypatch.setattr(box, "_start_proxy", start_proxy)
-    monkeypatch.setattr(box, "_stop_proxy", lambda docker: [])
+    monkeypatch.setattr(box, "_start_proxy", start_proxy or (lambda docker, hosts: dc.EgressProxy("p", "10.0.0.250", 0)))
+    monkeypatch.setattr(box, "_stop_proxy", lambda docker, proxy: [])
     monkeypatch.setattr(box, "_run_engine", run_engine)
     monkeypatch.setattr(dc.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
     (tmp_path / "work").mkdir()
@@ -170,7 +170,7 @@ def test_a_developer_run_records_its_container(tmp_path, monkeypatch):
     from aura.developer import container as dc
     from aura.developer.container import RunOutcome
 
-    run, audit = _developer(tmp_path, monkeypatch, lambda *a: RunOutcome(exit_code=0))
+    run, audit = _developer(tmp_path, monkeypatch, lambda *a, **k: RunOutcome(exit_code=0))
     run()
     started, finished = [e for e in audit.entries() if e["event"].startswith("container_")]
     assert started["kind"] == "developer" and started["engine"] == "claude"
@@ -194,7 +194,7 @@ def test_a_developer_container_whose_proxy_never_started_is_not_recorded(tmp_pat
 def test_a_developer_container_that_raises_still_ends_in_the_log(tmp_path, monkeypatch):
     import pytest
 
-    def broken(*a):
+    def broken(*a, **k):
         raise ValueError("unparseable engine output")
 
     run, audit = _developer(tmp_path, monkeypatch, broken)

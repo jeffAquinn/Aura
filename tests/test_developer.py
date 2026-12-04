@@ -747,13 +747,14 @@ def test_live_the_developer_container_cannot_see_this_mac_or_reach_the_internet(
     work = tmp_path / "work"
     work.mkdir()
     (tmp_path / "codex").mkdir()
-    container._start_proxy(docker, engine.hosts)
+    proxy = container._start_proxy(docker, engine.hosts)
     try:
         script = PROBE.format(canary=canary, vendor=engine.hosts[0])
-        argv = container.argv(docker, f"aura-dev-probe-{uuid.uuid4().hex[:6]}", engine, work, tmp_path, ["sh", "-c", script])
+        argv = container.argv(docker, f"aura-dev-probe-{uuid.uuid4().hex[:6]}", engine, work, tmp_path, ["sh", "-c", script],
+                              proxy_ip=proxy.ip)
         out = subprocess.run(argv, capture_output=True, text=True, timeout=180, env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]})
     finally:
-        egress = container._stop_proxy(docker)
+        egress = container._stop_proxy(docker, proxy)
         canary.unlink(missing_ok=True)
     text = out.stdout + out.stderr
     print("\n" + text, "\negress:", egress)
@@ -796,3 +797,102 @@ def test_claude_code_stream_separates_delegations_reports_and_subagent_steps():
     assert [(e.kind, e.agent, e.tool_id, e.text) for e in delegate] == [("delegate", "agent-smith", "toolu_1", "Review the diff")]
     assert [(e.kind, e.tool_id) for e in inner] == [("status", "toolu_1"), ("message", "toolu_1")]
     assert [(e.kind, e.tool_id, e.text) for e in report] == [("report", "toolu_1", "VERDICT: PASS")]
+
+
+def test_concurrent_developer_runs_each_get_their_own_egress_allowlist(tmp_path, monkeypatch):
+    """Live run (2026-12-03): Neo (Claude Code) and Trinity (Codex) run at the same time. One shared
+    allowlist meant Neo's start replaced Trinity's (her chatgpt.com calls were DENIED and she hung),
+    and Neo's end removed the proxy Trinity used."""
+    import subprocess
+
+    from aura.audit import AuditLog
+    from aura.developer import container as dc
+    from aura.developer.container import DevContainer
+    from aura.tools.sandbox import Sandbox
+
+    calls: list[list[str]] = []
+
+    def run(args, **kw):
+        calls.append(list(args))
+        out = "READY\n" if args[1] == "logs" else ""
+        return subprocess.CompletedProcess(args, 0, out, "")
+
+    monkeypatch.setattr(dc.subprocess, "run", run)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    box = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
+    box.proxy_ip = "172.30.99.2"
+    neo = box._start_proxy("docker", ClaudeCode.hosts)
+    started_neo = len(calls)
+    trinity = box._start_proxy("docker", Codex.hosts)
+    assert neo.name != trinity.name and neo.ip != trinity.ip
+    assert ["docker", "rm", "-f", neo.name] not in calls[started_neo:]  # Trinity's start left Neo's alone
+    runs = [c for c in calls if c[1] == "run"]
+    assert f"ALLOW_HOSTS={','.join(ClaudeCode.hosts)}" in runs[0] and f"ALLOW_HOSTS={','.join(Codex.hosts)}" in runs[1]
+    assert ["docker", "network", "connect", "--ip", trinity.ip, "aura-dev", trinity.name] in calls
+
+    argv = box.argv("docker", "aura-dev-x", Codex(), tmp_path, tmp_path, ["true"], proxy_ip=trinity.ip)
+    assert all(f"{host}:{trinity.ip}" in argv for host in Codex.hosts)
+
+    before_stop = len(calls)
+    box._stop_proxy("docker", neo)
+    assert ["docker", "rm", "-f", trinity.name] not in calls[before_stop:]  # Neo's end left Trinity's up
+    again = box._start_proxy("docker", ClaudeCode.hosts)  # a freed address is reused, never a live one
+    assert again.ip != trinity.ip
+    box._stop_proxy("docker", trinity)
+    box._stop_proxy("docker", again)
+
+
+def test_a_proxy_another_aura_process_runs_is_never_removed(tmp_path, monkeypatch):
+    """Code review: the slot record is per process, so a second Aura process (the CLI) must skip a
+    proxy that is already running rather than force-remove it."""
+    import subprocess
+
+    from aura.audit import AuditLog
+    from aura.developer import container as dc
+    from aura.developer.container import DevContainer
+    from aura.tools.sandbox import Sandbox
+
+    calls: list[list[str]] = []
+
+    def run(args, **kw):
+        calls.append(list(args))
+        if args[1] == "inspect":
+            return subprocess.CompletedProcess(args, 0, "true\n" if args[-1] == "aura-dev-egress-0" else "", "")
+        return subprocess.CompletedProcess(args, 0, "READY\n" if args[1] == "logs" else "", "")
+
+    monkeypatch.setattr(dc.subprocess, "run", run)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    box = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
+    box.proxy_ip = "172.30.99.2"
+    proxy = box._start_proxy("docker", Codex.hosts)
+    assert proxy.name == "aura-dev-egress-1"
+    assert ["docker", "rm", "-f", "aura-dev-egress-0"] not in calls
+    box._stop_proxy("docker", proxy)
+    assert 0 not in dc._proxy_slots and 1 not in dc._proxy_slots
+
+
+def test_a_run_always_frees_its_proxy_slot(tmp_path, monkeypatch):
+    """Code review: if removing the engine container raises, the run's proxy is still stopped."""
+    import subprocess
+    import threading
+
+    from aura.audit import AuditLog
+    from aura.developer import container as dc
+    from aura.developer.container import DevContainer
+    from aura.tools.sandbox import Sandbox
+
+    def run(args, **kw):
+        if args[1:3] == ["rm", "-f"] and args[3].startswith("aura-dev-") and "egress" not in args[3]:
+            raise OSError("docker went away")
+        return subprocess.CompletedProcess(args, 0, "READY\n" if args[1] == "logs" else "", "")
+
+    monkeypatch.setattr(dc.subprocess, "run", run)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    box = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
+    box.proxy_ip = "172.30.99.2"
+    monkeypatch.setattr(box, "ensure", lambda status: "docker")
+    monkeypatch.setattr(box, "_run_engine", lambda *a, **k: RunOutcome(exit_code=0))
+    (tmp_path / "work").mkdir()
+    with pytest.raises(OSError):
+        box.run(Codex(), tmp_path / "work", tmp_path, "x", 1.0, 60, lambda e: None, threading.Event())
+    assert not dc._proxy_slots
