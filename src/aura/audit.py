@@ -41,7 +41,7 @@ KINDS = (("containers", ("container_", "sandbox_", "docker_", "developer_image_"
          ("vault", ("vault_",)), ("connections", ("connection_", "secret_", "slack_", "developer_connection")),
          ("actions", ("approval", "code_run", "skill_", "agent_", "build_", "developer_run", "hol_", "continuous_",
                          "persona_", "voice_", "capabilities_", "local_model_", "local_provider_", "context_budget_", "model_advice_", "plan_",
-                         "verification_",
+                         "verification_", "correction_", "ledger_",
                       "conversation_tainted")))  # fmt: skip
 
 
@@ -57,6 +57,11 @@ def acting_as(actor: str) -> Iterator[None]:
         yield
     finally:
         _ACTOR.reset(token)
+
+
+def current_actor() -> str:
+    """Who is acting now (B5): what an entry recorded here would say."""
+    return _ACTOR.get()
 
 
 def attributed_to(actor: str) -> Callable[[Callable[..., T]], Callable[..., T]]:

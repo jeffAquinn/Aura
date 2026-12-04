@@ -11,6 +11,7 @@ exits when stdin closes, i.e. when the app quits or crashes. Manual runs: set AU
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -970,6 +971,21 @@ async def _close(events: Iterator[Event], pending: asyncio.Future | None, actor:
 # ── the API ─────────────────────────────────────────────────────────────────────────────────
 
 
+class CorrectionIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1_000)
+    scope: str = Field("all", min_length=1, max_length=60)  # all, aura, neo, or one agent's name
+    fence: str | None = Field(None, max_length=300)  # a path pattern no agent in scope may change
+    changes: list[str] = Field(default_factory=list, max_length=50)  # the change records it came from
+
+
+class CorrectionUpdateIn(BaseModel):
+    text: str | None = Field(None, min_length=1, max_length=1_000)
+    scope: str | None = Field(None, min_length=1, max_length=60)
+    fence: str | None = Field(None, max_length=300)
+    clear_fence: bool = False
+    retired: bool | None = None
+
+
 class UndoIn(BaseModel):
     confirm_sha256: str | None = Field(None, max_length=64)  # the newer state the user saw and accepted
 
@@ -1847,6 +1863,48 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return change_problem(error)
         commit_in_project(record, "edit")
         return JSONResponse({"output": output})
+
+    # ── Corrections (Trust Ledger B3, T7): only the user creates, edits or retires one. Neo's header
+    # is refused by the Guard and agents have no token; corrections are part of the core. ──
+
+    def correction_view(c: Any, counts: dict[str, int]) -> dict:
+        return {**dataclasses.asdict(c), "held": counts.get(c.id, 0)}
+
+    def held_counts() -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for e in aura.toolbox.audit.scan():
+            if e.get("event") == "correction_held":
+                counts[str(e.get("correction"))] = counts.get(str(e.get("correction")), 0) + 1
+        return counts
+
+    @app.get("/v1/corrections")
+    def corrections_list() -> dict:
+        counts = held_counts()
+        return {"corrections": [correction_view(c, counts) for c in aura.toolbox.vault.corrections.all()]}
+
+    @app.post("/v1/corrections")
+    def correction_add(body: CorrectionIn) -> Response:
+        try:
+            made = aura.toolbox.vault.corrections.add(body.text, body.scope, body.fence, body.changes)
+        except ValueError as error:
+            return _error(422, str(error))
+        aura.toolbox.audit.record("correction_added", correction=made.id, scope=made.scope, fence=made.fence,
+                                  changes=made.changes)
+        return JSONResponse({"correction": correction_view(made, {})})
+
+    @app.post("/v1/corrections/{correction_id}")
+    def correction_update(correction_id: str, body: CorrectionUpdateIn) -> Response:
+        try:
+            changed = aura.toolbox.vault.corrections.update(
+                correction_id, text=body.text, scope=body.scope, fence=body.fence, clear_fence=body.clear_fence,
+                retired=body.retired)
+        except KeyError:
+            return _error(404, "There is no correction with that id.")
+        except ValueError as error:
+            return _error(422, str(error))
+        aura.toolbox.audit.record("correction_retired" if changed.retired else "correction_updated",
+                                  correction=changed.id, scope=changed.scope, fence=changed.fence)
+        return JSONResponse({"correction": correction_view(changed, held_counts())})
 
     @app.get("/v1/activity/integrity")
     def activity_integrity() -> dict:

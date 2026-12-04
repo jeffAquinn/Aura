@@ -22,7 +22,9 @@ from langchain_core.tools import BaseTool, tool
 from aura.capabilities import GENERATED_MARK, RENDERED
 
 from aura.audit import AuditLog
+from aura.audit import current_actor
 from aura.changes import ChangeStore
+from aura.corrections import CorrectionStore
 
 READ_LIMIT = 24_000  # chars one read_file call returns (~6k tokens; the offset reads on)
 LIST_LIMIT = 1_000  # entries returned by list_vault
@@ -254,6 +256,8 @@ class Vault:
     def __init__(self, root: Path, audit: AuditLog):
         # The change store (Trust Ledger B1): set by the Toolbox. Each write keeps the earlier content.
         self.changes: ChangeStore | None = None
+        # The user's corrections (Trust Ledger B3): their fences refuse an agent's write. Set by the Toolbox.
+        self.corrections: CorrectionStore | None = None
         self.root = root.expanduser().resolve()
         self.audit = audit
 
@@ -594,6 +598,19 @@ class Vault:
             lines.append(f"[search stopped after {KNOWLEDGE_FILE_LIMIT} text sources]")
         return "\n".join(lines)
 
+    def fence_problem(self, rel: str, actor: str | None = None) -> str | None:
+        """Why the user's corrections refuse this agent's write to `rel` (recorded as `correction_held`),
+        or None. The user is never fenced."""
+        actor = actor or current_actor()
+        if self.corrections is None or (held := self.corrections.fence_for(actor, rel)) is None:
+            return None
+        self.audit.record("correction_held", correction=held.id, path=rel, how="fence", actor=actor)
+        return f"the user's correction {held.id} fences '{held.fence}' ({held.text})"
+
+    def _fence(self, target: Path, change: dict | None = None) -> None:
+        if why := self.fence_problem(self.rel(target).rstrip("/"), (change or {}).get("actor")):
+            raise VaultError(f"Refused: {why}.")
+
     def write(self, path: str, content: str, overwrite: bool = False) -> str:
         return self.write_atomic(path, content, overwrite)
 
@@ -611,6 +628,8 @@ class Vault:
         f = self.resolve(path) if _generated else self.writable(path)  # _generated: write_generated only
         if f == self.root or f.is_dir():
             return f"'{path}' is a folder; give a file path."
+        if not _generated:
+            self._fence(f, change)
         with self._write_lock():
             existed = f.exists()
             earlier: bytes | None = None
@@ -687,6 +706,7 @@ class Vault:
         d = self.writable(path)
         if d.exists():
             return f"'{self.rel(d)}' already exists."
+        self._fence(d)
         d.mkdir(parents=True)
         self.audit.record("folder_created", path=self.rel(d))
         return f"Created folder '{self.rel(d)}'."
@@ -787,6 +807,8 @@ class Vault:
         if candidate.is_symlink() and candidate.name != "..":
             # Remove the link itself, never what it points to (which may be outside the vault).
             link = self._check_inside(candidate.parent.resolve() / candidate.name, path)
+            if why := self.fence_problem(link.relative_to(self.root).as_posix(), (change or {}).get("actor")):
+                raise VaultError(f"Refused: {why}.")
             link.unlink()
             self.audit.record("deleted", path=link.relative_to(self.root).as_posix(), kind="symlink")
             return f"Deleted link '{link.relative_to(self.root).as_posix()}'."
@@ -795,6 +817,7 @@ class Vault:
             raise VaultError("Refusing to delete the vault itself.")
         if not target.exists():
             return f"'{path}' does not exist."
+        self._fence(target, change)
         rel = self.rel(target)
         if target.is_dir():
             if any(target.iterdir()):

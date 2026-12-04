@@ -42,6 +42,12 @@ def belief_text(level: str) -> str:
     return BELIEF_TEXT + ("\n" + THE_ONE_TEXT if level == "the_one" else "")
 
 
-def with_code(prompt: str) -> str:
-    """A prompt with the moral code after it, for an agent that doesn't get the whole constitution."""
-    return prompt.rstrip() + "\n\n" + MORAL_CODE
+def with_code(prompt: str, agent: str | None = None) -> str:
+    """A prompt with the moral code after it, for an agent that doesn't get the whole constitution, and
+    then the user's corrections for `agent`, if any (Trust Ledger B3)."""
+    from aura.corrections import (
+        section,  # corrections → developer.computer; keep this module light
+    )
+
+    corrections = section(agent) if agent else ""
+    return prompt.rstrip() + "\n\n" + MORAL_CODE + ("\n\n" + corrections if corrections else "")

@@ -264,7 +264,8 @@ def prompt(task: str, folder: str = ".") -> str:
         "product decisions, verify behavior with the repository's checks, and record evidence and risks for "
         "non-trivial changes. This workflow does not authorize any access outside this workspace.\n\n"
         "When you're done, reply with a short summary of what you changed, the checks you ran, and any remaining "
-        "risks or unanswered questions."
+        "risks or unanswered questions.",
+        agent="aura",  # the Developer works for Aura: her corrections apply (Trust Ledger B3)
     )
 
 
@@ -354,6 +355,8 @@ def _apply_one(vault: Vault, work: Path, c: Change, context: dict[str, Any] | No
     target = vault.writable(c.path)  # generated files (Capabilities.md) are never changed
     if target == vault.root:
         raise VaultError("that is the vault itself")
+    if why := vault.fence_problem(c.path, (context or {}).get("actor")):  # the user's corrections (B3)
+        return f"Not applied: {c.headline()}: {why}"
     if c.kind in ("create", "modify"):
         src = work / c.source
         if src.is_symlink() or not src.is_file():

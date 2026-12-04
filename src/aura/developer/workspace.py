@@ -173,7 +173,8 @@ def first_prompt(name: str, improve: bool) -> str:
         "Read SPEC.md and SKILL_FORMAT.md first, and use example/ as a model. Write only inside "
         "skill/ (skill.toml, skill.py, test_skill.py). Follow SKILL_FORMAT.md exactly: the Security "
         "Governor rejects anything else. Run `python3 run_tests.py` to check your work. Do not try to "
-        "use the network or look outside this workspace. When done, reply with a short summary."
+        "use the network or look outside this workspace. When done, reply with a short summary.",
+        agent="aura",
     )
 
 
@@ -183,7 +184,8 @@ def repair_prompt(name: str, round_no: int, findings: list[str]) -> str:
         f"The Security Governor rejected round {round_no} of the '{name}' skill in skill/. Its findings:\n"
         f"{listed}\n\n"
         "Fix every finding by editing the files in skill/ (SPEC.md and SKILL_FORMAT.md still apply). "
-        "Run `python3 run_tests.py`, then reply with a short summary of what you changed."
+        "Run `python3 run_tests.py`, then reply with a short summary of what you changed.",
+        agent="aura",
     )
 
 

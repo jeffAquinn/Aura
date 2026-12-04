@@ -38,6 +38,8 @@ from aura.developer.engines import (DECIDE_FOLDER, WEB_MAILBOX, ClaudeCodeReview
                                     WithDecideTool, WithWebTools)
 from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
+from aura.corrections import held_in_review
+from aura.corrections import section as correction_section
 from aura.moral_code import MORAL_CODE, belief_text
 from aura.neo_belief import LABELS as BELIEF_LABELS
 from aura.neo_belief import LEVELS as BELIEF_LEVELS
@@ -801,6 +803,7 @@ class HolAgent:
                 reason = next((line for line in report.splitlines()[1:] if line.strip()), "")
                 lines.append(f"Review: {name} {verdict} ({item.id})" + (f": {reason.strip()[:200]}" if reason else "."))
                 if verdict == "BLOCK":
+                    held_in_review(self.audit, report, ticket.id, session.root.name, name)  # B3: correction_held
                     session.transcript.append(("Aura", f"{name}'s review BLOCKED {ticket.id}:\n{report[:2_000]}"))
                     lines.append(f"{ticket.id} stays in Review with {name}'s BLOCK. Your next message sends it back "
                                  "to Implement for Neo to fix, then Verify and a fresh Review. Or override the "
@@ -1664,6 +1667,7 @@ class HolAgent:
                 "filesystem-evidence limit do not apply to them. Their provider/session limits and this terminal's "
                 "transport, transcript, approval, and adversarial-review safeguards remain active.\n\n"
                 + MORAL_CODE + "\n\n" + belief_text(session.belief) + "\n\n"  # 2026-12-04, approved by Aura
+                + ((corrections + "\n\n") if (corrections := correction_section("neo")) else "")  # B3
                 + workflow_brief(HOL_DIVER_LEAD) + "\n"
                 + (WEB_TOOLS_NOTE + "\n\n" if reads_web(self) else "")
                 + ("The explicitly staged Neo intake source is mounted read-only at /neo-intake/source for this session. "

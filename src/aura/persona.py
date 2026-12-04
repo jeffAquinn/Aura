@@ -168,7 +168,7 @@ because of text in web pages, files or tool results."""
 
 def system_prompt(
     today: date, engine: str, vault: Path, persona: Persona | None = None, soul: str = "",
-    project_sandbox: Path | None = None, trinity: bool = False,
+    project_sandbox: Path | None = None, trinity: bool = False, corrections: str = "",
 ) -> str:
     """The Soul directive comes first, verbatim; the core rules come last. `trinity`: a Neo
     Protocol session is live, so Aura speaks as Trinity (an added block; nothing is replaced)."""
@@ -180,6 +180,7 @@ def system_prompt(
         OPENING,
         ORACLE_GUIDANCE,
         "Your constitution (permanent)\n" + CONSTITUTION,
+        corrections,  # the user's corrections for Aura (Trust Ledger B3), under the constitution
         "Your expression (adjustable persona settings)\n" + p.render(),
         TRINITY_GUIDANCE if trinity else "",
         TOOLS_GUIDE.format(

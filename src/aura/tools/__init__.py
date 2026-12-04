@@ -23,6 +23,9 @@ from aura.connections.discord import DiscordConnection
 from aura.connections.google import GoogleConnection
 from aura.connections.live import DiscordGateway, Inbox, LiveMessages, SlackSocket
 from aura.connections.slack import SlackConnection
+from aura.corrections import FILE as CORRECTIONS_FILE
+from aura.corrections import CorrectionStore
+from aura.corrections import install as install_corrections
 from aura.events import emit
 from aura.identity import IdentityStore
 from aura.masking import Masker
@@ -137,6 +140,8 @@ class Toolbox:
         state = StateStore(settings.data_dir / "state.sqlite")
         vault = Vault(settings.vault_dir, audit)
         vault.changes = ChangeStore(settings.data_dir / CHANGES_FOLDER, audit)  # Trust Ledger B1
+        vault.corrections = CorrectionStore(settings.data_dir / CORRECTIONS_FILE)  # B3: fences and prompts
+        install_corrections(vault.corrections)
         # This is a one-time seed, never a sync.  From this point on all code edits target the
         # vault's copy; the running checkout and its Git repository remain read-only to Aura.
         vault.seed_project_copy(settings.project_dir)

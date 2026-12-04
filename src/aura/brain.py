@@ -41,6 +41,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command, Interrupt
 
+from aura.corrections import section as correction_section
 from aura.config import Settings
 from aura.model_routing import LOCAL_PROVIDERS, ModelChoice, llamacpp_root, mlx_root, omlx_root
 from aura.llama_server import API_KEY as LLAMA_API_KEY, LocalModelError
@@ -626,6 +627,7 @@ class Aura:
             prompt = system_prompt(
                 date.today(), engine_name(self.active_model), vault.root, identity.load(), SOUL_DIRECTIVE,
                 project_sandbox=self.settings.project_sandbox_dir, trinity=self.trinity,
+                corrections=correction_section("aura"),
             ) + "\n\n" + self._live_skill_context()
             if self._budget is None:
                 return prompt + (

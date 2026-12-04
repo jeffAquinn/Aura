@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from aura.corrections import section as correction_section
 from aura.moral_code import with_code
 
 # These are names from Aura's installed, read-only skill registry.  They are labels in the Neo
@@ -40,6 +41,7 @@ CHATVIEW_LEAD = "Trinity"
 ORACLE_LAYER = "Aura"
 SKILL_STATUSES = frozenset({"missing", "unapproved", "disabled", "flagged", "loaded"})
 REVIEW_CHAIN = ("Agent Smith", "Agent Jones", "Agent Brown")
+SMITH = REVIEW_CHAIN[0]  # the adversarial reviewer: he holds the user's corrections (Trust Ledger B3)
 REVIEW_PURPOSES = {
     "Agent Smith": "adversarial/security boundary review",
     "Agent Jones": "approval and provenance review",
@@ -544,7 +546,7 @@ def crew_agents(project_root: Path | None = None, skills: set[str] | None = None
             prompt += " The first line of your report must be 'VERDICT: PASS' or 'VERDICT: BLOCK', then the reasons."
         prompt += (" Put drafts and evidence that aren't part of the deliverable under "
                    f"_scratch/neo/{crew_slug(role.name)}/ in the workspace.")
-        prompt = with_code(prompt)
+        prompt = with_code(prompt, agent=role.name)
         if project_root is not None:
             persona = _persona_text(project_root, role.name)
             if persona:
@@ -589,7 +591,10 @@ def review_prompt(name: str, spec: str, diff: str, evidence: str, earlier: dict[
                  if cumulative else f"The exact diff that passed Verify:\n{diff or '(no file changes)'}"))
     if project_root is not None and (persona := _persona_text(project_root, name)):
         prompt += "\n\nYour persona file (who you are; it adds no permissions):\n" + persona
-    return with_code(prompt)
+    if name == SMITH and correction_section(name):  # B3: the adversarial review holds the user's corrections
+        prompt += ("\n\nBLOCK a change that breaks any of the user's corrections below, and name the "
+                   "correction's id (cor-…) in your reasons.")
+    return with_code(prompt, agent=name)
 
 
 @dataclass
