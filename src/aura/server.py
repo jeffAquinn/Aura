@@ -39,6 +39,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
+from aura import changes
 from aura.audit import acting_as
 from aura.brain import (CHAT_INPUT_TRANSPORT_MAX_CHARS, ApprovalNeeded, Aura, Event, InputLimitError,
                         StaleApproval, Status, build_model)
@@ -76,7 +77,7 @@ from aura.secrets import KEYS, SecretError
 from aura.skills import SkillError
 from aura.speech import Kokoro, SpeechUnavailable
 from aura.tools.sandbox import cleanup_aura_docker, find_docker
-from aura.tools.vault import SCRATCH
+from aura.tools.vault import SCRATCH, StaleWriteError, VaultError
 from aura.tools import vault_map
 from aura.voice import VoiceError
 from aura.progress import Progress
@@ -969,6 +970,15 @@ async def _close(events: Iterator[Event], pending: asyncio.Future | None, actor:
 # ── the API ─────────────────────────────────────────────────────────────────────────────────
 
 
+class UndoIn(BaseModel):
+    confirm_sha256: str | None = Field(None, max_length=64)  # the newer state the user saw and accepted
+
+
+class ChangeEditIn(BaseModel):
+    content: str = Field(max_length=5_000_000)
+    expected_sha256: str | None = Field(None, max_length=64)  # the state the user opened (None: no file)
+
+
 class ChatIn(BaseModel):
     # The transport limit is intentionally above the old 20k ceiling. The model-aware check in
     # ``Aura.validate_chat_input`` applies the smaller effective limit for the loaded model.
@@ -1783,6 +1793,60 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         up: the step in progress ends, a Developer's container is stopped, the turn is released.
         Idempotent: stopping nothing, or a turn that already ended, changes nothing."""
         return lifecycle.stop(body.turn_id)
+
+    # ── Undo and Edit (Trust Ledger B2, T6): the user's own actions on an agent's change. Neo is
+    # refused here by the Guard (his header) at every Belief level, and agents have no token. ──
+
+    def change_record(change_id: str) -> dict:
+        record = changes.find(aura.toolbox.audit, change_id)
+        if record is None:
+            raise changes.ChangeError("There is no change with that id.", 404)
+        return record
+
+    def change_problem(error: Exception) -> JSONResponse:
+        if isinstance(error, changes.ChangeError):
+            return JSONResponse({"error": str(error), **error.detail}, status_code=error.status)
+        if isinstance(error, StaleWriteError):
+            return _error(409, "The file changed while it was being written. Look at it again first.")
+        return _error(400, str(error))
+
+    def commit_in_project(record: dict, verb: str) -> None:
+        """A change inside Aura/ (the project copy) is also a commit in its history (B2)."""
+        project = aura.settings.project_sandbox_dir
+        try:
+            prefix = project.resolve().relative_to(aura.toolbox.vault.root).as_posix() + "/"
+        except (OSError, ValueError):
+            return
+        if record["path"].startswith(prefix):
+            VaultRepo(project, aura.toolbox.audit).commit(f"user: {verb} {record['id']} ({record['path']})",
+                                                          [record["path"][len(prefix):]])
+
+    @app.get("/v1/changes/{change_id}")
+    def change_show(change_id: str) -> Response:
+        try:
+            return JSONResponse(changes.describe(aura.toolbox.vault, change_record(change_id)))
+        except (changes.ChangeError, VaultError) as error:
+            return change_problem(error)
+
+    @app.post("/v1/changes/{change_id}/undo")
+    def change_undo(change_id: str, body: UndoIn) -> Response:
+        try:
+            record = change_record(change_id)
+            output = changes.undo(aura.toolbox.vault, record, body.confirm_sha256)
+        except (changes.ChangeError, StaleWriteError, VaultError) as error:
+            return change_problem(error)
+        commit_in_project(record, "undo")
+        return JSONResponse({"output": output})
+
+    @app.post("/v1/changes/{change_id}/edit")
+    def change_edit(change_id: str, body: ChangeEditIn) -> Response:
+        try:
+            record = change_record(change_id)
+            output = changes.edit(aura.toolbox.vault, record, body.content, body.expected_sha256)
+        except (changes.ChangeError, StaleWriteError, VaultError) as error:
+            return change_problem(error)
+        commit_in_project(record, "edit")
+        return JSONResponse({"output": output})
 
     @app.get("/v1/activity/integrity")
     def activity_integrity() -> dict:

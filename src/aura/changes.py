@@ -125,3 +125,74 @@ class ChangeStore:
             except OSError:
                 continue
         return {"kept": kept, "broken": broken}
+
+
+# ── the user's actions on a change (B2, T6): Undo and Edit ─────────────────────────────────────────
+
+
+class ChangeError(Exception):
+    """Why a change can't be undone or edited. `status` is the HTTP status the server answers with."""
+
+    def __init__(self, message: str, status: int, **detail: Any):
+        super().__init__(message)
+        self.status, self.detail = status, detail
+
+
+def find(audit: AuditLog, change_id: str) -> dict[str, Any] | None:
+    """The change record with this id, or None."""
+    return next((e for e in audit.scan() if e.get("event") == "agent_change" and e.get("id") == change_id), None)
+
+
+def _current(vault: Any, path: str) -> tuple[bytes | None, str | None]:
+    target = vault.writable(path)
+    data = target.read_bytes() if target.is_file() else None
+    return data, hashlib.sha256(data).hexdigest() if data is not None else None
+
+
+def _text(data: bytes | None) -> str | None:
+    try:
+        return data.decode("utf-8") if data is not None else None
+    except UnicodeDecodeError:
+        return None  # binary: shown as such
+
+
+def describe(vault: Any, record: dict[str, Any]) -> dict[str, Any]:
+    """A change with its earlier content and the content now (text, or None when binary or absent)."""
+    store: ChangeStore = vault.changes
+    earlier = store.content(record.get("before_sha256"))
+    data, digest = _current(vault, record["path"])
+    return {"change": record, "earlier": _text(earlier),
+            "earlier_expired": record.get("before_sha256") is not None and earlier is None,
+            "current": _text(data), "current_sha256": digest}
+
+
+def undo(vault: Any, record: dict[str, Any], confirm_sha256: str | None = None) -> str:
+    """Restore the content from before `record`, exactly. If the file is no longer what the agent
+    left, nothing is written unless the user confirmed the state they saw (`confirm_sha256`)."""
+    store: ChangeStore = vault.changes
+    path, before = record["path"], record.get("before_sha256")
+    data, digest = _current(vault, path)
+    if digest != record.get("after_sha256") and (confirm_sha256 is None or confirm_sha256 != digest):
+        raise ChangeError(f"'{path}' changed after this change. Look at it now, then confirm the undo.", 409,
+                          current=_text(data), current_sha256=digest)
+    change = {"by": "user", "undoes": record["id"]}
+    if before is None:  # the agent created it: undoing removes it
+        if data is None:
+            return f"'{path}' is already gone."
+        return vault.delete(path, change=change)
+    earlier = store.content(before)
+    if earlier is None:
+        raise ChangeError(f"The earlier content of '{path}' expired (kept 90 days or up to 2 GB).", 410)
+    if data is None:
+        return vault.write_atomic(path, earlier, change=change)
+    return vault.write_atomic(path, earlier, overwrite=True, expected_sha256=digest, change=change)
+
+
+def edit(vault: Any, record: dict[str, Any], content: str, expected_sha256: str | None) -> str:
+    """Save the user's own version of the file `record` changed, over the state they saw."""
+    data, digest = _current(vault, record["path"])
+    if digest != expected_sha256:
+        raise ChangeError(f"'{record['path']}' changed since you opened it. Look at it again first.", 409,
+                          current=_text(data), current_sha256=digest)
+    return vault.write_atomic(record["path"], content, overwrite=data is not None, expected_sha256=digest,
+                              change={"by": "user", "edits": record["id"]})

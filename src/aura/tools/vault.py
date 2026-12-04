@@ -597,13 +597,16 @@ class Vault:
     def write(self, path: str, content: str, overwrite: bool = False) -> str:
         return self.write_atomic(path, content, overwrite)
 
-    def write_atomic(self, path: str, content: str, overwrite: bool = False,
-                     expected_sha256: str | None = None, *, _generated: bool = False) -> str:
+    def write_atomic(self, path: str, content: str | bytes, overwrite: bool = False,
+                     expected_sha256: str | None = None, *, change: dict | None = None,
+                     _generated: bool = False) -> str:
         """Write content durably, refusing an approved overwrite that has gone stale.
 
         ``expected_sha256`` is captured while Aura renders the approval card.  It is
         not a permission: approval is still required by the agent middleware.  It is
         solely an optimistic-concurrency check between that card and the write.
+
+        ``change``: more for its change record (Trust Ledger B1), such as the change an Undo undoes.
         """
         f = self.resolve(path) if _generated else self.writable(path)  # _generated: write_generated only
         if f == self.root or f.is_dir():
@@ -617,7 +620,7 @@ class Vault:
             if expected_sha256 is not None and self._sha256(f) != expected_sha256:
                 raise StaleWriteError("The file changed after approval; review it and ask Aura to propose the overwrite again.")
 
-            data = content.encode("utf-8")
+            data = content.encode("utf-8") if isinstance(content, str) else content
             if existed and self.changes is not None and not _generated:
                 earlier = f.read_bytes()
             fd, temporary = tempfile.mkstemp(prefix=f".{f.name}.", suffix=".tmp", dir=f.parent)
@@ -644,10 +647,10 @@ class Vault:
             finally:
                 if temp.exists():
                     temp.unlink()
-        size = len(content.encode("utf-8"))
+        size = len(data)
         self.audit.record("file_written", path=self.rel(f), bytes=size, overwrote=existed)
         if self.changes is not None and not _generated:
-            self.changes.record(self.rel(f), "modify" if existed else "create", earlier, data)
+            self.changes.record(self.rel(f), "modify" if existed else "create", earlier, data, **(change or {}))
         return f"{'Replaced' if existed else 'Created'} '{self.rel(f)}' ({human_size(size)})."
 
     @staticmethod
@@ -778,7 +781,7 @@ class Vault:
             self.audit.record("scratch_swept", items=len(stale), paths=stale[:50])
         return stale
 
-    def delete(self, path: str) -> str:
+    def delete(self, path: str, change: dict | None = None) -> str:
         candidate = self._candidate(path)
         self._refuse_generated(candidate)  # generated files are read-only, links included
         if candidate.is_symlink() and candidate.name != "..":
@@ -803,7 +806,7 @@ class Vault:
             target.unlink()
             kind = "file"
             if self.changes is not None:
-                self.changes.record(rel, "delete", earlier, None)
+                self.changes.record(rel, "delete", earlier, None, **(change or {}))
         self.audit.record("deleted", path=rel, kind=kind)
         return f"Deleted {kind} '{rel}'."
 

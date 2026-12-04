@@ -300,6 +300,19 @@ class AuditLog:
                 continue
         return out
 
+    def scan(self) -> Iterator[dict[str, Any]]:
+        """Every entry, oldest first, read a line at a time (a line that isn't a JSON object is skipped)."""
+        if not self.path.exists():
+            return
+        with self.path.open("rb") as f:
+            for row in f:
+                try:
+                    entry = json.loads(row)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict):
+                    yield entry
+
     def entries(self) -> list[dict[str, Any]]:
         if not self.path.exists():
             return []
