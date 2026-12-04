@@ -20,6 +20,27 @@ public enum WhisperInputCommand: Equatable, Sendable {
     }
 }
 
+/// Keeps live transcription from overwriting a user's edit made during recording.
+/// Once the current field no longer matches the last speech-rendered value, the
+/// user's edit owns the field until the next recording session starts.
+public struct WhisperDraftGate: Equatable, Sendable {
+    private var lastGeneratedText: String
+
+    public init(initialText: String = "") {
+        self.lastGeneratedText = initialText
+    }
+
+    public mutating func reset(to text: String) {
+        lastGeneratedText = text
+    }
+
+    public mutating func accept(currentText: String, nextGeneratedText: String) -> String? {
+        guard currentText == lastGeneratedText else { return nil }
+        lastGeneratedText = nextGeneratedText
+        return nextGeneratedText
+    }
+}
+
 public enum WhisperInputState: Equatable, Sendable {
     case idle
     case starting

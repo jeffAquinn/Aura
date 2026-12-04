@@ -15,6 +15,7 @@ public struct HOLTerminalView: View {
     /// New Skill draft). The audit and the user's approval follow as always.
     let requestSkill: (_ name: String, _ why: String) -> Void
     @State private var command = ""
+    @State private var speechDraftGate = WhisperDraftGate()
     @State private var computerApps: Set<HOLComputerGrant.App> = []  // Choice 6's picker
     @State private var runningApps = 0  // bumped when an app opens or quits: the picker lists open apps only
     @State private var confirmTheOne = false  // The ONE asks twice (belief levels, T6)
@@ -1354,7 +1355,13 @@ public struct HOLTerminalView: View {
 
     private func toggleSpeech() {
         guard let speechInput else { return }
-        speechInput.toggle(baseText: command, onUpdate: { command = $0 }, onCommand: { command in
+        if !speechInput.isActive {
+            speechDraftGate.reset(to: command)
+        }
+        speechInput.toggle(baseText: command, onUpdate: { next in
+            guard let accepted = speechDraftGate.accept(currentText: command, nextGeneratedText: next) else { return }
+            command = accepted
+        }, onCommand: { command in
             switch command {
             case .send: send()
             case .delete: self.command = ""

@@ -1616,6 +1616,7 @@ struct InputBar: View {
     let store: ChatStore
     let speechInput: WhisperInputController?
     @State private var draft = ""
+    @State private var speechDraftGate = WhisperDraftGate()
     @State private var fieldHeight: CGFloat = 0  // the text's full height (it can exceed what's shown)
     @FocusState private var focused: Bool
     @Environment(\.chatText) private var chat
@@ -1799,7 +1800,13 @@ struct InputBar: View {
 
     private func toggleSpeech() {
         guard let speechInput else { return }
-        speechInput.toggle(baseText: draft, onUpdate: { draft = $0 }, onCommand: { command in
+        if !speechInput.isActive {
+            speechDraftGate.reset(to: draft)
+        }
+        speechInput.toggle(baseText: draft, onUpdate: { next in
+            guard let accepted = speechDraftGate.accept(currentText: draft, nextGeneratedText: next) else { return }
+            draft = accepted
+        }, onCommand: { command in
             switch command {
             case .send: send()
             case .delete: draft = ""

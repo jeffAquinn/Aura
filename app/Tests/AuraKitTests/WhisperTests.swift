@@ -147,6 +147,17 @@ struct WhisperTests {
         #expect(WhisperInputCommand.parse("delete the file") == nil)
     }
 
+    @Test func draftGatePreservesEditsMadeDuringRecording() {
+        var gate = WhisperDraftGate(initialText: "Hello")
+
+        #expect(gate.accept(currentText: "Hello", nextGeneratedText: "Hello world") == "Hello world")
+        #expect(gate.accept(currentText: "Hello wrld", nextGeneratedText: "Hello world again") == nil)
+        #expect(gate.accept(currentText: "Hello wrld", nextGeneratedText: "Hello world again") == nil)
+
+        gate.reset(to: "Hello wrld")
+        #expect(gate.accept(currentText: "Hello wrld", nextGeneratedText: "Hello wrld again") == "Hello wrld again")
+    }
+
     @Test @MainActor func inputControllerStreamsDraftAndFinalizesAfterStop() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aura-input-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
