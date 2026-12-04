@@ -333,7 +333,7 @@ public struct HOLTerminalView: View {
                 Label("Phase 4 · Ingestion and staging", systemImage: "arrow.down.circle.fill")
                     .font(.headline)
                     .foregroundStyle(Color.accentColor)
-                Text("Provide a URL, repository, library, dependency, file, or folder. Aura stages it in the Vault's Neo incoming lane; nothing is installed or executed.")
+                Text("Provide a URL, repository, library, dependency, file, or folder. Aura stages it in the Vault's Neo incoming lane; nothing is installed or executed. For a documentation site, Stage a site reads up to 50 pages under the address as markdown.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -343,6 +343,9 @@ public struct HOLTerminalView: View {
                 HStack {
                     Button("Stage source") { stageNeoSource() }
                         .disabled(neoSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || neoIntakeBusy)
+                    Button("Stage a site") { stageNeoSite() }
+                        .disabled(NeoIntake.siteAddress(neoSource) == nil || neoIntakeBusy)
+                        .help("Aura's Web Reader reads up to 50 pages under this https address into Neo's incoming folder. Staging it approves the site.")
                     Button("Browse…") { showNeoFileImporter = true }
                         .disabled(neoIntakeBusy)
                     Button { openNeoStagingFolder() } label: { Image(systemName: "folder") }
@@ -986,6 +989,27 @@ public struct HOLTerminalView: View {
             } catch {
                 await MainActor.run {
                     neoIntakeError = error.localizedDescription
+                    neoIntakeBusy = false
+                }
+            }
+        }
+    }
+
+    private func stageNeoSite() {
+        guard let address = NeoIntake.siteAddress(neoSource) else { return }
+        neoIntakeBusy = true
+        neoIntakeError = nil
+        Task {
+            do {
+                let staged = try await store.stageSite(address)
+                await MainActor.run {
+                    neoStagedSource = staged
+                    neoSource = ""
+                    neoIntakeBusy = false
+                }
+            } catch {
+                await MainActor.run {
+                    neoIntakeError = FriendlyMessage.describe(error)
                     neoIntakeBusy = false
                 }
             }

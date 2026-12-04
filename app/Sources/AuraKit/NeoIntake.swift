@@ -97,6 +97,15 @@ public enum NeoIntake {
         "codespaces", "issues", "pulls", "dashboard", "users", "site", "security", "customer-stories", "readme",
     ]
 
+    /// The address Phase 4's "Stage a site" accepts (the Web Reader, 2026-12-03): an https:// page on a
+    /// named host. A GitHub link stays with "Stage source", which downloads the right zip (`downloadableFile`).
+    public static func siteAddress(_ raw: String) -> String? {
+        let source = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: source), url.scheme?.lowercased() == "https", let host = url.host, host.contains("."),
+              url.user == nil, url.port == nil || url.port == 443, downloadableFile(for: source) == nil else { return nil }
+        return source
+    }
+
     public static func downloadableFile(for raw: String) -> String? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("git@github.com:") { text = "https://github.com/" + text.dropFirst("git@github.com:".count) }

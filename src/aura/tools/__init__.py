@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
 from langchain_core.tools import BaseTool
 
-from aura.capabilities import BY_NAME, CAPABILITIES, Capability, check_registered, skill_capability
+from aura.audit import AuditLog
+from aura.capabilities import (
+    BY_NAME,
+    CAPABILITIES,
+    Capability,
+    check_registered,
+    skill_capability,
+)
+from aura.config import Settings
 from aura.connections import Connections
 from aura.connections.actions import PRIVATE_READS, connection_tools
 from aura.connections.discord import DiscordConnection
 from aura.connections.google import GoogleConnection
 from aura.connections.live import DiscordGateway, Inbox, LiveMessages, SlackSocket
 from aura.connections.slack import SlackConnection
-from aura.audit import AuditLog
-from aura.config import Settings
 from aura.events import emit
 from aura.identity import IdentityStore
 from aura.masking import Masker
@@ -23,8 +30,7 @@ from aura.tools.identity import identity_tools
 from aura.tools.sandbox import Sandbox, sandbox_tools
 from aura.tools.vault import Vault, vault_tools
 from aura.tools.voice import voice_tools
-from aura.tools.web import WebSearch, web_tools
-from typing import TYPE_CHECKING, Any
+from aura.tools.web import WebReading, WebSearch, reading_tools, web_tools
 
 if TYPE_CHECKING:  # imported lazily in from_settings (they import this package themselves)
     from aura.developer.workflow import Developer
@@ -81,6 +87,7 @@ class Toolbox:
     local_server: Any = None  # Aura's llama-server (aura.llama_server), set by the server only
     plans: Any = None  # aura.plans.PlanStore: plans in state.sqlite, a copy in _scratch/Plans/
     registered: frozenset[str] = frozenset()  # the tool names the agent was last built with (set by Aura)
+    reading: WebReading | None = None  # read_page, map_site, crawl_site: the Web Reader behind site grants
     _checkpointer: Any = field(default=None, repr=False)
 
     def checkpointer(self) -> Any:
@@ -146,13 +153,13 @@ class Toolbox:
             *voice_tools(voice),
             *identity_tools(identity),
         ]
-        from aura.governor.continuous import ContinuousAudit
         from aura.developer.container import DevContainer
         from aura.developer.workflow import Developer
+        from aura.governor.continuous import ContinuousAudit
         from aura.governor.workshop import Workshop
         from aura.skills import SkillManager
-        from aura.tools.developer import developer_tools
         from aura.tools.chats import chat_tools
+        from aura.tools.developer import developer_tools
         from aura.tools.workshop import workshop_tools
 
         skills = SkillManager(settings.skills_dir, settings.data_dir, sandbox, audit)
@@ -162,8 +169,16 @@ class Toolbox:
         vault.migrate_skill_registry(settings.project_dir, approved=set(skills.approvals()))
         workshop = Workshop(settings, skills, sandbox, audit, run_suite=run_suite)
         continuous = ContinuousAudit(skills, audit, settings.data_dir / "continuous_audit.json")
-        developer = Developer(settings, workshop, container or DevContainer(sandbox, secrets, audit), secrets, audit,
-                              state=state, masker=masker)  # fmt: skip
+        dev_container = container or DevContainer(sandbox, secrets, audit)
+        developer = Developer(settings, workshop, dev_container, secrets, audit, state=state, masker=masker)
+        from aura.developer.web_reader import WebReader
+        from aura.tools.egress import SiteGrants
+
+        # The Web Reader: one per Aura process, shared by Aura's tools, Neo, Trinity and the Workshop.
+        # Approved hosts live in the data folder, never the Vault (ruling D6).
+        reading = WebReading(WebReader(dev_container, audit) if isinstance(dev_container, DevContainer) else None,
+                             SiteGrants(settings.data_dir / "approved_sites.json", record=audit.record), audit)
+        tools += reading_tools(reading)
         tools += workshop_tools(workshop, developer)
         tools += developer_tools(developer, vault)
         tools += chat_tools(vault.root, masker.mask)
@@ -173,6 +188,7 @@ class Toolbox:
         live = LiveMessages(inbox, SlackSocket(slack, inbox), DiscordGateway(discord, inbox))
         box = cls(audit, vault, search, sandbox, identity, voice, skills, workshop, continuous, secrets, developer,
                   connections, tools, live, state, masker)  # fmt: skip
+        box.reading = reading
         from aura.tools.models import model_tools
 
         # What llama-server has loaded: the server sets local_server after the toolbox is built.

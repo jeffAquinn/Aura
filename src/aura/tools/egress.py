@@ -151,3 +151,145 @@ class EgressGate:
         """How many grants are approved but not yet used (the tests check none are left over)."""
         with self._lock:
             return len(self._grants)
+
+
+# ── Site grants: the Web Reader (spec firecrawl-web-reader-design.md, T3) ──────────────────────
+# The user chose "Ask per site" (2026-12-03): a host is read only once the user has approved it, and
+# an approval lasts until they remove it in Settings. The list lives in Aura's data folder, never
+# the Vault (ruling D6: an approved Vault write must not widen Aura's reach). An agent without a
+# chat card (Neo, Trinity, the Workshop) asks through `ask`, which the app shows as a card; no answer
+# in time is a Deny.
+
+SITE_READS = {"read_page": "read this one page", "map_site": "list up to 500 of the site's addresses",
+              "crawl_site": "read up to 50 pages under this address"}
+
+
+def describe_site(tool: str, url: str, host: str, private: bool = False) -> str:
+    """The approval card for a first read from a host: the warning, the exact host, and what's read
+    (and, as for a search, a warning when the turn read private data: the address could carry it)."""
+    return "\n".join([*(["This turn read your private data: check the address contains none of it."] if private else []),
+        "Warning: This action reads a website. The request leaves your local Mac.",
+        f"allow reading from {host} (from now on, until you remove it in Settings):",
+        QUERY_LINE + url,
+        (f"This time: {SITE_READS.get(tool, 'read it')}. Only {host} is reachable; "
+         "links to other sites are refused."),
+    ])
+
+
+class SiteGrants:
+    """The hosts the user approved for the Web Reader."""
+
+    def __init__(self, path, record: Callable[..., None] = lambda *a, **k: None) -> None:
+        self.path = path
+        self._record = record
+        self._lock = threading.RLock()  # decide() approves under it, and approve() takes it too
+        self._decided = threading.Condition(self._lock)
+        self._requests: dict[str, dict] = {}  # id → a waiting agent's request
+        self._answers: dict[str, bool] = {}
+        self._hosts = self._load()
+
+    def _load(self) -> dict[str, dict]:
+        from aura.developer.web_reader import WebReaderError, host_of
+
+        try:
+            import json
+
+            raw = json.loads(self.path.read_text()).get("hosts", {}) if self.path and self.path.exists() else {}
+        except (OSError, ValueError, AttributeError):
+            return {}
+        kept = {}
+        for host, info in raw.items() if isinstance(raw, dict) else ():
+            try:
+                if host_of(f"https://{host}/") == host:
+                    kept[host] = info if isinstance(info, dict) else {}
+            except (WebReaderError, TypeError):
+                continue
+        return kept
+
+    def _save(self) -> None:
+        import json
+        import os
+
+        if not self.path:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"hosts": self._hosts}, indent=2, sort_keys=True))
+        os.replace(tmp, self.path)
+
+    def approved(self, host: str) -> bool:
+        with self._lock:
+            return host.lower() in self._hosts
+
+    def hosts(self) -> list[str]:
+        with self._lock:
+            return sorted(self._hosts)
+
+    def approve(self, host: str, by: str) -> None:
+        from datetime import UTC, datetime
+
+        from aura.developer.web_reader import host_of
+
+        host = host_of(f"https://{host.strip().lower()}/")  # a host the reader would refuse is never kept
+        with self._lock:
+            self._hosts[host] = {"approved_at": datetime.now(UTC).isoformat(timespec="seconds"), "by": by}
+            self._save()
+        self._record("site_approved", host=host, by=by)
+
+    def remove(self, host: str) -> None:
+        with self._lock:
+            removed = self._hosts.pop(host.strip().lower(), None)
+            self._save()
+        if removed is not None:
+            self._record("site_removed", host=host.strip().lower())
+
+    # ── agents without a chat card ───────────────────────────────────────────────────────────
+
+    def ask(self, host: str, who: str, purpose: str, timeout: float, stop, always: bool = False) -> bool:
+        """True once `host` is approved: at once if it already is (unless `always`: this one read needs
+        the user's answer anyway), else after the user allows the request the app shows. A Deny, a
+        Stop (`stop.is_set()`) or no answer in `timeout` seconds is False."""
+        import time
+        import uuid
+
+        from aura.developer.web_reader import host_of
+
+        host = host_of(f"https://{host.strip().lower()}/")
+        if self.approved(host) and not always:
+            return True
+        request_id = uuid.uuid4().hex[:12]
+        with self._lock:
+            self._requests[request_id] = {"id": request_id, "host": host, "who": who[:40], "purpose": purpose[:300]}
+        self._record("site_requested", host=host, who=who[:40])
+        deadline = time.monotonic() + timeout
+        try:
+            with self._decided:
+                while request_id not in self._answers and not stop.is_set():
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    self._decided.wait(min(left, 0.25))
+                allowed = self._answers.pop(request_id, False)
+        finally:
+            with self._lock:
+                self._requests.pop(request_id, None)
+                self._answers.pop(request_id, None)
+        if not allowed:
+            self._record("site_denied", host=host, who=who[:40])
+        return allowed
+
+    def pending(self) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._requests.values()]
+
+    def decide(self, request_id: str, allow: bool) -> bool:
+        """The user's answer to a waiting request. False if it's no longer waiting."""
+        with self._decided:  # one step: a request that stopped waiting gets no approval and no answer
+            request = self._requests.pop(request_id, None)
+            if request is None:
+                return False
+            if allow:
+                self.approve(request["host"], by=f"user, for {request['who']}")
+            self._answers[request_id] = bool(allow)
+            self._decided.notify_all()
+        return True

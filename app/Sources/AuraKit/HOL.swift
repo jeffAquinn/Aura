@@ -395,6 +395,40 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     }
 }
 
+/// A site Neo or Trinity asked to read with the Web Reader, waiting for the user (no answer is a Deny).
+public struct SiteRequest: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let host: String
+    public let who: String
+    public let purpose: String
+
+    public init(id: String, host: String, who: String, purpose: String) {
+        self.id = id; self.host = host; self.who = who; self.purpose = purpose
+    }
+}
+
+/// The Web Reader's sites: the hosts the user approved, and the requests waiting for an answer.
+public struct WebSites: Codable, Sendable, Equatable {
+    public let hosts: [String]
+    public let pending: [SiteRequest]
+
+    public init(hosts: [String], pending: [SiteRequest]) {
+        self.hosts = hosts; self.pending = pending
+    }
+}
+
+/// A docs site staged for Neo by Phase 4's "Stage a site": a folder of markdown pages in Incoming.
+public struct StagedSite: Codable, Sendable, Equatable {
+    public let hostPath: String
+    public let containerPath: String
+    public let pages: Int
+    public let denied: [String]
+
+    public init(hostPath: String, containerPath: String, pages: Int, denied: [String]) {
+        self.hostPath = hostPath; self.containerPath = containerPath; self.pages = pages; self.denied = denied
+    }
+}
+
 public struct NeoLeadCard: Codable, Sendable, Equatable {
     public let engine: String  // "Claude Code" | "Codex"
     public let model: String  // "" until the engine reports it (Codex doesn't)
@@ -775,6 +809,9 @@ public final class HOLStore {
     @ObservationIgnored public var onCapabilityEvent: (HOLCapabilityEvent) -> Void = { _ in }
     /// One-way, read-only Neo projection for ChatView attribution.
     @ObservationIgnored public var onNeoStateChange: (NeoOrchestrationState?) -> Void = { _ in }
+    /// Sites Neo or Trinity asked to read, waiting for the user (polled while a session runs).
+    @ObservationIgnored public var onSiteRequestsChange: ([SiteRequest]) -> Void = { _ in }
+    public private(set) var siteRequests: [SiteRequest] = []
 
     public init(transport: @escaping () -> (any AuraTransport)?,
                 securityGovernor: any HOLSecurityGovernor = HOLReadOnlySecurityGovernor()) {
@@ -1332,11 +1369,50 @@ public final class HOLStore {
     private func startPolling() {
         terminalPoll?.cancel()
         terminalPoll = Task { [weak self] in
+            var tick = 0
             while let self, !Task.isCancelled, self.terminal?.running == true {
                 try? await Task.sleep(for: .milliseconds(350))
                 await self.refreshTerminal()
+                tick += 1
+                if tick % 3 == 0 { await self.refreshSiteRequests() }  // about once a second
             }
+            await self?.publishSiteRequests([])  // the session ended: nothing of it waits
         }
+    }
+
+    /// The Web Reader's waiting requests from Neo and Trinity. Neo's own state only updates when his
+    /// turn ends, and a request waits during it, so these are polled on their own.
+    public func refreshSiteRequests() async {
+        guard let transport = transport() else { return }
+        if let sites = try? await transport.webSites() { publishSiteRequests(sites.pending) }
+    }
+
+    private func publishSiteRequests(_ requests: [SiteRequest]) {
+        guard requests != siteRequests else { return }
+        siteRequests = requests
+        onSiteRequestsChange(requests)
+    }
+
+    /// The user's answer to a site request: Allow approves the host from now on; Deny reads nothing.
+    @discardableResult
+    public func decideSite(_ requestID: String, allow: Bool) async -> Bool {
+        guard let transport = transport() else { return false }
+        do {
+            try await transport.decideSite(requestID, allow: allow)
+            publishSiteRequests(siteRequests.filter { $0.id != requestID })
+            return true
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            await refreshSiteRequests()  // it timed out or was answered: show what is still waiting
+            return false
+        }
+    }
+
+    /// Phase 4's "Stage a site": the server crawls up to 50 pages under `url` into Neo's Incoming.
+    public func stageSite(_ url: String) async throws -> NeoStagedSource {
+        guard let transport = transport() else { throw HOLSessionError("Aura isn't connected.") }
+        let staged = try await transport.stageSite(url)
+        return NeoStagedSource(kind: .url, submitted: url, hostPath: staged.hostPath, containerPath: staged.containerPath)
     }
 
     private func refreshTerminal() async {

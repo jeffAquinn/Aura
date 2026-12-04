@@ -808,6 +808,21 @@ struct ChatStoreTests {
         #expect(s.trinityLatestReply == "Three.")
     }
 
+    /// The Web Reader (2026-12-03): a site Neo or Trinity asked to read shows a card; one answer is sent.
+    @Test func aSiteRequestIsAnsweredOnceThroughTheHOLStore() async {
+        let s = store(FakeTransport())
+        var answers: [(String, Bool)] = []
+        s.onDecideSite = { id, allow in answers.append((id, allow)); return true }
+        s.mirrorSiteRequests([SiteRequest(id: "r1", host: "docs.python.org", who: "Neo", purpose: "read_page https://docs.python.org/3/")])
+        #expect(s.siteRequests.map(\.host) == ["docs.python.org"])
+        s.decideSite("r1", allow: false)
+        s.decideSite("r1", allow: true)  // while the first answer is in flight: ignored
+        _ = await eventually { s.decidingSite == nil }
+        #expect(answers.count == 1 && answers[0] == ("r1", false))
+        s.mirrorSiteRequests([])
+        #expect(s.siteRequests.isEmpty)
+    }
+
     @Test func holCapabilityEventsAreVisibleAndQueryableInTheAuditStream() {
         let s = store(FakeTransport())
         let requested = HOLCapabilityEvent(kind: .requested, state: .requested,

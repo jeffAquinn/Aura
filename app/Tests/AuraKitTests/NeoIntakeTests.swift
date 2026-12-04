@@ -95,4 +95,15 @@ struct NeoIntakeTests {
             #expect(error == .invalidURL)
         }
     }
+
+    /// Stage a site (the Web Reader, 2026-12-03): https pages on a named host only; GitHub stays a zip.
+    @Test func stageASiteTakesOnlyHttpsPagesAndLeavesGitHubToItsZip() {
+        #expect(NeoIntake.siteAddress(" https://docs.python.org/3/tutorial/ ") == "https://docs.python.org/3/tutorial/")
+        #expect(NeoIntake.siteAddress("http://docs.python.org/3/") == nil)
+        #expect(NeoIntake.siteAddress("https://localhost/") == nil)
+        #expect(NeoIntake.siteAddress("https://docs.python.org:8443/") == nil)
+        #expect(NeoIntake.siteAddress("https://user@docs.python.org/") == nil)
+        #expect(NeoIntake.siteAddress("https://github.com/EbookFoundation/free-programming-books") == nil)
+        #expect(NeoIntake.siteAddress("requests") == nil)
+    }
 }

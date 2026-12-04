@@ -165,3 +165,49 @@ def test_a_trinity_message_after_neo_has_ended_is_refused_not_handed_to_a_develo
     aura.trinity = False
     reply = client.post("/v1/chat", json={"text": "What's next?", "developer": "codex", "trinity": True}, headers=AUTH)
     assert reply.status_code == 409 and "Neo's session has ended" in reply.text
+
+
+def test_trinity_reads_the_web_through_aura_on_codex(settings, tmp_path):
+    """Spec T6: Trinity's run gets the read-only aura-web tools; a read of an approved site reaches
+    her through the mailbox, and her engine's network is unchanged."""
+    import json
+    import time
+
+    from aura.developer.engines import WithWebTools
+    from aura.developer.web_reader import Page, ReadOutcome
+    from aura.tools.egress import SiteGrants
+    from aura.tools.web import WebReading
+
+    class Reader:
+        def scrape(self, url, stop=None):
+            return ReadOutcome(pages=[Page(url, "Docs", "# Docs")])
+
+    developer, hol_agent, audit = live_neo(settings)
+    hol_agent.reading = WebReading(Reader(), SiteGrants(tmp_path / "sites.json"), audit)
+    hol_agent.reading.sites.approve("docs.python.org", by="user")
+    seen = {}
+
+    def run(engine, workspace, run_dir, prompt, budget, timeout, on_event, stop, workspace_read_only=False, **kwargs):
+        seen["engine"], seen["prompt"] = engine, prompt
+        engine.prepare(run_dir)
+        box = run_dir / "web"
+        (box / "requests" / ("d" * 32 + ".json")).write_text(
+            json.dumps({"tool": "read_page", "args": {"url": "https://docs.python.org/3/"}}))
+        answer = box / "responses" / ("d" * 32 + ".json")
+        for _ in range(100):
+            if answer.exists():
+                break
+            time.sleep(0.05)
+        seen["answer"] = json.loads(answer.read_text())
+        engine.finish(run_dir)
+        return RunOutcome(exit_code=0, ok=True, result="Read the docs.")
+
+    developer.container.run = run
+    trinity = TrinityAgent(developer, hol_agent, audit)
+    events = list(trinity.turn("Check the Python docs.", "codex", threading.Event()))
+    assert isinstance(seen["engine"], WithWebTools) and seen["engine"].inner is developer.engines["codex"]
+    assert seen["engine"].hosts == developer.engines["codex"].hosts  # no new network
+    assert "read_page" in seen["prompt"]
+    assert seen["answer"]["ok"] and "# Docs" in seen["answer"]["text"]
+    assert any(isinstance(e, Status) and "Trinity → read_page https://docs.python.org/3/" in e.text for e in events)
+    hol_agent.stop("terminal")

@@ -1,0 +1,376 @@
+"""The Web Reader: Firecrawl Local in a container of its own (spec: firecrawl-web-reader-design.md).
+
+The only code in Aura that runs Firecrawl. Each read is a fresh container:
+- Image: Firecrawl Local built from one commit of github.com/firecrawl/firecrawl (AGPL-3.0, run
+  unmodified as a separate program), checked against the SHA-256 of the archive that was analysed.
+  No Chrome (Phase A), no Firecrawl Cloud, no credentials.
+- Network: the internal Developer network. The URL's host resolves to this read's own egress proxy,
+  which allows only the hosts the caller names (each approved by the user) and, in public-only mode,
+  refuses any of them that resolves to the LAN, this Mac or a cloud-metadata address. Nothing else
+  resolves, so a link or redirect to another host fails and is reported.
+- Files: nothing of the Mac is mounted. Results come back on stdout as Firecrawl's JSON.
+- Limits: no capabilities, a read-only root, memory, CPU, process and time caps, and bounded pages.
+
+Callers approve hosts (SiteGrants) before they call; this module takes the host list as given.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+from aura.audit import AuditLog
+from aura.developer.computer import REQUEST_ID, ComputerBridge
+from aura.developer.container import NETWORK, DevContainer, EgressProxy
+from aura.tools.egress import hidden_characters
+from aura.tools.sandbox import (
+    SandboxUnavailable,
+    _daemon_down,
+    container_limits,
+    find_docker,
+)
+
+FIRECRAWL_VERSION = "0.1.1"
+FIRECRAWL_COMMIT = "dcff96984f9784971f61b99c3e39064e890ed80a"
+# GitHub's archive of that commit. Its files are identical to the main.zip analysed on 2026-12-03
+# (SHA-256 b8135276…, which differs only in the folder name). If GitHub ever regenerates the
+# archive differently, the build stops here rather than build something unchecked.
+FIRECRAWL_ARCHIVE_SHA256 = "06c38abc310a76e56de90e30f7a8f0b4fc9c07b00f9301657e85e117b4698d37"
+IMAGE = f"aura-web:firecrawl-local-{FIRECRAWL_VERSION}-{FIRECRAWL_COMMIT[:7]}"
+DOCKERFILE = f"""\
+FROM rust:1-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL -o /src.zip https://github.com/firecrawl/firecrawl/archive/{FIRECRAWL_COMMIT}.zip \\
+ && echo "{FIRECRAWL_ARCHIVE_SHA256}  /src.zip" | sha256sum -c - \\
+ && unzip -q /src.zip -d / && mv /firecrawl-{FIRECRAWL_COMMIT} /firecrawl
+WORKDIR /firecrawl/apps/local
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \\
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /firecrawl/apps/local/target/release/firecrawl-local /usr/local/bin/firecrawl-local
+COPY --from=build /firecrawl/LICENSE /usr/share/doc/firecrawl/LICENSE
+ENV FIRECRAWL_CLOUD=off FIRECRAWL_LOCAL_BROWSER=never FIRECRAWL_LOCAL_HOME=/tmp/firecrawl
+USER 1000:1000
+ENTRYPOINT ["firecrawl-local"]
+"""
+SOURCE_URL = f"https://github.com/firecrawl/firecrawl/tree/{FIRECRAWL_COMMIT}/apps/local"
+
+CRAWL_LIMIT = 50  # pages, under the start path, on the start host
+MAP_LIMIT = 500  # URLs
+PAGE_TIMEOUT_MS = 30_000
+READ_TIMEOUT = {"scrape": 90.0, "map": 120.0, "crawl": 600.0}  # seconds for the whole container
+OUTPUT_LIMIT = 16 * 1024 * 1024  # bytes of Firecrawl's JSON read back
+BUILD_TIMEOUT = 2400  # a first Rust build takes several minutes
+LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".arpa")
+
+
+class WebReaderError(ValueError):
+    """A URL the Web Reader won't read, with the reason in plain words."""
+
+
+def host_of(url: str) -> str:
+    """The one host a URL reads from, or WebReaderError: https only, a DNS name (not an address),
+    port 443, no credentials, nothing the approval card couldn't show."""
+    if not isinstance(url, str) or hidden_characters(url):
+        raise WebReaderError("The address has characters that can't be shown. Write it in plain text.")
+    parts = urlsplit(url.strip())
+    if parts.scheme != "https":
+        raise WebReaderError("Only https:// pages can be read.")
+    if parts.username or parts.password:
+        raise WebReaderError("Addresses with a user name or password can't be read.")
+    try:
+        port = parts.port
+    except ValueError as e:
+        raise WebReaderError("The address has an invalid port.") from e
+    if port not in (None, 443):
+        raise WebReaderError("Only the standard https port (443) can be read.")
+    host = (parts.hostname or "").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(host)
+        raise WebReaderError("Use the site's name, not a numeric address.")
+    except ValueError as e:
+        if isinstance(e, WebReaderError):
+            raise
+    if not host or "." not in host or host == "localhost" or host.endswith(LOCAL_SUFFIXES):
+        raise WebReaderError("Only public websites can be read.")
+    try:
+        host.encode("ascii")
+    except UnicodeEncodeError as e:
+        raise WebReaderError("Write an international domain in its xn-- form.") from e
+    return host
+
+
+@dataclass(frozen=True)
+class Page:
+    url: str
+    title: str
+    markdown: str
+
+
+@dataclass
+class ReadOutcome:
+    pages: list[Page] = field(default_factory=list)
+    links: list[str] = field(default_factory=list)
+    allowed: list[str] = field(default_factory=list)  # hosts the proxy passed
+    denied: list[str] = field(default_factory=list)  # hosts it refused (not approved, or not public)
+    warnings: str = ""
+    error: str | None = None
+    stopped: bool = False
+
+
+@dataclass(frozen=True)
+class Execution:
+    exit_code: int | None
+    stdout: str
+    stderr: str
+    timed_out: bool
+    stopped: bool
+
+
+def execute(argv: list[str], timeout: float, stop: threading.Event, kill: Callable[[], None]) -> Execution:
+    """Run one reader container, killing it on Stop or at the deadline."""
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out: list[bytes] = []
+    err: list[bytes] = []
+
+    def drain(stream, into: list[bytes], limit: int) -> None:
+        size = 0
+        while chunk := stream.read(65536):
+            if size < limit:
+                into.append(chunk[: limit - size])
+            size += len(chunk)
+
+    readers = [threading.Thread(target=drain, args=(proc.stdout, out, OUTPUT_LIMIT), daemon=True),
+               threading.Thread(target=drain, args=(proc.stderr, err, 64 * 1024), daemon=True)]  # fmt: skip
+    for t in readers:
+        t.start()
+    deadline = time.monotonic() + timeout
+    timed_out = stopped = False
+    while proc.poll() is None:
+        if stop.is_set() or time.monotonic() > deadline:
+            stopped, timed_out = stop.is_set(), not stop.is_set()
+            kill()
+            proc.kill()
+            break
+        time.sleep(0.1)
+    code = proc.wait()
+    for t in readers:
+        t.join(timeout=2)
+    decode = lambda parts: b"".join(parts).decode("utf-8", errors="replace")
+    return Execution(None if (stopped or timed_out) else code, decode(out), decode(err), timed_out, stopped)
+
+
+def parse(command: str, stdout: str) -> tuple[list[Page], list[str]]:
+    """Firecrawl's JSON: scrape → one page, crawl → pages, map → links. A failed read is empty."""
+    try:
+        payload = json.loads(stdout.strip().splitlines()[-1] if command == "scrape" else stdout)
+    except (json.JSONDecodeError, IndexError):
+        return [], []
+    if not isinstance(payload, dict) or payload.get("success") is not True:
+        return [], []
+    if command == "map":
+        return [], [link for link in payload.get("links") or [] if isinstance(link, str)]
+    data = payload.get("data")
+    items = data if isinstance(data, list) else [data]
+    pages = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("markdown"), str):
+            continue
+        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        url = meta.get("sourceURL") or meta.get("url") or ""
+        pages.append(Page(str(url), str(meta.get("title") or ""), item["markdown"]))
+    return pages, []
+
+
+class WebReader:
+    def __init__(self, dev: DevContainer, audit: AuditLog):
+        self.dev = dev
+        self.audit = audit
+        self._built = False
+        self._building = threading.Lock()  # one image build, however many reads arrive at once
+
+    def ensure(self, on_status: Callable[[str], None] = lambda s: None) -> str:
+        """Docker, and the pinned image (built once, from the checked archive)."""
+        docker = find_docker()
+        with self._building:
+            return self._ensure(docker, on_status)
+
+    def _ensure(self, docker: str, on_status: Callable[[str], None]) -> str:
+        if self._built:
+            return docker
+        probe = subprocess.run([docker, "image", "inspect", IMAGE], capture_output=True, text=True, check=False)
+        if _daemon_down(probe.stderr):
+            raise SandboxUnavailable("Docker isn't running. Start Docker Desktop and try again.")
+        if probe.returncode != 0:
+            on_status("Preparing the web reader (one-time, several minutes)…")
+            build = subprocess.run([docker, "build", "-t", IMAGE, "-"], input=DOCKERFILE, capture_output=True,
+                                   text=True, timeout=BUILD_TIMEOUT, check=False)  # fmt: skip
+            if build.returncode != 0:
+                raise SandboxUnavailable(f"couldn't build the web reader: {build.stderr[-500:]}")
+            self.audit.record("web_reader_image_built", image=IMAGE, commit=FIRECRAWL_COMMIT)
+        self._built = True
+        return docker
+
+    def argv(self, docker: str, name: str, hosts: tuple[str, ...], proxy_ip: str, command: list[str]) -> list[str]:
+        return [docker, "run", "--rm", "--name", name, "--network", NETWORK,
+                *[a for h in hosts for a in ("--add-host", f"{h}:{proxy_ip}")],
+                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--memory", "1g", "--cpus", "2", "--pids-limit", "256",
+                "--read-only", "--tmpfs", "/tmp:rw,size=256m,uid=1000,gid=1000",
+                IMAGE, "--browser", "never", *command]  # fmt: skip
+
+    # ── the three reads ─────────────────────────────────────────────────────────────────────
+
+    def scrape(self, url: str, stop: threading.Event | None = None) -> ReadOutcome:
+        return self._read("scrape", url, ["scrape", url, "--timeout", str(PAGE_TIMEOUT_MS)], stop)
+
+    def map(self, url: str, limit: int = MAP_LIMIT, stop: threading.Event | None = None) -> ReadOutcome:
+        return self._read("map", url, ["map", url, "--limit", str(max(1, min(limit, MAP_LIMIT)))], stop)
+
+    def crawl(self, url: str, limit: int = CRAWL_LIMIT, stop: threading.Event | None = None) -> ReadOutcome:
+        return self._read("crawl", url, ["crawl", url, "--limit", str(max(1, min(limit, CRAWL_LIMIT))),
+                                         "--concurrency", "4"], stop)  # fmt: skip
+
+    def _read(self, kind: str, url: str, command: list[str], stop: threading.Event | None) -> ReadOutcome:
+        outcome = ReadOutcome()
+        stop = stop or threading.Event()
+        try:
+            hosts = (host_of(url),)
+            docker = self.ensure()
+        except (WebReaderError, SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
+            outcome.error = str(e)
+            return outcome
+        name = f"aura-dev-web-{uuid.uuid4().hex[:8]}"  # aura-dev-: swept by cleanup_aura_docker
+        proxy: EgressProxy | None = None
+        started = time.monotonic()
+        egress: list[str] = []
+        try:
+            proxy = self.dev.start_proxy(docker, hosts, public_only=True)
+            argv = self.argv(docker, name, hosts, proxy.ip, command)
+            self.audit.record("container_started", container=name, kind="web_reader", read=kind,
+                              allowed_hosts=list(hosts), **container_limits(argv))  # fmt: skip
+            run = execute(argv, READ_TIMEOUT[kind], stop,
+                          kill=lambda: subprocess.run([docker, "kill", name], capture_output=True, check=False))
+            outcome.stopped = run.stopped
+            outcome.pages, outcome.links = parse(kind, run.stdout)
+            outcome.warnings = run.stderr.strip()[-2_000:]
+            if run.timed_out:
+                outcome.error = f"The {kind} took longer than {READ_TIMEOUT[kind]:.0f} seconds and was stopped."
+            elif run.exit_code not in (0, None) or (not outcome.pages and not outcome.links and not run.stopped):
+                outcome.error = run.stderr.strip()[-400:] or f"Nothing could be read from {url}."
+        except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
+            outcome.error = str(e)
+        finally:
+            try:
+                subprocess.run([docker, "rm", "-f", name], capture_output=True, check=False)
+            finally:
+                if proxy is not None:
+                    egress = self.dev.stop_proxy(docker, proxy)
+        outcome.allowed = sorted({line.split()[1] for line in egress if line.startswith("ALLOW") and len(line.split()) > 1})
+        outcome.denied = sorted({line.split()[1] for line in egress if line.startswith("DENY") and len(line.split()) > 1})
+        self.audit.record("web_read", read=kind, url=url, pages=len(outcome.pages), links=len(outcome.links),
+                          allowed=outcome.allowed, denied=outcome.denied[:20], error=bool(outcome.error),
+                          stopped=outcome.stopped, seconds=round(time.monotonic() - started, 2))  # fmt: skip
+        return outcome
+
+
+# ── The bridge for Neo, his crew and Trinity (spec T5/T6) ────────────────────────────────────
+
+BRIDGE_TOOLS = ("read_page", "map_site")  # no crawl from inside a turn: Phase 4's Stage a site does that
+SITE_WAIT = 120.0  # seconds a new site's request waits for the user; no answer is a Deny
+BRIDGE_WORKERS = 4
+
+
+class _Either:
+    """The Stop a site request watches: the run's, or the bridge's own when the run ends."""
+
+    def __init__(self, bridge: WebBridge):
+        self.bridge = bridge
+
+    def is_set(self) -> bool:
+        return self.bridge.stopped()
+
+
+class WebBridge(ComputerBridge):
+    """Serves one run's web mailbox (web_mcp.py in the container). The file handling is the computer
+    bridge's (no links followed, a fresh folder each run, answers in a folder the container can only
+    read); what differs is `handle`. Each request is answered on its own thread, since a new site's
+    request waits for the user."""
+
+    def __init__(self, reading, mailbox, who: str, on_action: Callable[[dict], None], stop: threading.Event,
+                 wait: float = SITE_WAIT):
+        self.reading, self.mailbox, self.who, self.on_action, self.wait = reading, mailbox, who, on_action, wait
+        self.run_stop = stop  # the run's Stop: a waiting request is refused at once
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._workers = threading.BoundedSemaphore(BRIDGE_WORKERS)
+
+    def poll_once(self) -> bool:
+        folder = self.mailbox / "requests"
+        if folder.is_symlink() or not folder.is_dir():
+            return False
+        names = sorted(name for name in os.listdir(folder) if name.endswith(".json"))
+        for name in names:
+            request_id = name[:-5]
+            if not REQUEST_ID.match(request_id):
+                continue
+            request = self._read_request(folder / name)
+            if request is None:
+                continue
+            self._workers.acquire()
+            threading.Thread(target=self._answer, args=(request_id, request), name="aura-web-bridge",
+                             daemon=True).start()
+        return bool(names)
+
+    def stopped(self) -> bool:
+        """The run was stopped, or it ended: a waiting request is refused and nothing more is read."""
+        return self.run_stop.is_set() or self._stop.is_set()
+
+    def _answer(self, request_id: str, request: dict) -> None:
+        try:
+            try:
+                response = self.handle(request)
+            except Exception as e:  # noqa: BLE001 - answered at once, never left to the tool's timeout
+                response = {"ok": False, "error": f"Aura couldn't read it: {e}"}
+            self._write_response(request_id, response)
+        except OSError:
+            pass  # the run ended and its mailbox went with it
+        finally:
+            self._workers.release()
+
+    def handle(self, request: dict) -> dict:
+        tool = str(request.get("tool") or "")
+        args = request.get("args") if isinstance(request.get("args"), dict) else {}
+        url = str(args.get("url") or "")[:2_000]
+        if tool not in BRIDGE_TOOLS:
+            return self._refuse(tool, url, "", f"Unknown tool {tool}.")
+        try:
+            host = host_of(url)
+        except WebReaderError as e:
+            return self._refuse(tool, url, "", str(e))
+        # R2 on the bridge: Neo and Trinity always hold private Vault content, so an address with a query
+        # or fragment (where data can ride along) needs the user's card each time, even for an approved site.
+        parts = urlsplit(url)
+        carries = bool(parts.query or parts.fragment)
+        if not self.reading.sites.ask(host, who=self.who, purpose=f"{tool} {url}", timeout=self.wait,
+                                      stop=_Either(self), always=carries):
+            return self._refuse(tool, url, host, f"The user didn't allow reading {host}"
+                                                 + (" at that address." if carries else "."))
+        if self.stopped():
+            return self._refuse(tool, url, host, "The run ended before the read.")
+        self.on_action({"tool": tool, "url": url, "host": host, "allowed": True})
+        return {"ok": True, "text": self.reading.read(tool, url)}
+
+    def _refuse(self, tool: str, url: str, host: str, reason: str) -> dict:
+        self.on_action({"tool": tool, "url": url, "host": host, "allowed": False, "reason": reason})
+        return {"ok": False, "error": reason}

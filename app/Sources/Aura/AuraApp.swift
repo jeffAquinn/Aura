@@ -38,6 +38,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hol.onNeoStateChange = { [weak self] state in
             self?.store.mirrorHOLNeo(state)
         }
+        hol.onSiteRequestsChange = { [weak self] requests in
+            self?.store.mirrorSiteRequests(requests)
+        }
+        store.onDecideSite = { [weak hol] requestID, allow in
+            guard let hol else { return false }
+            return await hol.decideSite(requestID, allow: allow)
+        }
         hol.onCapabilityEvent = { [weak self] event in
             self?.store.recordHOLCapabilityEvent(event)
         }

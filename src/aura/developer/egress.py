@@ -5,14 +5,52 @@ container, each allowed hostname resolves to this proxy and nothing else resolve
 reads the hostname from the TLS ClientHello (SNI) and, if it is on the list, pipes the still-encrypted
 stream to the real host. It never decrypts anything, so certificates stay end-to-end; every other
 destination is refused. Each decision is printed (one line) for Aura's audit log.
+
+With PUBLIC_ONLY=1 (the Web Reader's runs) the proxy also resolves each host itself and connects
+only when every address is public, to the very address it checked: a host that names the LAN, this
+Mac, or a cloud-metadata address is refused, even one the user approved.
 """
 
 import asyncio
+import ipaddress
 import os
+import socket
 
 ALLOW = {h.strip().lower() for h in os.environ.get("ALLOW_HOSTS", "").split(",") if h.strip()}
 MAX_HELLO = 64 * 1024
 MAX_CONNECTIONS = 64
+PUBLIC_ONLY = os.environ.get("PUBLIC_ONLY") == "1"
+
+
+def public_addresses(addresses: list) -> list[str]:
+    """The addresses to try, in order, or none when any answer isn't public (a mixed answer is
+    refused whole, so a rebinding host can't slip a private address in)."""
+    for address in addresses:
+        mapped = getattr(address, "ipv4_mapped", None)
+        if not (mapped or address).is_global:
+            return []
+    return list(dict.fromkeys(str(a) for a in addresses))
+
+
+def public_address(addresses: list) -> str | None:
+    found = public_addresses(addresses)
+    return found[0] if found else None
+
+
+async def resolve(host: str) -> list[str]:
+    infos = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    return public_addresses([ipaddress.ip_address(info[4][0]) for info in infos])
+
+
+async def connect(targets: list[str]):
+    """The first of the checked addresses that answers (as open_connection(host) tried each)."""
+    error: Exception = OSError("no address")
+    for target in targets:
+        try:
+            return await asyncio.wait_for(asyncio.open_connection(target, 443), 15)
+        except (TimeoutError, OSError) as e:
+            error = e
+    raise error
 
 
 def sni(hello: bytes) -> str | None:
@@ -70,8 +108,15 @@ async def handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter)
                 print(f"DENY {host}", flush=True)
                 client_w.close()
                 return
+            targets = [host]
+            if PUBLIC_ONLY:
+                targets = await asyncio.wait_for(resolve(host), 10)
+                if not targets:
+                    print(f"DENY {host} (not a public address)", flush=True)
+                    client_w.close()
+                    return
             print(f"ALLOW {host}", flush=True)
-            up_r, up_w = await asyncio.wait_for(asyncio.open_connection(host, 443), 15)
+            up_r, up_w = await connect(targets)
             up_w.write(hello)
             await up_w.drain()
             await asyncio.gather(pipe(client_r, up_w), pipe(up_r, client_w))

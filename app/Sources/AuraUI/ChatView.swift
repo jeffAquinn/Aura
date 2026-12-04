@@ -99,6 +99,9 @@ public struct ChatView: View {
             if let plan = store.activePlan {
                 PlanProgressLine(plan: plan, store: store).transition(.opacity)
             }
+            ForEach(store.siteRequests) { request in
+                SiteRequestCard(store: store, request: request).transition(.opacity)
+            }
             if store.canForwardHOLFeedback || store.forwardingHOLFeedback {
                 ReviewerFeedbackCard(store: store).transition(.opacity)
             }
@@ -1116,6 +1119,47 @@ struct NeoAgentBubble: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Neo agent \(message.agentID.rawValue) bubble. \(message.text)")
+    }
+}
+
+/// A site Neo or Trinity asked to read with the Web Reader. Allow approves the host from now on
+/// (removable in Settings → Web sites); Deny is the default button, and no answer in two minutes is a Deny.
+struct SiteRequestCard: View {
+    let store: ChatStore
+    let request: SiteRequest
+    @Environment(\.chatText) private var chat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("\(request.who) wants to read \(request.host)", systemImage: "globe")
+                .font(chat.font(0.86, weight: .semibold))
+            Text("Aura reads it for \(request.who) in a sandbox and passes on the page as text. Allow lets "
+                 + "\(request.host) be read from now on; you can remove it in Settings. Links to other sites stay refused.")
+                .font(chat.font(0.78))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !request.purpose.isEmpty {
+                Text(request.purpose)
+                    .font(chat.font(0.76).monospaced())
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+            HStack {
+                Spacer()
+                Button("Allow \(request.host)") { store.decideSite(request.id, allow: true) }
+                Button("Deny") { store.decideSite(request.id, allow: false) }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+            }
+            .disabled(store.decidingSite != nil)
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 14))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 14), color: Color.orange, intensity: 0.75)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(request.who) asks to read \(request.host). Deny is the default.")
     }
 }
 

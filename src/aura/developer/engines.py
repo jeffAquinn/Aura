@@ -25,6 +25,8 @@ CLAUDE_VERSION = "2.1.330"
 CODEX_HOME = Path("~/.codex").expanduser()
 VERIFY_HOOK = Path(__file__).with_name("verify_hook.py")  # the Stop-hook reminder (W4c), run only in the container
 COMPUTER_MCP = Path(__file__).with_name("computer_mcp.py")  # Neo's Phase 5 tools (computer.py)
+WEB_MCP = Path(__file__).with_name("web_mcp.py")  # read_page and map_site over a mailbox (web_reader.py)
+WEB_MAILBOX, WEB_INSIDE, WEB_TOOL_DIR = "web", "/aura-web", "/opt/aura-web"
 
 
 @dataclass
@@ -362,3 +364,56 @@ def _sha(path: Path) -> str:
 
 
 ENGINES: dict[str, Engine] = {"claude": ClaudeCode(), "codex": Codex()}
+
+
+class WithWebTools:
+    """An engine whose run gets the `aura-web` MCP server (web_mcp.py): read_page and map_site,
+    answered by Aura's server through the Web Reader for hosts the user approved (spec T5/T6). The
+    engine's network is unchanged: its container still reaches only its vendor's hosts. Everything
+    else is the wrapped engine's."""
+
+    def __init__(self, inner: Engine):
+        self.inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    def mounts(self, run_dir: Path) -> list[tuple[Path, str]]:
+        # As for the computer mailbox: two mount points, and answers the container can only read.
+        return [*self.inner.mounts(run_dir), (run_dir / "web-tool", f"{WEB_TOOL_DIR}:ro"),
+                (run_dir / WEB_MAILBOX / "requests", f"{WEB_INSIDE}/requests"),
+                (run_dir / WEB_MAILBOX / "responses", f"{WEB_INSIDE}/responses:ro")]
+
+    def prepare(self, run_dir: Path) -> None:
+        self.inner.prepare(run_dir)
+        folder = run_dir / "web-tool"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        shutil.copyfile(WEB_MCP, folder / "web_mcp.py")
+        for name in ("requests", "responses"):  # the bridge makes them fresh; they must exist to mount
+            (run_dir / WEB_MAILBOX / name).mkdir(parents=True, exist_ok=True)
+
+    def finish(self, run_dir: Path) -> None:
+        shutil.rmtree(run_dir / "web-tool", ignore_errors=True)
+        self.inner.finish(run_dir)
+
+    def command(self, prompt: str, budget_usd: float) -> list[str]:
+        argv = self.inner.command(prompt, budget_usd)
+        tool = f"{WEB_TOOL_DIR}/web_mcp.py"
+        if argv[0] == "claude":
+            at = argv.index("--mcp-config") + 1
+            config = json.loads(argv[at])
+            config.setdefault("mcpServers", {})["aura-web"] = {"command": "python3", "args": [tool]}
+            argv[at] = json.dumps(config)
+            argv.insert(argv.index("--allowedTools") + 1, "mcp__aura-web")
+        elif argv[0] == "codex":
+            argv[-1:-1] = ["-c", 'mcp_servers.aura-web.command="python3"',
+                           "-c", f'mcp_servers.aura-web.args=["{tool}"]',
+                           "-c", "mcp_servers.aura-web.tool_timeout_sec=300"]
+        return argv
+
+    def env_names(self) -> list[str]:
+        return [*self.inner.env_names(), "MCP_TOOL_TIMEOUT"]
+
+    def env_values(self, secrets: Secrets) -> dict[str, str]:
+        return {**self.inner.env_values(secrets), "MCP_TOOL_TIMEOUT": "300000"}  # ms: a new site's card waits

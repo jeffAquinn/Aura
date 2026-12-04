@@ -241,8 +241,18 @@ class DevContainer:
                           stopped=outcome.stopped, egress_denied=denied[:20])  # fmt: skip
         return outcome
 
-    def _start_proxy(self, docker: str, hosts: tuple[str, ...]) -> EgressProxy:
-        """Start this run's own allowlist. Another run's is never replaced or removed."""
+    def start_proxy(self, docker: str, hosts: tuple[str, ...], public_only: bool = False) -> EgressProxy:
+        """For the Web Reader: the Developer network, then a proxy of its own (see `_start_proxy`)."""
+        self.sandbox.ensure_image(docker, lambda _status: None)  # the proxy runs on the base image
+        self.proxy_ip = self._network(docker)
+        return self._start_proxy(docker, hosts, public_only)
+
+    def stop_proxy(self, docker: str, proxy: EgressProxy) -> list[str]:
+        return self._stop_proxy(docker, proxy)
+
+    def _start_proxy(self, docker: str, hosts: tuple[str, ...], public_only: bool = False) -> EgressProxy:
+        """Start this run's own allowlist. Another run's is never replaced or removed. With
+        `public_only`, it refuses any host that resolves to a private address (egress.py)."""
         with _proxy_lock:
             slot = None
             for n in range(PROXY_SLOTS):
@@ -255,7 +265,7 @@ class DevContainer:
             _proxy_slots.add(slot)
         proxy = EgressProxy(f"{PROXY}-{slot}", f"{self.proxy_ip.rsplit('.', 1)[0]}.{250 - slot}", slot)
         try:
-            self._launch_proxy(docker, proxy, hosts)
+            self._launch_proxy(docker, proxy, hosts, public_only)
         except BaseException:
             self._stop_proxy(docker, proxy)
             raise
@@ -268,12 +278,13 @@ class DevContainer:
                                check=False)
         return state.stdout.strip() == "true"
 
-    def _launch_proxy(self, docker: str, proxy: EgressProxy, hosts: tuple[str, ...]) -> None:
+    def _launch_proxy(self, docker: str, proxy: EgressProxy, hosts: tuple[str, ...], public_only: bool = False) -> None:
         subprocess.run([docker, "rm", "-f", proxy.name], capture_output=True)  # a crashed run's leftover
         started = subprocess.run(
             [docker, "run", "-d", "--name", proxy.name, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
              "--memory", "128m", "--pids-limit", "128", "--read-only",
-             "-e", f"ALLOW_HOSTS={','.join(hosts)}", "-v", f"{EGRESS}:/egress.py:ro",
+             "-e", f"ALLOW_HOSTS={','.join(hosts)}", *(["-e", "PUBLIC_ONLY=1"] if public_only else []),
+             "-v", f"{EGRESS}:/egress.py:ro",
              DEFAULT_IMAGE, "python", "/egress.py"],
             capture_output=True, text=True,
         )  # fmt: skip

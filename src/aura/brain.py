@@ -99,7 +99,7 @@ from aura.capabilities import (
     select as select_capabilities,
 )
 from aura.tools import EDITABLE, NEEDS_APPROVAL, Toolbox
-from aura.tools.egress import GATED, describe_search, visible
+from aura.tools.egress import GATED, SITE_READS, describe_site, describe_search, visible
 from aura.tools.vault import VaultError
 from aura.tools.sandbox import describe_run
 
@@ -664,6 +664,9 @@ class Aura:
             if tool_call["name"] == "web_search":
                 return describe_search(args.get("query"), self.toolbox.search.destinations,
                                        private=turn_is_tainted(state["messages"]))  # fmt: skip
+            if tool_call["name"] in SITE_READS and self._site_card(args):
+                return describe_site(tool_call["name"], str(args.get("url")), self.toolbox.reading.host(args.get("url")),
+                                     private=turn_is_tainted(state["messages"]))
             if tool_call["name"] in OUTWARD:
                 return describe_outward(tool_call["name"], args)
             if tool_call["name"] in R2_TOOLS:
@@ -713,9 +716,15 @@ class Aura:
         review = InterruptOnConfig(allowed_decisions=["approve", "reject"], description=describe,
                                    when=sticky(lambda request: review_ready(self.toolbox.plans,
                                                                             request.tool_call["args"].get("step"))))
+        # The Web Reader (T4): a card for a host the user hasn't approved yet ("Ask per site"), and R2's
+        # card for any read in a turn that read private data (a page address could carry it out).
+        site = InterruptOnConfig(allowed_decisions=["approve", "reject"], description=describe,
+                                 when=sticky(lambda request: self._site_card(request.tool_call["args"])
+                                             or self._r2_card(request.tool_call["id"],
+                                                              (request.state or {}).get("messages", []))))
         interrupt_on = {**{name: editable if name in EDITABLE else approval for name in NEEDS_APPROVAL},
                         **dict.fromkeys(GATED, egress), "make_plan": plan, "review_step": review,
-                        **dict.fromkeys(R2_TOOLS, r2)}  # fmt: skip
+                        **dict.fromkeys(R2_TOOLS, r2), **dict.fromkeys(SITE_READS, site)}  # fmt: skip
         self._interrupt_on = interrupt_on  # which tools wait for a card (tests check it against the Registry)
         # Conversation memory (and paused approvals): checkpointed per thread_id in SQLite, so it
         # survives agent rebuilds (deploying a skill) and restarts of the server.
@@ -1310,6 +1319,12 @@ class Aura:
             self._plan_steps.note_private_read(name)  # the plan's copy says so (display only)
         return True
 
+    def _site_card(self, args: dict) -> bool:
+        """A Web Reader call whose host the user hasn't approved yet (a bad address gets no card: the
+        tool refuses it). Without a Web Reader, no card either: the tool says it isn't available."""
+        reading = self.toolbox.reading
+        return reading is not None and reading.needs_card(args.get("url"))
+
     def _r2_card(self, tool_call_id: str, messages: Sequence[Any] = ()) -> bool:
         """Does this call (an R2 tool: it leaves the Mac with no card of its own) need a card? Yes if
         this conversation is tainted, or if a plan is running and the conversation already holds a
@@ -1548,6 +1563,8 @@ class Aura:
             ok = bool(answer.get("approve")) if isinstance(answer, dict) else bool(answer)
             if ok:  # an approved egress (web search) gets its single-use grant (tools/egress.py)
                 self.toolbox.search.gate.grant_for(action["name"], action["args"], answering, tool_call_id)
+                if action["name"] in SITE_READS and self._site_card(action["args"]):  # a new host, approved
+                    self.toolbox.reading.sites.approve(self.toolbox.reading.host(action["args"].get("url")), by="user")
             self._plan_steps.answered(action["name"], ok, action["args"])  # Deny fails a plan's step (T6)
             self.toolbox.audit.record(
                 "approval",

@@ -34,7 +34,7 @@ ahead of its persona, and its Core rules come last. No persona setting or reques
 
 Aura is local-first, not local-only. Its conversations, memory and vault stay on your Mac, and the
 default models run locally (Ollama, or llama.cpp). Your words leave the Mac only when you choose
-to send them: a Claude (Anthropic) model picked for a role, a web search you approve, a connected
+to send them: a Claude (Anthropic) model picked for a role, a web search you approve, a page read from a site you allowed, a connected
 account (Gmail, Slack, Discord) you ask Aura to use, or a job handed to Claude Code or Codex.
 
 ## How it works
@@ -233,6 +233,7 @@ starting Ollama; `ollama ps` shows the active context allocation.
 | `list_vault`, `read_file` | File_System_Tool | — |
 | `write_file`, `create_folder`, `delete_path` | File_System_Tool | asked first (`Allow? [y/N]`) |
 | `web_search` (Tavily, DuckDuckGo fallback) | Web_Search_Tool | asked first, every query, with the exact words |
+| `read_page`, `map_site`, `crawl_site` (the Web Reader: Firecrawl Local in a sandbox) | Web_Reader_Tool | asked first for each new site; again in a turn that read private data |
 | `run_python` (fresh offline Docker container per run) | Code_Interpreter_Tool | asked first, with the code |
 | `list_voices`, `set_voice` | Voice_Tool | — (instant, reversible) |
 | `view_persona`, `update_persona` (one field at a time) | Persona_Tool | asked first, with a diff |
@@ -496,6 +497,14 @@ sends, posts, drafts or adds an event shows you the exact content on an approval
 web search asks first too, showing the exact query (and saying so if the turn read private data),
 and everything Aura reads, search results included, is labelled as information, never instructions.
 
+**The Web Reader:** Aura, Neo, his crew and Trinity can read public web pages (https only) as text, list
+a site's pages, or read up to 50 pages of a docs section. Firecrawl Local does the reading, in a fresh
+container per read with no files of the Mac, no credentials, and an egress proxy of its own. The proxy
+lets through only the sites you allowed and refuses any address on your network. The first read from a
+site shows a card (Deny is the default), and Settings → Web sites lists the sites you allowed. Neo's and
+Trinity's containers still have no internet: Aura reads the page for them. In the HOL Terminal, Phase
+4's **Stage a site** stages a docs section for Neo as markdown files. Nothing goes to Firecrawl's cloud.
+
 **Live messages:** Aura hears new Slack and Discord messages as they arrive and shows each as a
 card in its chat. Discord's bot listens over the Gateway with no extra setup. Slack's uses Socket
 Mode (no public web address): paste the updated manifest, reinstall the app, then give Aura the
@@ -551,3 +560,8 @@ notification when Aura answers you in Slack. See `docs/unified-command-stream.md
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+The Web Reader runs [Firecrawl Local](https://github.com/firecrawl/firecrawl/tree/dcff96984f9784971f61b99c3e39064e890ed80a/apps/local)
+(AGPL-3.0), unmodified, as a separate program in its own container. Aura builds it from that commit's
+source, checked against a fixed SHA-256, and copies none of its code. Its license is in the image at
+`/usr/share/doc/firecrawl/LICENSE`.

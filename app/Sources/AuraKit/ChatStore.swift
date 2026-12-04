@@ -131,6 +131,23 @@ public final class ChatStore {
     @ObservationIgnored public var onForwardHOLFeedback: (@MainActor (String, String) async -> Bool)?
     /// Sends Trinity's handoff to Neo through the same checked envelope (the user pressed Forward).
     @ObservationIgnored public var onForwardNeoHandoff: (@MainActor (String) async -> Bool)?
+    /// The user's answer to a site Neo or Trinity asked to read (the Web Reader): true approves the host.
+    @ObservationIgnored public var onDecideSite: (@MainActor (String, Bool) async -> Bool)?
+    /// Sites Neo or Trinity are waiting to read, mirrored from the HOL store. Each shows a card here.
+    public private(set) var siteRequests: [SiteRequest] = []
+    public private(set) var decidingSite: String?
+
+    public func mirrorSiteRequests(_ requests: [SiteRequest]) { siteRequests = requests }
+
+    /// Allow or Deny one waiting site. Deny is the default answer, and no answer in time is a Deny.
+    public func decideSite(_ requestID: String, allow: Bool) {
+        guard decidingSite == nil, let decide = onDecideSite else { return }
+        decidingSite = requestID
+        Task { @MainActor [weak self] in
+            _ = await decide(requestID, allow)
+            self?.decidingSite = nil
+        }
+    }
     /// Handoffs already forwarded, by the reply that carried them, so a card can't be sent twice.
     public private(set) var forwardedHandoffs: Set<UUID> = []
     /// Explicit approval callback for a Neo task already marked pending by the HOL Lead. Ordinary

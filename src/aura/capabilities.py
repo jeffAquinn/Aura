@@ -32,7 +32,8 @@ FAMILIES = ("Files", "Knowledge", "Web", "Code", "Voice", "Persona", "Models", "
 FAMILY_SUMMARY = {
     "Files": "list, read, write, create and delete files and folders in the vault",
     "Knowledge": "search the Knowledge notes, with citations",
-    "Web": "search the internet (each query needs the user's approval)",
+    "Web": ("search the internet (each query needs the user's approval) and read web pages and docs sites "
+            "(each new site needs the user's approval)"),
     "Code": "run Python in an offline sandbox, e.g. to calculate or chart",
     "Voice": "how Aura sounds: its voices and accents, or a new voice",
     "Persona": "view and change Aura's persona (tone, brevity, name)",
@@ -142,6 +143,15 @@ CAPABILITIES: tuple[Capability, ...] = (
     # Web: the Egress Gatekeeper
     _c("web_search", "Web", "Web_Search_Tool", lambda a: f"Searching for '{a.get('query')}'...",
        floor="egress", egress="internet", gated_arg="query"),
+    # Web: the Web Reader (Firecrawl Local in its own container). A card for each new host ("Ask per
+    # site", the user, 2026-12-03); an approved host is read without one, except in a turn that read
+    # private data (R2: floor none + internet egress makes these R2 tools). brain.py `site` card.
+    _c("read_page", "Web", "Web_Reader_Tool", lambda a: f"Reading {a.get('url')}...", egress="internet", base_cues=(),
+       extra_cues=("page", "url", "link", "website", "site", "docs", "documentation", "article")),
+    _c("map_site", "Web", "Web_Reader_Tool", lambda a: f"Mapping {a.get('url')}...", egress="internet", base_cues=(),
+       extra_cues=("sitemap", "site", "website", "docs", "documentation")),
+    _c("crawl_site", "Web", "Web_Reader_Tool", lambda a: f"Reading pages under {a.get('url')}...", egress="internet", base_cues=(),
+       extra_cues=("crawl", "site", "website", "docs", "documentation")),
     # Code: an offline container (Gemma's Sprint 4 floor)
     _c("run_python", "Code", "Code_Interpreter_Tool", lambda a: "Running Python in the sandbox...", floor="ask"),
     _c("list_voices", "Voice", "Voice_Tool", lambda a: "Looking through my voices..."),

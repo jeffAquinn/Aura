@@ -45,6 +45,7 @@ class PackageReport:
     releases: int | None = None
     has_wheel: bool | None = None
     vulns: list[str] = field(default_factory=list)
+    docs_url: str = ""  # the project's documentation (PyPI metadata), for read_page; not a check
 
     def summary(self) -> str:
         facts = []
@@ -66,6 +67,16 @@ def typosquat_of(name: str) -> str | None:
     return close[0] if close else None
 
 
+def docs_url(info: dict) -> str:
+    """The documentation address a project publishes on PyPI (https only), else its home page."""
+    urls = info.get("project_urls") if isinstance(info.get("project_urls"), dict) else {}
+    ranked = sorted(urls.items(), key=lambda kv: (0 if "doc" in str(kv[0]).lower() else 1 if "home" in str(kv[0]).lower() else 2))
+    for _, url in [*ranked, ("docs_url", info.get("docs_url")), ("home_page", info.get("home_page"))]:
+        if isinstance(url, str) and url.startswith("https://"):
+            return url
+    return ""
+
+
 def check_package(name: str, version: str | None = None, client: httpx.Client | None = None) -> PackageReport:
     """Every rule in the Governor's provenance table, for one package version."""
     http = client or httpx.Client(timeout=15)
@@ -81,6 +92,7 @@ def check_package(name: str, version: str | None = None, client: httpx.Client | 
     r.raise_for_status()
     data = r.json()
     report.version = version = version or data["info"]["version"]
+    report.docs_url = docs_url(data.get("info") or {})
     releases = {v: files for v, files in data["releases"].items() if files}
     if version not in releases:
         add(Finding("provenance", "red", f"version {version} of '{name}' is not on PyPI"))

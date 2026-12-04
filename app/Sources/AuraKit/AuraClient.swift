@@ -141,6 +141,13 @@ public protocol AuraTransport: ComputerChannel {
     /// Phase 5 (Neo's computer use): the session's grant, and the user's explicit moves of it.
     func holComputer(_ id: String) async throws -> HOLComputerGrant
     func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant
+    /// The Web Reader (Firecrawl Local): the sites the user approved, and the ones Neo or Trinity
+    /// are waiting to read; the user's answer to one (Deny unless `allow`); removing an approval.
+    func webSites() async throws -> WebSites
+    func decideSite(_ requestID: String, allow: Bool) async throws
+    func removeSite(_ host: String) async throws
+    /// HOL Phase 4: crawl up to 50 pages under `url` into Neo's Incoming folder, as a staged source.
+    func stageSite(_ url: String) async throws -> StagedSite
 }
 
 /// Defaults so test fakes only implement what they exercise.
@@ -251,6 +258,10 @@ extension AuraTransport {
     public func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState { throw AuraClientError.badResponse }
     public func holComputer(_ id: String) async throws -> HOLComputerGrant { throw AuraClientError.badResponse }
     public func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant { throw AuraClientError.badResponse }
+    public func webSites() async throws -> WebSites { WebSites(hosts: [], pending: []) }
+    public func decideSite(_ requestID: String, allow: Bool) async throws { throw AuraClientError.badResponse }
+    public func removeSite(_ host: String) async throws { throw AuraClientError.badResponse }
+    public func stageSite(_ url: String) async throws -> StagedSite { throw AuraClientError.badResponse }
     public func nextComputerAction() async throws -> ComputerAction? { nil }
     public func sendComputerResult(_ result: ComputerResult) async throws {}
 }
@@ -518,6 +529,26 @@ public final class AuraClient: AuraTransport {
         let body = Body(action: action, apps: apps.map { Body.App(bundle_id: $0.bundleId, name: $0.name) })
         return try Self.decoder.decode(HOLComputerGrant.self,
                                        from: await send(request("/v1/hol/terminals/\(id)/computer", body: body)))
+    }
+
+    public func webSites() async throws -> WebSites {
+        try Self.decoder.decode(WebSites.self, from: await send(request("/v1/web/sites")))
+    }
+
+    public func decideSite(_ requestID: String, allow: Bool) async throws {
+        _ = try await send(request("/v1/web/sites/requests/\(requestID)", body: ["allow": allow]))
+    }
+
+    public func removeSite(_ host: String) async throws {
+        var r = request("/v1/web/sites/\(host)")
+        r.httpMethod = "DELETE"
+        _ = try await send(r)
+    }
+
+    public func stageSite(_ url: String) async throws -> StagedSite {
+        var r = request("/v1/web/stage-site", body: ["url": url])
+        r.timeoutInterval = 660  // a 50-page crawl may take the reader's whole ten minutes
+        return try Self.decoder.decode(StagedSite.self, from: await send(r))
     }
 
     public func nextComputerAction() async throws -> ComputerAction? {

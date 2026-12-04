@@ -27,6 +27,8 @@ def workshop_tools(workshop: Workshop, developer: Developer | None = None) -> li
         except Exception as e:  # noqa: BLE001
             return f"Couldn't check {name}: {e}. Treat it as unverified."
         lines = [report.summary()] + [f"- [{f.severity}] {f.message}" for f in report.findings if f.severity != "pass"]
+        if report.docs_url:  # the Web Reader (2026-12-03): its first read of a new host asks the user
+            lines.append(f"Documentation: {report.docs_url} (read it with read_page if the user wants the details)")
         return "\n".join(lines)
 
     @tool

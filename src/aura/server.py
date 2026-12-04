@@ -1176,6 +1176,16 @@ class HolComputerIn(BaseModel):
     apps: list[HolComputerApp] = Field(default_factory=list, max_length=20)
 
 
+class StageSiteIn(BaseModel):
+    """HOL Phase 4: the address of a docs site to stage for Neo (the Web Reader, spec T7)."""
+    url: str = Field(min_length=8, max_length=2_000)
+
+
+class SiteDecisionIn(BaseModel):
+    """The user's answer to a site Neo or Trinity asked to read (the Web Reader, spec T3/T5)."""
+    allow: bool = False  # Deny by default
+
+
 class ComputerResultIn(BaseModel):
     """Aura.app's answer to one computer action. A screenshot is a base64 PNG."""
     action_id: str = Field(min_length=8, max_length=64)
@@ -2229,6 +2239,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                                masker=aura.toolbox.masker)
     hol_agent = HolAgent(aura.toolbox.developer, aura.toolbox.vault, aura.toolbox.audit,
                          masker=aura.toolbox.masker)
+    hol_agent.reading = aura.toolbox.reading  # Neo and Trinity read pages through it (spec T5/T6)
 
     trinity_agent = TrinityAgent(aura.toolbox.developer, hol_agent, aura.toolbox.audit, masker)
 
@@ -2382,6 +2393,43 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return JSONResponse(hol_agent.move_computer(terminal_id, computer_moves[body.action], apps))
         except HolAgentError as e:
             return _error(409, str(e))
+
+    # ── The Web Reader's sites (spec firecrawl-web-reader-design.md T3) ──────────────────────
+    @app.get("/v1/web/sites")
+    def web_sites() -> Response:
+        """The sites the user approved, and the ones Neo or Trinity are waiting to read."""
+        sites = aura.toolbox.reading.sites if aura.toolbox.reading is not None else None
+        return JSONResponse({"hosts": sites.hosts() if sites else [], "pending": sites.pending() if sites else []})
+
+    @app.post("/v1/web/sites/requests/{request_id}")
+    def web_site_decide(request_id: str, body: SiteDecisionIn) -> Response:
+        sites = aura.toolbox.reading.sites if aura.toolbox.reading is not None else None
+        if sites is None or not sites.decide(request_id, body.allow):
+            return _error(409, "That request is no longer waiting: it was answered, stopped, or timed out.")
+        return JSONResponse({"ok": True})
+
+    @app.post("/v1/web/stage-site")
+    def web_stage_site(body: StageSiteIn) -> Response:
+        """Crawl up to 50 pages under the address into Neo's Incoming folder: a staged source."""
+        from aura.developer.web_reader import WebReaderError
+        from aura.tools.web import stage_site
+
+        if aura.toolbox.reading is None:
+            return _error(409, "The web reader isn't available.")
+        incoming = aura.settings.vault_dir / "The_Interface_Many" / "Neo" / "Incoming"
+        try:
+            staged = stage_site(aura.toolbox.reading, body.url, incoming)
+        except WebReaderError as e:
+            return _error(422, str(e))
+        relative = staged["folder"].relative_to(aura.settings.vault_dir).as_posix()
+        return JSONResponse({"host_path": str(staged["folder"]), "container_path": f"/vault/{relative}",
+                             "pages": staged["pages"], "denied": staged["denied"]})
+
+    @app.delete("/v1/web/sites/{host}")
+    def web_site_remove(host: str) -> Response:
+        if aura.toolbox.reading is not None:
+            aura.toolbox.reading.sites.remove(host)
+        return JSONResponse({"ok": True})
 
     @app.get("/v1/computer/next")
     def computer_next() -> Response:

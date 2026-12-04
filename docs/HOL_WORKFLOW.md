@@ -54,6 +54,27 @@ Aura skills run only after Workshop approval, in their own no-network sandbox. A
 
 Use the fewest skills that answer the next decision. A typical defect session is `diagnosing_bugs` → focused implementation → verification. A larger feature can be `wayfinder` → `grill_with_docs` → `to_tickets` → `implement_spec` → implementation → handoff. If a material product decision remains unresolved, stop and ask the user rather than guessing.
 
+## The Web Reader: Neo and Trinity read the web
+
+Neo, his crew and Trinity get two tools in every run, `read_page` and `map_site` (the `aura-web` MCP
+server, `src/aura/developer/web_mcp.py`). Their containers keep no route to the internet: a call
+becomes a request file, and Aura's server reads the page with the Web Reader
+(`src/aura/developer/web_reader.py`, Firecrawl Local in a container of its own).
+
+- **Sites the user allowed only.** A host is read once the user has allowed it, from a card in ChatView
+  ("Neo wants to read docs.python.org") or a read Aura made. No answer in two minutes is a Deny, and so
+  is a Stop. Settings → Web sites lists the allowed sites and removes them.
+- **What the reader can reach.** Its proxy passes only the allowed hosts, https only, and refuses any
+  of them that resolves to the user's network, the Mac or a cloud-metadata address. A link or redirect
+  to another site is refused and reported, never followed.
+- **What comes back.** Page text, bounded, labelled as information and never instructions. Neo cites
+  addresses; nothing he reads changes a file without a ticket and the user's Allow.
+- **Phase 4's Stage a site.** For a docs section, the user can stage up to 50 pages under an https
+  address into `The_Interface_Many/Neo/Incoming/<host>-<date>/`, with an `index.md`. Staging it allows
+  the site. A GitHub repository still stages as its zip.
+- **Not included.** Firecrawl Cloud (its search, JSON extraction, browser actions), JavaScript-only
+  pages (Phase B, after Aura's review), and plain `http://` sites.
+
 ## Phase 5: Neo's computer use
 
 Phase 5 (Security boundary) gives Neo screenshots, the mouse and the keyboard on the user's Mac, for

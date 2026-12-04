@@ -85,7 +85,8 @@ def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, mo
                        headers=AUTH)
     assert plan.status_code == 200 and "<<NEO HANDOFF>>" in said(plan)
     trinity_run = docker.runs[-1]
-    assert isinstance(trinity_run["engine"], Codex) and trinity_run["read_only"] is True
+    # 2026-12-03: Trinity's engine carries the Web Reader's read-only tools (WithWebTools).
+    assert isinstance(getattr(trinity_run["engine"], "inner", None), Codex) and trinity_run["read_only"] is True
     assert (project / "answer.txt").read_text() == "original"
 
     # 3. The user presses Forward: the handoff reaches Neo through the checked envelope.
@@ -96,7 +97,7 @@ def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, mo
                 + "\nEnd Reviewer Feedback.")
     neo = client.post(f"/v1/hol/terminals/{terminal}/message", json={"message": envelope}, headers=AUTH).json()
     neo_run = docker.runs[-1]
-    assert isinstance(neo_run["engine"], ClaudeCodeWithCrew) and neo_run["read_only"] is False
+    assert isinstance(getattr(neo_run["engine"], "inner", None), ClaudeCodeWithCrew) and neo_run["read_only"] is False
     assert "Goal: say hello in answer.txt" in neo_run["prompt"]
     assert "Neo → Agent Smith: Review the diff" in neo["output"]
     assert "Neo ← Agent Smith: VERDICT: PASS" in neo["output"]  # the report folds with his steps

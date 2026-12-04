@@ -90,6 +90,7 @@ struct SettingsView: View {
             }
             ModelsSection(store: store)
             DeveloperAccountsSection(store: store)
+            WebSitesSection(store: store)
             ConnectionsSection(store: store)
             KeysSection(store: store)
         }
@@ -169,6 +170,49 @@ struct DeveloperAccountsSection: View {
         Task {
             error = await store.checkDeveloper(engine.name)
             checking = nil
+        }
+    }
+}
+
+/// The Web Reader's approved sites (2026-12-03): Aura, Neo and Trinity read pages only from these.
+/// Removing one means the next read from it asks again. Changes here are the user acting directly.
+struct WebSitesSection: View {
+    let store: ChatStore
+    @State private var hosts: [String]?
+    @State private var error: String?
+
+    var body: some View {
+        Section("Web sites") {
+            Text("Aura's Web Reader (Firecrawl Local, in a sandbox) reads pages only from sites you've allowed. The first read from a new site asks you.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let hosts {
+                if hosts.isEmpty {
+                    Text("No sites allowed yet.").foregroundStyle(.secondary)
+                }
+                ForEach(hosts, id: \.self) { host in
+                    HStack {
+                        Text(host).font(.body.monospaced())
+                        Spacer()
+                        Button("Remove") { remove(host) }
+                    }
+                }
+            } else {
+                Text(store.transport == nil ? "Aura is offline." : "Loading…").foregroundStyle(.secondary)
+            }
+            if let error { Label(error, systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red) }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard let transport = store.transport else { return }
+        do { hosts = try await transport.webSites().hosts } catch { self.error = FriendlyMessage.describe(error) }
+    }
+
+    private func remove(_ host: String) {
+        Task {
+            guard let transport = store.transport else { return }
+            do { try await transport.removeSite(host); await load() } catch { self.error = FriendlyMessage.describe(error) }
         }
     }
 }
