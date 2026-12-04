@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// The local Whisper.cpp model selected for Aura's first speech-to-text foundation.
 public enum WhisperModel: String, Sendable {
@@ -156,6 +157,209 @@ public struct ProcessWhisperCppRunner: WhisperCppRunner {
             standardOutput: String(decoding: out, as: UTF8.self),
             standardError: String(decoding: err, as: UTF8.self)
         )
+    }
+}
+
+public enum WhisperNativeError: Error, LocalizedError, Equatable, Sendable {
+    case libraryMissing(URL)
+    case symbolMissing(String)
+    case modelLoadFailed(URL)
+    case nativeTranscriptionFailed(Int32)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .libraryMissing(url): "Native Whisper bridge not found at \(url.path)."
+        case let .symbolMissing(symbol): "Native Whisper bridge is missing symbol \(symbol)."
+        case let .modelLoadFailed(url): "Native Whisper could not load the model at \(url.path)."
+        case let .nativeTranscriptionFailed(code): "Native Whisper transcription failed with status \(code)."
+        }
+    }
+}
+
+public enum WhisperNativeLibraryLocator {
+    public static let filename = "libaura_whisper_bridge.dylib"
+
+    public static var bundledURL: URL {
+        Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Frameworks", isDirectory: true)
+            .appendingPathComponent(filename)
+    }
+}
+
+/// The small Swift-facing contract implemented by the bundled C++ bridge. The protocol keeps the
+/// actor testable without a multi-gigabyte model or a microphone, while production uses the native
+/// Whisper.cpp implementation.
+public protocol WhisperStreamingBinding: AnyObject {
+    func load(modelURL: URL, threads: Int) throws
+    func reset()
+    func push(samples: [Float], finalize: Bool) throws -> String?
+    func close()
+}
+
+/// Loads Aura's self-contained C++ bridge with the macOS dynamic loader. The bridge statically
+/// links upstream Whisper.cpp and ggml, so this is not a Homebrew or system-library dependency.
+public final class WhisperNativeBridge: WhisperStreamingBinding {
+    private typealias Create = @convention(c) (UnsafePointer<CChar>?, Int32) -> OpaquePointer?
+    private typealias Destroy = @convention(c) (OpaquePointer?) -> Void
+    private typealias Reset = @convention(c) (OpaquePointer?) -> Void
+    private typealias Callback = @convention(c) (UnsafePointer<CChar>?, Bool, UnsafeMutableRawPointer?) -> Void
+    private typealias Push = @convention(c) (OpaquePointer?, UnsafePointer<Float>?, Int32, Bool, Callback?, UnsafeMutableRawPointer?) -> Int32
+
+    private final class Collector {
+        var text: String?
+    }
+
+    private let libraryURL: URL
+    private var library: UnsafeMutableRawPointer?
+    private var context: OpaquePointer?
+    private var create: Create?
+    private var destroy: Destroy?
+    private var resetFunction: Reset?
+    private var push: Push?
+
+    public init(libraryURL: URL = WhisperNativeLibraryLocator.bundledURL) {
+        self.libraryURL = libraryURL
+    }
+
+    deinit { close() }
+
+    public func load(modelURL: URL, threads: Int) throws {
+        close()
+        guard FileManager.default.fileExists(atPath: libraryURL.path) else {
+            throw WhisperNativeError.libraryMissing(libraryURL)
+        }
+        guard let library = dlopen(libraryURL.path, RTLD_NOW | RTLD_LOCAL) else {
+            throw WhisperNativeError.libraryMissing(libraryURL)
+        }
+        self.library = library
+        do {
+            create = try symbol("aura_whisper_create", as: Create.self)
+            destroy = try symbol("aura_whisper_destroy", as: Destroy.self)
+            resetFunction = try symbol("aura_whisper_reset", as: Reset.self)
+            push = try symbol("aura_whisper_push", as: Push.self)
+            let loaded = modelURL.path.withCString { path in
+                create?(path, Int32(max(1, threads)))
+            }
+            guard let loaded else { throw WhisperNativeError.modelLoadFailed(modelURL) }
+            context = loaded
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    public func reset() {
+        guard let context else { return }
+        resetFunction?(context)
+    }
+
+    public func push(samples: [Float], finalize: Bool) throws -> String? {
+        guard let context, let push else {
+            throw WhisperNativeError.nativeTranscriptionFailed(-1)
+        }
+        let collector = Collector()
+        let pointer = Unmanaged.passUnretained(collector).toOpaque()
+        let status = samples.withUnsafeBufferPointer { buffer in
+            push(context, buffer.baseAddress, Int32(buffer.count), finalize, Self.callback, pointer)
+        }
+        guard status == 0 else { throw WhisperNativeError.nativeTranscriptionFailed(status) }
+        return collector.text
+    }
+
+    public func close() {
+        if let context { destroy?(context) }
+        context = nil
+        create = nil
+        destroy = nil
+        resetFunction = nil
+        push = nil
+        if let library { dlclose(library) }
+        library = nil
+    }
+
+    private func symbol<T>(_ name: String, as type: T.Type) throws -> T {
+        guard let library, let address = dlsym(library, name) else {
+            throw WhisperNativeError.symbolMissing(name)
+        }
+        return unsafeBitCast(address, to: type)
+    }
+
+    private static let callback: Callback = { text, _, userData in
+        guard let text, let userData else { return }
+        let collector = Unmanaged<Collector>.fromOpaque(userData).takeUnretainedValue()
+        collector.text = String(cString: text)
+    }
+}
+
+public struct WhisperStreamSnapshot: Equatable, Sendable {
+    public let text: String
+    public let isFinal: Bool
+
+    public init(text: String, isFinal: Bool) {
+        self.text = text
+        self.isFinal = isFinal
+    }
+}
+
+public enum WhisperStreamingState: Equatable, Sendable {
+    case idle
+    case loading
+    case ready
+    case recording
+    case failed(String)
+}
+
+/// Actor-isolated streaming engine for Phase 2.1. Audio capture and UI bindings remain outside
+/// this service; callers push 16 kHz mono Float32 buffers and receive rolling text snapshots.
+public actor WhisperStreamingEngine {
+    public let configuration: WhisperConfiguration
+    public private(set) var state: WhisperStreamingState = .idle
+
+    private let binding: any WhisperStreamingBinding
+
+    public init(configuration: WhisperConfiguration = .medium(),
+                binding: (any WhisperStreamingBinding)? = nil,
+                libraryURL: URL = WhisperNativeLibraryLocator.bundledURL) {
+        self.configuration = configuration
+        self.binding = binding ?? WhisperNativeBridge(libraryURL: libraryURL)
+    }
+
+    public func load() throws {
+        state = .loading
+        do {
+            guard FileManager.default.fileExists(atPath: configuration.modelURL.path) else {
+                throw WhisperEngineError.modelMissing(configuration.modelURL)
+            }
+            try binding.load(modelURL: configuration.modelURL, threads: configuration.threads)
+            state = .ready
+        } catch {
+            state = .failed(error.localizedDescription)
+            throw error
+        }
+    }
+
+    public func push(samples: [Float], finalize: Bool = false) throws -> WhisperStreamSnapshot? {
+        do {
+            if state != .ready && state != .recording { try load() }
+            state = .recording
+            let text = try binding.push(samples: samples, finalize: finalize)
+            if finalize { state = .ready }
+            guard let text, !text.isEmpty else { return nil }
+            return WhisperStreamSnapshot(text: text, isFinal: finalize)
+        } catch {
+            state = .failed(error.localizedDescription)
+            throw error
+        }
+    }
+
+    public func reset() {
+        binding.reset()
+        if state != .idle { state = .ready }
+    }
+
+    public func close() {
+        binding.close()
+        state = .idle
     }
 }
 

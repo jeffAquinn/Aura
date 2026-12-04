@@ -1,0 +1,287 @@
+import AVFoundation
+import Foundation
+import Observation
+
+public enum WhisperInputCommand: Equatable, Sendable {
+    case send
+    case delete
+
+    /// Commands are deliberately exact and are considered only after recording has stopped.
+    public static func parse(_ text: String) -> Self? {
+        let normalized = text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: .punctuationCharacters)
+            .lowercased()
+        switch normalized {
+        case "send": return .send
+        case "delete": return .delete
+        default: return nil
+        }
+    }
+}
+
+public enum WhisperInputState: Equatable, Sendable {
+    case idle
+    case starting
+    case recording
+    case stopping
+    case failed(String)
+
+    public var isActive: Bool {
+        switch self {
+        case .starting, .recording, .stopping: return true
+        case .idle, .failed: return false
+        }
+    }
+}
+
+public enum WhisperInputError: Error, LocalizedError, Equatable, Sendable {
+    case permissionDenied
+    case noInputDevice
+    case unsupportedInputFormat
+    case converterUnavailable
+    case captureFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .permissionDenied:
+            return "Microphone access is not enabled for Aura."
+        case .noInputDevice:
+            return "Aura could not find an audio input device."
+        case .unsupportedInputFormat:
+            return "Aura could not read the microphone's audio format."
+        case .converterUnavailable:
+            return "Aura could not prepare the microphone for 16 kHz transcription."
+        case let .captureFailed(detail):
+            return detail.isEmpty ? "Aura could not start microphone capture." : "Aura could not start microphone capture: (detail)"
+        }
+    }
+}
+
+/// Shared press-to-talk coordinator for ChatView and HOLTerminalView. It owns one streaming
+/// Whisper engine for the app, while each view supplies its own draft-update and command actions.
+@MainActor
+@Observable
+public final class WhisperInputController {
+    public private(set) var state: WhisperInputState = .idle
+    public private(set) var transcript = ""
+
+    @ObservationIgnored private let engine: WhisperStreamingEngine
+    @ObservationIgnored private let capture = WhisperMicrophoneCapture()
+    @ObservationIgnored private var sampleContinuation: AsyncStream<[Float]>.Continuation?
+    @ObservationIgnored private var sessionTask: Task<Void, Never>?
+    @ObservationIgnored private var baseText = ""
+    @ObservationIgnored private var onUpdate: ((String) -> Void)?
+    @ObservationIgnored private var onCommand: ((WhisperInputCommand) -> Void)?
+
+    public init(engine: WhisperStreamingEngine = WhisperStreamingEngine()) {
+        self.engine = engine
+    }
+
+    public var isActive: Bool { state.isActive }
+
+    public func toggle(baseText: String,
+                       onUpdate: @escaping (String) -> Void,
+                       onCommand: @escaping (WhisperInputCommand) -> Void) {
+        if isActive {
+            stop()
+        } else {
+            start(baseText: baseText, onUpdate: onUpdate, onCommand: onCommand)
+        }
+    }
+
+    public func start(baseText: String,
+                      onUpdate: @escaping (String) -> Void,
+                      onCommand: @escaping (WhisperInputCommand) -> Void) {
+        guard !isActive else { return }
+        self.baseText = baseText
+        self.transcript = ""
+        self.onUpdate = onUpdate
+        self.onCommand = onCommand
+        state = .starting
+
+        sessionTask?.cancel()
+        sessionTask = Task { [weak self] in
+            await self?.runSession()
+        }
+    }
+
+    public func stop() {
+        guard isActive else { return }
+        if state == .starting {
+            sessionTask?.cancel()
+            sessionTask = nil
+            state = .idle
+            return
+        }
+        guard state == .recording else { return }
+        state = .stopping
+        capture.stop()
+        sampleContinuation?.finish()
+        sampleContinuation = nil
+    }
+
+    public func cancel() {
+        sessionTask?.cancel()
+        sessionTask = nil
+        sampleContinuation?.finish()
+        sampleContinuation = nil
+        capture.stop()
+        Task { await engine.reset() }
+        state = .idle
+        transcript = ""
+        onUpdate = nil
+        onCommand = nil
+    }
+
+    private func runSession() async {
+        do {
+            let granted = await Self.requestMicrophonePermission()
+            guard !Task.isCancelled else { return }
+            guard granted else { throw WhisperInputError.permissionDenied }
+
+            let engineState = await engine.state
+            if case .idle = engineState {
+                try await engine.load()
+            } else if case .failed = engineState {
+                try await engine.load()
+            } else {
+                await engine.reset()
+            }
+            guard !Task.isCancelled, state == .starting else { return }
+
+            let stream = AsyncStream<[Float]> { continuation in
+                sampleContinuation = continuation
+            }
+            try capture.start { [weak self] samples in
+                Task { @MainActor [weak self] in
+                    self?.sampleContinuation?.yield(samples)
+                }
+            }
+            state = .recording
+
+            for await samples in stream {
+                guard !Task.isCancelled else { return }
+                if let snapshot = try await engine.push(samples: samples) {
+                    receive(snapshot)
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            if let snapshot = try await engine.push(samples: [], finalize: true) {
+                receive(snapshot)
+            }
+            state = .idle
+            sessionTask = nil
+        } catch is CancellationError {
+            // Cancellation is the ordinary path for stopping before the microphone starts.
+        } catch {
+            capture.stop()
+            sampleContinuation = nil
+            state = .failed(error.localizedDescription)
+            sessionTask = nil
+        }
+    }
+
+    private func receive(_ snapshot: WhisperStreamSnapshot) {
+        transcript = snapshot.text
+        guard snapshot.isFinal else {
+            onUpdate?(composedText(snapshot.text))
+            return
+        }
+
+        // Voice commands are interpreted only after the stream has finalized. The controller
+        // transitions to idle before invoking the callback, so Send/Delete can never fire while
+        // the recording state is active.
+        state = .idle
+        if let command = WhisperInputCommand.parse(snapshot.text) {
+            onCommand?(command)
+        } else {
+            onUpdate?(composedText(snapshot.text))
+        }
+    }
+
+    private func composedText(_ spoken: String) -> String {
+        let spoken = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = baseText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prefix.isEmpty else { return spoken }
+        guard !spoken.isEmpty else { return prefix }
+        return prefix + (baseText.hasSuffix(" ") ? "" : " ") + spoken
+    }
+
+    private static func requestMicrophonePermission() async -> Bool {
+        if AVAudioApplication.shared.recordPermission == .granted { return true }
+        return await withCheckedContinuation { continuation in
+            AVAudioApplication.requestRecordPermission { granted in
+                continuation.resume(returning: granted)
+            }
+        }
+    }
+}
+
+/// Converts the system microphone stream to the 16 kHz mono Float32 contract expected by the
+/// native bridge. The converter runs on AVAudioEngine's tap queue; only finished sample arrays
+/// cross back to the main actor.
+private final class WhisperMicrophoneCapture: @unchecked Sendable {
+    private let audioEngine = AVAudioEngine()
+    private let outputFormat = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+    private var converter: AVAudioConverter?
+    private var active = false
+
+    func start(onSamples: @escaping @Sendable ([Float]) -> Void) throws {
+        let input = audioEngine.inputNode
+        let inputFormat = input.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            throw WhisperInputError.unsupportedInputFormat
+        }
+        guard let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
+            throw WhisperInputError.converterUnavailable
+        }
+        converter.downmix = true
+        self.converter = converter
+
+        input.installTap(onBus: 0, bufferSize: 2_048, format: inputFormat) { [weak self] buffer, _ in
+            guard let self, let samples = self.convert(buffer) else { return }
+            onSamples(samples)
+        }
+        audioEngine.prepare()
+        do {
+            try audioEngine.start()
+            active = true
+        } catch {
+            input.removeTap(onBus: 0)
+            self.converter = nil
+            throw WhisperInputError.captureFailed(error.localizedDescription)
+        }
+    }
+
+    func stop() {
+        guard active else { return }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        audioEngine.stop()
+        converter?.reset()
+        converter = nil
+        active = false
+    }
+
+    private func convert(_ buffer: AVAudioPCMBuffer) -> [Float]? {
+        guard let converter else { return nil }
+        let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 16_000.0 / buffer.format.sampleRate)) + 64
+        guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else { return nil }
+
+        var supplied = false
+        var error: NSError?
+        _ = converter.convert(to: output, error: &error) { _, status in
+            if supplied {
+                status.pointee = .endOfStream
+                return nil
+            }
+            supplied = true
+            status.pointee = .haveData
+            return buffer
+        }
+        guard error == nil, output.frameLength > 0,
+              let channel = output.floatChannelData?[0] else { return nil }
+        return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
+    }
+}

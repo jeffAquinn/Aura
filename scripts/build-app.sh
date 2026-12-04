@@ -6,6 +6,9 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${CONFIG:-release}"
 
+NATIVE_WHISPER="$ROOT/scripts/build-whisper-native.sh"
+WHISPER_BRIDGE="$($NATIVE_WHISPER)"
+
 swift build -c "$CONFIG" --package-path "$ROOT/app" --product Aura
 BIN="$(swift build -c "$CONFIG" --package-path "$ROOT/app" --show-bin-path)"
 
@@ -13,6 +16,8 @@ APP="$ROOT/app/build/Aura.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Aura" "$APP/Contents/MacOS/Aura"
+mkdir -p "$APP/Contents/Frameworks"
+cp "$WHISPER_BRIDGE" "$APP/Contents/Frameworks/libaura_whisper_bridge.dylib"
 "$ROOT/scripts/build-assets.sh" "$APP/Contents/Resources"
 
 cat > "$APP/Contents/Info.plist" <<PLIST

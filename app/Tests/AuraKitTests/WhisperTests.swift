@@ -8,6 +8,18 @@ private struct StubWhisperRunner: WhisperCppRunner {
     func run(arguments: [String]) throws -> WhisperProcessOutput { output }
 }
 
+private final class StubStreamingBinding: WhisperStreamingBinding {
+    private(set) var loaded = false
+    private(set) var resetCount = 0
+
+    func load(modelURL: URL, threads: Int) throws { loaded = true }
+    func reset() { resetCount += 1 }
+    func push(samples: [Float], finalize: Bool) throws -> String? {
+        loaded ? (finalize ? "final transcript" : "partial transcript") : nil
+    }
+    func close() { loaded = false }
+}
+
 struct WhisperTests {
     @Test func mediumConfigurationUsesTheLocalModelContract() {
         let model = URL(fileURLWithPath: "/tmp/ggml-medium.bin")
@@ -72,5 +84,32 @@ struct WhisperTests {
         } catch {
             Issue.record("Unexpected error: \(error)")
         }
+    }
+
+    @Test func streamingEngineEmitsSnapshotsAndKeepsCommandsOutOfTheEngine() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aura-whisper-stream-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = directory.appendingPathComponent("ggml-medium.bin")
+        try Data("model".utf8).write(to: model)
+
+        let binding = StubStreamingBinding()
+        let engine = WhisperStreamingEngine(
+            configuration: WhisperConfiguration(modelURL: model, executableURL: URL(fileURLWithPath: "/bin/echo")),
+            binding: binding
+        )
+
+        let partial = try await engine.push(samples: Array(repeating: 0, count: 3_200))
+        #expect(partial == WhisperStreamSnapshot(text: "partial transcript", isFinal: false))
+        let final = try await engine.push(samples: [], finalize: true)
+        #expect(final == WhisperStreamSnapshot(text: "final transcript", isFinal: true))
+        #expect(await engine.state == .ready)
+    }
+
+    @Test func inputCommandsAreExactAndOnlyUsefulAfterFinalization() {
+        #expect(WhisperInputCommand.parse("send") == .send)
+        #expect(WhisperInputCommand.parse("  DELETE. ") == .delete)
+        #expect(WhisperInputCommand.parse("send this") == nil)
+        #expect(WhisperInputCommand.parse("delete the file") == nil)
     }
 }

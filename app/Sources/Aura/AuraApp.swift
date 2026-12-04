@@ -14,6 +14,7 @@ struct AuraApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = ChatStore()
+    private let speechInput = WhisperInputController()
     private var server: ServerManager?
     private var statusItem: StatusItemController!
     private var panel: AuraPanel!
@@ -123,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.openAuditLog()
         }, onOpenObserver: { [weak self] in
             self?.openObserver()
-        })
+        }, speechInput: speechInput)
         .environment(\.openWorkshop, OpenWorkshopAction { [weak self] taskID in self?.openWorkshop(taskID) })
         .environment(\.openConnections, OpenConnectionsAction { [weak self] id in self?.openConnections(id) })
         .environment(\.openModels, OpenModelsAction { [weak self] page, model in self?.openModels(page, model: model) })
@@ -412,7 +413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.workshop.request(skill: name, why: why)
                     self.openWorkshop(nil)
                 }
-            }))
+            }, speechInput: speechInput))
             window.setFrameAutosaveName("AuraHOLTerminal")
             if window.frame.origin == .zero { window.center() }
             holWindow = window

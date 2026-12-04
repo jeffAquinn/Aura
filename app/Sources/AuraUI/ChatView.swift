@@ -15,6 +15,7 @@ public struct ChatView: View {
     let onOpenVault: () -> Void
     let onOpenAuditLog: () -> Void
     let onOpenObserver: () -> Void
+    let speechInput: WhisperInputController?
     @Environment(\.colorScheme) private var systemColorScheme
     @AppStorage(Theme.key) private var themeRaw = Theme.installDefault.rawValue
     @AppStorage(SoftUI.variantKey) private var softUIVariantRaw = SoftUIVariant.installDefault.rawValue
@@ -66,7 +67,7 @@ public struct ChatView: View {
                 wordmark: Image? = nil, onRestart: @escaping () -> Void,
                 onOpenHOLTerminal: @escaping () -> Void = {}, onOpenWorkstation: @escaping () -> Void = {},
                 onOpenVault: @escaping () -> Void = {}, onOpenAuditLog: @escaping () -> Void = {},
-                onOpenObserver: @escaping () -> Void = {}) {
+                onOpenObserver: @escaping () -> Void = {}, speechInput: WhisperInputController? = nil) {
         self.store = store
         self.avatar = avatar
         self.backdrop = backdrop
@@ -77,6 +78,7 @@ public struct ChatView: View {
         self.onOpenVault = onOpenVault
         self.onOpenAuditLog = onOpenAuditLog
         self.onOpenObserver = onOpenObserver
+        self.speechInput = speechInput
     }
 
     public var body: some View {
@@ -108,7 +110,7 @@ public struct ChatView: View {
             if store.canForwardHOLFeedback || store.forwardingHOLFeedback {
                 ReviewerFeedbackCard(store: store).transition(.opacity)
             }
-            InputBar(store: store)
+            InputBar(store: store, speechInput: speechInput)
         }
         .frame(minWidth: 360, minHeight: 440)
         // Theme selection owns the ChatView surface in every state, including the empty/welcome
@@ -1612,12 +1614,18 @@ struct TypingIndicator: View {
 
 struct InputBar: View {
     let store: ChatStore
+    let speechInput: WhisperInputController?
     @State private var draft = ""
     @State private var fieldHeight: CGFloat = 0  // the text's full height (it can exceed what's shown)
     @FocusState private var focused: Bool
     @Environment(\.chatText) private var chat
     @Environment(\.bubbles) private var bubbles
     @Environment(\.colorScheme) private var colorScheme
+
+    init(store: ChatStore, speechInput: WhisperInputController? = nil) {
+        self.store = store
+        self.speechInput = speechInput
+    }
 
     private var composerTextColor: Color {
         ChatComposerStyle.inputTextColor(for: colorScheme)
@@ -1635,7 +1643,7 @@ struct InputBar: View {
             }
             // Keep the controls visually centered in their own left-hand lane whether it holds
             // Aura's two selectors or one chosen Developer.
-            .frame(width: store.developer == nil ? 146 : 86, alignment: .center)
+            .frame(width: store.developer == nil ? 130 : 80, alignment: .center)
 
             Rectangle()
                 .fill(bubbles.userText.opacity(0.5))
@@ -1698,9 +1706,17 @@ struct InputBar: View {
             if store.isBusy {
                 RoundButton(symbol: store.isStopping ? "hourglass" : "stop.fill", enabled: !store.isStopping, action: store.stop)
                     .help(store.isStopping ? "Stopping current task" : "Stop")
+                    .padding(.horizontal, 3)
             } else {
-                RoundButton(symbol: "arrow.up", enabled: canSend, action: send).help("Send")
+                RoundButton(symbol: "arrow.up", enabled: canSend && !speechIsActive, action: send).help("Send")
+                    .padding(.horizontal, 3)
             }
+            RoundButton(symbol: speechIsActive ? "stop.circle.fill" : "mic.fill",
+                        enabled: speechCanToggle,
+                        action: toggleSpeech)
+                .help(speechIsActive ? "Stop recording" : "Talk to Aura")
+                .accessibilityLabel(speechIsActive ? "Stop recording" : "Talk to Aura")
+                .padding(.horizontal, 3)
         }
         .padding(.leading, 8)
         .padding(.trailing, 6)
@@ -1722,8 +1738,16 @@ struct InputBar: View {
         return store.canSend && withinModelLimit && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var speechIsActive: Bool { speechInput?.isActive == true }
+
+    private var speechCanToggle: Bool {
+        guard let speechInput else { return false }
+        if speechInput.isActive { return true }
+        return !store.isBusy && store.transport != nil && store.phase != .awaitingApproval
+    }
+
     static let maxLines: CGFloat = 15
-    static let fieldPadding: CGFloat = 4  // above and below the text
+    static let fieldPadding: CGFloat = 6  // above and below the text
 
     /// The box's tallest: `maxLines` lines in the chat's typeface, plus the field's padding.
     static func maxHeight(_ chat: ChatTextStyle) -> CGFloat {
@@ -1755,8 +1779,18 @@ struct InputBar: View {
     }
 
     private func send() {
-        guard canSend else { return }
+        guard canSend, !speechIsActive else { return }
         if store.send(draft) { draft = "" }
+    }
+
+    private func toggleSpeech() {
+        guard let speechInput else { return }
+        speechInput.toggle(baseText: draft, onUpdate: { draft = $0 }, onCommand: { command in
+            switch command {
+            case .send: send()
+            case .delete: draft = ""
+            }
+        })
     }
 }
 
