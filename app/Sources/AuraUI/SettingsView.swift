@@ -140,6 +140,7 @@ struct SettingsView: View {
 /// as a local preference for Aura playback and never changes macOS's system-wide default output.
 private struct AudioRoutingSection: View {
     let routing: AuraAudioRouting
+    @State private var requestingAccess = false
 
     private var inputSelection: Binding<String> {
         Binding(
@@ -158,9 +159,17 @@ private struct AudioRoutingSection: View {
     var body: some View {
         Section("Aura Audio") {
             LabeledContent("Microphone access") {
-                Label(routing.microphonePermission.label,
-                      systemImage: routing.microphonePermission.symbol)
-                    .foregroundStyle(routing.microphonePermission == .denied ? .orange : .secondary)
+                HStack(spacing: 8) {
+                    Label(routing.microphonePermission.label,
+                          systemImage: routing.microphonePermission.symbol)
+                        .foregroundStyle(routing.microphonePermission == .denied ? .orange : .secondary)
+                    if routing.microphonePermission != .granted {
+                        Button("Request Access") {
+                            requestMicrophoneAccess()
+                        }
+                        .disabled(requestingAccess)
+                    }
+                }
             }
             Picker("Input for Whisper", selection: inputSelection) {
                 Text("Automatic").tag("")
@@ -192,6 +201,31 @@ private struct AudioRoutingSection: View {
             }
         }
         .task { routing.startMonitoring() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            routing.refresh()
+        }
+    }
+
+    private static let microphoneSettingsURL = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+    )!
+
+    private func requestMicrophoneAccess() {
+        guard !requestingAccess else { return }
+        requestingAccess = true
+        Task { @MainActor in
+            defer { requestingAccess = false }
+            switch routing.microphonePermission {
+            case .unknown:
+                _ = await routing.requestMicrophonePermission()
+                routing.refresh()
+            case .denied:
+                NSWorkspace.shared.open(Self.microphoneSettingsURL)
+                routing.refresh()
+            case .granted:
+                routing.refresh()
+            }
+        }
     }
 }
 
