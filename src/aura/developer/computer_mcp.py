@@ -17,7 +17,7 @@ from pathlib import Path
 
 MAILBOX = Path(os.environ.get("AURA_COMPUTER_MAILBOX", "/aura-computer"))
 WAIT = 45.0  # seconds; the server gives Aura.app 30
-APP = {"type": "string", "description": "The app's bundle identifier, one the user named in Phase 5 (see list_windows)."}
+APP = {"type": "string", "description": "The app's bundle identifier, one the user named for computer use (see list_windows)."}
 POINT = {"type": "integer", "minimum": 0, "maximum": 10000}
 TOOLS = [
     {"name": "list_windows", "description": "List the windows of the apps the user allowed, with their sizes.",

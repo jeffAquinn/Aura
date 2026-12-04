@@ -1,0 +1,76 @@
+import Testing
+@testable import AuraKit
+
+/// The HOL Terminal's left pane as Choices (spec Aura/docs/specs/hol-choices-redesign-design.md,
+/// approved by Aura 2026-12-03).
+struct HOLChoicesTests {
+    func choices(workflow: String? = "neo_session_protocol", engine: String? = "claude", problem: String? = nil,
+                 source: String? = nil, belief: String = "low", computer: String = "unavailable",
+                 apps: [String] = [], running: Bool = false) -> HOLChoices {
+        HOLChoices(HOLChoiceInput(workflow: workflow, workflows: 1, engine: engine,
+                                  engineLabel: engine == "codex" ? "Codex" : engine == nil ? nil : "Claude Code",
+                                  engineProblem: problem, source: source, belief: belief, computer: computer,
+                                  computerApps: apps, running: running))
+    }
+
+    @Test func theChoicesComeInTheOrderTheyDependOnEachOther() {
+        let all = choices().choices
+        #expect(all.map(\.number) == [1, 2, 3, 4, 5, 6])
+        #expect(all.map(\.title) == ["Workflow", "Neo's engine", "Source", "Crew", "Belief", "Computer use"])
+        #expect(all.allSatisfy { !$0.tooltip.isEmpty && !$0.detail.isEmpty })
+    }
+
+    @Test func theFirstUnansweredChoiceOpensAndLaunchSaysWhatIsMissing() {
+        let none = choices(workflow: nil, engine: nil)
+        #expect(none.choice(.workflow).status == .needed && none.firstOpen == .workflow)
+        #expect(none.launchBlocker == "Make Choice 1: pick a workflow.")
+        let noEngine = choices(engine: nil)
+        #expect(noEngine.firstOpen == .engine && noEngine.launchBlocker == "Make Choice 2: pick Neo's engine.")
+        let broken = choices(problem: "Docker isn't running.")
+        #expect(broken.choice(.engine).status == .needed && broken.launchBlocker == "Choice 2: Docker isn't running.")
+        let ready = choices()
+        #expect(ready.launchBlocker == nil && ready.firstOpen == nil)
+    }
+
+    @Test func codexTurnsOffTheCrewAndComputerUseAndSaysWhy() {
+        let codex = choices(engine: "codex", running: true)
+        #expect(codex.choice(.crew).status == .unavailable("Needs Claude Code (Choice 2)."))
+        #expect(codex.choice(.computer).status == .unavailable("Needs Claude Code (Choice 2)."))
+        #expect(choices(engine: "claude").choice(.crew).status == .chosen)
+        #expect(choices().choice(.computer).status == .later("Available once the session runs."))
+    }
+
+    @Test func workflowAndEngineLockOnceTheSessionRuns() {
+        let running = choices(running: true)
+        #expect(running.choice(.workflow).status == .locked && running.choice(.engine).status == .locked)
+        #expect(running.choice(.source).status == .optional && running.choice(.belief).status == .chosen)
+        #expect(running.choice(.computer).status == .optional)
+        #expect(choices(computer: "approved", apps: ["Xcode"], running: true).choice(.computer).value == "Xcode")
+        #expect(running.firstOpen == nil && running.launchBlocker == nil)
+    }
+
+    /// Code review (2026-12-03): a level needs a Neo to apply to, and a shell-only session says so.
+    @Test func beliefNeedsAnEngineAndAShellOnlySessionSaysSo() {
+        #expect(choices(engine: nil).choice(.belief).status == .unavailable("Needs Neo's engine (Choice 2)."))
+        let shell = choices(engine: nil, running: true)
+        #expect(shell.summary[0] == "neo_session_protocol in the shell only, without Neo.")
+        #expect(shell.choice(.crew).status == .unavailable("The shell-only session has no Neo."))
+    }
+
+    @Test func theSummaryMirrorsTheChoicesInPlainSentences() {
+        let summary = choices(source: "docs.python.org (staged site)", belief: "medium").summary
+        #expect(summary == [
+            "neo_session_protocol on Claude Code, with the crew.",
+            "Source: docs.python.org (staged site).",
+            "Belief: Medium (Neo may approve minor reviewed changes).",
+            "Computer use: off until the session runs.",
+            "Runs in a no-network Docker container.",
+        ])
+        let codex = choices(engine: "codex", running: true).summary
+        #expect(codex[0] == "neo_session_protocol on Codex, without the crew.")
+        #expect(codex[1] == "Source: none yet. You can stage one at any time.")
+        #expect(codex[3] == "Computer use: not available on Codex.")
+        #expect(choices(computer: "approved", apps: ["Xcode", "Notes"], running: true).summary[3]
+                == "Computer use: Xcode, Notes.")
+    }
+}

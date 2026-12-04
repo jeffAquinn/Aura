@@ -133,7 +133,7 @@ struct ComputerActuator: ComputerPerforming {
             CGRequestPostEventAccess()
             throw Refusal(message: "Aura needs permission to control the mouse and keyboard: System Settings → Privacy "
                           + "& Security → Device Control and Data Access (formerly Accessibility), "
-                          + "then quit and reopen Aura. Phase 5's Open Settings button goes there.")
+                          + "then quit and reopen Aura. Choice 6's Open Settings button goes there.")
         }
     }
 

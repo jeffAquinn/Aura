@@ -1114,6 +1114,9 @@ class HolStartIn(BaseModel):
     model: ModelChoiceIn | None = None
     effort: Literal["none", "low", "medium", "high"] | None = None
     engine: Literal["claude", "codex"] | None = None
+    # Neo's belief level, chosen before launch (HOL Choices redesign, Aura's ruling 2026-12-03).
+    # It lasts only this session; Low unless the user chose otherwise.
+    belief: Literal["low", "medium", "high", "the_one"] = "low"
 
 
 class HolSessionCandidateIn(BaseModel):
@@ -2327,7 +2330,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             try:
                 if body.engine is not None:
                     prepared["output"] += hol_agent.start(terminal["id"], name, prepared["prompt"], body.engine,
-                                                            Path(prepared["working_directory"]))
+                                                            Path(prepared["working_directory"]), belief=body.belief)
                     sync_trinity()
             except Exception as error:  # noqa: BLE001 - the UI receives only the fixed diagnostic
                 hol_terminal.stop(terminal["id"])
@@ -2454,7 +2457,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     def computer_result(body: ComputerResultIn) -> Response:
         result = {"ok": body.ok, "error": body.error, "text": body.text, "png": body.png}
         if not hol_agent.computer_actions.complete(body.action_id, result):
-            return _error(409, "That action is no longer waiting: it timed out or Phase 5 was revoked.")
+            return _error(409, "That action is no longer waiting: it timed out or computer use was revoked.")
         return JSONResponse({"ok": True})
 
     @app.post("/v1/hol/terminals/{terminal_id}/override")

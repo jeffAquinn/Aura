@@ -171,16 +171,20 @@ public struct HOLStart: Encodable, Sendable {
     public let model: ModelChoice
     public let effort: String?
     public let engine: String?
+    /// Neo's belief level, chosen before launch (HOL Choices, Choice 5); the server's default is Low.
+    public let belief: String?
     /// The validated client-side projection. It is intentionally not added to the server payload
     /// until the server has a corresponding versioned contract.
     public let neoLaunch: NeoSessionLaunch?
 
-    public init(snapshot: String, model: ModelChoice, effort: String?, launch: NeoSessionLaunch? = nil) {
+    public init(snapshot: String, model: ModelChoice, effort: String?, launch: NeoSessionLaunch? = nil,
+                belief: String? = nil) {
         self.snapshot = snapshot; self.model = model; self.effort = effort
         self.engine = launch?.engine; self.neoLaunch = launch
+        self.belief = launch == nil ? nil : belief  // only a Neo session has a level
     }
 
-    private enum CodingKeys: String, CodingKey { case snapshot, model, effort, engine }
+    private enum CodingKeys: String, CodingKey { case snapshot, model, effort, engine, belief }
 
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -188,6 +192,7 @@ public struct HOLStart: Encodable, Sendable {
         try values.encode(model, forKey: .model)
         try values.encodeIfPresent(effort, forKey: .effort)
         try values.encodeIfPresent(engine, forKey: .engine)
+        try values.encodeIfPresent(belief, forKey: .belief)
     }
 }
 
@@ -521,7 +526,7 @@ public struct HOLConversationEntry: Equatable, Sendable, Identifiable {
 }
 
 /// A Neo launch from ChatView refused because a required phase isn't ready: one line per phase,
-/// written for the user ("Phase 3 · Container boundary: Start Docker Desktop.").
+/// written for the user ("Docker container: Start Docker Desktop.").
 public struct NeoLaunchIncomplete: Error, LocalizedError, Sendable, Equatable {
     public let missing: [String]
 
@@ -805,8 +810,14 @@ public final class HOLStore {
     /// Neo's own decisions against it; it ends with the session.
     @discardableResult
     public func setBelief(_ level: String) async -> Bool {
-        guard let transport = transport(), let terminal, terminal.running, activeEngine != nil else {
-            lastError = "Launch a Neo session first: the belief level belongs to a running Neo session."
+        guard NeoBelief.levels.contains(where: { $0.key == level }) else { return false }
+        guard let terminal, terminal.running else {
+            chosenBelief = level  // Choice 5 before launch: sent with the launch request (Aura's ruling)
+            lastError = nil
+            return true
+        }
+        guard let transport = transport(), activeEngine != nil else {
+            lastError = "This session runs the shell only, so there is no Neo to set a belief level for."
             return false
         }
         busy = true
@@ -859,7 +870,7 @@ public final class HOLStore {
     @discardableResult
     public func moveComputer(_ action: String, apps: [HOLComputerGrant.App] = []) async -> Bool {
         guard let transport = transport(), let terminal, terminal.running else {
-            lastError = "Launch a Neo session first: Phase 5's grant belongs to a running session."
+            lastError = "Launch a Neo session first: the computer-use grant (Choice 6) belongs to a running session."
             computerError = lastError
             return false
         }
@@ -990,7 +1001,7 @@ public final class HOLStore {
         defer { busy = false }
         do {
             let run = try await transport.startHOL(session.name, request: HOLStart(snapshot: overview.snapshot, model: selectedModel, effort: effort,
-                                                                                    launch: launch))
+                                                                                    launch: launch, belief: chosenBelief))
             terminal = run.terminal
             activeEngine = run.engine
             activeSession = session.name
@@ -1103,26 +1114,27 @@ public final class HOLStore {
         var missing: [String] = []
         let workflow = overview.sessions.first { $0.name == Self.defaultWorkflow }
         if workflow == nil {
-            missing.append("Phase 1 · Neo Session Launch: the \(Self.defaultWorkflow) workflow isn't deployed and enabled.")
+            missing.append("Choice 1 · Workflow: the \(Self.defaultWorkflow) workflow isn't deployed and enabled.")
         }
         let engine = overview.developers.first { $0.name == Self.defaultEngine }
         if engine == nil {
-            missing.append("Phase 2 · Neo's Coding Engine: Claude Code isn't available.")
+            missing.append("Choice 2 · Neo's engine: Claude Code isn't available.")
         } else if let problem = engine?.problem {
             missing.append(problem.localizedCaseInsensitiveContains("docker")
-                           ? "Phase 3 · Container boundary: \(problem)"
-                           : "Phase 2 · Neo's Coding Engine: Claude Code isn't ready. \(problem)")
+                           ? "Docker container: \(problem)"
+                           : "Choice 2 · Neo's engine: Claude Code isn't ready. \(problem)")
         }
         guard missing.isEmpty, let workflow else { throw NeoLaunchIncomplete(missing: missing) }
         selectedSession = workflow.name
         selectedEngine = Self.defaultEngine
+        chosenBelief = nil  // the defaults: Low. A level picked in the HOL Terminal isn't carried here unseen.
         guard await start(workflow, mirrorToChat: false) != nil else {
             throw HOLSessionError(lastError ?? "The Neo session could not be started.")
         }
         let version = workflow.version.map { " \($0)" } ?? ""
         return ["Neo Protocol launched: \(workflow.name)\(version), with Neo on Claude Code. ChatView is Trinity.",
-                "Optional, in the HOL Terminal: Phase 4 stages a source for Neo (a repo, library or folder), and"
-                + " Phase 5 lets him use apps on this Mac.",
+                "Optional, in the HOL Terminal: Choice 3 stages a source for Neo (a repo, library or folder), and"
+                + " Choice 6 lets him use apps on this Mac.",
                 "Neo works on a copy of your Aura_Vault. Claude Code may send what it reads to Anthropic, and"
                 + " changes reach the Vault only after you allow each one."]
     }

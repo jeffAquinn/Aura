@@ -101,7 +101,7 @@ class ComputerGrant:
 
     def move(self, to: str, apps: list[GrantedApp] | None = None) -> None:
         if (self.state, to) not in MOVES:
-            raise ComputerError(f"Phase 5 can't go from {self.state} to {to}.")
+            raise ComputerError(f"Computer use can't go from {self.state} to {to}.")
         now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         if to == "approved":
             chosen = list(apps or [])
@@ -150,10 +150,10 @@ class ActionQueue:
                 left = deadline - time.monotonic()
                 if left <= 0 or cancelled():
                     self._drop(action["action_id"])
-                    return {"ok": False, "error": ("Phase 5 was revoked." if cancelled() else
+                    return {"ok": False, "error": ("Computer use was revoked." if cancelled() else
                                                    "Aura.app didn't act in time. Is the app open, with its "
                                                    "mouse-and-keyboard and Screen Recording permissions "
-                                                   "allowed (Phase 5 shows both)?")}
+                                                   "allowed (Choice 6 shows both)?")}
                 self._cond.wait(min(left, 0.2))
             self._open.discard(action["action_id"])
             return self._results.pop(action["action_id"])
@@ -299,7 +299,7 @@ class ComputerBridge:
 
     def _check(self, tool: str, args: dict[str, Any], app: str) -> dict[str, Any]:
         if self.grant.state != "approved":
-            raise ComputerError("Phase 5 isn't approved for this session, so Neo has no computer use.")
+            raise ComputerError("Computer use isn't approved for this session, so Neo has none.")
         if tool not in TOOLS:
             raise ComputerError(f"Unknown computer tool '{tool}'.")
         now = self.clock()
@@ -312,7 +312,7 @@ class ComputerBridge:
         if tool == "list_windows":
             return {"tool": tool, "apps": apps}
         if not self.grant.allows(app):
-            raise ComputerError(f"'{app}' isn't one of the apps the user named in Phase 5 ({', '.join(apps)}).")
+            raise ComputerError(f"'{app}' isn't one of the apps the user named for computer use ({', '.join(apps)}).")
         action: dict[str, Any] = {"tool": tool, "app": app, "apps": apps}
         if tool in ("click", "scroll"):
             action["x"], action["y"] = _coordinate(args.get("x")), _coordinate(args.get("y"))

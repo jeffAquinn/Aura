@@ -266,7 +266,7 @@ def stage_site(reading: WebReading, url: str, incoming: Path) -> dict:
     host = host_of(url)
     if reading.reader is None:
         raise WebReaderError("The web reader isn't available on this Mac.")
-    reading.sites.approve(host, by="user, Phase 4 Stage a site")
+    reading.sites.approve(host, by="user, Stage a site (Choice 3)")
     result = reading.reader.crawl(url, limit=CRAWL_LIMIT)
     if not result.pages:
         raise WebReaderError(result.error or f"No pages could be read from {url}.")

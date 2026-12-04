@@ -420,3 +420,69 @@ def test_a_ship_neo_approved_is_recorded_as_his(settings):
     with pytest.raises(Exception, match="Only"):
         ledger.advance("learn", "sneaky", "Agent Smith")
     agent.stop("terminal")
+
+
+# ── HOL Choices redesign C4 (Aura's ruling, 2026-12-03): the level chosen before launch ─────
+
+
+def _launch_client(settings, monkeypatch):
+    from conftest import make_aura
+    from fastapi.testclient import TestClient
+    from test_trinity import TerminalStub
+
+    import aura.server as server_module
+    from aura.hol import HolManager
+    from aura.server import create_app
+
+    token = "t0ken-" + "c" * 40
+    project = settings.project_sandbox_dir
+    project.mkdir(parents=True)
+    monkeypatch.setattr(server_module, "HolTerminal", TerminalStub)
+    monkeypatch.setattr(HolManager, "start", lambda self, name, model, effort: {
+        "session": name, "working_directory": str(project), "model": model, "effort": effort,
+        "prompt": "Run.", "output": []})
+    monkeypatch.setattr(ClaudeCode, "problem", lambda self, secrets: None)
+    aura, _ = make_aura(settings)
+    return TestClient(create_app(aura, token, None), base_url="http://127.0.0.1"), {"Authorization": f"Bearer {token}"}
+
+
+@pytest.mark.parametrize("sent, expected", [(None, "low"), ("high", "high"), ("the_one", "the_one")])
+def test_launch_starts_at_the_level_the_user_chose(settings, monkeypatch, sent, expected):
+    from aura.hol import BUILTIN_NAME
+
+    client, auth = _launch_client(settings, monkeypatch)
+    snapshot = client.get("/v1/hol", headers=auth).json()["snapshot"]
+    body = {"snapshot": snapshot, "engine": "claude", **({"belief": sent} if sent else {})}
+    started = client.post(f"/v1/hol/{BUILTIN_NAME}/start", json=body, headers=auth)
+    assert started.status_code == 200, started.text
+    assert started.json()["neo"]["belief"] == expected
+    client.post(f"/v1/hol/terminals/{started.json()['terminal']['id']}/stop", json={}, headers=auth)
+
+
+def test_launch_refuses_an_unknown_level(settings, monkeypatch):
+    from aura.hol import BUILTIN_NAME
+
+    client, auth = _launch_client(settings, monkeypatch)
+    snapshot = client.get("/v1/hol", headers=auth).json()["snapshot"]
+    refused = client.post(f"/v1/hol/{BUILTIN_NAME}/start", json={"snapshot": snapshot, "engine": "claude",
+                                                                 "belief": "root"}, headers=auth)
+    assert refused.status_code == 422
+
+
+def test_a_level_chosen_at_launch_is_logged_and_named_to_the_user(settings):
+    from test_hol_agent import DeveloperStub
+
+    from aura.audit import AuditLog
+    from aura.hol_agent import HolAgent
+    from aura.tools.vault import Vault
+
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    audit = AuditLog(settings.audit_log)
+    agent = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
+    lines = agent.start("terminal", "neo_session_protocol", "Work.", "codex", project, belief="high")
+    assert any("High belief" in line for line in lines) and not any("remain pending for review" in line for line in lines)
+    session = agent.sessions["terminal"]
+    started = [e for e in agent.log.events(session.root.name, session.created) if e.get("event") == "session_started"]
+    assert started and started[0]["belief"] == "high"
+    agent.stop("terminal")

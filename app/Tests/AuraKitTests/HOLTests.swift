@@ -200,6 +200,10 @@ struct HOLStoreTests {
         #expect(object["engine"] as? String == "claude")
         #expect(object["neoLaunch"] == nil)
         #expect(request.neoLaunch == launch)
+        #expect(object["belief"] == nil)  // the server's default, Low
+        let chosen = try JSONEncoder().encode(HOLStart(snapshot: "snapshot", model: ModelChoice(provider: "ollama", model: "qwen"),
+                                                       effort: nil, launch: launch, belief: "high"))
+        #expect((try JSONSerialization.jsonObject(with: chosen) as? [String: Any])?["belief"] as? String == "high")
     }
 
     @Test func refreshPublishesOneAtomicSessionAndModelSnapshot() async {
@@ -238,6 +242,9 @@ struct HOLStoreTests {
         #expect(text.contains("412 files"))
         #expect(text.contains("Anthropic or OpenAI"))
         #expect(text.contains("allow each one"))
+        // Security review (2026-12-03): a level chosen before launch is named, never contradicted.
+        let high = NeoSessionLaunchPrompt.message(vault: nil, belief: "high")
+        #expect(high.contains("or Neo allows it within the High belief level you chose"))
     }
 
     @Test func historyIsLoadedConnectedAndPushedOnlyWhenAsked() async {
@@ -383,9 +390,11 @@ struct HOLStoreTests {
         let transport = HOLMutableTransport(nextOverview: overview())
         let store = HOLStore { transport }
         await store.refresh()
-        #expect(await store.setBelief("high") == false)  // no session yet: nothing sent
+        // HOL Choices (Aura's ruling, 2026-12-03): chosen before launch, sent with the launch request.
+        #expect(await store.setBelief("medium"))
+        #expect(store.belief == "medium" && transport.beliefs.isEmpty)
         await store.start(overview().sessions[0])
-        #expect(store.belief == "low")
+        #expect(transport.starts.last?.belief == "medium")
         #expect(await store.setBelief("high"))
         #expect(store.belief == "high" && transport.beliefs == ["high"])
         #expect(NeoBelief.needsConfirmation("the_one") && !NeoBelief.needsConfirmation("high"))
@@ -496,10 +505,12 @@ struct HOLStoreTests {
         transport.startEngine = "claude"
         let store = HOLStore { transport }
         store.selectedEngine = "codex"  // a choice left in the HOL Terminal doesn't override the default
+        #expect(await store.setBelief("high"))  // nor does a belief level picked there (security review)
         let lines = try await store.launchForChatView()
-        #expect(transport.starts.first?.engine == "claude")
+        #expect(transport.starts.first?.engine == "claude" && transport.starts.first?.belief == nil)
+        #expect(store.belief == "low")
         #expect(store.activeSession == "neo_session_protocol" && store.activeEngine == "claude")
-        #expect(lines.contains { $0.contains("Phase 4") } && lines.contains { $0.contains("Phase 5") })
+        #expect(lines.contains { $0.contains("Choice 3") } && lines.contains { $0.contains("Choice 6") })
         #expect(transport.messages.isEmpty)  // the message itself goes to Trinity, not Neo
         #expect(try await store.launchForChatView().isEmpty)  // already running: nothing to launch
     }
@@ -516,9 +527,9 @@ struct HOLStoreTests {
             _ = try await store.launchForChatView()
             Issue.record("expected the launch to be refused")
         } catch let error as NeoLaunchIncomplete {
-            #expect(error.missing.contains { $0.hasPrefix("Phase 1") && $0.contains("neo_session_protocol") })
-            #expect(error.missing.contains { $0.hasPrefix("Phase 3") && $0.contains("Start Docker Desktop.") })
-            #expect(!error.missing.contains { $0.hasPrefix("Phase 2") })
+            #expect(error.missing.contains { $0.hasPrefix("Choice 1") && $0.contains("neo_session_protocol") })
+            #expect(error.missing.contains { $0.hasPrefix("Docker container") && $0.contains("Start Docker Desktop.") })
+            #expect(!error.missing.contains { $0.hasPrefix("Choice 2") })
         } catch {
             Issue.record("unexpected error \(error)")
         }
@@ -528,7 +539,7 @@ struct HOLStoreTests {
             snapshot: ready.snapshot, vaultProject: ready.vaultProject, sessions: overview().sessions, savepoints: [],
             defaults: ready.defaults, catalog: ready.catalog, notice: "",
             developers: [HOLEngine(name: "claude", label: "Claude Code", problem: "Sign in to Claude Code.")])
-        await #expect(throws: NeoLaunchIncomplete(missing: ["Phase 2 · Neo's Coding Engine: Claude Code isn't ready. Sign in to Claude Code."])) {
+        await #expect(throws: NeoLaunchIncomplete(missing: ["Choice 2 · Neo's engine: Claude Code isn't ready. Sign in to Claude Code."])) {
             _ = try await store.launchForChatView()
         }
     }

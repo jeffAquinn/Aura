@@ -137,6 +137,12 @@ Phase 5 evidence/recovery. The Launch control remains first, but it is disabled 
 selects Claude Code or Codex. The existing explicit Docker Launch/Decline gate and single Developer
 boundary remain unchanged.
 
+The HOL Choices redesign (2026-12-03, approved by Aura) replaces those numbered phases with six
+numbered Choices that define the session: Workflow, Neo's engine, Source, Crew, Belief and
+Computer use. Each one explains itself on hover and expands on click. A card states the resulting
+session in plain sentences and holds Launch. Save points, recovery and the crew roster move to a
+collapsed Tools group. See `docs/HOL_WORKFLOW.md`.
+
 `NEO-019` updates the right HOL Terminal pane with a readable 1999-era terminal presentation. The
 Matrix symbols are parameterized and rendered at a compact `0.65` scale; classic chrome, scanlines,
 monospace output, and an active-only cursor sit above the existing HOLStore-backed stream. The
@@ -503,8 +509,8 @@ a site's pages, or read up to 50 pages of a docs section. Firecrawl Local does t
 container per read with no files of the Mac, no credentials, and an egress proxy of its own. The proxy
 lets through only the sites you allowed and refuses any address on your network. The first read from a
 site shows a card (Deny is the default), and Settings → Web sites lists the sites you allowed. Neo's and
-Trinity's containers still have no internet: Aura reads the page for them. In the HOL Terminal, Phase
-4's **Stage a site** stages a docs section for Neo as markdown files. Nothing goes to Firecrawl's cloud.
+Trinity's containers still have no internet: Aura reads the page for them. In the HOL Terminal, Choice
+3's **Stage a site** stages a docs section for Neo as markdown files. Nothing goes to Firecrawl's cloud.
 
 **Live messages:** Aura hears new Slack and Discord messages as they arrive and shows each as a
 card in its chat. Discord's bot listens over the Gateway with no extra setup. Slack's uses Socket

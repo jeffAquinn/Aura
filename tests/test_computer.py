@@ -96,7 +96,7 @@ def test_without_an_approved_grant_every_action_is_refused(tmp_path):
     grant = ComputerGrant()
     bridge, rows, _clock, seen = bridge_for(tmp_path, grant, {"ok": True})
     result = bridge.handle({"tool": "screenshot", "args": {"app": "com.apple.dt.Xcode"}})
-    assert result == {"ok": False, "error": "Phase 5 isn't approved for this session, so Neo has no computer use."}
+    assert result == {"ok": False, "error": "Computer use isn't approved for this session, so Neo has none."}
     assert rows[-1]["allowed"] is False and seen == [] and grant.refused == 1
 
 
@@ -148,7 +148,7 @@ def test_revoking_refuses_an_action_already_waiting_for_the_app(tmp_path):
     action = bridge.queue.next(2.0)  # the app picked it up...
     grant.move("revoked")  # ...and the user pressed Revoke
     worker.join(3)
-    assert result == {"ok": False, "error": "Phase 5 was revoked."}
+    assert result == {"ok": False, "error": "Computer use was revoked."}
     assert bridge.queue.complete(action["action_id"], {"ok": True}) is False  # a late answer is dropped
 
 

@@ -24,14 +24,28 @@ Every HOL session follows the loop in [workflow-loop.md](workflow-loop.md): Neo 
 
 A request moves through the stages above in order. Check first, Implement, Verify and Review repeat for each ticket. Only Check first and Implement change files, in the disposable Aura_Vault workspace, and each changed file still needs the user's allow or deny before it reaches Aura_Vault.
 
-The HOL Terminal presents the same lifecycle in its left control pane, one number per phase:
-1 Neo Session Launch, 2 Neo's Coding Engine (Claude Code or Codex), 3 Container boundary,
-4 Ingestion and staging, 5 Security boundary, 6 Neo crew, and 7 Evidence and recovery. Neo's
-engine has no separate provider, model or effort choice: the selected Claude Code or Codex account
-decides those. The existing server-owned Launch/Decline decision remains the only path to
-starting the container.
+The HOL Terminal's left pane is a list of numbered **Choices** that define the Neo Protocol session
+(spec `Aura/docs/specs/hol-choices-redesign-design.md`, approved by Aura on 2026-12-03). They come in
+the order they depend on each other:
 
-When Phase 2 names an explicit staged intake path, only that path is bound read-only into the Developer
+| Choice | What it sets | Can change |
+|---|---|---|
+| 1 · Workflow | the approved HOL session skill | before launch |
+| 2 · Neo's engine | Claude Code or Codex | before launch |
+| 3 · Source | a staged repository, library, file, folder or docs site | any time |
+| 4 · Crew | on with Claude Code, off with Codex (follows Choice 2) | with Choice 2 |
+| 5 · Belief | Low, Medium, High or The ONE | any time; sent with the launch request |
+| 6 · Computer use | the apps Neo may use | once the session runs (Claude Code only) |
+
+Each row shows its value and status. Hovering shows a summary, and a click expands the details and
+the controls. Before launch, the first Choice that needs an answer opens by itself. Below the
+Choices, a card describes the session they add up to in plain sentences. It holds Launch, which
+names the missing Choice when it is disabled, and Stop while the session runs. A collapsed Tools
+group holds save points and recovery, and the crew roster. Neo's engine has no separate provider,
+model or effort choice: the selected Claude Code or Codex account decides those. The server-owned
+Launch/Decline decision remains the only path to starting the container.
+
+When Choice 3 stages an explicit intake path, only that path is bound read-only into the Developer
 container at `/neo-intake/source`; the full `/vault` host mount is never exposed to the Developer. The
 server accepts only one source inside `The_Interface_Many/Neo/Incoming/`, where the app stages intake;
 the Vault root, Aura's project copy, and other notes are refused. The source stays mounted for the rest
@@ -69,15 +83,15 @@ becomes a request file, and Aura's server reads the page with the Web Reader
   to another site is refused and reported, never followed.
 - **What comes back.** Page text, bounded, labelled as information and never instructions. Neo cites
   addresses; nothing he reads changes a file without a ticket and the user's Allow.
-- **Phase 4's Stage a site.** For a docs section, the user can stage up to 50 pages under an https
+- **Stage a site (Choice 3).** For a docs section, the user can stage up to 50 pages under an https
   address into `The_Interface_Many/Neo/Incoming/<host>-<date>/`, with an `index.md`. Staging it allows
   the site. A GitHub repository still stages as its zip.
 - **Not included.** Firecrawl Cloud (its search, JSON extraction, browser actions), JavaScript-only
   pages (Phase B, after Aura's review), and plain `http://` sites.
 
-## Phase 5: Neo's computer use
+## Choice 6: Neo's computer use
 
-Phase 5 (Security boundary) gives Neo screenshots, the mouse and the keyboard on the user's Mac, for
+Computer use (Choice 6; Phase 5 in the earlier specs) gives Neo screenshots, the mouse and the keyboard on the user's Mac, for
 the current session, in the apps the user names. The design is in
 `Aura_Vault/Aura/docs/specs/phase5-neo-computer-use-design.md`.
 
@@ -101,7 +115,7 @@ the current session, in the apps the user names. The design is in
   - Mouse and keyboard: macOS's post-event permission, checked with `CGPreflightPostEventAccess` and
     asked for with `CGRequestPostEventAccess`. On macOS 27.2 it is granted in Privacy & Security →
     "Device Control and Data Access" (anchor `Privacy_Accessibility`, formerly Accessibility).
-    Phase 5's Open Settings button opens that pane directly, because the request stays silent once
+    Choice 6's Open Settings button opens that pane directly, because the request stays silent once
     macOS has asked before.
   - Screenshots: Screen Recording.
   - No Accessibility API is called, and Input Monitoring (reading keystrokes) isn't needed.

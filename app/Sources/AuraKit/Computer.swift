@@ -199,6 +199,16 @@ public enum NeoBelief {
     public static func needsConfirmation(_ level: String) -> Bool { level == "the_one" }
 
     public static func label(_ level: String) -> String { levels.first { $0.key == level }?.label ?? "Low" }
+
+    /// The session card's short form (HOL Choices).
+    public static func summary(_ level: String) -> String {
+        switch level {
+        case "medium": "Neo may approve minor reviewed changes"
+        case "high": "Neo may approve reviewed changes that aren't major"
+        case "the_one": "Neo may approve any reviewed change after a goals review"
+        default: "every decision is yours"
+        }
+    }
 }
 
 /// The apps the user last approved for Neo's computer use, kept on this Mac (UserDefaults) only to
