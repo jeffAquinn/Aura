@@ -830,6 +830,13 @@ public final class HOLStore {
     /// The blueprint the session runs with, or the one being edited before launch.
     public var currentBlueprint: NeoBlueprint? { neo?.blueprint ?? blueprint }
 
+    /// The HOL window opened before a Neo session: ask Aura to load its startup model, so the
+    /// proposal below doesn't wait for it. Best effort; the server skips it during a turn.
+    public func prepareModel() async {
+        guard neo == nil, let transport = transport() else { return }
+        try? await transport.prepareStartupModel()
+    }
+
     /// Stage A: Aura proposes a blueprint for the goal, seeing the staged source's description only.
     @discardableResult
     public func proposeBlueprint(stagedPath: String?) async -> Bool {

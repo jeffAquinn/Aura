@@ -147,6 +147,8 @@ public protocol AuraTransport: ComputerChannel {
     func proposeHOLBlueprint(goal: String, stagedPath: String?) async throws -> NeoBlueprint
     /// The approved, enabled team skills a blueprint may name.
     func holSkills() async throws -> [HOLSkillInfo]
+    /// The HOL window opened: load Aura's startup model now, so Choice 1's proposal doesn't wait for it.
+    func prepareStartupModel() async throws
     /// The user's Add to session: one approved skill joins the running blueprint.
     func addHOLSkill(_ id: String, name: String) async throws -> NeoOrchestrationState?
     /// The Web Reader (Firecrawl Local): the sites the user approved, and the ones Neo or Trinity
@@ -269,6 +271,7 @@ extension AuraTransport {
     public func setHOLBelief(_ id: String, level: String) async throws -> String { throw AuraClientError.badResponse }
     public func proposeHOLBlueprint(goal: String, stagedPath: String?) async throws -> NeoBlueprint { throw AuraClientError.badResponse }
     public func holSkills() async throws -> [HOLSkillInfo] { [] }
+    public func prepareStartupModel() async throws {}
     public func addHOLSkill(_ id: String, name: String) async throws -> NeoOrchestrationState? { throw AuraClientError.badResponse }
     public func webSites() async throws -> WebSites { WebSites(hosts: [], pending: []) }
     public func decideSite(_ requestID: String, allow: Bool) async throws { throw AuraClientError.badResponse }
@@ -554,6 +557,11 @@ public final class AuraClient: AuraTransport {
         struct Body: Encodable { let goal: String; let staged_path: String? }  // swiftlint:disable:this identifier_name
         return try Self.decoder.decode(NeoBlueprint.self, from: await send(request("/v1/hol/blueprint",
                                                                                    body: Body(goal: goal, staged_path: stagedPath))))
+    }
+
+    public func prepareStartupModel() async throws {
+        struct Body: Encodable {}
+        _ = try await send(request("/v1/models/startup/prepare", body: Body()))
     }
 
     public func holSkills() async throws -> [HOLSkillInfo] {

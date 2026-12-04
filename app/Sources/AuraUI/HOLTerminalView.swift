@@ -62,7 +62,8 @@ public struct HOLTerminalView: View {
             }
         }
         .frame(minWidth: 840, minHeight: 560)
-        .task { await store.refresh() }
+        // After the refresh, so a running Neo session is known before any model is loaded (code review).
+        .task { await store.refresh(); await store.prepareModel() }
         .onChange(of: store.coherence) { _, coherence in
             guard coherence == .complete, !hasPresentedNeoLaunchPrompt,
                   store.overview?.sessions.isEmpty == false, store.terminal?.running != true,

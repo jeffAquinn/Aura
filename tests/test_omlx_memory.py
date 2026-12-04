@@ -108,6 +108,7 @@ def test_switching_an_owned_omlx_daemon_restarts_it_before_the_new_model(monkeyp
     server._proc, server._owned, server._ready, server.model = old, True, True, "old"
     monkeypatch.setattr(server, "installed", lambda: True)
     monkeypatch.setattr(server, "loaded", lambda model: False)
+    monkeypatch.setattr(server, "_load_weights", lambda model, *rest: None)
     health = iter([False, False, True])  # a fresh daemon takes a moment to answer (review: the old
     monkeypatch.setattr(server, "_healthy", lambda: next(health))  # test answered at once, hiding a bug)
     monkeypatch.setattr("aura.omlx_server.time.sleep", lambda _s: None)

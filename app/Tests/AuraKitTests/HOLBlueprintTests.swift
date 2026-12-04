@@ -37,6 +37,14 @@ struct HOLBlueprintTests {
         #expect(!matched.unmatched && matched.proposedByNote == "Proposed by Aura.")
     }
 
+    /// 2026-12-04: opening the HOL window loads Aura's startup model, so Choice 1's proposal doesn't wait.
+    @Test func openingTheChoicesLoadsTheStartupModel() async {
+        let transport = HOLMutableTransport(nextOverview: holTestOverview())
+        let store = HOLStore { transport }
+        await store.prepareModel()
+        #expect(transport.startupPrepares == 1)
+    }
+
     @Test func theStartRequestCarriesTheBlueprintOnlyForNeo() throws {
         let blueprint = NeoBlueprint(kind: "Fix", goal: "Fix it", tasks: ["Fix"], skills: ["diagnosing_bugs"])
         let launch = try NeoSessionLaunch(engine: "claude", decision: .launched)

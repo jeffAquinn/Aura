@@ -19,7 +19,7 @@ import httpx
 
 from aura.llama_server import LocalModelError
 from aura.model_routing import ModelChoice, omlx_root, valid_model_name
-from aura.omlx_memory import MiB, OmlxMemorySnapshot
+from aura.omlx_memory import MiB, OmlxMemorySnapshot, server_refusal_message
 
 LOAD_TIMEOUT = 120.0
 MEMORY_GUARDS = {"safe", "balanced", "aggressive"}
@@ -31,6 +31,13 @@ PREFILL_SAFETY_MARGIN_BYTES = 512 * MiB
 
 class OmlxServerError(LocalModelError):
     """Aura could not start or use oMLX."""
+
+
+def _detail(response: httpx.Response) -> str:
+    try:
+        return str(response.json().get("detail", ""))[:300] or f"HTTP {response.status_code}"
+    except (ValueError, AttributeError):  # not JSON, or JSON that isn't an object
+        return f"HTTP {response.status_code}"
 
 
 def omlx_server_path(settings: Any) -> str:
@@ -111,7 +118,9 @@ class OmlxServer:
         return self._ready and self.model == model and (self._proc is None or self._proc.poll() is None)
 
     def loading(self, model: str) -> bool:
-        return self._proc is not None and self._proc.poll() is None and self.model == model and not self._ready
+        """Starting Aura's own daemon for the model, or loading its weights on a service."""
+        return (self.model == model and not self._ready
+                and (self._proc is None or self._proc.poll() is None) and self._wanted == model)
 
     def touch(self) -> None:
         self._last_used = time.monotonic()
@@ -211,8 +220,17 @@ class OmlxServer:
             self._wanted = model  # stop() clears it; the start below must still be wanted (review)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             if probe.connect_ex((self.host, self.port)) == 0:
-                if self._healthy():
-                    self._ready, self.model = True, model
+                if self._healthy():  # a service the user runs (brew): Aura loads and unloads only weights
+                    if not model:  # only "is oMLX up" (a download): keep the loaded model as it is
+                        self._ready = True
+                        return
+                    previous = self.model if self.model not in (None, model) else None
+                    if previous:
+                        self._unload_weights(previous, "another oMLX model was chosen")  # one at a time
+                    self.model, self._ready = model, False  # loading: a second prepare waits for this one
+                    self.before_load()
+                    self._load_weights(model, cancel, previous)
+                    self._ready = True
                     return
                 raise OmlxServerError(f"Another program is using {self.host}:{self.port}, so Aura can't start oMLX there.")
         self.before_load()
@@ -246,6 +264,41 @@ class OmlxServer:
         if self.audit is not None:
             self.audit.record("local_provider_started", provider="omlx", pid=self._proc.pid,
                               seconds=round(time.monotonic() - started, 1))
+        if model:
+            self._load_weights(model, cancel)
+
+    def _load_weights(self, model: str, cancel: Any = None, previous: str | None = None) -> None:
+        """Load the model's weights now, so the first request doesn't wait for them (oMLX otherwise
+        loads on first use, and keeps them until told to unload). Blocks until they're loaded; a
+        Stop or a newer choice meanwhile unloads them again."""
+        try:
+            response = httpx.post(f"{self.root}/v1/models/{model}/load", timeout=LOAD_TIMEOUT)
+            problem = None if response.status_code in (200, 202) else _detail(response)
+        except httpx.HTTPError as error:
+            problem = type(error).__name__
+        if problem is None and ((cancel is not None and cancel.is_set()) or self._wanted != model):
+            if not self._owned:
+                self._unload_weights(model, "loading was stopped")
+            problem = "loading was stopped"
+        if problem is not None:
+            if self._owned:
+                self.stop("the model couldn't load")  # never leave Aura's own daemon running untracked
+            self._ready, self.model = False, None
+            message = server_refusal_message(problem) or f"oMLX couldn't load {model}: {problem}"
+            raise OmlxServerError(message + (f" ({previous} was unloaded first.)" if previous else ""))
+        self.touch()
+        if self.audit is not None:
+            self.audit.record("local_model_loaded", provider="omlx", model=model)
+
+    def _unload_weights(self, model: str, reason: str) -> None:
+        """Unload weights Aura loaded on a service it doesn't own (best effort: a model already
+        unloaded, or oMLX gone, is fine; a hung service holds a model switch for 5 s at most)."""
+        try:
+            response = httpx.post(f"{self.root}/v1/models/{model}/unload", timeout=5)
+            if response.status_code in (200, 202) and self.audit is not None:
+                self.audit.record("local_model_unloaded", provider="omlx", model=model, reason=reason)
+        except httpx.HTTPError:
+            pass
 
     def download(self, model: str) -> None:
         """Download an MLX SafeTensors repository into oMLX's managed directory."""
@@ -255,7 +308,8 @@ class OmlxServer:
         if target.exists():
             raise OmlxServerError(f"oMLX model '{target.name}' is already installed.")
         self.models_dir.mkdir(parents=True, exist_ok=True)
-        was_running = self._proc is not None and self._proc.poll() is None
+        # A service the user runs counts as running: the download leaves its loaded model alone.
+        was_running = (self._proc is not None and self._proc.poll() is None) or (self._ready and not self._owned)
         try:
             # Keep the provider lifecycle explicit: Aura owns the temporary daemon used for the
             # download, then closes it before returning the refreshed catalog.
@@ -290,6 +344,8 @@ class OmlxServer:
     def stop(self, reason: str = "Aura quit") -> None:
         self._wanted = None
         proc, model, owned = self._proc, self.model, self._owned
+        if not owned and model and self._ready:  # an owned daemon takes its weights with it
+            self._unload_weights(model, reason)
         if proc is not None and owned and proc.poll() is None:
             proc.terminate()
             try:

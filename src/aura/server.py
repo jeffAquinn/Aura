@@ -40,7 +40,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
 from aura.brain import (CHAT_INPUT_TRANSPORT_MAX_CHARS, ApprovalNeeded, Aura, Event, InputLimitError,
-                        StaleApproval, Status)
+                        StaleApproval, Status, build_model)
 from aura.broadcast import TurnBroadcast, TurnView, frame
 from aura.citations import verify_citations, warning as citation_warning
 from aura.agents import AgentError
@@ -2345,24 +2345,50 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     proposing: dict[str, Any] = {"call": None}  # the blueprint proposal's model call, if one is running
 
+    def proposal_choice() -> ModelChoice | None:
+        """The local model for Choice 1: the user's local pick, else the startup role's local model
+        (loaded beside a cloud pick when the HOL window opens); None when neither is local."""
+        if aura.active_model.provider in LOCAL_PROVIDERS:
+            return aura.active_model
+        try:
+            choice = startup_route()
+        except ValueError:
+            return None
+        return choice if choice.provider in LOCAL_PROVIDERS else None
+
     def proposal_model() -> Any | None:
         """Aura's model for a blueprint proposal: only a local one, so the goal never leaves this Mac
         unannounced (R2). No tools, bounded in time (a quick broken reply is asked for once more,
         neo_blueprints.propose); anything else gets the plain match."""
-        if aura.active_model.provider not in ("ollama", "llamacpp", "mlx", "omlx"):
+        choice = proposal_choice()
+        if choice is None:
             return None
         if proposing["call"] is not None and not proposing["call"].done():
             return None  # one model call at a time: an earlier one that timed out is still running
+        llm = aura.llm if choice == aura.active_model else build_model(aura.settings, choice)
 
         class Bounded:
             def invoke(self, messages):
                 pool = ThreadPoolExecutor(max_workers=1)
-                proposing["call"] = pool.submit(aura.llm.invoke, messages)
+                proposing["call"] = pool.submit(llm.invoke, messages)
                 try:  # a slow model times out into the plain match; its call isn't waited for
                     return proposing["call"].result(timeout=120)
                 finally:
                     pool.shutdown(wait=False)
         return Bounded()
+
+    @app.post("/v1/models/startup/prepare", status_code=202)
+    def prepare_startup_model() -> Response:
+        """The HOL window opened: load Aura's local model now, so Choice 1's proposal doesn't wait for
+        it (the user's choice, 2026-12-04). A local model the user picked stays; otherwise the startup
+        role's. Idle unloading (IdleSleep) still applies afterwards."""
+        choice = proposal_choice()
+        if choice is None:
+            return JSONResponse({"status": "cloud"}, status_code=202)  # nothing local to load
+        server = aura.toolbox.local_server
+        if server is not None and (server.loaded(choice.model) or server.loading(choice.model)):
+            return JSONResponse({"status": "loaded"}, status_code=202)  # reopening the window: nothing to do
+        return start_prepare(choice, select=False)  # never switches the user's own pick (code review)
 
     @app.get("/v1/hol/skills")
     def hol_skills() -> Response:
@@ -3094,12 +3120,18 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             choice = ModelChoice(body.provider, body.model).validate()
         except ValueError as e:
             return _error(422, str(e))
+        return start_prepare(choice)
+
+    def start_prepare(choice: ModelChoice, select: bool = True) -> Response:
+        """Load a model in the background (and, for the chat box's pick, select it); a newer choice
+        makes this one stale."""
         if turn.locked():
             return JSONResponse({"status": "busy"}, status_code=202)
         mark_active()
-        # The chat box's model is the one the next message uses: health reports on it from now.
+        # The chosen model is the one the next message uses: health reports on it from now.
         try:
-            aura.select_model(choice)
+            if select:
+                aura.select_model(choice)
         except ValueError as e:  # e.g. a Claude model with no API key: the message says so
             return _error(422, str(e))
         with app.state.model_prepare_generation_lock:

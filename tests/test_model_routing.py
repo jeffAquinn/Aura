@@ -474,3 +474,59 @@ def test_changing_the_sleep_model_while_asleep_unloads_first_and_never_blocks_th
     while len(calls) < 2 and time.monotonic() < deadline:
         time.sleep(0.01)
     assert calls == [("old:latest", 0), ("new:latest", -1)]
+
+
+def test_opening_the_hol_choices_loads_the_startup_model(settings, monkeypatch):
+    # 2026-12-04: the user wants Aura's model ready when the HOL window opens, for Choice 1's proposal.
+    aura, _ = make_aura(settings)
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    startup = ModelChoice("omlx", "gemma-4-12B-it-4bit")
+    monkeypatch.setattr(server_module, "automatic_model_choice", lambda *a, **k: (startup, None))
+    selected = []
+    aura.select_model = lambda choice: selected.append(choice)  # type: ignore[method-assign]
+    prepare = lambda: client.post("/v1/models/startup/prepare", json={}, headers=AUTH)
+
+    loads = []
+    monkeypatch.setattr(server_module.threading, "Thread",
+                        lambda target, args, **k: type("T", (), {"start": lambda self: loads.append(args[0])})())
+    # Code review 2026-12-04: the user's own pick is never switched, cloud or local.
+    aura.active_model = ModelChoice("anthropic", "claude-sonnet-5-5")  # cloud: the startup model loads beside it
+    reply = prepare()
+    assert reply.status_code == 202 and reply.json() == {"status": "preparing"}
+    assert loads == [startup] and selected == [] and aura.active_model.provider == "anthropic"
+
+    picked = ModelChoice("ollama", "qwen3:8b")  # a local model the user picked is the one that loads
+    aura.active_model = picked
+    assert prepare().json() == {"status": "preparing"} and loads[-1] == picked and selected == []
+
+    with client.app.state.turn:  # a turn is running: it isn't interrupted
+        assert prepare().json() == {"status": "busy"}
+
+    class Loaded:  # reopening the window while the model is loaded (or loading) starts nothing
+        def loaded(self, model): return model == "qwen3:8b"
+        def loading(self, model): return False
+    aura.toolbox.local_server = Loaded()
+    count = len(loads)
+    assert prepare().json() == {"status": "loaded"} and len(loads) == count
+    aura.toolbox.local_server = None
+
+
+def test_a_proposal_uses_the_local_startup_model_when_a_cloud_model_is_picked(settings, monkeypatch):
+    # The HOL window loaded the startup model beside the user's cloud pick; Choice 1's proposal uses
+    # it, so the goal stays on this Mac (R2) and the user still gets a model's proposal.
+    import json as _json
+    aura, _ = make_aura(settings)
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    startup = ModelChoice("omlx", "gemma-4-12B-it-4bit")
+    monkeypatch.setattr(server_module, "automatic_model_choice", lambda *a, **k: (startup, None))
+    built = []
+
+    class Local:
+        def invoke(self, messages):
+            return type("A", (), {"content": _json.dumps({"kind": "Fix", "tasks": ["Fix it"], "skills": []})})()
+
+    monkeypatch.setattr(server_module, "build_model", lambda s, choice, **k: built.append(choice) or Local())
+    aura.active_model = ModelChoice("anthropic", "claude-sonnet-5-5")
+    reply = client.post("/v1/hol/blueprint", json={"goal": "Fix the login test"}, headers=AUTH)
+    assert reply.status_code == 200 and reply.json()["proposed_by"] == "model" and built == [startup]
+    assert aura.active_model.provider == "anthropic"

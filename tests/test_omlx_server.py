@@ -1,0 +1,154 @@
+"""oMLX weights (2026-12-04): Aura loads the startup model's weights when it prepares it, and unloads
+them on idle or when another model is chosen, also when oMLX runs as a service Aura didn't start."""
+
+import httpx
+import pytest
+
+from aura.omlx_server import OmlxServer, OmlxServerError
+
+
+class _Probe:
+    """The oMLX port is already taken: a service the user runs (brew), not Aura's own daemon."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def connect_ex(self, _address):
+        return 0
+
+
+@pytest.fixture
+def service(monkeypatch, settings):
+    calls: list[str] = []
+    replies: dict[str, int] = {}
+
+    def post(url, **_):
+        calls.append(url)
+        return httpx.Response(replies.get(url.rsplit("/", 1)[1], 200), json={"detail": "refused"},
+                              request=httpx.Request("POST", url))
+
+    order: list[str] = []
+    server = OmlxServer(settings, before_load=lambda: order.append("before_load"))
+    monkeypatch.setattr(server, "installed", lambda: True)
+    monkeypatch.setattr(server, "_healthy", lambda: True)
+    monkeypatch.setattr("aura.omlx_server.socket.socket", lambda *a, **k: _Probe())
+    monkeypatch.setattr("aura.omlx_server.httpx.post", lambda url, **k: order.append(url.rsplit("/", 1)[1]) or post(url, **k))
+    return server, calls, replies, order
+
+
+def test_preparing_a_model_on_a_service_aura_didnt_start_loads_its_weights(service):
+    server, calls, _, order = service
+    server.ensure("gemma-4-12B-it-4bit")
+    assert calls == [f"{server.root}/v1/models/gemma-4-12B-it-4bit/load"]
+    assert order == ["before_load", "load"]  # Ollama's models go first: the two never share memory
+    assert server.loaded("gemma-4-12B-it-4bit")
+
+
+def test_idle_or_another_model_unloads_the_weights_aura_loaded(service):
+    server, calls, _, _ = service
+    server.ensure("gemma-4-12B-it-4bit")
+    server.stop("Aura was idle")
+    assert calls[-1] == f"{server.root}/v1/models/gemma-4-12B-it-4bit/unload"
+    assert server.model is None and not server.loaded("gemma-4-12B-it-4bit")
+    calls.clear()
+    server.stop("again")  # nothing of Aura's is loaded: nothing to unload
+    assert calls == []
+
+
+def test_a_model_oMLX_refuses_to_load_is_an_error_and_not_marked_loaded(service):
+    server, _, replies, _ = service
+    replies["load"] = 507
+    with pytest.raises(OmlxServerError, match="couldn't load"):
+        server.ensure("gemma-4-26B")
+    assert not server.loaded("gemma-4-26B")
+
+
+def test_an_unload_oMLX_refuses_never_fails_stop(service):
+    server, _, replies, _ = service
+    server.ensure("gemma-4-12B-it-4bit")
+    replies["unload"] = 400  # "Model not loaded": someone unloaded it already
+    server.stop("Aura was idle")
+    assert server.model is None
+
+
+def test_switching_models_on_the_service_unloads_the_first_one_first(service):
+    server, calls, _, _ = service
+    server.ensure("gemma-4-12B-it-4bit")
+    server.ensure("Qwen3-Coder-30B")  # one local model at a time
+    assert calls[1:] == [f"{server.root}/v1/models/gemma-4-12B-it-4bit/unload",
+                         f"{server.root}/v1/models/Qwen3-Coder-30B/load"]
+
+
+# ── Code review (2026-12-04) ──────────────────────────────────────────────────────────────────
+
+
+def test_a_load_in_flight_on_the_service_counts_as_loading(service, monkeypatch):
+    server, _, _, _ = service
+    seen = []
+    real = server._load_weights
+    monkeypatch.setattr(server, "_load_weights",
+                        lambda model, *rest: seen.append(server.loading(model)) or real(model, *rest))
+    server.ensure("gemma-4-12B-it-4bit")
+    assert seen == [True]  # reopening the HOL window meanwhile starts nothing new
+
+
+def test_ensure_without_a_model_keeps_track_of_the_loaded_one(service):
+    server, calls, _, _ = service
+    server.ensure("gemma-4-12B-it-4bit")
+    server.ensure()  # a download asks only that oMLX is up
+    assert server.model == "gemma-4-12B-it-4bit"
+    server.stop("Aura was idle")
+    assert calls[-1].endswith("/gemma-4-12B-it-4bit/unload")
+
+
+def test_a_load_stopped_meanwhile_is_unloaded_and_refused(service):
+    import threading
+
+    server, calls, _, _ = service
+    cancel = threading.Event()
+    cancel.set()  # Stop pressed (or another model chosen) while the weights loaded
+    with pytest.raises(OmlxServerError, match="stopped"):
+        server.ensure("gemma-4-26B", cancel)
+    assert calls[-1].endswith("/gemma-4-26B/unload") and not server.loaded("gemma-4-26B")
+
+
+def test_a_refused_switch_says_the_previous_model_was_unloaded(service):
+    server, _, replies, _ = service
+    server.ensure("gemma-4-12B-it-4bit")
+    replies["load"] = 507
+    with pytest.raises(OmlxServerError, match="gemma-4-12B-it-4bit was unloaded"):
+        server.ensure("Qwen3-Coder-30B")
+
+
+def test_a_load_oMLX_accepts_for_later_counts_as_loaded(service):
+    server, _, replies, _ = service
+    replies["load"] = 202
+    server.ensure("gemma-4-12B-it-4bit")
+    assert server.loaded("gemma-4-12B-it-4bit")
+
+
+def test_a_failed_load_on_auras_own_daemon_stops_it(monkeypatch, settings):
+    class Process:
+        pid, terminated = 7, False
+        def poll(self): return None
+        def terminate(self): self.terminated = True
+        def wait(self, timeout=None): return 0
+        def kill(self): self.terminated = True
+
+    class Free(_Probe):
+        def connect_ex(self, _address): return 1
+
+    proc = Process()
+    server = OmlxServer(settings)
+    monkeypatch.setattr(server, "installed", lambda: True)
+    monkeypatch.setattr(server, "_healthy", lambda: True)
+    monkeypatch.setattr("aura.omlx_server.socket.socket", lambda *a, **k: Free())
+    monkeypatch.setattr("aura.omlx_server.subprocess.Popen", lambda *a, **k: proc)
+    monkeypatch.setattr("aura.omlx_server.httpx.post", lambda url, **k: httpx.Response(
+        507, json={"detail": "refused"}, request=httpx.Request("POST", url)))
+    with pytest.raises(OmlxServerError):
+        server.ensure("gemma-4-26B")
+    assert proc.terminated and server._proc is None  # never left running untracked

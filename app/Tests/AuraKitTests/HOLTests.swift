@@ -51,6 +51,8 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         guard let proposal else { throw AuraClientError.badResponse }
         return proposal
     }
+    var startupPrepares = 0
+    func prepareStartupModel() async throws { startupPrepares += 1 }
     func holSkills() async throws -> [HOLSkillInfo] {
         [HOLSkillInfo(name: "diagnosing_bugs", purpose: "Diagnose a bug."), HOLSkillInfo(name: "unslop", purpose: "Tighten prose.")]
     }
