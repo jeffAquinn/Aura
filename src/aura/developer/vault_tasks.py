@@ -21,6 +21,7 @@ import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from aura.moral_code import with_code
 from aura.tools.vault import BUILD_OUTPUT, Vault, VaultError, human_size
@@ -328,8 +329,11 @@ def collect(vault: Vault, copy: Copy, work: Path) -> list[Change]:
 ORDER = {"modify": 0, "create": 0, "create_folder": 1, "delete": 2, "delete_folder": 3}
 
 
-def apply(vault: Vault, copy: Copy, work: Path, changes: list[Change], allowed: list[bool]) -> list[str]:
-    """Write the allowed changes to the vault. Returns one line per change, for the model."""
+def apply(vault: Vault, copy: Copy, work: Path, changes: list[Change], allowed: list[bool],
+          **context: Any) -> list[str]:
+    """Write the allowed changes to the vault. Returns one line per change, for the model. Each file
+    written or deleted keeps its earlier content in the change store, recorded with `context` (who
+    made it, who approved it, the session and tickets: Trust Ledger B1)."""
     lines: list[str] = []
     for change, ok in sorted(zip(changes, allowed), key=lambda pair: ORDER[pair[0].kind]):
         if not ok:
@@ -337,7 +341,7 @@ def apply(vault: Vault, copy: Copy, work: Path, changes: list[Change], allowed: 
             vault.audit.record("vault_change_denied", path=change.path, kind=change.kind)
             continue
         try:
-            done = _apply_one(vault, work, change)
+            done = _apply_one(vault, work, change, context)
         except (VaultError, OSError) as e:
             done = f"Not applied: {change.headline()}: {e}"
         lines.append(done)
@@ -346,7 +350,7 @@ def apply(vault: Vault, copy: Copy, work: Path, changes: list[Change], allowed: 
     return lines
 
 
-def _apply_one(vault: Vault, work: Path, c: Change) -> str:
+def _apply_one(vault: Vault, work: Path, c: Change, context: dict[str, Any] | None = None) -> str:
     target = vault.writable(c.path)  # generated files (Capabilities.md) are never changed
     if target == vault.root:
         raise VaultError("that is the vault itself")
@@ -362,6 +366,7 @@ def _apply_one(vault: Vault, work: Path, c: Change) -> str:
         if current != c.before:
             return f"Not applied: {c.headline()}: the vault's copy changed after the task started"
         target.parent.mkdir(parents=True, exist_ok=True)
+        earlier = target.read_bytes() if current is not None and vault.changes is not None else None
         tmp = target.with_name(target.name + ".aura-new")
         shutil.copyfile(src, tmp)
         tmp.replace(target)
@@ -369,13 +374,18 @@ def _apply_one(vault: Vault, work: Path, c: Change) -> str:
             # Do not try to restore a value after a concurrent writer won the race: that would
             # overwrite an external change.  The caller refreshes its workspace before another turn.
             return f"Not applied: {c.headline()}: the vault's copy did not match the approved content after writing"
+        if vault.changes is not None:
+            vault.changes.record(c.path, c.kind, earlier, src.read_bytes(), **(context or {}))
         return ("Created" if c.kind == "create" else "Updated") + f" '{c.path}'"
     if c.kind == "delete":
         if not target.is_file():
             return f"Not applied: {c.headline()}: it's already gone"
         if _sha(target) != c.before:
             return f"Not applied: {c.headline()}: the vault's copy changed after the task started"
+        earlier = target.read_bytes() if vault.changes is not None else None
         target.unlink()
+        if vault.changes is not None:
+            vault.changes.record(c.path, "delete", earlier, None, **(context or {}))
         return f"Deleted '{c.path}'"
     if c.kind == "create_folder":
         target.mkdir(parents=True, exist_ok=True)

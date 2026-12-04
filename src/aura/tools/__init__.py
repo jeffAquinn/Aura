@@ -15,6 +15,7 @@ from aura.capabilities import (
     check_registered,
     skill_capability,
 )
+from aura.changes import CHANGES_FOLDER, ChangeStore
 from aura.config import Settings
 from aura.connections import Connections
 from aura.connections.actions import PRIVATE_READS, connection_tools
@@ -135,6 +136,7 @@ class Toolbox:
         masker = audit.masker = Masker.for_secrets(secrets)
         state = StateStore(settings.data_dir / "state.sqlite")
         vault = Vault(settings.vault_dir, audit)
+        vault.changes = ChangeStore(settings.data_dir / CHANGES_FOLDER, audit)  # Trust Ledger B1
         # This is a one-time seed, never a sync.  From this point on all code edits target the
         # vault's copy; the running checkout and its Git repository remain read-only to Aura.
         vault.seed_project_copy(settings.project_dir)

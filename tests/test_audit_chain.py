@@ -68,7 +68,7 @@ def test_the_server_reports_the_ledger(settings):
     aura.toolbox.audit.record("something")
     reply = client.get("/v1/activity/integrity", headers={"Authorization": f"Bearer {token}"}).json()
     assert reply["intact"] is True and reply["chained"] >= 1
-    assert {"neo_logs", "ledgers"} <= reply.keys()  # T4: Neo_Logs and the workflow records too
+    assert {"neo_logs", "ledgers", "changes"} <= reply.keys()  # T4, T5: Neo_Logs, workflow records, change store
 
 
 def test_a_request_is_the_users_or_neos_and_a_turns_work_is_auras(tmp_path):

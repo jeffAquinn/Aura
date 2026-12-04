@@ -22,6 +22,7 @@ from langchain_core.tools import BaseTool, tool
 from aura.capabilities import GENERATED_MARK, RENDERED
 
 from aura.audit import AuditLog
+from aura.changes import ChangeStore
 
 READ_LIMIT = 24_000  # chars one read_file call returns (~6k tokens; the offset reads on)
 LIST_LIMIT = 1_000  # entries returned by list_vault
@@ -251,6 +252,8 @@ def human_size(n: int) -> str:
 
 class Vault:
     def __init__(self, root: Path, audit: AuditLog):
+        # The change store (Trust Ledger B1): set by the Toolbox. Each write keeps the earlier content.
+        self.changes: ChangeStore | None = None
         self.root = root.expanduser().resolve()
         self.audit = audit
 
@@ -607,6 +610,7 @@ class Vault:
             return f"'{path}' is a folder; give a file path."
         with self._write_lock():
             existed = f.exists()
+            earlier: bytes | None = None
             if existed and not overwrite:
                 return f"'{self.rel(f)}' already exists. To replace it, call write_file with overwrite=true."
             f.parent.mkdir(parents=True, exist_ok=True)
@@ -614,6 +618,8 @@ class Vault:
                 raise StaleWriteError("The file changed after approval; review it and ask Aura to propose the overwrite again.")
 
             data = content.encode("utf-8")
+            if existed and self.changes is not None and not _generated:
+                earlier = f.read_bytes()
             fd, temporary = tempfile.mkstemp(prefix=f".{f.name}.", suffix=".tmp", dir=f.parent)
             temp = Path(temporary)
             try:
@@ -640,6 +646,8 @@ class Vault:
                     temp.unlink()
         size = len(content.encode("utf-8"))
         self.audit.record("file_written", path=self.rel(f), bytes=size, overwrote=existed)
+        if self.changes is not None and not _generated:
+            self.changes.record(self.rel(f), "modify" if existed else "create", earlier, data)
         return f"{'Replaced' if existed else 'Created'} '{self.rel(f)}' ({human_size(size)})."
 
     @staticmethod
@@ -791,8 +799,11 @@ class Vault:
             target.rmdir()
             kind = "folder"
         else:
+            earlier = target.read_bytes() if self.changes is not None else None
             target.unlink()
             kind = "file"
+            if self.changes is not None:
+                self.changes.record(rel, "delete", earlier, None)
         self.audit.record("deleted", path=rel, kind=kind)
         return f"Deleted {kind} '{rel}'."
 

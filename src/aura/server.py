@@ -1526,6 +1526,11 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                         log.info("moved %d stale temporary item(s) to the Trash", len(swept))
                 except Exception:  # noqa: BLE001 — try again tomorrow
                     log.exception("temporary folder sweep failed")
+                try:  # the change store's retention: 90 days or 2 GB (Trust Ledger B1)
+                    if (store := aura.toolbox.vault.changes) is not None and (expired := store.sweep()):
+                        log.info("expired %d kept earlier version(s) from the change store", len(expired))
+                except Exception:  # try again tomorrow
+                    log.exception("change store sweep failed")
                 time.sleep(24 * 3600)
 
         threading.Thread(target=sweep_temporary_files, name="aura-scratch-sweep", daemon=True).start()

@@ -495,7 +495,9 @@ class HolAgent:
         denied = ledger.reviewed_revision() if gate.kind == "none" and ledger is not None and changes else None
         notes = (self._release_notes(ledger, gate, vt.unified(self.vault, copy, work, changes))
                  if gate.kind == "reviewed" else None)
-        lines = vt.apply(self.vault, copy, work, changes, allowed)
+        # B1: Neo's changes are his; who approved them is the user, or Neo himself at his Belief level.
+        lines = vt.apply(self.vault, copy, work, changes, allowed, actor="neo", by="user" if by == USER else "neo",
+                         approval=by, session=session_id, tickets=list(gate.tickets))
         missed = sum(line.startswith("Not applied") for line in lines)
         if gate.kind == "reviewed" and missed:  # what lands isn't the reviewed revision: never record it as reviewed
             gate = ShipGate("unreviewed", Revision(gate.revision.snapshot, f"{missed} of the allowed file"
@@ -1390,7 +1392,7 @@ class HolAgent:
         """Proof of Integrity over the audit log, Neo_Logs and every workflow record, live or kept."""
         kept = self.developer.settings.data_dir / WORKFLOWS_FOLDER
         ledgers = [*self.sessions_dir.glob("*/workflow.json"), *kept.glob("*/workflow.json")]
-        return check(self.audit, self.log, ledgers)
+        return check(self.audit, self.log, ledgers, self.vault.changes)
 
     @property
     def sessions_dir(self) -> Path:
