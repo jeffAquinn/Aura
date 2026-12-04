@@ -132,10 +132,22 @@ def parse_apps(rows: Any) -> list[GrantedApp]:
     return [GrantedApp.from_row(row) for row in (rows if isinstance(rows, list) else [])[:20] if isinstance(row, dict)]
 
 
-def refusal(app: GrantedApp) -> str | None:
+# The ONE (2026-12-04, approved by Aura): the excluded apps Neo may use at that level, and only then.
+THE_ONE_APPS = frozenset({"local.aura.Aura"})
+
+
+def excluded(belief: str = "low") -> list[str]:
+    return sorted(set(EXCLUDED) - (THE_ONE_APPS if belief == "the_one" else set()))
+
+
+def refusal(app: GrantedApp, belief: str = "low") -> str | None:
     """Why the app can't be granted, or None when it can: the one rule for live and stored grants."""
     if not BUNDLE.match(app.bundle_id):
         return f"'{app.bundle_id}' isn't an app identifier."
+    if app.bundle_id in THE_ONE_APPS and belief == "the_one":
+        return None
+    if app.bundle_id in THE_ONE_APPS:
+        return f"{app.name or app.bundle_id} is {EXCLUDED[app.bundle_id]}, which Neo can't use below The ONE."
     if app.bundle_id in EXCLUDED:
         return f"{app.name or app.bundle_id} is {EXCLUDED[app.bundle_id]}, which Neo can't use."
     return None
@@ -154,7 +166,7 @@ class ComputerGrant:
     refused: int = 0
     standing: bool = False  # approved from the user's standing approval, not in this session
 
-    def move(self, to: str, apps: list[GrantedApp] | None = None) -> None:
+    def move(self, to: str, apps: list[GrantedApp] | None = None, belief: str = "low") -> None:
         if (self.state, to) not in MOVES:
             raise ComputerError(f"Computer use can't go from {self.state} to {to}.")
         now = _now()
@@ -163,7 +175,7 @@ class ComputerGrant:
             if not chosen:
                 raise ComputerError("Name at least one app Neo may use.")
             for app in chosen:
-                if why := refusal(app):
+                if why := refusal(app, belief):
                     raise ComputerError(why)
             self.apps, self.approved_at = chosen, now
         elif to == "requested":
@@ -182,8 +194,14 @@ class ComputerGrant:
     def allows(self, bundle_id: str) -> bool:
         return self.state == "approved" and any(app.bundle_id == bundle_id for app in self.apps)
 
-    def view(self) -> dict[str, Any]:
-        return {**asdict(self), "excluded": sorted(EXCLUDED)}
+    def view(self, belief: str = "low") -> dict[str, Any]:
+        return {**asdict(self), "excluded": excluded(belief)}
+
+    def narrow(self, belief: str) -> bool:
+        """Drop the apps the level no longer allows (Aura, when leaving The ONE). True if any went."""
+        kept = [app for app in self.apps if refusal(app, belief) is None]
+        dropped, self.apps = len(kept) != len(self.apps), kept
+        return dropped
 
 
 class ActionQueue:
@@ -408,11 +426,11 @@ class StandingGrant:
     def __init__(self, path: Path):
         self.path = path
 
-    def load(self) -> list[GrantedApp]:
+    def load(self, belief: str = "low") -> list[GrantedApp]:
         stored = read_json_nofollow(self.path, 16_000) or {}
         apps: list[GrantedApp] = []
         for app in parse_apps(stored.get("apps")):
-            if refusal(app) is None and app not in apps:
+            if refusal(app, belief) is None and app not in apps:
                 apps.append(app)
         return apps
 

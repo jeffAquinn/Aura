@@ -11,6 +11,7 @@ import re
 import shutil
 from pathlib import Path
 
+from aura.moral_code import with_code
 from aura.skills import MAX_BYTES, TESTS
 
 SECTIONS = ("Goal", "Inputs", "Output", "Steps", "Mechanics", "Acceptance tests", "Constraints")
@@ -167,7 +168,7 @@ def prepare(workspace: Path, spec: str, example: Path, current: Path | None) -> 
 def first_prompt(name: str, improve: bool) -> str:
     task = (f"Improve the existing Aura skill in skill/ (named '{name}') as SPEC.md describes."
             if improve else f"Build a new Aura skill named '{name}' in skill/, as SPEC.md describes.")  # fmt: skip
-    return (
+    return with_code(
         f"{task}\n\n"
         "Read SPEC.md and SKILL_FORMAT.md first, and use example/ as a model. Write only inside "
         "skill/ (skill.toml, skill.py, test_skill.py). Follow SKILL_FORMAT.md exactly: the Security "
@@ -178,7 +179,7 @@ def first_prompt(name: str, improve: bool) -> str:
 
 def repair_prompt(name: str, round_no: int, findings: list[str]) -> str:
     listed = "\n".join(f"- {f}" for f in findings) or "- (no details)"
-    return (
+    return with_code(
         f"The Security Governor rejected round {round_no} of the '{name}' skill in skill/. Its findings:\n"
         f"{listed}\n\n"
         "Fix every finding by editing the files in skill/ (SPEC.md and SKILL_FORMAT.md still apply). "

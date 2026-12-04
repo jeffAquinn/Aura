@@ -919,6 +919,48 @@ struct ComputerUseTests {
         #expect(transport.results[1].error.contains("isn't in the grant"))
     }
 
+    /// The ONE (2026-12-04, approved by Aura): while the app carries out Neo's action in Aura, and for a
+    /// moment after (the click lands later), its requests say so, and the server keeps him off the core.
+    @Test func requestsSentWhileNeoActsInAuraAreMarkedAsHis() async {
+        final class Clock: @unchecked Sendable { var now = Date(timeIntervalSince1970: 1_000) }
+        final class Transport: ComputerChannel, @unchecked Sendable {
+            var actions: [ComputerAction?]
+            init(_ actions: [ComputerAction?]) { self.actions = actions }
+            func nextComputerAction() async throws -> ComputerAction? { actions.removeFirst() }
+            func sendComputerResult(_ result: ComputerResult) async throws {}
+        }
+        final class Performer: ComputerPerforming, @unchecked Sendable {
+            let acting: NeoActing
+            var seen: [Bool] = []
+            init(_ acting: NeoActing) { self.acting = acting }
+            func perform(_ action: ComputerAction) async -> ComputerResult {
+                seen.append(acting.isActive)
+                return ComputerResult(actionId: action.actionId, ok: true, text: "")
+            }
+        }
+        let clock = Clock()
+        let acting = NeoActing(now: { clock.now })
+        let performer = Performer(acting)
+        let aura = "local.aura.Aura"
+        let transport = Transport([
+            ComputerAction(actionId: "a1", tool: "click", app: "com.apple.dt.Xcode", apps: ["com.apple.dt.Xcode", aura], x: 1, y: 1),
+            ComputerAction(actionId: "a2", tool: "click", app: aura, apps: ["com.apple.dt.Xcode", aura], x: 1, y: 1),
+        ])
+        let loop = ComputerActionLoop(transport: { transport }, performer: performer, acting: acting)
+        await loop.step()
+        await loop.step()
+        #expect(performer.seen == [false, true])
+        #expect(acting.isActive)  // the click is still landing
+        var request = URLRequest(url: URL(string: "http://127.0.0.1/v1/approvals")!)
+        acting.mark(&request)
+        #expect(request.value(forHTTPHeaderField: "X-Aura-Actor") == "neo")
+        clock.now += 5
+        #expect(!acting.isActive)
+        var later = URLRequest(url: URL(string: "http://127.0.0.1/v1/approvals")!)
+        acting.mark(&later)
+        #expect(later.value(forHTTPHeaderField: "X-Aura-Actor") == nil)
+    }
+
     @Test func theGrantDecodesFromTheServersSnakeCase() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -933,6 +975,19 @@ struct ComputerUseTests {
 
 /// 2026-12-04 (the user's choice): an approval stands for later sessions until the user revokes it.
 /// It replaced the 2026-12-03 convenience that only re-ticked the last approved apps.
+/// 2026-12-04 (approved by Aura): the Belief card warns the user, and The ONE says what it now allows.
+struct NeoBeliefWarningTests {
+    @Test func everyLevelAboveLowWarnsAboutSensitiveAccountsAndConsequences() {
+        #expect(NeoBelief.warning("low") == nil)
+        for level in ["medium", "high", "the_one"] {
+            let text = NeoBelief.warning(level) ?? ""
+            #expect(text.contains("no bank accounts") && text.contains("Social Security number"))
+            #expect(text.contains("reinstall macOS"))
+        }
+        #expect(NeoBelief.levels.last?.detail.contains("Aura app") == true)
+    }
+}
+
 struct ComputerStandingApprovalTests {
     /// 2026-12-04: an approval stands until the user revokes it; the server says when a session's
     /// grant came from it. Older replies without the field are not standing.

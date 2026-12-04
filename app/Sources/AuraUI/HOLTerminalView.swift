@@ -10,6 +10,7 @@ public struct HOLTerminalView: View {
     /// the terminal renders a read-only live mirror of the same conversation.
     let chatStore: ChatStore?
     let openWorkshop: () -> Void
+    let speechInput: WhisperInputController?
     /// A blueprint gap's Request (Choice 1): opens the Workshop on that skill (its Inbox audit, or a
     /// New Skill draft). The audit and the user's approval follow as always.
     let requestSkill: (_ name: String, _ why: String) -> Void
@@ -42,11 +43,13 @@ public struct HOLTerminalView: View {
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
 
     public init(store: HOLStore, chatStore: ChatStore? = nil, openWorkshop: @escaping () -> Void,
-                requestSkill: @escaping (_ name: String, _ why: String) -> Void = { _, _ in }) {
+                requestSkill: @escaping (_ name: String, _ why: String) -> Void = { _, _ in },
+                speechInput: WhisperInputController? = nil) {
         self.store = store
         self.chatStore = chatStore
         self.openWorkshop = openWorkshop
         self.requestSkill = requestSkill
+        self.speechInput = speechInput
     }
 
     public var body: some View {
@@ -866,9 +869,16 @@ public struct HOLTerminalView: View {
                 .textFieldStyle(MatrixTerminalTextFieldStyle())
                 .font(.system(.body, design: .monospaced))
                 .onSubmit { send() }
-                .disabled(store.terminal?.running != true || store.hasUndecidedChanges || store.busy)
+                .disabled(store.terminal?.running != true || store.hasUndecidedChanges || store.busy || speechIsActive)
             Button("Send", action: send)
-                .disabled(command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.terminal?.running != true || store.hasUndecidedChanges || store.busy)
+                .disabled(command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.terminal?.running != true || store.hasUndecidedChanges || store.busy || speechIsActive)
+            Button(action: toggleSpeech) {
+                Image(systemName: speechIsActive ? "stop.circle.fill" : "mic.fill")
+                    .accessibilityLabel(speechIsActive ? "Stop recording" : "Talk to HOL Terminal")
+            }
+            .disabled(!speechCanToggle)
+            .help(speechIsActive ? "Stop recording" : "Talk to HOL Terminal")
+            .padding(.horizontal, 4)
         }
         .padding(12)
         .background(Color.black.opacity(0.94))
@@ -1146,8 +1156,13 @@ public struct HOLTerminalView: View {
                     Text(NeoBelief.levels.first { $0.key == store.belief }?.detail ?? "")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let warning = NeoBelief.warning(store.belief) {
+                        Text(warning)
+                            .font(.caption2).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if store.belief == "the_one" {
-                        Label("The ONE is on: Neo approves his own reviewed changes. Protected files and Push stay yours.",
+                        Label("The ONE is on: Neo approves his own reviewed changes and may use the Aura app. Aura's core and Push stay yours.",
                               systemImage: "exclamationmark.shield")
                             .font(.caption.weight(.semibold)).foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1162,7 +1177,8 @@ public struct HOLTerminalView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Neo will approve his own reviewed changes of any size for this session, after a second "
-                     + "model's goals review. Protected files and Push still wait for you.")
+                     + "model's goals review, and may use the Aura app and approve its cards. Aura's core and Push "
+                     + "still wait for you. A save point is made first.\n\n" + (NeoBelief.warning("the_one") ?? ""))
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Neo's belief level: \(NeoBelief.label(store.belief)).")
@@ -1195,7 +1211,8 @@ public struct HOLTerminalView: View {
     /// Running apps the user can grant: regular apps, minus those the server excludes.
     private func grantableApps(excluding excluded: [String]) -> [HOLComputerGrant.App] {
         NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular }
+            // Aura is a menu-bar (accessory) app: listed too, and the server's exclusions decide (The ONE only).
+            .filter { $0.activationPolicy == .regular || $0.bundleIdentifier == NeoActing.auraBundle }
             .compactMap { app in
                 guard let id = app.bundleIdentifier, !excluded.contains(id) else { return nil }
                 return HOLComputerGrant.App(bundleId: id, name: app.localizedName ?? id)
@@ -1310,12 +1327,31 @@ public struct HOLTerminalView: View {
     }
 
     private func send() {
+        guard !speechIsActive else { return }
         let sent = command
         command = ""
         Task {
             if store.activeEngine == nil { await store.send(sent) }
             else { await store.sendMessage(sent) }
         }
+    }
+
+    private var speechIsActive: Bool { speechInput?.isActive == true }
+
+    private var speechCanToggle: Bool {
+        guard let speechInput else { return false }
+        if speechInput.isActive { return true }
+        return store.terminal?.running == true && !store.hasUndecidedChanges && !store.busy
+    }
+
+    private func toggleSpeech() {
+        guard let speechInput else { return }
+        speechInput.toggle(baseText: command, onUpdate: { command = $0 }, onCommand: { command in
+            switch command {
+            case .send: send()
+            case .delete: self.command = ""
+            }
+        })
     }
 
     private var defaultVaultProject: String {

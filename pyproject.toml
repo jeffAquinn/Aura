@@ -48,3 +48,7 @@ addopts = "-m 'not live'"
 # inside their sandbox images (the Workshop does that).
 testpaths = ["tests"]
 norecursedirs = ["skills", "examples", ".aura-staging", ".venv", "app", ".git"]
+
+[tool.ruff]
+# Third-party code vendored for the app (whisper.cpp) isn't Aura's to lint.
+extend-exclude = ["app/Vendor"]

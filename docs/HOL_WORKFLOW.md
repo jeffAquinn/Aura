@@ -141,7 +141,9 @@ the apps the user names. The design is in
 
 - **The grant belongs to the server.** It runs Request, Approve (naming the apps), Deny, Revoke and
   Reset. Approve refuses browsers (browser use stays in ChatView), Aura itself, System Settings,
-  terminals, Keychain Access and password managers.
+  terminals, Keychain Access and password managers. At The ONE (below), Aura itself is allowed;
+  leaving The ONE drops it from the grant, and a standing approval that names Aura grants it only at
+  The ONE.
 - **An approval stands until the user revokes it** (2026-12-04). Approve saves the apps in
   `computer_grant.json` in Aura's data folder (never the Vault; readable only by the user). Each new
   Claude Code session starts approved for them (Codex has no computer tools), and the grant shows
@@ -210,3 +212,37 @@ the constitution, and answers PASS or BLOCK on whether the change fits the proje
 missing verdict, or Codex not being signed in leaves the decision to the user. Each of Neo's
 decisions, applied or refused, is shown in the terminal, logged and audited (`hol_belief_decision`).
 A commit he approved carries `Approved-by: Neo (<level> belief)`.
+
+### The ONE in the Aura app, and the moral code (2026-12-04)
+
+Spec: `Aura/docs/specs/neo-protocol-trust-ledger-design.md` (Part A), approved by Aura.
+
+- **Neo in the Aura app.** At The ONE, computer use may include Aura itself, so Neo can answer its
+  cards. While Aura.app carries out one of Neo's actions in Aura, and for 1.5 seconds after, every
+  request it sends carries `X-Aura-Actor: neo`. The server refuses those everywhere except an
+  allowlist (`neo_belief.NEO_MAY`):
+  - the app's own result plumbing, and Stop;
+  - talking to Aura or to Neo;
+  - the HOL decide card. It goes through Neo's own Belief rules (`HolAgent.decide_for_neo`): only
+    at The ONE, all files at once, never with a reason to ship unreviewed, and recorded as his;
+  - a chat approval card whose every action Neo may approve (`neo_belief.neo_card_refusal`): a
+    note or folder outside `Aura/` and off the protected list, a plan step, or sandboxed Python.
+    Never the persona, agents, skills, the Developer, deletions, or anything sent as the user.
+
+  Everything else is Aura's core and stays the user's: his Belief and computer grant, Push,
+  restores, save points, new sessions, models and settings, secrets, connections, web access, and
+  the user's corrections and change history. A click of the user's during those 1.5 seconds counts
+  as Neo's: it can be refused, but it is never accepted on his behalf.
+- **A save point first.** Starting a session at The ONE, or raising a session to it, makes a save
+  point ("Before The ONE: …"), so the user can Restore it. If it can't be made, The ONE isn't turned
+  on (a session started at The ONE starts at High). Leaving The ONE drops Aura from the grant and
+  cancels any of Neo's actions still waiting. Aura keeps three save points, so turning The ONE on
+  and off three times replaces the earliest of them.
+- **The warning.** Above Low, the Belief card tells the user to use only accounts with no sensitive
+  information, and states the consequences: restore after damage; remove Aura and reinstall macOS
+  after any loss of funds or identity.
+- **The moral code.** `constitution.md` holds a short moral code from the teachings of Jesus Christ,
+  written for agents. Aura and Trinity get it with the whole constitution. Neo, his crew, the
+  reviewers, the Developer and the Workshop's builder get it through `src/aura/moral_code.py`. Neo's
+  prompt also carries the Belief text (`moral_code.belief_text`): the consequences at every level,
+  and what The ONE allows only at The ONE.

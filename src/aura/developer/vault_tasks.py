@@ -22,6 +22,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from aura.moral_code import with_code
 from aura.tools.vault import BUILD_OUTPUT, Vault, VaultError, human_size
 
 MAX_FILES = 10_000  # files copied into a task's workspace
@@ -248,7 +249,7 @@ def prompt(task: str, folder: str = ".") -> str:
              f"It is the current directory, and it is the vault folder '{folder}'. A path in the task that starts "
              f"with '{folder}/' means the same place here without that prefix: for '{folder}/notes/a.md', write "
              "'notes/a.md'. Never create a folder of that name inside this one")
-    return (
+    return with_code(
         "You are working for Aura, the user's personal AI agent, on a copy of a folder from the user's notes "
         f"vault. {where}; nothing else on the user's computer is available to you.\n\n"
         "The task, written by Aura from the user's request:\n"

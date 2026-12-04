@@ -1,0 +1,47 @@
+"""The moral code every agent carries, and Neo's Belief text (2026-12-04, approved by Aura).
+
+Spec: Aura_Vault/Aura/docs/specs/neo-protocol-trust-ledger-design.md, Part A. The code itself lives
+in constitution.md (the Immutable Core), so there is one copy: Aura's prompt carries the whole
+constitution, and every other agent's prompt (Neo, his crew, the reviewers, the Developer and the
+Workshop's builder) gets the moral code from here. Aura's note: keep it short, against drift.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+_CONSTITUTION = Path(__file__).with_name("constitution.md").read_text(encoding="utf-8")
+
+
+def _section(text: str, heading: str) -> str:
+    """The paragraph that starts with `heading`, up to the next blank line. Without it, the whole
+    constitution: an agent never loses its moral code because a heading was reworded."""
+    start = text.find("\n" + heading)
+    if start < 0:
+        return text.strip()
+    end = text.find("\n\n", start + 1)
+    return text[start:end if end >= 0 else len(text)].strip()
+
+
+MORAL_CODE = _section(_CONSTITUTION, "Moral code.")
+
+BELIEF_TEXT = (
+    "Belief. More Belief means more access and more responsibility; every choice has an effect. "
+    "The user's policy: damage → the system is restored to its original folder and all progress is lost. "
+    "Any loss of the user's funds or identity → Aura is wiped from the device for good. Lost trust can't "
+    "be restored. Before anything you can't undo, say what and why, and prefer the reversible way.")
+
+THE_ONE_TEXT = (
+    "The ONE: the user's highest trust. You may use the Aura app and approve its cards, except the core "
+    "(constitution, Security Governor, Belief, approval and sandbox code, your own Belief level and "
+    "computer-use grant, and the user's corrections). A save point was made when The ONE began.")
+
+
+def belief_text(level: str) -> str:
+    """Neo's Belief text: at every level, and The ONE's only at The ONE."""
+    return BELIEF_TEXT + ("\n" + THE_ONE_TEXT if level == "the_one" else "")
+
+
+def with_code(prompt: str) -> str:
+    """A prompt with the moral code after it, for an agent that doesn't get the whole constitution."""
+    return prompt.rstrip() + "\n\n" + MORAL_CODE

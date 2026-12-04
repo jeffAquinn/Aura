@@ -921,6 +921,7 @@ public final class AuraClient: AuraTransport {
     func request(_ path: String, body: (some Encodable)? = String?.none) -> URLRequest {
         var r = URLRequest(url: baseURL.appending(path: path))
         r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        NeoActing.shared.mark(&r)  // The ONE: a request made while Neo acts in Aura is marked as his
         r.timeoutInterval = 300  // idle time between bytes: covers a cold model load
         if let body {
             r.httpMethod = "POST"

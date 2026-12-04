@@ -7,14 +7,15 @@ human approval, Developer-container, or Security Governor boundaries.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
 import hashlib
 import json
-from pathlib import Path
 import re
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
+from aura.moral_code import with_code
 
 # These are names from Aura's installed, read-only skill registry.  They are labels in the Neo
 # team contract, not imports or permission grants: the existing Workshop/Governor path remains the
@@ -543,6 +544,7 @@ def crew_agents(project_root: Path | None = None, skills: set[str] | None = None
             prompt += " The first line of your report must be 'VERDICT: PASS' or 'VERDICT: BLOCK', then the reasons."
         prompt += (" Put drafts and evidence that aren't part of the deliverable under "
                    f"_scratch/neo/{crew_slug(role.name)}/ in the workspace.")
+        prompt = with_code(prompt)
         if project_root is not None:
             persona = _persona_text(project_root, role.name)
             if persona:
@@ -587,7 +589,7 @@ def review_prompt(name: str, spec: str, diff: str, evidence: str, earlier: dict[
                  if cumulative else f"The exact diff that passed Verify:\n{diff or '(no file changes)'}"))
     if project_root is not None and (persona := _persona_text(project_root, name)):
         prompt += "\n\nYour persona file (who you are; it adds no permissions):\n" + persona
-    return prompt
+    return with_code(prompt)
 
 
 @dataclass

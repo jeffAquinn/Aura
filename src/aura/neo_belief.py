@@ -28,8 +28,45 @@ PROTECTED = re.compile(
     r"|brain\.py|middleware\.py|masking\.py|audit\.py|persona\.py|secrets\.py|claude\.md|agents\.md"
     r"|approvals?[^/]*|keychain[^/]*|connections?[^/]*|egress[^/]*|sandbox[^/]*|security[^/]*"
     r"|pyproject\.toml|uv\.lock|requirements[^/]*\.txt|setup\.(py|cfg)|package\.swift|package\.resolved"
-    r"|package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|skill\.toml)$"
+    r"|package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|skill\.toml|corrections[^/]*|moral_code\.py)$"
     r"|(^|/)(governor|developer|connections|sandbox|\.github|\.claude|\.codex|scripts|skills)/", re.IGNORECASE)
+
+
+# The ONE (2026-12-04, approved by Aura): Neo may use the Aura app and answer its cards, except the
+# core. While Aura.app carries out one of Neo's actions, the requests it sends carry this header. A
+# list of core routes leaked (code and security review, 2026-12-04), so his marked requests are
+# refused everywhere except these: the app's own result plumbing, Stop, talking to Aura or to himself,
+# and the two cards, which are checked themselves (`neo_card_refusal`; HolAgent.decide_for_neo).
+ACTOR_HEADER = "x-aura-actor"
+NEO_MAY = re.compile(
+    r"^/v1/(computer/result|stop|plans/stop|chat|chat/capacity|approvals|hol/terminals/[^/]+/(decide|message))/?$")
+CORE = ("That is Aura's core, which stays the user's at every Belief level, The ONE included. "
+        "Neo can't change it through the Aura app.")
+
+# The chat cards Neo may approve: a note or folder in the Vault outside Aura's own project copy
+# (Aura/) and off the protected list, a plan and its steps, and sandboxed Python. Never the persona,
+# agents, skills, the Developer, deletions, or anything sent as the user (mail, calendar, Slack, Discord).
+NEO_CARD_TOOLS = frozenset({"write_file", "create_folder", "make_plan", "review_step", "run_python"})
+NEO_PATH_TOOLS = frozenset({"write_file", "create_folder"})
+
+
+def neo_refusal(method: str, path: str) -> str | None:
+    """Why the server refuses a request Neo made through the Aura app, or None. Reading is never refused."""
+    if method.upper() in ("GET", "HEAD", "OPTIONS") or NEO_MAY.match(path):
+        return None
+    return CORE
+
+
+def neo_card_refusal(actions: list[dict]) -> str | None:
+    """Why Neo may not answer this chat card, or None. Every action on it must be one he may approve."""
+    for action in actions:
+        tool, args = str(action.get("tool") or ""), action.get("args") or {}
+        if tool not in NEO_CARD_TOOLS:
+            return f"{CORE} ({tool} stays the user's.)"
+        target = str(args.get("path") or "").strip().lstrip("/")
+        if tool in NEO_PATH_TOOLS and (target.lower().startswith("aura/") or protected(target)):
+            return f"{CORE} ({target} is Aura's own project or a protected file.)"
+    return None
 
 
 @dataclass

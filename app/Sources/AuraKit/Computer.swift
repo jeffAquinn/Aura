@@ -148,15 +148,60 @@ public protocol ComputerPerforming: Sendable {
     func perform(_ action: ComputerAction) async -> ComputerResult
 }
 
+/// The ONE (2026-12-04, approved by Aura): whether the app is carrying out one of Neo's actions in
+/// Aura itself. While it is, and for a moment after (a posted click lands a little later), every
+/// request the app sends carries `X-Aura-Actor: neo`, and the server refuses those on Aura's core.
+/// A click of the user's in that moment counts as Neo's: refused on the core, never accepted for him.
+public final class NeoActing: @unchecked Sendable {
+    public static let shared = NeoActing()
+    public static let auraBundle = "local.aura.Aura"
+    static let grace: TimeInterval = 1.5
+
+    private let now: @Sendable () -> Date
+    private let lock = NSLock()
+    private var acting = 0
+    private var until = Date.distantPast
+
+    public init(now: @escaping @Sendable () -> Date = { Date() }) { self.now = now }
+
+    public var isActive: Bool {
+        lock.withLock { acting > 0 || now() < until }
+    }
+
+    func begin() { lock.withLock { acting += 1 } }
+
+    func end() {
+        lock.withLock {
+            acting -= 1
+            until = now().addingTimeInterval(Self.grace)
+        }
+    }
+
+    /// Marks a request the app sends while Neo acts in Aura.
+    public func mark(_ request: inout URLRequest) {
+        if isActive { request.setValue("neo", forHTTPHeaderField: "X-Aura-Actor") }
+    }
+}
+
 /// Long-polls the server for checked actions and answers each one. Runs while the app does.
 public actor ComputerActionLoop {
     private let transport: @Sendable () -> (any ComputerChannel)?
     private let performer: any ComputerPerforming
+    private let acting: NeoActing
     private var task: Task<Void, Never>?
 
-    public init(transport: @escaping @Sendable () -> (any ComputerChannel)?, performer: any ComputerPerforming) {
+    public init(transport: @escaping @Sendable () -> (any ComputerChannel)?, performer: any ComputerPerforming,
+                acting: NeoActing = .shared) {
         self.transport = transport
         self.performer = performer
+        self.acting = acting
+    }
+
+    private func perform(_ action: ComputerAction) async -> ComputerResult {
+        guard action.app == NeoActing.auraBundle else { return await performer.perform(action) }
+        acting.begin()
+        defer { acting.end() }
+        return await performer.perform(action)
     }
 
     public func start() {
@@ -181,7 +226,7 @@ public actor ComputerActionLoop {
         do {
             guard let action = try await transport.nextComputerAction() else { return true }
             let result = ComputerScope.allows(action)
-                ? await performer.perform(action)
+                ? await perform(action)
                 : ComputerResult(actionId: action.actionId, ok: false, error: "Aura.app refused: that app isn't in the grant.")
             try await transport.sendComputerResult(result)
             return true
@@ -198,8 +243,17 @@ public enum NeoBelief {
         ("low", "Low", "Every decision is yours."),
         ("medium", "Medium", "Neo may Allow minor reviewed changes (50 lines or fewer, no new, deleted or protected files)."),
         ("high", "High", "Neo may Allow any reviewed change that isn't major (over 200 lines, a deletion or a protected file)."),
-        ("the_one", "The ONE", "Neo may Allow any reviewed change except protected files, once a second model's goals review passes. Push stays yours."),
+        ("the_one", "The ONE", "Neo may Allow any reviewed change except protected files, once a second model's goals review passes, and may use the Aura app and approve its cards, except Aura's core. Push stays yours."),
     ]
+
+    /// The user's warning for any level above Low (2026-12-04, approved by Aura).
+    public static func warning(_ level: String) -> String? {
+        guard level != "low" else { return nil }
+        return "Higher Belief gives Neo more access. Use only accounts with no sensitive information: no bank "
+            + "accounts or payment cards, no personal information, no Social Security number. If Neo does damage, "
+            + "restore the save point or the original root folder. If any funds or identity are lost, remove Aura "
+            + "and reinstall macOS."
+    }
 
     public static func needsConfirmation(_ level: String) -> Bool { level == "the_one" }
 

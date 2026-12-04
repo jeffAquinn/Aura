@@ -35,7 +35,7 @@ import anyio
 import httpx
 import openai
 import uvicorn
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
@@ -62,6 +62,7 @@ from aura.model_routing import (
     LOCAL_HOSTS, LOCAL_PROVIDERS, ROLES, ModelChoice, ModelRouting, Provider, SleepMode, infer_role,
     local_root, valid_model_name,
 )
+from aura.neo_belief import ACTOR_HEADER, neo_card_refusal, neo_refusal
 from aura.governor.continuous import DEEP
 from aura.developer.workflow import DeveloperError
 from aura.governor.workshop import WorkshopError
@@ -765,10 +766,19 @@ class Guard:
             return _error(415, "Send JSON (Content-Type: application/json).")
         return None
 
+    @staticmethod
+    def neo_problem(method: str, path: str, headers: dict[str, str]) -> JSONResponse | None:
+        """The ONE: a request the app sent while carrying out Neo's action never reaches the core."""
+        if headers.get(ACTOR_HEADER, "").strip().lower() != "neo":
+            return None
+        why = neo_refusal(method, path)
+        return _error(403, why) if why else None
+
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         if scope["type"] == "http":
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
-            if (response := self.problem(scope["method"], headers)) is not None:
+            if (response := self.problem(scope["method"], headers)
+                    or self.neo_problem(scope["method"], scope["path"], headers)) is not None:
                 await response(scope, receive, send)
                 return
         await self.app(scope, receive, send)
@@ -1702,7 +1712,11 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         return aura.chat_input_capacity()
 
     @app.post("/v1/approvals")
-    def approvals(body: ApprovalsIn) -> Response:
+    def approvals(body: ApprovalsIn, request: Request) -> Response:
+        if request.headers.get(ACTOR_HEADER, "").strip().lower() == "neo":  # The ONE: never a core card
+            why = neo_card_refusal((aura.pending() or {}).get("actions") or [])
+            if why:
+                return _error(403, why)
         t = lifecycle.begin("approval", "mac", aura.thread_id)
         if t is None:
             return busy()
@@ -2274,6 +2288,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                                masker=aura.toolbox.masker)
     hol_agent = HolAgent(aura.toolbox.developer, aura.toolbox.vault, aura.toolbox.audit,
                          masker=aura.toolbox.masker)
+    hol_agent.savepoint = lambda label: hol.create_savepoint(label)  # The ONE begins with one
     hol_agent.reading = aura.toolbox.reading  # Neo and Trinity read pages through it (spec T5/T6)
 
     trinity_agent = TrinityAgent(aura.toolbox.developer, hol_agent, aura.toolbox.audit, masker)
@@ -2478,14 +2493,17 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return _error(409, str(e))
 
     @app.post("/v1/hol/terminals/{terminal_id}/decide")
-    def hol_terminal_decide(terminal_id: str, body: HolDecisionIn) -> Response:
+    def hol_terminal_decide(terminal_id: str, body: HolDecisionIn, request: Request) -> Response:
         try:
             if not hol_terminal.status(terminal_id, 0)["running"]:
                 hol_agent.stop(terminal_id)
                 sync_trinity()
                 return _error(409, "This HOL terminal has stopped.")
-            result = (hol_agent.hold(terminal_id) if body.hold
-                      else hol_agent.decide(terminal_id, body.allowed or [], body.override))
+            if request.headers.get(ACTOR_HEADER, "").strip().lower() == "neo":  # The ONE: his rules, his name
+                result = hol_agent.decide_for_neo(terminal_id, body.allowed or [], body.hold, body.override)
+            else:
+                result = (hol_agent.hold(terminal_id) if body.hold
+                          else hol_agent.decide(terminal_id, body.allowed or [], body.override))
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except ShipRefused as e:
             return _ship_refused(e)

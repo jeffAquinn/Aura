@@ -23,6 +23,7 @@ import shutil
 import stat
 import threading
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,6 +37,7 @@ from aura.developer.engines import (DECIDE_FOLDER, WEB_MAILBOX, ClaudeCodeReview
                                     WithDecideTool, WithWebTools)
 from aura.developer.workflow import Developer, DeveloperError
 from aura.masking import Masker, PATTERNS_ONLY
+from aura.moral_code import MORAL_CODE, belief_text
 from aura.neo_belief import LABELS as BELIEF_LABELS
 from aura.neo_belief import LEVELS as BELIEF_LEVELS
 from aura.neo_belief import Evidence, allows, goals_needed, goals_prompt
@@ -161,6 +163,7 @@ class HolAgent:
         # The Web Reader (tools/web.py WebReading), set by the server: Neo and Trinity read pages
         # through it, for hosts the user approves. None: no web tools in their runs.
         self.reading = None
+        self.savepoint: Callable[[str], object] | None = None  # The ONE begins with a save point (server.py)
 
     def engines(self) -> list[dict]:
         # ``problem`` already includes Docker readiness and account sign-in state.  It is public
@@ -206,13 +209,16 @@ class HolAgent:
         self._save_record(session)
         with self._lock:  # with the stored approval, so a Revoke at this moment can't miss this session
             # Approved until the user revokes it (2026-12-04). Only Claude Code gets the computer tools.
-            if engine_name == "claude" and (standing := self.standing_computer.load()):
+            if engine_name == "claude" and (standing := self.standing_computer.load(belief)):
                 session.computer = ComputerGrant.standing_approval(standing)
             self.sessions[terminal_id] = session
         self.log.record(session.root.name, session.created, "session_started", engine=engine_name, skill=skill,
                         files=len(copy.files), bytes=copy.bytes, belief=belief)
         if session.computer.standing:
             self._record_grant(session, "approved", standing=True)
+        if belief == "the_one" and not self._the_one_savepoint(session):
+            session.belief = belief = "high"  # no save point, no The ONE: the start says so below
+            self._narrow_computer(session)
         self.audit.record("hol_agent_started", terminal=terminal_id, skill=skill, engine=engine_name,
                           files=len(copy.files), bytes=copy.bytes, belief=belief,
                           **({"blueprint": blueprint.kind, "skills": list(blueprint.skills)} if blueprint else {}))
@@ -1003,7 +1009,8 @@ class HolAgent:
     # ── Phase 5: Neo's computer use (Aura/docs/specs/phase5-neo-computer-use-design.md) ─────────────
 
     def computer(self, terminal_id: str) -> dict:
-        return self._session(terminal_id).computer.view()
+        session = self._session(terminal_id)
+        return session.computer.view(session.belief)
 
     def move_computer(self, terminal_id: str, to: str, apps: list[dict] | None = None) -> dict:
         """The user's explicit Phase 5 action: request, approve (naming the apps), deny, revoke, reset."""
@@ -1013,7 +1020,7 @@ class HolAgent:
         # All under the lock that starting a session holds, so none is missed or moved twice.
         with self._lock:
             try:
-                session.computer.move(to, parse_apps(apps))
+                session.computer.move(to, parse_apps(apps), session.belief)
             except ComputerError as error:
                 raise HolAgentError(str(error)) from error
             if to != "approved":
@@ -1025,14 +1032,65 @@ class HolAgent:
                 for other in others:
                     if other.computer.standing:
                         other.computer.apps = list(session.computer.apps)
-                        self._record_grant(other, "approved", standing=True)
+                        self._narrow_computer(other)  # each session keeps only what its level allows
+                        if other.computer.state == "approved":
+                            self._record_grant(other, "approved", standing=True)
             elif to == "revoked":
                 self.standing_computer.clear()
                 for other in others:
                     other.computer.move("revoked")
                     self.computer_actions.cancel_all(other.terminal_id)
                     self._record_grant(other, "revoked")
-            return session.computer.view()
+            return session.computer.view(session.belief)
+
+    def _narrow_computer(self, session: AgentSession) -> None:
+        """Drop the apps the session's level no longer allows; with none left, the grant is revoked."""
+        if session.computer.state != "approved" or not session.computer.narrow(session.belief):
+            return
+        self.computer_actions.cancel_all(session.terminal_id)  # nothing waiting may still name a dropped app
+        if not session.computer.apps:
+            session.computer.move("revoked")
+            self.computer_actions.cancel_all(session.terminal_id)
+            self._record_grant(session, "revoked", reason="belief")
+        else:
+            self._record_grant(session, "approved", reason="belief")
+
+    def _the_one_savepoint(self, session: AgentSession) -> bool:
+        """The ONE begins with a save point, so the user can return to it (approved by Aura). False when
+        it couldn't be made: then The ONE isn't turned on."""
+        if self.savepoint is None:
+            return True
+        label = f"Before The ONE: {session.root.name}"
+        try:
+            self.savepoint(label)
+        except Exception as error:  # noqa: BLE001 - reported to the user, and The ONE stays off
+            self.audit.record("hol_the_one_savepoint_failed", terminal=session.terminal_id, error=str(error)[:300])
+            return False
+        self.audit.record("hol_the_one_savepoint", terminal=session.terminal_id, label=label)
+        return True
+
+    def decide_for_neo(self, terminal_id: str, allowed: list[bool], hold: bool, override: str) -> dict:
+        """Neo's click on a session's decide card in the Aura app (The ONE). It goes through his own
+        Belief rules (`_neo_decides`: the reviewed revision, sizes, protected files, the goals review)
+        and is recorded as his, never as the user's. Passing over a review stays the user's."""
+        session = self._session(terminal_id)
+        if session.belief != "the_one":
+            raise HolAgentError("Neo can answer this card in the Aura app only in a session at The ONE.")
+        if override.strip():
+            raise HolAgentError("Shipping without the review stays the user's: Neo can't give that reason.")
+        if hold:
+            decision = "hold"
+        elif allowed and all(allowed):
+            decision = "allow"
+        elif allowed and not any(allowed):
+            decision = "deny"
+        else:
+            raise HolAgentError("Neo decides every file of a session at once: allow all, deny all, or hold.")
+        if session.working:
+            raise HolAgentError("Neo is working on these files; decide them when the turn ends.")
+        if decision != "hold" and len(allowed) != len(session.pending):
+            raise HolAgentError("Choose allow or deny for every pending file change.")
+        return {"output": self._neo_decides(session, decision, "answered in the Aura app")}
 
     def _record_grant(self, session: AgentSession, state: str, **extra: object) -> None:
         self.audit.record("hol_computer_grant", terminal=session.terminal_id, state=state, **extra,
@@ -1083,7 +1141,13 @@ class HolAgent:
         if level not in BELIEF_LEVELS:
             raise HolAgentError(f"'{level}' isn't a belief level: choose " + ", ".join(BELIEF_LABELS.values()) + ".")
         session = self._session(terminal_id)
-        session.belief = level
+        raised = level == "the_one" and session.belief != "the_one"
+        if raised and not self._the_one_savepoint(session):  # before Neo has The ONE's access
+            raise HolAgentError("The ONE wasn't turned on: its save point couldn't be made. Try again, or "
+                                "make a save point yourself first.")
+        with self._lock:
+            session.belief = level
+            self._narrow_computer(session)  # leaving The ONE: Aura is no longer Neo's
         self.audit.record("hol_belief_set", terminal=terminal_id, level=level)
         self.log.record(session.root.name, session.created, "belief_set", level=level)
         return {"belief": level}
@@ -1223,7 +1287,7 @@ class HolAgent:
         """Return the bounded role/task view without prompts, credentials, or workspace paths."""
         session = self._session(terminal_id)
         state = session.neo.state()
-        state["computer"] = session.computer.view()  # Phase 5: Neo's computer use
+        state["computer"] = session.computer.view(session.belief)  # Phase 5: Neo's computer use
         state["belief"] = session.belief  # the user's level for this session (neo_belief.py)
         state["lead"] = self._lead_card(session)
         if session.blueprint is not None:  # Stage B: the active blueprint and the skill its stage uses
@@ -1580,6 +1644,7 @@ class HolAgent:
                 "Claude Code and Codex are cloud Developer engines: Aura's local-model context budget and local "
                 "filesystem-evidence limit do not apply to them. Their provider/session limits and this terminal's "
                 "transport, transcript, approval, and adversarial-review safeguards remain active.\n\n"
+                + MORAL_CODE + "\n\n" + belief_text(session.belief) + "\n\n"  # 2026-12-04, approved by Aura
                 + workflow_brief(HOL_DIVER_LEAD) + "\n"
                 + (WEB_TOOLS_NOTE + "\n\n" if reads_web(self) else "")
                 + ("The explicitly staged Neo intake source is mounted read-only at /neo-intake/source for this session. "

@@ -222,8 +222,11 @@ class ComputerDocker:
         if not getattr(engine, "computer", False):
             return RunOutcome(exit_code=0, ok=True, result="No computer tools this turn.")
         mailbox = run_dir / "computer"
-        (mailbox / "requests" / "abcdef0123.json").write_text(json.dumps(
-            {"tool": "screenshot", "args": {"app": "com.apple.dt.Xcode"}}))
+        # Written then renamed, as computer_mcp.py does: the bridge never sees a half-written request
+        # (a direct write made this test fail about 1 run in 25, as "Unknown computer tool ''").
+        tmp = mailbox / "requests" / "abcdef0123.tmp"
+        tmp.write_text(json.dumps({"tool": "screenshot", "args": {"app": "com.apple.dt.Xcode"}}))
+        tmp.replace(mailbox / "requests" / "abcdef0123.json")
         answer = mailbox / "responses" / "abcdef0123.json"
         for _ in range(200):
             if answer.exists():
@@ -435,7 +438,7 @@ def test_revoke_in_one_session_ends_computer_use_in_every_session(tmp_path):
     agent.audit = SimpleNamespace(record=lambda *a, **k: None)
     agent.log = SimpleNamespace(record=lambda *a, **k: None)
     xcode = GrantedApp("com.apple.dt.Xcode", "Xcode")
-    sessions = {name: SimpleNamespace(terminal_id=name, root=tmp_path / name, created="now",
+    sessions = {name: SimpleNamespace(terminal_id=name, root=tmp_path / name, created="now", belief="low",
                                       computer=ComputerGrant.standing_approval([xcode]))
                 for name in ("one", "two")}
     agent.sessions = sessions
@@ -493,12 +496,12 @@ def test_one_lock_covers_the_stored_approval_and_every_sessions_grant(tmp_path):
     held = []
 
     class Watched(ComputerGrant):
-        def move(self, to, apps=None):
+        def move(self, to, apps=None, belief="low"):
             held.append(agent._lock._is_owned())
-            super().move(to, apps)
+            super().move(to, apps, belief)
 
     xcode = GrantedApp("com.apple.dt.Xcode", "Xcode")
-    sessions = {name: SimpleNamespace(terminal_id=name, root=tmp_path / name, created="now",
+    sessions = {name: SimpleNamespace(terminal_id=name, root=tmp_path / name, created="now", belief="low",
                                       computer=Watched(state="approved", apps=[xcode], standing=True))
                 for name in ("one", "two", "three")}
     sessions["two"].computer.state = "revoked"  # revoked elsewhere meanwhile: skipped, never an error
