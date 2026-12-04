@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import fcntl
 import functools
 import hashlib
 import json
@@ -98,6 +99,9 @@ class AuditLog:
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self.head_path = path.with_name(path.name + ".head")
         self._last: str | None = None  # the newest line's hash, read from the file on first use
+        self._size: int | None = None  # the log's size after this instance's last entry
+        # Its own lock file: Vault._write_lock already flocks the log itself around its records.
+        self.lock_path = path.with_name(path.name + ".lock")
 
     def listen(self, listener: Callable[[dict[str, Any]], None]) -> None:
         """Also hand every entry, masked as written, to `listener` (the Observer's live feed). It
@@ -106,22 +110,71 @@ class AuditLog:
         self._listeners.append(listener)
 
     def record(self, event: str, **fields: Any) -> None:
+        entry = self._entry(event, fields)
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self._across_processes(), self.path.open("a+b") as f:
+                written = []
+                if (size := f.seek(0, 2)) != self._size:  # first use, or another Aura process wrote since
+                    self._last = None
+                    if dropped := self._drop_partial(f, size):
+                        written.append(self._append(f, self._entry("audit_partial_entry_dropped",
+                                                                   {"bytes": dropped, "actor": "aura"})))
+                written.append(self._append(f, entry))
+                self._size = f.tell()
+                self._write_head(self._last or GENESIS)
+            for line in written:
+                for listener in list(self._listeners):
+                    try:
+                        listener(json.loads(line))  # exactly what was written
+                    except Exception:
+                        log.exception("an audit listener failed")
+
+    def _entry(self, event: str, fields: dict[str, Any]) -> dict[str, Any]:
         entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "event": event,
                  "actor": str(fields.pop("actor", None) or _ACTOR.get())}
         entry.update(self.masker.mask_value(fields))  # never a credential, even one pasted into a message
-        with self._lock:
-            entry["prev"] = self._newest()
-            line = json.dumps(entry, ensure_ascii=False, default=str)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as f:
-                f.write(line + "\n")
-            self._last = line_hash(line)
-            self._write_head(self._last)
-            for listener in list(self._listeners):
-                try:
-                    listener(json.loads(line))  # exactly what was written
-                except Exception:
-                    log.exception("an audit listener failed")
+        return entry
+
+    def _append(self, f: Any, entry: dict[str, Any]) -> str:
+        entry["prev"] = self._newest()
+        line = json.dumps(entry, ensure_ascii=False, default=str)
+        f.write((line + "\n").encode("utf-8"))
+        f.flush()
+        self._last = line_hash(line)
+        return line
+
+    @staticmethod
+    def _drop_partial(f: Any, size: int) -> int:
+        """An entry cut off part-way (Aura stopped mid-write) was never recorded: cut it back to the last
+        whole line, so the next entry neither joins it nor breaks the chain. The bytes dropped."""
+        if size == 0:
+            return 0
+        f.seek(size - 1)
+        if f.read(1) == b"\n":
+            return 0
+        pos = size
+        while pos > 0:
+            step = min(4096, pos)
+            pos -= step
+            f.seek(pos)
+            if (cut := f.read(step).rfind(b"\n")) >= 0:
+                pos += cut + 1
+                break
+        f.truncate(pos)
+        f.seek(0, 2)
+        return size - pos
+
+    @contextmanager
+    def _across_processes(self) -> Iterator[None]:
+        """The server and a `uv run aura` process may share the log: one writer at a time."""
+        descriptor = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+            os.close(descriptor)
 
     def _newest(self) -> str:
         if self._last is None:
@@ -147,7 +200,7 @@ class AuditLog:
             except OSError:
                 head = ""
         before = chained = number = 0
-        previous = GENESIS
+        previous = earlier = GENESIS  # the newest line's hash, and the one before it
 
         def result(line: int = 0, ts: str = "", why: str = "") -> dict[str, Any]:
             broken = {"line": line, "ts": ts, "why": why} if why else None
@@ -167,12 +220,17 @@ class AuditLog:
                 if not has_link and chained == 0:
                     before += 1
                 elif not has_link or entry["prev"] != previous:
-                    return result(number, (entry or {}).get("ts", ""),
+                    return result(number, entry.get("ts", "") if isinstance(entry, dict) else "",
                                   "this entry isn't valid" if not has_link else "it doesn't link to the entry before it")
                 else:
                     chained += 1
-                previous = hashlib.sha256(row).hexdigest()  # the bytes `record` hashed (`line_hash`)
-        if head and number and previous != head:
+                earlier, previous = previous, hashlib.sha256(row).hexdigest()  # the bytes `record` hashed
+        if head and head != GENESIS and number == 0:
+            return result(0, "", "the log is empty or missing, but its head names an entry")
+        if chained and not head:
+            return result(number, "", "the head file, which marks the newest entry, is missing")
+        # One behind is allowed: the head is written just after its entry, so Aura may have stopped between.
+        if head and number and head not in (previous, earlier):
             return result(number, "", "the log ends before its last recorded entry, or that entry was changed")
         return result()
 

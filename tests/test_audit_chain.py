@@ -119,3 +119,52 @@ def test_the_chain_continues_across_a_restart_when_an_entry_holds_a_line_separat
     AuditLog(path).record("note", text="one\u2028two")  # written raw (ensure_ascii=False)
     AuditLog(path).record("next")  # restarted: the newest line is read back whole
     assert AuditLog(path).verify()["intact"]
+
+
+def test_two_writers_on_one_log_keep_one_chain(tmp_path):
+    """The server and a `uv run aura` process share the log (code review, 2026-12-04)."""
+    path = tmp_path / "actions.jsonl"
+    server, cli = AuditLog(path), AuditLog(path)
+    server.record("a")
+    cli.record("b")
+    server.record("c")
+    cli.record("d")
+    assert AuditLog(path).verify() == {"intact": True, "chained": 4, "before_chain": 0, "broken_at": None}
+
+
+def test_an_entry_cut_off_by_a_crash_is_dropped_and_noted_not_reported_as_tampering(tmp_path):
+    path = tmp_path / "actions.jsonl"
+    AuditLog(path).record("whole")
+    with path.open("ab") as f:
+        f.write(b'{"ts": "2026-12-04", "event": "half')  # Aura stopped mid-write
+    AuditLog(path).record("after the restart")
+    events = [e["event"] for e in AuditLog(path).entries()]
+    assert events == ["whole", "audit_partial_entry_dropped", "after the restart"]
+    assert AuditLog(path).verify()["intact"]
+
+
+def test_a_head_one_entry_behind_is_a_stop_between_writes_not_a_cut(tmp_path):
+    path = tmp_path / "actions.jsonl"
+    log = AuditLog(path)
+    log.record("one")
+    behind = log.head_path.read_text()
+    log.record("two")
+    log.head_path.write_text(behind)  # Aura stopped after the entry, before its head
+    assert log.verify()["intact"]
+
+
+def test_an_emptied_log_a_missing_head_and_a_line_that_isnt_an_object_are_found(tmp_path):
+    path = tmp_path / "actions.jsonl"
+    log = AuditLog(path)
+    log.record("one")
+    log.record("two")
+    rows = lines(path)
+    path.write_text(rows[0] + "\n[]\n")
+    assert log.verify()["broken_at"]["why"] == "this entry isn't valid"  # not a crash
+    path.write_text("")
+    assert not log.verify()["intact"]
+    path.unlink()
+    assert not log.verify()["intact"]
+    path.write_text("\n".join(rows) + "\n")
+    log.head_path.unlink()
+    assert "head" in log.verify()["broken_at"]["why"]

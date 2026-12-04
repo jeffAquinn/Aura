@@ -228,6 +228,7 @@ class HolAgent:
         return [f"{engine.label} is ready in Aura's isolated Developer container.",
                 "The terminal shell has no credentials. Send a message to begin; " + review]
 
+    @attributed_to("aura")  # B5: Aura runs the turn (checks, reviews); Neo's run and decisions are his
     def send(self, terminal_id: str, message: str, staged_path: str | None = None) -> dict:
         message = message.strip()
         if not message or len(message) > MAX_MESSAGE or "\0" in message:
