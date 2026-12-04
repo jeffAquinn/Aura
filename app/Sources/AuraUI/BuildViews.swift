@@ -270,7 +270,8 @@ struct SpecificationText: View {
 /// What the New Skill sheet opens for: a new skill, or an installed one to improve.
 struct BuildSheetRequest: Identifiable {
     let improve: String?
-    var id: String { improve ?? "new" }
+    var draft: WorkshopStore.SkillDraft? = nil  // a HOL blueprint's gap (Choice 1's Request)
+    var id: String { improve ?? draft?.name ?? "new" }
 }
 
 /// The Workshop's way to commission a skill. Clicking Build, with the specification, the
@@ -278,6 +279,7 @@ struct BuildSheetRequest: Identifiable {
 struct NewBuildSheet: View {
     let store: WorkshopStore
     let improve: String?
+    var draft: WorkshopStore.SkillDraft? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var engine = "claude"
@@ -300,6 +302,13 @@ struct NewBuildSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(improve.map { "Improve \($0)" } ?? "New Skill").font(.title2.weight(.semibold))
+                .onAppear {
+                    if let draft, name.isEmpty { name = draft.name; spec = draft.spec }
+                }
+            if draft != nil {
+                Text("Drafted from a gap in a HOL blueprint. Finish the specification; Build starts the Developer, and the audit and your approval follow as always.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if improve == nil {
                 LabeledContent("Name") {
                     TextField("e.g. pdf_text", text: $name).textFieldStyle(.roundedBorder).frame(maxWidth: 260)

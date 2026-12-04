@@ -143,6 +143,13 @@ Computer use. Each one explains itself on hover and expands on click. A card sta
 session in plain sentences and holds Launch. Save points, recovery and the crew roster move to a
 collapsed Tools group. See `docs/HOL_WORKFLOW.md`.
 
+Choice 1 is now the **Goal** (2026-12-03, approved by Aura). You describe what you want; Aura proposes
+a blueprint: one of six kinds of work (Research & Design, Discovery & Analysis, Build, Fix, Write,
+Review), its tasks, and the approved skills that fit. You change it and confirm it, and only the skills
+you confirm are installed for Neo and his crew. A skill the goal needs that isn't approved shows as a
+gap, and Request opens it in the Workshop. While the session runs you can add an approved skill, and
+**Return to Aura** ends it. Launching from ChatView shows the blueprint as a card first.
+
 `NEO-019` updates the right HOL Terminal pane with a readable 1999-era terminal presentation. The
 Matrix symbols are parameterized and rendered at a compact `0.65` scale; classic chrome, scanlines,
 monospace output, and an active-only cursor sit above the existing HOLStore-backed stream. The

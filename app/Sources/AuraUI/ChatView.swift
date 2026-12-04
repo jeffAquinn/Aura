@@ -102,6 +102,9 @@ public struct ChatView: View {
             ForEach(store.siteRequests) { request in
                 SiteRequestCard(store: store, request: request).transition(.opacity)
             }
+            if let pending = store.pendingBlueprint {
+                BlueprintCard(store: store, pending: pending).transition(.opacity)
+            }
             if store.canForwardHOLFeedback || store.forwardingHOLFeedback {
                 ReviewerFeedbackCard(store: store).transition(.opacity)
             }
@@ -1160,6 +1163,58 @@ struct SiteRequestCard: View {
         .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(request.who) asks to read \(request.host). Deny is the default.")
+    }
+}
+
+/// HOL Choice 1 · Goal and Blueprint in ChatView (D11): Aura's proposal for the user's message.
+/// Nothing launches until Confirm; the other Choices keep their defaults (Claude Code, Low belief).
+struct BlueprintCard: View {
+    let store: ChatStore
+    let pending: ChatStore.PendingBlueprint
+    @Environment(\.chatText) private var chat
+
+    var body: some View {
+        let blueprint = pending.blueprint
+        VStack(alignment: .leading, spacing: 8) {
+            Label("This is a \(blueprint.kind) blueprint", systemImage: "square.stack.3d.up")
+                .font(chat.font(0.86, weight: .semibold))
+            if let note = blueprint.proposedByNote {
+                Text(note).font(chat.font(0.74)).foregroundStyle(.secondary)
+            }
+            if !blueprint.tasks.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(blueprint.tasks.enumerated()), id: \.offset) { index, task in
+                        Text("\(index + 1). \(task)").font(chat.font(0.78))
+                    }
+                }
+            }
+            Text("It will involve: " + (blueprint.skills.isEmpty ? "no skills" : blueprint.skills.joined(separator: ", ")) + ".")
+                .font(chat.font(0.78)).fixedSize(horizontal: false, vertical: true)
+            if !blueprint.gaps.isEmpty {
+                Text("Missing: " + blueprint.gaps.map(\.name).joined(separator: ", ")
+                     + ". Change it in the HOL Terminal to request them in the Workshop.")
+                    .font(chat.font(0.76)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Neo starts on Claude Code at Low belief, in a no-network Docker container on a copy of your Vault. "
+                 + "Does this capture your intent?")
+                .font(chat.font(0.76)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Cancel") { store.dismissPendingBlueprint() }
+                Spacer()
+                Button("Change in the HOL Terminal") { store.changePendingBlueprintInHOL() }
+                Button("Confirm and launch") { store.confirmPendingBlueprint() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(store.isBusy)
+                    .help(store.isBusy ? "Wait for the current reply to finish." : "Launches Neo with this blueprint.")
+            }
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 14))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 14), color: MatrixTerminalTheme.green, intensity: 0.75)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Aura proposes a \(blueprint.kind) blueprint for your message. Nothing launches until you confirm.")
     }
 }
 

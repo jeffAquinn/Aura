@@ -6,24 +6,26 @@ import Testing
 struct HOLChoicesTests {
     func choices(workflow: String? = "neo_session_protocol", engine: String? = "claude", problem: String? = nil,
                  source: String? = nil, belief: String = "low", computer: String = "unavailable",
-                 apps: [String] = [], running: Bool = false) -> HOLChoices {
+                 apps: [String] = [], running: Bool = false, confirmed: Bool = true) -> HOLChoices {
         HOLChoices(HOLChoiceInput(workflow: workflow, workflows: 1, engine: engine,
                                   engineLabel: engine == "codex" ? "Codex" : engine == nil ? nil : "Claude Code",
                                   engineProblem: problem, source: source, belief: belief, computer: computer,
-                                  computerApps: apps, running: running))
+                                  computerApps: apps, running: running, goal: confirmed ? "Fix the login test" : "",
+                                  blueprintKind: confirmed ? "Fix" : nil, blueprintConfirmed: confirmed))
     }
 
     @Test func theChoicesComeInTheOrderTheyDependOnEachOther() {
         let all = choices().choices
         #expect(all.map(\.number) == [1, 2, 3, 4, 5, 6])
-        #expect(all.map(\.title) == ["Workflow", "Neo's engine", "Source", "Crew", "Belief", "Computer use"])
+        #expect(all.map(\.title) == ["Goal", "Neo's engine", "Source", "Crew", "Belief", "Computer use"])
         #expect(all.allSatisfy { !$0.tooltip.isEmpty && !$0.detail.isEmpty })
     }
 
     @Test func theFirstUnansweredChoiceOpensAndLaunchSaysWhatIsMissing() {
-        let none = choices(workflow: nil, engine: nil)
+        let none = choices(engine: nil, confirmed: false)
         #expect(none.choice(.workflow).status == .needed && none.firstOpen == .workflow)
-        #expect(none.launchBlocker == "Make Choice 1: pick a workflow.")
+        #expect(none.launchBlocker == "Make Choice 2: pick Neo's engine.")
+        #expect(choices(workflow: nil).launchBlocker == "Choice 1: no approved session workflow is deployed and enabled.")
         let noEngine = choices(engine: nil)
         #expect(noEngine.firstOpen == .engine && noEngine.launchBlocker == "Make Choice 2: pick Neo's engine.")
         let broken = choices(problem: "Docker isn't running.")
@@ -54,23 +56,25 @@ struct HOLChoicesTests {
         #expect(choices(engine: nil).choice(.belief).status == .unavailable("Needs Neo's engine (Choice 2)."))
         let shell = choices(engine: nil, running: true)
         #expect(shell.summary[0] == "neo_session_protocol in the shell only, without Neo.")
+        #expect(shell.choice(.workflow).value == "neo_session_protocol")
         #expect(shell.choice(.crew).status == .unavailable("The shell-only session has no Neo."))
     }
 
     @Test func theSummaryMirrorsTheChoicesInPlainSentences() {
         let summary = choices(source: "docs.python.org (staged site)", belief: "medium").summary
         #expect(summary == [
-            "neo_session_protocol on Claude Code, with the crew.",
+            "A Fix blueprint on Claude Code, with the crew.",
+            "Goal: Fix the login test",
             "Source: docs.python.org (staged site).",
             "Belief: Medium (Neo may approve minor reviewed changes).",
             "Computer use: off until the session runs.",
             "Runs in a no-network Docker container.",
         ])
         let codex = choices(engine: "codex", running: true).summary
-        #expect(codex[0] == "neo_session_protocol on Codex, without the crew.")
-        #expect(codex[1] == "Source: none yet. You can stage one at any time.")
-        #expect(codex[3] == "Computer use: not available on Codex.")
-        #expect(choices(computer: "approved", apps: ["Xcode", "Notes"], running: true).summary[3]
+        #expect(codex[0] == "A Fix blueprint on Codex, without the crew.")
+        #expect(codex[2] == "Source: none yet. You can stage one at any time.")
+        #expect(codex[4] == "Computer use: not available on Codex.")
+        #expect(choices(computer: "approved", apps: ["Xcode", "Notes"], running: true).summary[4]
                 == "Computer use: Xcode, Notes.")
     }
 }

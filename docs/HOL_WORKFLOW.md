@@ -30,7 +30,7 @@ the order they depend on each other:
 
 | Choice | What it sets | Can change |
 |---|---|---|
-| 1 · Workflow | the approved HOL session skill | before launch |
+| 1 · Goal | your goal and the blueprint you confirm (below) | before launch; skills can be added while it runs |
 | 2 · Neo's engine | Claude Code or Codex | before launch |
 | 3 · Source | a staged repository, library, file, folder or docs site | any time |
 | 4 · Crew | on with Claude Code, off with Codex (follows Choice 2) | with Choice 2 |
@@ -40,10 +40,46 @@ the order they depend on each other:
 Each row shows its value and status. Hovering shows a summary, and a click expands the details and
 the controls. Before launch, the first Choice that needs an answer opens by itself. Below the
 Choices, a card describes the session they add up to in plain sentences. It holds Launch, which
-names the missing Choice when it is disabled, and Stop while the session runs. A collapsed Tools
+names the missing Choice when it is disabled. While the session runs, the card is the active
+blueprint: the goal, the loop stage and the skill it uses, and **Return to Aura**, which stops the
+session as Stop did. A collapsed Tools
 group holds save points and recovery, and the crew roster. Neo's engine has no separate provider,
 model or effort choice: the selected Claude Code or Codex account decides those. The server-owned
 Launch/Decline decision remains the only path to starting the container.
+
+### Choice 1: Goal and Blueprint
+
+A **blueprint** is the plan for one Neo session: a kind of work, a few tasks, and the skills Neo and
+his crew get. The spec is `Aura/docs/specs/hol-blueprint-design.md`, approved by Aura on 2026-12-03,
+and the code is `src/aura/neo_blueprints.py`.
+
+- **Stage A.** You describe the goal, or start from an approved workflow, which fills in its purpose
+  and ticks its skill. **Propose blueprint** asks Aura. Aura's local model sees the goal, the approved
+  team skills' purposes, and a one-sentence description of the source staged in Choice 3 (its kind,
+  name, size and file types, never its contents). The model proposes one of six kinds: Research &
+  Design, Discovery & Analysis, Build, Fix, Write or Review. Its reply is checked: an unknown kind
+  falls back to a plain match of words, and a skill that isn't approved is never ticked. When no
+  local model is active (or the active model is a cloud one), the plain match proposes, and the row
+  says so.
+- **Confirm.** You can change the kind, the tasks and the ticked skills; any change, or a new goal,
+  needs confirming again. Launch sends the confirmed blueprint. The server checks every skill is
+  approved and enabled and refuses the start otherwise, naming the skill.
+- **Only confirmed skills.** Only those are written into `/work/.claude/skills`, and each crew member
+  preloads only its role's skills among them. Skills are instructions, not code, and Neo can write in
+  `/work`, so the blueprint is the authoritative record of the session's scope (Aura's ruling 2). The
+  hard limits stay the container, the network rule and your approval of each change.
+- **Gaps.** A skill the goal needs that isn't approved shows as a gap with **Request**. That opens
+  the Workshop: on the Inbox skill of that name, or on a New Skill draft filled in from the gap. The
+  audit and your approval work as always. While the session runs, **Add to session** installs any
+  approved skill from Neo's next turn. Only your click does it, and the audit log records
+  `hol_skill_added`.
+- **ChatView.** Launching Neo from ChatView shows Aura's blueprint for your message as a card. Nothing
+  starts until **Confirm and launch**, and the other Choices keep their defaults (Claude Code, Low
+  belief). **Change in the HOL Terminal** opens it in Choice 1.
+- **Return to Aura** ends the session: its container and installed skills are removed, and the next
+  session starts from an empty goal.
+
+On Codex there are no Claude Code skills, so the blueprint's skills are named in Neo's brief only.
 
 When Choice 3 stages an explicit intake path, only that path is bound read-only into the Developer
 container at `/neo-intake/source`; the full `/vault` host mount is never exposed to the Developer. The

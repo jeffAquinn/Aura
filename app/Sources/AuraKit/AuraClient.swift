@@ -143,6 +143,12 @@ public protocol AuraTransport: ComputerChannel {
     func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant
     /// Neo's belief level for this session (the user's control only); returns the level the server set.
     func setHOLBelief(_ id: String, level: String) async throws -> String
+    /// Choice 1 · Goal and Blueprint: Aura's proposal for a goal (and the staged source, described).
+    func proposeHOLBlueprint(goal: String, stagedPath: String?) async throws -> NeoBlueprint
+    /// The approved, enabled team skills a blueprint may name.
+    func holSkills() async throws -> [HOLSkillInfo]
+    /// The user's Add to session: one approved skill joins the running blueprint.
+    func addHOLSkill(_ id: String, name: String) async throws -> NeoOrchestrationState?
     /// The Web Reader (Firecrawl Local): the sites the user approved, and the ones Neo or Trinity
     /// are waiting to read; the user's answer to one (Deny unless `allow`); removing an approval.
     func webSites() async throws -> WebSites
@@ -261,6 +267,9 @@ extension AuraTransport {
     public func holComputer(_ id: String) async throws -> HOLComputerGrant { throw AuraClientError.badResponse }
     public func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant { throw AuraClientError.badResponse }
     public func setHOLBelief(_ id: String, level: String) async throws -> String { throw AuraClientError.badResponse }
+    public func proposeHOLBlueprint(goal: String, stagedPath: String?) async throws -> NeoBlueprint { throw AuraClientError.badResponse }
+    public func holSkills() async throws -> [HOLSkillInfo] { [] }
+    public func addHOLSkill(_ id: String, name: String) async throws -> NeoOrchestrationState? { throw AuraClientError.badResponse }
     public func webSites() async throws -> WebSites { WebSites(hosts: [], pending: []) }
     public func decideSite(_ requestID: String, allow: Bool) async throws { throw AuraClientError.badResponse }
     public func removeSite(_ host: String) async throws { throw AuraClientError.badResponse }
@@ -539,6 +548,23 @@ public final class AuraClient: AuraTransport {
         struct Reply: Decodable { let belief: String }
         return try Self.decoder.decode(Reply.self, from: await send(request("/v1/hol/terminals/\(id)/belief",
                                                                               body: Body(level: level)))).belief
+    }
+
+    public func proposeHOLBlueprint(goal: String, stagedPath: String?) async throws -> NeoBlueprint {
+        struct Body: Encodable { let goal: String; let staged_path: String? }  // swiftlint:disable:this identifier_name
+        return try Self.decoder.decode(NeoBlueprint.self, from: await send(request("/v1/hol/blueprint",
+                                                                                   body: Body(goal: goal, staged_path: stagedPath))))
+    }
+
+    public func holSkills() async throws -> [HOLSkillInfo] {
+        struct Reply: Decodable { let skills: [HOLSkillInfo] }
+        return try Self.decoder.decode(Reply.self, from: await send(request("/v1/hol/skills"))).skills
+    }
+
+    public func addHOLSkill(_ id: String, name: String) async throws -> NeoOrchestrationState? {
+        struct Reply: Decodable { let neo: NeoOrchestrationState? }
+        return try Self.decoder.decode(Reply.self, from: await send(request("/v1/hol/terminals/\(id)/skills",
+                                                                            body: ["name": name]))).neo
     }
 
     public func webSites() async throws -> WebSites {

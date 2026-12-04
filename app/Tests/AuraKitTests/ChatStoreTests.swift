@@ -262,7 +262,7 @@ struct ChatStoreTests {
         let s = store(fake)
         var neoTurns = 0
         s.onDeveloperMessage = { _, _ in neoTurns += 1; return HOLMessageResult(output: [], changes: [], neo: nil) }
-        s.onLaunchNeo = {
+        s.onLaunchNeo = { _ in
             s.setHOLSessionActive(true)
             return ["Phase 4 and Phase 5 are optional."]
         }
@@ -275,13 +275,71 @@ struct ChatStoreTests {
         #expect(s.items.last?.text == "Trinity here.")
     }
 
+    /// HOL Choice 1 · Goal and Blueprint (D11): the message becomes the goal; Aura's blueprint shows
+    /// as a card, and nothing launches until the user confirms it.
+    @Test func chatViewShowsTheBlueprintAndLaunchesOnlyOnConfirm() async {
+        let fake = FakeTransport(chat: [[.text("Trinity here."), .done]])
+        let s = store(fake)
+        let proposal = NeoBlueprint(kind: "Fix", goal: "Fix the login test", tasks: ["Reproduce", "Fix"],
+                                    skills: ["diagnosing_bugs"], proposedBy: "model")
+        var launched: [NeoBlueprint?] = []
+        var opened: [NeoBlueprint] = []
+        s.onProposeBlueprint = { goal in #expect(goal == "Fix the login test"); return proposal }
+        s.onLaunchNeo = { blueprint in launched.append(blueprint); s.setHOLSessionActive(true); return ["Launched."] }
+        s.onOpenBlueprintInHOL = { opened.append($0) }
+        s.developer = "codex"
+        #expect(s.send("Fix the login test"))
+        await s.turnTask?.value
+        #expect(s.pendingBlueprint?.blueprint == proposal && launched.isEmpty && fake.sent.isEmpty)
+        s.changePendingBlueprintInHOL()
+        #expect(opened == [proposal] && s.pendingBlueprint == nil && launched.isEmpty)
+        #expect(s.send("Fix the login test"))
+        await s.turnTask?.value
+        s.dismissPendingBlueprint()
+        #expect(s.pendingBlueprint == nil && launched.isEmpty)
+        #expect(s.send("Fix the login test"))
+        await s.turnTask?.value
+        s.confirmPendingBlueprint()
+        await s.turnTask?.value
+        #expect(launched.count == 1 && launched.first??.kind == "Fix")
+        #expect(fake.sent == ["Fix the login test"] && s.items.last?.text == "Trinity here.")
+    }
+
+    /// Code review (2026-12-04): the card goes away once Neo runs, and Stop during the proposal
+    /// shows no error.
+    @Test func theBlueprintCardClearsWhenNeoRunsAndStopDuringTheProposalIsQuiet() async {
+        let s = store(FakeTransport(chat: []))
+        let proposal = NeoBlueprint(kind: "Fix", goal: "Fix it", tasks: [], skills: [])
+        s.onProposeBlueprint = { _ in proposal }
+        s.onLaunchNeo = { _ in [] }
+        s.developer = "codex"
+        #expect(s.send("Fix it"))
+        await s.turnTask?.value
+        #expect(s.pendingBlueprint != nil)
+        s.setHOLSessionActive(true)  // Neo launched from the HOL Terminal instead
+        #expect(s.pendingBlueprint == nil)
+        s.setHOLSessionActive(false)
+
+        var release: CheckedContinuation<Void, Never>?
+        s.onProposeBlueprint = { _ in
+            await withCheckedContinuation { release = $0 }
+            throw URLError(.cancelled)
+        }
+        #expect(s.send("Fix it"))
+        while release == nil { await Task.yield() }
+        s.stop()
+        release?.resume()
+        await s.turnTask?.value
+        #expect(!s.items.contains { $0.role == .error } && s.phase == .idle && s.pendingBlueprint == nil)
+    }
+
     /// Code review (2026-12-03): Stop while Neo launches from ChatView asks Trinity nothing and
     /// shows no error; if Neo did start, the notice still says so.
     @Test func stopDuringANeoLaunchAsksTrinityNothing() async {
         let fake = FakeTransport(chat: [[.text("Trinity here."), .done]])
         let s = store(fake)
         var release: CheckedContinuation<Void, Never>?
-        s.onLaunchNeo = {
+        s.onLaunchNeo = { _ in
             await withCheckedContinuation { release = $0 }
             return ["Neo Protocol launched."]
         }
@@ -301,7 +359,7 @@ struct ChatStoreTests {
     @Test func aLaunchMissingPhasesSaysWhichAndSendsNothing() async {
         let fake = FakeTransport(chat: [])
         let s = store(fake)
-        s.onLaunchNeo = { throw NeoLaunchIncomplete(missing: ["Phase 3 · Container boundary: Start Docker Desktop."]) }
+        s.onLaunchNeo = { _ in throw NeoLaunchIncomplete(missing: ["Phase 3 · Container boundary: Start Docker Desktop."]) }
         s.developer = "codex"
         #expect(s.send("Plan the login fix"))
         await s.turnTask?.value

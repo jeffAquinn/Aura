@@ -10,12 +10,16 @@ public struct HOLTerminalView: View {
     /// the terminal renders a read-only live mirror of the same conversation.
     let chatStore: ChatStore?
     let openWorkshop: () -> Void
+    /// A blueprint gap's Request (Choice 1): opens the Workshop on that skill (its Inbox audit, or a
+    /// New Skill draft). The audit and the user's approval follow as always.
+    let requestSkill: (_ name: String, _ why: String) -> Void
     @State private var command = ""
     @State private var computerApps: Set<HOLComputerGrant.App> = []  // Choice 6's picker
     @State private var confirmTheOne = false  // The ONE asks twice (belief levels, T6)
     @State private var expandedChoice: HOLChoiceID?  // one Choice open at a time (HOL Choices redesign)
     @State private var toolsOpen = false
     @State private var crewOpen = false
+    @State private var tasksDraft = ""  // Choice 1's tasks as typed; parsed into the blueprint as it changes
     @State private var neoSource = ""
     @State private var neoStagedSource: NeoStagedSource?
     @State private var neoIntakeBusy = false
@@ -36,10 +40,12 @@ public struct HOLTerminalView: View {
     @State private var terminalScrollPhase = ScrollPhase.idle
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
 
-    public init(store: HOLStore, chatStore: ChatStore? = nil, openWorkshop: @escaping () -> Void) {
+    public init(store: HOLStore, chatStore: ChatStore? = nil, openWorkshop: @escaping () -> Void,
+                requestSkill: @escaping (_ name: String, _ why: String) -> Void = { _, _ in }) {
         self.store = store
         self.chatStore = chatStore
         self.openWorkshop = openWorkshop
+        self.requestSkill = requestSkill
     }
 
     public var body: some View {
@@ -313,13 +319,16 @@ public struct HOLTerminalView: View {
         let engine = running ? store.activeEngine : store.selectedEngine
         let grant = store.computerGrant ?? HOLComputerGrant()
         let workflow = running ? store.activeSession : (store.selectedSession.isEmpty ? nil : store.selectedSession)
+        let blueprint = running ? store.neo?.blueprint : store.blueprint
         return HOLChoices(HOLChoiceInput(
             workflow: workflow, workflows: store.overview?.sessions.count ?? 0, engine: engine,
             engineLabel: store.overview?.developers.first { $0.name == engine }?.label,
             engineProblem: running || engine == nil ? nil : selectedEngineProblem,
             source: neoStagedSource.map { "\($0.submitted) (staged \($0.kind.label))" },
             belief: store.belief, computer: grant.state, computerApps: grant.apps.map { $0.name.isEmpty ? $0.bundleId : $0.name },
-            running: running))
+            running: running, goal: running ? (blueprint?.goal ?? "") : store.goal, blueprintKind: blueprint?.kind,
+            blueprintConfirmed: running ? blueprint != nil : store.blueprintConfirmed,
+            stage: blueprint?.stage.flatMap { $0.isEmpty ? nil : store.neo?.workflowLabel($0) }, activeSkill: blueprint?.activeSkill))
     }
 
     private func choiceRow(_ choice: HOLChoice) -> some View {
@@ -366,7 +375,7 @@ public struct HOLTerminalView: View {
 
     @ViewBuilder private func choiceControls(_ id: HOLChoiceID) -> some View {
         switch id {
-        case .workflow: neoSessionLaunch
+        case .workflow: goalControls
         case .engine: neoDeveloper
         case .source: neoIntake
         case .crew: EmptyView()
@@ -407,8 +416,14 @@ public struct HOLTerminalView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if running {
-                    Button("Stop session", role: .destructive) { Task { await store.stopTerminal() } }
-                        .disabled(store.busy)
+                    Button {
+                        Task { await store.stopTerminal() }
+                    } label: {
+                        Label("Return to Aura", systemImage: "arrow.uturn.backward.circle.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .help("Ends the session: the container and its skills are removed, Belief returns to Low, computer use ends, and ChatView is Aura again. Changes you haven't decided are kept.")
+                    .disabled(store.busy)
                 } else if store.launchDecision == .declined {
                     Text(store.launchDeclineReason ?? NeoSessionLaunchPrompt.declineExplanation)
                         .font(.caption).foregroundStyle(.orange)
@@ -422,7 +437,139 @@ public struct HOLTerminalView: View {
             }
             .help("Neo runs in a disposable, no-network Docker container on a copy of the Vault (\(store.overview?.vaultProject ?? "Aura_Vault/Aura")). The downloaded Git checkout is never mounted.")
         } header: {
-            Text(running ? "Your session (running)" : "Your Neo Protocol session")
+            Text(running ? (store.neo?.blueprint == nil ? "Your session (running)" : "Active blueprint") : "Your Neo Protocol session")
+        }
+    }
+
+    // ── Choice 1 · Goal and Blueprint (hol-blueprint-design.md, approved by Aura 2026-12-03) ────────
+
+    @ViewBuilder private var goalControls: some View {
+        if store.overview?.sessions.isEmpty ?? true {
+            neoSessionLaunch  // nothing approved to run: how to add a workflow
+        } else if store.terminal?.running == true {
+            runningBlueprint
+        } else {
+            goalEditor
+        }
+    }
+
+    /// Stage A: the goal, Aura's proposal, and the user's edits before Confirm.
+    private var goalEditor: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Describe what you want Neo to do", text: Binding(get: { store.goal }, set: { store.goal = $0 }),
+                      axis: .vertical)
+                .lineLimit(2...6)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Your goal for the Neo session")
+            HStack {
+                Menu("Start from a workflow") {
+                    ForEach(store.overview?.sessions ?? []) { workflow in
+                        Button(workflow.name) { store.startFrom(workflow) }
+                            .help(workflow.purpose)
+                    }
+                }
+                .fixedSize()
+                .help("Fills the goal with an approved workflow's purpose and ticks its skill.")
+                Spacer()
+                Button(store.proposingBlueprint ? "Aura is analyzing…" : "Propose blueprint") {
+                    Task { await store.proposeBlueprint(stagedPath: neoStagedSource?.containerPath) }
+                }
+                .disabled(store.proposingBlueprint || store.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help("Aura reads your goal and a description of the source in Choice 3 (not its contents) and proposes a blueprint. Nothing starts.")
+            }
+            if let blueprint = store.blueprint { proposal(blueprint) }
+            DisclosureGroup("Session workflow: \(store.selectedSession.isEmpty ? "none" : store.selectedSession)") {
+                neoSessionLaunch
+            }
+            .font(.caption)
+            .help("The approved workflow skill that runs the session. The Neo Protocol workflow is the default; a starter sets it too.")
+        }
+    }
+
+    private func proposal(_ blueprint: NeoBlueprint) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("This is a \(blueprint.kind) blueprint. Does this capture your intent?")
+                .font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+            if let note = blueprint.proposedByNote {
+                Text(note).font(.caption2).foregroundStyle(.secondary)
+            }
+            Picker("Kind", selection: Binding(get: { blueprint.kind }, set: { store.setBlueprintKind($0) })) {
+                ForEach(NeoBlueprint.kinds, id: \.self) { Text($0).tag($0) }
+            }
+            .help("The kind of work. It sets the suggested skills; your ticks below decide.")
+            Text("Tasks, one per line").font(.caption.weight(.semibold))
+            TextField("Tasks", text: $tasksDraft, axis: .vertical)
+                .lineLimit(2...6).textFieldStyle(.roundedBorder).font(.caption)
+                .onChange(of: tasksDraft) { _, text in store.setBlueprintTasks(text) }
+                .onAppear { tasksDraft = blueprint.tasks.joined(separator: "\n") }
+                .onChange(of: store.proposingBlueprint) { _, proposing in  // a new proposal: its tasks
+                    if !proposing { tasksDraft = store.blueprint?.tasks.joined(separator: "\n") ?? "" }
+                }
+            Text("Skills Neo and his crew get").font(.caption.weight(.semibold))
+            if store.availableSkills.isEmpty {
+                Text("No team skills are approved and enabled in the Workshop.").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(store.availableSkills) { skill in
+                Toggle(isOn: Binding(get: { blueprint.skills.contains(skill.name) }, set: { _ in store.toggleSkill(skill.name) })) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(skill.name).font(.caption.monospaced())
+                        Text(skill.purpose).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                .toggleStyle(.checkbox)
+                .help(skill.purpose)
+            }
+            if !blueprint.gaps.isEmpty {
+                Text("Gaps: skills this goal needs that aren't approved").font(.caption.weight(.semibold))
+                ForEach(blueprint.gaps) { gap in
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(gap.name).font(.caption.monospaced())
+                            Text(gap.why).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button("Request") { requestSkill(gap.name, gap.why) }
+                            .font(.caption)
+                            .help("Opens the Workshop on this skill. Its audit and your approval come first; then add it to a running session from here.")
+                    }
+                }
+            }
+            Button(store.blueprintConfirmed ? "Blueprint confirmed" : "Confirm blueprint") { store.confirmBlueprint() }
+                .buttonStyle(.borderedProminent)
+                .disabled(store.blueprintConfirmed)
+                .help("Only the skills ticked here are installed for Neo and his crew.")
+        }
+        .padding(8)
+        .background(Color.primary.opacity(0.04), in: .rect(cornerRadius: 8))
+    }
+
+    /// Stage B in Choice 1: the running blueprint, and Add to session for any other approved skill.
+    @ViewBuilder private var runningBlueprint: some View {
+        if let blueprint = store.neo?.blueprint {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(blueprint.goal).font(.caption).fixedSize(horizontal: false, vertical: true)
+                ForEach(Array(blueprint.tasks.enumerated()), id: \.offset) { index, task in
+                    Text("\(index + 1). \(task)").font(.caption2).foregroundStyle(.secondary)
+                }
+                Text("Skills: " + (blueprint.skills.isEmpty ? "none" : blueprint.skills.joined(separator: ", ")))
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+                let others = store.availableSkills.filter { !blueprint.skills.contains($0.name) }
+                if !others.isEmpty {
+                    Text("Add to session").font(.caption.weight(.semibold))
+                    ForEach(others) { skill in
+                        HStack {
+                            Text(skill.name).font(.caption.monospaced()).help(skill.purpose)
+                            Spacer()
+                            Button("Add") { Task { await store.addSkill(skill.name) } }
+                                .font(.caption).disabled(store.busy)
+                                .help("Installs \(skill.name) for Neo and his crew from his next turn. Recorded in the audit log.")
+                        }
+                    }
+                }
+            }
+        } else {
+            Text("This session started without a blueprint, so Neo has every approved team skill.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -568,12 +715,30 @@ public struct HOLTerminalView: View {
         }
     }
 
+    /// The prompt-context header over the transcript (Stage B): blueprint, goal, stage, active skill.
+    private func blueprintHeader(_ blueprint: NeoBlueprint) -> some View {
+        let stage = blueprint.stage.flatMap { $0.isEmpty ? nil : store.neo?.workflowLabel($0) }
+        let parts = ["Blueprint · \(blueprint.line)"] + [stage, blueprint.activeSkill].compactMap { $0 }
+        return Text(parts.joined(separator: " · "))
+            .font(.caption.monospaced())
+            .foregroundStyle(MatrixTerminalTheme.brightGreen)
+            .lineLimit(1).truncationMode(.tail)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.black.opacity(0.35))
+            .help(blueprint.goal)
+            .accessibilityLabel("Active blueprint: \(blueprint.kind). Goal: \(blueprint.goal).")
+    }
+
     private var terminal: some View {
         ZStack {
             MatrixCodeBackground(symbolScale: 0.65)
             MatrixScanlines()
             VStack(spacing: 0) {
                 terminalChrome
+                if store.terminal?.running == true, let blueprint = store.neo?.blueprint {
+                    blueprintHeader(blueprint)
+                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Human Out of Loop")

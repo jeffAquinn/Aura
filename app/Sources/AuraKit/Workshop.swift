@@ -326,6 +326,41 @@ public struct SystemStatus: Codable, Sendable, Equatable {
 public final class WorkshopStore {
     public private(set) var skills: [SkillInfo] = []
     public private(set) var inbox: [InboxItem] = []
+
+    // ── A gap's Request, from HOL Choice 1 (hol-blueprint-design.md, D8) ──────────────────────
+    public enum SkillRequestRoute: Equatable { case inbox, installed, build }
+    public struct SkillDraft: Equatable, Identifiable {
+        public var id: String { name }
+        public let name: String
+        public let spec: String
+    }
+    /// A New Skill draft the Workshop opens with, filled from a blueprint's gap. Building it is still
+    /// the user's click in the sheet; the audit and the approval follow as always.
+    public var draft: SkillDraft?
+    /// The Inbox or installed skill a gap asked for, shown highlighted in the sidebar.
+    public private(set) var requestedSkill: String?
+
+    /// Route a gap: an installed skill (disabled, flagged or changed) to its row, an Inbox skill to
+    /// its audit, otherwise a New Skill draft. Call after `refresh()`, so both lists are current.
+    @discardableResult
+    public func request(skill name: String, why: String) -> SkillRequestRoute {
+        if skills.contains(where: { $0.name == name }) {
+            requestedSkill = name
+            draft = nil
+            return .installed
+        }
+        if inbox.contains(where: { $0.name == name }) {
+            requestedSkill = name
+            draft = nil
+            return .inbox
+        }
+        let goal = "A skill that can \(why.trimmingCharacters(in: .whitespacesAndNewlines)), requested from a HOL "
+            + "blueprint's gap (HOL Terminal, Choice 1). It is used by Neo and his crew in the Neo Protocol session."
+        draft = SkillDraft(name: name, spec: Specification.template.replacingOccurrences(of: "## Goal\n",
+                                                                                          with: "## Goal\n\(goal)\n"))
+        requestedSkill = nil
+        return .build
+    }
     public private(set) var agents: [AgentInfo] = []
     public private(set) var agentInbox: [AgentInfo] = []
     public private(set) var retiredAgents: [AgentInfo] = []

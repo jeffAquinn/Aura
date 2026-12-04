@@ -50,13 +50,27 @@ public struct HOLChoiceInput: Equatable, Sendable {
     public var computer: String
     public var computerApps: [String]
     public var running: Bool
+    /// Choice 1 · Goal (hol-blueprint-design.md): the goal, the blueprint's kind and whether it's confirmed.
+    public var goal: String
+    public var blueprintKind: String?
+    public var blueprintConfirmed: Bool
+    /// While running: the loop stage's name and the confirmed skill it uses (Stage B).
+    public var stage: String?
+    public var activeSkill: String?
 
     public init(workflow: String?, workflows: Int, engine: String?, engineLabel: String?, engineProblem: String?,
-                source: String?, belief: String, computer: String, computerApps: [String], running: Bool) {
+                source: String?, belief: String, computer: String, computerApps: [String], running: Bool,
+                goal: String = "", blueprintKind: String? = nil, blueprintConfirmed: Bool = false,
+                stage: String? = nil, activeSkill: String? = nil) {
         self.workflow = workflow; self.workflows = workflows; self.engine = engine; self.engineLabel = engineLabel
         self.engineProblem = engineProblem; self.source = source; self.belief = belief; self.computer = computer
         self.computerApps = computerApps; self.running = running
+        self.goal = goal; self.blueprintKind = blueprintKind; self.blueprintConfirmed = blueprintConfirmed
+        self.stage = stage; self.activeSkill = activeSkill
     }
+
+    /// A Neo session with a blueprint: Choice 1 is the goal (a shell-only session keeps the workflow).
+    var usesBlueprint: Bool { engine != nil || blueprintKind != nil }
 }
 
 public struct HOLChoices: Equatable, Sendable {
@@ -75,15 +89,31 @@ public struct HOLChoices: Equatable, Sendable {
         let engineName = input.engineLabel ?? "the engine"
         let needsClaude = HOLChoiceStatus.unavailable("Needs Claude Code (Choice 2).")
 
+        let shellOnly = input.running && input.engine == nil
+        let goalLine = input.goal.split(separator: "\n").first.map(String.init) ?? input.goal
+        let goalValue: String
+        if shellOnly {
+            goalValue = input.workflow ?? "No workflow"
+        } else if let kind = input.blueprintKind {
+            goalValue = input.blueprintConfirmed ? "\(kind): \(goalLine)" : "\(kind): not confirmed"
+        } else {
+            goalValue = input.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Not described" : "Not proposed"
+        }
         let workflow = HOLChoice(
-            id: .workflow, number: 1, title: "Workflow",
-            value: input.workflow ?? (input.workflows == 0 ? "None approved" : "Not chosen"),
-            status: input.running ? .locked : input.workflow == nil ? .needed : .chosen,
-            tooltip: "The approved HOL session skill Neo runs. It sets the session's purpose and prompt.",
-            detail: "A workflow is a HOL session skill that passed the Governor audit and that you approved in the "
-                + "Workshop. It's declarative: it describes the session and never runs as a shell script. To add "
-                + "one, improve a skill in the Workshop with a [hol] declaration, approve and deploy it, then "
-                + "refresh this terminal. Fixed once the session runs.")
+            id: .workflow, number: 1, title: "Goal",
+            value: goalValue,
+            status: input.running ? .locked
+                : input.workflow == nil ? .unavailable("No approved session workflow is deployed.")
+                : input.blueprintConfirmed ? .chosen : .needed,
+            tooltip: "Describe what you want Neo to do. Aura proposes a blueprint: the kind of work, its tasks, "
+                + "and the skills Neo gets. You confirm it.",
+            detail: "Write your goal in your own words, or start from one of the approved workflows. Aura reads it, "
+                + "with a description of the source staged in Choice 3 (never its contents), and proposes one of "
+                + "six kinds of work: Research & Design, Discovery & Analysis, Build, Fix, Write or Review. The "
+                + "proposal lists the tasks and ticks the approved skills that fit; change them before you confirm. "
+                + "Only the skills you confirm are installed for Neo and his crew. A gap is a skill the goal needs "
+                + "that isn't approved: Request opens it in the Workshop, where the audit and your approval work as "
+                + "always. While the session runs you can add an approved skill to it; the goal itself is fixed.")
 
         let engineStatus: HOLChoiceStatus = input.running ? .locked
             : (input.engine == nil || input.engineProblem != nil) ? .needed : .chosen
@@ -106,7 +136,6 @@ public struct HOLChoices: Equatable, Sendable {
                 + "Web Reader, and staging it approves that site. You can stage before launch or any time during "
                 + "the session; during the session, Begin Neo cycle sends the staged path to Neo.")
 
-        let shellOnly = input.running && input.engine == nil
         let crewStatus: HOLChoiceStatus = claude ? .chosen
             : shellOnly ? .unavailable("The shell-only session has no Neo.")
             : input.engine == nil ? .unavailable("Follows Choice 2.") : needsClaude
@@ -154,11 +183,13 @@ public struct HOLChoices: Equatable, Sendable {
         if input.running {
             launchBlocker = nil
         } else if input.workflow == nil {
-            launchBlocker = "Make Choice 1: pick a workflow."
+            launchBlocker = "Choice 1: no approved session workflow is deployed and enabled."
         } else if input.engine == nil {
             launchBlocker = "Make Choice 2: pick Neo's engine."
         } else if let problem = input.engineProblem {
             launchBlocker = "Choice 2: \(problem)"
+        } else if !input.blueprintConfirmed {
+            launchBlocker = "Make Choice 1: describe your goal and confirm the blueprint."
         } else {
             launchBlocker = nil
         }
@@ -171,10 +202,19 @@ public struct HOLChoices: Equatable, Sendable {
         } else {
             computerLine = "Computer use: " + (computerValue == "Off" ? "off" : computerValue) + "."
         }
-        summary = [
+        let plan = input.blueprintKind.map { "A \($0) blueprint" } ?? "No blueprint yet"
+        var lines = [
             shellOnly ? "\(input.workflow ?? "No workflow") in the shell only, without Neo."
-                : "\(input.workflow ?? "No workflow") on \(input.engine == nil ? "no engine yet" : engineName), "
+                : "\(plan) on \(input.engine == nil ? "no engine yet" : engineName), "
                 + (claude ? "with the crew." : "without the crew."),
+        ]
+        if !shellOnly {
+            lines.append(goalLine.isEmpty ? "Goal: not described yet." : "Goal: \(goalLine)")
+            if input.running, let stage = input.stage {
+                lines.append("Status: \(stage) · active skill: \(input.activeSkill ?? "none this stage").")
+            }
+        }
+        summary = lines + [
             input.source.map { "Source: \($0)." } ?? "Source: none yet. You can stage one at any time.",
             "Belief: \(NeoBelief.label(input.belief)) (\(NeoBelief.summary(input.belief))).",
             computerLine,

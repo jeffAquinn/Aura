@@ -32,7 +32,8 @@ HOL_DOC = Path(__file__).resolve().parents[1] / "docs" / "HOL_WORKFLOW.md"
 def _neo_prompt(engine: str, skill_status: dict | None = None) -> str:
     neo = NeoOrchestration()
     neo.skill_status = skill_status or {}
-    session = SimpleNamespace(transcript=[], chatview=[], prompt="Approved session.", engine=engine, neo=neo)
+    session = SimpleNamespace(transcript=[], chatview=[], prompt="Approved session.", engine=engine, neo=neo,
+                              blueprint=None)  # Choice 1: no blueprint (2026-12-03)
     return HolAgent._turn_prompt(HolAgent, session, "Start.")  # type: ignore[arg-type]
 
 

@@ -27,6 +27,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import asdict
 from itertools import chain
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal, Protocol
 from urllib.parse import unquote, urlsplit
 
@@ -65,6 +66,7 @@ from aura.governor.continuous import DEEP
 from aura.developer.workflow import DeveloperError
 from aura.governor.workshop import WorkshopError
 from aura.hol import HolError, HolManager
+from aura import neo_blueprints
 from aura.hol_agent import HolAgent, HolAgentError, ShipRefused
 from aura.hol_terminal import HolTerminal, HolTerminalError
 from aura.connections import ConnectionsError
@@ -1107,6 +1109,29 @@ class BuildIn(BaseModel):
     improve: bool = False
 
 
+SKILL_NAME = r"^[a-z][a-z0-9_]{1,39}$"
+
+
+class HolBlueprintIn(BaseModel):
+    """Choice 1's blueprint as the user confirmed it (neo_blueprints.py); checked again at start."""
+    kind: str = Field(min_length=1, max_length=40)
+    goal: str = Field(min_length=1, max_length=neo_blueprints.MAX_GOAL)
+    tasks: list[str] = Field(default_factory=list, max_length=neo_blueprints.MAX_TASKS)
+    skills: list[str] = Field(default_factory=list, max_length=len(neo_blueprints.TEAM_SKILLS))
+    source: str = Field(default="", max_length=600)
+
+
+class HolGoalIn(BaseModel):
+    """A goal for Aura to propose a blueprint from, and the staged source it may describe (ruling 4)."""
+    goal: str = Field(min_length=1, max_length=5 * neo_blueprints.MAX_GOAL)  # shortened to MAX_GOAL there
+    staged_path: str | None = Field(default=None, max_length=1_000)
+
+
+class HolSkillIn(BaseModel):
+    """The user's Add to session: one approved team skill joins the running blueprint (B4)."""
+    name: str = Field(pattern=SKILL_NAME)
+
+
 class HolStartIn(BaseModel):
     # Opaque validator issued by GET /v1/hol. Starting against an older availability view is
     # rejected instead of silently combining an old model choice with a new approved session.
@@ -1117,6 +1142,8 @@ class HolStartIn(BaseModel):
     # Neo's belief level, chosen before launch (HOL Choices redesign, Aura's ruling 2026-12-03).
     # It lasts only this session; Low unless the user chose otherwise.
     belief: Literal["low", "medium", "high", "the_one"] = "low"
+    # Choice 1's confirmed blueprint (hol-blueprint-design.md): only its skills are installed.
+    blueprint: HolBlueprintIn | None = None
 
 
 class HolSessionCandidateIn(BaseModel):
@@ -2316,8 +2343,62 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         except (HolError, ValueError) as e:
             return _error(409, str(e))
 
+    proposing: dict[str, Any] = {"call": None}  # the blueprint proposal's model call, if one is running
+
+    def proposal_model() -> Any | None:
+        """Aura's model for a blueprint proposal: only a local one, so the goal never leaves this Mac
+        unannounced (R2). One call, no tools, bounded in time; anything else gets the plain match."""
+        if aura.active_model.provider not in ("ollama", "llamacpp", "mlx", "omlx"):
+            return None
+        if proposing["call"] is not None and not proposing["call"].done():
+            return None  # one model call at a time: an earlier one that timed out is still running
+
+        class Bounded:
+            def invoke(self, messages):
+                pool = ThreadPoolExecutor(max_workers=1)
+                proposing["call"] = pool.submit(aura.llm.invoke, messages)
+                try:  # a slow model times out into the plain match; its call isn't waited for
+                    return proposing["call"].result(timeout=120)
+                finally:
+                    pool.shutdown(wait=False)
+        return Bounded()
+
+    @app.get("/v1/hol/skills")
+    def hol_skills() -> Response:
+        """The approved and enabled team skills a blueprint may name, with their purposes (Choice 1)."""
+        return JSONResponse({"skills": [{"name": name, "purpose": purpose} for name, purpose
+                                        in sorted(neo_blueprints.available(skills).items())]})
+
+    @app.post("/v1/hol/blueprint")
+    def hol_blueprint(body: HolGoalIn) -> Response:
+        """Stage A: Aura proposes a blueprint for the goal; it grants nothing until the user confirms."""
+        try:
+            source = ""
+            if body.staged_path:
+                source = neo_blueprints.describe_source(hol_agent._resolve_staged_source(body.staged_path))
+            proposal = neo_blueprints.propose(body.goal, neo_blueprints.available(skills), source, proposal_model())
+        except neo_blueprints.BlueprintError as e:
+            return _error(422, str(e))
+        except HolAgentError as e:
+            return _error(409, str(e))
+        aura.toolbox.audit.record("hol_blueprint_proposed", kind=proposal.kind, by=proposal.proposed_by,
+                                  skills=proposal.skills, gaps=[g["name"] for g in proposal.gaps],
+                                  source=bool(source))
+        return JSONResponse(proposal.to_dict())
+
     @app.post("/v1/hol/{name}/start")
     def start_hol(name: str, body: HolStartIn) -> Response:
+        blueprint = None
+        if body.blueprint is not None:
+            if body.engine is None:
+                return _error(422, "A blueprint is for Neo: choose his engine (Choice 2).")
+            try:  # refused before anything starts, naming the skill that isn't approved
+                blueprint = neo_blueprints.check_confirmed(
+                    neo_blueprints.Blueprint(body.blueprint.kind, body.blueprint.goal, list(body.blueprint.tasks),
+                                             list(body.blueprint.skills), source=body.blueprint.source),
+                    neo_blueprints.available(skills))
+            except neo_blueprints.BlueprintError as e:
+                return _error(422, str(e))
         try:
             model, effort = hol_choice(body)
             prepared = hol.start(name, model=model, effort=effort)
@@ -2330,7 +2411,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             try:
                 if body.engine is not None:
                     prepared["output"] += hol_agent.start(terminal["id"], name, prepared["prompt"], body.engine,
-                                                            Path(prepared["working_directory"]), belief=body.belief)
+                                                            Path(prepared["working_directory"]), belief=body.belief,
+                                                            blueprint=blueprint)
                     sync_trinity()
             except Exception as error:  # noqa: BLE001 - the UI receives only the fixed diagnostic
                 hol_terminal.stop(terminal["id"])
@@ -2407,6 +2489,17 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     def hol_terminal_belief(terminal_id: str, body: HolBeliefIn) -> Response:
         try:
             return JSONResponse(hol_agent.set_belief(terminal_id, body.level))
+        except HolAgentError as e:
+            return _error(409, str(e))
+
+    @app.post("/v1/hol/terminals/{terminal_id}/skills")
+    def hol_terminal_add_skill(terminal_id: str, body: HolSkillIn) -> Response:
+        """The user's Add to session (B4). The skill must be approved and enabled now."""
+        try:
+            found = next((s for s in skills.scan() if s.name == body.name), None)
+            version = str((found.manifest or {}).get("version", "")) if found is not None else ""
+            names = hol_agent.add_skill(terminal_id, body.name, neo_blueprints.available(skills), version)
+            return JSONResponse({"skills": names, "neo": hol_agent.neo_state(terminal_id)})
         except HolAgentError as e:
             return _error(409, str(e))
 

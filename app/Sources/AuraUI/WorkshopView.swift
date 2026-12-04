@@ -59,7 +59,15 @@ public struct WorkshopView: View {
                 }
             }
         }
-        .sheet(item: $sheet) { request in NewBuildSheet(store: store, improve: request.improve) }
+        .sheet(item: $sheet) { request in NewBuildSheet(store: store, improve: request.improve, draft: request.draft) }
+        .onChange(of: store.draft) { _, draft in  // a HOL blueprint's gap asked for this skill
+            guard let draft else { return }
+            sheet = BuildSheetRequest(improve: nil, draft: draft)
+            store.draft = nil
+        }
+        .onAppear {
+            if let draft = store.draft { sheet = BuildSheetRequest(improve: nil, draft: draft); store.draft = nil }
+        }
         .task { await store.refresh() }
         }
     }
@@ -125,6 +133,10 @@ struct WorkshopSidebar: View {
                 if store.inbox.isEmpty { Text("Empty").foregroundStyle(.secondary) }
                 ForEach(store.inbox) { item in
                     HStack {
+                        if store.requestedSkill == item.name {
+                            Image(systemName: "arrow.right.circle.fill").foregroundStyle(.orange)
+                                .help("A HOL blueprint asked for this skill. Audit it, then approve it to use it.")
+                        }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.name)
                             Text(item.error ?? item.purpose).font(.caption).foregroundStyle(item.error == nil ? Color.secondary : Color.orange).lineLimit(2)
@@ -139,6 +151,11 @@ struct WorkshopSidebar: View {
             Section("Installed skills") {
                 if installedSkills.isEmpty { Text("None").foregroundStyle(.secondary) }
                 ForEach(installedSkills) { skill in
+                    if store.requestedSkill == skill.name {
+                        Label("A HOL blueprint asked for \(skill.name). Enable it, or clear its flag, to use it.",
+                              systemImage: "arrow.right.circle.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                     if let flag = skill.flag {
                         HStack {
                             Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.red)

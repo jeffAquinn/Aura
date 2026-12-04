@@ -13,7 +13,10 @@ private func overview(_ session: String = "neo_session_protocol", snapshot: Stri
                 catalog: catalog, notice: "")
 }
 
-private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
+/// Shared with HOLBlueprintTests.
+func holTestOverview(_ session: String = "neo_session_protocol") -> HOLOverview { overview(session) }
+
+final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
     var nextOverview: HOLOverview?
     var startError: Error?
     var starts: [HOLStart] = []
@@ -39,6 +42,22 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
                       terminal: HOLTerminalState(id: "term-1", running: true, output: [], next: 0))
     }
     var startEngine: String? = "codex"
+    // Choice 1 · Goal and Blueprint (HOLBlueprintTests)
+    var proposal: NeoBlueprint?
+    var proposals: [(goal: String, stagedPath: String?)] = []
+    var addedSkills: [String] = []
+    func proposeHOLBlueprint(goal: String, stagedPath: String?) async throws -> NeoBlueprint {
+        proposals.append((goal, stagedPath))
+        guard let proposal else { throw AuraClientError.badResponse }
+        return proposal
+    }
+    func holSkills() async throws -> [HOLSkillInfo] {
+        [HOLSkillInfo(name: "diagnosing_bugs", purpose: "Diagnose a bug."), HOLSkillInfo(name: "unslop", purpose: "Tighten prose.")]
+    }
+    func addHOLSkill(_ id: String, name: String) async throws -> NeoOrchestrationState? {
+        addedSkills.append(name)
+        return nil
+    }
     var beliefs: [String] = []
     func setHOLBelief(_ id: String, level: String) async throws -> String {
         beliefs.append(level)

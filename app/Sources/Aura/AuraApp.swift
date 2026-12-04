@@ -60,9 +60,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let hol else { return false }
             return await hol.decideNeoTask(approvalID: approvalID, approve: approve)
         }
-        store.onLaunchNeo = { [weak hol] in  // ChatView launches Neo with the defaults (2026-12-03)
+        store.onLaunchNeo = { [weak hol] blueprint in  // ChatView launches Neo with the defaults (2026-12-03)
             guard let hol else { throw HOLSessionError("The HOL session is unavailable.") }
-            return try await hol.launchForChatView()
+            return try await hol.launchForChatView(blueprint: blueprint)
+        }
+        store.onProposeBlueprint = { [weak hol] message in  // HOL Choice 1's proposal, as ChatView's card
+            guard let hol else { throw HOLSessionError("The HOL session is unavailable.") }
+            return try await hol.blueprintForChatView(message)
+        }
+        store.onOpenBlueprintInHOL = { [weak self, weak hol] blueprint in
+            hol?.editInChoiceOne(blueprint)
+            self?.openHOLTerminal()
         }
         store.onDeveloperMessage = { [weak hol] engine, message in
             guard let hol else { throw HOLSessionError("The HOL session is unavailable.") }
@@ -397,6 +405,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: HOLTerminalView(store: hol, chatStore: store, openWorkshop: { [weak self] in
                 self?.openWorkshop(nil)
+            }, requestSkill: { [weak self] name, why in  // a blueprint gap (Choice 1): the Workshop, on that skill
+                Task { @MainActor in
+                    guard let self else { return }
+                    await self.workshop.refresh()  // route against the current Inbox and installed skills
+                    self.workshop.request(skill: name, why: why)
+                    self.openWorkshop(nil)
+                }
             }))
             window.setFrameAutosaveName("AuraHOLTerminal")
             if window.frame.origin == .zero { window.center() }

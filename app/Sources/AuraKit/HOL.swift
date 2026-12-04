@@ -173,18 +173,21 @@ public struct HOLStart: Encodable, Sendable {
     public let engine: String?
     /// Neo's belief level, chosen before launch (HOL Choices, Choice 5); the server's default is Low.
     public let belief: String?
+    /// Choice 1's confirmed blueprint: only its skills are installed (hol-blueprint-design.md).
+    public let blueprint: NeoBlueprint?
     /// The validated client-side projection. It is intentionally not added to the server payload
     /// until the server has a corresponding versioned contract.
     public let neoLaunch: NeoSessionLaunch?
 
     public init(snapshot: String, model: ModelChoice, effort: String?, launch: NeoSessionLaunch? = nil,
-                belief: String? = nil) {
+                belief: String? = nil, blueprint: NeoBlueprint? = nil) {
         self.snapshot = snapshot; self.model = model; self.effort = effort
         self.engine = launch?.engine; self.neoLaunch = launch
         self.belief = launch == nil ? nil : belief  // only a Neo session has a level
+        self.blueprint = launch == nil ? nil : blueprint  // and a blueprint
     }
 
-    private enum CodingKeys: String, CodingKey { case snapshot, model, effort, engine, belief }
+    private enum CodingKeys: String, CodingKey { case snapshot, model, effort, engine, belief, blueprint }
 
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -193,6 +196,7 @@ public struct HOLStart: Encodable, Sendable {
         try values.encodeIfPresent(effort, forKey: .effort)
         try values.encodeIfPresent(engine, forKey: .engine)
         try values.encodeIfPresent(belief, forKey: .belief)
+        try values.encodeIfPresent(blueprint.map(HOLBlueprintBody.init), forKey: .blueprint)
     }
 }
 
@@ -393,6 +397,8 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     public var computer: HOLComputerGrant? = nil
     /// Neo's belief level for this session ("low", "medium", "high", "the_one"), set only by the user.
     public var belief: String? = nil
+    /// Choice 1's blueprint for this session, with its loop stage and active skill (Stage B).
+    public var blueprint: NeoBlueprint? = nil
     /// H1/H7: the server would accept Hold for the pending files (a failed Verify, a BLOCK, or a
     /// ticket waiting on earlier tickets' work). Nil or false: no Hold button.
     public var holdAllowed: Bool? = nil
@@ -806,6 +812,121 @@ public final class HOLStore {
     public var belief: String { neo?.belief ?? chosenBelief ?? "low" }
     private var chosenBelief: String?
 
+    // ── Choice 1 · Goal and Blueprint (hol-blueprint-design.md, approved by Aura 2026-12-03) ──────
+
+    /// The user's goal, in their words. Editing it after confirming un-confirms the blueprint.
+    public var goal = "" {
+        didSet { if blueprintConfirmed, goal != oldValue { blueprintConfirmed = false } }
+    }
+    /// Aura's proposal, as the user edits it; once confirmed, sent with Launch.
+    public var blueprint: NeoBlueprint?
+    public private(set) var blueprintConfirmed = false
+    public private(set) var proposingBlueprint = false
+    /// The approved, enabled team skills a blueprint may name (Choice 1's checkboxes).
+    public private(set) var availableSkills: [HOLSkillInfo] = []
+    /// The workflow skill the user started from, if any; it is ticked in the proposal.
+    public private(set) var starterSkill: String?
+
+    /// The blueprint the session runs with, or the one being edited before launch.
+    public var currentBlueprint: NeoBlueprint? { neo?.blueprint ?? blueprint }
+
+    /// Stage A: Aura proposes a blueprint for the goal, seeing the staged source's description only.
+    @discardableResult
+    public func proposeBlueprint(stagedPath: String?) async -> Bool {
+        let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { lastError = "Describe your goal first."; return false }
+        guard let transport = transport() else { return false }
+        proposingBlueprint = true
+        defer { proposingBlueprint = false }
+        do {
+            var proposal = try await transport.proposeHOLBlueprint(goal: text, stagedPath: stagedPath)
+            if let starterSkill, availableSkills.contains(where: { $0.name == starterSkill }),
+               !proposal.skills.contains(starterSkill) {
+                proposal.skills.insert(starterSkill, at: 0)
+            }
+            blueprint = proposal
+            blueprintConfirmed = false
+            lastError = nil
+            return true
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            return false
+        }
+    }
+
+    /// Tick or untick an approved skill in the proposal (only approved skills can be ticked).
+    public func toggleSkill(_ name: String) {
+        guard var blueprint, availableSkills.contains(where: { $0.name == name }) else { return }
+        if let index = blueprint.skills.firstIndex(of: name) {
+            blueprint.skills.remove(at: index)
+        } else {
+            blueprint.skills.append(name)
+        }
+        self.blueprint = blueprint
+        blueprintConfirmed = false  // a change after Confirm needs confirming again
+    }
+
+    public func setBlueprintKind(_ kind: String) {
+        guard NeoBlueprint.kinds.contains(kind), blueprint?.kind != kind else { return }
+        blueprint?.kind = kind
+        blueprintConfirmed = false
+    }
+
+    /// The tasks, one per line (at most six, as the server keeps).
+    public func setBlueprintTasks(_ text: String) {
+        let tasks = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard blueprint != nil, tasks != blueprint?.tasks else { return }
+        blueprint?.tasks = Array(tasks.prefix(6))
+        blueprintConfirmed = false
+    }
+
+    /// "Does this capture your intent?" Yes: the blueprint is what Launch sends.
+    public func confirmBlueprint() {
+        guard var blueprint else { return }
+        let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        blueprint.goal = text
+        blueprint.proposedBy = "user"
+        self.blueprint = blueprint
+        blueprintConfirmed = true
+    }
+
+    /// "Or start from a workflow": its purpose becomes the goal, and its skill is ticked.
+    public func startFrom(_ workflow: HOLSession) {
+        selectedSession = workflow.name
+        goal = workflow.purpose
+        starterSkill = workflow.name
+        blueprint = nil
+        blueprintConfirmed = false
+    }
+
+    /// Add to session (B4): the user's click only; the server checks the skill is approved.
+    @discardableResult
+    public func addSkill(_ name: String) async -> Bool {
+        guard let transport = transport(), let terminal, terminal.running else { return false }
+        busy = true
+        defer { busy = false }
+        do {
+            if let state = try await transport.addHOLSkill(terminal.id, name: name) {
+                publishNeo(state)
+            } else if neo?.blueprint?.skills.contains(name) == false {
+                neo?.blueprint?.skills.append(name)
+            }
+            lastError = nil
+            return true
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            return false
+        }
+    }
+
+    private func clearBlueprint() {
+        blueprintConfirmed = false
+        blueprint = nil
+        starterSkill = nil
+        goal = ""
+    }
+
     /// The user's choice of Neo's belief level for this session. The server owns it and checks each of
     /// Neo's own decisions against it; it ends with the session.
     @discardableResult
@@ -958,6 +1079,7 @@ public final class HOLStore {
             self.overview = overview
             self.catalog = overview.catalog
             history = try? await transport.holHistory()
+            availableSkills = (try? await transport.holSkills()) ?? availableSkills
             syncSelectedSession(with: overview.sessions)
             if selectedModel.model.isEmpty { selectedModel = overview.defaults.model }
             if let saved = overview.defaults.effort { effort = saved }
@@ -1001,7 +1123,8 @@ public final class HOLStore {
         defer { busy = false }
         do {
             let run = try await transport.startHOL(session.name, request: HOLStart(snapshot: overview.snapshot, model: selectedModel, effort: effort,
-                                                                                    launch: launch, belief: chosenBelief))
+                                                                                    launch: launch, belief: chosenBelief,
+                                                                                    blueprint: blueprintConfirmed ? blueprint : nil))
             terminal = run.terminal
             activeEngine = run.engine
             activeSession = session.name
@@ -1100,11 +1223,27 @@ public final class HOLStore {
         }
     }
 
+    /// ChatView's blueprint card (D11): Aura's proposal for the user's message. Nothing launches
+    /// until the user confirms it; `launchForChatView(blueprint:)` then sends it.
+    public func blueprintForChatView(_ message: String) async throws -> NeoBlueprint {
+        guard let transport = transport() else { throw HOLSessionError("Aura's HOL service isn't responding.") }
+        if availableSkills.isEmpty { availableSkills = (try? await transport.holSkills()) ?? [] }
+        return try await transport.proposeHOLBlueprint(goal: String(message.prefix(4_000)), stagedPath: nil)
+    }
+
+    /// Change in the HOL Terminal: the ChatView card's blueprint, unconfirmed, in Choice 1.
+    public func editInChoiceOne(_ proposal: NeoBlueprint) {
+        goal = proposal.goal
+        blueprint = proposal
+        blueprintConfirmed = false
+    }
+
     /// ChatView launches Neo with the defaults (the user, 2026-12-03): the neo_session_protocol
-    /// workflow and Claude Code, whichever engine ChatView chose (that one becomes Trinity's). Phases
-    /// 1–3 must be ready, or the launch is refused naming each missing one; nothing starts. Returns
-    /// the startup lines and the offer of the optional phases, or nothing when Neo is already running.
-    public func launchForChatView() async throws -> [String] {
+    /// workflow and Claude Code, whichever engine ChatView chose (that one becomes Trinity's). Choices
+    /// 1–2 and Docker must be ready, or the launch is refused naming each missing one; nothing starts.
+    /// `blueprint`: the one the user confirmed on ChatView's card; it replaces anything left in Choice 1.
+    /// Returns the startup lines and the offer of the optional Choices, or nothing when Neo is running.
+    public func launchForChatView(blueprint confirmed: NeoBlueprint? = nil) async throws -> [String] {
         if terminal?.running == true { return [] }
         guard !busy else { throw HOLSessionError("The HOL Terminal is busy. Try again in a moment.") }
         await refresh()
@@ -1114,7 +1253,7 @@ public final class HOLStore {
         var missing: [String] = []
         let workflow = overview.sessions.first { $0.name == Self.defaultWorkflow }
         if workflow == nil {
-            missing.append("Choice 1 · Workflow: the \(Self.defaultWorkflow) workflow isn't deployed and enabled.")
+            missing.append("Choice 1 · Goal: the \(Self.defaultWorkflow) workflow isn't deployed and enabled.")
         }
         let engine = overview.developers.first { $0.name == Self.defaultEngine }
         if engine == nil {
@@ -1128,11 +1267,19 @@ public final class HOLStore {
         selectedSession = workflow.name
         selectedEngine = Self.defaultEngine
         chosenBelief = nil  // the defaults: Low. A level picked in the HOL Terminal isn't carried here unseen.
+        clearBlueprint()  // nor is a blueprint: only the one confirmed on ChatView's card goes
+        if let confirmed {
+            goal = confirmed.goal
+            blueprint = confirmed
+            confirmBlueprint()
+        }
         guard await start(workflow, mirrorToChat: false) != nil else {
+            clearBlueprint()  // a failed launch leaves nothing confirmed for a later one
             throw HOLSessionError(lastError ?? "The Neo session could not be started.")
         }
         let version = workflow.version.map { " \($0)" } ?? ""
-        return ["Neo Protocol launched: \(workflow.name)\(version), with Neo on Claude Code. ChatView is Trinity.",
+        let plan = confirmed.map { " A \($0.kind) blueprint, with " + ($0.skills.isEmpty ? "no skills" : $0.skills.joined(separator: ", ")) + "." } ?? ""
+        return ["Neo Protocol launched: \(workflow.name)\(version), with Neo on Claude Code. ChatView is Trinity." + plan,
                 "Optional, in the HOL Terminal: Choice 3 stages a source for Neo (a repo, library or folder), and"
                 + " Choice 6 lets him use apps on this Mac.",
                 "Neo works on a copy of your Aura_Vault. Claude Code may send what it reads to Anthropic, and"
@@ -1470,6 +1617,7 @@ public final class HOLStore {
             reviewerFeedback = []
             movedComputer = nil  // Phase 5's grant ends with the session
             chosenBelief = nil  // and so does Neo's belief level
+            clearBlueprint()  // Return to Aura: back to the neutral state
             computerError = nil
             publishNeo(nil)
             onSessionStateChange(false)

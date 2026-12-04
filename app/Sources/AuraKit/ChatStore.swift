@@ -159,7 +159,23 @@ public final class ChatStore {
     @ObservationIgnored public var onDeveloperDecision: (@MainActor ([Bool]) async throws -> HOLMessageResult)?
     /// With no Neo session, a Codex/Claude Code choice launches Neo with the defaults and then talks
     /// to Trinity (the user, 2026-12-03). Returns the lines to show; throws `NeoLaunchIncomplete`.
-    @ObservationIgnored public var onLaunchNeo: (@MainActor () async throws -> [String])?
+    /// Launch Neo from ChatView with the defaults and the blueprint the user confirmed on the card
+    /// (nil only where no proposal step is wired).
+    @ObservationIgnored public var onLaunchNeo: (@MainActor (NeoBlueprint?) async throws -> [String])?
+    /// HOL Choice 1 · Goal and Blueprint (D11): Aura's proposal for the user's message.
+    @ObservationIgnored public var onProposeBlueprint: (@MainActor (String) async throws -> NeoBlueprint)?
+    /// Change in the HOL Terminal: the card's blueprint opens in Choice 1, unconfirmed.
+    @ObservationIgnored public var onOpenBlueprintInHOL: (@MainActor (NeoBlueprint) -> Void)?
+
+    /// ChatView's blueprint card: the proposal, the message and the engine it would launch with.
+    public struct PendingBlueprint: Equatable {
+        public let blueprint: NeoBlueprint
+        public let message: String
+        public let developer: String
+    }
+    /// Nothing launches while this is set, until the user confirms it.
+    public private(set) var pendingBlueprint: PendingBlueprint?
+    private var proposingBlueprint = false
     private var launchingNeo = false  // Stop then lets the launch finish but asks Trinity nothing
     /// Trinity's engine when "Send to" is Trinity herself during a Neo session: Codex if it is ready,
     /// else Claude Code; Codex when neither is, so the server says why (code review, 2026-12-03).
@@ -324,6 +340,7 @@ public final class ChatStore {
     }
 
     public func setHOLSessionActive(_ active: Bool) {
+        if active { pendingBlueprint = nil }  // Neo runs: the card's launch no longer applies
         if active && !holSessionActive {
             holTranscript = nil  // a new session: never forward the last session's output
             trinityTurns = []
@@ -457,7 +474,11 @@ public final class ChatStore {
             trinityTurns.insert(items[items.count - 1].id)  // the user's message just added
             run(transport.trinityChat(text, engine: developer))
         } else if let developer, !holSessionActive, let onLaunchNeo {
-            launchNeoThenTrinity(text, developer: developer, launch: onLaunchNeo)
+            if let onProposeBlueprint {
+                proposeBlueprint(text, developer: developer, propose: onProposeBlueprint)
+            } else {
+                launchNeoThenTrinity(text, developer: developer, launch: { try await onLaunchNeo(nil) })
+            }
         } else if let developer, let onDeveloperMessage, !trinity {
             runDeveloper(text, developer: developer, send: onDeveloperMessage)
         } else {
@@ -512,6 +533,11 @@ public final class ChatStore {
         }
         if launchingNeo {  // a session start can't be taken back halfway: Trinity just isn't asked
             phase = .stopping
+            return
+        }
+        if proposingBlueprint {  // nothing runs on the server yet: drop the proposal, quietly
+            phase = .stopping
+            turnTask?.cancel()
             return
         }
         if developerTurnActive, let onStopDeveloper {
@@ -1106,6 +1132,49 @@ public final class ChatStore {
             }
         }
     }
+
+    /// Stage A in ChatView: Aura proposes; the card waits for Confirm, Change or Cancel.
+    private func proposeBlueprint(_ text: String, developer: String,
+                                  propose: @escaping @MainActor (String) async throws -> NeoBlueprint) {
+        phase = .thinking
+        pendingBlueprint = nil
+        proposingBlueprint = true
+        turnTask = Task { [weak self] in
+            let outcome: Result<NeoBlueprint, Error>
+            do { outcome = .success(try await propose(text)) } catch { outcome = .failure(error) }
+            guard let self else { return }
+            self.proposingBlueprint = false
+            let stopped = self.phase == .stopping || Task.isCancelled
+            switch outcome {
+            case let .success(blueprint) where !stopped && !self.holSessionActive:
+                self.pendingBlueprint = PendingBlueprint(blueprint: blueprint, message: text, developer: developer)
+            case let .failure(error) where !stopped && !(error is CancellationError):
+                var item = Item(role: .error, text: FriendlyMessage.describe(error))
+                item.opensHOLTerminal = true
+                self.items.append(item)
+            default:
+                break
+            }
+            if self.phase == .thinking || self.phase == .stopping { self.phase = .idle }
+        }
+    }
+
+    /// "Does this capture your intent?" Yes: launch with this blueprint, then Trinity answers.
+    public func confirmPendingBlueprint() {
+        guard let pending = pendingBlueprint, !isBusy else { return }  // never on top of a running turn
+        pendingBlueprint = nil
+        guard let onLaunchNeo, !holSessionActive else { return }
+        launchNeoThenTrinity(pending.message, developer: pending.developer,
+                             launch: { try await onLaunchNeo(pending.blueprint) })
+    }
+
+    public func changePendingBlueprintInHOL() {
+        guard let pending = pendingBlueprint else { return }
+        pendingBlueprint = nil
+        onOpenBlueprintInHOL?(pending.blueprint)
+    }
+
+    public func dismissPendingBlueprint() { pendingBlueprint = nil }
 
     private func launchNeoThenTrinity(_ text: String, developer: String,
                                       launch: @escaping @MainActor () async throws -> [String]) {
