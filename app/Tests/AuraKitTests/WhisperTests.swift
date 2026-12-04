@@ -180,7 +180,7 @@ struct WhisperTests {
         #expect(controller.state == .recording)
         #expect(capture.started)
 
-        capture.emit()
+        capture.emit([0.1])
         await waitForInputController { updates.last == "Existing draft partial transcript" }
         #expect(updates.last == "Existing draft partial transcript")
         #expect(commands.isEmpty)
@@ -210,7 +210,7 @@ struct WhisperTests {
 
         controller.start(baseText: "", onUpdate: { updates.append($0) }, onCommand: { commands.append($0) })
         await waitForInputController { controller.state == .recording && capture.started }
-        capture.emit()
+        capture.emit([0.1])
         await waitForInputController { updates == ["send"] }
         #expect(commands.isEmpty)
         #expect(updates == ["send"])
@@ -238,5 +238,31 @@ struct WhisperTests {
         let expected = "Whisper model not found at \(model.path)."
         #expect(controller.state == .failed(expected))
         #expect(controller.failureMessage == expected)
+    }
+
+    @Test @MainActor func inputControllerReportsSilentCapture() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aura-silent-input-(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = directory.appendingPathComponent("ggml-medium.bin")
+        try Data("model".utf8).write(to: model)
+
+        let engine = WhisperStreamingEngine(
+            configuration: WhisperConfiguration(modelURL: model, executableURL: URL(fileURLWithPath: "/bin/echo")),
+            binding: StubStreamingBinding(partialText: "hallucinated silence", finalText: "hallucinated silence")
+        )
+        let capture = StubInputCapture()
+        let controller = WhisperInputController(engine: engine, capture: capture, requestPermission: { true })
+
+        controller.start(baseText: "", onUpdate: { _ in }, onCommand: { _ in })
+        await waitForInputController { controller.state == .recording && capture.started }
+        capture.emit([0])
+        controller.stop()
+
+        await waitForInputController {
+            if case .failed = controller.state { return true }
+            return false
+        }
+        #expect(controller.failureMessage == "Aura did not receive microphone audio. Check the selected input device and try again.")
     }
 }

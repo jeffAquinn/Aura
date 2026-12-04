@@ -12,7 +12,7 @@ struct aura_whisper_handle {
     int n_threads = 1;
     std::vector<float> samples;
     size_t last_processed = 0;
-    size_t window_samples = 4 * 16000;
+    size_t window_samples = 2 * 16000;
     size_t hop_samples = 8000;
 };
 
@@ -41,7 +41,10 @@ extern "C" aura_whisper_handle * aura_whisper_create(const char * model_path, in
     handle->n_threads = std::max(1, n_threads);
 
     whisper_context_params params = whisper_context_default_params();
-    params.use_gpu = true;
+    // Aura's primary model already occupies the Metal device. Keeping Whisper on Metal
+    // makes ggml abort during model initialization when the medium model requests another
+    // private buffer, so the native speech path uses the CPU/Accelerate backend instead.
+    params.use_gpu = false;
     params.flash_attn = true;
     handle->context = whisper_init_from_file_with_params(model_path, params);
     if (handle->context == nullptr) {

@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import Foundation
 import Observation
 
@@ -54,11 +55,17 @@ public enum WhisperInputState: Equatable, Sendable {
         case .idle, .failed: return false
         }
     }
+
+    public var isPreparing: Bool {
+        if case .starting = self { return true }
+        return false
+    }
 }
 
 public enum WhisperInputError: Error, LocalizedError, Equatable, Sendable {
     case permissionDenied
     case noInputDevice
+    case noAudioSignal
     case unsupportedInputFormat
     case converterUnavailable
     case captureFailed(String)
@@ -69,6 +76,8 @@ public enum WhisperInputError: Error, LocalizedError, Equatable, Sendable {
             return "Microphone access is not enabled for Aura."
         case .noInputDevice:
             return "Aura could not find an audio input device."
+        case .noAudioSignal:
+            return "Aura did not receive microphone audio. Check the selected input device and try again."
         case .unsupportedInputFormat:
             return "Aura could not read the microphone's audio format."
         case .converterUnavailable:
@@ -100,6 +109,7 @@ public final class WhisperInputController {
     @ObservationIgnored private var sampleContinuation: AsyncStream<[Float]>.Continuation?
     @ObservationIgnored private var sessionTask: Task<Void, Never>?
     @ObservationIgnored private var baseText = ""
+    @ObservationIgnored private var receivedAudioSignal = false
     @ObservationIgnored private var onUpdate: ((String) -> Void)?
     @ObservationIgnored private var onCommand: ((WhisperInputCommand) -> Void)?
 
@@ -127,6 +137,7 @@ public final class WhisperInputController {
     public func toggle(baseText: String,
                        onUpdate: @escaping (String) -> Void,
                        onCommand: @escaping (WhisperInputCommand) -> Void) {
+        guard state != .starting else { return }
         if isActive {
             stop()
         } else {
@@ -140,6 +151,7 @@ public final class WhisperInputController {
         guard !isActive else { return }
         self.baseText = baseText
         self.transcript = ""
+        self.receivedAudioSignal = false
         self.onUpdate = onUpdate
         self.onCommand = onCommand
         state = .starting
@@ -210,6 +222,9 @@ public final class WhisperInputController {
             }
             try capture.start { [weak self] samples in
                 Task { @MainActor [weak self] in
+                    if samples.contains(where: { abs($0) > 0.00001 }) {
+                        self?.receivedAudioSignal = true
+                    }
                     self?.sampleContinuation?.yield(samples)
                 }
             }
@@ -223,6 +238,7 @@ public final class WhisperInputController {
             }
 
             guard !Task.isCancelled else { return }
+            guard receivedAudioSignal else { throw WhisperInputError.noAudioSignal }
             if let snapshot = try await engine.push(samples: [], finalize: true) {
                 receive(snapshot)
             }
@@ -282,7 +298,37 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
     private var active = false
 
     func start(onSamples: @escaping @Sendable ([Float]) -> Void) throws {
+        guard let deviceID = Self.availableInputDevice() else {
+            throw WhisperInputError.noInputDevice
+        }
         let input = audioEngine.inputNode
+        guard let audioUnit = input.audioUnit else {
+            throw WhisperInputError.noInputDevice
+        }
+        var inputEnabled: UInt32 = 1
+        let inputStatus = AudioUnitSetProperty(
+            audioUnit,
+            kAudioOutputUnitProperty_EnableIO,
+            kAudioUnitScope_Input,
+            1,
+            &inputEnabled,
+            UInt32(MemoryLayout<UInt32>.size)
+        )
+        guard inputStatus == noErr else {
+            throw WhisperInputError.captureFailed("Aura could not enable the microphone input bus (status (inputStatus)).")
+        }
+        var selectedDevice = deviceID
+        let deviceStatus = AudioUnitSetProperty(
+            audioUnit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &selectedDevice,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+        guard deviceStatus == noErr else {
+            throw WhisperInputError.captureFailed("Aura could not select the microphone input device (status (deviceStatus)).")
+        }
         let inputFormat = input.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw WhisperInputError.unsupportedInputFormat
@@ -336,5 +382,70 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
         guard error == nil, output.frameLength > 0,
               let channel = output.floatChannelData?[0] else { return nil }
         return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
+    }
+
+    private static func availableInputDevice() -> AudioDeviceID? {
+        if let deviceID = defaultInputDevice(), hasInputChannels(deviceID) {
+            return deviceID
+        }
+
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(
+            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size
+        ) == noErr else { return nil }
+
+        let count = Int(size) / MemoryLayout<AudioDeviceID>.size
+        guard count > 0 else { return nil }
+        var devices = [AudioDeviceID](repeating: AudioDeviceID(kAudioObjectUnknown), count: count)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices
+        ) == noErr else { return nil }
+        return devices.first(where: { hasInputChannels($0) })
+    }
+
+    private static func defaultInputDevice() -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size,
+            &deviceID
+        )
+        guard status == noErr, deviceID != AudioDeviceID(kAudioObjectUnknown) else { return nil }
+        return deviceID
+    }
+
+    private static func hasInputChannels(_ deviceID: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioObjectPropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &size) == noErr,
+              size >= UInt32(MemoryLayout<AudioBufferList>.size) else { return false }
+
+        let rawList = UnsafeMutableRawPointer.allocate(
+            byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment
+        )
+        defer { rawList.deallocate() }
+        let list = rawList.assumingMemoryBound(to: AudioBufferList.self)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, list) == noErr else {
+            return false
+        }
+        return UnsafeMutableAudioBufferListPointer(list).contains { $0.mNumberChannels > 0 }
     }
 }
