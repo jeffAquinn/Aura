@@ -40,6 +40,44 @@ struct NeoIntakeTests {
         #expect(FileManager.default.fileExists(atPath: staged.hostPath + "/fixture-folder"))
     }
 
+    /// Live run (2026-12-03): a repository's .git link staged GitHub's web page, not its files.
+    /// Staging takes only the downloadable file and points the user to it.
+    @Test func gitHubPageLinksPointToTheDownloadableFile() {
+        let zip = "https://github.com/EbookFoundation/free-programming-books/archive/HEAD.zip"
+        for link in ["https://github.com/EbookFoundation/free-programming-books.git",
+                     "https://github.com/EbookFoundation/free-programming-books",
+                     "https://www.github.com/EbookFoundation/free-programming-books/",
+                     "git@github.com:EbookFoundation/free-programming-books.git",
+                     "ssh://git@github.com/EbookFoundation/free-programming-books.git",
+                     "git://github.com/EbookFoundation/free-programming-books.git"] {
+            #expect(NeoIntake.downloadableFile(for: link) == zip, "\(link)")
+        }
+        #expect(NeoIntake.downloadableFile(for: "https://github.com/o/r/tree/dev/docs")
+                == "https://github.com/o/r/archive/dev.zip")
+        #expect(NeoIntake.downloadableFile(for: "https://github.com/o/r/tree/v1.2")
+                == "https://github.com/o/r/archive/v1.2.zip")  // GitHub resolves tags and commits here too
+        #expect(NeoIntake.downloadableFile(for: "https://github.com/o/r/blob/main/books/a.md")
+                == "https://raw.githubusercontent.com/o/r/main/books/a.md")
+        for direct in ["https://github.com/o/r/archive/refs/heads/main.zip", "https://github.com/o/r/archive/HEAD.zip",
+                       "https://github.com/o/r/releases/download/v1/r.tar.gz", "https://raw.githubusercontent.com/o/r/main/a.md",
+                       "https://example.com/a.zip", "https://github.com/o", "https://github.com/",
+                       "https://github.com/orgs/acme", "https://github.com/settings/tokens", "https://github.com/topics/swift"] {
+            #expect(NeoIntake.downloadableFile(for: direct) == nil, "\(direct)")
+        }
+    }
+
+    @Test func stagingAGitHubPageLinkIsRefusedWithTheRightLink() async throws {
+        let vault = try temporaryVault()
+        defer { try? FileManager.default.removeItem(at: vault) }
+        await #expect(throws: NeoIntakeError.gitHubPage(suggested: "https://github.com/o/r/archive/HEAD.zip")) {
+            _ = try await NeoIntake.stage(source: "https://github.com/o/r.git", vaultProject: vault.appending(path: "Aura").path)
+        }
+        let message = NeoIntakeError.gitHubPage(suggested: "https://github.com/o/r/archive/HEAD.zip").errorDescription ?? ""
+        #expect(message.contains("https://github.com/o/r/archive/HEAD.zip"))
+        let incoming = vault.appending(path: NeoIntake.folderComponent)
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: incoming.path))?.isEmpty ?? true)  // nothing staged
+    }
+
     @Test func emptyAndUnsupportedSourcesAreRejected() async throws {
         let vault = try temporaryVault()
         defer { try? FileManager.default.removeItem(at: vault) }

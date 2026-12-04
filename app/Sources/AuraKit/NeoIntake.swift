@@ -39,6 +39,8 @@ public enum NeoIntakeError: LocalizedError, Equatable {
     case noLocalSources
     case sourceUnavailable(String)
     case sourceInsideStaging
+    /// A GitHub web page or clone link, which downloads as HTML rather than the files: the link that does.
+    case gitHubPage(suggested: String)
 
     public var errorDescription: String? {
         switch self {
@@ -50,6 +52,8 @@ public enum NeoIntakeError: LocalizedError, Equatable {
         case .noLocalSources: "Choose at least one local file or folder."
         case let .sourceUnavailable(path): "Aura could not read the selected source: \(path)"
         case .sourceInsideStaging: "A Neo staging item cannot be staged into itself."
+        case let .gitHubPage(suggested):
+            "That is a GitHub page or clone link, which stages a web page instead of the files. Stage this download instead: \(suggested)"
         }
     }
 }
@@ -73,6 +77,7 @@ public enum NeoIntake {
     public static func stage(source raw: String, vaultProject: String) async throws -> NeoStagedSource {
         let source = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty else { throw NeoIntakeError.emptySource }
+        if let suggested = downloadableFile(for: source) { throw NeoIntakeError.gitHubPage(suggested: suggested) }
         if let url = URL(string: source), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) {
             guard url.host != nil else { throw NeoIntakeError.invalidURL }
             return try await stage(url: url, submitted: source, vaultProject: vaultProject)
@@ -81,7 +86,42 @@ public enum NeoIntake {
         return try stageReference(source, vaultProject: vaultProject)
     }
 
+    /// The download for a GitHub link that would otherwise stage a web page (live run, 2026-12-03):
+    /// a repository (web, .git, SSH or git:// form) becomes its default branch's zip, a /tree/<branch>
+    /// link that branch's zip, and a /blob/ file page its raw file. nil for anything else, including
+    /// links that already download (archives, releases, raw files).
+    /// github.com's own pages, whose first path part is not a user or organization.
+    private static let gitHubPages: Set<String> = [
+        "orgs", "settings", "topics", "sponsors", "marketplace", "features", "explore", "notifications", "login",
+        "about", "pricing", "enterprise", "collections", "trending", "apps", "search", "new", "organizations",
+        "codespaces", "issues", "pulls", "dashboard", "users", "site", "security", "customer-stories", "readme",
+    ]
+
+    public static func downloadableFile(for raw: String) -> String? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("git@github.com:") { text = "https://github.com/" + text.dropFirst("git@github.com:".count) }
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+              ["http", "https", "ssh", "git"].contains(scheme),
+              let host = url.host?.lowercased(), host == "github.com" || host == "www.github.com" else { return nil }
+        var parts = url.path.split(separator: "/").map(String.init)
+        guard parts.count >= 2 else { return nil }
+        let owner = parts[0]
+        var repo = parts[1]
+        if repo.hasSuffix(".git") { repo.removeLast(4) }
+        guard !owner.isEmpty, !repo.isEmpty, !gitHubPages.contains(owner.lowercased()) else { return nil }
+        let base = "https://github.com/\(owner)/\(repo)"
+        parts.removeFirst(2)
+        guard let kind = parts.first else { return base + "/archive/HEAD.zip" }
+        switch kind {
+        case "tree" where parts.count >= 2: return base + "/archive/\(parts[1]).zip"  // a branch, tag or commit
+        case "blob" where parts.count >= 3:
+            return "https://raw.githubusercontent.com/\(owner)/\(repo)/" + parts.dropFirst().joined(separator: "/")
+        default: return nil  // archive/, releases/download/ and the rest are left to the download itself
+        }
+    }
+
     public static func stage(url: URL, submitted: String? = nil, vaultProject: String) async throws -> NeoStagedSource {
+        if let suggested = downloadableFile(for: url.absoluteString) { throw NeoIntakeError.gitHubPage(suggested: suggested) }
         guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else {
             throw NeoIntakeError.invalidURL
         }
