@@ -1638,12 +1638,13 @@ struct InputBar: View {
     var body: some View {
         HStack(alignment: .center, spacing: 0) {
             HStack(spacing: 4) {
-                DeveloperPicker(store: store)
-                if store.developer == nil { ChatModelPicker(store: store) }
+                DeveloperPicker(store: store, chipWidth: store.developer == nil ? 26 : 80)
+                if store.developer == nil { ChatModelPicker(store: store, chipWidth: 96) }
             }
             // Keep the controls visually centered in their own left-hand lane whether it holds
             // Aura's two selectors or one chosen Developer.
             .frame(width: store.developer == nil ? 130 : 80, alignment: .center)
+            .clipped()
 
             Rectangle()
                 .fill(bubbles.userText.opacity(0.5))
@@ -1799,8 +1800,14 @@ struct InputBar: View {
 /// need the user's approval. The choice stays until it's changed.
 struct DeveloperPicker: View {
     let store: ChatStore
+    let chipWidth: CGFloat?
     static let symbol = "chevron.left.forwardslash.chevron.right"
     private var engines: [EngineInfo] { store.developerInfo?.engines ?? EngineInfo.known }
+
+    init(store: ChatStore, chipWidth: CGFloat? = nil) {
+        self.store = store
+        self.chipWidth = chipWidth
+    }
 
     var body: some View {
         Menu {
@@ -1813,7 +1820,7 @@ struct DeveloperPicker: View {
             }
             .pickerStyle(.inline)
         } label: {
-            DeveloperChip(developer: store.developer)
+            DeveloperChip(developer: store.developer, width: chipWidth)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -1835,19 +1842,29 @@ struct DeveloperPicker: View {
 /// The chat box's choice, at a glance: a quiet code symbol, or the chosen Developer's name.
 struct DeveloperChip: View {
     let developer: String?
+    let width: CGFloat?
     @Environment(\.bubbles) private var bubbles
+
+    init(developer: String?, width: CGFloat? = nil) {
+        self.developer = developer
+        self.width = width
+    }
 
     var body: some View {
         HStack(spacing: 3) {
             Image(systemName: DeveloperPicker.symbol)
             if let developer, let engine = EngineInfo.named(developer) {
-                Text(engine.label).lineLimit(1)
+                Text(engine.label)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .font(.system(size: 11, weight: .semibold))
         .foregroundStyle(bubbles.userText)
         .padding(.horizontal, 7)
-        .frame(height: 26)
+        .frame(width: width, height: 26, alignment: developer == nil ? .center : .leading)
+        .clipped()
         .background(developer == nil ? Color.clear : Color.accentColor.opacity(0.14), in: .capsule)
     }
 }
@@ -1920,10 +1937,16 @@ private struct AuraUsageView: View {
 /// Developer turns use the selected coding harness, so this control is shown only for Aura turns.
 struct ChatModelPicker: View {
     let store: ChatStore
+    let chipWidth: CGFloat?
     @Environment(\.openModels) private var openModels
     @Environment(\.bubbles) private var bubbles
     static let automatic = ""
-    static let labelLength = 14  // characters: the lane is 146 points, shared with the Developer button
+    static let labelLength = 14  // characters before the chip applies its final width constraint
+
+    init(store: ChatStore, chipWidth: CGFloat? = nil) {
+        self.store = store
+        self.chipWidth = chipWidth
+    }
 
     /// A long model file name, shortened in the middle so its family and size stay readable
     /// ("Ternary-…Q2_0"). macOS draws this menu as a native pop-up sized to its whole title, so
@@ -1976,12 +1999,16 @@ struct ChatModelPicker: View {
                 Image(systemName: "cpu")
                 // A long model file name keeps to its lane: shortened in the middle, so both its
                 // family and its size stay readable (the full name is in the menu and the help).
-                Text(modelLabel).lineLimit(1)
+                Text(modelLabel)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(bubbles.userText)
             .padding(.horizontal, 7)
-            .frame(height: 26)
+            .frame(width: chipWidth, height: 26, alignment: .leading)
+            .clipped()
             .background(store.chatModel == nil ? Color.clear : Color.accentColor.opacity(0.14), in: .capsule)
         }
         .menuStyle(.borderlessButton)
