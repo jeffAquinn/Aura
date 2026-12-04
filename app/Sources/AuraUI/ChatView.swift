@@ -1712,10 +1712,17 @@ struct InputBar: View {
                 RoundButton(symbol: "arrow.up", enabled: canSend && !speechIsActive, action: send).help("Send")
                     .padding(.horizontal, 3)
             }
+            if let speechFailure {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .help(speechFailure)
+                    .accessibilityLabel("Talk-to-text unavailable: \(speechFailure)")
+            }
             RoundButton(symbol: speechIsActive ? "stop.circle.fill" : "mic.fill",
                         enabled: speechCanToggle,
                         action: toggleSpeech)
-                .help(speechIsActive ? "Stop recording" : "Talk to Aura")
+                .help(speechIsActive ? "Stop recording" : speechFailure ?? "Talk to Aura")
                 .accessibilityLabel(speechIsActive ? "Stop recording" : "Talk to Aura")
                 .padding(.horizontal, 3)
         }
@@ -1740,6 +1747,8 @@ struct InputBar: View {
     }
 
     private var speechIsActive: Bool { speechInput?.isActive == true }
+
+    private var speechFailure: String? { speechInput?.failureMessage }
 
     private var speechCanToggle: Bool {
         guard let speechInput else { return false }

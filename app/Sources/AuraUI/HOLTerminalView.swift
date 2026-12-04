@@ -872,12 +872,18 @@ public struct HOLTerminalView: View {
                 .disabled(store.terminal?.running != true || store.hasUndecidedChanges || store.busy || speechIsActive)
             Button("Send", action: send)
                 .disabled(command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.terminal?.running != true || store.hasUndecidedChanges || store.busy || speechIsActive)
+            if let speechFailure {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .help(speechFailure)
+                    .accessibilityLabel("Talk-to-text unavailable: \(speechFailure)")
+            }
             Button(action: toggleSpeech) {
                 Image(systemName: speechIsActive ? "stop.circle.fill" : "mic.fill")
                     .accessibilityLabel(speechIsActive ? "Stop recording" : "Talk to HOL Terminal")
             }
             .disabled(!speechCanToggle)
-            .help(speechIsActive ? "Stop recording" : "Talk to HOL Terminal")
+            .help(speechIsActive ? "Stop recording" : speechFailure ?? "Talk to HOL Terminal")
             .padding(.horizontal, 4)
         }
         .padding(12)
@@ -1337,6 +1343,8 @@ public struct HOLTerminalView: View {
     }
 
     private var speechIsActive: Bool { speechInput?.isActive == true }
+
+    private var speechFailure: String? { speechInput?.failureMessage }
 
     private var speechCanToggle: Bool {
         guard let speechInput else { return false }

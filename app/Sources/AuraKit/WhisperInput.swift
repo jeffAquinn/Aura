@@ -53,9 +53,16 @@ public enum WhisperInputError: Error, LocalizedError, Equatable, Sendable {
         case .converterUnavailable:
             return "Aura could not prepare the microphone for 16 kHz transcription."
         case let .captureFailed(detail):
-            return detail.isEmpty ? "Aura could not start microphone capture." : "Aura could not start microphone capture: (detail)"
+            return detail.isEmpty ? "Aura could not start microphone capture." : "Aura could not start microphone capture: \(detail)"
         }
     }
+}
+
+typealias WhisperInputSampleHandler = @Sendable ([Float]) -> Void
+
+protocol WhisperInputCapturing: AnyObject {
+    func start(onSamples: @escaping WhisperInputSampleHandler) throws
+    func stop()
 }
 
 /// Shared press-to-talk coordinator for ChatView and HOLTerminalView. It owns one streaming
@@ -67,7 +74,8 @@ public final class WhisperInputController {
     public private(set) var transcript = ""
 
     @ObservationIgnored private let engine: WhisperStreamingEngine
-    @ObservationIgnored private let capture = WhisperMicrophoneCapture()
+    @ObservationIgnored private let capture: any WhisperInputCapturing
+    @ObservationIgnored private let requestPermission: @Sendable () async -> Bool
     @ObservationIgnored private var sampleContinuation: AsyncStream<[Float]>.Continuation?
     @ObservationIgnored private var sessionTask: Task<Void, Never>?
     @ObservationIgnored private var baseText = ""
@@ -76,9 +84,24 @@ public final class WhisperInputController {
 
     public init(engine: WhisperStreamingEngine = WhisperStreamingEngine()) {
         self.engine = engine
+        self.capture = WhisperMicrophoneCapture()
+        self.requestPermission = Self.requestMicrophonePermission
+    }
+
+    init(engine: WhisperStreamingEngine,
+         capture: any WhisperInputCapturing,
+         requestPermission: @escaping @Sendable () async -> Bool) {
+        self.engine = engine
+        self.capture = capture
+        self.requestPermission = requestPermission
     }
 
     public var isActive: Bool { state.isActive }
+
+    public var failureMessage: String? {
+        guard case let .failed(message) = state else { return nil }
+        return message
+    }
 
     public func toggle(baseText: String,
                        onUpdate: @escaping (String) -> Void,
@@ -111,6 +134,9 @@ public final class WhisperInputController {
         if state == .starting {
             sessionTask?.cancel()
             sessionTask = nil
+            capture.stop()
+            sampleContinuation?.finish()
+            sampleContinuation = nil
             state = .idle
             return
         }
@@ -135,8 +161,16 @@ public final class WhisperInputController {
     }
 
     private func runSession() async {
+        defer {
+            capture.stop()
+            sampleContinuation = nil
+            sessionTask = nil
+            if case .starting = state { state = .idle }
+            if case .stopping = state { state = .idle }
+        }
+
         do {
-            let granted = await Self.requestMicrophonePermission()
+            let granted = await requestPermission()
             guard !Task.isCancelled else { return }
             guard granted else { throw WhisperInputError.permissionDenied }
 
@@ -172,14 +206,12 @@ public final class WhisperInputController {
                 receive(snapshot)
             }
             state = .idle
-            sessionTask = nil
         } catch is CancellationError {
             // Cancellation is the ordinary path for stopping before the microphone starts.
         } catch {
             capture.stop()
             sampleContinuation = nil
             state = .failed(error.localizedDescription)
-            sessionTask = nil
         }
     }
 
@@ -222,7 +254,7 @@ public final class WhisperInputController {
 /// Converts the system microphone stream to the 16 kHz mono Float32 contract expected by the
 /// native bridge. The converter runs on AVAudioEngine's tap queue; only finished sample arrays
 /// cross back to the main actor.
-private final class WhisperMicrophoneCapture: @unchecked Sendable {
+private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked Sendable {
     private let audioEngine = AVAudioEngine()
     private let outputFormat = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
     private var converter: AVAudioConverter?

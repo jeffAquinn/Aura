@@ -11,13 +11,47 @@ private struct StubWhisperRunner: WhisperCppRunner {
 private final class StubStreamingBinding: WhisperStreamingBinding {
     private(set) var loaded = false
     private(set) var resetCount = 0
+    let partialText: String
+    let finalText: String
+
+    init(partialText: String = "partial transcript", finalText: String = "final transcript") {
+        self.partialText = partialText
+        self.finalText = finalText
+    }
 
     func load(modelURL: URL, threads: Int) throws { loaded = true }
     func reset() { resetCount += 1 }
     func push(samples: [Float], finalize: Bool) throws -> String? {
-        loaded ? (finalize ? "final transcript" : "partial transcript") : nil
+        loaded ? (finalize ? finalText : partialText) : nil
     }
     func close() { loaded = false }
+}
+
+private final class StubInputCapture: WhisperInputCapturing, @unchecked Sendable {
+    private var onSamples: WhisperInputSampleHandler?
+    private(set) var started = false
+
+    func start(onSamples: @escaping WhisperInputSampleHandler) throws {
+        self.onSamples = onSamples
+        started = true
+    }
+
+    func stop() {
+        started = false
+        onSamples = nil
+    }
+
+    func emit(_ samples: [Float] = [0]) {
+        onSamples?(samples)
+    }
+}
+
+@MainActor
+private func waitForInputController(_ condition: @escaping @MainActor () -> Bool) async {
+    for _ in 0..<100 {
+        if condition() { return }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+    }
 }
 
 struct WhisperTests {
@@ -111,5 +145,87 @@ struct WhisperTests {
         #expect(WhisperInputCommand.parse("  DELETE. ") == .delete)
         #expect(WhisperInputCommand.parse("send this") == nil)
         #expect(WhisperInputCommand.parse("delete the file") == nil)
+    }
+
+    @Test @MainActor func inputControllerStreamsDraftAndFinalizesAfterStop() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aura-input-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = directory.appendingPathComponent("ggml-medium.bin")
+        try Data("model".utf8).write(to: model)
+
+        let binding = StubStreamingBinding(partialText: "partial transcript", finalText: "final transcript")
+        let engine = WhisperStreamingEngine(
+            configuration: WhisperConfiguration(modelURL: model, executableURL: URL(fileURLWithPath: "/bin/echo")),
+            binding: binding
+        )
+        let capture = StubInputCapture()
+        let controller = WhisperInputController(engine: engine, capture: capture, requestPermission: { true })
+        var updates: [String] = []
+        var commands: [WhisperInputCommand] = []
+
+        controller.start(baseText: "Existing draft", onUpdate: { updates.append($0) }, onCommand: { commands.append($0) })
+        await waitForInputController { controller.state == .recording && capture.started }
+        #expect(controller.state == .recording)
+        #expect(capture.started)
+
+        capture.emit()
+        await waitForInputController { updates.last == "Existing draft partial transcript" }
+        #expect(updates.last == "Existing draft partial transcript")
+        #expect(commands.isEmpty)
+
+        controller.stop()
+        await waitForInputController { controller.state == .idle && updates.last == "Existing draft final transcript" }
+        #expect(controller.state == .idle)
+        #expect(updates.last == "Existing draft final transcript")
+        #expect(commands.isEmpty)
+    }
+
+    @Test @MainActor func inputControllerExecutesVoiceCommandOnlyAfterFinalization() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aura-command-input-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = directory.appendingPathComponent("ggml-medium.bin")
+        try Data("model".utf8).write(to: model)
+
+        let engine = WhisperStreamingEngine(
+            configuration: WhisperConfiguration(modelURL: model, executableURL: URL(fileURLWithPath: "/bin/echo")),
+            binding: StubStreamingBinding(partialText: "send", finalText: "send")
+        )
+        let capture = StubInputCapture()
+        let controller = WhisperInputController(engine: engine, capture: capture, requestPermission: { true })
+        var updates: [String] = []
+        var commands: [WhisperInputCommand] = []
+
+        controller.start(baseText: "", onUpdate: { updates.append($0) }, onCommand: { commands.append($0) })
+        await waitForInputController { controller.state == .recording && capture.started }
+        capture.emit()
+        await waitForInputController { updates == ["send"] }
+        #expect(commands.isEmpty)
+        #expect(updates == ["send"])
+
+        controller.stop()
+        await waitForInputController { commands == [.send] && controller.state == .idle }
+        #expect(commands == [.send])
+        #expect(controller.state == .idle)
+    }
+
+    @Test @MainActor func inputControllerSurfacesMissingModelInsteadOfFailingSilently() async throws {
+        let model = FileManager.default.temporaryDirectory.appendingPathComponent("missing-ggml-medium-\(UUID().uuidString).bin")
+        let engine = WhisperStreamingEngine(
+            configuration: WhisperConfiguration(modelURL: model, executableURL: URL(fileURLWithPath: "/bin/echo")),
+            binding: StubStreamingBinding()
+        )
+        let controller = WhisperInputController(engine: engine, capture: StubInputCapture(), requestPermission: { true })
+
+        controller.start(baseText: "", onUpdate: { _ in }, onCommand: { _ in })
+        await waitForInputController {
+            if case .failed = controller.state { return true }
+            return false
+        }
+
+        let expected = "Whisper model not found at \(model.path)."
+        #expect(controller.state == .failed(expected))
+        #expect(controller.failureMessage == expected)
     }
 }
