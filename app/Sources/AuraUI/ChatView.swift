@@ -1774,9 +1774,13 @@ struct InputBar: View {
         if store.isAnsweringElsewhere { return "Aura is answering from Slack…" }
         if store.phase == .awaitingApproval { return "Answer the approval request first" }
         if let developer = store.developer, let engine = EngineInfo.named(developer) {
-            return "Ask \(engine.label) in this session…"
+            return Self.neoProtocolPrompt(for: engine)
         }
         return "Ask \(store.persona.name)…"
+    }
+
+    static func neoProtocolPrompt(for engine: EngineInfo) -> String {
+        "Use \(engine.label) for Neo Protocol..."
     }
 
     private func send() {
@@ -1815,7 +1819,7 @@ struct DeveloperPicker: View {
                                                  set: { store.developer = $0.isEmpty ? nil : $0 })) {
                 Text(store.persona.name).tag("")
                 ForEach(engines) { engine in
-                    Text("\(engine.label) (\(engine.plan))").tag(engine.name).disabled(engine.problem != nil)
+                    Text(Self.neoProtocolLabel(for: engine)).tag(engine.name).disabled(engine.problem != nil)
                 }
             }
             .pickerStyle(.inline)
@@ -1835,6 +1839,10 @@ struct DeveloperPicker: View {
             return "Send to \(store.persona.name), Claude Code, or Codex"
         }
         return "Continue an isolated \(engine.label) session through Aura; Aura's chat model is bypassed"
+    }
+
+    static func neoProtocolLabel(for engine: EngineInfo) -> String {
+        "\(engine.label) (Neo Protocol)"
     }
 }
 

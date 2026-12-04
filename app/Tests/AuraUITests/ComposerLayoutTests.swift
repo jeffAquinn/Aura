@@ -82,6 +82,16 @@ struct ComposerLayoutTests {
 
 /// In the same serialized suite: chat-box windows drawn in parallel steal each other's focus.
 extension ComposerLayoutTests {
+    @Test func neoProtocolPickerLabelsAndPromptFollowTheSelectedEngine() {
+        let claude = EngineInfo(name: "claude", label: "Claude Code", vendor: "Anthropic", capsCost: false)
+        let codex = EngineInfo(name: "codex", label: "Codex", vendor: "OpenAI", capsCost: false)
+
+        #expect(DeveloperPicker.neoProtocolLabel(for: claude) == "Claude Code (Neo Protocol)")
+        #expect(DeveloperPicker.neoProtocolLabel(for: codex) == "Codex (Neo Protocol)")
+        #expect(InputBar.neoProtocolPrompt(for: claude) == "Use Claude Code for Neo Protocol...")
+        #expect(InputBar.neoProtocolPrompt(for: codex) == "Use Codex for Neo Protocol...")
+    }
+
     /// A long model name in the chat box's model menu stays in its own lane: it never runs over
     /// the divider into the text field or past the rounded border.
     @Test func aLongModelNameStaysInItsLane() async throws {
