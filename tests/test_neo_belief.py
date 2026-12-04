@@ -1,0 +1,422 @@
+"""Neo's belief levels (spec: Aura/docs/specs/neo-belief-levels-design.md, Aura's rulings 2026-12-03)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+
+import pytest
+from test_hol_agent import PASS, _handoff, _reviewing
+
+from aura.developer import decide_mcp
+from aura.developer.engines import ClaudeCode, Codex, WithDecideTool
+from aura.developer.vault_tasks import Change
+from aura.hol_agent import HolAgentError
+from aura.neo_belief import LEVELS, Evidence, allows, goals_needed, size
+
+REVIEWED = Evidence(reviewed=True)
+
+
+def change(path="Aura/notes.md", kind="modify", added=5, removed=0, binary=False) -> Change:
+    return Change(path=path, kind=kind, added=added, removed=removed, binary=binary)
+
+
+# ── T1: the rules ───────────────────────────────────────────────────────────────────────────
+
+
+def test_sizes():
+    assert size([change(added=30, removed=20)])[0] == "minor"  # 50 lines
+    assert size([change(added=51)])[0] == "standard"
+    assert size([change(kind="create")])[0] == "standard"  # a new file is never minor
+    assert size([change(binary=True)])[0] == "standard"
+    assert size([change(added=150), change(added=50)])[0] == "standard"  # 200 lines
+    assert size([change(added=201)])[0] == "major"
+    assert size([change(kind="delete")])[0] == "major"
+    assert size([change(kind="delete_folder")])[0] == "major"
+    for path in ("Aura/src/aura/constitution.md", "Aura/src/aura/governor/checks.py", "Aura/pyproject.toml",
+                 "Aura/uv.lock", "Aura/app/Package.swift", "Aura/.github/workflows/ci.yml",
+                 "Aura/src/aura/tools/egress.py", "Aura/src/aura/tools/sandbox.py", "Aura/src/aura/secrets.py",
+                 "Aura/src/aura/approvals.py", "Aura/src/aura/neo_belief.py", "web/package-lock.json"):
+        kind, why = size([change(path=path, added=1)])
+        assert kind == "major" and "protected" in why, path
+
+
+def test_low_lets_neo_decide_nothing():
+    for decision in ("allow", "deny", "hold"):
+        assert not allows("low", decision, [change()], REVIEWED)[0]
+
+
+def test_medium_allows_only_minor_reviewed_changes():
+    assert allows("medium", "allow", [change(added=50)], REVIEWED)[0]
+    ok, why = allows("medium", "allow", [change(added=51)], REVIEWED)
+    assert not ok and "51" in why
+    assert allows("medium", "deny", [change(added=500)], REVIEWED)[0]  # his own work: he may discard it
+    assert allows("medium", "hold", [change(added=500)], REVIEWED)[0]
+
+
+def test_high_allows_anything_but_a_major_change():
+    assert allows("high", "allow", [change(added=51)], REVIEWED)[0]
+    assert allows("high", "allow", [change(added=200)], REVIEWED)[0]
+    for major in ([change(added=201)], [change(kind="delete")], [change(path="Aura/pyproject.toml")]):
+        assert not allows("high", "allow", major, REVIEWED)[0]
+
+
+def test_the_one_allows_any_size_but_never_a_protected_file():
+    assert allows("the_one", "allow", [change(added=5_000), change(kind="delete")], REVIEWED)[0]
+    ok, why = allows("the_one", "allow", [change(path="Aura/src/aura/constitution.md")], REVIEWED)
+    assert not ok and "protected" in why
+    assert goals_needed("the_one", "allow") and not goals_needed("high", "allow")
+    assert not goals_needed("the_one", "deny")
+
+
+@pytest.mark.parametrize("level", ["medium", "high", "the_one"])
+def test_every_level_needs_the_reviewed_revision(level):
+    tiny = [change(added=1)]
+    assert not allows(level, "allow", tiny, Evidence(reviewed=False, why="Verify failed."))[0]
+    ok, why = allows(level, "allow", tiny, Evidence(reviewed=True, overridden=["T2"]))
+    assert not ok and "T2" in why  # passed over a BLOCK by the user's override
+    ok, why = allows(level, "allow", tiny, Evidence(reviewed=True, architect=True))
+    assert not ok and "Aura" in why
+
+
+def test_unknown_levels_and_decisions_are_refused():
+    assert LEVELS == ("low", "medium", "high", "the_one")
+    assert not allows("max", "allow", [change()], REVIEWED)[0]
+    assert not allows("high", "ship-it", [change()], REVIEWED)[0]
+    assert not allows("high", "allow", [], REVIEWED)[0]
+
+
+# ── T2–T5: the session's level, Neo's tool, his decision at turn end, The ONE's goals review ─────
+
+BLOCK = "VERDICT: BLOCK\nThe test checks nothing: tests/test_answer.py:3."
+
+
+def _neo(settings, level, decision="allow", reports=(PASS, PASS, PASS), goals="VERDICT: PASS\nFits the goals.",
+         statuses=("failed", "passed", "passed")):
+    """A Codex session at `level` whose one turn passes Verify and Review, with Neo calling
+    decide_changes(decision) in that turn, as decide_mcp.py would write it."""
+    agent, developer = _reviewing(settings, list(statuses), list(reports))
+    run, seen = developer.container.run, {"engines": [], "goals": []}
+
+    def neo(engine, workspace, run_dir, prompt, *args, **kwargs):
+        seen["engines"].append(engine)
+        if prompt.startswith("You are the goals reviewer"):
+            seen["goals"].append({"prompt": prompt, "read_only": kwargs.get("workspace_read_only")})
+            from aura.developer.container import RunOutcome
+            return RunOutcome(exit_code=0, ok=True, result=goals)
+        if isinstance(engine, WithDecideTool) and decision:
+            (run_dir / "decide").mkdir(parents=True, exist_ok=True)
+            (run_dir / "decide" / "decision.json").write_text(json.dumps({"decision": decision,
+                                                                           "reason": "check and review passed"}))
+        return run(engine, workspace, run_dir, prompt, *args, **kwargs)
+
+    developer.container.run = neo
+    if level != "low":
+        agent.set_belief("terminal", level)
+    result = agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    return agent, agent.sessions["terminal"], result, seen
+
+
+def _audit(settings, event):
+    return [json.loads(line) for line in settings.audit_log.read_text().splitlines() if f'"{event}"' in line]
+
+
+def test_session_level_is_set_only_by_the_user_and_ends_with_the_session(settings):
+    agent, _ = _reviewing(settings, [], [])
+    session = agent.sessions["terminal"]
+    assert session.belief == "low" and agent.neo_state("terminal")["belief"] == "low"
+    with pytest.raises(HolAgentError, match="isn't a belief level"):
+        agent.set_belief("terminal", "root")
+    assert agent.set_belief("terminal", "high") == {"belief": "high"}
+    assert agent.neo_state("terminal")["belief"] == "high"
+    assert any("High belief" in p for p in agent.neo_state("terminal")["lead"]["permissions"])
+    assert _audit(settings, "hol_belief_set")[-1]["level"] == "high"
+    agent.stop("terminal")
+    assert session.belief == "low"
+
+
+def test_session_belief_endpoint_takes_only_the_four_levels(settings, monkeypatch):
+    from conftest import make_aura
+    from fastapi.testclient import TestClient
+    from test_trinity import TerminalStub
+
+    import aura.server as server_module
+    from aura.hol import BUILTIN_NAME, HolManager
+    from aura.server import create_app
+
+    token = "t0ken-" + "b" * 40
+    auth = {"Authorization": f"Bearer {token}"}
+    project = settings.project_sandbox_dir
+    project.mkdir(parents=True)
+    monkeypatch.setattr(server_module, "HolTerminal", TerminalStub)
+    monkeypatch.setattr(HolManager, "start", lambda self, name, model, effort: {
+        "session": name, "working_directory": str(project), "model": model, "effort": effort,
+        "prompt": "Run.", "output": []})
+    monkeypatch.setattr(ClaudeCode, "problem", lambda self, secrets: None)
+    aura, _ = make_aura(settings)
+    client = TestClient(create_app(aura, token, None), base_url="http://127.0.0.1")
+    overview = client.get("/v1/hol", headers=auth).json()
+    terminal = client.post(f"/v1/hol/{BUILTIN_NAME}/start", json={"snapshot": overview["snapshot"], "engine": "claude"},
+                           headers=auth).json()["terminal"]["id"]
+    route = f"/v1/hol/terminals/{terminal}/belief"
+    assert client.post(route, json={"level": "the_one"}).status_code == 401  # the app's token only
+    assert client.post(route, json={"level": "max"}, headers=auth).status_code == 422
+    assert client.post(route, json={"level": "medium"}, headers=auth).json() == {"belief": "medium"}
+    client.post(f"/v1/hol/terminals/{terminal}/stop", json={}, headers=auth)
+
+
+def test_tool_reaches_neo_only_above_low_and_records_his_decision(settings, tmp_path):
+    claude = WithDecideTool(ClaudeCode(), "high").command("Work.", 0.0)
+    config = json.loads(claude[claude.index("--mcp-config") + 1])["mcpServers"]["aura-neo"]
+    assert config["env"]["AURA_NEO_BELIEF"] == "high" and "mcp__aura-neo" in claude
+    codex = WithDecideTool(Codex(), "medium").command("Work.", 0.0)
+    assert 'mcp_servers.aura-neo.env={AURA_NEO_BELIEF="medium", AURA_DECIDE_DIR="/aura-decide"}' in codex
+    assert codex[-1] == "Work." or "Work." in codex[-1]  # the prompt stays last
+    mounts = {inside: host for host, inside in WithDecideTool(Codex(), "high").mounts(tmp_path)}
+    assert mounts["/opt/aura-decide:ro"] == tmp_path / "decide-tool" and mounts["/aura-decide"] == tmp_path / "decide"
+
+    calls = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+             {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+              "params": {"name": "decide_changes", "arguments": {"decision": "hold", "reason": "T2 next"}}},
+             {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+              "params": {"name": "decide_changes", "arguments": {"decision": "push", "reason": ""}}}]
+    done = subprocess.run([sys.executable, "-I", decide_mcp.__file__], input="\n".join(map(json.dumps, calls)),
+                          capture_output=True, text=True, timeout=20, check=False,
+                          env={"AURA_DECIDE_DIR": str(tmp_path), "AURA_NEO_BELIEF": "high"})
+    listed, held, bad = (json.loads(line) for line in done.stdout.splitlines())
+    assert [t["name"] for t in listed["result"]["tools"]] == ["decide_changes"]
+    assert not held["result"]["isError"] and "High" in held["result"]["content"][0]["text"]
+    assert bad["result"]["isError"]
+    assert json.loads((tmp_path / "decision.json").read_text()) == {"decision": "hold", "reason": "T2 next"}
+
+    # In a session: no tool at Low, the tool above it.
+    _, _, _, seen = _neo(settings, "low")
+    assert not any(isinstance(e, WithDecideTool) for e in seen["engines"])
+
+
+def test_turn_end_high_allow_ships_the_reviewed_change_as_neo(settings):
+    agent, session, result, _ = _neo(settings, "high")
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "changed by the isolated assistant"
+    assert session.pending == []
+    assert any(line.startswith("Neo → Allow 1 file change (High: reviewed") for line in result["output"])
+    assert result["changes"] == []
+    message = subprocess.run(["git", "-C", str(settings.vault_dir / "Aura"), "log", "-1", "--format=%B"],
+                             capture_output=True, text=True, check=True).stdout
+    assert "Ship: reviewed" in message and "Approved-by: Neo (High belief)" in message
+    (row,) = _audit(settings, "hol_belief_decision")
+    assert row["applied"] is True and row["level"] == "high" and row["decision"] == "allow"
+    assert _audit(settings, "hol_ship")[-1]["by"] == "Neo (High belief)"
+    agent.stop("terminal")
+
+
+def test_turn_end_low_ignores_a_decision_file(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    run = developer.container.run
+
+    def planted(engine, workspace, run_dir, prompt, *args, **kwargs):
+        (run_dir / "decide").mkdir(parents=True, exist_ok=True)
+        (run_dir / "decide" / "decision.json").write_text('{"decision": "allow", "reason": "x"}')
+        return run(engine, workspace, run_dir, prompt, *args, **kwargs)
+
+    developer.container.run = planted
+    result = agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    assert len(result["changes"]) == 1 and _audit(settings, "hol_belief_decision") == []
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    agent.stop("terminal")
+
+
+def test_turn_end_unreviewed_allow_waits_for_the_user(settings):
+    agent, session, result, _ = _neo(settings, "the_one", reports=(PASS, BLOCK))
+    assert len(result["changes"]) == 1 and len(session.pending) == 1
+    refused = [line for line in result["output"] if line.startswith("Refused: Neo → allow")]
+    assert refused and "reviewed revision" in refused[0] and "wait for your decision" in refused[0]
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    assert _audit(settings, "hol_belief_decision")[-1]["applied"] is False
+    agent.stop("terminal")
+
+
+def test_turn_end_medium_refuses_a_change_beyond_its_size(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    run = developer.container.run
+
+    def big(engine, workspace, run_dir, prompt, *args, **kwargs):
+        out = run(engine, workspace, run_dir, prompt, *args, **kwargs)
+        if isinstance(engine, WithDecideTool):
+            (workspace / "Aura" / "answer.txt").write_text("\n".join(f"line {n}" for n in range(60)))
+            (run_dir / "decide").mkdir(parents=True, exist_ok=True)
+            (run_dir / "decide" / "decision.json").write_text('{"decision": "allow", "reason": "done"}')
+        return out
+
+    developer.container.run = big
+    agent.set_belief("terminal", "medium")
+    result = agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    refused = [line for line in result["output"] if line.startswith("Refused: Neo → allow")]
+    assert refused and "Medium allows only minor changes" in refused[0]
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    agent.stop("terminal")
+
+
+def test_turn_end_deny_discards_his_own_files(settings):
+    agent, session, result, _ = _neo(settings, "medium", decision="deny", statuses=("failed", "passed"))
+    assert session.pending == [] and any(line.startswith("Neo → Deny") for line in result["output"])
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    agent.stop("terminal")
+
+
+def test_goals_the_one_ships_only_after_a_pass(settings):
+    agent, _, result, seen = _neo(settings, "the_one")
+    (goals,) = seen["goals"]
+    assert goals["read_only"] is True and "answer.txt" in goals["prompt"] and "Integrity Rule" in goals["prompt"]
+    assert any("goals review PASS" in line for line in result["output"])
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "changed by the isolated assistant"
+    assert _audit(settings, "hol_goals_review")[-1]["verdict"] == "PASS"
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("answer", ["VERDICT: BLOCK\nIt widens the scope.", "Looks fine to me."])
+def test_goals_block_or_no_verdict_leaves_it_to_the_user(settings, answer):
+    agent, session, result, _ = _neo(settings, "the_one", goals=answer, statuses=("failed", "passed"))
+    assert len(session.pending) == 1
+    assert any("the goals review didn't pass" in line for line in result["output"])
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    agent.stop("terminal")
+
+
+# ── Code review (2026-12-03) ────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("path", [
+    "Aura/src/aura/hol_agent.py", "Aura/src/aura/server.py", "Aura/src/aura/developer/decide_mcp.py",
+    "Aura/src/aura/developer/container.py", "Aura/src/aura/connections/slack.py", "Aura/src/aura/masking.py",
+    "Aura/src/aura/middleware.py", "Aura/.claude/settings.json", "Aura/scripts/verify.sh", "Aura/CLAUDE.md",
+    "Aura/skills/unslop/SKILL.md", "Aura/src/aura/neo_workflow.py", "Aura/AGENTS.md"])
+def test_the_code_that_enforces_his_limits_is_protected(path):
+    assert size([change(path=path, added=1)])[0] == "major", path
+    assert not allows("the_one", "allow", [change(path=path, added=1)], REVIEWED)[0]
+
+
+def test_goals_review_reads_codex_reply_from_its_messages(settings):
+    from aura.developer.container import RunOutcome
+    from aura.developer.engines import EngineEvent
+
+    agent, developer = _reviewing(settings, ["failed", "passed", "passed"], [PASS, PASS, PASS])
+    run = developer.container.run
+
+    def codex(engine, workspace, run_dir, prompt, budget, timeout, on_event, stop, **kwargs):
+        if prompt.startswith("You are the goals reviewer"):  # as Codex.parse: the text comes as messages
+            on_event(EngineEvent("message", "VERDICT: PASS\nFits the goals."))
+            return RunOutcome(exit_code=0, ok=True, result="done")
+        if isinstance(engine, WithDecideTool):
+            (run_dir / "decide").mkdir(parents=True, exist_ok=True)
+            (run_dir / "decide" / "decision.json").write_text('{"decision": "allow", "reason": "ok"}')
+        return run(engine, workspace, run_dir, prompt, budget, timeout, on_event, stop, **kwargs)
+
+    developer.container.run = codex
+    agent.set_belief("terminal", "the_one")
+    result = agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    assert any("goals review PASS" in line for line in result["output"]), result["output"]
+    agent.stop("terminal")
+
+
+def test_a_fifo_for_a_decision_is_ignored_not_waited_on(settings):
+    import os
+    import threading
+
+    agent, _ = _reviewing(settings, [], [])
+    session = agent.sessions["terminal"]
+    agent.set_belief("terminal", "high")
+    folder = agent._decision_file(session).parent
+    folder.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(folder / "decision.json")
+    got = []
+    reader = threading.Thread(target=lambda: got.append(agent._read_decision(session)), daemon=True)
+    reader.start()
+    reader.join(3)
+    assert not reader.is_alive() and got == [None]
+    agent.stop("terminal")
+
+
+def test_a_long_reason_is_still_read(settings):
+    agent, _ = _reviewing(settings, [], [])
+    session = agent.sessions["terminal"]
+    agent.set_belief("terminal", "high")
+    path = agent._decision_file(session)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"decision": "hold", "reason": "\U0001F600" * 500}))  # ~6 KB once escaped
+    assert agent._read_decision(session)[0] == "hold"
+    agent.stop("terminal")
+
+
+def test_files_the_user_held_stay_the_users(settings):
+    agent, _session, _, _ = _neo(settings, "high", decision="", reports=(PASS, BLOCK), statuses=("failed", "passed"))
+    agent.hold("terminal")  # the user's Hold, after Jones's BLOCK
+    developer = agent.developer
+    run = developer.container.run
+
+    def allow(engine, workspace, run_dir, prompt, *args, **kwargs):
+        if isinstance(engine, WithDecideTool):
+            (run_dir / "decide").mkdir(parents=True, exist_ok=True)
+            (run_dir / "decide" / "decision.json").write_text('{"decision": "allow", "reason": "fixed"}')
+        return run(engine, workspace, run_dir, prompt, *args, **kwargs)
+
+    developer.container.run = allow
+    developer.container.reports = [PASS, PASS, PASS]
+    developer.container.statuses = ["passed", "passed"]
+    result = agent.send("terminal", "Fix it.")
+    assert any("you held" in line for line in result["output"]), result["output"]
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    agent.stop("terminal")
+
+
+def test_a_stop_before_the_decision_applies_ships_nothing(settings, monkeypatch):
+    from aura.hol_agent import HolAgent
+
+    real = HolAgent._belief_evidence
+
+    def stopped(session):
+        session.stop.set()  # the user pressed Stop as Review finished
+        return real(session)
+
+    monkeypatch.setattr(HolAgent, "_belief_evidence", staticmethod(stopped))
+    _agent, _session, result, _ = _neo(settings, "high")
+    assert any("stopped" in line for line in result["output"] if line.startswith("Refused")), result["output"]
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+
+
+def test_a_failure_while_applying_leaves_the_files_waiting(settings, monkeypatch):
+    from aura.hol_agent import HolAgent
+
+    def broken(self, session, by="User"):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(HolAgent, "_hold", broken)
+    agent, session, result, _ = _neo(settings, "high", decision="hold", reports=(PASS, BLOCK),
+                                     statuses=("failed", "passed"))
+    assert any("disk full" in line and "wait for your decision" in line for line in result["output"])
+    assert len(session.pending) == 1
+    agent.stop("terminal")
+
+
+# ── Security review (2026-12-03) ────────────────────────────────────────────────────────────
+
+
+def test_a_binary_file_is_never_neos_to_approve():
+    """A text file with one invalid byte counts as binary with 0 lines, and reviewers can't read it."""
+    for level in ("medium", "high", "the_one"):
+        ok, why = allows(level, "allow", [change(binary=True, added=0)], REVIEWED)
+        assert not ok and "binary" in why, level
+    assert allows("high", "deny", [change(binary=True)], REVIEWED)[0]  # discarding his own work is fine
+
+
+def test_a_ship_neo_approved_is_recorded_as_his(settings):
+    agent, session, _, _ = _neo(settings, "high")
+    ledger = session.ledger
+    moves = [(m.to_stage, m.actor) for m in ledger.moves if m.subject == ledger.id]
+    assert moves[-2:] == [("ship", "Neo (High belief)"), ("learn", "Neo (High belief)")]
+    (record,) = json.loads((settings.data_dir / "ships.json").read_text()).values()
+    assert record["approved_by"] == "Neo (High belief)"
+    ledger.stage = "ship"  # as just before Learn: nobody else may move it on
+    with pytest.raises(Exception, match="Only"):
+        ledger.advance("learn", "sneaky", "Agent Smith")
+    agent.stop("terminal")

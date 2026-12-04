@@ -27,6 +27,8 @@ VERIFY_HOOK = Path(__file__).with_name("verify_hook.py")  # the Stop-hook remind
 COMPUTER_MCP = Path(__file__).with_name("computer_mcp.py")  # Neo's Phase 5 tools (computer.py)
 WEB_MCP = Path(__file__).with_name("web_mcp.py")  # read_page and map_site over a mailbox (web_reader.py)
 WEB_MAILBOX, WEB_INSIDE, WEB_TOOL_DIR = "web", "/aura-web", "/opt/aura-web"
+DECIDE_MCP = Path(__file__).with_name("decide_mcp.py")  # Neo's decide_changes (belief levels, T3)
+DECIDE_FOLDER, DECIDE_INSIDE, DECIDE_TOOL_DIR = "decide", "/aura-decide", "/opt/aura-decide"
 
 
 @dataclass
@@ -417,3 +419,49 @@ class WithWebTools:
 
     def env_values(self, secrets: Secrets) -> dict[str, str]:
         return {**self.inner.env_values(secrets), "MCP_TOOL_TIMEOUT": "300000"}  # ms: a new site's card waits
+
+
+class WithDecideTool:
+    """An engine whose run gets the `aura-neo` MCP server (decide_mcp.py): Neo's decide_changes, for a
+    session whose belief level is above Low. The tool only writes his decision into the run's decide
+    folder; the server reads it when the turn ends and applies it only if the level allows it
+    (neo_belief.py). Everything else is the wrapped engine's."""
+
+    def __init__(self, inner, level: str):
+        self.inner, self.level = inner, level
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    def mounts(self, run_dir: Path) -> list[tuple[Path, str]]:
+        return [*self.inner.mounts(run_dir), (run_dir / "decide-tool", f"{DECIDE_TOOL_DIR}:ro"),
+                (run_dir / DECIDE_FOLDER, DECIDE_INSIDE)]
+
+    def prepare(self, run_dir: Path) -> None:
+        self.inner.prepare(run_dir)
+        folder = run_dir / "decide-tool"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        shutil.copyfile(DECIDE_MCP, folder / "decide_mcp.py")
+        (run_dir / DECIDE_FOLDER).mkdir(parents=True, exist_ok=True)  # the server cleared it before the turn
+
+    def finish(self, run_dir: Path) -> None:
+        shutil.rmtree(run_dir / "decide-tool", ignore_errors=True)  # the decision stays for the server
+        self.inner.finish(run_dir)
+
+    def command(self, prompt: str, budget_usd: float) -> list[str]:
+        argv = self.inner.command(prompt, budget_usd)
+        tool = f"{DECIDE_TOOL_DIR}/decide_mcp.py"
+        env = {"AURA_NEO_BELIEF": self.level, "AURA_DECIDE_DIR": DECIDE_INSIDE}
+        if argv[0] == "claude":
+            at = argv.index("--mcp-config") + 1
+            config = json.loads(argv[at])
+            config.setdefault("mcpServers", {})["aura-neo"] = {"command": "python3", "args": [tool], "env": env}
+            argv[at] = json.dumps(config)
+            argv.insert(argv.index("--allowedTools") + 1, "mcp__aura-neo")
+        elif argv[0] == "codex":
+            table = ", ".join(f'{key}="{value}"' for key, value in env.items())  # fixed names and levels only
+            argv[-1:-1] = ["-c", 'mcp_servers.aura-neo.command="python3"',
+                           "-c", f'mcp_servers.aura-neo.args=["{tool}"]',
+                           "-c", f"mcp_servers.aura-neo.env={{{table}}}"]
+        return argv

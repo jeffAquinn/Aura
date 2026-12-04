@@ -198,7 +198,8 @@ class WorkflowLedger:
 
     # ── the workflow ──────────────────────────────────────────────────────────────────────────
 
-    def advance(self, to_stage: str, reason: str, actor: str) -> None:
+    def advance(self, to_stage: str, reason: str, actor: str, delegated: bool = False) -> None:
+        """`delegated`: only ship() passes it, for a Ship Neo approved within the user's belief level."""
         with self._lock:
             if to_stage not in WORKFLOW_MOVES.get(self.stage, set()):
                 raise WorkflowError(f"The workflow can't move from {self.stage} to {to_stage}.")
@@ -208,7 +209,7 @@ class WorkflowLedger:
                 open_ = [t.id for t in self.tickets.values() if t.stage not in TERMINAL]
                 if open_ or not any(t.stage == "passed" for t in self.tickets.values()):
                     raise WorkflowError("Ship needs every ticket passed or cancelled, and at least one passed.")
-            if to_stage == "learn" and actor != USER:
+            if to_stage == "learn" and actor != USER and not delegated:
                 raise WorkflowError("Only the user's Ship decision moves the workflow on to Learn.")
             move = Move(self.id, self.stage, to_stage, reason, actor, at=_now())
             self.moves.append(move)
@@ -366,16 +367,18 @@ class WorkflowLedger:
                                          "that was reviewed.")
             return Revision(check.snapshot, "", passed, check)
 
-    def ship(self, revision: Revision, commit: str, files: list[str]) -> None:
-        """Record the user's reviewed Ship of `revision`, then move on to Learn (only the user's
-        decision moves the workflow to Learn). advance() re-checks the Ship rule itself."""
+    def ship(self, revision: Revision, commit: str, files: list[str], by: str = USER) -> None:
+        """Record the reviewed Ship of `revision`, then move on to Learn. `by` is the user, or Neo
+        within the user's belief level (hol_agent.py checks that before calling); nothing else moves
+        the workflow to Learn. advance() re-checks the Ship rule itself."""
         with self._lock:
             if not revision.reviewed:
                 raise WorkflowError(revision.why or "That isn't the reviewed revision.")
-            self.advance("ship", "the user allowed every file of the reviewed revision", USER)
+            who = "the user" if by == USER else by
+            self.advance("ship", f"{who} allowed every file of the reviewed revision", by, delegated=by != USER)
             self.note("ship", "decision", "shipped", revision.snapshot,
                       f"commit {commit or '(no files under Aura/)'}; " + ", ".join(files[:20]))
-            self.advance("learn", "shipped", USER)
+            self.advance("learn", "shipped", by, delegated=by != USER)
 
     def architect_review_required(self, tickets: list[str]) -> bool:
         """Whether Review's security_controls run flagged any of these tickets (W8b §3)."""

@@ -22,7 +22,8 @@ Aura's constitution (`src/aura/constitution.md`) is part of its instructions for
 ahead of its persona, and its Core rules come last. No persona setting or request can change them.
 
 - **The Integrity Rule.** No expansion of capability may bypass the human in the loop. Every code
-  change must pass automated tests and be approved by you on the Audit Card. Aura never modifies
+  change must pass automated tests and be approved by you on the Audit Card, or by Neo within the
+  parameters of the active Belief Level, which you set for each Neo session. Aura never modifies
   its constitution or its Security Governor.
 - **Honesty about uncertainty.** Aura is instructed never to invent facts, sources or file contents,
   and to say plainly when it lacks a tool or doesn't know. Like any model, it can still be wrong,

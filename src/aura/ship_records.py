@@ -30,8 +30,10 @@ class ShipRecords:
         return data if isinstance(data, dict) else {}
 
     def add(self, commit: str, *, reviewed: bool, snapshot: str, session: str, tickets: list[str],
-            override: str = "", architect_review_required: bool = False, security_checked: bool = False) -> None:
+            override: str = "", architect_review_required: bool = False, security_checked: bool = False,
+            approved_by: str = "User") -> None:
         row = {"commit": commit, "reviewed": reviewed, "snapshot": snapshot, "session": session,
+               "approved_by": approved_by,
                "tickets": tickets, "override": override.strip()[:500],
                "architect_review_required": architect_review_required, "security_checked": security_checked,
                "at": datetime.now(UTC).isoformat(timespec="seconds")}

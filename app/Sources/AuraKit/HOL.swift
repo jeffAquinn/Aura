@@ -386,6 +386,8 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     public var planOnly: Bool? = nil
     /// Phase 5: the session's computer-use grant (Neo's mouse, keyboard and screenshots).
     public var computer: HOLComputerGrant? = nil
+    /// Neo's belief level for this session ("low", "medium", "high", "the_one"), set only by the user.
+    public var belief: String? = nil
     /// H1/H7: the server would accept Hold for the pending files (a failed Verify, a BLOCK, or a
     /// ticket waiting on earlier tickets' work). Nil or false: no Hold button.
     public var holdAllowed: Bool? = nil
@@ -795,6 +797,31 @@ public final class HOLStore {
     /// Phase 5: the running session's computer-use grant, as the server last reported it.
     public var computerGrant: HOLComputerGrant? { neo?.computer ?? movedComputer }
     private var movedComputer: HOLComputerGrant?
+    /// Neo's belief level for the running session, as the server last reported or accepted it.
+    public var belief: String { neo?.belief ?? chosenBelief ?? "low" }
+    private var chosenBelief: String?
+
+    /// The user's choice of Neo's belief level for this session. The server owns it and checks each of
+    /// Neo's own decisions against it; it ends with the session.
+    @discardableResult
+    public func setBelief(_ level: String) async -> Bool {
+        guard let transport = transport(), let terminal, terminal.running, activeEngine != nil else {
+            lastError = "Launch a Neo session first: the belief level belongs to a running Neo session."
+            return false
+        }
+        busy = true
+        defer { busy = false }
+        do {
+            let accepted = try await transport.setHOLBelief(terminal.id, level: level)
+            neo?.belief = accepted
+            chosenBelief = accepted
+            lastError = nil
+            return true
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            return false
+        }
+    }
 
     @ObservationIgnored private let transport: () -> (any AuraTransport)?
     @ObservationIgnored private let securityGovernor: any HOLSecurityGovernor
@@ -1430,6 +1457,7 @@ public final class HOLStore {
             pendingChanges = []
             reviewerFeedback = []
             movedComputer = nil  // Phase 5's grant ends with the session
+            chosenBelief = nil  // and so does Neo's belief level
             computerError = nil
             publishNeo(nil)
             onSessionStateChange(false)

@@ -141,6 +141,8 @@ public protocol AuraTransport: ComputerChannel {
     /// Phase 5 (Neo's computer use): the session's grant, and the user's explicit moves of it.
     func holComputer(_ id: String) async throws -> HOLComputerGrant
     func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant
+    /// Neo's belief level for this session (the user's control only); returns the level the server set.
+    func setHOLBelief(_ id: String, level: String) async throws -> String
     /// The Web Reader (Firecrawl Local): the sites the user approved, and the ones Neo or Trinity
     /// are waiting to read; the user's answer to one (Deny unless `allow`); removing an approval.
     func webSites() async throws -> WebSites
@@ -258,6 +260,7 @@ extension AuraTransport {
     public func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState { throw AuraClientError.badResponse }
     public func holComputer(_ id: String) async throws -> HOLComputerGrant { throw AuraClientError.badResponse }
     public func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant { throw AuraClientError.badResponse }
+    public func setHOLBelief(_ id: String, level: String) async throws -> String { throw AuraClientError.badResponse }
     public func webSites() async throws -> WebSites { WebSites(hosts: [], pending: []) }
     public func decideSite(_ requestID: String, allow: Bool) async throws { throw AuraClientError.badResponse }
     public func removeSite(_ host: String) async throws { throw AuraClientError.badResponse }
@@ -529,6 +532,13 @@ public final class AuraClient: AuraTransport {
         let body = Body(action: action, apps: apps.map { Body.App(bundle_id: $0.bundleId, name: $0.name) })
         return try Self.decoder.decode(HOLComputerGrant.self,
                                        from: await send(request("/v1/hol/terminals/\(id)/computer", body: body)))
+    }
+
+    public func setHOLBelief(_ id: String, level: String) async throws -> String {
+        struct Body: Encodable { let level: String }
+        struct Reply: Decodable { let belief: String }
+        return try Self.decoder.decode(Reply.self, from: await send(request("/v1/hol/terminals/\(id)/belief",
+                                                                              body: Body(level: level)))).belief
     }
 
     public func webSites() async throws -> WebSites {

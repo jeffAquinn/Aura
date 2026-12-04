@@ -12,6 +12,7 @@ public struct HOLTerminalView: View {
     let openWorkshop: () -> Void
     @State private var command = ""
     @State private var computerApps: Set<HOLComputerGrant.App> = []  // Phase 5's picker
+    @State private var confirmTheOne = false  // The ONE asks twice (belief levels, T6)
     @State private var neoSource = ""
     @State private var neoStagedSource: NeoStagedSource?
     @State private var neoIntakeBusy = false
@@ -147,6 +148,7 @@ public struct HOLTerminalView: View {
             }
             neoIntake
             capabilityGate
+            beliefGate
             neoAgentRoster
             Section("Phase 7 · Evidence and recovery") {
                 Button("Save point before changes") { Task { await store.savepoint() } }.disabled(store.busy)
@@ -823,6 +825,55 @@ public struct HOLTerminalView: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("HOL Phase 5, Neo's computer use. \(computerTitle(grant)).")
+        }
+    }
+
+    /// Neo's belief level (neo-belief-levels-design.md): how many of his own change decisions the
+    /// server accepts this session. The server checks every one; Push always stays the user's.
+    private var beliefGate: some View {
+        Section("Neo's belief") {
+            VStack(alignment: .leading, spacing: 7) {
+                if store.terminal?.running != true || !store.computerAvailable {
+                    Text("Launch a Neo session first: the level belongs to a running Neo session and starts at Low.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Picker("Belief", selection: Binding(
+                        get: { store.belief },
+                        set: { level in
+                            if NeoBelief.needsConfirmation(level) {
+                                confirmTheOne = true
+                            } else {
+                                Task { await store.setBelief(level) }
+                            }
+                        })) {
+                        ForEach(NeoBelief.levels, id: \.key) { level in Text(level.label).tag(level.key) }
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(store.busy)
+                    Text(NeoBelief.levels.first { $0.key == store.belief }?.detail ?? "")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if store.belief == "the_one" {
+                        Label("The ONE is on: Neo approves his own reviewed changes. Protected files and Push stay yours.",
+                              systemImage: "exclamationmark.shield")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text("Each of Neo's own decisions is shown in the terminal and logged. Stop returns the level to Low.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .confirmationDialog("Turn on The ONE?", isPresented: $confirmTheOne) {
+                Button("Turn on The ONE", role: .destructive) { Task { await store.setBelief("the_one") } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Neo will approve his own reviewed changes of any size for this session, after a second "
+                     + "model's goals review. Protected files and Push still wait for you.")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Neo's belief level: \(NeoBelief.label(store.belief)).")
         }
     }
 

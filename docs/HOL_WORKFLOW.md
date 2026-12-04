@@ -108,3 +108,37 @@ the current session, in the apps the user names. The design is in
   - The grants belong to `app/build/Aura.app`, which is signed ad hoc, so each rebuild drops them
     until they're given again.
 - **Codex** doesn't get the tools yet.
+
+## Neo's belief levels
+
+The user sets Neo's belief level for each session in the HOL Terminal's "Neo's belief" section. It
+decides which of his own change decisions the server accepts (spec
+`Aura/docs/specs/neo-belief-levels-design.md`, with Aura's rulings of 2026-12-03). Each session starts
+at Low, and Stop returns it to Low.
+
+| Level | Neo's own Allow is accepted for |
+|---|---|
+| Low | nothing: every decision is the user's |
+| Medium | a minor change: 50 changed lines or fewer, no new, deleted or protected files |
+| High | any change that isn't major: 200 changed lines or fewer, no deletion, no protected file |
+| The ONE | any change except a protected file, once a second model's goals review gives PASS |
+
+Above Low, Neo gets the `decide_changes` tool (`src/aura/developer/decide_mcp.py`). His files become
+pending only when his turn ends, so the tool records his allow, deny or hold. After Verify and Review,
+the server checks it with `src/aura/neo_belief.py` and applies it through the same code as the user's
+decision. A decision the level doesn't allow is refused, and the card waits for the user.
+
+At every level, Neo's Allow needs the reviewed revision. He can't approve:
+- a change whose check or Review failed;
+- a ticket the user passed over a BLOCK;
+- a change Review's security check flagged for Aura;
+- a protected file (security, approvals, egress, sandbox, Keychain, connections, dependency files,
+  CI, the constitution).
+
+He also can't give the reason that ships unreviewed work, change his own level, or Push.
+
+The ONE's goals review is a read-only Codex run. It reads the change, the tickets' specs, the README and
+the constitution, and answers PASS or BLOCK on whether the change fits the project's goals. A BLOCK, a
+missing verdict, or Codex not being signed in leaves the decision to the user. Each of Neo's
+decisions, applied or refused, is shown in the terminal, logged and audited (`hol_belief_decision`).
+A commit he approved carries `Approved-by: Neo (<level> belief)`.

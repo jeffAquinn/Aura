@@ -39,6 +39,11 @@ private final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
                       terminal: HOLTerminalState(id: "term-1", running: true, output: [], next: 0))
     }
     var startEngine: String? = "codex"
+    var beliefs: [String] = []
+    func setHOLBelief(_ id: String, level: String) async throws -> String {
+        beliefs.append(level)
+        return level
+    }
     var computerMoves: [String] = []
     var refuseComputer: String?
     func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant {
@@ -370,6 +375,23 @@ struct HOLStoreTests {
         transport.refuseComputer = nil
         #expect(await neo.moveComputer("request"))
         #expect(neo.computerError == nil && neo.computerGrant?.state == "requested")
+    }
+
+    /// Neo's belief levels (T6): the user's control sets the session's level on the server; The ONE
+    /// asks twice; a new session starts at Low.
+    @Test func beliefIsSetPerSessionAndTheOneAsksTwice() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        let store = HOLStore { transport }
+        await store.refresh()
+        #expect(await store.setBelief("high") == false)  // no session yet: nothing sent
+        await store.start(overview().sessions[0])
+        #expect(store.belief == "low")
+        #expect(await store.setBelief("high"))
+        #expect(store.belief == "high" && transport.beliefs == ["high"])
+        #expect(NeoBelief.needsConfirmation("the_one") && !NeoBelief.needsConfirmation("high"))
+        #expect(NeoBelief.levels.map(\.label) == ["Low", "Medium", "High", "The ONE"])
+        await store.stopTerminal()
+        #expect(store.belief == "low")  // the level ends with the session
     }
 
     /// The user (2026-12-03): the HOL Terminal reads as a conversation with Neo. Your message, then

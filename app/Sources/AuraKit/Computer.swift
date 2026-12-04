@@ -186,6 +186,21 @@ public actor ComputerActionLoop {
     }
 }
 
+/// Neo's belief levels (spec neo-belief-levels-design.md): how many of his own change decisions the
+/// server accepts. The ONE asks the user twice.
+public enum NeoBelief {
+    public static let levels: [(key: String, label: String, detail: String)] = [
+        ("low", "Low", "Every decision is yours."),
+        ("medium", "Medium", "Neo may Allow minor reviewed changes (50 lines or fewer, no new, deleted or protected files)."),
+        ("high", "High", "Neo may Allow any reviewed change that isn't major (over 200 lines, a deletion or a protected file)."),
+        ("the_one", "The ONE", "Neo may Allow any reviewed change except protected files, once a second model's goals review passes. Push stays yours."),
+    ]
+
+    public static func needsConfirmation(_ level: String) -> Bool { level == "the_one" }
+
+    public static func label(_ level: String) -> String { levels.first { $0.key == level }?.label ?? "Low" }
+}
+
 /// The apps the user last approved for Neo's computer use, kept on this Mac (UserDefaults) only to
 /// tick them again in the next session's picker. It never grants anything: the grant still starts
 /// at unavailable each session, and only the user's Request and Approve move it.

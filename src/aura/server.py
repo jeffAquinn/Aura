@@ -1176,6 +1176,11 @@ class HolComputerIn(BaseModel):
     apps: list[HolComputerApp] = Field(default_factory=list, max_length=20)
 
 
+class HolBeliefIn(BaseModel):
+    """The user's choice of Neo's belief level for this session (neo_belief.py)."""
+    level: Literal["low", "medium", "high", "the_one"]
+
+
 class StageSiteIn(BaseModel):
     """HOL Phase 4: the address of a docs site to stage for Neo (the Web Reader, spec T7)."""
     url: str = Field(min_length=8, max_length=2_000)
@@ -2391,6 +2396,14 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         try:
             apps = [app.model_dump() for app in body.apps]
             return JSONResponse(hol_agent.move_computer(terminal_id, computer_moves[body.action], apps))
+        except HolAgentError as e:
+            return _error(409, str(e))
+
+    # ── Neo's belief level (neo-belief-levels-design.md T2): the user's control only ─────────────
+    @app.post("/v1/hol/terminals/{terminal_id}/belief")
+    def hol_terminal_belief(terminal_id: str, body: HolBeliefIn) -> Response:
+        try:
+            return JSONResponse(hol_agent.set_belief(terminal_id, body.level))
         except HolAgentError as e:
             return _error(409, str(e))
 
