@@ -3,7 +3,9 @@
 - The audit log is the hash chain (`AuditLog.verify`).
 - Each Neo_Logs session file is chained the same way (`NeoLog.verify`).
 - A session's `workflow.json` is rewritten on every save, so it can't be chained: each save puts its
-  hash in the audit chain (`ledger_anchor`), and the file must still match the newest one.
+  hash in the audit chain (`ledger_anchor`, with the session and workflow id), and the file must still
+  match the newest one. That holds for a shipped workflow's record (`workflow-N.json`) and a removed
+  session's kept copy too, and an anchored record that is gone is a break.
 - The change store is content-addressed: each kept content must match its name, and every change
   record (`agent_change`) is an audit entry, so it is in the chain.
 
@@ -13,6 +15,7 @@ It shows tampering; it doesn't prevent it. Nothing here writes.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -28,24 +31,34 @@ def check(audit: AuditLog, neo_log: NeoLog | None, ledgers: Iterable[Path],
           changes: ChangeStore | None = None) -> dict[str, Any]:
     """The audit log's own report (its keys at the top level), plus `neo_logs`, `ledgers` and
     `changes`. `intact` is true only when all of them are. A workflow record is named by its session
-    folder."""
-    anchors: dict[str, str] = {}
-    report = audit.verify(seen=lambda e: anchors.__setitem__(str(e.get("session")), str(e.get("sha256")))
-                          if e.get("event") == ANCHOR else None)
+    folder and its workflow id."""
+    anchors: dict[tuple[str, str], str] = {}
+    not_kept: set[str] = set()  # sessions whose records couldn't be kept when they ended (audited)
+
+    def seen(e: dict[str, Any]) -> None:
+        if e.get("event") == ANCHOR:
+            anchors[(str(e.get("session")), str(e.get("workflow")))] = str(e.get("sha256"))
+        elif e.get("event") == "hol_workflow_record_not_kept":
+            not_kept.add(str(e.get("session")))
+
+    report = audit.verify(seen=seen)
     neo = neo_log.verify() if neo_log is not None else {"files": 0, "chained": 0, "broken": []}
-    anchored, broken = 0, []
+    found: set[tuple[str, str]] = set()
+    broken: list[dict[str, Any]] = []
     for path in ledgers:
-        session = path.parent.name
-        if session not in anchors:
-            continue  # saved before anchors began
-        anchored += 1
         try:
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError:
-            continue  # removed since it was listed
-        if digest != anchors[session]:
-            broken.append({"session": session, "why": "the workflow record changed after its last save"})
-    ledger = {"anchored": anchored, "broken": broken}
+            data = path.read_bytes()
+            key = (path.parent.name, str(json.loads(data).get("id")))
+        except (OSError, ValueError, AttributeError):
+            continue  # removed since it was listed, or not a record
+        if key not in anchors:
+            continue  # saved before anchors began
+        found.add(key)
+        if hashlib.sha256(data).hexdigest() != anchors[key]:
+            broken.append({"session": key[0], "file": path.name, "why": "the workflow record changed after its last save"})
+    broken += [{"session": session, "workflow": workflow, "why": "the workflow record is missing"}
+               for session, workflow in anchors if (session, workflow) not in found and session not in not_kept]
+    ledger = {"anchored": len(found), "broken": broken}
     kept = changes.verify() if changes is not None else {"kept": 0, "broken": []}
     return {**report, "intact": bool(report["intact"]) and not neo["broken"] and not broken and not kept["broken"],
             "neo_logs": neo, "ledgers": ledger, "changes": kept}

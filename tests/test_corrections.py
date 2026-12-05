@@ -3,6 +3,7 @@ permanent constraint. Its text reaches the prompts of the agents in its scope an
 fence refuses those agents' writes outright; Agent Smith's review receives it. Each time one holds, the
 event is recorded as `correction_held`. Spec: Aura_Vault/Aura/docs/specs/neo-protocol-trust-ledger-design.md."""
 
+import os
 import stat
 
 import pytest
@@ -127,3 +128,41 @@ def test_only_the_user_creates_edits_and_retires_corrections_through_the_server(
                            headers=USER).status_code == 422
     finally:
         corrections.install(None)
+
+
+def test_a_fence_holds_whatever_the_letter_case(vault):
+    """Code review, Phase 2: the Mac's file system treats 'wisdom' and 'Wisdom' as one folder."""
+    (vault.root / "Wisdom").mkdir()
+    rule = vault.corrections.add("Leave Wisdom/ alone", scope="all", fence="Wisdom/**")
+    with acting_as("aura"), pytest.raises(VaultError, match=rule.id):
+        vault.write("wisdom/a.md", "x")
+    assert corrections.fenced("Wisdom/**", "WISDOM/Café.md") and not corrections.fenced("Wisdom/**", "Other/a.md")
+
+
+def test_neos_ship_cant_create_or_delete_a_folder_under_a_fence(vault, tmp_path):
+    rule = vault.corrections.add("Not Wisdom/", scope="neo", fence="Wisdom/**")
+    (vault.root / "Wisdom/old").mkdir(parents=True)
+    work = tmp_path / "work"
+    copy = vt.prepare(vault, ".", work)
+    (work / "Wisdom/old").rmdir()
+    (work / "Wisdom/new").mkdir()
+    found = vt.collect(vault, copy, work)
+    lines = vt.apply(vault, copy, work, found, [True] * len(found), actor="neo", by="user")
+    assert lines and all(line.startswith("Not applied") and rule.id in line for line in lines)
+    assert (vault.root / "Wisdom/old").is_dir() and not (vault.root / "Wisdom/new").exists()
+
+
+def test_tidying_is_fenced_but_the_users_own_scratch_sweep_is_not(vault, tmp_path):
+    rule = vault.corrections.add("Leave Projects/app alone", scope="aura", fence="Projects/app/**")
+    build = vault.root / "Projects/app/node_modules"
+    build.mkdir(parents=True)
+    trash = tmp_path / "Trash"
+    trash.mkdir()
+    with acting_as("aura"):
+        said = vault.trash(["Projects/app/node_modules"], trash)
+    assert rule.id in said and build.is_dir()
+    stale = vault.root / "Projects/app/_scratch/old.md"
+    stale.parent.mkdir()
+    stale.write_text("old")
+    os.utime(stale, (0, 0))
+    assert vault.sweep_scratch(trash_dir=trash) == ["Projects/app/_scratch/old.md"] and not stale.exists()

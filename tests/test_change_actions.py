@@ -159,3 +159,37 @@ def test_the_changes_view_lists_filters_and_shows_flags_expiry_and_what_followed
     assert gone["earlier_expired"] is True
     flag = {**USER, "X-Aura-Actor": "neo"}
     assert client.post(f"/v1/changes/{second['id']}/flag", json={"note": "x"}, headers=flag).status_code == 403
+
+
+def test_undo_after_the_file_was_deleted_waits_for_the_user_to_confirm_it_is_gone(app):
+    """Code review, Phase 2: the absence is a state the user confirms, like any other."""
+    client, aura = app
+    vault = aura.toolbox.vault
+    vault.write("notes/b.md", "one\n")
+    with acting_as("aura"):
+        vault.write("notes/b.md", "agent's\n", overwrite=True)
+    changed = last_change(aura)
+    (vault.root / "notes/b.md").unlink()  # the user deleted it by hand
+    first = client.post(f"/v1/changes/{changed['id']}/undo", json={}, headers=USER)
+    assert first.status_code == 409 and first.json()["current_sha256"] == "absent"
+    confirmed = client.post(f"/v1/changes/{changed['id']}/undo", json={"confirm_sha256": "absent"}, headers=USER)
+    assert confirmed.status_code == 200 and (vault.root / "notes/b.md").read_text() == "one\n"
+
+    with acting_as("aura"):
+        vault.write("gone.md", "made\n")
+    created = last_change(aura)
+    (vault.root / "gone.md").unlink()
+    assert "already gone" in client.post(f"/v1/changes/{created['id']}/undo", json={}, headers=USER).json()["output"]
+
+
+def test_edit_never_replaces_a_binary_file_with_text(app):
+    client, aura = app
+    vault = aura.toolbox.vault
+    with acting_as("aura"):
+        vault.write_atomic("img.png", b"\x89PNG\x00\x01")
+    changed = last_change(aura)
+    shown = client.get(f"/v1/changes/{changed['id']}", headers=USER).json()
+    assert shown["current"] is None
+    reply = client.post(f"/v1/changes/{changed['id']}/edit", json={"content": "", "expected_sha256": shown["current_sha256"]},
+                        headers=USER)
+    assert reply.status_code == 400 and (vault.root / "img.png").read_bytes() == b"\x89PNG\x00\x01"

@@ -385,11 +385,12 @@ def _apply_one(vault: Vault, work: Path, c: Change, context: dict[str, Any]) -> 
         vault.delete(c.path, change=context)
         return f"Deleted '{c.path}'"
     if c.kind == "create_folder":
-        target.mkdir(parents=True, exist_ok=True)
+        if not target.is_dir():
+            vault.make_folder(c.path, change=context)
         return f"Created folder '{c.path}/'"
     if not target.is_dir():
         return f"Not applied: {c.headline()}: it's already gone"
     if any(target.iterdir()):
         return f"Not applied: {c.headline()}: it isn't empty"
-    target.rmdir()
+    vault.delete(c.path, change=context)
     return f"Deleted folder '{c.path}/'"

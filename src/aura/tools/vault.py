@@ -22,7 +22,7 @@ from langchain_core.tools import BaseTool, tool
 from aura.capabilities import GENERATED_MARK, RENDERED
 
 from aura.audit import AuditLog
-from aura.audit import current_actor
+from aura.audit import acting_as, current_actor
 from aura.changes import ChangeStore
 from aura.corrections import CorrectionStore
 
@@ -642,6 +642,7 @@ class Vault:
             data = content.encode("utf-8") if isinstance(content, str) else content
             if existed and self.changes is not None and not _generated:
                 earlier = f.read_bytes()
+                self.changes.keep(earlier)  # before the write: if it can't be kept, nothing changes
             fd, temporary = tempfile.mkstemp(prefix=f".{f.name}.", suffix=".tmp", dir=f.parent)
             temp = Path(temporary)
             try:
@@ -702,11 +703,11 @@ class Vault:
             fcntl.flock(descriptor, fcntl.LOCK_UN)
             os.close(descriptor)
 
-    def make_folder(self, path: str) -> str:
+    def make_folder(self, path: str, change: dict | None = None) -> str:
         d = self.writable(path)
         if d.exists():
             return f"'{self.rel(d)}' already exists."
-        self._fence(self.rel(d))
+        self._fence(self.rel(d), change)
         d.mkdir(parents=True)
         self.audit.record("folder_created", path=self.rel(d))
         return f"Created folder '{self.rel(d)}'."
@@ -762,6 +763,7 @@ class Vault:
                     SCRATCH in parts[:-1])  # anything inside a _scratch folder (not the folder itself)
                 if not clutter:
                     raise VaultError("not clutter: only build output, caches and _scratch files are tidied")
+                self._fence(rel)  # the user's corrections (B3)
                 destination = trash_dir / target.name
                 n = 2
                 while destination.exists():
@@ -797,7 +799,8 @@ class Vault:
                 if (now - max(times)) / 86400 >= STALE_DAYS:
                     stale.append(self.rel(item).rstrip("/"))
         if stale:
-            self.trash(stale, trash_dir)
+            with acting_as("user"):  # the user chose this cleanup (2026-11-27): their fences don't hold them
+                self.trash(stale, trash_dir)
             self.audit.record("scratch_swept", items=len(stale), paths=stale[:50])
         return stale
 
@@ -825,6 +828,8 @@ class Vault:
             kind = "folder"
         else:
             earlier = target.read_bytes() if self.changes is not None else None
+            if earlier is not None:
+                self.changes.keep(earlier)  # before the unlink: if it can't be kept, nothing is deleted
             target.unlink()
             kind = "file"
             if self.changes is not None:

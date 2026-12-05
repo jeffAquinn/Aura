@@ -1394,8 +1394,15 @@ class HolAgent:
     def integrity(self) -> dict:
         """Proof of Integrity over the audit log, Neo_Logs and every workflow record, live or kept."""
         kept = self.developer.settings.data_dir / WORKFLOWS_FOLDER
-        ledgers = [*self.sessions_dir.glob("*/workflow.json"), *kept.glob("*/workflow.json")]
-        return check(self.audit, self.log, ledgers, self.vault.changes)
+
+        def run() -> dict:
+            ledgers = [*self.sessions_dir.glob("*/workflow*.json"), *kept.glob("*/workflow*.json")]
+            return check(self.audit, self.log, ledgers, self.vault.changes)
+
+        # A record is saved, then anchored: a save landing mid-check looks like a break for a moment,
+        # so a break is checked once more before it is reported.
+        report = run()
+        return report if report["intact"] else run()
 
     @property
     def sessions_dir(self) -> Path:

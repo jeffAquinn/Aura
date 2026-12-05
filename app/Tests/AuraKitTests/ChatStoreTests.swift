@@ -94,6 +94,19 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
         return "Replaced 'a.md'."
     }
     func flagChange(_ id: String, note: String) async throws { ledgerCalls.append("flag \(id) \(note)") }
+    var editConflict = false
+    var ledgerDetail: ChangeDetail?
+    func change(_ id: String) async throws -> ChangeDetail {
+        guard let ledgerDetail else { throw AuraClientError.badResponse }
+        return ledgerDetail
+    }
+    func editChange(_ id: String, content: String, expectedSha256: String?) async throws -> String {
+        ledgerCalls.append("edit \(id)")
+        if editConflict {
+            throw AuraClientError.changeConflict(message: "changed since you opened it", current: "newer", currentSha256: "abc")
+        }
+        return "Replaced."
+    }
     func addCorrection(text: String, scope: String, fence: String?, changes: [String]) async throws -> CorrectionInfo {
         ledgerCalls.append("correct \(scope) \(fence ?? "-") \(changes.joined(separator: ","))")
         return CorrectionInfo(id: "cor-1", text: text, scope: scope, fence: fence)

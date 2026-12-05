@@ -25,6 +25,7 @@ CHANGES_FOLDER = "changes"  # in data_dir
 MAX_AGE_DAYS = 90
 MAX_BYTES = 2 * 1024**3
 KINDS = {"create": "created", "modify": "changed", "delete": "deleted"}
+ABSENT = "absent"  # the state an Undo confirms when the file is no longer there
 
 
 def _lines(data: bytes | None) -> int | None:
@@ -175,13 +176,14 @@ def undo(vault: Any, record: dict[str, Any], confirm_sha256: str | None = None) 
     store: ChangeStore = vault.changes
     path, before = record["path"], record.get("before_sha256")
     data, digest = _current(vault, path)
-    if digest != record.get("after_sha256") and (confirm_sha256 is None or confirm_sha256 != digest):
+    if before is None and data is None:  # the agent created it, and it's already gone
+        return f"'{path}' is already gone."
+    state = digest or ABSENT
+    if digest != record.get("after_sha256") and confirm_sha256 != state:
         raise ChangeError(f"'{path}' changed after this change. Look at it now, then confirm the undo.", 409,
-                          current=_text(data), current_sha256=digest)
+                          current=_text(data), current_sha256=state)
     change = {"by": "user", "undoes": record["id"]}
     if before is None:  # the agent created it: undoing removes it
-        if data is None:
-            return f"'{path}' is already gone."
         return vault.delete(path, change=change)
     earlier = store.content(before)
     if earlier is None:
@@ -194,6 +196,8 @@ def undo(vault: Any, record: dict[str, Any], confirm_sha256: str | None = None) 
 def edit(vault: Any, record: dict[str, Any], content: str, expected_sha256: str | None) -> str:
     """Save the user's own version of the file `record` changed, over the state they saw."""
     data, digest = _current(vault, record["path"])
+    if data is not None and _text(data) is None:
+        raise ChangeError(f"'{record['path']}' isn't text, so it can't be edited here. Undo it instead.", 400)
     if digest != expected_sha256:
         raise ChangeError(f"'{record['path']}' changed since you opened it. Look at it again first.", 409,
                           current=_text(data), current_sha256=digest)

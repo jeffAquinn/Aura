@@ -172,7 +172,7 @@ public final class ChangesStore {
     public internal(set) var corrections: [CorrectionInfo] = []
     public internal(set) var integrity: IntegrityReport?
     public internal(set) var error: String?
-    /// An Undo that met a later change: the newer state, waiting for the user to confirm it.
+    /// An Undo or Edit that met a later change: the newer state. Only an Undo's can be confirmed.
     public internal(set) var conflict: Conflict?
     public var actor = ""
     public var session = ""
@@ -180,6 +180,8 @@ public final class ChangesStore {
     public var transport: (any AuraTransport)?
 
     public struct Conflict: Equatable, Sendable {
+        public enum Action: Sendable { case undo, edit, other }
+        public let action: Action
         public let change: String
         public let message: String
         public let current: String?
@@ -213,40 +215,50 @@ public final class ChangesStore {
         do { return try await transport?.change(id) } catch { self.error = error.localizedDescription; return nil }
     }
 
+    /// The detail to edit, or nil with a reason when the file isn't text (Edit never replaces a binary file).
+    public func editable(_ id: String) async -> ChangeDetail? {
+        guard let detail = await detail(id) else { return nil }
+        if detail.current == nil && detail.currentSha256 != nil {
+            error = "This file isn't text, so it can't be edited here. Undo it instead."
+            return nil
+        }
+        return detail
+    }
+
     /// Undo; over a later change, `conflict` holds the newer state until `confirmUndo` or `cancelUndo`.
-    public func undo(_ id: String) async { await act(on: id) { _ = try await $0.undoChange(id, confirmSha256: nil) } }
+    public func undo(_ id: String) async { await act(.undo, on: id) { _ = try await $0.undoChange(id, confirmSha256: nil) } }
 
     public func confirmUndo() async {
-        guard let conflict else { return }
+        guard let conflict, conflict.action == .undo else { return }
         self.conflict = nil
-        await act(on: conflict.change) { _ = try await $0.undoChange(conflict.change, confirmSha256: conflict.currentSha256) }
+        await act(.undo, on: conflict.change) { _ = try await $0.undoChange(conflict.change, confirmSha256: conflict.currentSha256) }
     }
 
     public func cancelUndo() { conflict = nil }
 
     public func edit(_ id: String, content: String, expectedSha256: String?) async {
-        await act(on: id) { _ = try await $0.editChange(id, content: content, expectedSha256: expectedSha256) }
+        await act(.edit, on: id) { _ = try await $0.editChange(id, content: content, expectedSha256: expectedSha256) }
     }
 
     public func flag(_ id: String, note: String) async {
-        await act(on: id) { try await $0.flagChange(id, note: note) }
+        await act(.other, on: id) { try await $0.flagChange(id, note: note) }
     }
 
     public func correct(text: String, scope: String, fence: String?, changes: [String]) async {
-        await act(on: "") { _ = try await $0.addCorrection(text: text, scope: scope, fence: fence, changes: changes) }
+        await act(.other, on: "") { _ = try await $0.addCorrection(text: text, scope: scope, fence: fence, changes: changes) }
     }
 
     public func retire(_ id: String) async {
-        await act(on: id) { _ = try await $0.retireCorrection(id) }
+        await act(.other, on: id) { _ = try await $0.retireCorrection(id) }
     }
 
-    private func act(on id: String, _ body: (any AuraTransport) async throws -> Void) async {
+    private func act(_ action: Conflict.Action, on id: String, _ body: (any AuraTransport) async throws -> Void) async {
         guard let transport else { return }
         do {
             try await body(transport)
             error = nil
         } catch let AuraClientError.changeConflict(message, current, sha) {
-            conflict = Conflict(change: id, message: message, current: current, currentSha256: sha)
+            conflict = Conflict(action: action, change: id, message: message, current: current, currentSha256: sha)
         } catch {
             self.error = error.localizedDescription
         }

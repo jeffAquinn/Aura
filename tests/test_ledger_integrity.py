@@ -61,7 +61,7 @@ def test_the_check_covers_the_audit_log_neo_logs_and_workflow_records(tmp_path):
     record = tmp_path / "hol-workflows" / "h-1" / "workflow.json"
     record.parent.mkdir(parents=True)
     record.write_text(json.dumps({"id": "w-1", "stage": "intake"}))
-    audit.record("ledger_anchor", session="h-1", sha256=hashlib.sha256(record.read_bytes()).hexdigest())
+    audit.record("ledger_anchor", session="h-1", workflow="w-1", sha256=hashlib.sha256(record.read_bytes()).hexdigest())
 
     report = check(audit, log, [record])
     assert report["intact"] and report["chained"] == 1
@@ -70,3 +70,44 @@ def test_the_check_covers_the_audit_log_neo_logs_and_workflow_records(tmp_path):
     record.write_text(json.dumps({"id": "w-1", "stage": "ship"}))  # edited after its last save
     report = check(audit, log, [record])
     assert not report["intact"] and report["ledgers"]["broken"][0]["session"] == "h-1"
+
+
+def test_a_shipped_record_is_still_checked_and_a_missing_record_or_log_is_a_break(tmp_path):
+    """A shipped workflow's record (workflow-N.json) keeps its own anchor; a record or Neo_Logs file
+    that is gone while its anchor or head remains is reported (code review, Phase 2)."""
+    from aura.integrity import check
+
+    audit = AuditLog(tmp_path / "actions.jsonl")
+    log = NeoLog(tmp_path / "vault", heads=tmp_path / "heads")
+    log.record("h-1", CREATED, "session_started")
+    folder = tmp_path / "sessions" / "h-1"
+    folder.mkdir(parents=True)
+    shipped, live = folder / "workflow-1.json", folder / "workflow.json"
+    for path, wid in ((shipped, "w-1"), (live, "w-2")):
+        path.write_text(json.dumps({"id": wid, "stage": "ship"}))
+        audit.record("ledger_anchor", session="h-1", workflow=wid, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    assert check(audit, log, [shipped, live])["ledgers"] == {"anchored": 2, "broken": []}
+
+    shipped.write_text(json.dumps({"id": "w-1", "stage": "intake"}))  # the closed record, edited
+    assert [b.get("file") for b in check(audit, log, [shipped, live])["ledgers"]["broken"]] == ["workflow-1.json"]
+
+    live.unlink()
+    broken = check(audit, log, [shipped])["ledgers"]["broken"]
+    assert {"session": "h-1", "workflow": "w-2", "why": "the workflow record is missing"} in broken
+
+    log.path("h-1", CREATED).unlink()
+    report = check(audit, log, [])
+    assert not report["intact"] and report["neo_logs"]["broken"][0]["why"] == "its log file is missing"
+
+
+def test_a_log_cut_short_by_a_crash_still_records_and_reports_the_break(tmp_path):
+    log = NeoLog(tmp_path / "vault", heads=tmp_path / "heads")
+    log.record("h-1", CREATED, "session_started")
+    path = log.path("h-1", CREATED)
+    path.write_bytes(path.read_bytes()[:-6])  # a member cut off mid-write
+    cut = path.stat().st_size
+    fresh = NeoLog(tmp_path / "vault", heads=tmp_path / "heads")  # after a relaunch
+    fresh.record("h-1", CREATED, "neo_turn", message="still logged")
+    assert path.stat().st_size > cut  # the new event was appended
+    assert fresh.verify()["broken"][0]["why"] == "the file can't be read to its end"
+

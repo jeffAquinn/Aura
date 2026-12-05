@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 import threading
+import unicodedata
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -78,8 +79,14 @@ def check_fence(fence: str) -> str:
     return fence
 
 
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()
+
+
 def fenced(fence: str, path: str) -> bool:
-    path = path.strip("/")
+    """Whether `path` is under `fence`, compared as the Mac's file system does: without regard to
+    letter case or Unicode form, so 'wisdom/a.md' is inside 'Wisdom/**'."""
+    fence, path = _fold(fence), _fold(path.strip("/"))
     folder = fence.strip().rstrip("/").removesuffix("/**")
     return bool(_pattern(fence).fullmatch(path)) or (fence.rstrip().endswith(("/**", "/")) and path == folder)
 

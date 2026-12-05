@@ -7,6 +7,8 @@ import os
 import stat
 import time
 
+import pytest
+
 from aura.audit import AuditLog, acting_as
 from aura.changes import ChangeStore
 from aura.developer import vault_tasks as vt
@@ -92,3 +94,22 @@ def test_the_integrity_check_finds_kept_content_that_was_changed(tmp_path):
     vault.changes.path(sha(b"one\n")).write_bytes(b"not one\n")
     report = check(audit, None, [], vault.changes)
     assert not report["intact"] and report["changes"]["broken"][0]["sha256"] == sha(b"one\n")
+
+
+def test_a_write_whose_earlier_content_cant_be_kept_changes_nothing(tmp_path, monkeypatch):
+    """Code review, Phase 2: the earlier content is kept before the file is replaced or deleted."""
+    audit = AuditLog(tmp_path / "actions.jsonl")
+    vault = Vault(tmp_path / "vault", audit)
+    vault.root.mkdir()
+    vault.changes = ChangeStore(tmp_path / "changes", audit)
+    vault.write("a.md", "one")
+
+    def full(data):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(vault.changes, "keep", full)
+    with pytest.raises(OSError):
+        vault.write("a.md", "two", overwrite=True)
+    with pytest.raises(OSError):
+        vault.delete("a.md")
+    assert (vault.root / "a.md").read_text() == "one"

@@ -72,7 +72,7 @@ public struct LedgerChangesView: View {
                               diff: { await toggle(change) },
                               flag: { sheet = .flag(change) },
                               undo: { await store.undo(change.id) },
-                              edit: { if let detail = await store.detail(change.id) { sheet = .edit(change, detail) } },
+                              edit: { if let detail = await store.editable(change.id) { sheet = .edit(change, detail) } },
                               correct: { sheet = .correct(change) })
                     Divider().opacity(0.4)
                 }
@@ -169,8 +169,12 @@ struct ConflictBanner: View {
             }
             .frame(maxHeight: 120)
             HStack {
-                Button("Undo Anyway") { Task { await store.confirmUndo() } }
-                Button("Cancel", role: .cancel) { store.cancelUndo() }
+                if conflict.action == .undo {
+                    Button("Undo Anyway") { Task { await store.confirmUndo() } }
+                    Button("Cancel", role: .cancel) { store.cancelUndo() }
+                } else {
+                    Button("OK") { store.cancelUndo() }  // an Edit: open it again on the file as it is now
+                }
             }
         }
         .padding(10)

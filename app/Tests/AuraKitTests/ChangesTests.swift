@@ -63,4 +63,19 @@ struct ChangesTests {
         #expect(fake.ledgerCalls.contains("correct neo Wisdom/** c-1"))
         #expect(fake.ledgerCalls.contains("changes actor=neo session= path=Wisdom/"))
     }
+
+    /// Code review, Phase 2: a conflict on Edit is never confirmed as an Undo, and Edit refuses a binary file.
+    @Test func anEditConflictIsNotAnUndoAndABinaryFileIsNotEdited() async {
+        let fake = FakeTransport()
+        fake.editConflict = true
+        fake.ledgerDetail = ChangeDetail(change: ChangeRecord(id: "c-1", ts: "", path: "img.png", kind: "created", actor: "neo"),
+                                         earlier: nil, current: nil, currentSha256: "beef")
+        let store = ChangesStore()
+        store.transport = fake
+        await store.edit("c-1", content: "mine", expectedSha256: "old")
+        #expect(store.conflict?.action == .edit)
+        await store.confirmUndo()
+        #expect(!fake.ledgerCalls.contains { $0.hasPrefix("undo") })
+        #expect(await store.editable("c-1") == nil && store.error?.contains("isn't text") == true)
+    }
 }

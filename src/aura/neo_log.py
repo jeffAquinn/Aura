@@ -70,8 +70,12 @@ class NeoLog:
                 path = self.path(session_id, created)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 if path not in self._last:
-                    rows = self._rows(path) if path.exists() else []
-                    self._last[path] = line_hash(rows[-1]) if rows else GENESIS
+                    try:
+                        rows = self._rows(path) if path.exists() else []
+                        self._last[path] = line_hash(rows[-1]) if rows else GENESIS
+                    except (OSError, EOFError, ValueError):  # cut short by a crash: keep logging, chained
+                        head = self._head(path)  # from the head; verify reports the unreadable part
+                        self._last[path] = (read_head(head) if head is not None else None) or GENESIS
                 entry["prev"] = self._last[path]
                 line = json.dumps(entry, ensure_ascii=False)
                 with gzip.open(path, "at", encoding="utf-8", compresslevel=9, newline="\n") as out:
@@ -93,9 +97,18 @@ class NeoLog:
     def verify(self) -> dict[str, Any]:
         """Proof of Integrity for every session file: how many, how many chained events, and each
         broken one (the session, and the line and reason as `check_chain` gives them)."""
+        with self._lock:  # a record landing between the rows and the head would look like a break
+            return self._verify()
+
+    def _verify(self) -> dict[str, Any]:
         files = chained = 0
         broken: list[dict[str, Any]] = []
-        for path in sorted(self.root.glob("*/*.jsonl.gz")) if self.root.is_dir() else []:
+        paths = sorted(self.root.glob("*/*.jsonl.gz")) if self.root.is_dir() else []
+        if self.heads is not None and self.heads.is_dir():
+            present = {path.name.removesuffix(".jsonl.gz") for path in paths}
+            broken += [{"session": head.stem, "line": 0, "ts": "", "why": "its log file is missing"}
+                       for head in sorted(self.heads.glob("*.head")) if head.stem not in present]
+        for path in paths:
             files += 1
             head = self._head(path)
             session = path.name.removesuffix(".jsonl.gz")
