@@ -155,9 +155,11 @@ public final class WhisperInputController {
     @ObservationIgnored private let engine: WhisperStreamingEngine
     @ObservationIgnored private let capture: any WhisperInputCapturing
     @ObservationIgnored private let requestPermission: @Sendable () async -> Bool
+    @ObservationIgnored private let livePublishIntervalNanoseconds: UInt64
     @ObservationIgnored private var sampleContinuation: AsyncStream<Void>.Continuation?
     @ObservationIgnored private var pendingSamples: [Float] = []
     @ObservationIgnored private var sessionTask: Task<Void, Never>?
+    @ObservationIgnored private var livePublishTask: Task<Void, Never>?
     @ObservationIgnored private var baseText = ""
     @ObservationIgnored private var inputDeviceID: UInt32?
     @ObservationIgnored private var receivedAudioSignal = false
@@ -168,14 +170,17 @@ public final class WhisperInputController {
         self.engine = engine
         self.capture = WhisperMicrophoneCapture()
         self.requestPermission = Self.requestMicrophonePermission
+        self.livePublishIntervalNanoseconds = 3_000_000_000
     }
 
     init(engine: WhisperStreamingEngine,
          capture: any WhisperInputCapturing,
-         requestPermission: @escaping @Sendable () async -> Bool) {
+         requestPermission: @escaping @Sendable () async -> Bool,
+         livePublishIntervalNanoseconds: UInt64 = 3_000_000_000) {
         self.engine = engine
         self.capture = capture
         self.requestPermission = requestPermission
+        self.livePublishIntervalNanoseconds = livePublishIntervalNanoseconds
     }
 
     public func setInputDevice(_ deviceID: UInt32?) {
@@ -234,6 +239,8 @@ public final class WhisperInputController {
         if state == .starting {
             sessionTask?.cancel()
             sessionTask = nil
+            livePublishTask?.cancel()
+            livePublishTask = nil
             capture.stop()
             sampleContinuation?.finish()
             sampleContinuation = nil
@@ -243,6 +250,8 @@ public final class WhisperInputController {
         }
         guard state == .recording else { return }
         state = .stopping
+        livePublishTask?.cancel()
+        livePublishTask = nil
         capture.stop()
         sampleContinuation?.finish()
         sampleContinuation = nil
@@ -251,6 +260,8 @@ public final class WhisperInputController {
     public func cancel() {
         sessionTask?.cancel()
         sessionTask = nil
+        livePublishTask?.cancel()
+        livePublishTask = nil
         sampleContinuation?.finish()
         sampleContinuation = nil
         pendingSamples.removeAll(keepingCapacity: false)
@@ -265,6 +276,8 @@ public final class WhisperInputController {
     private func runSession() async {
         defer {
             capture.stop()
+            livePublishTask?.cancel()
+            livePublishTask = nil
             sampleContinuation = nil
             pendingSamples.removeAll(keepingCapacity: false)
             sessionTask = nil
@@ -303,6 +316,7 @@ public final class WhisperInputController {
                 }
             }
             state = .recording
+            startLivePublishTimer()
 
             for await _ in stream {
                 guard !Task.isCancelled else { return }
@@ -344,6 +358,28 @@ public final class WhisperInputController {
             onCommand?(command)
         } else {
             onUpdate?(composedText(snapshot.text))
+        }
+    }
+
+    /// Republishes the latest non-final transcript on a predictable cadence while the
+    /// microphone remains active. This keeps a completed Whisper preview visible even when
+    /// the next native inference callback is slower than the user's speech. It never finalizes
+    /// the engine or interprets commands; Stop remains the only finalization boundary.
+    private func startLivePublishTimer() {
+        livePublishTask?.cancel()
+        let interval = livePublishIntervalNanoseconds
+        livePublishTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(nanoseconds: interval)
+                } catch {
+                    return
+                }
+                guard let self, self.state == .recording else { return }
+                let spoken = self.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !spoken.isEmpty else { continue }
+                self.onUpdate?(self.composedText(spoken))
+            }
         }
     }
 

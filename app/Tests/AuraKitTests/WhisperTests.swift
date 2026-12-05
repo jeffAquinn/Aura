@@ -207,6 +207,40 @@ struct WhisperTests {
         #expect(commands.isEmpty)
     }
 
+    @Test @MainActor func inputControllerRepublishesLiveDraftWithoutStopping() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aura-live-publish-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = directory.appendingPathComponent("ggml-medium.bin")
+        try Data("model".utf8).write(to: model)
+
+        let engine = WhisperStreamingEngine(
+            configuration: WhisperConfiguration(modelURL: model, executableURL: URL(fileURLWithPath: "/bin/echo")),
+            binding: StubStreamingBinding(partialText: "live transcript", finalText: "final transcript")
+        )
+        let capture = StubInputCapture()
+        let controller = WhisperInputController(
+            engine: engine,
+            capture: capture,
+            requestPermission: { true },
+            livePublishIntervalNanoseconds: 50_000_000
+        )
+        var updates: [String] = []
+
+        controller.start(baseText: "Existing draft", onUpdate: { updates.append($0) }, onCommand: { _ in })
+        await waitForInputController { controller.state == .recording && capture.started }
+        capture.emit([0.1])
+        await waitForInputController { updates.last == "Existing draft live transcript" }
+        let updatesBeforeTimer = updates.count
+
+        await waitForInputController { updates.count > updatesBeforeTimer }
+        #expect(controller.state == .recording)
+        #expect(updates.last == "Existing draft live transcript")
+
+        controller.cancel()
+        #expect(controller.state == .idle)
+    }
+
     @Test @MainActor func inputControllerPassesTheSelectedRuntimeDeviceToCapture() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aura-routed-input-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
