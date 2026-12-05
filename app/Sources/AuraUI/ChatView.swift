@@ -95,11 +95,16 @@ public struct ChatView: View {
             Group {
                 if store.items.isEmpty, store.phase == .idle {
                     WelcomeView(avatar: displayedAvatar, name: store.persona.name,
-                                starting: store.connection == .starting).transition(.opacity)
+                                starting: store.connection == .starting,
+                                neoProtocol: store.holSessionActive).transition(.opacity)
                 } else {
                     TranscriptView(store: store, avatar: displayedAvatar).transition(.opacity)
                 }
             }
+            // This is the flexible content lane. It must absorb the space left after the
+            // header, Neo cards, and composer are measured; otherwise the Neo reviewer inset
+            // can become part of the panel's fitting height and push the composer off-screen.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .animation(.smooth(duration: 0.3), value: store.items.isEmpty)
             if let plan = store.activePlan {
                 PlanProgressLine(plan: plan, store: store).transition(.opacity)
@@ -111,7 +116,6 @@ public struct ChatView: View {
                 BlueprintCard(store: store, pending: pending).transition(.opacity)
             }
         }
-        .frame(minWidth: 360, minHeight: 440)
         // Keep the transcript's scrollable region above the Neo handoff/reviewer controls and
         // composer. Without a safe-area inset, the last message can continue behind the bottom
         // card when the Neo Protocol is active.
@@ -123,6 +127,11 @@ public struct ChatView: View {
                 InputBar(store: store, speechInput: speechInput)
             }
         }
+        // Constrain the complete panel content, including the bottom inset, to the window's
+        // existing bounds. The panel is resizable, but a state change must never make its
+        // intrinsic content height replace the user's carefully chosen window geometry.
+        .frame(minWidth: 360, maxWidth: .infinity, minHeight: 440, maxHeight: .infinity,
+               alignment: .top)
         // Theme selection owns the ChatView surface in every state, including the empty/welcome
         // state. Clean Glass stays native, Aura Starfield uses the bundled image, and My Background
         // is the only theme that reads the user's imported background path.
@@ -730,8 +739,17 @@ struct WelcomeView: View {
     let avatar: Image?
     var name = "Aura"
     var starting = false
+    var neoProtocol = false
     @State private var breathe = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func subtitle(starting: Bool, neoProtocol: Bool) -> String {
+        if starting { return "Starting Aura Server and your model." }
+        if neoProtocol {
+            return "Bring research from the web into your project for any creative process. Trinity and Neo help you plan, build, review, and refine it through an approved workflow."
+        }
+        return "Ask me anything, search the web, run some Python,\nor have me work in your vault."
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -742,7 +760,7 @@ struct WelcomeView: View {
             Text(starting ? "Getting \(name) ready…" : "Hi, I'm \(name).")
                 .font(.title3.weight(.semibold))
                 .contentTransition(.opacity)
-            Text(starting ? "Starting Aura Server and your model." : "Ask me anything, search the web, run some Python,\nor have me work in your vault.")
+            Text(Self.subtitle(starting: starting, neoProtocol: neoProtocol))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -759,7 +777,7 @@ struct WelcomeView: View {
                 .opacity(starting ? 0 : 1)
             Spacer(minLength: 8)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(20)
         .animation(.smooth(duration: 0.4), value: starting)
         .onChange(of: starting, initial: true) { _, isStarting in

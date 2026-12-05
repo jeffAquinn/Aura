@@ -193,6 +193,13 @@ struct SnapshotTests {
         #expect(size.width == 840 && size.height > 500)
     }
 
+    @Test func trinityWelcomeExplainsTheNeoProtocol() {
+        let subtitle = WelcomeView.subtitle(starting: false, neoProtocol: true)
+        #expect(subtitle.contains("web") && subtitle.contains("project"))
+        #expect(subtitle.contains("Trinity") && subtitle.contains("Neo"))
+        #expect(WelcomeView.subtitle(starting: true, neoProtocol: true) == "Starting Aura Server and your model.")
+    }
+
     @Test func neoAgentProjectionRemainsAvailableOutsideTheMainChatView() throws {
         let agents = NeoAgentID.allCases.map { agent in
             NeoAgentStatus(name: agent.rawValue, domain: "test", personality: "role", safety: "safe",
