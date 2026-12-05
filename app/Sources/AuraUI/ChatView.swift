@@ -809,11 +809,11 @@ struct WelcomeView: View {
         if neoProtocol {
             return "Bring research from the web into your project for any creative process. Trinity and Neo help you plan, build, review, and refine it through an approved workflow."
         }
-        return "Ask me anything, search the web, run some Python,\nor have me work in your vault."
+        return "Bring your imagination to life. A framework for turning complex ideas into reality."
     }
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 14) {
             Spacer(minLength: 8)
             AvatarView(image: avatar, size: 84, pulsing: starting && !reduceMotion)
                 .scaleEffect(breathe ? 1.04 : 1)
@@ -821,20 +821,45 @@ struct WelcomeView: View {
             Text(starting ? "Getting \(name) ready…" : "Hi, I'm \(name).")
                 .font(.title3.weight(.semibold))
                 .contentTransition(.opacity)
-            Text(Self.subtitle(starting: starting, neoProtocol: neoProtocol))
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            if !starting && !neoProtocol {
+                VStack(spacing: 3) {
+                    Text("Bring your imagination to life")
+                        .font(.callout.weight(.bold))
+                        .foregroundStyle(MatrixTerminalTheme.green)
+                    Text("A framework for turning complex ideas into reality.")
+                        .font(.callout)
+                        .foregroundStyle(MatrixTerminalTheme.whiteGreen)
+                }
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: 360)
+                .opacity(0.6)
                 .contentTransition(.opacity)
-            Text("HOL Terminal · approved sessions · Neo agent activity")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .contentTransition(.opacity)
+            } else {
+                Text(Self.subtitle(starting: starting, neoProtocol: neoProtocol))
+                    .font(.callout)
+                    .foregroundStyle(MatrixTerminalTheme.whiteGreen)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+                    .opacity(0.6)
+                    .contentTransition(.opacity)
+            }
+            VStack(spacing: 5) {
+                Text("Human-Out-of-the-Loop")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(MatrixTerminalTheme.green)
+                Text("A self-governing ecosystem where multi-agent teams navigate complex logic and sustained execution.")
+                Text("Designed to reduce the friction of building software.")
+            }
+            .font(.caption)
+            .foregroundStyle(MatrixTerminalTheme.whiteGreen)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 360)
+            .opacity(0.6)
+            .contentTransition(.opacity)
             Text("⌥Space shows or hides this panel")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
-                .padding(.top, 4)
+                .padding(.top, 2)
                 .opacity(starting ? 0 : 1)
             Spacer(minLength: 8)
         }
