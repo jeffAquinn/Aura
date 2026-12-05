@@ -114,6 +114,10 @@ public protocol AuraTransport: ComputerChannel {
     func updateModelSettings(_ choice: ModelChoice, _ values: [String: JSONValue]) async throws -> ModelSettingsInfo
     /// Free the Mac's memory: unload every local model (POST /v1/models/unload). Returns their names.
     func unloadModels() async throws -> [String]
+    /// The local models' disk caches and their total (GET /v1/disk-caches).
+    func diskCaches() async throws -> DiskCaches
+    /// Clear the chosen disk caches (POST /v1/disk-caches/clear): cached files only, never a model.
+    func clearDiskCaches(_ ids: [String]) async throws -> DiskCaches
     /// Use model advice "for this task" (scope "task") or from now on for Chat ("role"): POST /v1/advice.
     func useAdvice(id: String, scope: String) async throws
     /// The saved chats (vault Chats/), newest first, and which is open.
@@ -274,6 +278,8 @@ extension AuraTransport {
     public func archiveChat(_ id: String, archived: Bool) async throws -> SavedChats { throw AuraClientError.badResponse }
     public func deleteChat(_ id: String) async throws -> ConversationInfo { throw AuraClientError.badResponse }
     public func unloadModels() async throws -> [String] { [] }
+    public func diskCaches() async throws -> DiskCaches { throw AuraClientError.badResponse }
+    public func clearDiskCaches(_ ids: [String]) async throws -> DiskCaches { throw AuraClientError.badResponse }
     public func useAdvice(id: String, scope: String) async throws { throw AuraClientError.badResponse }
     public func retryBuild(_ id: String) async throws -> BuildInfo { throw AuraClientError.badResponse }
     public func dismissRecovery(_ id: String) async throws {}
@@ -445,6 +451,15 @@ public final class AuraClient: AuraTransport {
     public func unloadModels() async throws -> [String] {
         struct Unloaded: Decodable { let unloaded: [String] }
         return try JSONDecoder().decode(Unloaded.self, from: await send(request("/v1/models/unload", body: [String: String]()))).unloaded
+    }
+
+    public func diskCaches() async throws -> DiskCaches {
+        try Self.decoder.decode(DiskCaches.self, from: await send(request("/v1/disk-caches")))
+    }
+
+    public func clearDiskCaches(_ ids: [String]) async throws -> DiskCaches {
+        struct Body: Encodable { let ids: [String] }
+        return try Self.decoder.decode(DiskCaches.self, from: await send(request("/v1/disk-caches/clear", body: Body(ids: ids))))
     }
 
     public func updateModelSettings(_ choice: ModelChoice, _ values: [String: JSONValue]) async throws -> ModelSettingsInfo {

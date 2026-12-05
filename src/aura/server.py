@@ -41,7 +41,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
-from aura import changes
+from aura import changes, disk_caches
 from aura.audit import acting_as
 from aura.brain import (CHAT_INPUT_TRANSPORT_MAX_CHARS, ApprovalNeeded, Aura, Event, InputLimitError,
                         StaleApproval, Status, build_model)
@@ -985,6 +985,10 @@ class CorrectionUpdateIn(BaseModel):
     fence: str | None = Field(None, max_length=300)
     clear_fence: bool = False
     retired: bool | None = None
+
+
+class DiskCachesIn(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=10)
 
 
 class FlagIn(BaseModel):
@@ -2262,6 +2266,24 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                                       provider=getattr(local, "provider", None) or "local",
                                       reason="the user freed memory")
         return JSONResponse({"unloaded": unloaded})
+
+    # ── The models' disk caches (2026-12-04): the chat header's disk icon. Reading is open to the app;
+    # clearing is the user's (a POST, so the Guard refuses Neo's header). Models are never removed. ──
+
+    def disk_cache_view() -> dict:
+        caches = disk_caches.measure(aura.settings)
+        return {"caches": caches, "total": sum(c["bytes"] for c in caches)}
+
+    @app.get("/v1/disk-caches")
+    def disk_caches_list() -> dict:
+        return disk_cache_view()
+
+    @app.post("/v1/disk-caches/clear")
+    def disk_caches_clear(body: DiskCachesIn) -> dict:
+        freed = disk_caches.clear(aura.settings, body.ids)
+        for cache, size in freed.items():
+            aura.toolbox.audit.record("disk_cache_cleared", cache=cache, bytes=size)
+        return {**disk_cache_view(), "freed": sum(freed.values()), "cleared": freed}
 
     @app.post("/v1/models/pull")
     def pull_local_model(body: LocalModelPullIn) -> Response:

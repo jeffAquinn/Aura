@@ -17,6 +17,7 @@ MLX_SERVER = next((p for p in ("/opt/homebrew/bin/mlx_lm.server", "/usr/local/bi
 OMLX_CLI = next((p for p in ("/opt/homebrew/bin/omlx", "/usr/local/bin/omlx", "~/.omlx/bin/omlx")
                  if Path(p).expanduser().is_file()), "/opt/homebrew/bin/omlx")
 
+HUGGINGFACE_DIR = Path("~/.cache/huggingface").expanduser()
 
 @dataclass(frozen=True)
 class Settings:
@@ -36,6 +37,10 @@ class Settings:
     omlx_cli: str = OMLX_CLI
     omlx_models_dir: Path = Path("~/.omlx/models").expanduser()
     omlx_cache_dir: Path = Path("~/.omlx/cache").expanduser()
+    # oMLX's own default is 100 GB of prompt cache on disk (2026-12-04: it reached 103 GB).
+    omlx_cache_max_size: str = "20GB"
+    # Hugging Face's folder (HF_HOME): models in hub/ are kept; only its download cache is cleared.
+    huggingface_dir: Path = HUGGINGFACE_DIR  # or HF_HOME (from_env)
     # Keep oMLX guarded while allowing large MLX models to fit on the target 24 GB Mac.
     # Override with AURA_OMLX_MEMORY_GUARD=balanced or safe when other apps need more headroom.
     omlx_memory_guard: str = "aggressive"
@@ -96,6 +101,8 @@ class Settings:
             omlx_cli=env("AURA_OMLX_CLI", d.omlx_cli),
             omlx_models_dir=Path(env("AURA_OMLX_MODELS_DIR", str(d.omlx_models_dir))).expanduser(),
             omlx_cache_dir=Path(env("AURA_OMLX_CACHE_DIR", str(d.omlx_cache_dir))).expanduser(),
+            omlx_cache_max_size=env("AURA_OMLX_CACHE_MAX_SIZE", d.omlx_cache_max_size).strip() or d.omlx_cache_max_size,
+            huggingface_dir=Path(env("AURA_HUGGINGFACE_DIR", os.environ.get("HF_HOME") or str(d.huggingface_dir))).expanduser(),
             omlx_memory_guard=env("AURA_OMLX_MEMORY_GUARD", d.omlx_memory_guard).strip().lower() or d.omlx_memory_guard,
             omlx_context_tokens=int(env("AURA_OMLX_CONTEXT_TOKENS", d.omlx_context_tokens)),
             omlx_max_reply_tokens=int(env("AURA_OMLX_MAX_REPLY_TOKENS", d.omlx_max_reply_tokens)),

@@ -278,6 +278,7 @@ struct HeaderView: View {
             .help("Unload the models in memory to free it. Nothing else changes; the next message loads its model again.")
             .disabled(store.transport == nil || !store.canSend || store.isUnloading)
             .accessibilityLabel("Unload models from memory")
+            DiskCacheMenu(store: store)
             Button {
                 if speaking { store.speech?.stop() }
                 Task { await store.updateVoice(VoicePatch(speak: !store.voice.speak)) }
@@ -337,6 +338,52 @@ struct HeaderIcon: View {
     }
 }
 
+/// The models' disk caches (2026-12-04): hovering shows how much space they take; the menu clears the
+/// ones the user picks. Models are never removed, and nothing is compressed (the runtimes read these
+/// files as they are; oMLX's limit keeps its cache small).
+struct DiskCacheMenu: View {
+    let store: ChatStore
+
+    var body: some View {
+        let caches = store.diskCaches
+        Menu {
+            Text("Model disk caches: \(DiskCaches.size(caches.total))")
+            ForEach(caches.caches) { cache in
+                Button("Clear \(cache.label) (\(DiskCaches.size(cache.bytes)))") {
+                    Task { await store.clearDiskCaches([cache.id]) }
+                }
+                .disabled(cache.bytes == 0)
+                .help(cache.detail)
+            }
+            if caches.caches.count > 1 {
+                Divider()
+                Button("Clear All (\(DiskCaches.size(caches.total)))") {
+                    Task { await store.clearDiskCaches(caches.caches.map(\.id)) }
+                }
+                .disabled(caches.total == 0)
+            }
+            Divider()
+            Text("Your models are never removed.")
+            if let limit = caches.caches.first(where: { $0.id == "omlx" })?.limit {
+                Text("oMLX keeps its cache under \(limit).")
+            }
+            Text("Compression isn't offered: the models read these files as they are.")
+        } label: {
+            HeaderIcon(symbol: "internaldrive")
+                .symbolEffect(.pulse, isActive: store.isClearingCaches)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Model disk cache: \(DiskCaches.size(caches.total))")
+        .onHover { inside in if inside { Task { await store.refreshDiskCaches() } } }
+        .task { await store.refreshDiskCaches() }
+        .disabled(store.transport == nil || store.isClearingCaches)
+        .accessibilityLabel("Model disk caches, \(DiskCaches.size(caches.total))")
+    }
+}
+
 /// The new-chat menu, as in Claude: New Chat, then the recent chats saved in the vault's Chats
 /// folder (title and when it was last used; the open one is ticked). Choosing one opens it, and
 /// the next message carries on from it.
@@ -390,13 +437,20 @@ struct ChatsMenu: View {
 
     @ViewBuilder
     private func chatActions(_ chat: SavedChat, current: String, archived: Bool) -> some View {
-        Menu {
-            Button {
-                Task { await store.openChat(chat.id) }
-            } label: {
-                Label("Open Chat", systemImage: "arrow.turn.down.left")
+        Button {
+            Task { await store.openChat(chat.id) }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: chat.id == current ? "checkmark.circle.fill" : (archived ? "archivebox" : "bubble.left"))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(chat.title).lineLimit(1)
+                    Text(chat.when).font(.caption2).foregroundStyle(.secondary)
+                }
             }
-            .disabled(store.isBusy || chat.id == current)
+        }
+        .disabled(store.isBusy || chat.id == current)
+        .help(chat.id == current ? "This chat is already open" : "Open this chat")
+        .contextMenu {
             Button {
                 Task { await store.archiveChat(chat.id, archived: !archived) }
             } label: {
@@ -409,14 +463,6 @@ struct ChatsMenu: View {
                 Task { await store.deleteChat(chat.id) }
             }
             .disabled(store.isBusy)
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: chat.id == current ? "checkmark.circle.fill" : (archived ? "archivebox" : "bubble.left"))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(chat.title).lineLimit(1)
-                    Text(chat.when).font(.caption2).foregroundStyle(.secondary)
-                }
-            }
         }
     }
 }

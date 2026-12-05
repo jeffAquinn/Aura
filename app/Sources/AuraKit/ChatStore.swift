@@ -958,6 +958,32 @@ public final class ChatStore {
     /// The header's memory button is at work (one unload at a time).
     public private(set) var isUnloading = false
 
+    /// The local models' disk caches, for the header's disk button (measured when it is hovered or opened).
+    public private(set) var diskCaches = DiskCaches(caches: [], total: 0)
+    public private(set) var isClearingCaches = false
+
+    public func refreshDiskCaches() async {
+        if let found = try? await transport?.diskCaches() { diskCaches = found }
+    }
+
+    /// Clear the chosen caches and say in the chat how much was freed. Models are never removed.
+    public func clearDiskCaches(_ ids: [String]) async {
+        guard let transport, !isClearingCaches, !ids.isEmpty else { return }
+        isClearingCaches = true
+        defer { isClearingCaches = false }
+        let names = diskCaches.caches.filter { ids.contains($0.id) }.map(\.label)
+        do {
+            let after = try await transport.clearDiskCaches(ids)
+            diskCaches = after
+            let what = names.isEmpty ? "the disk cache" : names.joined(separator: " and ")
+            items.append(Item(role: .status, text: "Cleared \(what): freed \(DiskCaches.size(after.freed ?? 0)). Your models stay."))
+        } catch let AuraClientError.http(_, message) {
+            items.append(Item(role: .error, text: message))
+        } catch {
+            items.append(Item(role: .error, text: FriendlyMessage.describe(error)))
+        }
+    }
+
     /// Free the Mac's memory: unload every local model, and say which in the chat. Nothing else
     /// changes; the next message loads its model again.
     public func unloadModels() async {

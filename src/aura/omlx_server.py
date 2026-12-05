@@ -243,7 +243,8 @@ class OmlxServer:
             [self.binary, "serve", "--model-dir", str(self.models_dir), "--host", self.host,
              "--port", str(self.port), "--headless", "--memory-guard", memory_guard,
              "--max-concurrent-requests", "1", "--hot-cache-max-size", "0",
-             "--initial-cache-blocks", "256", "--paged-ssd-cache-dir", str(self.cache_dir)],
+             "--initial-cache-blocks", "256", "--paged-ssd-cache-dir", str(self.cache_dir),
+             "--paged-ssd-cache-max-size", str(getattr(self.settings, "omlx_cache_max_size", "20GB"))],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         self._owned, self.model, self._ready = True, model, False
