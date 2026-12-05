@@ -193,3 +193,21 @@ def test_edit_never_replaces_a_binary_file_with_text(app):
     reply = client.post(f"/v1/changes/{changed['id']}/edit", json={"content": "", "expected_sha256": shown["current_sha256"]},
                         headers=USER)
     assert reply.status_code == 400 and (vault.root / "img.png").read_bytes() == b"\x89PNG\x00\x01"
+
+
+def test_an_undo_commit_takes_a_file_named_star_as_itself(tmp_path):
+    """Security review, Phase 2: git reads a path as a pattern unless told otherwise; an Undo of a file
+    named '*' commits that file alone, never the project's other pending changes."""
+    from aura.audit import AuditLog
+
+    project = tmp_path / "Aura"
+    project.mkdir()
+    (project / "keep.md").write_text("v1\n")
+    repo = VaultRepo(project, AuditLog(tmp_path / "actions.jsonl"))
+    assert repo.ensure()
+    (project / "keep.md").write_text("pending, not the user's undo\n")
+    (project / "*").write_text("undone\n")
+    assert repo.commit("user: undo c-1 (Aura/*)", ["*"])
+    committed = subprocess.run(["git", "-C", str(project), "show", "--name-only", "--format=", "HEAD"],
+                               capture_output=True, text=True, check=True).stdout.split()
+    assert committed == ["*"]

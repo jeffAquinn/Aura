@@ -36,6 +36,11 @@ def github_name(url: str) -> str | None:
     return f"{match.group(1)}/{match.group(2)}".lower() if match else None
 
 
+def literal(paths: list[str]) -> list[str]:
+    """Pathspecs git reads as names, not patterns (`*`, `?`, `[` and `:` are taken as they are)."""
+    return [":(literal)" + path for path in paths]
+
+
 class VaultRepo:
     def __init__(self, root: Path, audit: AuditLog):
         self.root = root
@@ -83,11 +88,12 @@ class VaultRepo:
             return None
         try:
             if paths is not None:  # only what exists now or was tracked (a delete); others weren't applied
-                tracked = set(self._run("ls-files", "--", *paths).stdout.splitlines()) if paths else set()
+                # Literal pathspecs: a file named '*' is that file, never every file (security review).
+                tracked = set(self._run("ls-files", "--", *literal(paths)).stdout.splitlines()) if paths else set()
                 paths = [path for path in paths if (self.root / path).exists() or path in tracked]
                 if not paths:
                     return None
-            self._run("add", "-A", "--", *(paths or ["."])).check_returncode()
+            self._run("add", "-A", "--", *(literal(paths) if paths else ["."])).check_returncode()
             if self._run("diff", "--cached", "--quiet").returncode == 0:
                 return None  # nothing changed
             self._run("commit", "-q", "-m", message).check_returncode()
