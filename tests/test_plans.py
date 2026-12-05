@@ -16,9 +16,9 @@ def step(does="Do it", tool="think", done_when="it's done", **extra):
     return {"does": does, "tool": tool, "done_when": done_when, **extra}
 
 
-def reasons(goal, steps, available=TOOLS):
+def reasons(goal, steps, available=TOOLS, criteria=None):
     with pytest.raises(PlanError) as caught:
-        make(goal, steps, available)
+        make(goal, steps, available, criteria=criteria)
     return caught.value.reasons
 
 
@@ -408,3 +408,114 @@ def test_a_retry_clears_the_last_check():
     assert plan.steps["s1"].status == "failed"
     plan.retry("s1", Ruling("s1", "write again", "missing", "time"))
     assert plan.steps["s1"].check_status == "" and plan.steps["s1"].check_why == ""
+
+
+# ── The Creative Process, T10: the goal's criteria (D12) ───────────────────────────────────────
+
+
+def test_criteria_are_validated_with_the_plan():
+    from aura.path_checks import CheckResult  # noqa: F401  (the results Plan.finish takes)
+
+    plan = make("Note", [step("Save", tool="write_file")], TOOLS,
+                criteria=[{"kind": "file_exists", "path": "Knowledge/n.md"}])
+    assert plan.criteria == [{"kind": "file_exists", "path": "Knowledge/n.md"}]
+    got = reasons("Note", [step("Save", tool="write_file")], criteria=[{"kind": "tool_ok"}] + [{"kind": "file_exists", "path": f"{i}.md"} for i in range(6)])
+    assert any("criteria" in r and "tool_ok" in r for r in got) and any("at most 5" in r for r in got)
+    assert make("Note", [step()], TOOLS).criteria == []  # a plan without criteria: nothing to gate
+
+
+def criteria_plan():
+    from aura.path_checks import CheckResult
+
+    plan = make("Note", [step("Save", tool="write_file"), step("Edit", tool="write_file", after=[1])], TOOLS,
+                criteria=[{"kind": "contains", "path": "n.md", "text": "moon"}, {"kind": "judged"}])
+    return plan, CheckResult
+
+
+def test_criteria_results_and_progress_are_recorded_after_each_step():
+    plan, R = criteria_plan()
+    plan.start("s1")
+    plan.finish("s1", "done", "saved", evidence="c1", criteria=[R("passed"), R("unproven", "judged")])
+    assert [r["status"] for r in plan.criteria_results] == ["passed", "unproven"] and plan.progress == [1]
+
+
+def test_criteria_check_a_step_that_undoes_progress_fails():
+    plan, R = criteria_plan()
+    plan.start("s1")
+    plan.finish("s1", "done", "saved", evidence="c1", criteria=[R("passed"), R("unproven")])
+    plan.start("s2")
+    plan.finish("s2", "done", "edited", evidence="c2", criteria=[R("failed", "n.md doesn't contain “moon”"), R("unproven")])
+    s2 = plan.steps["s2"]
+    assert s2.status == "failed" and "passed before this step" in s2.summary and "moon" in s2.summary
+    assert plan.progress == [1]  # the baseline stays (code-review fix)
+
+
+def test_criteria_gate_completion_when_every_step_is_done():
+    plan, R = criteria_plan()
+    for sid, call_id in (("s1", "c1"), ("s2", "c2")):
+        plan.start(sid)
+        plan.finish(sid, "done", "ok", evidence=call_id, criteria=[R("failed", "no moon"), R("unproven")])
+    assert all(s.status == "done" for s in plan.steps.values())
+    assert plan.ended and not plan.complete and plan.goal_unmet == ["n.md contains “moon”: no moon"]
+
+
+def test_criteria_old_plans_read_back_without_criteria():
+    from aura.plans import Plan
+
+    data = make("Old", [step()], TOOLS).to_dict()
+    for key in ("criteria", "criteria_results", "progress"):
+        data.pop(key)
+    old = Plan.from_dict(data)
+    assert old.criteria == [] and old.progress == []
+
+
+def test_criteria_are_in_the_markdown_copy():
+    from aura.plans import render
+
+    plan, R = criteria_plan()
+    plan.start("s1")
+    plan.finish("s1", "done", "saved", evidence="c1", criteria=[R("passed"), R("unproven", "judged")])
+    text = render(plan)
+    assert "## Goal criteria" in text and "n.md contains “moon”: passed" in text and "1 of 2 pass" in text
+
+
+def test_criteria_unproven_is_never_complete():
+    plan, R = criteria_plan()
+    for sid, call_id in (("s1", "c1"), ("s2", "c2")):
+        plan.start(sid)
+        plan.finish(sid, "done", "ok", evidence=call_id, criteria=[R("passed"), R("unproven", "judged")])
+    assert plan.steps_done and not plan.complete and plan.ended
+    assert plan.state == "goal_unproven" and plan.goal_unproven == ["judged (unproven): judged"]
+
+
+def test_criteria_regression_keeps_its_baseline_so_a_retry_cant_slip_through():
+    plan, R = criteria_plan()
+    plan.start("s1")
+    plan.finish("s1", "done", "saved", evidence="c1", criteria=[R("passed"), R("unproven")])
+    plan.start("s2")
+    plan.finish("s2", "done", "edited", evidence="c2", criteria=[R("failed", "gone"), R("unproven")])
+    assert plan.criteria_results[0]["status"] == "passed" and plan.progress == [1]
+    plan.retry("s2", Ruling("s2", "same again", "x", "y"))
+    plan.start("s2")
+    plan.finish("s2", "done", "edited", evidence="c3", criteria=[R("failed", "gone"), R("unproven")])
+    assert plan.steps["s2"].status == "failed"
+
+
+def test_criteria_duplicates_count_once():
+    plan = make("Note", [step()], TOOLS, criteria=[{"kind": "file_exists", "path": "a.md"}] * 6)
+    assert plan.criteria == [{"kind": "file_exists", "path": "a.md"}]
+
+
+def test_criteria_plan_ended_records_its_state(store):
+    from aura.path_checks import CheckResult
+
+    plans, _, log = store
+    plan = plans.create(make("Note", [step("Save", tool="write_file")], TOOLS,
+                             criteria=[{"kind": "file_exists", "path": "a.md"}]))
+
+    def finish(p):
+        p.start("s1")
+        p.finish("s1", "done", "ok", evidence="c1", criteria=[CheckResult("failed", "missing")])
+    plans.change(plan.id, finish)
+    ended = [json.loads(line) for line in log.read_text().splitlines() if '"plan_ended"' in line]
+    assert ended[-1]["state"] == "goal_unmet" and ended[-1]["criteria_passed"] == 0

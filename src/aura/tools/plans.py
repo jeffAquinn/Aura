@@ -64,22 +64,24 @@ class StepIn(BaseModel):
     after: list[int | str] = Field(default_factory=list, description="the steps it needs, by number, e.g. [1, 2]")
 
 
-def checked(goal: Any, steps: Any, available: Iterable[str]) -> Plan:
+def checked(goal: Any, steps: Any, available: Iterable[str], criteria: Any = None) -> Plan:
     """The plan, checked (PlanError with every reason)."""
-    return make(goal, steps, available)
+    return make(goal, steps, available, criteria=criteria)
 
 
-def card(goal: Any, steps: Any, available: Iterable[str], running: Plan | None) -> str:
+def card(goal: Any, steps: Any, available: Iterable[str], running: Plan | None, criteria: Any = None) -> str:
     """The plan card's text (shown only for a plan that passed its checks; on resume it is built again,
     and a plan that no longer passes says so rather than raising)."""
     try:
-        plan = checked(goal, steps, available)
+        plan = checked(goal, steps, available, criteria)
     except PlanError as e:
         return "This plan no longer passes its checks: " + "; ".join(e.reasons)
     lines = [f"Start this plan? {plan.goal}", ""]
     for s in plan.steps.values():
         waits = f" (after {', '.join(s.after)})" if s.after else ""
         lines.append(f"{s.id}. {s.does} [{s.tool}]{waits}. Done when: {s.done_when}")
+    if plan.criteria:
+        lines += ["", "Goal reached when: " + "; ".join(path_checks.describe(c) for c in plan.criteria)]
     lines += ["", ("Approving starts the plan. It doesn't approve its actions: every step that writes, runs "
                    "code, searches the web, hands work to the Developer or sends a message still asks you "
                    "first, and once this conversation holds your private data, anything else that leaves "
@@ -89,17 +91,19 @@ def card(goal: Any, steps: Any, available: Iterable[str], running: Plan | None) 
     return "\n".join(lines)
 
 
-def preview(goal: Any, steps: Any, available: Iterable[str], running: Plan | None) -> dict[str, Any] | None:
+def preview(goal: Any, steps: Any, available: Iterable[str], running: Plan | None,
+            criteria: Any = None) -> dict[str, Any] | None:
     """The plan card's content for the app (T5): the checked plan with its real step IDs, and the plan
     it replaces. None for a plan that doesn't pass its checks (it gets no card)."""
     try:
-        plan = checked(goal, steps, available)
+        plan = checked(goal, steps, available, criteria)
     except PlanError:
         return None
     return {"goal": plan.goal,
             "steps": [{"id": s.id, "does": s.does, "tool": s.tool, "after": list(s.after), "done_when": s.done_when,
                        "check": s.check, "check_line": path_checks.describe(s.check)}
                       for s in plan.steps.values()],
+            "criteria": [{"check": c, "line": path_checks.describe(c)} for c in plan.criteria],
             "replaces": {"id": running.id, "goal": running.goal} if running is not None else None}
 
 
@@ -110,9 +114,9 @@ def summary(plan: Plan) -> dict[str, Any]:
             "steps": [{"id": s.id, "does": s.does, "status": s.status} for s in plan.steps.values()]}
 
 
-def is_valid(goal: Any, steps: Any, available: Iterable[str]) -> bool:
+def is_valid(goal: Any, steps: Any, available: Iterable[str], criteria: Any = None) -> bool:
     try:
-        checked(goal, steps, available)
+        checked(goal, steps, available, criteria)
     except PlanError:
         return False
     return True
@@ -168,10 +172,18 @@ def progress(plan: Plan) -> str:
         waits = f", after {', '.join(s.after)}" if s.after else ""
         lines.append(f"- {s.id} [{s.status}] {s.does} ({s.tool}{waits}){result}")
     lines += [f"- {r.line()}" for r in plan.rulings]
+    if plan.criteria_line:
+        lines.append(plan.criteria_line + ".")
     if plan.stopped:
         lines.append("The user stopped this plan. Don't continue it.")
     elif plan.complete:
         lines.append("Every step is done. Tell the user what the plan produced, citing each step's result.")
+    elif plan.state == "goal_unmet":
+        lines.append("Every step is done, but the goal isn't reached: " + "; ".join(plan.goal_unmet)
+                     + ". Tell the user which criteria fail and why, and ask how they want to proceed.")
+    elif plan.state == "goal_unproven":
+        lines.append("Every step is done, but code couldn't prove the goal: " + "; ".join(plan.goal_unproven)
+                     + ". Tell the user what the plan produced and ask them to judge these criteria.")
     elif plan.ended:
         lines.append("Nothing more can run: tell the user which steps were done, which failed and why, and ask "
                      "what they want to do.")
@@ -216,11 +228,13 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
         return active[-1] if active else None
 
     @tool
-    def make_plan(goal: str, steps: list[StepIn], state: Annotated[dict, InjectedState]) -> str:
+    def make_plan(goal: str, steps: list[StepIn], state: Annotated[dict, InjectedState],
+                  criteria: list[dict] | None = None) -> str:
         """Plan a large job as steps, when it needs several tool calls that depend on each other (a research
         note from vault notes and web sources; reorganising a folder). Every step needs does, tool and
         done_when. At most 20 steps. The user sees the plan and approves it; each step's tool still asks
-        the user as usual."""
+        the user as usual. criteria: up to 5 checks that show the goal is reached (file_exists, contains,
+        python or judged), checked after every step; the plan is complete only when they hold."""
         steps = [s.model_dump() if isinstance(s, BaseModel) else s for s in steps]
         messages = state.get("messages", [])
         asked = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
@@ -230,7 +244,7 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
         invalid = sum(isinstance(m, ToolMessage) and m.name == "make_plan" and str(m.content).startswith(INVALID)
                       for m in turn)
         try:
-            plan = checked(goal, steps, available())
+            plan = checked(goal, steps, available(), criteria)
         except PlanError as e:
             if invalid >= MAX_INVALID:  # only invalid plans are counted: a valid one always goes ahead
                 return (f"{INVALID}: {invalid} plans were refused this turn, so no more are checked. Tell the "
@@ -285,9 +299,9 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             if s.status == "pending":
                 p.start(step)
             proof = proof_in(p)
-            if proof != proved:
+            if proof != proved or (goal is not None and p.criteria_results != plan.criteria_results):
                 raise PlanError([f"plan {plan.id} changed while step {step}'s check ran: call finish_step again"])
-            p.finish(step, outcome, summary, evidence=proof or False, check=result)
+            p.finish(step, outcome, summary, evidence=proof or False, check=result, criteria=goal)
 
         try:
             # The Creative Process (T3): evidence alone isn't proof. The step's check runs in code on
@@ -296,6 +310,9 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             proved = proof_in(plan)
             result = (path_checks.evaluate(target.check, _result(messages, proved) if proved else "", vault)
                       if finished and (proved or not target.uses_tool) else None)
+            # T10: after a step that passed its own check, the goal's criteria are checked again.
+            goal = ([path_checks.evaluate(c, "", vault) for c in plan.criteria]
+                    if plan.criteria and result is not None and result.status != path_checks.FAILED else None)
             saved = store.change(plan.id, apply)
         except PlanError as e:
             return "Not recorded: " + "; ".join(e.reasons) + "\n" + progress(store.get(plan.id))
@@ -306,6 +323,9 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             try:
                 store.audit.record("path_step_checked", plan=plan.id, step=step, kind=target.check.get("kind"),
                                    status=result.status, why=_clip(result.why, 300))
+                if goal is not None:
+                    store.audit.record("path_criteria_checked", plan=plan.id, step=step, total=len(saved.criteria),
+                                       passed=saved.criteria_passed, failed=[_clip(u, 160) for u in saved.goal_unmet])
             except Exception:
                 log.warning("couldn't audit the check of step %s of plan %s", step, plan.id, exc_info=True)
         return progress(saved)
@@ -402,8 +422,9 @@ class PlanSteps:
     raised, so a plan can never break a turn or a card.
     """
 
-    def __init__(self, store: PlanStore | None):
+    def __init__(self, store: PlanStore | None, vault: Any = None):
         self.store = store
+        self.vault = vault  # T10: a review's Continue checks the goal's criteria again
 
     def _running(self, strict: bool = False) -> Plan | None:
         """The running plan. `strict`: an error is raised (security checks fail closed); otherwise it
@@ -493,6 +514,9 @@ class PlanSteps:
         """The user answered the card: Allow, the step runs; Deny, the step fails. On a review card,
         Continue (Allow) ends the review step done, and Stop (Deny) stops the whole plan."""
         review = tool_name == REVIEW_TOOL
+        running = self._running() if review and allowed else None
+        goal = ([path_checks.evaluate(c, "", self.vault) for c in running.criteria]
+                if running is not None and running.criteria and self.vault is not None else None)
 
         def change(p: Plan, s: Step) -> None:
             if review and not allowed:  # Stop wins, whatever else the card held or answered first
@@ -501,7 +525,7 @@ class PlanSteps:
             if s.status != WAITING:
                 return
             if review:
-                p.finish(s.id, "done", CONTINUED)
+                p.finish(s.id, "done", CONTINUED, criteria=goal)
             elif allowed:
                 p.resume(s.id)
             else:

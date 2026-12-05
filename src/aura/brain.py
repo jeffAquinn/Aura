@@ -678,7 +678,7 @@ class Aura:
             if tool_call["name"] == "make_plan":
                 active = self.toolbox.plans.active() if self.toolbox.plans else []
                 return plan_card(args.get("goal"), args.get("steps"), self.toolbox.registered,
-                                 active[-1] if active else None)
+                                 active[-1] if active else None, criteria=args.get("criteria"))
             return vault.describe_change(tool_call["name"], args)
 
         approval = InterruptOnConfig(allowed_decisions=["approve", "reject"], description=describe)
@@ -705,7 +705,8 @@ class Aura:
         plan = InterruptOnConfig(allowed_decisions=["approve", "reject"], description=describe,
                                  when=sticky(lambda request: plan_is_valid(request.tool_call["args"].get("goal"),
                                                                            request.tool_call["args"].get("steps"),
-                                                                           self.toolbox.registered)))  # fmt: skip
+                                                                           self.toolbox.registered,
+                                                                           request.tool_call["args"].get("criteria"))))  # fmt: skip
         # R2 across a plan (docs/orchestration.md T8): once the running plan has read private data, a
         # call that sends data off this Mac without a card of its own (a connection read, check_library,
         # propose_skill) gets one, in any of the plan's turns. Sticky: a call given this card keeps it
@@ -791,7 +792,7 @@ class Aura:
         self._build = build
         # The server and the terminal publish the Registry to the vault; tests and embeddings don't.
         self.publish_capabilities = publish_capabilities
-        self._plan_steps = PlanSteps(self.toolbox.plans)  # cards and tool calls -> the running plan's steps
+        self._plan_steps = PlanSteps(self.toolbox.plans, self.toolbox.vault)  # cards and tool calls -> the running plan's steps
         self._resuming_calls: frozenset[str] = frozenset()  # the answered card's calls (R2, T8)
         # Shared by every rebuild of the agent. A running plan's tools are shown on top of each turn's.
         self._selection = CapabilitySelection(lambda: steps_in_use(self.toolbox.plans) & self.toolbox.registered,
@@ -1392,7 +1393,8 @@ class Aura:
             return None
         active = self.toolbox.plans.active()
         args = request["args"]
-        return plan_preview(args.get("goal"), args.get("steps"), self.toolbox.registered, active[-1] if active else None)
+        return plan_preview(args.get("goal"), args.get("steps"), self.toolbox.registered, active[-1] if active else None,
+                            criteria=args.get("criteria"))
 
     def _register(self, interrupt: Interrupt, actions: tuple[Action, ...]) -> str:
         """Bind a new approval to its turn, conversation, tools and argument digest."""

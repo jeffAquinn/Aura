@@ -130,3 +130,118 @@ def test_check_python_is_described_as_not_run_yet():
     from aura.tools.plans import StepIn
 
     assert "not run yet" in StepIn.model_fields["check"].description
+
+
+# ── T10: the goal's criteria, checked after every step; completion is gated on them ────────────
+
+NOTE_STEPS = [{"does": "Find notes", "tool": "search_vault", "done_when": "listed"},
+              {"does": "Save it", "tool": "write_file", "done_when": "saved", "after": [1]}]
+MOON = [{"kind": "contains", "path": "Knowledge/tides-note.md", "text": "moon"}]
+
+
+def run_with(settings, steps, criteria, *turns):
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    plan = call("make_plan", goal="Write a note on tides", steps=steps, criteria=criteria)
+    aura, _ = make_aura(settings, tool_turn(plan), *turns, AIMessage("Done."))
+    list(aura.stream("Make a plan for a note on tides."))
+    events = list(aura.resume([True]))
+    while events and getattr(events[-1], "actions", None):
+        events = list(aura.resume([True]))
+    return aura
+
+
+def criteria_entries(settings):
+    log = settings.audit_log
+    entries = [json.loads(line) for line in log.read_text().splitlines() if line.strip()] if log.exists() else []
+    return [e for e in entries if e.get("event") == "path_criteria_checked"]
+
+
+def test_criteria_are_checked_after_every_step_and_the_goal_is_reached(settings):
+    aura = run_with(settings, NOTE_STEPS, MOON,
+                    tool_turn(call("search_vault", query="moon")),
+                    tool_turn(call("finish_step", step="s1", outcome="done", summary="found")),
+                    tool_turn(call("write_file", path="Knowledge/tides-note.md", content="Tides follow the moon.")),
+                    tool_turn(call("finish_step", step="s2", outcome="done", summary="saved")))
+    plan = the_plan(aura)
+    assert plan.progress == [0, 1] and plan.complete
+    assert [e["passed"] for e in criteria_entries(settings)] == [0, 1]
+    assert "Goal criteria: 1 of 1 pass" in results(aura, "finish_step")[-1]
+
+
+def test_criteria_unmet_when_every_step_is_done_means_the_goal_isnt_reached(settings):
+    aura = run_with(settings, NOTE_STEPS, MOON,
+                    tool_turn(call("search_vault", query="moon")),
+                    tool_turn(call("finish_step", step="s1", outcome="done", summary="found")),
+                    tool_turn(call("write_file", path="Knowledge/tides-note.md", content="Tides rise and fall.")),
+                    tool_turn(call("finish_step", step="s2", outcome="done", summary="saved")))
+    plan = the_plan(aura)
+    assert plan.ended and not plan.complete
+    answer = results(aura, "finish_step")[-1]
+    assert "the goal isn't reached" in answer and "moon" in answer
+
+
+def test_criteria_regression_fails_the_step_that_undid_progress(settings):
+    steps = [{"does": "Save it", "tool": "write_file", "done_when": "saved"},
+             {"does": "Shorten it", "tool": "write_file", "done_when": "shorter", "after": [1]}]
+    aura = run_with(settings, steps, MOON,
+                    tool_turn(call("write_file", path="Knowledge/tides-note.md", content="Tides follow the moon.")),
+                    tool_turn(call("finish_step", step="s1", outcome="done", summary="saved")),
+                    tool_turn(call("write_file", path="Knowledge/tides-note.md", content="Tides.", overwrite=True)),
+                    tool_turn(call("finish_step", step="s2", outcome="done", summary="shorter")))
+    s2 = the_plan(aura).steps["s2"]
+    assert s2.status == "failed" and "passed before this step" in s2.summary
+
+
+def test_criteria_are_on_the_plan_card():
+    from aura.tools.plans import card, is_valid, preview
+
+    available = {"search_vault", "write_file"}
+    text = card("Write a note", NOTE_STEPS, available, None, criteria=MOON)
+    assert "Goal reached when: Knowledge/tides-note.md contains “moon”" in text
+    shown = preview("Write a note", NOTE_STEPS, available, None, criteria=MOON)
+    assert shown["criteria"] == [{"check": MOON[0], "line": "Knowledge/tides-note.md contains “moon”"}]
+    assert not is_valid("Write", NOTE_STEPS, available, criteria=[{"kind": "tool_ok"}])
+
+
+def test_criteria_are_checked_again_when_a_review_ends_the_plan(settings):
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    steps = [{"does": "Save it", "tool": "write_file", "done_when": "saved"},
+             {"does": "Look at it", "tool": "review", "done_when": "looked at", "after": [1]}]
+    plan = call("make_plan", goal="Write a note on tides", steps=steps, criteria=MOON)
+    aura, _ = make_aura(settings, tool_turn(plan),
+                        tool_turn(call("write_file", path="Knowledge/tides-note.md", content="Tides.")),
+                        tool_turn(call("finish_step", step="s1", outcome="done", summary="saved")),
+                        tool_turn(call("review_step", step="s2", note="Check the note")), AIMessage("Done."))
+    list(aura.stream("Make a plan for a note on tides."))
+    list(aura.resume([True]))  # the plan card
+    list(aura.resume([True]))  # write_file's card
+    assert the_plan(aura).criteria_results[0]["status"] == "failed"
+    (settings.vault_dir / "Knowledge/tides-note.md").write_text("Tides follow the moon.")  # the user fixes it
+    list(aura.resume([True]))  # Continue on the review card
+    plan = the_plan(aura)
+    assert plan.criteria_results[0]["status"] == "passed" and plan.complete
+
+
+def test_criteria_from_a_stale_view_are_refused(settings, monkeypatch):
+    import aura.path_checks as pc
+
+    real = pc.evaluate
+    calls = []
+
+    def evaluate(check, result, vault):
+        if check == MOON[0] and not calls:  # another finish_step saves newer results meanwhile
+            calls.append(1)
+            store = aura_box[0].toolbox.plans
+            pid = the_plan(aura_box[0]).id
+            store.change(pid, lambda p: setattr(p, "criteria_results", [{"status": "passed", "why": ""}]))
+        return real(check, result, vault)
+    monkeypatch.setattr(pc, "evaluate", evaluate)
+    aura_box = []
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    plan = call("make_plan", goal="Write a note on tides", steps=NOTE_STEPS, criteria=MOON)
+    aura, _ = make_aura(settings, tool_turn(plan), tool_turn(call("search_vault", query="moon")),
+                        tool_turn(call("finish_step", step="s1", outcome="done", summary="found")), AIMessage("Done."))
+    aura_box.append(aura)
+    list(aura.stream("Make a plan for a note on tides."))
+    list(aura.resume([True]))
+    assert "changed while" in results(aura, "finish_step")[-1]

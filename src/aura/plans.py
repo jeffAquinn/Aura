@@ -105,6 +105,10 @@ class Plan:
     stopped: bool = False  # the user pressed Stop: nothing more runs, not even a retry
     created: str = ""  # when PlanStore stored it (UTC, ISO 8601)
     tainted_by: str = ""  # R2 (T8): the first private read this plan made; from then on, sends ask
+    # The Creative Process (T10, D12): the goal's success criteria, checked after every finished step.
+    criteria: list[dict] = field(default_factory=list)
+    criteria_results: list[dict] = field(default_factory=list)  # {status, why}, one per criterion: the latest
+    progress: list[int] = field(default_factory=list)  # how many criteria passed after each finished step
 
     # -- reading ------------------------------------------------------------------------------
 
@@ -134,9 +138,51 @@ class Plan:
         return seen
 
     @property
-    def complete(self) -> bool:
-        """Every step is done."""
+    def steps_done(self) -> bool:
         return all(s.status == DONE for s in self.steps.values())
+
+    @property
+    def complete(self) -> bool:
+        """Every step is done, and code proved every goal criterion (T10: the goal is checked, not
+        assumed). A criterion code can't prove (judged, python before its card) never completes a plan:
+        the user judges it."""
+        return self.steps_done and self.criteria_passed == len(self.criteria)
+
+    @property
+    def state(self) -> str:
+        """stopped, complete, goal_unmet (every step done, a criterion fails), goal_unproven (every step
+        done, nothing fails, but code couldn't prove a criterion), ended or running."""
+        if self.stopped:
+            return "stopped"
+        if self.complete:
+            return "complete"
+        if self.steps_done:
+            return "goal_unmet" if self.goal_unmet else "goal_unproven"
+        return "ended" if self.ended else "running"
+
+    @property
+    def criteria_passed(self) -> int:
+        return sum(r.get("status") == path_checks.PASSED for r in self.criteria_results)
+
+    @property
+    def goal_unmet(self) -> list[str]:
+        """The goal criteria that fail now, each with why."""
+        return [f"{path_checks.describe(c)}: {r.get('why', '')}"
+                for c, r in zip(self.criteria, self.criteria_results, strict=False) if r.get("status") == path_checks.FAILED]
+
+    @property
+    def goal_unproven(self) -> list[str]:
+        """The goal criteria code couldn't prove (or hasn't checked yet), each with why."""
+        results = self.criteria_results + [{}] * (len(self.criteria) - len(self.criteria_results))
+        return [f"{path_checks.describe(c)}: {r.get('why') or 'not checked yet'}"
+                for c, r in zip(self.criteria, results, strict=False)
+                if r.get("status") not in (path_checks.PASSED, path_checks.FAILED)]
+
+    @property
+    def criteria_line(self) -> str:
+        if not self.criteria:
+            return ""
+        return f"Goal criteria: {self.criteria_passed} of {len(self.criteria)} pass"
 
     @property
     def ended(self) -> bool:
@@ -170,11 +216,14 @@ class Plan:
         return step
 
     def finish(self, step_id: str, outcome: str, summary: str, evidence: str | bool = False,
-               check: path_checks.CheckResult | None = None) -> Step:
+               check: path_checks.CheckResult | None = None,
+               criteria: list[path_checks.CheckResult] | None = None) -> Step:
         """End a step. A tool step counts as done only with `evidence`: its tool returned a result
         in this plan (the caller checks that and passes the tool call's ID). A model's claim alone
         never makes a step done. `check`: the step's check, run by the caller on that result (the
-        Creative Process, T3); a failed check fails the step, with its reason."""
+        Creative Process, T3); a failed check fails the step, with its reason. `criteria`: the goal's
+        criteria, checked by the caller after the step (T10); one that passed before this step and fails
+        now means the step undid progress, so the step fails."""
         step = self._expect(step_id, RUNNING, WAITING)
         if outcome not in OUTCOMES:
             raise PlanError([f"outcome must be one of {', '.join(OUTCOMES)}, not {outcome!r}"])
@@ -183,6 +232,17 @@ class Plan:
         step.check_status, step.check_why = (check.status, check.why) if check is not None else ("", "")
         if check is not None and check.status == path_checks.FAILED and outcome in ("done", "done_with_concerns"):
             outcome, summary = "failed", f"check failed: {check.why}"
+        if criteria is not None and outcome in ("done", "done_with_concerns"):
+            before = self.criteria_results + [{}] * (len(criteria) - len(self.criteria_results))
+            undone = []
+            for check_, now, then in zip(self.criteria, criteria, before, strict=False):
+                if now.status == path_checks.FAILED and then.get("status") == path_checks.PASSED:
+                    undone.append(f"{path_checks.describe(check_)}: {now.why}")
+            if undone:  # the baseline stays: a retry that undoes the same progress fails again
+                outcome, summary = "failed", "a goal criterion passed before this step and fails now: " + "; ".join(undone)
+            else:
+                self.criteria_results = [{"status": r.status, "why": _clip(r.why, MAX_TEXT)} for r in criteria]
+                self.progress.append(self.criteria_passed)
         step.outcome, step.summary = outcome, _clip(summary, MAX_TEXT * 2)
         if isinstance(evidence, str) and evidence:
             step.evidence, step.claims = evidence, (*step.claims, evidence)
@@ -239,7 +299,8 @@ class Plan:
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "goal": self.goal, "steps": [asdict(s) for s in self.steps.values()],
                 "rulings": [asdict(r) for r in self.rulings], "version": self.version, "stopped": self.stopped, "created": self.created,
-                "tainted_by": self.tainted_by}
+                "tainted_by": self.tainted_by, "criteria": self.criteria, "criteria_results": self.criteria_results,
+                "progress": self.progress}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Plan:
@@ -248,7 +309,8 @@ class Plan:
                  for s in data["steps"]}
         return cls(id=data["id"], goal=data["goal"], steps=steps, rulings=[Ruling(**r) for r in data.get("rulings", [])],
                    version=int(data.get("version", 0)), stopped=bool(data.get("stopped", False)), created=str(data.get("created", "")),
-                   tainted_by=str(data.get("tainted_by", "")))
+                   tainted_by=str(data.get("tainted_by", "")), criteria=list(data.get("criteria", [])),
+                   criteria_results=list(data.get("criteria_results", [])), progress=list(data.get("progress", [])))
 
 
 KIND = "plan"  # state.sqlite's record kind
@@ -311,7 +373,8 @@ class PlanStore:
                 self.audit.record("plan_step", plan=plan.id, step=step.id, tool=step.tool, status=step.status,
                                   outcome=step.outcome)
         if plan.ended and not before.ended:
-            self.audit.record("plan_ended", plan=plan.id, complete=plan.complete,
+            self.audit.record("plan_ended", plan=plan.id, complete=plan.complete, state=plan.state,
+                              criteria_passed=plan.criteria_passed, criteria=len(plan.criteria),
                               done=sum(s.status == DONE for s in plan.steps.values()), steps=len(plan.steps))
         return plan
 
@@ -347,7 +410,7 @@ def render(plan: Plan, mask: Callable[[str], str] = lambda text: text) -> str:
     def cell(text: str) -> str:
         return " ".join(mask(str(text)).split()).replace("|", "\\|")
 
-    state = ("stopped" if plan.stopped else "complete" if plan.complete else "ended" if plan.ended else "running")
+    state = plan.state.replace("_", " ")
     lines = [f"# Plan: {cell(plan.goal)}", "",
              f"`{plan.id}` · started {plan.created[:16].replace('T', ' ')} UTC · {state}", "",
              "> A copy for reading. Aura never reads it back: the plan itself is kept in Aura's data",
@@ -363,6 +426,12 @@ def render(plan: Plan, mask: Callable[[str], str] = lambda text: text) -> str:
     if plan.tainted_by:
         lines += ["", (f"This plan read your private data ({plan.tainted_by}): from then on, anything it sends "
                        "off this Mac asks you first (R2).")]
+    if plan.criteria:
+        lines += ["", "## Goal criteria", "", plan.criteria_line + ".", ""]
+        for i, c in enumerate(plan.criteria):
+            r = plan.criteria_results[i] if i < len(plan.criteria_results) else {}
+            status = r.get("status", "not checked yet")
+            lines.append(f"- {cell(path_checks.describe(c))}: {status}" + (f" ({cell(r['why'])})" if r.get("why") else ""))
     if plan.rulings:
         lines += ["", "## Rulings", "", *(f"- {cell(r.line())}" for r in plan.rulings)]
     return "\n".join(lines) + "\n"
@@ -383,7 +452,8 @@ def default_check(tool: str) -> str:
     return "judged" if tool in BUILT_IN else "tool_ok"
 
 
-def make(goal: Any, steps: Any, available: Iterable[str], plan_id: str | None = None) -> Plan:
+def make(goal: Any, steps: Any, available: Iterable[str], plan_id: str | None = None,
+         criteria: Any = None) -> Plan:
     """Check a plan the model wrote and build it, or raise PlanError with every reason.
 
     `steps`: a list of {"does", "tool", "done_when", "after"?, "id"?}. A step's own `id` is only a
@@ -465,9 +535,28 @@ def make(goal: Any, steps: Any, available: Iterable[str], plan_id: str | None = 
         reasons.append("steps wait for each other in a circle: " + " -> ".join(f"step {c[1:]}" for c in cycle))
     if unknown_tool:
         reasons.append("the tools a step can use: " + ", ".join([*sorted(tools), *BUILT_IN]))
+    goal_checks = _criteria(criteria, reasons)
     if reasons:
         raise PlanError(reasons)
-    return Plan(id=plan_id or f"p-{secrets.token_hex(4)}", goal=goal_text, steps=built)
+    return Plan(id=plan_id or f"p-{secrets.token_hex(4)}", goal=goal_text, steps=built, criteria=goal_checks)
+
+
+def _criteria(raw: Any, reasons: list[str]) -> list[dict]:
+    """The goal's success criteria (T10, D12): checks of a state, never of one step's tool result."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        reasons.append("criteria must be a list of checks")
+        return []
+    kept = []
+    for i, item in enumerate(raw, 1):
+        check, problems = path_checks.goal_check(item)
+        reasons += [f"criteria {i}: {p}" for p in problems]
+        if check is not None and not problems and check not in kept:
+            kept.append(check)
+    if len(kept) > path_checks.MAX_CRITERIA:
+        reasons.append(f"the plan has {len(kept)} criteria; at most {path_checks.MAX_CRITERIA}")
+    return kept
 
 
 def _clip(text: str, limit: int) -> str:

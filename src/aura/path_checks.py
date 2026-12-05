@@ -39,6 +39,7 @@ RUNAWAY = re.compile(r"\((?:[^()\\]|\\.)*(?:[+*}]|\|)(?:[^()\\]|\\.)*\)\s*(?:[+*
 PASSED, FAILED, UNPROVEN = "passed", "failed", "unproven"
 ON_RESULT = frozenset({"tool_ok", "count_at_least"})  # kinds that check the step's tool result
 GOAL_KINDS = tuple(k for k in KINDS if k not in ON_RESULT)  # kinds that check a state: a goal's criteria
+MAX_CRITERIA = 5
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,14 @@ def validate(raw: Any, default: str = "tool_ok") -> tuple[dict | None, list[str]
         if not 1 <= out["n"] <= MAX_N:
             reasons.append(f"a count_at_least check needs 'n' from 1 to {MAX_N}")
     return (None, reasons) if reasons else (out, [])
+
+
+def goal_check(raw: Any) -> tuple[dict | None, list[str]]:
+    """A goal criterion: a valid check of a state, never of one step's tool result (D12)."""
+    check, problems = validate(raw)
+    if check is not None and check["kind"] not in GOAL_KINDS:
+        return None, [f"a {check['kind']} check needs a step's tool result: use {', '.join(GOAL_KINDS)}"]
+    return check, problems
 
 
 def describe(check: dict) -> str:

@@ -22,7 +22,7 @@ from aura import path_checks
 from aura.capabilities import Capability
 from aura.capabilities import select as select_capabilities
 from aura.model_replies import ReplyError, ask_json, json_object, snake_name
-from aura.path_checks import GOAL_KINDS
+from aura.path_checks import GOAL_KINDS, MAX_CRITERIA
 from aura.plans import (
     BUILT_IN,
     MAX_GOAL,
@@ -35,7 +35,6 @@ from aura.plans import (
     make,
 )
 
-MAX_CRITERIA = 5
 MAX_STATE = 300
 MAX_PURPOSE = 120  # characters of each tool's description in the prompt
 MAX_NAME = 40  # a gap's name
@@ -78,8 +77,8 @@ def planner_prompt(request: str, tools: Mapping[str, str]) -> str:
 def _criteria(raw: Any) -> list[dict]:
     kept: list[dict] = []
     for item in raw if isinstance(raw, list) else []:
-        check, _ = path_checks.validate(item)
-        if check is not None and check["kind"] in GOAL_KINDS and check not in kept:
+        check, _ = path_checks.goal_check(item)
+        if check is not None and check not in kept:
             kept.append(check)
     return kept[:MAX_CRITERIA] or [{"kind": "judged"}]
 
