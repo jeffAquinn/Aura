@@ -27,7 +27,7 @@ from pydantic import Field, create_model
 
 from aura.audit import AuditLog
 from aura.capabilities import Capability, skill_capability
-from aura.tools.sandbox import Sandbox, SandboxUnavailable, format_result
+from aura.tools.sandbox import Sandbox, SandboxUnavailable, format_result, vault_mount
 
 NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9.+!-]+$")
@@ -347,8 +347,9 @@ class SkillManager:
         if (self.approvals().get(skill.name) or {}).get("flag"):
             raise SkillFlagged(f"{skill.name} was disabled by the Continuous Audit")
         m = skill.manifest or {}
-        result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image,
-                                  mounts=((skill.path, "/skill"),), vault=m["permissions"]["vault"] == "read")
+        with vault_mount(self.sandbox, m["permissions"]["vault"] == "read") as (vault, mounts):  # Neo: no personal files
+            result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image,
+                                      mounts=((skill.path, "/skill"), *mounts), vault=vault)
         self.audit.record("skill_run", skill=skill.name, exit_code=result.exit_code)
         return result
 

@@ -18,7 +18,7 @@ import logging
 import os
 import threading
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypeVar
@@ -41,7 +41,7 @@ KINDS = (("containers", ("container_", "sandbox_", "docker_", "developer_image_"
          ("vault", ("vault_",)), ("connections", ("connection_", "secret_", "slack_", "developer_connection")),
          ("actions", ("approval", "code_run", "skill_", "agent_", "build_", "developer_run", "hol_", "continuous_",
                          "persona_", "voice_", "capabilities_", "local_model_", "local_provider_", "context_budget_", "model_advice_", "plan_",
-                         "verification_", "correction_", "ledger_", "change_", "disk_cache_",
+                         "verification_", "correction_", "ledger_", "change_", "disk_cache_", "personal_data_",
                       "conversation_tainted")))  # fmt: skip
 
 
@@ -59,6 +59,25 @@ def acting_as(actor: str) -> Iterator[None]:
         _ACTOR.reset(token)
 
 
+# Who asked for the work running now: "user", or "neo" when the Aura app carries out his request
+# (2026-12-04). Set by the server's Guard for each request and, unlike the actor above, kept through
+# a turn's own steps, so a rule about Neo still holds while Aura works for him.
+_ASKED_BY: contextvars.ContextVar[str] = contextvars.ContextVar("aura_asked_by", default="user")
+
+
+@contextmanager
+def asked_by_actor(actor: str) -> Iterator[None]:
+    token = _ASKED_BY.set(actor)
+    try:
+        yield
+    finally:
+        _ASKED_BY.reset(token)
+
+
+def asked_by() -> str:
+    return _ASKED_BY.get()
+
+
 def current_actor() -> str:
     """Who is acting now (B5): what an entry recorded here would say."""
     return _ACTOR.get()
@@ -69,7 +88,8 @@ def attributed_to(actor: str) -> Callable[[Callable[..., T]], Callable[..., T]]:
     def wrap(fn: Callable[..., T]) -> Callable[..., T]:
         @functools.wraps(fn)
         def call(*args: Any, **kwargs: Any) -> T:
-            with acting_as(actor):
+            # Neo's own work is also work he asked for: the rules about what Neo asks hold in it.
+            with acting_as(actor), asked_by_actor("neo") if actor == "neo" else nullcontext():
                 return fn(*args, **kwargs)
         return call
     return wrap

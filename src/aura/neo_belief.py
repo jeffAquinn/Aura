@@ -11,8 +11,11 @@ Pure functions: no I/O, so every rule is tested on its own (tests/test_neo_belie
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+
+from aura import personal_data
 
 LEVELS = ("low", "medium", "high", "the_one")
 LABELS = {"low": "Low", "medium": "Medium", "high": "High", "the_one": "The ONE"}
@@ -63,15 +66,23 @@ def neo_refusal(method: str, path: str) -> str | None:
     return CORE
 
 
-def neo_card_refusal(actions: list[dict]) -> str | None:
-    """Why Neo may not answer this chat card, or None. Every action on it must be one he may approve."""
+def neo_card_refusal(actions: list[dict], fenced: Callable[[str], str | None] | None = None) -> str | None:
+    """Why Neo may not answer this chat card, or None. Every action on it must be one he may approve.
+    `fenced(path)`: whether a correction's fence holds Neo back from that path (ruling A, 2026-12-04:
+    a fence scoped to Neo holds for what he approves at The ONE, not only for what he writes)."""
     for action in actions:
         tool, args = str(action.get("tool") or ""), action.get("args") or {}
         if tool not in NEO_CARD_TOOLS:
             return f"{CORE} ({tool} stays the user's.)"
         target = str(args.get("path") or "").strip().lstrip("/")
-        if tool in NEO_PATH_TOOLS and (target.lower().startswith("aura/") or protected(target)):
+        if tool not in NEO_PATH_TOOLS:
+            continue
+        if target.lower().startswith("aura/") or protected(target):
             return f"{CORE} ({target} is Aura's own project or a protected file.)"
+        if why := personal_data.personal(target, str(args.get("content") or "")):
+            return personal_data.refusal(why)
+        if fenced is not None and (fence := fenced(target)):
+            return f"Neo can't approve this at any Belief level: {fence}. Only the user can change it."
     return None
 
 

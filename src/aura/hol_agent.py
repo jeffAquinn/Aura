@@ -28,19 +28,54 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from aura import personal_data
 from aura.audit import AuditLog, acting_as, attributed_to
-from aura.integrity import ANCHOR, check
-from aura.developer import vault_tasks as vt
-from aura.developer.computer import (MAILBOX, ActionQueue, ComputerBridge, ComputerError, ComputerGrant, StandingGrant,
-                                     parse_apps)
-from aura.developer.container import CHECK_TIMEOUT
-from aura.developer.engines import (DECIDE_FOLDER, WEB_MAILBOX, ClaudeCodeReviewer, ClaudeCodeWithCrew, Engine, EngineEvent,
-                                    WithDecideTool, WithWebTools)
-from aura.developer.workflow import Developer, DeveloperError
-from aura.masking import Masker, PATTERNS_ONLY
 from aura.corrections import held_in_review
 from aura.corrections import section as correction_section
+from aura.developer import vault_tasks as vt
+from aura.developer.computer import (
+    MAILBOX,
+    ActionQueue,
+    ComputerBridge,
+    ComputerError,
+    ComputerGrant,
+    StandingGrant,
+    parse_apps,
+)
+from aura.developer.container import CHECK_TIMEOUT
+from aura.developer.engines import (
+    DECIDE_FOLDER,
+    WEB_MAILBOX,
+    ClaudeCodeReviewer,
+    ClaudeCodeWithCrew,
+    Engine,
+    EngineEvent,
+    WithDecideTool,
+    WithWebTools,
+)
+from aura.developer.workflow import Developer, DeveloperError
+from aura.integrity import ANCHOR, check
+from aura.masking import PATTERNS_ONLY, Masker
 from aura.moral_code import MORAL_CODE, belief_text
+from aura.neo_agents import (
+    CREW,
+    HOL_DIVER_LEAD,
+    REVIEW_CHAIN,
+    ROLE_BY_NAME,
+    SHARED_MANDATE,
+    USER,
+    VERDICT,
+    WORKFLOW_STAGES,
+    NeoGraphError,
+    NeoOrchestration,
+    NeoTask,
+    crew_agents,
+    crew_skill_files,
+    crew_slug,
+    review_prompt,
+    stage_names,
+    workflow_brief,
+)
 from aura.neo_belief import LABELS as BELIEF_LABELS
 from aura.neo_belief import LEVELS as BELIEF_LEVELS
 from aura.neo_belief import Evidence, allows, goals_needed, goals_prompt
@@ -48,16 +83,21 @@ from aura.neo_belief import lines as changed_lines
 from aura.neo_blueprints import Blueprint, active_skill
 from aura.neo_blueprints import header as blueprint_header
 from aura.neo_log import ENGINES, NeoLog
+from aura.neo_workflow import (
+    ARCHITECT_FLAG,
+    TERMINAL,
+    Revision,
+    Ticket,
+    WorkflowError,
+    WorkflowLedger,
+    stage_labels,
+    workspace_snapshot,
+)
 from aura.persona import NEO_HANDOFF_END, NEO_HANDOFF_START
-from aura.neo_workflow import (ARCHITECT_FLAG, TERMINAL, Revision, Ticket, WorkflowError, WorkflowLedger, stage_labels,
-                               workspace_snapshot)
 from aura.ship_records import ShipRecords
 from aura.skills import SkillError, SkillNotInstalled
-from aura.vault_git import VaultRepo
-from aura.neo_agents import (CREW, HOL_DIVER_LEAD, USER, WORKFLOW_STAGES, VERDICT, NeoGraphError, NeoOrchestration, NeoTask, REVIEW_CHAIN, ROLE_BY_NAME,
-                             SHARED_MANDATE, crew_agents, crew_skill_files, crew_slug, review_prompt, stage_names,
-                             workflow_brief)
 from aura.tools.vault import Vault, VaultError
+from aura.vault_git import VaultRepo
 
 MAX_FILES = 10_000
 MAX_BYTES = 512 * 1024 * 1024
@@ -1601,6 +1641,11 @@ class HolAgent:
 
     def _prepare(self, source: Path, work: Path) -> tuple[Path, vt.Copy]:
         files, folders = vt._walk(source, "hol")
+        # Personal data never reaches Neo's container (the user, 2026-12-04): a personal folder and
+        # everything in it, and a file personal by its name or its text, stay out of the copy. Ship
+        # compares only what was copied, so nothing left out can look deleted.
+        folders = [f for f in folders if not personal_data.personal(f.relative_to(source).as_posix(), is_dir=True)]
+        files = [p for p in files if not personal_data.personal_file(p, p.relative_to(source).as_posix())]
         size = sum(path.stat().st_size for path in files)
         if len(files) > MAX_FILES or size > MAX_BYTES:
             raise HolAgentError(f"Aura_Vault is too large for a bounded Neo session "

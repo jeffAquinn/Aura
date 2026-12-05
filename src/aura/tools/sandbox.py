@@ -9,15 +9,20 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import tempfile
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from langchain_core.tools import BaseTool, tool
 
+from aura import personal_data
 from aura.audit import AuditLog
+from aura.tools.vault import BUILD_OUTPUT
 
 DEFAULT_IMAGE = "aura-sandbox:1"
 # Built from stdin (no build context), so the image can be built from wherever Aura runs.
@@ -258,6 +263,21 @@ def format_result(r: RunResult, timeout: float) -> str:
     return text
 
 
+@contextmanager
+def vault_mount(sandbox: Any, wanted: bool = True) -> Iterator[tuple[bool, tuple[tuple[Path, str], ...]]]:
+    """`vault` and `mounts` for a run: the vault itself, or, for work Neo asked for, a copy without
+    its personal files (2026-12-04), removed after the run."""
+    if not wanted or not personal_data.for_neo():
+        yield wanted, ()
+        return
+    with tempfile.TemporaryDirectory(prefix="aura-neo-vault-") as copy:
+        left_out = personal_data.public_copy(sandbox.vault_dir, Path(copy), skip_dirs=BUILD_OUTPUT)
+        if left_out:
+            sandbox.audit.record("personal_data_refused", path=f"{len(left_out)} file(s) in /vault",
+                                 reason="left out of the sandbox copy", actor="neo")
+        yield False, ((Path(copy), "/vault"),)
+
+
 def sandbox_tools(sandbox: Sandbox, emit_status: Callable[[str], None]) -> list[BaseTool]:
     @tool
     def run_python(code: str) -> str:
@@ -266,7 +286,9 @@ def sandbox_tools(sandbox: Sandbox, emit_status: Callable[[str], None]) -> list[
         (e.g. pd.read_csv('/vault/budget.csv')). No internet; nothing persists between runs;
         30-second limit."""
         try:
-            return format_result(sandbox.run(code, on_status=emit_status), sandbox.timeout)
+            with vault_mount(sandbox) as (vault, mounts):
+                neo = {"vault": vault, "mounts": mounts} if mounts else {}  # the user's own run: as always
+                return format_result(sandbox.run(code, on_status=emit_status, **neo), sandbox.timeout)
         except SandboxUnavailable as e:
             return f"The code sandbox is unavailable: {e}"
 

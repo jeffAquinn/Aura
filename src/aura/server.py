@@ -42,7 +42,9 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
 from aura import changes, disk_caches
-from aura.audit import acting_as
+from aura.audit import acting_as, asked_by, asked_by_actor
+from aura.personal_data import personal
+from aura.personal_data import refusal as personal_refusal
 from aura.brain import (CHAT_INPUT_TRANSPORT_MAX_CHARS, ApprovalNeeded, Aura, Event, InputLimitError,
                         StaleApproval, Status, build_model)
 from aura.broadcast import TurnBroadcast, TurnView, frame
@@ -793,7 +795,8 @@ class Guard:
             # B5: what a request records is the user's, or Neo's when the app carries out his action.
             # A turn's own work is put back to Aura in `stream_turn`.
             actor = "neo" if is_neo(headers) else "user"
-        with acting_as(actor):
+        # Who asked, kept through the turn's own steps: Neo's requests never see personal data.
+        with acting_as(actor), asked_by_actor(actor):
             await self.app(scope, receive, send)
 
 
@@ -1776,7 +1779,14 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     @app.post("/v1/approvals")
     def approvals(body: ApprovalsIn, request: Request) -> Response:
         if is_neo(request.headers):  # The ONE: never a core card
-            why = neo_card_refusal((aura.pending() or {}).get("actions") or [])
+            vault = aura.toolbox.vault
+
+            def fenced(path: str) -> str | None:  # on the path as the write will resolve it (code review)
+                try:
+                    return vault.fence_problem(vault.rel(vault.resolve(path)), "neo")
+                except VaultError:
+                    return None  # the write itself refuses it
+            why = neo_card_refusal((aura.pending() or {}).get("actions") or [], fenced=fenced)
             if why:
                 return _error(403, why)
         t = lifecycle.begin("approval", "mac", aura.thread_id)
@@ -1865,7 +1875,13 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     @app.get("/v1/changes/{change_id}")
     def change_show(change_id: str) -> Response:
         try:
-            return JSONResponse(changes.describe(aura.toolbox.vault, change_record(change_id)))
+            record = change_record(change_id)
+            neo = asked_by() == "neo"
+            with asked_by_actor("user"):  # read-only: describe it whole, then decide what Neo may see
+                shown = changes.describe(aura.toolbox.vault, record)
+            if neo and (why := personal(str(record.get("path") or ""), json.dumps(shown, default=str))):
+                return _error(403, personal_refusal(why))  # by its name or what it holds: never Neo's to read
+            return JSONResponse(shown)
         except (changes.ChangeError, VaultError) as error:
             return change_problem(error)
 

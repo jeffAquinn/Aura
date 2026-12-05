@@ -150,6 +150,11 @@ def refusal(app: GrantedApp, belief: str = "low") -> str | None:
         return f"{app.name or app.bundle_id} is {EXCLUDED[app.bundle_id]}, which Neo can't use below The ONE."
     if app.bundle_id in EXCLUDED:
         return f"{app.name or app.bundle_id} is {EXCLUDED[app.bundle_id]}, which Neo can't use."
+    from aura.personal_data import personal_app  # here: corrections imports this module
+
+    if personal_app(app.bundle_id, app.name or ""):  # personal data stays the user's (2026-12-04)
+        return (f"{app.name or app.bundle_id} holds personal data (money, passwords or keys), which Neo can't use "
+                "at any Belief level, The ONE included.")
     return None
 
 
