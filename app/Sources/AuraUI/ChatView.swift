@@ -96,9 +96,16 @@ public struct ChatView: View {
                 if store.items.isEmpty, store.phase == .idle {
                     WelcomeView(avatar: displayedAvatar, name: store.persona.name,
                                 starting: store.connection == .starting,
-                                neoProtocol: store.holSessionActive).transition(.opacity)
+                                neoProtocol: store.holSessionActive)
+                        .safeAreaInset(edge: .bottom, spacing: 0) { bottomControls }
+                        .transition(.opacity)
                 } else {
-                    TranscriptView(store: store, avatar: displayedAvatar).transition(.opacity)
+                    // Apply the inset to the scroll view itself. A root-level inset can draw
+                    // the Forward to Neo card over the final transcript bubble because the
+                    // scroll view does not receive the card's height as part of its viewport.
+                    TranscriptView(store: store, avatar: displayedAvatar)
+                        .safeAreaInset(edge: .bottom, spacing: 0) { bottomControls }
+                        .transition(.opacity)
                 }
             }
             // This is the flexible content lane. It must absorb the space left after the
@@ -116,17 +123,6 @@ public struct ChatView: View {
                 BlueprintCard(store: store, pending: pending).transition(.opacity)
             }
         }
-        // Keep the transcript's scrollable region above the Neo handoff/reviewer controls and
-        // composer. Without a safe-area inset, the last message can continue behind the bottom
-        // card when the Neo Protocol is active.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                if store.canForwardHOLFeedback || store.forwardingHOLFeedback {
-                    ReviewerFeedbackCard(store: store).transition(.opacity)
-                }
-                InputBar(store: store, speechInput: speechInput)
-            }
-        }
         // Constrain the complete panel content, including the bottom inset, to the window's
         // existing bounds. The panel is resizable, but a state change must never make its
         // intrinsic content height replace the user's carefully chosen window geometry.
@@ -142,6 +138,16 @@ public struct ChatView: View {
         // Starfield needs light system text and controls over the dark image. Other themes keep
         // the user's current system appearance and their existing text/bubble settings.
         .environment(\.colorScheme, selectedTheme == .starfield ? selectedSoftUIVariant.colorScheme : systemColorScheme)
+    }
+
+    @ViewBuilder
+    private var bottomControls: some View {
+        VStack(spacing: 0) {
+            if store.canForwardHOLFeedback || store.forwardingHOLFeedback {
+                ReviewerFeedbackCard(store: store).transition(.opacity)
+            }
+            InputBar(store: store, speechInput: speechInput)
+        }
     }
 }
 
