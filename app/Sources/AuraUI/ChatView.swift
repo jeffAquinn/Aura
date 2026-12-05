@@ -2,6 +2,13 @@ import AuraKit
 import Foundation
 import SwiftUI
 
+private enum ChatLayout {
+    /// Keep the final transcript row clear of the bottom controls by the same outer inset used
+    /// by the composer. The controls occupy their own layout lane; this is the breathing room
+    /// between the transcript and that hard boundary.
+    static let transcriptBottomPadding: CGFloat = 12
+}
+
 /// The panel's content. It draws no background of its own: the panel provides native glass
 /// (NSGlassEffectView), so the system material shows through.
 public struct ChatView: View {
@@ -32,7 +39,6 @@ public struct ChatView: View {
     @AppStorage(ChatAppearance.auraBubbleBorderKey) private var auraBubbleBorder = ChatAppearance.defaultAuraBubbleBorder
     @AppStorage(ChatAppearance.userBubbleBorderTransparencyKey) private var userBubbleBorderTransparency = ChatAppearance.defaultUserBubbleBorderTransparency
     @AppStorage(ChatAppearance.auraBubbleBorderTransparencyKey) private var auraBubbleBorderTransparency = ChatAppearance.defaultAuraBubbleBorderTransparency
-
     private var selectedTheme: Theme { Theme(rawValue: themeRaw) ?? .glass }
     private var selectedSoftUIVariant: SoftUIVariant { SoftUIVariant(rawValue: softUIVariantRaw) ?? .light }
 
@@ -93,24 +99,25 @@ public struct ChatView: View {
                 OfflineBanner(message: message, onRestart: onRestart)
             }
             Group {
-                if store.items.isEmpty, store.phase == .idle {
-                    WelcomeView(avatar: displayedAvatar, name: store.persona.name,
-                                starting: store.connection == .starting,
-                                neoProtocol: store.holSessionActive)
-                        .safeAreaInset(edge: .bottom, spacing: 0) { bottomControls }
-                        .transition(.opacity)
-                } else {
-                    // Apply the inset to the scroll view itself. A root-level inset can draw
-                    // the Forward to Neo card over the final transcript bubble because the
-                    // scroll view does not receive the card's height as part of its viewport.
-                    TranscriptView(store: store, avatar: displayedAvatar)
-                        .safeAreaInset(edge: .bottom, spacing: 0) { bottomControls }
-                        .transition(.opacity)
+                VStack(spacing: 0) {
+                    Group {
+                        if store.items.isEmpty, store.phase == .idle {
+                            WelcomeView(avatar: displayedAvatar, name: store.persona.name,
+                                        starting: store.connection == .starting,
+                                        neoProtocol: store.holSessionActive)
+                                .transition(.opacity)
+                        } else {
+                            TranscriptView(store: store, avatar: displayedAvatar)
+                                .transition(.opacity)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // Keep the reviewer card and composer in the panel's layout lane. A
+                    // safe-area inset can leave a translucent card over a scroll view; a real
+                    // sibling below the flexible transcript makes its top edge the hard limit.
+                    bottomControls
                 }
             }
-            // This is the flexible content lane. It must absorb the space left after the
-            // header, Neo cards, and composer are measured; otherwise the Neo reviewer inset
-            // can become part of the panel's fitting height and push the composer off-screen.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .animation(.smooth(duration: 0.3), value: store.items.isEmpty)
             if let plan = store.activePlan {
@@ -144,7 +151,9 @@ public struct ChatView: View {
     private var bottomControls: some View {
         VStack(spacing: 0) {
             if store.canForwardHOLFeedback || store.forwardingHOLFeedback {
-                ReviewerFeedbackCard(store: store).transition(.opacity)
+                ReviewerFeedbackCard(store: store)
+                    .padding(.top, ChatLayout.transcriptBottomPadding)
+                    .transition(.opacity)
             }
             InputBar(store: store, speechInput: speechInput)
         }
@@ -809,6 +818,11 @@ struct TranscriptView: View {
         ScrollView {
             TranscriptContent(store: store, avatar: avatar, lazy: true)
         }
+        // The scroll viewport must stay inside the flexible lane. The reviewer card is a
+        // sibling below this view, so clipping here makes its top edge an actual paint boundary,
+        // not just an arrangement convention.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .scrollIndicators(.automatic)
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
