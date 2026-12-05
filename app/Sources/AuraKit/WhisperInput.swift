@@ -155,7 +155,8 @@ public final class WhisperInputController {
     @ObservationIgnored private let engine: WhisperStreamingEngine
     @ObservationIgnored private let capture: any WhisperInputCapturing
     @ObservationIgnored private let requestPermission: @Sendable () async -> Bool
-    @ObservationIgnored private var sampleContinuation: AsyncStream<[Float]>.Continuation?
+    @ObservationIgnored private var sampleContinuation: AsyncStream<Void>.Continuation?
+    @ObservationIgnored private var pendingSamples: [Float] = []
     @ObservationIgnored private var sessionTask: Task<Void, Never>?
     @ObservationIgnored private var baseText = ""
     @ObservationIgnored private var inputDeviceID: UInt32?
@@ -217,6 +218,7 @@ public final class WhisperInputController {
         self.transcript = ""
         self.diagnostics = WhisperInputDiagnostics(selectedDeviceID: inputDeviceID)
         self.receivedAudioSignal = false
+        self.pendingSamples.removeAll(keepingCapacity: true)
         self.onUpdate = onUpdate
         self.onCommand = onCommand
         state = .starting
@@ -235,6 +237,7 @@ public final class WhisperInputController {
             capture.stop()
             sampleContinuation?.finish()
             sampleContinuation = nil
+            pendingSamples.removeAll(keepingCapacity: false)
             state = .idle
             return
         }
@@ -250,6 +253,7 @@ public final class WhisperInputController {
         sessionTask = nil
         sampleContinuation?.finish()
         sampleContinuation = nil
+        pendingSamples.removeAll(keepingCapacity: false)
         capture.stop()
         Task { await engine.reset() }
         state = .idle
@@ -262,6 +266,7 @@ public final class WhisperInputController {
         defer {
             capture.stop()
             sampleContinuation = nil
+            pendingSamples.removeAll(keepingCapacity: false)
             sessionTask = nil
             if case .starting = state { state = .idle }
             if case .stopping = state { state = .idle }
@@ -282,7 +287,7 @@ public final class WhisperInputController {
             }
             guard !Task.isCancelled, state == .starting else { return }
 
-            let stream = AsyncStream<[Float]> { continuation in
+            let stream = AsyncStream<Void>(bufferingPolicy: .bufferingNewest(1)) { continuation in
                 sampleContinuation = continuation
             }
             try capture.start(inputDeviceID: inputDeviceID) { [weak self] frame in
@@ -292,14 +297,18 @@ public final class WhisperInputController {
                         self?.receivedAudioSignal = true
                     }
                     if !frame.samples.isEmpty {
-                        self?.sampleContinuation?.yield(frame.samples)
+                        self?.pendingSamples.append(contentsOf: frame.samples)
+                        self?.sampleContinuation?.yield(())
                     }
                 }
             }
             state = .recording
 
-            for await samples in stream {
+            for await _ in stream {
                 guard !Task.isCancelled else { return }
+                let samples = pendingSamples
+                pendingSamples.removeAll(keepingCapacity: true)
+                guard !samples.isEmpty else { continue }
                 if let snapshot = try await engine.push(samples: samples) {
                     receive(snapshot)
                 }

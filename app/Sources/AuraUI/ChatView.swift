@@ -1727,11 +1727,11 @@ struct InputBar: View {
                     .help(speechFailure)
                     .accessibilityLabel("Talk-to-text unavailable: \(speechFailure)")
             }
-            RoundButton(symbol: speechIsPreparing ? "hourglass" : speechIsActive ? "stop.circle.fill" : "mic.fill",
+            RoundButton(symbol: speechIsPreparing || speechIsStopping ? "hourglass" : speechIsActive ? "stop.circle.fill" : "mic.fill",
                         enabled: speechCanToggle,
                         action: toggleSpeech)
-                .help(speechIsPreparing ? "Preparing microphone…" : speechIsActive ? "Stop recording" : speechFailure ?? "Talk to Aura")
-                .accessibilityLabel(speechIsPreparing ? "Preparing microphone" : speechIsActive ? "Stop recording" : "Talk to Aura")
+                .help(speechIsPreparing ? "Preparing microphone…" : speechIsStopping ? "Finishing transcription…" : speechIsActive ? "Stop recording" : speechFailure ?? "Talk to Aura")
+                .accessibilityLabel(speechIsPreparing ? "Preparing microphone" : speechIsStopping ? "Finishing transcription" : speechIsActive ? "Stop recording" : "Talk to Aura")
                 .padding(.horizontal, 3)
         }
         .padding(.leading, 8)
@@ -1758,11 +1758,13 @@ struct InputBar: View {
 
     private var speechIsPreparing: Bool { speechInput?.state.isPreparing == true }
 
+    private var speechIsStopping: Bool { speechInput?.state == .stopping }
+
     private var speechFailure: String? { speechInput?.failureMessage }
 
     private var speechCanToggle: Bool {
         guard let speechInput else { return false }
-        if speechInput.state.isPreparing { return false }
+        if speechInput.state.isPreparing || speechIsStopping { return false }
         if speechInput.isActive { return true }
         return !store.isBusy && store.transport != nil && store.phase != .awaitingApproval
     }

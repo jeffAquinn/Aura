@@ -880,11 +880,11 @@ public struct HOLTerminalView: View {
                     .accessibilityLabel("Talk-to-text unavailable: \(speechFailure)")
             }
             Button(action: toggleSpeech) {
-                Image(systemName: speechIsPreparing ? "hourglass" : speechIsActive ? "stop.circle.fill" : "mic.fill")
-                    .accessibilityLabel(speechIsPreparing ? "Preparing microphone" : speechIsActive ? "Stop recording" : "Talk to HOL Terminal")
+                Image(systemName: speechIsPreparing || speechIsStopping ? "hourglass" : speechIsActive ? "stop.circle.fill" : "mic.fill")
+                    .accessibilityLabel(speechIsPreparing ? "Preparing microphone" : speechIsStopping ? "Finishing transcription" : speechIsActive ? "Stop recording" : "Talk to HOL Terminal")
             }
             .disabled(!speechCanToggle)
-            .help(speechIsPreparing ? "Preparing microphone…" : speechIsActive ? "Stop recording" : speechFailure ?? "Talk to HOL Terminal")
+            .help(speechIsPreparing ? "Preparing microphone…" : speechIsStopping ? "Finishing transcription…" : speechIsActive ? "Stop recording" : speechFailure ?? "Talk to HOL Terminal")
             .padding(.horizontal, 4)
         }
         .padding(12)
@@ -1347,11 +1347,13 @@ public struct HOLTerminalView: View {
 
     private var speechIsPreparing: Bool { speechInput?.state.isPreparing == true }
 
+    private var speechIsStopping: Bool { speechInput?.state == .stopping }
+
     private var speechFailure: String? { speechInput?.failureMessage }
 
     private var speechCanToggle: Bool {
         guard let speechInput else { return false }
-        if speechInput.state.isPreparing { return false }
+        if speechInput.state.isPreparing || speechIsStopping { return false }
         if speechInput.isActive { return true }
         return store.terminal?.running == true && !store.hasUndecidedChanges && !store.busy
     }
