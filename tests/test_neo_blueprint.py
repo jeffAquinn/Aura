@@ -232,7 +232,7 @@ def test_a_broken_model_reply_is_retried_once(monkeypatch):
     assert propose("Curate it", AVAILABLE, model=twice).proposed_by == "match" and len(twice.prompts) == 2
     # Code review 2026-12-04: a slow first reply isn't retried, so a fallback never takes twice as long.
     clock = iter([0.0, 90.0])
-    monkeypatch.setattr("aura.neo_blueprints.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("aura.model_replies.monotonic", lambda: next(clock))
     slow = _Model([broken, good])
     assert propose("Curate it", AVAILABLE, model=slow).proposed_by == "match" and len(slow.prompts) == 1
     monkeypatch.undo()

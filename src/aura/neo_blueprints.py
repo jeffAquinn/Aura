@@ -17,13 +17,13 @@ from __future__ import annotations
 import json
 import logging
 import re
-import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from aura.developer.web_mcp import TOOLS as WEB_TOOLS
+from aura.model_replies import ask_json, snake_name
 from aura.neo_agents import TEAM_SKILLS, WORKFLOW_STAGES
 
 log = logging.getLogger(__name__)
@@ -41,7 +41,6 @@ MAX_WALK = 20_000  # files counted when describing a staged folder
 # the gap name's own words ("web_scraping_logic"), so "transcript_scrapbook" stays a gap.
 TOOL_GAP_WORDS = frozenset({"scrap", "scrape", "scraping", "scraper", "crawl", "crawling"})
 TOOL_GAP_NAMES = ("web_read", "web_page", "web_access", "web_fetch", "fetch_page")
-RETRY_WITHIN = 60.0  # seconds: a broken first reply is asked for again only if it came quickly
 NEO_TOOLS = (f"Neo's tools (not skills; never list them as gaps): {' and '.join(t['name'] for t in WEB_TOOLS)} "
              "read public web pages (the Web Reader), and the source staged in Choice 3 is mounted for him to read.")
 
@@ -239,8 +238,7 @@ def proposal_prompt(goal: str, skills: dict[str, str], source: str = "") -> str:
 
 
 def _clean_name(name: Any) -> str:
-    text = re.sub(r"[^a-z0-9_]+", "_", str(name).strip().lower()).strip("_")
-    return text[:MAX_GAP_NAME]
+    return snake_name(name, MAX_GAP_NAME)
 
 
 def parse_proposal(text: str, goal: str, skills: dict[str, str], source: str = "") -> Blueprint | None:
@@ -295,20 +293,10 @@ def propose(goal: str, skills: dict[str, str], source: str = "", model: Any | No
     A goal longer than MAX_GOAL is shortened to it (the app counts characters differently)."""
     goal = _goal(goal.strip()[:MAX_GOAL])
     if model is not None:
-        prompt = proposal_prompt(goal, skills, source)
-        started = time.monotonic()
-        try:
-            for attempt in range(2):  # a small model sometimes breaks its JSON (1 in 3, measured 2026-12-04)
-                if attempt and time.monotonic() - started > RETRY_WITHIN:
-                    break  # ask again only when the first reply came quickly: the fallback never waits twice as long
-                answer = model.invoke([("human", prompt)])
-                content = answer.content if isinstance(answer.content, str) else json.dumps(answer.content)
-                proposed = parse_proposal(content, goal, skills, source)
-                if proposed is not None:
-                    return proposed
-            log.info("blueprint proposal fell back to the plain match: no usable reply")
-        except Exception as error:  # noqa: BLE001 (a proposal never fails the user: the plain match stands in)
-            log.info("blueprint proposal fell back to the plain match: %s", type(error).__name__)
+        proposed = ask_json(model, proposal_prompt(goal, skills, source),
+                            lambda content: parse_proposal(content, goal, skills, source), "blueprint proposal")
+        if proposed is not None:
+            return proposed
     return match(goal, skills, source)
 
 

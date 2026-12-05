@@ -368,6 +368,16 @@ def render(plan: Plan, mask: Callable[[str], str] = lambda text: text) -> str:
     return "\n".join(lines) + "\n"
 
 
+def close_tools(tool: str, tools: Iterable[str]) -> list[str]:
+    """The tools a guessed name probably meant. A local model often guesses a short name ("write" for
+    write_file): the tools with the same verb ("list_files": list_vault, list_voices…), else the
+    closest spellings."""
+    if not tool:
+        return []
+    verb, known = tool.split("_")[0], sorted(tools)
+    return [t for t in known if t.split("_")[0] == verb][:4] or difflib.get_close_matches(tool, known, n=3, cutoff=0.5)
+
+
 def default_check(tool: str) -> str:
     """A step's check when none was given: think and review have no tool result to check."""
     return "judged" if tool in BUILT_IN else "tool_ok"
@@ -423,11 +433,7 @@ def make(goal: Any, steps: Any, available: Iterable[str], plan_id: str | None = 
             unknown_tool = True
             reasons.append(f"{where}: {tool} can't be a step of a plan (name the tool the step itself uses)")
         elif tool not in tools and tool not in BUILT_IN:
-            # A local model often guesses a short name ("write" for write_file): suggest the closest one.
-            # The tools with the same verb ("list_files": list_vault, list_voices…), else the closest spellings.
-            verb = tool.split("_")[0]
-            close = ([t for t in sorted(tools) if t.split("_")[0] == verb][:4]
-                     or difflib.get_close_matches(tool, sorted(tools), n=3, cutoff=0.5)) if tool else []
+            close = close_tools(tool, tools)
             unknown_tool = True
             reasons.append(f"{where}: no tool {tool!r} is available"
                            + (f" (did you mean {' or '.join(close)}?)" if close else "") if tool else f"{where} needs a 'tool'")

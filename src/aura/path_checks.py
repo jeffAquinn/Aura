@@ -38,6 +38,7 @@ NOT_OK = re.compile(r"(?i)^(?:(?:blocked|error|refused|denied|failed|not \w+)\s*
 RUNAWAY = re.compile(r"\((?:[^()\\]|\\.)*(?:[+*}]|\|)(?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d*,)")
 PASSED, FAILED, UNPROVEN = "passed", "failed", "unproven"
 ON_RESULT = frozenset({"tool_ok", "count_at_least"})  # kinds that check the step's tool result
+GOAL_KINDS = tuple(k for k in KINDS if k not in ON_RESULT)  # kinds that check a state: a goal's criteria
 
 
 @dataclass(frozen=True)
