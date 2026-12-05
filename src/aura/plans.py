@@ -26,6 +26,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from aura import path_checks
+
 if TYPE_CHECKING:
     from aura.audit import AuditLog
     from aura.state import StateStore
@@ -70,6 +72,10 @@ class Step:
     attempts: int = 0
     evidence: str = ""  # the tool call whose result showed this step done (or its last failed attempt)
     claims: tuple[str, ...] = ()  # every tool call this step ever counted: never counted again by any step
+    # The Creative Process (T2): what proves the step, run by code (path_checks.py), and its last result.
+    check: dict = field(default_factory=lambda: {"kind": "tool_ok"})
+    check_status: str = ""  # "", passed, failed or unproven
+    check_why: str = ""
 
     @property
     def uses_tool(self) -> bool:
@@ -163,15 +169,20 @@ class Plan:
         step.status = RUNNING
         return step
 
-    def finish(self, step_id: str, outcome: str, summary: str, evidence: str | bool = False) -> Step:
+    def finish(self, step_id: str, outcome: str, summary: str, evidence: str | bool = False,
+               check: path_checks.CheckResult | None = None) -> Step:
         """End a step. A tool step counts as done only with `evidence`: its tool returned a result
         in this plan (the caller checks that and passes the tool call's ID). A model's claim alone
-        never makes a step done."""
+        never makes a step done. `check`: the step's check, run by the caller on that result (the
+        Creative Process, T3); a failed check fails the step, with its reason."""
         step = self._expect(step_id, RUNNING, WAITING)
         if outcome not in OUTCOMES:
             raise PlanError([f"outcome must be one of {', '.join(OUTCOMES)}, not {outcome!r}"])
         if outcome in ("done", "done_with_concerns") and step.uses_tool and not evidence:
             raise PlanError([f"step {step_id} isn't done: {step.tool} hasn't returned a result in this plan"])
+        step.check_status, step.check_why = (check.status, check.why) if check is not None else ("", "")
+        if check is not None and check.status == path_checks.FAILED and outcome in ("done", "done_with_concerns"):
+            outcome, summary = "failed", f"check failed: {check.why}"
         step.outcome, step.summary = outcome, _clip(summary, MAX_TEXT * 2)
         if isinstance(evidence, str) and evidence:
             step.evidence, step.claims = evidence, (*step.claims, evidence)
@@ -186,6 +197,7 @@ class Plan:
             raise PlanError([f"step {step_id} has failed {step.attempts} times: ask the user what to do"])
         self.rulings.append(ruling)
         step.status, step.outcome, step.summary = PENDING, None, ""
+        step.check_status, step.check_why = "", ""
         self._settle()
         return step
 
@@ -231,7 +243,8 @@ class Plan:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Plan:
-        steps = {s["id"]: Step(**{**s, "after": tuple(s.get("after", ())), "claims": tuple(s.get("claims", ()))})
+        steps = {s["id"]: Step(**{**s, "after": tuple(s.get("after", ())), "claims": tuple(s.get("claims", ())),
+                                  "check": s.get("check") or {"kind": default_check(s.get("tool", ""))}})
                  for s in data["steps"]}
         return cls(id=data["id"], goal=data["goal"], steps=steps, rulings=[Ruling(**r) for r in data.get("rulings", [])],
                    version=int(data.get("version", 0)), stopped=bool(data.get("stopped", False)), created=str(data.get("created", "")),
@@ -339,18 +352,25 @@ def render(plan: Plan, mask: Callable[[str], str] = lambda text: text) -> str:
              f"`{plan.id}` · started {plan.created[:16].replace('T', ' ')} UTC · {state}", "",
              "> A copy for reading. Aura never reads it back: the plan itself is kept in Aura's data",
              "> folder, so editing or deleting this file changes nothing. It is rewritten after every change.", "",
-             "| Step | Does | Status | Tool | Waits for | Done when | Result |",
-             "|---|---|---|---|---|---|---|"]
+             "| Step | Does | Status | Tool | Waits for | Done when | Check | Result |",
+             "|---|---|---|---|---|---|---|---|"]
     for s in plan.steps.values():
         result = f"{s.outcome.replace('_', ' ')}: {s.summary}" if s.outcome else ""
+        proof = path_checks.describe(s.check) + (f" ({s.check_status}{': ' + s.check_why if s.check_why else ''})"
+                                                 if s.check_status else "")
         lines.append(f"| {s.id} | {cell(s.does)} | {s.status} | {s.tool} | {', '.join(s.after)} | "
-                     f"{cell(s.done_when)} | {cell(result)} |")
+                     f"{cell(s.done_when)} | {cell(proof)} | {cell(result)} |")
     if plan.tainted_by:
         lines += ["", (f"This plan read your private data ({plan.tainted_by}): from then on, anything it sends "
                        "off this Mac asks you first (R2).")]
     if plan.rulings:
         lines += ["", "## Rulings", "", *(f"- {cell(r.line())}" for r in plan.rulings)]
     return "\n".join(lines) + "\n"
+
+
+def default_check(tool: str) -> str:
+    """A step's check when none was given: think and review have no tool result to check."""
+    return "judged" if tool in BUILT_IN else "tool_ok"
 
 
 def make(goal: Any, steps: Any, available: Iterable[str], plan_id: str | None = None) -> Plan:
@@ -423,8 +443,14 @@ def make(goal: Any, steps: Any, available: Iterable[str], plan_id: str | None = 
                 reasons.append(f"{where} can't wait for itself")
             elif target not in after:
                 after.append(target)
+        # A step's check (D9): a tool step defaults to tool_ok; think and review have nothing to check.
+        # make_plan sends None for a step the model gave no check.
+        check, problems = path_checks.validate(raw.get("check"), default_check(tool))
+        if check and tool in BUILT_IN and check["kind"] in path_checks.ON_RESULT:
+            problems.append(f"a {tool} step has no tool result for a {check['kind']} check: use a file check or judged")
+        reasons += [f"{where}: {problem}" for problem in problems]
         built[f"s{i}"] = Step(id=f"s{i}", does=texts.get("does", ""), tool=tool,
-                              done_when=texts.get("done_when", ""), after=tuple(after))
+                              done_when=texts.get("done_when", ""), after=tuple(after), check=check or {})
 
     try:
         graphlib.TopologicalSorter({s.id: s.after for s in built.values()}).prepare()

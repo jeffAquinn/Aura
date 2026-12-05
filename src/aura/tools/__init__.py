@@ -204,5 +204,5 @@ class Toolbox:
         from aura.tools.plans import plan_tools
 
         box.plans = PlanStore(state, audit, copy_dir=copy_folder(vault.root), mask=masker.mask)
-        box.tools += plan_tools(box.plans, lambda: set(box.registered))
+        box.tools += plan_tools(box.plans, lambda: set(box.registered), box.vault)
         return box

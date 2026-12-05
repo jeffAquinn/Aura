@@ -1,0 +1,155 @@
+"""A path step's check: proof that the step did what it set out to do (the Creative Process, T1).
+
+Spec: Aura/docs/specs/creative-process-path-design.md, decision D9 (the user, 2026-12-04). A check is
+one of a few fixed kinds, and code runs it, never the model:
+
+- `file_exists {path}`: the file is in the Vault;
+- `contains {path, text}`: the file holds the text (any letter case);
+- `count_at_least {pattern, n}`: the step's tool result matches `pattern` at least `n` times;
+- `tool_ok {}`: the step's tool returned a result that isn't a refusal or an error (the default);
+- `python {code}`: an assertion in the sandbox. run_python's floor is `ask`, so it runs code only with
+  the user's OK; until it has its own card (a question for Aura), a python check is unproven;
+- `judged {}`: nothing code can prove. It is shown as unproven, never as passed.
+
+Files are read through the Vault, so a check never reaches outside it, and work Neo asked for never
+reads personal data (personal_data.py). A check never raises: a problem is a failed or unproven
+result with its reason.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from aura import personal_data
+
+KINDS = ("file_exists", "contains", "count_at_least", "tool_ok", "python", "judged")
+FIELDS = {"file_exists": ("path",), "contains": ("path", "text"), "count_at_least": ("pattern",), "python": ("code",)}
+LIMITS = {"path": 300, "text": 300, "pattern": 200, "code": 2_000}
+MAX_N = 10_000
+MAX_READ = 2_000_000  # bytes of a file a check reads
+MAX_SEARCH = 50_000  # characters of a tool result a pattern searches: a plain pattern stays under a second
+# How a tool's plain-text refusal or failure begins (its errors proper never reach a check: evidence() skips
+# them): "Blocked: …", "Not applied: …", "Couldn't reach …", "The user declined …".
+NOT_OK = re.compile(r"(?i)^(?:(?:blocked|error|refused|denied|failed|not \w+)\s*:|couldn['’]t\b|could not\b"
+                    r"|can['’]t\b|cannot\b|unable to\b|the user (?:declined|denied|stopped)\b)")
+# A pattern that can backtrack for ever: a quantified group holding a quantifier or a choice, (a+)+ or (a|aa)*.
+RUNAWAY = re.compile(r"\((?:[^()\\]|\\.)*(?:[+*}]|\|)(?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d*,)")
+PASSED, FAILED, UNPROVEN = "passed", "failed", "unproven"
+ON_RESULT = frozenset({"tool_ok", "count_at_least"})  # kinds that check the step's tool result
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    status: str  # passed, failed or unproven
+    why: str = ""
+
+
+def _clip(text: str, limit: int) -> str:
+    from aura.plans import _clip
+
+    return _clip(text, limit)
+
+
+def validate(raw: Any, default: str = "tool_ok") -> tuple[dict | None, list[str]]:
+    """The check in its normal form, or None with the reasons. No check at all means `default`."""
+    if raw is None:
+        return {"kind": default}, []
+    if not isinstance(raw, dict):
+        return None, ["a check is an object with a 'kind', such as {\"kind\": \"tool_ok\"}"]
+    kind = raw.get("kind")
+    if kind not in KINDS:
+        return None, [f"a check's kind must be one of {', '.join(KINDS)}, not {kind!r}"]
+    out: dict[str, Any] = {"kind": kind}
+    reasons = []
+    for key in FIELDS.get(kind, ()):
+        value = raw.get(key) if isinstance(raw.get(key), str) else ""
+        value = value.strip() if key == "path" else value  # a pattern's or code's spaces mean something
+        if not value.strip():
+            reasons.append(f"a {kind} check needs {key!r}")
+        elif len(value) > LIMITS[key]:
+            reasons.append(f"the check's {key!r} is {len(value)} characters; at most {LIMITS[key]}")
+        out[key] = value
+    if kind == "count_at_least":
+        try:
+            re.compile(out["pattern"])
+            if RUNAWAY.search(out["pattern"]):
+                reasons.append("the check's 'pattern' repeats a group that repeats or chooses: it could run for ever")
+        except (re.error, OverflowError, RecursionError) as error:
+            reasons.append(f"the check's 'pattern' isn't a usable regular expression: {error}")
+        n = raw.get("n")
+        try:
+            out["n"] = int(n) if not isinstance(n, float) or n.is_integer() else 0
+        except (TypeError, ValueError, OverflowError):
+            out["n"] = 0
+        if not 1 <= out["n"] <= MAX_N:
+            reasons.append(f"a count_at_least check needs 'n' from 1 to {MAX_N}")
+    return (None, reasons) if reasons else (out, [])
+
+
+def describe(check: dict) -> str:
+    """One line for a card or the Markdown copy."""
+    kind = check.get("kind")
+    return {"file_exists": f"file exists: {check.get('path')}",
+            "contains": f"{check.get('path')} contains “{check.get('text')}”",
+            "count_at_least": f"at least {check.get('n')} × /{check.get('pattern')}/ in the result",
+            "tool_ok": "the tool finished without an error",
+            "python": "a Python assertion passes (sandbox)",
+            "judged": "judged (unproven)"}.get(kind, str(kind))
+
+
+def _file(vault: Any, path: str, need_text: bool) -> tuple[str | None, str]:
+    """The file's text ("" when not needed) through the Vault, or None and why not. Neo is never
+    shown personal data: the Vault refuses it and audits the refusal, as every read does."""
+    from aura.tools.vault import VaultError
+
+    try:
+        target = vault.resolve(path)
+        if not target.is_file():
+            return None, f"{path} doesn't exist"
+        if not (need_text or personal_data.for_neo()):
+            return "", ""
+        with target.open("rb") as handle:
+            data = handle.read(MAX_READ + 1)
+        cut = len(data) > MAX_READ
+        data = data[:MAX_READ]
+        text = None if b"\x00" in data[:8192] else data.decode("utf-8", errors="replace")
+        vault._refuse_personal(vault.rel(target), text)
+    except VaultError as error:
+        return None, f"{path}: {error}"
+    return text or "", f"only the first {MAX_READ:,} bytes of {path} were read" if cut else ""
+
+
+def evaluate(check: Any, result: str, vault: Any) -> CheckResult:
+    """Run `check` against the step's tool `result` and the Vault. Never raises."""
+    normal, reasons = validate(check)
+    if normal is None:
+        return CheckResult(FAILED, "; ".join(reasons))
+    kind, result = normal["kind"], str(result or "")
+    try:
+        if kind == "judged":
+            return CheckResult(UNPROVEN, "nothing code can prove: judged")
+        if kind == "python":
+            return CheckResult(UNPROVEN, "a Python check runs only with the user's OK, as run_python does; not run")
+        if kind == "tool_ok":
+            head = result.lstrip()[:60]
+            if not head or NOT_OK.match(head):
+                return CheckResult(FAILED, "the tool returned " + (f"“{_clip(result, 120)}”" if head else "nothing"))
+            return CheckResult(PASSED)
+        if kind == "count_at_least":
+            count = len(re.findall(normal["pattern"], result[:MAX_SEARCH], re.MULTILINE))
+            if count >= normal["n"]:
+                return CheckResult(PASSED)
+            why = f"found {count}, needed at least {normal['n']}"
+            return (CheckResult(UNPROVEN, f"{why} in the first {MAX_SEARCH:,} characters")
+                    if len(result) > MAX_SEARCH else CheckResult(FAILED, why))
+        text, why = _file(vault, normal["path"], need_text=kind == "contains")
+        if text is None:
+            return CheckResult(FAILED, why)
+        if kind == "file_exists" or normal["text"].casefold() in text.casefold():
+            return CheckResult(PASSED)
+        missing = f"{normal['path']} doesn't contain “{normal['text']}”"
+        return CheckResult(UNPROVEN, f"{missing}: {why}") if why else CheckResult(FAILED, missing)
+    except Exception as error:  # noqa: BLE001 (a check reports; it never breaks the turn)
+        return CheckResult(FAILED, f"the check couldn't run: {type(error).__name__}")

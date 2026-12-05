@@ -332,3 +332,79 @@ def test_copies_live_in_the_temporary_folder_and_are_swept_like_any_scratch_file
     swept = vault.sweep_scratch(now=time.time() + 8 * 86_400, trash_dir=tmp_path / "trash")
     assert swept == ["_scratch/Plans"] and not folder.exists()
     state.close()
+
+
+# ── The Creative Process, T2: each step carries a check (creative-process-path-design.md, D9) ─────
+
+
+def test_check_defaults_to_tool_ok_for_tool_steps_and_judged_for_think_and_review():
+    plan = make("Report", [step("Find notes", tool="search_vault"), step("Draft"), step("Look", tool="review")], TOOLS)
+    assert [s.check for s in plan.steps.values()] == [{"kind": "tool_ok"}, {"kind": "judged"}, {"kind": "judged"}]
+
+
+def test_check_is_validated_with_the_other_reasons():
+    got = reasons("Report", [step("Save", tool="write_file", check={"kind": "contains", "path": "r.md"}),
+                             step("Count", tool="web_search", check={"kind": "vibes"})])
+    assert any("step 1" in r and "'text'" in r for r in got)
+    assert any("step 2" in r and "kind" in r for r in got)
+
+
+def test_check_is_kept_and_stored(tmp_path):
+    from aura.plans import render
+
+    plan = make("Report", [step("Save it", tool="write_file", check={"kind": "file_exists", "path": "Reports/r.md"})],
+                TOOLS)
+    assert plan.steps["s1"].check == {"kind": "file_exists", "path": "Reports/r.md"}
+    store = PlanStore(StateStore(tmp_path / "state.sqlite"), AuditLog(tmp_path / "audit.jsonl"))
+    saved = store.create(plan)
+    assert store.get(saved.id).steps["s1"].check == {"kind": "file_exists", "path": "Reports/r.md"}
+    assert "file exists: Reports/r.md" in render(store.get(saved.id))
+
+
+def test_a_plan_stored_before_checks_reads_back_with_the_default():
+    from aura.plans import Plan
+
+    data = make("Old", [step("Find", tool="search_vault")], TOOLS).to_dict()
+    for s in data["steps"]:
+        s.pop("check"), s.pop("check_status", None), s.pop("check_why", None)
+    assert Plan.from_dict(data).steps["s1"].check == {"kind": "tool_ok"}
+
+
+def test_check_is_on_the_plan_card():
+    from aura.tools.plans import preview
+
+    card = preview("Report", [step("Save", tool="write_file", check={"kind": "file_exists", "path": "r.md"})], TOOLS, None)
+    assert card["steps"][0]["check"] == {"kind": "file_exists", "path": "r.md"}
+    assert card["steps"][0]["check_line"] == "file exists: r.md"
+
+
+def test_a_check_the_model_left_out_is_the_default():
+    plan = make("Report", [step("Draft", check=None), step("Find", tool="search_vault", check=None)], TOOLS)
+    assert [s.check["kind"] for s in plan.steps.values()] == ["judged", "tool_ok"]
+
+
+def test_an_old_think_step_reads_back_judged():
+    from aura.plans import Plan
+
+    data = make("Old", [step("Draft")], TOOLS).to_dict()
+    for s in data["steps"]:
+        s.pop("check")
+    assert Plan.from_dict(data).steps["s1"].check == {"kind": "judged"}
+
+
+def test_a_think_step_cant_have_a_check_on_a_tool_result():
+    got = reasons("Report", [step("Outline", check={"kind": "tool_ok"}),
+                             step("List", tool="review", check={"kind": "count_at_least", "pattern": "x", "n": 1})])
+    assert any("step 1" in r and "no tool result" in r for r in got)
+    assert any("step 2" in r and "no tool result" in r for r in got)
+
+
+def test_a_retry_clears_the_last_check():
+    from aura.path_checks import CheckResult
+
+    plan = make("R", [step("Save", tool="write_file")], TOOLS)
+    plan.start("s1")
+    plan.finish("s1", "done", "saved", evidence="c1", check=CheckResult("failed", "no file"))
+    assert plan.steps["s1"].status == "failed"
+    plan.retry("s1", Ruling("s1", "write again", "missing", "time"))
+    assert plan.steps["s1"].check_status == "" and plan.steps["s1"].check_why == ""

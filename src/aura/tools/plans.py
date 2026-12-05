@@ -20,6 +20,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field
 
+from aura import path_checks
 from aura.plans import (
     DONE,
     FAILED,
@@ -34,6 +35,7 @@ from aura.plans import (
     PlanStore,
     Ruling,
     Step,
+    _clip,
     make,
 )
 
@@ -54,6 +56,11 @@ class StepIn(BaseModel):
     tool: str = Field(description='one of your tools, or "think" (your own drafting or deciding), or "review" '
                                   "(the user checks the results so far)")
     done_when: str = Field(description="one checkable result that shows the step is done")
+    check: dict | None = Field(default=None, description=(
+        'how code proves the step, one of: {"kind": "file_exists", "path"}, {"kind": "contains", "path", "text"}, '
+        '{"kind": "count_at_least", "pattern", "n"} (matches in the tool result), {"kind": "tool_ok"} (the default), '
+        '{"kind": "python", "code"} (not run yet: it needs its own approval card, so it shows as unproven), '
+        'or {"kind": "judged"} when nothing can prove it'))
     after: list[int | str] = Field(default_factory=list, description="the steps it needs, by number, e.g. [1, 2]")
 
 
@@ -90,7 +97,8 @@ def preview(goal: Any, steps: Any, available: Iterable[str], running: Plan | Non
     except PlanError:
         return None
     return {"goal": plan.goal,
-            "steps": [{"id": s.id, "does": s.does, "tool": s.tool, "after": list(s.after), "done_when": s.done_when}
+            "steps": [{"id": s.id, "does": s.does, "tool": s.tool, "after": list(s.after), "done_when": s.done_when,
+                       "check": s.check, "check_line": path_checks.describe(s.check)}
                       for s in plan.steps.values()],
             "replaces": {"id": running.id, "goal": running.goal} if running is not None else None}
 
@@ -155,6 +163,8 @@ def progress(plan: Plan) -> str:
     lines = [f"Plan {plan.id}: {plan.goal}"]
     for s in plan.steps.values():
         result = f" — {s.outcome.replace('_', ' ')}: {s.summary}" if s.outcome else ""
+        if s.check_status == path_checks.UNPROVEN and s.outcome:
+            result += f" (check unproven: {s.check_why})"
         waits = f", after {', '.join(s.after)}" if s.after else ""
         lines.append(f"- {s.id} [{s.status}] {s.does} ({s.tool}{waits}){result}")
     lines += [f"- {r.line()}" for r in plan.rulings]
@@ -188,7 +198,17 @@ def progress(plan: Plan) -> str:
     return "\n".join(lines)
 
 
-def plan_tools(store: PlanStore, available: Callable[[], set[str]]) -> list[BaseTool]:
+def _result(messages: list[BaseMessage], call_id: str) -> str:
+    """The text of the tool result with this call ID."""
+    for m in reversed(messages):
+        if isinstance(m, ToolMessage) and m.tool_call_id == call_id:
+            if isinstance(m.content, str):
+                return m.content
+            return "\n".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in m.content)
+    return ""
+
+
+def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any = None) -> list[BaseTool]:
     """`available`: the tool names Aura has registered now (a step must use one of them)."""
 
     def running() -> Plan | None:
@@ -248,6 +268,11 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]]) -> list[Base
         if plan is None:
             return "No plan is running."
         messages = state.get("messages", [])
+        finished = outcome in ("done", "done_with_concerns")
+
+        def proof_in(p: Plan) -> str | None:  # a failed attempt claims its result too, so a retry needs a new one
+            s = p.step(step)
+            return evidence(p, s.tool, messages) if s.uses_tool and outcome != "needs_input" else None
 
         def apply(p: Plan) -> None:
             s = p.step(step)
@@ -259,17 +284,31 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]]) -> list[Base
                 p.retry(step, _ruling(step, ruling))
             if s.status == "pending":
                 p.start(step)
-            # A failed attempt claims its result too, so a retry needs a new one.
-            proof = evidence(p, s.tool, messages) if s.uses_tool and outcome != "needs_input" else None
-            p.finish(step, outcome, summary, evidence=proof or False)
+            proof = proof_in(p)
+            if proof != proved:
+                raise PlanError([f"plan {plan.id} changed while step {step}'s check ran: call finish_step again"])
+            p.finish(step, outcome, summary, evidence=proof or False, check=result)
 
         try:
-            return progress(store.change(plan.id, apply))
+            # The Creative Process (T3): evidence alone isn't proof. The step's check runs in code on
+            # its tool's result, before the plan is read for the change, so a slow check never holds it.
+            target = plan.step(step)
+            proved = proof_in(plan)
+            result = (path_checks.evaluate(target.check, _result(messages, proved) if proved else "", vault)
+                      if finished and (proved or not target.uses_tool) else None)
+            saved = store.change(plan.id, apply)
         except PlanError as e:
             return "Not recorded: " + "; ".join(e.reasons) + "\n" + progress(store.get(plan.id))
         except Exception as e:  # a storage error is reported, never crashes the turn
             log.warning("couldn't save step %s of plan %s", step, plan.id, exc_info=True)
             return f"Not recorded: Aura couldn't save the plan ({type(e).__name__}). Tell the user."
+        if result is not None:  # recorded once the plan is saved; a failed audit write never unsays the save
+            try:
+                store.audit.record("path_step_checked", plan=plan.id, step=step, kind=target.check.get("kind"),
+                                   status=result.status, why=_clip(result.why, 300))
+            except Exception:
+                log.warning("couldn't audit the check of step %s of plan %s", step, plan.id, exc_info=True)
+        return progress(saved)
 
     @tool
     def review_step(step: str, note: str) -> str:
