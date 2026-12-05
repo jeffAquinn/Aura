@@ -12,7 +12,9 @@ struct aura_whisper_handle {
     int n_threads = 1;
     std::vector<float> samples;
     size_t last_processed = 0;
-    size_t window_samples = 2 * 16000;
+    // Live previews use a shorter context to reduce the time spent in whisper_full.
+    // Finalization still transcribes the complete accumulated recording below.
+    size_t live_window_samples = 3 * 16000 / 2;
     size_t hop_samples = 8000;
 };
 
@@ -84,7 +86,7 @@ extern "C" int aura_whisper_push(aura_whisper_handle * handle, const float * sam
     }
 
     const size_t available = handle->samples.size();
-    if (!finalize && (available < handle->window_samples ||
+    if (!finalize && (available < handle->live_window_samples ||
                       available - handle->last_processed < handle->hop_samples)) {
         return 0;
     }
@@ -92,9 +94,9 @@ extern "C" int aura_whisper_push(aura_whisper_handle * handle, const float * sam
         return 0;
     }
 
-    const size_t start = finalize || available <= handle->window_samples
+    const size_t start = finalize || available <= handle->live_window_samples
         ? 0
-        : available - handle->window_samples;
+        : available - handle->live_window_samples;
     const int count = static_cast<int>(available - start);
     const float * audio = handle->samples.data() + start;
 
