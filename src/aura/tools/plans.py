@@ -110,7 +110,7 @@ def preview(goal: Any, steps: Any, available: Iterable[str], running: Plan | Non
 def summary(plan: Plan) -> dict[str, Any]:
     """A running plan for the app's progress line (T5)."""
     return {"id": plan.id, "goal": plan.goal, "done": sum(s.status == DONE for s in plan.steps.values()),
-            "total": len(plan.steps),
+            "total": len(plan.steps), "criteria_passed": plan.criteria_passed, "criteria_total": len(plan.criteria),
             "steps": [{"id": s.id, "does": s.does, "status": s.status} for s in plan.steps.values()]}
 
 

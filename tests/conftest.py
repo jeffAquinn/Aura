@@ -94,6 +94,9 @@ def settings(tmp_path) -> Settings:
     return Settings(vault_dir=tmp_path / "vault", audit_log=tmp_path / "audit.jsonl", data_dir=tmp_path / "data",
                     dev_dir=tmp_path / "dev", llamacpp_models_dir=tmp_path / "models",
                     llama_server=str(tmp_path / "no-llama-server"),
+                    # Existing suites exercise the pre-T6 direct-turn contract; T6 tests opt in
+                    # explicitly while production Settings keeps Creative Process on by default.
+                    creative_process=False,
                     # Never the Mac's real model caches: a test may clear them.
                     omlx_cache_dir=tmp_path / "omlx-cache", huggingface_dir=tmp_path / "huggingface",
                     omlx_models_dir=tmp_path / "omlx-models")

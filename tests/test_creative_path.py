@@ -7,6 +7,80 @@ import json
 
 from conftest import call, make_aura, tool_turn
 from langchain_core.messages import AIMessage, ToolMessage
+from aura.brain import ApprovalNeeded, Status
+from aura.path_planner import Path
+
+
+def _path(steps, goal="Read and summarize my notes"):
+    return Path(goal=goal, state="", criteria=[{"kind": "judged"}], steps=steps, source="model")
+
+
+def test_t6_two_or_more_steps_seed_the_existing_plan_card_and_audit(settings, monkeypatch):
+    steps = [
+        {"does": "Read the notes", "tool": "read_file", "done_when": "notes read", "check": {"kind": "tool_ok"}},
+        {"does": "Summarize the notes", "tool": "think", "done_when": "summary drafted", "after": [1],
+         "check": {"kind": "judged"}},
+    ]
+    monkeypatch.setattr("aura.brain.path_planner.propose", lambda *args: _path(steps))
+    aura, _ = make_aura(settings, creative_process=True)
+
+    events = list(aura.stream("Read notes.txt from my vault and summarize it."))
+    card = next(event for event in events if isinstance(event, ApprovalNeeded))
+
+    assert isinstance(events[0], Status) and events[0].text == "Planning the path…"
+    assert card.actions[0].tool == "make_plan"
+    assert [step["tool"] for step in card.actions[0].plan["steps"]] == ["read_file", "think"]
+    audit = [json.loads(line) for line in settings.audit_log.read_text().splitlines()]
+    assert any(entry["event"] == "path_planned" and entry["source"] == "model" and entry["steps"] == 2
+               for entry in audit)
+
+
+def test_t6_one_step_is_inline_but_keeps_the_ordinary_turn(settings, monkeypatch):
+    monkeypatch.setattr(
+        "aura.brain.path_planner.propose",
+        lambda *args: _path([{"does": "Read the notes", "tool": "read_file", "done_when": "read", "check": {"kind": "tool_ok"}}]),
+    )
+    aura, model = make_aura(settings, AIMessage("I read the notes."), creative_process=True)
+
+    events = list(aura.stream("Read notes.txt from my vault."))
+
+    assert isinstance(events[0], Status)
+    assert not any(isinstance(event, ApprovalNeeded) and event.actions[0].tool == "make_plan" for event in events)
+    assert not aura.toolbox.plans.active()
+    assert model.agent_calls()
+
+
+def test_t6_one_step_change_still_uses_the_tool_approval_card(settings, monkeypatch):
+    monkeypatch.setattr(
+        "aura.brain.path_planner.propose",
+        lambda *args: _path([{"does": "Write the note", "tool": "write_file", "done_when": "written",
+                              "check": {"kind": "tool_ok"}}], goal="Write a note"),
+    )
+    aura, _ = make_aura(
+        settings,
+        tool_turn(call("write_file", path="note.md", content="hello")),
+        creative_process=True,
+    )
+
+    events = list(aura.stream("Write a note in my vault."))
+    card = next(event for event in events if isinstance(event, ApprovalNeeded))
+
+    assert card.actions[0].tool == "write_file" and card.actions[0].plan is None
+
+
+def test_t6_does_not_plan_a_chat_turn(settings, monkeypatch):
+    called = []
+
+    def fail_if_planned(*args):
+        called.append(True)
+        raise AssertionError("chat should not invoke the path planner")
+
+    monkeypatch.setattr("aura.brain.path_planner.propose", fail_if_planned)
+    aura, _ = make_aura(settings, AIMessage("Hello."), creative_process=True)
+
+    list(aura.stream("Thanks, that helps."))
+
+    assert called == []
 
 
 def plan_call(steps, goal="Write a note on tides"):

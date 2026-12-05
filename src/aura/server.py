@@ -1372,6 +1372,9 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     try:
         startup_choice = startup_route()
+        # T6's planner must stay local even when a later turn selects a cloud model. Keep the
+        # startup local choice available to Brain.stream; it is never used as the answering model.
+        aura.planner_choice = startup_choice
         aura.select_model(startup_choice)
     except ValueError as e:
         # An unavailable startup preference must not make Aura unusable. Keep its local default,

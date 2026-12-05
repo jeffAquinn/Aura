@@ -63,6 +63,8 @@ class Settings:
     # Ollama shifts its context and keeps going (seen in a live test: one call ran 23 minutes).
     # Half the window leaves room for the longest memory summary.
     max_reply_tokens: int = 8192
+    # Creative Process path planning is on by default; T8 will expose the app toggle.
+    creative_process: bool = True
 
     # The only folder Aura's file tools can touch. Created on startup if missing.
     vault_dir: Path = Path("~/Documents/Aura_Vault").expanduser()
@@ -111,6 +113,8 @@ class Settings:
             llamacpp_context_tokens=int(env("AURA_LLAMACPP_CONTEXT_TOKENS", d.llamacpp_context_tokens)),
             model_keep_alive=env("AURA_MODEL_KEEP_ALIVE", d.model_keep_alive),
             max_reply_tokens=int(env("AURA_MAX_REPLY_TOKENS", d.max_reply_tokens)),
+            creative_process=env("AURA_CREATIVE_PROCESS", str(d.creative_process)).strip().lower()
+            not in {"0", "false", "no", "off"},
             vault_dir=Path(env("AURA_VAULT_DIR", str(d.vault_dir))).expanduser(),
             tavily_api_key=env("TAVILY_API_KEY") or None,
             sandbox_image=env("AURA_SANDBOX_IMAGE", d.sandbox_image),

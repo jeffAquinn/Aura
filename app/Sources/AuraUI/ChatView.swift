@@ -390,80 +390,130 @@ struct DiskCacheMenu: View {
 struct ChatsMenu: View {
     let store: ChatStore
     static let recents = 15
+    @State private var isPresented = false
 
     var body: some View {
-        Menu {
+        Button {
+            isPresented.toggle()
+        } label: {
+            HeaderIcon(symbol: "square.and.pencil")
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help("New chat, or manage recent chats")
+        .popover(isPresented: $isPresented, arrowEdge: .top) {
+            chatsPopover
+                .frame(width: 360)
+                .padding(8)
+        }
+        .task { await store.loadChats() }
+    }
+
+    @ViewBuilder
+    private var chatsPopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
             Button {
                 Task { await store.newConversation() }
             } label: {
                 Label("New Chat", systemImage: "square.and.pencil")
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .buttonStyle(.borderless)
             .disabled(store.isBusy || store.transport == nil)
+
             if let saved = store.savedChats {
                 let recents = saved.chats.filter { !$0.archived }.prefix(Self.recents)
                 let archived = saved.chats.filter(\.archived)
                 if !recents.isEmpty {
-                    Section("Recents") {
-                        ForEach(recents) { chat in
-                            chatActions(chat, current: saved.current, archived: false)
-                        }
-                    }
+                    chatSection("Recents", chats: Array(recents), current: saved.current, archived: false)
                 }
                 if !archived.isEmpty {
-                    Section("Archived") {
-                        ForEach(archived) { chat in
-                            chatActions(chat, current: saved.current, archived: true)
-                        }
-                    }
+                    chatSection("Archived", chats: archived, current: saved.current, archived: true)
                 }
             }
+
             Divider()
             Button("Show All Chats in Finder") {
                 guard let vault = store.health?.vault else { return }
                 let folder = URL(fileURLWithPath: vault).appending(path: "Chats", directoryHint: .isDirectory)
                 NSWorkspace.shared.open(FileManager.default.fileExists(atPath: folder.path) ? folder : URL(fileURLWithPath: vault))
             }
+            .buttonStyle(.borderless)
             .disabled(store.health?.vault == nil)
-        } label: {
-            HeaderIcon(symbol: "square.and.pencil")
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("New chat, or open a recent one")
-        .task { await store.loadChats() }
+        .foregroundStyle(.primary)
+    }
+
+    @ViewBuilder
+    private func chatSection(_ title: String, chats: [SavedChat], current: String, archived: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.primary.opacity(0.8))
+                .padding(.top, 4)
+            ForEach(chats) { chat in
+                chatActions(chat, current: current, archived: archived)
+            }
+        }
     }
 
     @ViewBuilder
     private func chatActions(_ chat: SavedChat, current: String, archived: Bool) -> some View {
-        Button {
-            Task { await store.openChat(chat.id) }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: chat.id == current ? "checkmark.circle.fill" : (archived ? "archivebox" : "bubble.left"))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(chat.title).lineLimit(1)
-                    Text(chat.when).font(.caption2).foregroundStyle(.secondary)
+        ChatMenuRow(chat: chat, current: current, archived: archived, isBusy: store.isBusy,
+                    onOpen: { Task { await store.openChat(chat.id) } },
+                    onArchive: { Task { await store.archiveChat(chat.id, archived: !archived) } },
+                    onDelete: { Task { await store.deleteChat(chat.id) } })
+    }
+}
+
+private struct ChatMenuRow: View {
+    let chat: SavedChat
+    let current: String
+    let archived: Bool
+    let isBusy: Bool
+    let onOpen: () -> Void
+    let onArchive: () -> Void
+    let onDelete: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: onOpen) {
+                HStack(spacing: 8) {
+                    Image(systemName: chat.id == current ? "checkmark.circle.fill" : (archived ? "archivebox" : "bubble.left"))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(chat.title).lineLimit(1).foregroundStyle(.primary)
+                        Text(chat.when).font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
             }
-        }
-        .disabled(store.isBusy || chat.id == current)
-        .help(chat.id == current ? "This chat is already open" : "Open this chat")
-        .contextMenu {
-            Button {
-                Task { await store.archiveChat(chat.id, archived: !archived) }
-            } label: {
-                Label(archived ? "Restore to Recents" : "Archive Chat",
-                      systemImage: archived ? "tray.and.arrow.up" : "archivebox")
+            .buttonStyle(.borderless)
+            .disabled(isBusy || chat.id == current)
+            .accessibilityHint(chat.id == current ? "Already selected" : "Click to continue this conversation")
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 2) {
+                Button(action: onArchive) {
+                    Image(systemName: archived ? "tray.and.arrow.up" : "archivebox")
+                }
+                .help(archived ? "Restore to Recents" : "Archive")
+
+                Button(role: .destructive, action: onDelete) {
+                    Image(systemName: "trash")
+                }
+                .help("Delete")
             }
-            .disabled(store.isBusy)
-            Divider()
-            Button("Delete Chat", systemImage: "trash", role: .destructive) {
-                Task { await store.deleteChat(chat.id) }
-            }
-            .disabled(store.isBusy)
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .opacity(isHovering ? 1 : 0)
+            .allowsHitTesting(isHovering && !isBusy)
+            .accessibilityHidden(!isHovering)
+            .frame(width: 52, alignment: .trailing)
         }
+        .padding(.vertical, 3)
+        .onHover { isHovering = $0 }
+        .contentShape(Rectangle())
     }
 }
 

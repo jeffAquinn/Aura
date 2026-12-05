@@ -74,6 +74,8 @@ from aura.middleware import (
     filesystem_evidence_limit,
 )
 from aura.persona import MEMORY_PROMPT, system_prompt
+from aura import path_planner
+from aura.plans import PLAN_TOOLS
 from aura.tools.plans import card as plan_card
 from aura.tools.plans import is_valid as plan_is_valid
 from aura.tools.plans import PlanSteps
@@ -573,6 +575,48 @@ def build_model(settings: Settings, choice: ModelChoice | None = None, api_key: 
     )
 
 
+class _BoundedPlannerModel:
+    """Give the T6 planner one deadline across its initial reply and possible retry."""
+
+    def __init__(self, model: Any, deadline: float):
+        self.model = model
+        self.deadline = deadline
+        self._state_lock = threading.Lock()
+        self._active = 0
+        self.complete = threading.Event()
+        self.complete.set()
+
+    def invoke(self, messages: Any, **kwargs: Any) -> Any:
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("path planner deadline exceeded")
+        with self._state_lock:
+            self._active += 1
+            self.complete.clear()
+        done = threading.Event()
+        result: list[tuple[bool, Any]] = []
+
+        def run() -> None:
+            try:
+                result.append((True, self.model.invoke(messages, **kwargs)))
+            except BaseException as error:  # the planner converts every failure to its fallback
+                result.append((False, error))
+            finally:
+                with self._state_lock:
+                    self._active -= 1
+                    if self._active == 0:
+                        self.complete.set()
+                done.set()
+
+        threading.Thread(target=run, name="aura-path-planner", daemon=True).start()
+        if not done.wait(remaining):
+            raise TimeoutError("path planner deadline exceeded")
+        ok, value = result[0]
+        if not ok:
+            raise value
+        return value
+
+
 class Aura:
     def __init__(
         self,
@@ -597,6 +641,10 @@ class Aura:
         self.primary = primary
         self.active_model = ModelChoice("ollama", self.settings.model)
         self._injected_model = model is not None
+        # The server fills this with the local startup model. It is deliberately separate from the
+        # answering model so a cloud turn can still ask a local model to propose a path.
+        self.planner_choice: ModelChoice | None = None
+        self._planner_lock = threading.Lock()
         self._capped: tuple[str, int] | None = None  # the last budget cap recorded (once per change)
         self._omlx_reply_cap: int | None = None  # warning-state cap, scoped to the active turn
         self._windows: dict[str, tuple[float, int | None]] = {}  # Ollama's window per model, briefly kept
@@ -841,17 +889,19 @@ class Aura:
         visible = self._selection._shown()
         return visible if visible is not None else frozenset(t.name for t in self._tools)
 
-    def _select_turn_tools(self, text: str, developer: str | None = None) -> None:
+    def _select_turn_tools(self, text: str, developer: str | None = None) -> list[Any]:
         """Refresh the registered tools (rebuilding the agent only if they changed: a skill
         deployed, edited or flagged, an account connected), then show the model only those this
         turn's request needs."""
         tools = self.toolbox.all_tools()
         if self._signature(tools) != self._tool_signature:
             self._install_tools(tools)
-        shown = {tool.name for tool in relevant_turn_tools(self._tools, text, developer, self.toolbox.skill_rows)}
+        selected = relevant_turn_tools(self._tools, text, developer, self.toolbox.skill_rows)
+        shown = {tool.name for tool in selected}
         if developer is None:  # always within reach, so no request is left with no tools at all
             shown.add(FINDER)
         self._selection.visible = frozenset(shown)
+        return selected
 
     def _families(self) -> dict[str, list[str]]:
         """Each family's registered tool names right now (find_capabilities lists and loads these)."""
@@ -1478,7 +1528,7 @@ class Aura:
         )
         self._settle()  # the last turn was stopped mid-way: give its open tool calls a result
         self._turn_notices: set[str] = set()  # each notice is said once per turn
-        self._select_turn_tools(text, developer)
+        selected = self._select_turn_tools(text, developer)
         if developer is not None:
             engine = self.toolbox.developer.engines.get(developer)
             if engine is None:
@@ -1519,11 +1569,109 @@ class Aura:
         # lists them, but the model doesn't read them.
         if fresh and self._private_read("new_messages"):
             messages += inbox_exchange(fresh)
+        path_candidate = (
+            self.settings.creative_process
+            and self.primary
+            and self.origin == "mac"
+            and developer is None
+            and not self._plan_running()
+            and any(tool.name not in PLAN_TOOLS for tool in selected)
+        )
+        if path_candidate and (planner := self._local_planner_model()) is not None:
+            return self._creative_path_stream(text, messages, planner, cancel=cancel)
         return self._run({"messages": messages}, cancel=cancel)
 
     def _said(self, text: str) -> HumanMessage:
         """The user's message, marked with where it came from when that isn't the Mac panel."""
         return HumanMessage(content=text, additional_kwargs={"origin": self.origin} if self.origin != "mac" else {})
+
+    def _local_planner_model(self) -> BaseChatModel | None:
+        """Return only a local model for T6's no-tools planning call."""
+        if self._injected_model:
+            return self.llm
+        choice = self.active_model if self.active_model.provider in LOCAL_PROVIDERS else self.planner_choice
+        if choice is None or choice.provider not in LOCAL_PROVIDERS:
+            return None
+        if choice == self.active_model:
+            return self.llm
+        try:
+            return build_model(self.settings, choice, context=self._context_budget(choice))
+        except Exception as error:  # an unavailable local model leaves today's turn unchanged
+            log.info("T6 path planner unavailable: %s", type(error).__name__)
+            return None
+
+    def _planner_tools(self) -> dict[str, str]:
+        """Descriptions of registered capabilities, excluding planning/control tools."""
+        return {
+            tool.name: str(getattr(tool, "description", ""))
+            for tool in self._tools
+            if tool.name not in PLAN_TOOLS
+        }
+
+    def _release_planner_lock(self, bounded: _BoundedPlannerModel) -> None:
+        """Keep the single-planner gate closed until a timed-out provider call really exits."""
+        bounded.complete.wait()
+        self._planner_lock.release()
+
+    def _creative_path_stream(self, text: str, messages: list[Any], planner: BaseChatModel,
+                              cancel: threading.Event | None = None) -> Iterator[Event]:
+        """Plan once, then seed the existing plan card or run the ordinary agent turn."""
+        if not self._planner_lock.acquire(blocking=False):
+            yield from self._run({"messages": messages}, cancel=cancel)
+            return
+        started = time.monotonic()
+        bounded = _BoundedPlannerModel(planner, started + 120)
+        yield Status("Planning the path…")
+        try:
+            path = path_planner.propose(
+                text,
+                self._planner_tools(),
+                bounded,
+                self.toolbox.skill_rows,
+            )
+        except Exception:  # T5's public contract is never-raise; keep the turn fail-open if a seam breaks.
+            log.exception("T6 path planning failed; continuing with the ordinary turn")
+            path = None
+        finally:
+            if bounded.complete.is_set():
+                self._planner_lock.release()
+            else:
+                threading.Thread(
+                    target=self._release_planner_lock,
+                    args=(bounded,),
+                    name="aura-path-planner-gate",
+                    daemon=True,
+                ).start()
+
+        if path is not None:
+            try:
+                self.toolbox.audit.record(
+                    "path_planned",
+                    source=path.source,
+                    steps=len(path.steps),
+                    criteria=len(path.criteria),
+                    gaps=path.gaps,
+                    seconds=round(time.monotonic() - started, 3),
+                )
+            except Exception:
+                log.exception("couldn't audit T6 path planning")
+
+            if len(path.steps) >= 2:
+                # The plan card remains the first approval floor. Each tool still passes through
+                # the existing Governor/HITL middleware when the approved plan runs.
+                self._selection.visible = self._selection.visible | {"make_plan"}
+                call_id = "creative-path-" + uuid.uuid4().hex
+                direct = AIMessage(content="", tool_calls=[{
+                    "name": "make_plan",
+                    "args": {"goal": path.goal, "steps": path.steps, "criteria": path.criteria},
+                    "id": call_id,
+                }])
+                self._agent.update_state(self._config, {"messages": [*messages, direct]}, as_node="model")
+                yield from self._run(None, cancel=cancel)
+                return
+
+        # A one-step path is inline: no plan card, but the ordinary per-tool approval policy remains.
+        yield from self._run({"messages": messages}, cancel=cancel)
 
     def resume(self, approvals: Sequence[bool | dict[str, Any]], approval_id: str | None = None,
                turn_id: str | None = None, cancel: threading.Event | None = None) -> Iterator[Event]:

@@ -182,6 +182,10 @@ struct PlanProgressLine: View {
                     .help(PlanStepProgressBar.summary(plan.steps))
             }
             Text("\(plan.done) of \(plan.total) done").monospacedDigit().foregroundStyle(.secondary)
+            if plan.criteriaTotal > 0 {
+                Text("\(plan.criteriaPassed) of \(plan.criteriaTotal) criteria pass")
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
             if store.canSend {
                 Button("Continue") { store.continuePlan() }
                     .help("Ask Aura to go on with the plan")
@@ -199,7 +203,8 @@ struct PlanProgressLine: View {
         .background(.ultraThinMaterial.opacity(0.6))
         .help(plan.steps.map { "\($0.id) [\($0.status)] \($0.does)" }.joined(separator: "\n"))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Plan running: \(plan.goal), \(plan.done) of \(plan.total) steps done")
+        .accessibilityLabel("Plan running: \(plan.goal), \(plan.done) of \(plan.total) steps done, "
+                            + "\(plan.criteriaPassed) of \(plan.criteriaTotal) criteria pass")
     }
 }
 

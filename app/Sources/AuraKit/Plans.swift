@@ -101,13 +101,18 @@ public struct ActivePlan: Codable, Sendable, Equatable {
     public let goal: String
     public let done: Int
     public let total: Int
+    public let criteriaPassed: Int
+    public let criteriaTotal: Int
     public let steps: [Step]
 
-    public init(id: String, goal: String, done: Int, total: Int, steps: [Step]) {
+    public init(id: String, goal: String, done: Int, total: Int, criteriaPassed: Int = 0,
+                criteriaTotal: Int = 0, steps: [Step]) {
         self.id = id
         self.goal = goal
         self.done = done
         self.total = total
+        self.criteriaPassed = criteriaPassed
+        self.criteriaTotal = criteriaTotal
         self.steps = steps
     }
 
