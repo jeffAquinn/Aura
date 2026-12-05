@@ -88,10 +88,53 @@ public enum WhisperInputError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
-typealias WhisperInputSampleHandler = @Sendable ([Float]) -> Void
+/// The capture facts collected for one audio tap callback. This is deliberately separate from
+/// the transcription stream so a silent or failed converter cannot disappear without evidence.
+struct WhisperInputFrame: Sendable {
+    let deviceID: UInt32
+    let rawFrameLength: Int
+    let sampleRate: Double
+    let channelCount: Int
+    let rawPeak: Float
+    let samples: [Float]
+    let conversionFailed: Bool
+}
+
+typealias WhisperInputFrameHandler = @Sendable (WhisperInputFrame) -> Void
+
+public struct WhisperInputDiagnostics: Equatable, Sendable {
+    public let selectedDeviceID: UInt32?
+    public private(set) var tapCallbackCount = 0
+    public private(set) var rawSampleCount = 0
+    public private(set) var convertedSampleCount = 0
+    public private(set) var peakLevel: Float = 0
+    public private(set) var sampleRate: Double = 0
+    public private(set) var channelCount = 0
+    public private(set) var conversionFailureCount = 0
+
+    public init(selectedDeviceID: UInt32? = nil) {
+        self.selectedDeviceID = selectedDeviceID
+    }
+
+    var summary: String {
+        let device = selectedDeviceID.map(String.init) ?? "automatic"
+        let format = sampleRate > 0 ? String(Int(sampleRate)) + " Hz / " + String(channelCount) + " ch" : "unknown format"
+        return "Capture diagnostics: " + String(tapCallbackCount) + " tap callbacks, " + String(rawSampleCount) + " raw samples, " + String(convertedSampleCount) + " converted samples, peak " + String(peakLevel) + ", " + format + ", device " + device + ", " + String(conversionFailureCount) + " conversion failures."
+    }
+
+    mutating func record(_ frame: WhisperInputFrame) {
+        tapCallbackCount += 1
+        rawSampleCount += frame.rawFrameLength
+        convertedSampleCount += frame.samples.count
+        peakLevel = max(peakLevel, frame.rawPeak)
+        sampleRate = frame.sampleRate
+        channelCount = frame.channelCount
+        if frame.conversionFailed { conversionFailureCount += 1 }
+    }
+}
 
 protocol WhisperInputCapturing: AnyObject {
-    func start(inputDeviceID: UInt32?, onSamples: @escaping WhisperInputSampleHandler) throws
+    func start(inputDeviceID: UInt32?, onFrame: @escaping WhisperInputFrameHandler) throws
     func setInputDevice(_ deviceID: UInt32?) throws
     func stop()
 }
@@ -107,6 +150,7 @@ extension WhisperInputCapturing {
 public final class WhisperInputController {
     public private(set) var state: WhisperInputState = .idle
     public private(set) var transcript = ""
+    public private(set) var diagnostics = WhisperInputDiagnostics()
 
     @ObservationIgnored private let engine: WhisperStreamingEngine
     @ObservationIgnored private let capture: any WhisperInputCapturing
@@ -150,7 +194,8 @@ public final class WhisperInputController {
 
     public var failureMessage: String? {
         guard case let .failed(message) = state else { return nil }
-        return message
+        guard message == WhisperInputError.noAudioSignal.errorDescription else { return message }
+        return message + " " + diagnostics.summary
     }
 
     public func toggle(baseText: String,
@@ -170,6 +215,7 @@ public final class WhisperInputController {
         guard !isActive else { return }
         self.baseText = baseText
         self.transcript = ""
+        self.diagnostics = WhisperInputDiagnostics(selectedDeviceID: inputDeviceID)
         self.receivedAudioSignal = false
         self.onUpdate = onUpdate
         self.onCommand = onCommand
@@ -239,12 +285,15 @@ public final class WhisperInputController {
             let stream = AsyncStream<[Float]> { continuation in
                 sampleContinuation = continuation
             }
-            try capture.start(inputDeviceID: inputDeviceID) { [weak self] samples in
+            try capture.start(inputDeviceID: inputDeviceID) { [weak self] frame in
                 Task { @MainActor [weak self] in
-                    if samples.contains(where: { abs($0) > 0.00001 }) {
+                    self?.diagnostics.record(frame)
+                    if frame.samples.contains(where: { abs($0) > 0.00001 }) {
                         self?.receivedAudioSignal = true
                     }
-                    self?.sampleContinuation?.yield(samples)
+                    if !frame.samples.isEmpty {
+                        self?.sampleContinuation?.yield(frame.samples)
+                    }
                 }
             }
             state = .recording
@@ -316,7 +365,7 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
     private var converter: AVAudioConverter?
     private var active = false
 
-    func start(inputDeviceID: UInt32?, onSamples: @escaping @Sendable ([Float]) -> Void) throws {
+    func start(inputDeviceID: UInt32?, onFrame: @escaping WhisperInputFrameHandler) throws {
         guard let deviceID = inputDeviceID ?? Self.availableInputDevice() else {
             throw WhisperInputError.noInputDevice
         }
@@ -334,20 +383,9 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
             UInt32(MemoryLayout<UInt32>.size)
         )
         guard inputStatus == noErr else {
-            throw WhisperInputError.captureFailed("Aura could not enable the microphone input bus (status (inputStatus)).")
+            throw WhisperInputError.captureFailed("Aura could not enable the microphone input bus (status " + String(inputStatus) + ").")
         }
-        var selectedDevice = deviceID
-        let deviceStatus = AudioUnitSetProperty(
-            audioUnit,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &selectedDevice,
-            UInt32(MemoryLayout<AudioDeviceID>.size)
-        )
-        guard deviceStatus == noErr else {
-            throw WhisperInputError.captureFailed("Aura could not select the microphone input device (status (deviceStatus)).")
-        }
+        try setCurrentDevice(deviceID, on: audioUnit)
         let inputFormat = input.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw WhisperInputError.unsupportedInputFormat
@@ -359,8 +397,17 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
         self.converter = converter
 
         input.installTap(onBus: 0, bufferSize: 2_048, format: inputFormat) { [weak self] buffer, _ in
-            guard let self, let samples = self.convert(buffer) else { return }
-            onSamples(samples)
+            guard let self else { return }
+            let samples = self.convert(buffer)
+            onFrame(WhisperInputFrame(
+                deviceID: deviceID,
+                rawFrameLength: Int(buffer.frameLength),
+                sampleRate: buffer.format.sampleRate,
+                channelCount: Int(buffer.format.channelCount),
+                rawPeak: Self.peak(in: buffer),
+                samples: samples ?? [],
+                conversionFailed: samples == nil
+            ))
         }
         audioEngine.prepare()
         do {
@@ -378,18 +425,7 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
               let audioUnit = audioEngine.inputNode.audioUnit else {
             throw WhisperInputError.noInputDevice
         }
-        var selectedDevice = targetDeviceID
-        let status = AudioUnitSetProperty(
-            audioUnit,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &selectedDevice,
-            UInt32(MemoryLayout<AudioDeviceID>.size)
-        )
-        guard status == noErr else {
-            throw WhisperInputError.captureFailed("Aura could not rebind the microphone input device (status \(status)).")
-        }
+        try setCurrentDevice(targetDeviceID, on: audioUnit)
     }
 
     func stop() {
@@ -402,6 +438,12 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
     }
 
     private func convert(_ buffer: AVAudioPCMBuffer) -> [Float]? {
+        if buffer.format.sampleRate == outputFormat.sampleRate,
+           buffer.format.channelCount == outputFormat.channelCount,
+           let channel = buffer.floatChannelData?[0] {
+            return Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+        }
+
         guard let converter else { return nil }
         let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 16_000.0 / buffer.format.sampleRate)) + 64
         guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else { return nil }
@@ -410,7 +452,7 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
         var error: NSError?
         _ = converter.convert(to: output, error: &error) { _, status in
             if supplied {
-                status.pointee = .endOfStream
+                status.pointee = .noDataNow
                 return nil
             }
             supplied = true
@@ -420,6 +462,61 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
         guard error == nil, output.frameLength > 0,
               let channel = output.floatChannelData?[0] else { return nil }
         return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
+    }
+
+    private func setCurrentDevice(_ deviceID: AudioDeviceID, on audioUnit: AudioUnit) throws {
+        var selectedDevice = deviceID
+        let status = AudioUnitSetProperty(
+            audioUnit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &selectedDevice,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+        guard status == noErr else {
+            throw WhisperInputError.captureFailed("Aura could not select the microphone input device (status \(status)).")
+        }
+
+        var appliedDevice = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let readStatus = AudioUnitGetProperty(
+            audioUnit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &appliedDevice,
+            &size
+        )
+        guard readStatus == noErr, appliedDevice == deviceID else {
+            throw WhisperInputError.captureFailed("Aura could not verify the microphone input device binding (requested \(deviceID), applied \(appliedDevice), status \(readStatus)).")
+        }
+    }
+
+    private static func peak(in buffer: AVAudioPCMBuffer) -> Float {
+        let frameCount = Int(buffer.frameLength)
+        let channels = Int(buffer.format.channelCount)
+        guard frameCount > 0, channels > 0 else { return 0 }
+
+        if let data = buffer.floatChannelData {
+            var peak: Float = 0
+            for channel in 0..<channels {
+                let values = UnsafeBufferPointer(start: data[channel], count: frameCount)
+                for value in values { peak = max(peak, abs(value)) }
+            }
+            return peak
+        }
+
+        if let data = buffer.int16ChannelData {
+            var peak: Float = 0
+            for channel in 0..<channels {
+                let values = UnsafeBufferPointer(start: data[channel], count: frameCount)
+                for value in values { peak = max(peak, abs(Float(value)) / Float(Int16.max)) }
+            }
+            return peak
+        }
+
+        return 0
     }
 
     private static func availableInputDevice() -> AudioDeviceID? {

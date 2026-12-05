@@ -28,23 +28,32 @@ private final class StubStreamingBinding: WhisperStreamingBinding {
 }
 
 private final class StubInputCapture: WhisperInputCapturing, @unchecked Sendable {
-    private var onSamples: WhisperInputSampleHandler?
+    private var onFrame: WhisperInputFrameHandler?
     private(set) var started = false
     private(set) var inputDeviceID: UInt32?
 
-    func start(inputDeviceID: UInt32?, onSamples: @escaping WhisperInputSampleHandler) throws {
-        self.onSamples = onSamples
+    func start(inputDeviceID: UInt32?, onFrame: @escaping WhisperInputFrameHandler) throws {
+        self.onFrame = onFrame
         self.inputDeviceID = inputDeviceID
         started = true
     }
 
     func stop() {
         started = false
-        onSamples = nil
+        onFrame = nil
     }
 
     func emit(_ samples: [Float] = [0]) {
-        onSamples?(samples)
+        let peak = samples.reduce(Float.zero) { max($0, abs($1)) }
+        onFrame?(WhisperInputFrame(
+            deviceID: inputDeviceID ?? 0,
+            rawFrameLength: samples.count,
+            sampleRate: 16_000,
+            channelCount: 1,
+            rawPeak: peak,
+            samples: samples,
+            conversionFailed: false
+        ))
     }
 }
 
@@ -186,6 +195,10 @@ struct WhisperTests {
         await waitForInputController { updates.last == "Existing draft partial transcript" }
         #expect(updates.last == "Existing draft partial transcript")
         #expect(commands.isEmpty)
+        #expect(controller.diagnostics.tapCallbackCount == 1)
+        #expect(controller.diagnostics.rawSampleCount == 1)
+        #expect(controller.diagnostics.convertedSampleCount == 1)
+        #expect(controller.diagnostics.peakLevel == 0.1)
 
         controller.stop()
         await waitForInputController { controller.state == .idle && updates.last == "Existing draft final transcript" }
@@ -287,6 +300,10 @@ struct WhisperTests {
             if case .failed = controller.state { return true }
             return false
         }
-        #expect(controller.failureMessage == "Aura did not receive microphone audio. Check the selected input device and try again.")
+        #expect(controller.failureMessage?.contains("Aura did not receive microphone audio. Check the selected input device and try again.") == true)
+        #expect(controller.diagnostics.tapCallbackCount == 1)
+        #expect(controller.diagnostics.rawSampleCount == 1)
+        #expect(controller.diagnostics.convertedSampleCount == 1)
+        #expect(controller.diagnostics.peakLevel == 0)
     }
 }
