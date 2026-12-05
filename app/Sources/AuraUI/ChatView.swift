@@ -110,12 +110,19 @@ public struct ChatView: View {
             if let pending = store.pendingBlueprint {
                 BlueprintCard(store: store, pending: pending).transition(.opacity)
             }
-            if store.canForwardHOLFeedback || store.forwardingHOLFeedback {
-                ReviewerFeedbackCard(store: store).transition(.opacity)
-            }
-            InputBar(store: store, speechInput: speechInput)
         }
         .frame(minWidth: 360, minHeight: 440)
+        // Keep the transcript's scrollable region above the Neo handoff/reviewer controls and
+        // composer. Without a safe-area inset, the last message can continue behind the bottom
+        // card when the Neo Protocol is active.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if store.canForwardHOLFeedback || store.forwardingHOLFeedback {
+                    ReviewerFeedbackCard(store: store).transition(.opacity)
+                }
+                InputBar(store: store, speechInput: speechInput)
+            }
+        }
         // Theme selection owns the ChatView surface in every state, including the empty/welcome
         // state. Clean Glass stays native, Aura Starfield uses the bundled image, and My Background
         // is the only theme that reads the user's imported background path.
