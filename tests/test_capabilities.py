@@ -325,7 +325,7 @@ def test_a_developer_vault_task_cant_change_it(settings):
     vault = Vault(settings.vault_dir, AuditLog(settings.audit_log))
     vault.write_generated("Capabilities.md", "# generated")
     with pytest.raises(VaultError, match="read-only"):
-        _apply_one(vault, settings.vault_dir, Change("Capabilities.md", "modify", source="Capabilities.md"))
+        _apply_one(vault, settings.vault_dir, Change("Capabilities.md", "modify", source="Capabilities.md"), {})
     assert (settings.vault_dir / "Capabilities.md").read_text() == "# generated"
 
 

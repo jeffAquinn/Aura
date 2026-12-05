@@ -16,7 +16,7 @@ struct ChangesTests {
         let json = #"{"changes": [{"ts": "2026-12-04T23:00:00+00:00", "event": "agent_change", "actor": "neo", "id": "c-1", "path": "Wisdom/a.md", "kind": "changed", "before_sha256": "aa", "after_sha256": "bb", "lines_before": 3, "lines_after": 5, "by": "neo", "session": "h-1", "tickets": ["T1"], "approval": "Neo (High belief)", "prev": "x", "flag": "wrong file", "earlier_expired": false, "followed_by": null}]}"#
         struct Reply: Decodable { let changes: [ChangeRecord] }
         let change = try decoder.decode(Reply.self, from: Data(json.utf8)).changes[0]
-        #expect(change.id == "c-1" && change.beforeSha256 == "aa" && change.linesAfter == 5 && change.flag == "wrong file")
+        #expect(change.id == "c-1" && change.linesAfter == 5 && change.flag == "wrong file")
         #expect(change.summary == "changed · 3 → 5 lines · by neo (approved himself) · h-1")
     }
 
@@ -27,7 +27,7 @@ struct ChangesTests {
     }
 
     @Test func theBadgeSaysIntactOrWhereItBroke() throws {
-        #expect(IntegrityReport(intact: true, chained: 9).badge == "Ledger intact")
+        #expect(IntegrityReport(intact: true).badge == "Ledger intact")
         let broken = try decoder.decode(IntegrityReport.self, from: Data(#"{"intact": false, "chained": 4, "before_chain": 0, "broken_at": {"line": 5, "ts": "", "why": "it doesn't link"}, "neo_logs": {"files": 1, "chained": 2, "broken": []}}"#.utf8))
         #expect(broken.badge == "Ledger broken at entry 5")
         let neo = try decoder.decode(IntegrityReport.self, from: Data(#"{"intact": false, "chained": 4, "broken_at": null, "neo_logs": {"broken": [{"session": "h-1"}]}, "ledgers": {"broken": []}}"#.utf8))
@@ -37,7 +37,7 @@ struct ChangesTests {
     @Test func anUndoOverALaterChangeWaitsForTheUserToConfirmWhatTheySaw() async {
         let fake = FakeTransport()
         fake.ledgerChanges = [ChangeRecord(id: "c-1", ts: "2026-12-04T23:00:00+00:00", path: "a.md", kind: "changed", actor: "aura")]
-        fake.integrityReport = IntegrityReport(intact: true, chained: 3)
+        fake.integrityReport = IntegrityReport(intact: true)
         fake.undoConflicts = 1
         let store = ChangesStore()
         store.transport = fake

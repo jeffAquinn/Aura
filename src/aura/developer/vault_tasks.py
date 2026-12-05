@@ -351,12 +351,12 @@ def apply(vault: Vault, copy: Copy, work: Path, changes: list[Change], allowed: 
     return lines
 
 
-def _apply_one(vault: Vault, work: Path, c: Change, context: dict[str, Any] | None = None) -> str:
+def _apply_one(vault: Vault, work: Path, c: Change, context: dict[str, Any]) -> str:
+    """Files are written and deleted through the Vault, which holds the user's fences (B3) and keeps
+    the earlier content (B1); a refusal there is a VaultError, reported as "Not applied"."""
     target = vault.writable(c.path)  # generated files (Capabilities.md) are never changed
     if target == vault.root:
         raise VaultError("that is the vault itself")
-    if why := vault.fence_problem(c.path, (context or {}).get("actor")):  # the user's corrections (B3)
-        return f"Not applied: {c.headline()}: {why}"
     if c.kind in ("create", "modify"):
         src = work / c.source
         if src.is_symlink() or not src.is_file():
@@ -368,27 +368,21 @@ def _apply_one(vault: Vault, work: Path, c: Change, context: dict[str, Any] | No
             return f"Not applied: {c.headline()}: a folder is in the way"
         if current != c.before:
             return f"Not applied: {c.headline()}: the vault's copy changed after the task started"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        earlier = target.read_bytes() if current is not None and vault.changes is not None else None
-        tmp = target.with_name(target.name + ".aura-new")
-        shutil.copyfile(src, tmp)
-        tmp.replace(target)
-        if not target.is_file() or _sha(target) != _sha(src):
+        data = src.read_bytes()
+        # create: the Vault publishes it without clobbering a file that appeared meanwhile;
+        # modify: it rechecks the approved state just before replacing.
+        vault.write_atomic(c.path, data, overwrite=current is not None, expected_sha256=current, change=context)
+        if not target.is_file() or _sha(target) != hashlib.sha256(data).hexdigest():
             # Do not try to restore a value after a concurrent writer won the race: that would
             # overwrite an external change.  The caller refreshes its workspace before another turn.
             return f"Not applied: {c.headline()}: the vault's copy did not match the approved content after writing"
-        if vault.changes is not None:
-            vault.changes.record(c.path, c.kind, earlier, src.read_bytes(), **(context or {}))
         return ("Created" if c.kind == "create" else "Updated") + f" '{c.path}'"
     if c.kind == "delete":
         if not target.is_file():
             return f"Not applied: {c.headline()}: it's already gone"
         if _sha(target) != c.before:
             return f"Not applied: {c.headline()}: the vault's copy changed after the task started"
-        earlier = target.read_bytes() if vault.changes is not None else None
-        target.unlink()
-        if vault.changes is not None:
-            vault.changes.record(c.path, "delete", earlier, None, **(context or {}))
+        vault.delete(c.path, change=context)
         return f"Deleted '{c.path}'"
     if c.kind == "create_folder":
         target.mkdir(parents=True, exist_ok=True)

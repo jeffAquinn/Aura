@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import asdict
 from itertools import chain
@@ -1852,7 +1853,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         """Mark an agent's change as wrong, with the user's note (B2). It changes no file."""
         try:
             record = change_record(change_id)
-        except changes.ChangeError as error:
+        except (changes.ChangeError, VaultError) as error:
             return change_problem(error)
         aura.toolbox.audit.record("change_flagged", change=record["id"], path=record["path"], note=body.note, by="user")
         return JSONResponse({"flagged": record["id"]})
@@ -1869,7 +1870,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         try:
             record = change_record(change_id)
             output = changes.undo(aura.toolbox.vault, record, body.confirm_sha256)
-        except (changes.ChangeError, StaleWriteError, VaultError) as error:
+        except (changes.ChangeError, VaultError) as error:  # StaleWriteError is a VaultError
             return change_problem(error)
         commit_in_project(record, "undo")
         return JSONResponse({"output": output})
@@ -1879,7 +1880,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         try:
             record = change_record(change_id)
             output = changes.edit(aura.toolbox.vault, record, body.content, body.expected_sha256)
-        except (changes.ChangeError, StaleWriteError, VaultError) as error:
+        except (changes.ChangeError, VaultError) as error:  # StaleWriteError is a VaultError
             return change_problem(error)
         commit_in_project(record, "edit")
         return JSONResponse({"output": output})
@@ -1891,11 +1892,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         return {**dataclasses.asdict(c), "held": counts.get(c.id, 0)}
 
     def held_counts() -> dict[str, int]:
-        counts: dict[str, int] = {}
-        for e in aura.toolbox.audit.scan():
-            if e.get("event") == "correction_held":
-                counts[str(e.get("correction"))] = counts.get(str(e.get("correction")), 0) + 1
-        return counts
+        return Counter(str(e.get("correction")) for e in aura.toolbox.audit.scan() if e.get("event") == "correction_held")
 
     @app.get("/v1/corrections")
     def corrections_list() -> dict:

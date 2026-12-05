@@ -114,11 +114,15 @@ struct IntegrityBadge: View {
     let refresh: () -> Void
 
     var body: some View {
+        let (icon, color): (String, Color) = switch report?.intact {
+        case nil: ("shield", .secondary)
+        case true?: ("checkmark.shield.fill", .green)
+        case false?: ("exclamationmark.shield.fill", .red)
+        }
         Button(action: refresh) {
-            Label(report?.badge ?? "Ledger not checked",
-                  systemImage: report == nil ? "shield" : report!.intact ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+            Label(report?.badge ?? "Ledger not checked", systemImage: icon)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(report == nil ? Color.secondary : report!.intact ? Color.green : Color.red)
+                .foregroundStyle(color)
         }
         .buttonStyle(.borderless)
         .help("Proof of Integrity: the audit log, Neo_Logs, workflow records and kept changes. Click to check again.")

@@ -55,7 +55,7 @@ class ChangeStore:
                 os.utime(blob)
                 return digest
             tmp = blob.with_name(f".{digest}.{uuid.uuid4().hex[:8]}.tmp")
-            descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(descriptor, "wb") as out:
                 out.write(data)
             os.replace(tmp, blob)
@@ -150,10 +150,13 @@ def _current(vault: Any, path: str) -> tuple[bytes | None, str | None]:
 
 
 def _text(data: bytes | None) -> str | None:
+    """Text, or None when absent or binary (the Ship card's rule: a NUL early on, or not UTF-8)."""
+    if data is None or b"\x00" in data[:8192]:
+        return None
     try:
-        return data.decode("utf-8") if data is not None else None
+        return data.decode("utf-8")
     except UnicodeDecodeError:
-        return None  # binary: shown as such
+        return None
 
 
 def describe(vault: Any, record: dict[str, Any]) -> dict[str, Any]:
@@ -206,7 +209,6 @@ def listing(audit: AuditLog, store: ChangeStore | None, limit: int = 200, actor:
     records: list[dict[str, Any]] = []
     flags: dict[str, str] = {}
     followed: dict[str, str] = {}
-    expired: set[str] = set()
     for e in audit.scan():
         event = e.get("event")
         if event == "agent_change":
@@ -216,8 +218,6 @@ def listing(audit: AuditLog, store: ChangeStore | None, limit: int = 200, actor:
                     followed[str(e[key])] = f"{'undone' if key == 'undoes' else 'edited'} by {e['id']}"
         elif event == "change_flagged":
             flags[str(e.get("change"))] = str(e.get("note", ""))
-        elif event == "agent_change_expired":
-            expired.add(str(e.get("sha256")))
     out = []
     for r in reversed(records):
         if actor and str(r.get("actor", "")).lower() != actor.lower():
@@ -227,7 +227,7 @@ def listing(audit: AuditLog, store: ChangeStore | None, limit: int = 200, actor:
         if path and path.lower() not in str(r.get("path", "")).lower():
             continue
         before = r.get("before_sha256")
-        gone = before is not None and (before in expired or (store is not None and store.content(before) is None))
+        gone = before is not None and store is not None and not store.path(before).is_file()
         out.append({**r, "flag": flags.get(r["id"]), "earlier_expired": gone, "followed_by": followed.get(r["id"])})
         if len(out) >= limit:
             break

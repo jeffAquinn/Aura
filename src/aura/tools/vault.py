@@ -607,8 +607,8 @@ class Vault:
         self.audit.record("correction_held", correction=held.id, path=rel, how="fence", actor=actor)
         return f"the user's correction {held.id} fences '{held.fence}' ({held.text})"
 
-    def _fence(self, target: Path, change: dict | None = None) -> None:
-        if why := self.fence_problem(self.rel(target).rstrip("/"), (change or {}).get("actor")):
+    def _fence(self, rel: str, change: dict | None = None) -> None:
+        if why := self.fence_problem(rel.rstrip("/"), (change or {}).get("actor")):
             raise VaultError(f"Refused: {why}.")
 
     def write(self, path: str, content: str, overwrite: bool = False) -> str:
@@ -629,7 +629,7 @@ class Vault:
         if f == self.root or f.is_dir():
             return f"'{path}' is a folder; give a file path."
         if not _generated:
-            self._fence(f, change)
+            self._fence(self.rel(f), change)
         with self._write_lock():
             existed = f.exists()
             earlier: bytes | None = None
@@ -706,7 +706,7 @@ class Vault:
         d = self.writable(path)
         if d.exists():
             return f"'{self.rel(d)}' already exists."
-        self._fence(d)
+        self._fence(self.rel(d))
         d.mkdir(parents=True)
         self.audit.record("folder_created", path=self.rel(d))
         return f"Created folder '{self.rel(d)}'."
@@ -807,8 +807,7 @@ class Vault:
         if candidate.is_symlink() and candidate.name != "..":
             # Remove the link itself, never what it points to (which may be outside the vault).
             link = self._check_inside(candidate.parent.resolve() / candidate.name, path)
-            if why := self.fence_problem(link.relative_to(self.root).as_posix(), (change or {}).get("actor")):
-                raise VaultError(f"Refused: {why}.")
+            self._fence(link.relative_to(self.root).as_posix(), change)
             link.unlink()
             self.audit.record("deleted", path=link.relative_to(self.root).as_posix(), kind="symlink")
             return f"Deleted link '{link.relative_to(self.root).as_posix()}'."
@@ -817,7 +816,7 @@ class Vault:
             raise VaultError("Refusing to delete the vault itself.")
         if not target.exists():
             return f"'{path}' does not exist."
-        self._fence(target, change)
+        self._fence(self.rel(target), change)
         rel = self.rel(target)
         if target.is_dir():
             if any(target.iterdir()):

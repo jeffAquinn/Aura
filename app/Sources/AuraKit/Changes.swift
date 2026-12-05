@@ -12,13 +12,10 @@ public struct ChangeRecord: Decodable, Sendable, Equatable, Identifiable {
     public let actor: String
     public var by: String? = nil  // who approved it: "user", or "neo" himself at his Belief level
     public var session: String? = nil
-    public var tickets: [String]? = nil
     public var linesBefore: Int? = nil
     public var linesAfter: Int? = nil
-    public var beforeSha256: String? = nil
-    public var afterSha256: String? = nil
     public var flag: String? = nil  // the user's note, when flagged as wrong
-    public var earlierExpired: Bool? = nil
+    public var earlierExpired: Bool? = nil  // absent from a single record (GET /v1/changes/{id})
     public var followedBy: String? = nil  // "undone by c-…" / "edited by c-…"
 
     public init(id: String, ts: String, path: String, kind: String, actor: String, by: String? = nil,
@@ -58,14 +55,12 @@ public struct ChangeRecord: Decodable, Sendable, Equatable, Identifiable {
 public struct ChangeDetail: Decodable, Sendable, Equatable {
     public let change: ChangeRecord
     public let earlier: String?
-    public let earlierExpired: Bool
     public let current: String?
     public let currentSha256: String?
 
-    public init(change: ChangeRecord, earlier: String?, earlierExpired: Bool = false, current: String?, currentSha256: String?) {
+    public init(change: ChangeRecord, earlier: String?, current: String?, currentSha256: String?) {
         self.change = change
         self.earlier = earlier
-        self.earlierExpired = earlierExpired
         self.current = current
         self.currentSha256 = currentSha256
     }
@@ -77,7 +72,6 @@ public struct CorrectionInfo: Decodable, Sendable, Equatable, Identifiable {
     public let text: String
     public let scope: String
     public var fence: String? = nil
-    public var changes: [String] = []
     public var retired: Bool = false
     public var held: Int = 0
 
@@ -104,16 +98,13 @@ public struct IntegrityReport: Decodable, Sendable, Equatable {
     }
 
     public let intact: Bool
-    public let chained: Int
     public var brokenAt: Break? = nil
     public var neoLogs: Part? = nil
     public var ledgers: Part? = nil
     public var changes: Part? = nil
 
-    public init(intact: Bool, chained: Int, brokenAt: Break? = nil, neoLogs: Part? = nil, ledgers: Part? = nil,
-                changes: Part? = nil) {
+    public init(intact: Bool, brokenAt: Break? = nil, neoLogs: Part? = nil, ledgers: Part? = nil, changes: Part? = nil) {
         self.intact = intact
-        self.chained = chained
         self.brokenAt = brokenAt
         self.neoLogs = neoLogs
         self.ledgers = ledgers
@@ -197,16 +188,25 @@ public final class ChangesStore {
 
     public init() {}
 
+    /// The changes, the corrections and Proof of Integrity, fetched together. Integrity re-hashes the
+    /// logs and the kept content, so it runs here (the view opening, the badge) and not after each action.
     public func load() async {
         guard let transport else { return }
+        async let checked = try? transport.integrity()
+        await refresh()
+        integrity = await checked
+    }
+
+    private func refresh() async {
+        guard let transport else { return }
+        async let listed = transport.changes(actor: actor, session: session, path: path)
+        async let held = transport.corrections()
         do {
-            changes = try await transport.changes(actor: actor, session: session, path: path)
-            corrections = try await transport.corrections()
+            (changes, corrections) = try await (listed, held)
             error = nil
         } catch {
             self.error = error.localizedDescription
         }
-        integrity = try? await transport.integrity()
     }
 
     public func detail(_ id: String) async -> ChangeDetail? {
@@ -214,42 +214,42 @@ public final class ChangesStore {
     }
 
     /// Undo; over a later change, `conflict` holds the newer state until `confirmUndo` or `cancelUndo`.
-    public func undo(_ id: String) async { await act(on: id) { try await $0.undoChange(id, confirmSha256: nil) } }
+    public func undo(_ id: String) async { await act(on: id) { _ = try await $0.undoChange(id, confirmSha256: nil) } }
 
     public func confirmUndo() async {
         guard let conflict else { return }
         self.conflict = nil
-        await act(on: conflict.change) { try await $0.undoChange(conflict.change, confirmSha256: conflict.currentSha256) }
+        await act(on: conflict.change) { _ = try await $0.undoChange(conflict.change, confirmSha256: conflict.currentSha256) }
     }
 
     public func cancelUndo() { conflict = nil }
 
     public func edit(_ id: String, content: String, expectedSha256: String?) async {
-        await act(on: id) { try await $0.editChange(id, content: content, expectedSha256: expectedSha256) }
+        await act(on: id) { _ = try await $0.editChange(id, content: content, expectedSha256: expectedSha256) }
     }
 
     public func flag(_ id: String, note: String) async {
-        await act(on: id) { try await $0.flagChange(id, note: note); return "" }
+        await act(on: id) { try await $0.flagChange(id, note: note) }
     }
 
     public func correct(text: String, scope: String, fence: String?, changes: [String]) async {
-        await act(on: "") { _ = try await $0.addCorrection(text: text, scope: scope, fence: fence, changes: changes); return "" }
+        await act(on: "") { _ = try await $0.addCorrection(text: text, scope: scope, fence: fence, changes: changes) }
     }
 
     public func retire(_ id: String) async {
-        await act(on: id) { _ = try await $0.retireCorrection(id); return "" }
+        await act(on: id) { _ = try await $0.retireCorrection(id) }
     }
 
-    private func act(on id: String, _ body: (any AuraTransport) async throws -> String) async {
+    private func act(on id: String, _ body: (any AuraTransport) async throws -> Void) async {
         guard let transport else { return }
         do {
-            _ = try await body(transport)
+            try await body(transport)
             error = nil
         } catch let AuraClientError.changeConflict(message, current, sha) {
             conflict = Conflict(change: id, message: message, current: current, currentSha256: sha)
         } catch {
             self.error = error.localizedDescription
         }
-        await load()
+        await refresh()
     }
 }

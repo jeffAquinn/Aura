@@ -59,7 +59,7 @@ struct ObserverViewTests {
     /// and how often each held, and the integrity badge.
     @Test func theChangesViewShowsTheLedger() {
         let ledger = ChangesStore()
-        ledger.integrity = IntegrityReport(intact: true, chained: 1204)
+        ledger.integrity = IntegrityReport(intact: true)
         ledger.corrections = [CorrectionInfo(id: "cor-1a2b3c4d", text: "Don't rename notes in Wisdom/", scope: "neo",
                                              fence: "Wisdom/**", held: 3)]
         ledger.changes = [

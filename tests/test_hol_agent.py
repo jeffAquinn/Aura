@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 from pathlib import Path
@@ -278,7 +279,7 @@ def test_hol_agent_verifies_the_approved_file_survived_the_write(settings, monke
     agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
     agent.send("terminal", "Change answer.txt.")
 
-    real_replace = Path.replace
+    real_replace = os.replace  # the Vault publishes a replaced file with os.replace
 
     def replace_then_external_write(source, target):
         result = real_replace(source, target)
@@ -286,7 +287,7 @@ def test_hol_agent_verifies_the_approved_file_survived_the_write(settings, monke
             Path(target).write_text("changed outside Aura")
         return result
 
-    monkeypatch.setattr(Path, "replace", replace_then_external_write)
+    monkeypatch.setattr(os, "replace", replace_then_external_write)
     decided = agent.decide("terminal", [True], override="test: allowed before Review")
 
     assert "did not match the approved content after writing" in decided["output"][0]
