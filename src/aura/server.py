@@ -2303,6 +2303,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return _error(409, "A local model download is already in progress.")
         temporary_ollama: subprocess.Popen[bytes] | None = None
         catalog: dict | None = None
+        note: str | None = None  # what the user must do next, if anything (oMLX: restart its service)
         progress = app.state.download_progress
         progress.begin(f"model:{body.provider}", f"Downloading {body.model}")
         try:
@@ -2328,7 +2329,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                     progress.finish("Download postponed", "Aura is answering: download the oMLX model once the current turn finishes.")
                     return _error(409, "Aura is answering: download the oMLX model once the current turn finishes.")
                 progress.update(15, "Starting oMLX download", "starting")
-                llama.omlx.download(body.model)
+                note = llama.omlx.download(body.model)
                 progress.update(95, "Finalizing model catalog", "finalizing")
             else:
                 progress.update(15, "Downloading GGUF model", "downloading")
@@ -2339,7 +2340,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             # Read the catalog while a temporary Ollama daemon is still available; it is stopped
             # below only when Aura started it for this download.
             catalog = models()
-            progress.finish(f"Downloaded {body.model}")
+            progress.finish(f"Downloaded {body.model}", *([note] if note else []))
         except (OllamaModelError, LocalModelError, MlxServerError, OmlxServerError) as e:
             progress.finish(f"Could not download {body.model}", str(e))
             return _error(503, str(e))

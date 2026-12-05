@@ -95,7 +95,8 @@ def settings(tmp_path) -> Settings:
                     dev_dir=tmp_path / "dev", llamacpp_models_dir=tmp_path / "models",
                     llama_server=str(tmp_path / "no-llama-server"),
                     # Never the Mac's real model caches: a test may clear them.
-                    omlx_cache_dir=tmp_path / "omlx-cache", huggingface_dir=tmp_path / "huggingface")
+                    omlx_cache_dir=tmp_path / "omlx-cache", huggingface_dir=tmp_path / "huggingface",
+                    omlx_models_dir=tmp_path / "omlx-models")
 
 
 def call(name: str, **args: Any) -> dict:

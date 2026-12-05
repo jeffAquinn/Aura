@@ -1,6 +1,8 @@
 """oMLX weights (2026-12-04): Aura loads the startup model's weights when it prepares it, and unloads
 them on idle or when another model is chosen, also when oMLX runs as a service Aura didn't start."""
 
+from pathlib import Path
+
 import httpx
 import pytest
 
@@ -36,6 +38,7 @@ def service(monkeypatch, settings):
     monkeypatch.setattr(server, "_healthy", lambda: True)
     monkeypatch.setattr("aura.omlx_server.socket.socket", lambda *a, **k: _Probe())
     monkeypatch.setattr("aura.omlx_server.httpx.post", lambda url, **k: order.append(url.rsplit("/", 1)[1]) or post(url, **k))
+    monkeypatch.setattr(server, "served", lambda: None)  # never the Mac's real oMLX; a test lists its models
     return server, calls, replies, order
 
 
@@ -152,3 +155,28 @@ def test_a_failed_load_on_auras_own_daemon_stops_it(monkeypatch, settings):
     with pytest.raises(OmlxServerError):
         server.ensure("gemma-4-26B")
     assert proc.terminated and server._proc is None  # never left running untracked
+
+
+def test_a_model_the_service_hasnt_discovered_is_refused_and_the_current_one_stays(service, monkeypatch):
+    """2026-12-04: oMLX finds models only when it starts, so a model downloaded while the Homebrew
+    service ran got a bare 404, after Aura had already unloaded the model that worked."""
+    server, calls, _, _ = service
+    server.ensure("gemma-4-12B-it-4bit")
+    monkeypatch.setattr(server, "served", lambda: {"gemma-4-12B-it-4bit"})
+    calls.clear()
+    with pytest.raises(OmlxServerError, match="hasn't seen Devstral.*brew services restart omlx"):
+        server.ensure("Devstral-Small-2-24B-Instruct-2512-4bit")
+    assert calls == []  # nothing unloaded, nothing asked to load
+    assert server.loaded("gemma-4-12B-it-4bit")
+
+
+def test_a_download_into_a_running_service_says_to_restart_it(service, monkeypatch, tmp_path):
+    server, _, _, _ = service
+    server.ensure("gemma-4-12B-it-4bit")  # the Homebrew service is running, with a model loaded
+    fetched = []
+    monkeypatch.setattr("huggingface_hub.snapshot_download",
+                        lambda repo_id, local_dir: fetched.append(repo_id) or Path(local_dir).mkdir(parents=True))
+    note = server.download("mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit")
+    assert fetched and "brew services restart omlx" in note
+    assert server.loaded("gemma-4-12B-it-4bit")  # left alone
+

@@ -27,6 +27,9 @@ MEMORY_GUARDS = {"safe", "balanced", "aggressive"}
 # before admitting a prefill.  The value is intentionally conservative and is
 # only used when the server does not expose the scheduler's admission line.
 PREFILL_SAFETY_MARGIN_BYTES = 512 * MiB
+# oMLX finds models only when it starts (2026-12-04): one installed while a service the user runs
+# (Homebrew) is up stays unknown to it until that service restarts, and Aura never restarts it.
+RESTART_SERVICE = "Restart oMLX (brew services restart omlx) to use it."
 
 
 class OmlxServerError(LocalModelError):
@@ -116,6 +119,16 @@ class OmlxServer:
 
     def loaded(self, model: str) -> bool:
         return self._ready and self.model == model and (self._proc is None or self._proc.poll() is None)
+
+    def served(self) -> set[str] | None:
+        """The models the running oMLX knows, or None when it can't say (then nothing is refused)."""
+        try:
+            response = httpx.get(f"{self.root}/v1/models", timeout=3)
+            if response.status_code != 200:
+                return None
+            return {str(m.get("id")) for m in response.json().get("data", []) if isinstance(m, dict)}
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None
 
     def loading(self, model: str) -> bool:
         """Starting Aura's own daemon for the model, or loading its weights on a service."""
@@ -224,6 +237,9 @@ class OmlxServer:
                     if not model:  # only "is oMLX up" (a download): keep the loaded model as it is
                         self._ready = True
                         return
+                    if (known := self.served()) is not None and model not in known:  # before any unload
+                        raise OmlxServerError(f"oMLX hasn't seen {model} yet: it looks for new models only "
+                                              f"when it starts. {RESTART_SERVICE}")
                     previous = self.model if self.model not in (None, model) else None
                     if previous:
                         self._unload_weights(previous, "another oMLX model was chosen")  # one at a time
@@ -301,8 +317,9 @@ class OmlxServer:
         except httpx.HTTPError:
             pass
 
-    def download(self, model: str) -> None:
-        """Download an MLX SafeTensors repository into oMLX's managed directory."""
+    def download(self, model: str) -> str | None:
+        """Download an MLX SafeTensors repository into oMLX's managed directory. Returns a note for
+        the user when a service they run must restart to find it."""
         if not model or "/" not in model:
             raise OmlxServerError("oMLX downloads use a Hugging Face repository, such as mlx-community/Qwen3-Coder-30B-A3B-Instruct-3bit.")
         target = self.models_dir / model.rsplit("/", 1)[-1]
@@ -326,6 +343,9 @@ class OmlxServer:
             raise OmlxServerError(f"Could not download oMLX model '{model}': {exc}") from exc
         if not was_running:
             self.stop("download completed")
+        if was_running and not self._owned:
+            return f"oMLX finds new models when it starts. {RESTART_SERVICE}"
+        return None
 
     def delete(self, model: str) -> None:
         if self.model == model:
