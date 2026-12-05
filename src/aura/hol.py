@@ -27,6 +27,7 @@ from typing import Any
 from aura.audit import AuditLog
 from aura.vault_git import VaultRepo
 from aura.config import Settings
+from aura.tools.vault import BUILD_OUTPUT
 from aura.skills import HOL_RUNNER, HOL_RUNNERS, SkillManager, content_hash, load_manifest
 
 MAX_SAVEPOINTS = 3
@@ -369,7 +370,9 @@ class HolManager:
         if source.is_symlink():
             raise HolError("Symbolic links are not allowed in a HOL project snapshot.")
         for current, dirs, files in os.walk(source, followlinks=False):
-            dirs[:] = [name for name in dirs if name != ".git"]  # history isn't part of a snapshot
+            # History isn't part of a snapshot, and neither is build output or a cache: either can be
+            # rebuilt, and one Swift build once made each savepoint 397 MB.
+            dirs[:] = [name for name in dirs if name != ".git" and name not in BUILD_OUTPUT]
             current_path = Path(current)
             if current_path.is_symlink():
                 raise HolError("Symbolic links are not allowed in a HOL project snapshot.")

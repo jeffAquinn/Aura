@@ -183,6 +183,22 @@ def test_savepoints_restore_only_the_vault_copy_and_keep_three(settings):
         manager.restore_savepoint(points[0]["id"])
 
 
+
+def test_a_savepoint_leaves_out_build_output_and_caches(settings):
+    """A Swift build in Aura/ once put 397 MB into each savepoint (2026-12-04): build output and caches
+    (BUILD_OUTPUT) can be rebuilt, so a snapshot never copies them."""
+    manager, _ = hol(settings)
+    root = settings.project_sandbox_dir
+    (root / "keep.txt").write_text("kept")
+    for folder in ("app/.build/debug", "node_modules/pkg", "src/__pycache__"):
+        (root / folder).mkdir(parents=True)
+        (root / folder / "blob").write_bytes(b"x" * 1024)
+    point = manager.create_savepoint("with a build")
+    snapshot = manager.savepoints_dir / point["id"]
+    assert (snapshot / "keep.txt").read_text() == "kept"
+    assert not any((snapshot / folder).exists() for folder in ("app/.build", "node_modules", "src/__pycache__"))
+    assert (snapshot / "app").is_dir() and (snapshot / "src").is_dir()
+
 def test_savepoint_index_cannot_escape_its_owned_vault_directory(settings, tmp_path):
     manager, _ = hol(settings)
     manager.create_savepoint("first")
