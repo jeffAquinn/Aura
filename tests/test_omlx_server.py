@@ -1,6 +1,7 @@
 """oMLX weights (2026-12-04): Aura loads the startup model's weights when it prepares it, and unloads
 them on idle or when another model is chosen, also when oMLX runs as a service Aura didn't start."""
 
+import json
 from pathlib import Path
 
 import httpx
@@ -180,3 +181,50 @@ def test_a_download_into_a_running_service_says_to_restart_it(service, monkeypat
     assert fetched and "brew services restart omlx" in note
     assert server.loaded("gemma-4-12B-it-4bit")  # left alone
 
+
+
+def _downloaded(tmp_path, monkeypatch, server, config):
+    """A fake snapshot_download that writes the repository's config.json, and nothing else."""
+    def fetch(repo_id, local_dir):
+        Path(local_dir).mkdir(parents=True)
+        if config is not None:
+            (Path(local_dir) / "config.json").write_text(json.dumps(config))
+    monkeypatch.setattr("huggingface_hub.snapshot_download", fetch)
+
+
+@pytest.mark.parametrize("config, expected", [
+    ({"model_type": "mistral3"}, True),  # a chat or code model: 8-bit KV cache by default
+    ({"model_type": "glm5_next"}, False),  # oMLX can't compress its composite cache
+    ({"model_type": "qwen3_tts"}, False),  # speech, audio and embedding models keep no chat KV cache
+    ({"model_type": "bert"}, False),
+    (None, False),  # no config.json: nothing is assumed
+])
+def test_a_downloaded_chat_model_gets_an_8_bit_kv_cache(service, monkeypatch, tmp_path, config, expected):
+    """2026-12-04, the user: turn 8-bit KV cache on for each oMLX model downloaded that it applies
+    to. Only the setting is written: nothing is loaded or run."""
+    server, calls, _, _ = service
+    server.ensure("gemma-4-12B-it-4bit")
+    calls.clear()
+    _downloaded(tmp_path, monkeypatch, server, config)
+    server.download("org/New-Model-4bit")
+    settings_file = server.models_dir.parent / "model_settings.json"
+    entry = json.loads(settings_file.read_text())["models"].get("New-Model-4bit", {}) if settings_file.exists() else {}
+    if expected:
+        assert entry == {"turboquant_kv_enabled": True, "turboquant_kv_scheme": "affine8", "turboquant_kv_bits": 8.0}
+    else:
+        assert "turboquant_kv_enabled" not in entry
+    assert calls == []  # nothing loaded
+
+
+def test_the_users_own_settings_are_kept(service, monkeypatch, tmp_path):
+    server, _, _, _ = service
+    settings_file = server.models_dir.parent / "model_settings.json"
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text(json.dumps({"version": 3, "models": {
+        "Old-Model": {"temperature": 0.7},
+        "New-Model-4bit": {"turboquant_kv_enabled": False, "top_k": 20}}}))
+    _downloaded(tmp_path, monkeypatch, server, {"model_type": "llama"})
+    server.download("org/New-Model-4bit")
+    data = json.loads(settings_file.read_text())
+    assert data["version"] == 3 and data["models"]["Old-Model"] == {"temperature": 0.7}
+    assert data["models"]["New-Model-4bit"] == {"turboquant_kv_enabled": False, "top_k": 20}  # the user chose

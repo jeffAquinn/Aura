@@ -6,6 +6,8 @@ requests and keeps its model directory separate from the MLX-LM single-model run
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import shutil
 import socket
@@ -21,6 +23,8 @@ from aura.llama_server import LocalModelError
 from aura.model_routing import ModelChoice, omlx_root, valid_model_name
 from aura.omlx_memory import MiB, OmlxMemorySnapshot, server_refusal_message
 
+log = logging.getLogger(__name__)
+
 LOAD_TIMEOUT = 120.0
 MEMORY_GUARDS = {"safe", "balanced", "aggressive"}
 # oMLX's scheduler keeps a reaction margin below the final process ceiling
@@ -30,6 +34,11 @@ PREFILL_SAFETY_MARGIN_BYTES = 512 * MiB
 # oMLX finds models only when it starts (2026-12-04): one installed while a service the user runs
 # (Homebrew) is up stays unknown to it until that service restarts, and Aura never restarts it.
 RESTART_SERVICE = "Restart oMLX (brew services restart omlx) to use it."
+# 8-bit KV cache by default for each model Aura downloads (the user, 2026-12-04): about half the
+# context memory, with little loss. oMLX can't compress GLM-5.3's composite cache, and models with
+# no chat KV cache (speech, audio, embedding, reranking) have nothing to compress.
+KV8 = {"turboquant_kv_enabled": True, "turboquant_kv_scheme": "affine8", "turboquant_kv_bits": 8.0}
+NO_KV_CACHE = ("glm5_next", "tts", "whisper", "asr", "audio", "speech", "embed", "bert", "rerank")
 
 
 class OmlxServerError(LocalModelError):
@@ -343,9 +352,33 @@ class OmlxServer:
             raise OmlxServerError(f"Could not download oMLX model '{model}': {exc}") from exc
         if not was_running:
             self.stop("download completed")
+        self._default_kv8(target)
         if was_running and not self._owned:
             return f"oMLX finds new models when it starts. {RESTART_SERVICE}"
         return None
+
+    def _default_kv8(self, target: Path) -> None:
+        """Turn 8-bit KV cache on for a downloaded model it applies to, in oMLX's own per-model
+        settings, which it reads when it starts. A choice the user already made stays. Nothing is
+        loaded: a model the setting doesn't suit is never tried."""
+        try:
+            kind = str(json.loads((target / "config.json").read_text()).get("model_type") or "").lower()
+        except (OSError, ValueError, AttributeError):
+            return  # no readable config.json: nothing is assumed
+        if not kind or any(word in kind for word in NO_KV_CACHE):
+            return
+        path = self.models_dir.parent / "model_settings.json"
+        try:
+            data = json.loads(path.read_text()) if path.exists() else {"version": 3, "models": {}}
+            entry = data.setdefault("models", {}).setdefault(target.name, {})
+            if "turboquant_kv_enabled" in entry:
+                return
+            entry.update(KV8)
+            temporary = path.with_name(path.name + ".aura-tmp")
+            temporary.write_text(json.dumps(data, indent=2) + "\n")
+            os.replace(temporary, path)
+        except (OSError, ValueError, AttributeError) as exc:
+            log.warning("couldn't set 8-bit KV cache for %s: %s", target.name, exc)
 
     def delete(self, model: str) -> None:
         if self.model == model:
