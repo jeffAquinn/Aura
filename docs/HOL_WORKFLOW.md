@@ -246,3 +246,24 @@ Spec: `Aura/docs/specs/neo-protocol-trust-ledger-design.md` (Part A), approved b
   reviewers, the Developer and the Workshop's builder get it through `src/aura/moral_code.py`. Neo's
   prompt also carries the Belief text (`moral_code.belief_text`): the consequences at every level,
   and what The ONE allows only at The ONE.
+
+### The Trust Ledger: Neo's changes, Undo and corrections (2026-12-04)
+
+Spec: `Aura/docs/specs/neo-protocol-trust-ledger-design.md` (Part B), approved by Aura. Details are
+in `docs/observer.md` §9.
+
+- **Every change Neo ships is a change record.** Before Ship writes a file, its earlier content goes
+  to the change store, and `agent_change` records Neo as the actor. It also records who approved it:
+  the user, or Neo himself at his Belief level. The user can undo or edit it from the Observer's
+  Changes page.
+- **Corrections are law for Neo and his crew.** A correction scoped to Neo, or to all agents, goes
+  into his prompt and his crew's prompts under the moral code. Its path fence refuses the change at
+  Ship: the file is listed as "Not applied" with the correction's id, and `correction_held` is
+  recorded. Agent Smith's review receives the corrections and must BLOCK a ticket that breaks one.
+  The user can still pass over that BLOCK with a reason, as with any other.
+- **Neo can't change the ledger.** Undo, Edit, Flag and corrections are the user's actions. The server
+  refuses Neo's actor header on all of them, at The ONE too. His container doesn't mount the data
+  folder where the change store, the corrections and the chain heads live.
+- **His logs are covered by Proof of Integrity.** Each Neo_Logs session file is a hash chain, and each
+  save of a session's `workflow.json` is anchored in the audit chain. The Observer's badge reports a
+  broken link in either.

@@ -371,6 +371,14 @@ Pause holds the view while events keep arriving, and a filter shows chosen types
 approval rows appear only live, not in the opening history. Entries are masked when they're
 recorded, and nothing in the Observer goes back to the model. See `docs/observer.md`.
 
+Its **Changes** page is the Trust Ledger. Every file an agent writes, changes or deletes in your
+vault keeps its earlier content for 90 days (up to 2 GB). For each change you can see the diff, flag
+it, undo it, or edit it into your own version. An undo never overwrites a file that changed since:
+it shows you the file first. **Correct** turns a mistake into a rule. Agents in its scope read it in
+their prompts, and an optional path fence (`Wisdom/**`) stops them writing there at all. The page
+shows how often each correction has held. A badge reads "Ledger intact" when the audit log, Neo's
+logs and the workflow records all check out. See `docs/observer.md` §9.
+
 ### Strategic coding in the sandbox
 
 The project copy includes Aura's **Master Programmer Workflow** in `AURA_ENGINEERING.md`, plus a
