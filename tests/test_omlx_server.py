@@ -228,3 +228,56 @@ def test_the_users_own_settings_are_kept(service, monkeypatch, tmp_path):
     data = json.loads(settings_file.read_text())
     assert data["version"] == 3 and data["models"]["Old-Model"] == {"temperature": 0.7}
     assert data["models"]["New-Model-4bit"] == {"turboquant_kv_enabled": False, "top_k": 20}  # the user chose
+
+
+def _partial(models_dir, name="gpt-oss-20b-MXFP4-Q4"):
+    """What an interrupted download leaves: the small files and an index naming shards not there yet."""
+    folder = models_dir / name
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text(json.dumps({"model_type": "gpt_oss"}))
+    shards = [f"model-0000{i}-of-00003.safetensors" for i in (1, 2, 3)]
+    (folder / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {f"w{i}": s for i, s in enumerate(shards)}}))
+    (folder / shards[0]).write_bytes(b"x")
+    return folder, shards
+
+
+def test_an_interrupted_download_resumes_instead_of_saying_installed(service, monkeypatch):
+    """2026-12-04: Aura quit a minute into gpt-oss-20b. Downloading it again said "already installed"."""
+    server, _, _, _ = service
+    folder, shards = _partial(server.models_dir)
+    assert server.unfinished(folder.name)
+    resumed = []
+    def fetch(repo_id, local_dir):
+        resumed.append(repo_id)
+        for shard in shards:
+            (Path(local_dir) / shard).write_bytes(b"x")
+    monkeypatch.setattr("huggingface_hub.snapshot_download", fetch)
+    server.download("lmstudio-community/gpt-oss-20b-MXFP4-Q4")
+    assert resumed and not server.unfinished(folder.name)
+    with pytest.raises(OmlxServerError, match="already installed"):  # a finished model still is
+        server.download("lmstudio-community/gpt-oss-20b-MXFP4-Q4")
+
+
+def test_choosing_an_unfinished_download_says_so_not_restart(service, monkeypatch):
+    server, calls, _, _ = service
+    server.ensure("gemma-4-12B-it-4bit")
+    _partial(server.models_dir)
+    monkeypatch.setattr(server, "served", lambda: {"gemma-4-12B-it-4bit"})
+    calls.clear()
+    with pytest.raises(OmlxServerError, match="download of gpt-oss-20b-MXFP4-Q4 didn't finish") as refused:
+        server.ensure("gpt-oss-20b-MXFP4-Q4")
+    assert "restart" not in str(refused.value).lower() and calls == []
+
+
+def test_a_model_without_an_index_is_finished_once_it_has_weights(service):
+    server, _, _, _ = service
+    folder = server.models_dir / "small"
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text("{}")
+    assert server.unfinished("small")  # no weights at all
+    (folder / "model.safetensors").write_bytes(b"x")
+    assert not server.unfinished("small")
+    (folder / ".cache/huggingface/download").mkdir(parents=True)
+    (folder / ".cache/huggingface/download/abc.incomplete").write_bytes(b"")
+    assert server.unfinished("small")  # a file still being fetched
+    assert not server.unfinished("not-installed")

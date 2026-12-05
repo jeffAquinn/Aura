@@ -129,6 +129,22 @@ class OmlxServer:
     def loaded(self, model: str) -> bool:
         return self._ready and self.model == model and (self._proc is None or self._proc.poll() is None)
 
+    def unfinished(self, model: str) -> bool:
+        """A model folder an interrupted download left: a weight file still being fetched, a shard
+        its index names that isn't there, or no weights at all. oMLX skips such a folder."""
+        folder = self.models_dir / model
+        if not folder.is_dir():
+            return False
+        if any((folder / ".cache/huggingface/download").glob("*.incomplete")):
+            return True
+        try:
+            index = json.loads((folder / "model.safetensors.index.json").read_text())
+            return any(not (folder / shard).is_file() for shard in set(index.get("weight_map", {}).values()))
+        except FileNotFoundError:
+            return not any(folder.glob("*.safetensors"))
+        except (OSError, ValueError, AttributeError):
+            return True
+
     def served(self) -> set[str] | None:
         """The models the running oMLX knows, or None when it can't say (then nothing is refused)."""
         try:
@@ -247,6 +263,9 @@ class OmlxServer:
                         self._ready = True
                         return
                     if (known := self.served()) is not None and model not in known:  # before any unload
+                        if self.unfinished(model):  # oMLX skips it however often it restarts
+                            raise OmlxServerError(f"The download of {model} didn't finish. Download it "
+                                                  "again to resume from where it stopped.")
                         raise OmlxServerError(f"oMLX hasn't seen {model} yet: it looks for new models only "
                                               f"when it starts. {RESTART_SERVICE}")
                     previous = self.model if self.model not in (None, model) else None
@@ -332,8 +351,9 @@ class OmlxServer:
         if not model or "/" not in model:
             raise OmlxServerError("oMLX downloads use a Hugging Face repository, such as mlx-community/Qwen3-Coder-30B-A3B-Instruct-3bit.")
         target = self.models_dir / model.rsplit("/", 1)[-1]
-        if target.exists():
+        if target.exists() and not self.unfinished(target.name):
             raise OmlxServerError(f"oMLX model '{target.name}' is already installed.")
+        # An unfinished one resumes: Hugging Face keeps the parts it fetched in the folder.
         self.models_dir.mkdir(parents=True, exist_ok=True)
         # A service the user runs counts as running: the download leaves its loaded model alone.
         was_running = (self._proc is not None and self._proc.poll() is None) or (self._ready and not self._owned)
