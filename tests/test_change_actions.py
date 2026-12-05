@@ -134,3 +134,28 @@ def test_undoing_a_change_inside_auras_project_is_a_commit_in_its_history(app):
     assert client.post(f"/v1/changes/{changed['id']}/undo", json={}, headers=USER).status_code == 200
     subjects = subprocess.run(["git", "-C", str(project), "log", "--format=%s"], capture_output=True, text=True, check=True).stdout
     assert f"undo {changed['id']}" in subjects
+
+
+def test_the_changes_view_lists_filters_and_shows_flags_expiry_and_what_followed(app):
+    client, aura = app
+    vault = aura.toolbox.vault
+    with acting_as("aura"):
+        vault.write("notes/a.md", "one\n")
+        vault.write("notes/a.md", "two\n", overwrite=True)
+    with acting_as("trinity"):
+        vault.write("other/b.md", "b\n")
+    first, second, third = [e for e in aura.toolbox.audit.entries() if e["event"] == "agent_change"]
+    assert client.post(f"/v1/changes/{second['id']}/flag", json={"note": "wrong file"}, headers=USER).status_code == 200
+    assert client.post(f"/v1/changes/{second['id']}/undo", json={}, headers=USER).status_code == 200
+
+    listed = client.get("/v1/changes", headers=USER).json()["changes"]
+    assert [c["id"] for c in listed[1:]] == [third["id"], second["id"], first["id"]]  # newest first, the undo on top
+    flagged = next(c for c in listed if c["id"] == second["id"])
+    assert flagged["flag"] == "wrong file" and flagged["followed_by"].startswith("undone by")
+    assert [c["id"] for c in client.get("/v1/changes?actor=trinity", headers=USER).json()["changes"]] == [third["id"]]
+    assert {c["path"] for c in client.get("/v1/changes?path=notes/", headers=USER).json()["changes"]} == {"notes/a.md"}
+    vault.changes.path(second["before_sha256"]).unlink()
+    gone = next(c for c in client.get("/v1/changes", headers=USER).json()["changes"] if c["id"] == second["id"])
+    assert gone["earlier_expired"] is True
+    flag = {**USER, "X-Aura-Actor": "neo"}
+    assert client.post(f"/v1/changes/{second['id']}/flag", json={"note": "x"}, headers=flag).status_code == 403

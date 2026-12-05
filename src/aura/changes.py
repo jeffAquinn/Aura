@@ -196,3 +196,39 @@ def edit(vault: Any, record: dict[str, Any], content: str, expected_sha256: str 
                           current=_text(data), current_sha256=digest)
     return vault.write_atomic(record["path"], content, overwrite=data is not None, expected_sha256=digest,
                               change={"by": "user", "edits": record["id"]})
+
+
+def listing(audit: AuditLog, store: ChangeStore | None, limit: int = 200, actor: str = "", session: str = "",
+            path: str = "") -> list[dict[str, Any]]:
+    """The Observer's Changes view (B2, T8): change records, newest first, filtered by actor, session or
+    path (part of it), each with its latest flag, whether its earlier content has expired, and the
+    Undo or Edit that followed it, if any. One pass over the log."""
+    records: list[dict[str, Any]] = []
+    flags: dict[str, str] = {}
+    followed: dict[str, str] = {}
+    expired: set[str] = set()
+    for e in audit.scan():
+        event = e.get("event")
+        if event == "agent_change":
+            records.append(e)
+            for key in ("undoes", "edits"):
+                if e.get(key):
+                    followed[str(e[key])] = f"{'undone' if key == 'undoes' else 'edited'} by {e['id']}"
+        elif event == "change_flagged":
+            flags[str(e.get("change"))] = str(e.get("note", ""))
+        elif event == "agent_change_expired":
+            expired.add(str(e.get("sha256")))
+    out = []
+    for r in reversed(records):
+        if actor and str(r.get("actor", "")).lower() != actor.lower():
+            continue
+        if session and r.get("session") != session:
+            continue
+        if path and path.lower() not in str(r.get("path", "")).lower():
+            continue
+        before = r.get("before_sha256")
+        gone = before is not None and (before in expired or (store is not None and store.content(before) is None))
+        out.append({**r, "flag": flags.get(r["id"]), "earlier_expired": gone, "followed_by": followed.get(r["id"])})
+        if len(out) >= limit:
+            break
+    return out

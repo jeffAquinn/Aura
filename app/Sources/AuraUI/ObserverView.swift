@@ -5,13 +5,45 @@ import SwiftUI
 /// bottom; it follows new events unless paused. Click a row for its details.
 public struct ObserverView: View {
     let store: ObserverStore
+    /// The Trust Ledger's Changes view and integrity badge (T8); nil: the live log only.
+    let changes: ChangesStore?
     @State private var expanded: Set<Int> = []
+    @State private var page = Page.live
 
-    public init(store: ObserverStore) {
+    enum Page: String, CaseIterable { case live = "Live", changes = "Changes" }
+
+    public init(store: ObserverStore, changes: ChangesStore? = nil) {
         self.store = store
+        self.changes = changes
     }
 
     public var body: some View {
+        VStack(spacing: 0) {
+            if let changes {
+                HStack(spacing: 10) {
+                    Picker("", selection: $page) {
+                        ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    Spacer()
+                    IntegrityBadge(report: changes.integrity) { Task { await changes.load() } }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+            }
+            if let changes, page == .changes {
+                LedgerChangesView(store: changes)
+            } else {
+                live
+            }
+        }
+        .frame(minWidth: 520, minHeight: 360)
+        .task { await changes?.load() }
+    }
+
+    @ViewBuilder private var live: some View {
         VStack(spacing: 0) {
             toolbar
             Divider()
@@ -23,7 +55,6 @@ public struct ObserverView: View {
                 rows
             }
         }
-        .frame(minWidth: 520, minHeight: 360)
     }
 
     private var toolbar: some View {
@@ -74,6 +105,23 @@ public struct ObserverView: View {
             }
             .onAppear { if let last = store.visible.last?.id { proxy.scrollTo(last, anchor: .bottom) } }
         }
+    }
+}
+
+/// "Ledger intact" or where it broke (Proof of Integrity, B4). Click to check again.
+struct IntegrityBadge: View {
+    let report: IntegrityReport?
+    let refresh: () -> Void
+
+    var body: some View {
+        Button(action: refresh) {
+            Label(report?.badge ?? "Ledger not checked",
+                  systemImage: report == nil ? "shield" : report!.intact ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(report == nil ? Color.secondary : report!.intact ? Color.green : Color.red)
+        }
+        .buttonStyle(.borderless)
+        .help("Proof of Integrity: the audit log, Neo_Logs, workflow records and kept changes. Click to check again.")
     }
 }
 

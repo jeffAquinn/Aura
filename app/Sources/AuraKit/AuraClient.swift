@@ -90,6 +90,21 @@ public protocol AuraTransport: ComputerChannel {
     func mirror(after: Int) -> AsyncThrowingStream<MirrorFrame, Error>
     /// The Observer's history: the newest audit entries, and the feed's number to follow from.
     func activity(limit: Int) async throws -> ActivityPage
+    /// The Trust Ledger (T8): agent changes, newest first, filtered (empty: no filter).
+    func changes(actor: String, session: String, path: String) async throws -> [ChangeRecord]
+    /// One change with its earlier content and the file now.
+    func change(_ id: String) async throws -> ChangeDetail
+    /// Undo it. Over a later change the server answers with the newer state (`changeConflict`) until the
+    /// user confirms that state (`confirmSha256`).
+    func undoChange(_ id: String, confirmSha256: String?) async throws -> String
+    /// Save the user's own version over the state they opened.
+    func editChange(_ id: String, content: String, expectedSha256: String?) async throws -> String
+    func flagChange(_ id: String, note: String) async throws
+    func corrections() async throws -> [CorrectionInfo]
+    func addCorrection(text: String, scope: String, fence: String?, changes: [String]) async throws -> CorrectionInfo
+    func retireCorrection(_ id: String) async throws -> CorrectionInfo
+    /// Proof of Integrity: whether the ledger is intact.
+    func integrity() async throws -> IntegrityReport
     /// The conversation the server kept (after a restart: the history, and any approval still waiting).
     func conversation() async throws -> ConversationInfo
     /// The local models for the Models window's Local page.
@@ -233,6 +248,19 @@ extension AuraTransport {
         AsyncThrowingStream { $0.finish() }
     }
     public func activity(limit: Int) async throws -> ActivityPage { ActivityPage(entries: [], latest: -1) }
+    public func changes(actor: String, session: String, path: String) async throws -> [ChangeRecord] { [] }
+    public func change(_ id: String) async throws -> ChangeDetail { throw AuraClientError.badResponse }
+    public func undoChange(_ id: String, confirmSha256: String?) async throws -> String { throw AuraClientError.badResponse }
+    public func editChange(_ id: String, content: String, expectedSha256: String?) async throws -> String {
+        throw AuraClientError.badResponse
+    }
+    public func flagChange(_ id: String, note: String) async throws { throw AuraClientError.badResponse }
+    public func corrections() async throws -> [CorrectionInfo] { [] }
+    public func addCorrection(text: String, scope: String, fence: String?, changes: [String]) async throws -> CorrectionInfo {
+        throw AuraClientError.badResponse
+    }
+    public func retireCorrection(_ id: String) async throws -> CorrectionInfo { throw AuraClientError.badResponse }
+    public func integrity() async throws -> IntegrityReport { throw AuraClientError.badResponse }
     public func conversation() async throws -> ConversationInfo { throw AuraClientError.badResponse }
     public func chats() async throws -> SavedChats { throw AuraClientError.badResponse }
     public func activePlan() async throws -> ActivePlan? { nil }
@@ -305,12 +333,14 @@ public enum AuraClientError: Error, LocalizedError, Equatable {
     case shipRefused(message: String)
     /// W8b: Push was refused until the user confirms Dozer's current list.
     case pushCheck(message: String, check: HOLPushCheck)
+    /// T8: an Undo met a later change; the file now, for the user to look at and confirm.
+    case changeConflict(message: String, current: String?, currentSha256: String?)
     case badResponse
 
     public var errorDescription: String? {
         switch self {
         case let .http(status, message): "Aura Server said \(status): \(message)"
-        case let .shipRefused(message), let .pushCheck(message, _): message
+        case let .shipRefused(message), let .pushCheck(message, _), let .changeConflict(message, _, _): message
         case .badResponse: "Aura Server sent an unexpected response."
         }
     }
@@ -898,6 +928,61 @@ public final class AuraClient: AuraTransport {
         return try JSONDecoder().decode(ActivityPage.self, from: await send(r))
     }
 
+    // MARK: the Trust Ledger (T8)
+
+    public func changes(actor: String, session: String, path: String) async throws -> [ChangeRecord] {
+        struct Reply: Decodable { let changes: [ChangeRecord] }
+        var r = request("/v1/changes")
+        r.url = r.url?.appending(queryItems: [URLQueryItem(name: "actor", value: actor),
+                                              URLQueryItem(name: "session", value: session),
+                                              URLQueryItem(name: "path", value: path)])
+        return try Self.decoder.decode(Reply.self, from: await send(r)).changes
+    }
+
+    public func change(_ id: String) async throws -> ChangeDetail {
+        try Self.decoder.decode(ChangeDetail.self, from: await send(request("/v1/changes/\(id)")))
+    }
+
+    private struct Output: Decodable { let output: String }
+
+    public func undoChange(_ id: String, confirmSha256: String?) async throws -> String {
+        struct Body: Encodable { let confirm_sha256: String? }
+        return try Self.decoder.decode(Output.self, from: await send(request("/v1/changes/\(id)/undo",
+                                                                             body: Body(confirm_sha256: confirmSha256)))).output
+    }
+
+    public func editChange(_ id: String, content: String, expectedSha256: String?) async throws -> String {
+        struct Body: Encodable { let content: String; let expected_sha256: String? }
+        return try Self.decoder.decode(Output.self, from: await send(request(
+            "/v1/changes/\(id)/edit", body: Body(content: content, expected_sha256: expectedSha256)))).output
+    }
+
+    public func flagChange(_ id: String, note: String) async throws {
+        _ = try await send(request("/v1/changes/\(id)/flag", body: ["note": note]))
+    }
+
+    public func corrections() async throws -> [CorrectionInfo] {
+        struct Reply: Decodable { let corrections: [CorrectionInfo] }
+        return try Self.decoder.decode(Reply.self, from: await send(request("/v1/corrections"))).corrections
+    }
+
+    private struct OneCorrection: Decodable { let correction: CorrectionInfo }
+
+    public func addCorrection(text: String, scope: String, fence: String?, changes: [String]) async throws -> CorrectionInfo {
+        struct Body: Encodable { let text: String; let scope: String; let fence: String?; let changes: [String] }
+        return try Self.decoder.decode(OneCorrection.self, from: await send(request(
+            "/v1/corrections", body: Body(text: text, scope: scope, fence: fence, changes: changes)))).correction
+    }
+
+    public func retireCorrection(_ id: String) async throws -> CorrectionInfo {
+        try Self.decoder.decode(OneCorrection.self, from: await send(request("/v1/corrections/\(id)",
+                                                                              body: ["retired": true]))).correction
+    }
+
+    public func integrity() async throws -> IntegrityReport {
+        try Self.decoder.decode(IntegrityReport.self, from: await send(request("/v1/activity/integrity")))
+    }
+
     public func mirror(after: Int) -> AsyncThrowingStream<MirrorFrame, Error> {
         var r = request("/v1/turns/live")
         r.url = r.url?.appending(queryItems: [URLQueryItem(name: "after", value: String(after)),
@@ -940,8 +1025,15 @@ public final class AuraClient: AuraTransport {
     private static func check(_ response: URLResponse, _ body: Data) throws {
         guard let http = response as? HTTPURLResponse else { throw AuraClientError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
-            struct ErrorBody: Decodable { let error: String; let shipRefused: Bool?; let pushCheck: HOLPushCheck? }
+            struct ErrorBody: Decodable {
+                let error: String; let shipRefused: Bool?; let pushCheck: HOLPushCheck?
+                let current: String?; let currentSha256: String?
+            }
             let parsed = try? Self.decoder.decode(ErrorBody.self, from: body)
+            if let parsed, http.statusCode == 409, parsed.currentSha256 != nil || parsed.current != nil {
+                throw AuraClientError.changeConflict(message: parsed.error, current: parsed.current,
+                                                     currentSha256: parsed.currentSha256)
+            }
             if let parsed, parsed.shipRefused == true { throw AuraClientError.shipRefused(message: parsed.error) }
             if let parsed, let check = parsed.pushCheck { throw AuraClientError.pushCheck(message: parsed.error, check: check) }
             let message = parsed?.error ?? String(decoding: body, as: UTF8.self)

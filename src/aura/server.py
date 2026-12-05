@@ -986,6 +986,10 @@ class CorrectionUpdateIn(BaseModel):
     retired: bool | None = None
 
 
+class FlagIn(BaseModel):
+    note: str = Field("", max_length=1_000)
+
+
 class UndoIn(BaseModel):
     confirm_sha256: str | None = Field(None, max_length=64)  # the newer state the user saw and accepted
 
@@ -1836,6 +1840,22 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         if record["path"].startswith(prefix):
             VaultRepo(project, aura.toolbox.audit).commit(f"user: {verb} {record['id']} ({record['path']})",
                                                           [record["path"][len(prefix):]])
+
+    @app.get("/v1/changes")
+    def changes_list(limit: int = Query(200, ge=1, le=1000), actor: str = Query("", max_length=60),
+                     session: str = Query("", max_length=80), path: str = Query("", max_length=300)) -> dict:
+        """The Observer's Changes view (B2, T8): agent changes, newest first, with flags and what followed."""
+        return {"changes": changes.listing(aura.toolbox.audit, aura.toolbox.vault.changes, limit, actor, session, path)}
+
+    @app.post("/v1/changes/{change_id}/flag")
+    def change_flag(change_id: str, body: FlagIn) -> Response:
+        """Mark an agent's change as wrong, with the user's note (B2). It changes no file."""
+        try:
+            record = change_record(change_id)
+        except changes.ChangeError as error:
+            return change_problem(error)
+        aura.toolbox.audit.record("change_flagged", change=record["id"], path=record["path"], note=body.note, by="user")
+        return JSONResponse({"flagged": record["id"]})
 
     @app.get("/v1/changes/{change_id}")
     def change_show(change_id: str) -> Response:

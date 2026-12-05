@@ -68,6 +68,36 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
     var mirrorScripts: [[MirrorFrame]] = []
     var activityPage = ActivityPage(entries: [], latest: -1)
     func activity(limit: Int) async throws -> ActivityPage { activityPage }
+
+    // The Trust Ledger (ChangesTests): the Changes view's calls.
+    var ledgerChanges: [ChangeRecord] = []
+    var ledgerCorrections: [CorrectionInfo] = []
+    var integrityReport: IntegrityReport?
+    var undoConflicts = 0  // undos answered with the newer state before one is confirmed
+    private(set) var ledgerCalls: [String] = []
+    func changes(actor: String, session: String, path: String) async throws -> [ChangeRecord] {
+        ledgerCalls.append("changes actor=\(actor) session=\(session) path=\(path)")
+        return ledgerChanges
+    }
+    func corrections() async throws -> [CorrectionInfo] { ledgerCorrections }
+    func integrity() async throws -> IntegrityReport {
+        guard let integrityReport else { throw AuraClientError.badResponse }
+        return integrityReport
+    }
+    func undoChange(_ id: String, confirmSha256: String?) async throws -> String {
+        ledgerCalls.append("undo \(id) confirm=\(confirmSha256 ?? "-")")
+        if confirmSha256 == nil, undoConflicts > 0 {
+            undoConflicts -= 1
+            throw AuraClientError.changeConflict(message: "'a.md' changed after this change.", current: "newer\n",
+                                                 currentSha256: "abc")
+        }
+        return "Replaced 'a.md'."
+    }
+    func flagChange(_ id: String, note: String) async throws { ledgerCalls.append("flag \(id) \(note)") }
+    func addCorrection(text: String, scope: String, fence: String?, changes: [String]) async throws -> CorrectionInfo {
+        ledgerCalls.append("correct \(scope) \(fence ?? "-") \(changes.joined(separator: ","))")
+        return CorrectionInfo(id: "cor-1", text: text, scope: scope, fence: fence)
+    }
     private(set) var mirrorAfters: [Int] = []
     private(set) var stoppedTurns: [String] = []
     var stopResult = true

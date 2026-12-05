@@ -90,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var holWindow: NSWindow?
     private var workstationWindow: NSWindow?
     private let observer = ObserverStore()  // Aura's own activity, live (docs/observer.md)
+    private let ledger = ChangesStore()  // the Trust Ledger's Changes view and integrity badge (T8)
     private var observerWindow: NSWindow?
     private var observerClosing: NSObjectProtocol?
     private lazy var connections = ConnectionsStore(transport: { [weak self] in self?.store.transport },
@@ -239,6 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             feed.start(client)  // a new server: follow its live messages from the start
             store.followMirror()  // and its turns, so a Slack command shows here as it runs
             observer.transport = client  // a new server: the Observer follows it from its history
+            ledger.transport = client
             if let old = computerLoop { Task { await old.stop() } }
             let loop = ComputerActionLoop(transport: { client }, performer: ComputerActuator())
             computerLoop = loop
@@ -261,10 +263,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let old = computerLoop { Task { await old.stop() } }
             computerLoop = nil
             observer.transport = nil  // stops following until the next server
+            ledger.transport = nil
             store.connectionLost(FriendlyMessage.reconnecting)
         case .stopped:
             feed.stop()
             observer.transport = nil  // stops following until the next server
+            ledger.transport = nil
             store.connectionLost(FriendlyMessage.offline)
         }
     }
@@ -548,7 +552,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 backing: .buffered, defer: false)
             window.title = "Aura Observer"
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: ObserverView(store: observer))
+            window.contentView = NSHostingView(rootView: ObserverView(store: observer, changes: ledger))
             window.setFrameAutosaveName("AuraObserver")
             if window.frame.origin == .zero { window.center() }
             observerWindow = window

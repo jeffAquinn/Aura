@@ -38,7 +38,7 @@ public struct ObserverEvent: Identifiable, Equatable, Sendable {
         return f
     }()
 
-    static func clock(_ iso: String) -> String {
+    public static func clock(_ iso: String) -> String {
         guard let date = Self.iso.date(from: iso) else { return "" }
         return hms.string(from: date)
     }
