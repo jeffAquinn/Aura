@@ -38,10 +38,16 @@ MAX_STEPS = 20
 MAX_TEXT = 300  # a step's `does` and `done_when`: one line each
 MAX_GOAL = 500
 MAX_ATTEMPTS = 2  # a failed step may be retried once, with a ruling
+# Self-correction (the Creative Process, T4; D13 and D14): after the retry, the rest of the path may
+# be re-planned without asking, twice at most; a step a re-plan repeats gets one more attempt.
+MAX_REPLANS = 2
+TOTAL_ATTEMPTS = 3
+RETRY, REPLAN, ESCALATE = "retry", "replan", "escalate"
+PROVABLE = ("file_exists", "contains")  # criteria kinds code proves: what fixes "done" across a re-plan
 THINK, REVIEW = "think", "review"  # steps with no tool call
 BUILT_IN = (THINK, REVIEW)
 # Never a step of a plan: the plan tools themselves (a review step is "review"), and loading tools.
-PLAN_TOOLS = frozenset({"make_plan", "plan_status", "finish_step", "review_step", "find_capabilities"})
+PLAN_TOOLS = frozenset({"make_plan", "plan_status", "finish_step", "review_step", "replan", "find_capabilities"})
 
 PENDING, RUNNING, WAITING, DONE, FAILED, BLOCKED, SKIPPED = (
     "pending", "running", "waiting", "done", "failed", "blocked", "skipped")
@@ -76,6 +82,8 @@ class Step:
     check: dict = field(default_factory=lambda: {"kind": "tool_ok"})
     check_status: str = ""  # "", passed, failed or unproven
     check_why: str = ""
+    denied: bool = False  # the user pressed Deny on its tool's card: an answer, never retried (T4)
+    failures: tuple[str, ...] = ()  # why each attempt failed, numbers folded: the same reason twice escalates
 
     @property
     def uses_tool(self) -> bool:
@@ -109,6 +117,11 @@ class Plan:
     criteria: list[dict] = field(default_factory=list)
     criteria_results: list[dict] = field(default_factory=list)  # {status, why}, one per criterion: the latest
     progress: list[int] = field(default_factory=list)  # how many criteria passed after each finished step
+    # Self-correction (T4): re-plans used, the criteria passing at the last one (a re-plan must
+    # bring the goal closer before another is allowed), and why the path stopped itself, if it did.
+    replans: int = 0
+    replan_baseline: int = -1
+    escalated: str = ""
 
     # -- reading ------------------------------------------------------------------------------
 
@@ -154,6 +167,8 @@ class Plan:
         done, nothing fails, but code couldn't prove a criterion), ended or running."""
         if self.stopped:
             return "stopped"
+        if self.escalated:
+            return "escalated"
         if self.complete:
             return "complete"
         if self.steps_done:
@@ -186,15 +201,48 @@ class Plan:
 
     @property
     def ended(self) -> bool:
-        """Nothing is left that can run, wait or be retried."""
-        return self.stopped or not any(s.status in OPEN or (s.status == FAILED and s.attempts < MAX_ATTEMPTS)
+        """Nothing is left that can run, wait, be retried or be re-planned around. A path that
+        stopped itself (escalated) has ended: the user decides what happens next."""
+        if self.stopped or self.escalated:
+            return True
+        return not any(s.status in OPEN or (s.status == FAILED and self.verdict(s)[0] != ESCALATE)
                        for s in self.steps.values())
+
+    @property
+    def provable(self) -> bool:
+        """Does code prove at least one goal criterion? Only then is "done" fixed across a re-plan."""
+        return any(c.get("kind") in PROVABLE for c in self.criteria)
+
+    def verdict(self, step: Step) -> tuple[str, str]:
+        """What a failed step leads to (D13, D14): retry, replan, or escalate with the reason."""
+        if step.denied:
+            return ESCALATE, f"you denied {step.tool} for step {step.id}"
+        if step.attempts < MAX_ATTEMPTS:
+            return RETRY, ""
+        if len(step.failures) >= 2 and step.failures[-1] == step.failures[-2]:
+            return ESCALATE, f"step {step.id} failed twice for the same reason"
+        if step.attempts >= TOTAL_ATTEMPTS:
+            return ESCALATE, f"step {step.id} failed {step.attempts} times"
+        if not self.provable:
+            return ESCALATE, (f"step {step.id} failed twice, and no goal criterion is one code can check, so nothing "
+                              "fixed says what a re-planned path must reach")
+        if self.replans >= MAX_REPLANS:
+            return ESCALATE, f"step {step.id} failed after {self.replans} re-plans"
+        if self.replans and self.criteria_passed <= self.replan_baseline:
+            return ESCALATE, f"step {step.id} failed, and the last re-plan didn't bring the goal closer"
+        return REPLAN, ""
+
+    def failed_step(self) -> Step | None:
+        """The failed step awaiting a retry or a re-plan, if any."""
+        return next((s for s in self.steps.values() if s.status == FAILED), None)
 
     # -- transitions ----------------------------------------------------------------------------
 
     def start(self, step_id: str) -> Step:
         if self.stopped:
             raise PlanError([f"plan {self.id} was stopped: make a new plan to go on"])
+        if self.escalated:
+            raise PlanError([f"plan {self.id} stopped itself ({self.escalated}): the user decides what happens next"])
         step = self.step(step_id)
         if step not in self.ready():
             waiting = [a for a in step.after if self.steps[a].status != DONE]
@@ -247,14 +295,75 @@ class Plan:
         if isinstance(evidence, str) and evidence:
             step.evidence, step.claims = evidence, (*step.claims, evidence)
         step.status = {"needs_input": WAITING, "failed": FAILED}.get(outcome, DONE)
+        if step.status == FAILED:
+            step.failures = (*step.failures, _reason(step.summary))
+            move, why = self.verdict(step)
+            if move == ESCALATE:  # self-correction has run out, or a safety boundary was reached (T4)
+                self.escalate(why)
+                return step
         self._settle()
         return step
+
+    def deny(self, step_id: str, summary: str) -> Step:
+        """The user pressed Deny on the step's tool card. A Deny is an answer: the step fails and is
+        never retried or re-planned around; the path stops and asks (T4)."""
+        step = self._expect(step_id, RUNNING, WAITING)
+        step.denied = True
+        return self.finish(step_id, "failed", summary)
+
+    def escalate(self, why: str) -> list[str]:
+        """The path stops itself and hands the decision to the user: every unfinished step is skipped."""
+        skipped = [s.id for s in self.steps.values() if s.status in OPEN | {BLOCKED}]
+        for step_id in skipped:
+            self.steps[step_id].status = SKIPPED
+        self.escalated = _clip(why, MAX_TEXT)
+        return skipped
+
+    def replan(self, new: Plan, ruling: Ruling) -> list[str]:
+        """Replace every unfinished step with `new`'s steps (already checked by `make`), keeping the
+        goal, the criteria and the finished steps with their evidence. Allowed only when a failed
+        step's verdict is a re-plan. A review the user hasn't given yet must still be there, and a
+        step repeated from before keeps its attempts. Returns the new steps' IDs."""
+        if self.stopped or self.escalated:
+            raise PlanError([f"plan {self.id} has ended: make a new plan to go on"])
+        failed = self.failed_step()
+        if failed is None or self.verdict(failed)[0] != REPLAN:
+            raise PlanError(["a re-plan is only for a step that failed its retry: "
+                             + (f"step {failed.id} can still be retried" if failed else "no step has failed")])
+        kept = {s.id: s for s in self.steps.values() if s.status == DONE}
+        dropped = [s for s in self.steps.values() if s.status != DONE]
+        reasons = []
+        owed = sum(s.tool == REVIEW for s in dropped)
+        if sum(s.tool == REVIEW for s in new.steps.values()) < owed:
+            reasons.append(f"the plan still owes the user {owed} review step(s): keep them in the new steps")
+        if len(kept) + len(new.steps) > MAX_STEPS:
+            reasons.append(f"{len(kept)} finished and {len(new.steps)} new steps pass {MAX_STEPS}: use fewer steps")
+        if reasons:
+            raise PlanError(reasons)
+        first = max((int(i[1:]) for i in self.steps if i[1:].isdigit()), default=0) + 1
+        names = {old: f"s{first + n}" for n, old in enumerate(new.steps)}
+        added: dict[str, Step] = {}
+        for old, step in new.steps.items():
+            before = next((d for d in dropped if d.status in (FAILED, SKIPPED) and (d.tool, d.check) == (step.tool, step.check)
+                           and d.attempts), None)
+            added[names[old]] = Step(id=names[old], does=step.does, tool=step.tool, done_when=step.done_when,
+                                     after=tuple(names[a] for a in step.after), check=step.check,
+                                     attempts=before.attempts if before else 0,
+                                     failures=before.failures if before else ())
+        self.steps = {**kept, **added}
+        self.replans += 1
+        self.replan_baseline = self.criteria_passed
+        self.rulings.append(ruling)
+        self._settle()
+        return list(added)
 
     def retry(self, step_id: str, ruling: Ruling) -> Step:
         """Try a failed step again, once, with a changed approach recorded as a ruling."""
         step = self._expect(step_id, FAILED)
+        if step.denied:
+            raise PlanError([f"step {step_id} was denied by the user: it isn't retried"])
         if step.attempts >= MAX_ATTEMPTS:
-            raise PlanError([f"step {step_id} has failed {step.attempts} times: ask the user what to do"])
+            raise PlanError([f"step {step_id} has failed {step.attempts} times: re-plan the rest (replan) instead"])
         self.rulings.append(ruling)
         step.status, step.outcome, step.summary = PENDING, None, ""
         step.check_status, step.check_why = "", ""
@@ -280,6 +389,8 @@ class Plan:
     def _expect(self, step_id: str, *statuses: str) -> Step:
         if self.stopped:
             raise PlanError([f"plan {self.id} was stopped: make a new plan to go on"])
+        if self.escalated:
+            raise PlanError([f"plan {self.id} stopped itself ({self.escalated}): the user decides what happens next"])
         step = self.step(step_id)
         if step.status not in statuses:
             raise PlanError([f"step {step_id} is {step.status}, not {' or '.join(statuses)}"])
@@ -300,17 +411,21 @@ class Plan:
         return {"id": self.id, "goal": self.goal, "steps": [asdict(s) for s in self.steps.values()],
                 "rulings": [asdict(r) for r in self.rulings], "version": self.version, "stopped": self.stopped, "created": self.created,
                 "tainted_by": self.tainted_by, "criteria": self.criteria, "criteria_results": self.criteria_results,
-                "progress": self.progress}
+                "progress": self.progress, "replans": self.replans, "replan_baseline": self.replan_baseline,
+                "escalated": self.escalated}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Plan:
         steps = {s["id"]: Step(**{**s, "after": tuple(s.get("after", ())), "claims": tuple(s.get("claims", ())),
+                                  "failures": tuple(s.get("failures", ())),
                                   "check": s.get("check") or {"kind": default_check(s.get("tool", ""))}})
                  for s in data["steps"]}
         return cls(id=data["id"], goal=data["goal"], steps=steps, rulings=[Ruling(**r) for r in data.get("rulings", [])],
                    version=int(data.get("version", 0)), stopped=bool(data.get("stopped", False)), created=str(data.get("created", "")),
                    tainted_by=str(data.get("tainted_by", "")), criteria=list(data.get("criteria", [])),
-                   criteria_results=list(data.get("criteria_results", [])), progress=list(data.get("progress", [])))
+                   criteria_results=list(data.get("criteria_results", [])), progress=list(data.get("progress", [])),
+                   replans=int(data.get("replans", 0)), replan_baseline=int(data.get("replan_baseline", -1)),
+                   escalated=str(data.get("escalated", "")))
 
 
 KIND = "plan"  # state.sqlite's record kind
@@ -359,6 +474,11 @@ class PlanStore:
 
     def active(self) -> list[Plan]:
         return [Plan.from_dict(data) for _, _, data in self.state.records(KIND, [ACTIVE])]
+
+    def newest(self) -> Plan | None:
+        """The plan changed most recently, running or ended; None when there is none."""
+        found = self.state.records(KIND)
+        return Plan.from_dict(found[-1][2]) if found else None
 
     def save(self, plan: Plan) -> Plan:
         """Store a changed copy, if nothing changed the stored plan since this copy was read."""
@@ -410,7 +530,8 @@ def render(plan: Plan, mask: Callable[[str], str] = lambda text: text) -> str:
     def cell(text: str) -> str:
         return " ".join(mask(str(text)).split()).replace("|", "\\|")
 
-    state = plan.state.replace("_", " ")
+    state = plan.state.replace("_", " ") + (f" ({plan.escalated})" if plan.escalated else "")
+    state += f" · re-planned {plan.replans} time(s)" if plan.replans else ""
     lines = [f"# Plan: {cell(plan.goal)}", "",
              f"`{plan.id}` · started {plan.created[:16].replace('T', ' ')} UTC · {state}", "",
              "> A copy for reading. Aura never reads it back: the plan itself is kept in Aura's data",
@@ -557,6 +678,12 @@ def _criteria(raw: Any, reasons: list[str]) -> list[dict]:
     if len(kept) > path_checks.MAX_CRITERIA:
         reasons.append(f"the plan has {len(kept)} criteria; at most {path_checks.MAX_CRITERIA}")
     return kept
+
+
+def _reason(text: str) -> str:
+    """A failure's reason with its numbers and spacing folded, so "found 2, needed 5" and "found 3,
+    needed 5" count as the same reason (D14)."""
+    return " ".join(re.sub(r"\d+", "#", str(text).casefold()).split())[:MAX_TEXT]
 
 
 def _clip(text: str, limit: int) -> str:

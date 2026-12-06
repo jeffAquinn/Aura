@@ -107,7 +107,9 @@ def test_failure_spreads_to_every_descendant_and_a_retry_clears_it():
     assert [plan.steps[s].status for s in ("s1", "s2", "s3")] == ["pending", "pending", "pending"]
     assert plan.rulings[0].line() == "Ruling (s1): search by title instead — the index is missing — slower"
     plan.start("s1"); plan.finish("s1", "failed", "still nothing")
-    with pytest.raises(PlanError, match="failed 2 times: ask the user"):
+    # T4: the retry is spent and nothing code can check fixes the goal, so the path stops itself.
+    assert plan.state == "escalated" and "no goal criterion" in plan.escalated
+    with pytest.raises(PlanError, match="stopped itself"):
         plan.retry("s1", Ruling("s1", "again", "why not", "time"))
     assert plan.ended and not plan.complete
 

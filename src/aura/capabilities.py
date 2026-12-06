@@ -210,6 +210,10 @@ CAPABILITIES: tuple[Capability, ...] = (
     _c("make_plan", "Plans", "Plan", lambda a: "Checking the plan...", floor="ask"),
     _c("plan_status", "Plans", "Plan", lambda a: "Reading the plan..."),
     _c("finish_step", "Plans", "Plan", lambda a: f"Finishing step {a.get('step', '')}..."),
+    # Self-correction (the Creative Process, T4): new steps for the rest of a path whose step failed
+    # its retry. No card: the goal, its criteria and the reviews owed are fixed, and each step's tool
+    # keeps its own card.
+    _c("replan", "Plans", "Plan", lambda a: "Re-planning the rest of the path..."),
     # A review step's card (T7): Continue ends the review, Stop (the default) ends the plan.
     _c("review_step", "Plans", "Plan", lambda a: f"Asking you to review step {a.get('step', '')}...", floor="ask"),
     # The Registry itself: always shown, so a request no cue matched can still reach its tools

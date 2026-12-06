@@ -163,7 +163,7 @@ def test_the_derived_tables_are_exactly_todays():
                                          "crawl_site": "Web_Reader_Tool","find_capabilities": "Capabilities", "list_models": "Models_Tool",
                                          "find_clutter": "File_System_Tool", "tidy_vault": "File_System_Tool",
                                          "search_vault": "File_System_Tool", "make_plan": "Plan",
-                                         "plan_status": "Plan", "finish_step": "Plan", "review_step": "Plan",
+                                         "plan_status": "Plan", "finish_step": "Plan", "review_step": "Plan", "replan": "Plan",
                                          "search_archived_chats": "Conversation_History"}
 
 

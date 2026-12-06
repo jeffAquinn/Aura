@@ -2014,7 +2014,13 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
         store = aura.toolbox.plans
         active = store.active() if store is not None else []
-        return {"plan": summary(active[-1]) if active else None}
+        # T4: a path that stopped itself is no longer running, but the app still shows why, until a
+        # newer plan exists. It is the newest plan only while nothing runs.
+        escalated = None
+        if store is not None and not active:
+            newest = store.newest()
+            escalated = summary(newest) if newest is not None and newest.escalated else None
+        return {"plan": summary(active[-1]) if active else None, "escalated": escalated}
 
     @app.post("/v1/plans/stop", response_model=None)
     def stop_plan() -> dict | Response:

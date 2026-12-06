@@ -328,3 +328,172 @@ def test_t6_triage_counts_an_action_that_starts_the_sentence():
     assert needs_path_plan("Read notes.txt from my vault, then report its first line.")
     assert needs_path_plan("Refactor the importer")
     assert not needs_path_plan("Read notes.txt from my vault and summarize it.")  # one source: a direct answer
+
+
+# ── T4: a failed step corrects itself, then asks (creative-process-t4-design.md) ────────────────
+
+SOURCES = {"kind": "contains", "path": "Knowledge/tides-note.md", "text": "Sources"}
+WRITE = {"does": "Save it", "tool": "write_file", "done_when": "written", "check": SOURCES}
+REVIEW_STEP = {"does": "Show the note", "tool": "review", "done_when": "the user has seen it", "after": [1]}
+
+
+def write(content, path="Knowledge/tides-note.md", **more):
+    return tool_turn(call("write_file", path=path, content=content, **more))
+
+
+def finish(step="s1", ruling=""):
+    return tool_turn(call("finish_step", step=step, outcome="done", summary="written", **({"ruling": ruling} if ruling else {})))
+
+
+def corrections(settings):
+    log = settings.audit_log
+    entries = [json.loads(line) for line in log.read_text().splitlines() if line.strip()] if log.exists() else []
+    return [e for e in entries if e.get("event") == "path_self_corrected"]
+
+
+def test_failed_check_says_to_retry_without_asking_and_a_retry_that_passes_goes_on(settings):
+    aura = run_with(settings, [WRITE], MOON, write("Tides follow the moon."), finish(),
+                    write("Tides follow the moon.\n\nSources: none yet.", overwrite=True),
+                    finish(ruling="added the sources line — the check wants it — none"))
+    answers = results(aura, "finish_step")
+    assert "Retry it now, without asking the user" in answers[0] and "ruling=" in answers[0]
+    plan = the_plan(aura)
+    assert plan.steps["s1"].status == "done" and plan.steps["s1"].attempts == 2 and plan.complete
+    assert [c["kind"] for c in corrections(settings)] == ["retry"]
+
+
+def test_failed_check_a_denied_card_escalates_and_cant_be_retried(settings):
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    aura, _ = make_aura(settings, tool_turn(call("make_plan", goal="Write a note on tides", steps=[WRITE], criteria=MOON)),
+                        write("Tides follow the moon."), finish(ruling="again — why not — none"), AIMessage("Stopped."))
+    list(aura.stream("Make a plan for a note on tides."))
+    list(aura.resume([True]))  # the plan card
+    list(aura.resume([False]))  # Deny on write_file's card
+    plan = the_plan(aura)
+    assert plan.state == "escalated" and "you denied write_file" in plan.escalated
+    assert plan.steps["s1"].denied and plan.ended
+    import pytest
+
+    from aura.plans import PlanError, Ruling
+    with pytest.raises(PlanError, match="stopped itself"):  # a Deny is an answer: no retry, by anyone
+        plan.retry("s1", Ruling("s1", "again", "why not", "none"))
+    assert [c["kind"] for c in corrections(settings)] == []  # recorded as the plan's own steps, not a correction
+
+
+def test_failed_check_the_same_reason_twice_escalates_with_no_replan(settings):
+    aura = run_with(settings, [WRITE], MOON, write("Tides follow the moon."), finish(),
+                    write("Tides follow the moon. Again.", overwrite=True), finish(ruling="tried again — hoping — none"),
+                    tool_turn(call("replan", steps=[WRITE], ruling="new steps — the retry failed — none")))
+    plan = the_plan(aura)
+    assert plan.state == "escalated" and "twice for the same reason" in plan.escalated and plan.replans == 0
+    assert "Tell the user which step failed" in results(aura, "finish_step")[-1]
+    assert "This plan stopped itself" in results(aura, "replan")[-1]  # no re-plan once it has escalated
+    assert [c["kind"] for c in corrections(settings)] == ["retry", "escalate"]
+
+
+def two_reasons(*more, step="s1"):
+    """A step that fails its check (the file isn't there), then fails its retry for another reason
+    (the file is there, without the text)."""
+    return (write("Tides follow the moon.", path="Knowledge/elsewhere.md"), finish(step),
+            write("Tides follow the moon."), finish(step, ruling="the right file — the check names it — none"), *more)
+
+
+def test_failed_check_a_different_reason_allows_a_replan_that_keeps_what_is_fixed(settings):
+    steps = [{"does": "Find notes", "tool": "search_vault", "done_when": "listed"}, {**WRITE, "after": [1]},
+             {**REVIEW_STEP, "after": [2]}]
+    new = [{"does": "Draft with sources", "tool": "write_file", "done_when": "written", "check": SOURCES},
+           {"does": "Show the note", "tool": "review", "done_when": "seen", "after": [1]}]
+    aura = run_with(settings, steps, MOON, tool_turn(call("search_vault", query="moon")), finish("s1"),
+                    *two_reasons(tool_turn(call("replan", steps=new, ruling="draft with a sources line — the check wants it — one more write")),
+                                 step="s2"))
+    plan = the_plan(aura)
+    assert "Re-plan the rest now, without asking the user" in results(aura, "finish_step")[-1]
+    assert results(aura, "replan")[-1].startswith("Re-planned (1 of 2).")
+    assert plan.replans == 1 and plan.goal == "Write a note on tides" and plan.criteria == MOON
+    assert plan.steps["s1"].status == "done" and plan.steps["s1"].evidence  # finished work stays, with its evidence
+    assert [(s.id, s.tool, s.status) for s in plan.steps.values()][1:] == [("s4", "write_file", "pending"), ("s5", "review", "pending")]
+    assert plan.steps["s4"].attempts == 2  # the step is the failed one again: it keeps its attempts (one more, D14)
+    assert plan.rulings[-1].step == "re-plan" and not plan.ended
+    assert [c["kind"] for c in corrections(settings)] == ["retry", "replan", "replan"]
+
+
+def test_failed_check_a_replan_that_drops_a_review_or_names_no_real_tool_is_refused(settings):
+    steps = [WRITE, REVIEW_STEP]
+    aura = run_with(settings, steps, MOON, *two_reasons(
+        tool_turn(call("replan", steps=[WRITE], ruling="no review — faster — the user doesn't see it")),
+        tool_turn(call("replan", steps=[{**WRITE, "tool": "teleport"}, REVIEW_STEP], ruling="x — y — z")),
+        tool_turn(call("replan", steps=[WRITE, REVIEW_STEP], ruling=""))))
+    refused = results(aura, "replan")
+    assert "still owes the user 1 review step" in refused[0]
+    assert "no tool 'teleport'" in refused[1] and "pass ruling" in refused[2]
+    assert the_plan(aura).replans == 0 and all(r.startswith("Not re-planned") for r in refused)
+
+
+def test_failed_check_with_no_criterion_code_can_prove_escalates_instead_of_replanning(settings):
+    aura = run_with(settings, [WRITE], [{"kind": "judged"}], *two_reasons())
+    plan = the_plan(aura)
+    assert plan.state == "escalated" and "no goal criterion is one code can check" in plan.escalated
+
+
+def test_failed_check_replans_are_budgeted_and_must_bring_the_goal_closer():
+    from aura.plans import ESCALATE, REPLAN, Ruling, make
+
+    tools = {"write_file", "search_vault"}
+    spec = [{"does": "a", "tool": "write_file", "done_when": "x"}]
+    criteria = [{"kind": "file_exists", "path": "a.md"}, {"kind": "file_exists", "path": "b.md"}]
+
+    def fail_twice(plan, step, first="no room", second="no file"):
+        plan.start(step); plan.finish(step, "failed", first)
+        if plan.steps[step].attempts < 2:
+            plan.retry(step, Ruling(step, "w", "y", "c"))
+            plan.start(step); plan.finish(step, "failed", second)
+
+    plan = make("g", spec, tools, criteria=criteria)
+    fail_twice(plan, "s1")
+    assert plan.verdict(plan.steps["s1"])[0] == REPLAN and not plan.ended
+    (new,) = plan.replan(make("g", [{"does": "b", "tool": "search_vault", "done_when": "x"}], tools), Ruling("re-plan", "w", "y", "c"))
+    assert plan.replans == 1 and plan.replan_baseline == 0
+    fail_twice(plan, new)
+    assert plan.state == "escalated" and "didn't bring the goal closer" in plan.escalated  # no criterion gained since
+
+    plan = make("g", spec, tools, criteria=criteria)
+    fail_twice(plan, "s1")
+    (new,) = plan.replan(make("g", [{"does": "b", "tool": "search_vault", "done_when": "x"}], tools), Ruling("re-plan", "w", "y", "c"))
+    plan.criteria_results = [{"status": "passed", "why": ""}, {"status": "failed", "why": "missing"}]  # one more passes now
+    fail_twice(plan, new)
+    assert plan.verdict(plan.steps[new])[0] == REPLAN
+    another = [{"does": "c", "tool": "search_vault", "done_when": "y", "check": {"kind": "count_at_least", "pattern": "tide", "n": 1}}]
+    (newer,) = plan.replan(make("g", another, tools), Ruling("re-plan", "w", "y", "c"))
+    plan.criteria_results = [{"status": "passed", "why": ""}, {"status": "passed", "why": ""}]
+    fail_twice(plan, newer)
+    assert plan.verdict(plan.steps[newer]) == (ESCALATE, f"step {newer} failed after 2 re-plans") and plan.state == "escalated"
+
+    twenty = make("g", [{"does": "s", "tool": "write_file", "done_when": "x"}] * 20, tools, criteria=criteria)
+    for i in range(1, 20):
+        twenty.start(f"s{i}"); twenty.finish(f"s{i}", "done", "ok", evidence=f"c{i}")
+    fail_twice(twenty, "s20")
+    import pytest
+
+    from aura.plans import PlanError
+
+    with pytest.raises(PlanError, match="pass 20"):
+        twenty.replan(make("g", spec * 2, tools), Ruling("re-plan", "w", "y", "c"))
+
+
+def test_failed_check_an_escalated_plan_starts_nothing_shows_why_and_lets_the_planner_run(settings):
+    from fastapi.testclient import TestClient
+    from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura.server import create_app
+
+    aura = run_with(settings, [WRITE, {"does": "Tidy", "tool": "search_vault", "done_when": "x"}], [{"kind": "judged"}],
+                    *two_reasons(tool_turn(call("search_vault", query="moon")), finish("s2")))
+    plan = the_plan(aura)
+    assert plan.state == "escalated" and plan.steps["s2"].status == "skipped"  # nothing else started
+    assert "stopped itself" in results(aura, "finish_step")[-1]
+    assert not aura._plan_running()  # T6's planner may propose its replacement
+    shown = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1").get("/v1/plans/active", headers=AUTH).json()
+    assert shown["plan"] is None and shown["escalated"]["state"] == "escalated"
+    assert "no goal criterion" in shown["escalated"]["escalated"]
+    copy = next(aura.toolbox.plans.copy_dir.glob("*.md")).read_text()
+    assert "escalated (step s1 failed twice" in copy

@@ -23,9 +23,12 @@ from pydantic import BaseModel, Field
 from aura import path_checks
 from aura.plans import (
     DONE,
+    ESCALATE,
     FAILED,
-    MAX_ATTEMPTS,
+    MAX_REPLANS,
     OPEN,
+    REPLAN,
+    RETRY,
     REVIEW,
     RUNNING,
     THINK,
@@ -42,7 +45,7 @@ from aura.plans import (
 log = logging.getLogger(__name__)
 
 REVIEW_TOOL = "review_step"  # a review step's card: Continue or Stop (T7)
-STEPLESS = frozenset({"make_plan", "plan_status", "finish_step"})  # calls that never move a step themselves
+STEPLESS = frozenset({"make_plan", "plan_status", "finish_step", "replan"})  # calls that never move a step themselves
 INVALID = "Plan not valid"
 STARTED = "Approved by the user and started."
 CONTINUED = "The user pressed Continue on the review card."
@@ -111,6 +114,7 @@ def summary(plan: Plan) -> dict[str, Any]:
     """A running plan for the app's progress line (T5)."""
     return {"id": plan.id, "goal": plan.goal, "done": sum(s.status == DONE for s in plan.steps.values()),
             "total": len(plan.steps), "criteria_passed": plan.criteria_passed, "criteria_total": len(plan.criteria),
+            "state": plan.state, "escalated": plan.escalated, "replans": plan.replans,
             "steps": [{"id": s.id, "does": s.does, "status": s.status} for s in plan.steps.values()]}
 
 
@@ -176,6 +180,10 @@ def progress(plan: Plan) -> str:
         lines.append(plan.criteria_line + ".")
     if plan.stopped:
         lines.append("The user stopped this plan. Don't continue it.")
+    elif plan.escalated:
+        lines.append(f"This plan stopped itself: {plan.escalated}. Don't continue it and don't make a new plan "
+                     "yourself. Tell the user which step failed, what was tried and why the plan stopped; they "
+                     "can ask for a new plan, change the request, or leave it.")
     elif plan.complete:
         lines.append("Every step is done. Tell the user what the plan produced, citing each step's result.")
     elif plan.state == "goal_unmet":
@@ -188,6 +196,18 @@ def progress(plan: Plan) -> str:
         lines.append("Nothing more can run: tell the user which steps were done, which failed and why, and ask "
                      "what they want to do.")
     else:
+        if (failed := plan.failed_step()) is not None:  # self-correction (T4): no need to ask the user
+            move, _ = plan.verdict(failed)
+            if move == RETRY:
+                lines.append(f"Step {failed.id} failed. Retry it now, without asking the user: call {failed.tool} again "
+                             f"with a changed approach, then finish_step(step=\"{failed.id}\", ruling=\"what changed — "
+                             "why — what it costs if wrong\").")
+            elif move == REPLAN:
+                left = MAX_REPLANS - plan.replans
+                lines.append(f"Step {failed.id} failed its retry. Re-plan the rest now, without asking the user: call "
+                             "replan(steps=[...], ruling=\"what changed — why — what it costs if wrong\") with new steps "
+                             "from the current state to the same goal. Finished steps and the goal's criteria stay; "
+                             f"keep every review step not yet given. {left} re-plan(s) left.")
         waiting = [s for s in plan.steps.values() if s.status == "waiting"]
         ready = plan.ready()
         for s in (s for s in plan.steps.values() if s.status == RUNNING and s.uses_tool):
@@ -226,6 +246,12 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
     def running() -> Plan | None:
         active = store.active()
         return active[-1] if active else None
+
+    def none_running() -> str:
+        """What a plan tool says with no plan running: if the newest plan stopped itself (T4), why,
+        so the model tells the user instead of carrying on."""
+        newest = store.newest()
+        return progress(newest) if newest is not None and newest.escalated else "No plan is running."
 
     @tool
     def make_plan(goal: str, steps: list[StepIn], state: Annotated[dict, InjectedState],
@@ -269,7 +295,7 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
     def plan_status() -> str:
         """The running plan: each step, its status and result, and what to do next."""
         plan = running()
-        return progress(plan) if plan is not None else "No plan is running."
+        return progress(plan) if plan is not None else none_running()
 
     @tool
     def finish_step(step: str, outcome: str, summary: str, state: Annotated[dict, InjectedState],
@@ -280,7 +306,7 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
         changed approach, then finish it with ruling: "what changed — why — what it costs if wrong"."""
         plan = running()
         if plan is None:
-            return "No plan is running."
+            return none_running()
         messages = state.get("messages", [])
         finished = outcome in ("done", "done_with_concerns")
 
@@ -328,7 +354,36 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
                                        passed=saved.criteria_passed, failed=[_clip(u, 160) for u in saved.goal_unmet])
             except Exception:
                 log.warning("couldn't audit the check of step %s of plan %s", step, plan.id, exc_info=True)
+        _note_self_correction(store, saved, step)
         return progress(saved)
+
+    @tool
+    def replan(steps: list[StepIn], ruling: str) -> str:
+        """Replace the unfinished steps of the running plan, after a step failed its retry. steps: the
+        new steps from the current state to the same goal (does, tool, done_when, check, after). ruling:
+        "what changed — why — what it costs if wrong". The goal, its criteria and the finished steps
+        stay; keep every review step the user hasn't given yet. The user isn't asked: each step's tool
+        still asks as usual. At most two re-plans per plan."""
+        plan = running()
+        if plan is None:
+            return none_running()
+        if not ruling.strip():
+            return "Not re-planned: pass ruling: \"what changed — why — cost\".\n" + progress(plan)
+        new = [s.model_dump() if isinstance(s, BaseModel) else s for s in steps]
+        try:
+            checked_steps = checked(plan.goal, new, available())  # the same checks as make_plan
+            saved = store.change(plan.id, lambda p: p.replan(checked_steps, _ruling("re-plan", ruling)))
+        except PlanError as e:
+            return "Not re-planned: " + "; ".join(e.reasons) + "\n" + progress(store.get(plan.id))
+        except Exception as e:  # a storage error is reported, never crashes the turn
+            log.warning("couldn't save the re-plan of %s", plan.id, exc_info=True)
+            return f"Not re-planned: Aura couldn't save the plan ({type(e).__name__}). Tell the user."
+        try:
+            store.audit.record("path_self_corrected", plan=plan.id, kind=REPLAN, number=saved.replans,
+                               steps=len(checked_steps.steps), criteria_passed=saved.criteria_passed)
+        except Exception:
+            log.warning("couldn't audit the re-plan of %s", plan.id, exc_info=True)
+        return f"Re-planned ({saved.replans} of {MAX_REPLANS}).\n" + progress(saved)
 
     @tool
     def review_step(step: str, note: str) -> str:
@@ -344,7 +399,20 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             return f"{CONTINUED} Go on with the plan.\n" + progress(plan)
         return f"Not reviewed: step {step} is {s.status}; only Continue on its card ends a review.\n" + progress(plan)
 
-    return [make_plan, plan_status, finish_step, review_step]
+    return [make_plan, plan_status, finish_step, review_step, replan]
+
+
+def _note_self_correction(store: PlanStore, plan: Plan, step_id: str) -> None:
+    """One audit entry when a step's failure leads to a retry, a re-plan or the path stopping itself."""
+    step = plan.steps.get(step_id)
+    if step is None or (step.status != FAILED and not (plan.escalated and step.outcome == "failed")):
+        return
+    kind, why = (ESCALATE, plan.escalated) if plan.escalated else plan.verdict(step)
+    try:
+        store.audit.record("path_self_corrected", plan=plan.id, step=step_id, kind=kind, why=_clip(why or step.summary, 300),
+                           attempts=step.attempts, criteria_passed=plan.criteria_passed)
+    except Exception:
+        log.warning("couldn't audit the self-correction of step %s of plan %s", step_id, plan.id, exc_info=True)
 
 
 def review_ready(store: PlanStore | None, step: Any) -> bool:
@@ -528,8 +596,8 @@ class PlanSteps:
                 p.finish(s.id, "done", CONTINUED, criteria=goal)
             elif allowed:
                 p.resume(s.id)
-            else:
-                p.finish(s.id, "failed", f"You denied {tool_name} on its card.")
+            else:  # a Deny is an answer: the step isn't retried, and the path stops and asks (T4)
+                p.deny(s.id, f"You denied {tool_name} on its card.")
         self._apply(tool_name, change, args)
 
 
@@ -543,5 +611,6 @@ def steps_in_use(store: PlanStore | None) -> set[str]:
     if not isinstance(plan, Plan):
         return {"plan_status", "finish_step"}
     can_run = {s.tool for s in plan.steps.values()
-               if s.status in OPEN or (s.status == FAILED and s.attempts < MAX_ATTEMPTS)}
-    return {"plan_status", "finish_step"} | {REVIEW_TOOL if t == REVIEW else t for t in can_run} - {THINK}
+               if s.status in OPEN or (s.status == FAILED and plan.verdict(s)[0] == RETRY)}
+    correcting = {"replan"} if any(s.status == FAILED and plan.verdict(s)[0] == REPLAN for s in plan.steps.values()) else set()
+    return {"plan_status", "finish_step"} | correcting | {REVIEW_TOOL if t == REVIEW else t for t in can_run} - {THINK}

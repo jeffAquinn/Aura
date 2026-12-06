@@ -95,10 +95,12 @@ def test_a_tool_step_isnt_done_on_the_models_word_or_after_a_denied_card(setting
     list(aura.stream("go on"))  # the next turn tries to finish the step anyway
     claim, after_deny = results(aura, "finish_step")
     assert claim.startswith("Not recorded: step s1 isn't done: write_file hasn't returned a result")
-    assert after_deny.startswith("Not recorded:")
-    plan = aura.toolbox.plans.active()[0]
+    # The Creative Process T4: a Deny is an answer. The plan stopped itself, and says so instead of
+    # recording anything.
+    assert "This plan stopped itself: you denied write_file for step s1" in after_deny
+    plan = aura.toolbox.plans.newest()
     # T6: the denied card failed the step (and the claim before it saved nothing).
-    assert plan.steps["s1"].status == "failed" and not (settings.vault_dir / "a.md").exists()
+    assert plan.steps["s1"].status == "failed" and plan.state == "escalated" and not (settings.vault_dir / "a.md").exists()
 
 
 def test_a_failed_step_is_retried_once_with_a_ruling_and_a_new_result(settings):
@@ -298,7 +300,7 @@ def test_the_server_streams_the_plan_card_and_reports_the_running_plan(settings)
 
     aura, _ = make_aura(settings, tool_turn(plan_call()), AIMessage("Started."))
     client = TestClient(create_app(aura, TOKEN, FakeKeeper()), base_url="http://127.0.0.1")
-    assert client.get("/v1/plans/active", headers=AUTH).json() == {"plan": None}
+    assert client.get("/v1/plans/active", headers=AUTH).json() == {"plan": None, "escalated": None}
     evs = events(post(client, "/v1/chat", {"text": "Make a plan for a note on tides."}))
     (approval,) = [data for kind, data in evs if kind == "approval"]
     assert [s["id"] for s in approval["actions"][0]["plan"]["steps"]] == ["s1", "s2", "s3"]
@@ -345,9 +347,10 @@ def test_deny_fails_the_step_and_blocks_what_depends_on_it(settings):
     list(aura.stream("Make a plan for a note on tides."))
     list(aura.resume([True]))
     list(aura.resume([False]))  # deny the write
-    plan = running_plan(aura)
+    plan = aura.toolbox.plans.newest()  # T4: the denial ended the plan (it stopped itself and asks)
     assert plan.steps["s2"].status == "failed" and plan.steps["s2"].summary == "You denied write_file on its card."
-    assert plan.steps["s3"].status == "blocked" and not (settings.vault_dir / "Knowledge" / "tides.md").exists()
+    assert plan.steps["s3"].status == "skipped" and plan.state == "escalated"
+    assert not (settings.vault_dir / "Knowledge" / "tides.md").exists()
 
 
 def test_allow_runs_the_step_and_its_tool_running_marks_it_running(settings):
@@ -490,7 +493,7 @@ def test_stop_from_the_app_skips_the_rest_and_the_next_step_is_refused(settings)
     events(post(client, "/v1/approvals", {"approval_id": approval["approval_id"], "approvals": [True]}))
     plan_id = running_plan(aura).id
     assert client.post("/v1/plans/stop", headers=AUTH, json={}).json() == {"stopped": plan_id}
-    assert client.get("/v1/plans/active", headers=AUTH).json() == {"plan": None}
+    assert client.get("/v1/plans/active", headers=AUTH).json() == {"plan": None, "escalated": None}
     plan = running_plan(aura)
     assert plan.stopped and [s.status for s in plan.steps.values()] == ["skipped"] * 3
     list(aura.stream("Go on."))  # a stopped plan's tools aren't offered; a late call finds no plan, and nothing changes
