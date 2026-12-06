@@ -195,8 +195,7 @@ struct SnapshotTests {
 
     @Test func trinityWelcomeExplainsTheNeoProtocol() {
         let subtitle = WelcomeView.subtitle(starting: false, neoProtocol: true)
-        #expect(subtitle.contains("web") && subtitle.contains("project"))
-        #expect(subtitle.contains("Trinity") && subtitle.contains("Neo"))
+        #expect(subtitle.contains("Trinity") && subtitle.contains("Create") && !subtitle.contains("Neo"))
         #expect(WelcomeView.subtitle(starting: true, neoProtocol: true) == "Starting Aura Server and your model.")
     }
 
@@ -555,7 +554,7 @@ struct SnapshotTests {
         let approved = HOLOverview(
             snapshot: String(repeating: "a", count: 64),
             vaultProject: "/Users/example/Aura_Vault/Aura",
-            sessions: [HOLSession(name: "neo_session_protocol", purpose: "Run the Neo Protocol.", runner: "neo_session_protocol", prompt: "")],
+            sessions: [HOLSession(name: "neo_session_protocol", purpose: "Run Create.", runner: "neo_session_protocol", prompt: "")],
             savepoints: [], defaults: HOLDefaults(model: ModelChoice(provider: "ollama", model: "qwen"), effort: "medium"),
             catalog: ModelCatalog(roles: [:], roleLabels: [:], ollamaModels: ["qwen"], anthropicModels: [], anthropicKeySet: false, codingEngine: "claude", sleepMode: SleepMode(model: ""), startupModelProblem: nil), notice: "Approved sessions only.")
         let terminal = HOLTerminalState(id: "abc123", running: true, output: [], next: 0)
@@ -791,5 +790,15 @@ struct SnapshotTests {
     @Test func toolStatusReadsLikeASentence() {
         #expect(ToolStatusView.readable("[Tool: File_System_Tool] Reading 'budget.csv'...") == "Reading 'budget.csv'…")
         #expect(ToolStatusView.readable("Plain status") == "Plain status")
+    }
+}
+
+@MainActor
+struct CreateNamingTests {
+    @Test func onlyTheWholeWordNeoIsShownAsCreate() {
+        #expect(HOLTerminalView.displayWorkflowCopy("Neo Protocol: Neo's turn.") == "Create: Create's turn.")
+        #expect(HOLTerminalView.displayWorkflowCopy("Ask Neo.") == "Ask Create.")
+        let kept = "Filed in Knowledge/Neo and Neo_Logs/run.md with Neovim, from neo-incoming and Neo.md"
+        #expect(HOLTerminalView.displayWorkflowCopy(kept) == kept)
     }
 }

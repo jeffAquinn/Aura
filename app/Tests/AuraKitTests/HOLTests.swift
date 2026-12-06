@@ -265,7 +265,7 @@ struct HOLStoreTests {
         #expect(text.contains("allow each one"))
         // Security review (2026-12-03): a level chosen before launch is named, never contradicted.
         let high = NeoSessionLaunchPrompt.message(vault: nil, belief: "high")
-        #expect(high.contains("or Neo allows it within the High belief level you chose"))
+        #expect(high.contains("or Create allows it within the High belief level you chose"))
     }
 
     @Test func historyIsLoadedConnectedAndPushedOnlyWhenAsked() async {
@@ -560,7 +560,7 @@ struct HOLStoreTests {
             snapshot: ready.snapshot, vaultProject: ready.vaultProject, sessions: overview().sessions, savepoints: [],
             defaults: ready.defaults, catalog: ready.catalog, notice: "",
             developers: [HOLEngine(name: "claude", label: "Claude Code", problem: "Sign in to Claude Code.")])
-        await #expect(throws: NeoLaunchIncomplete(missing: ["Choice 2 · Neo's engine: Claude Code isn't ready. Sign in to Claude Code."])) {
+        await #expect(throws: NeoLaunchIncomplete(missing: ["Choice 2 · Create engine: Claude Code isn't ready. Sign in to Claude Code."])) {
             _ = try await store.launchForChatView()
         }
     }

@@ -17,17 +17,17 @@ struct HOLChoicesTests {
     @Test func theChoicesComeInTheOrderTheyDependOnEachOther() {
         let all = choices().choices
         #expect(all.map(\.number) == [1, 2, 3, 4, 5, 6])
-        #expect(all.map(\.title) == ["Goal", "Neo's engine", "Source", "Crew", "Belief", "Computer use"])
+        #expect(all.map(\.title) == ["Goal", "Create engine", "Source", "Crew", "Belief", "Computer use"])
         #expect(all.allSatisfy { !$0.tooltip.isEmpty && !$0.detail.isEmpty })
     }
 
     @Test func theFirstUnansweredChoiceOpensAndLaunchSaysWhatIsMissing() {
         let none = choices(engine: nil, confirmed: false)
         #expect(none.choice(.workflow).status == .needed && none.firstOpen == .workflow)
-        #expect(none.launchBlocker == "Make Choice 2: pick Neo's engine.")
+        #expect(none.launchBlocker == "Make Choice 2: pick the Create engine.")
         #expect(choices(workflow: nil).launchBlocker == "Choice 1: no approved session workflow is deployed and enabled.")
         let noEngine = choices(engine: nil)
-        #expect(noEngine.firstOpen == .engine && noEngine.launchBlocker == "Make Choice 2: pick Neo's engine.")
+        #expect(noEngine.firstOpen == .engine && noEngine.launchBlocker == "Make Choice 2: pick the Create engine.")
         let broken = choices(problem: "Docker isn't running.")
         #expect(broken.choice(.engine).status == .needed && broken.launchBlocker == "Choice 2: Docker isn't running.")
         let ready = choices()
@@ -53,11 +53,11 @@ struct HOLChoicesTests {
 
     /// Code review (2026-12-03): a level needs a Neo to apply to, and a shell-only session says so.
     @Test func beliefNeedsAnEngineAndAShellOnlySessionSaysSo() {
-        #expect(choices(engine: nil).choice(.belief).status == .unavailable("Needs Neo's engine (Choice 2)."))
+        #expect(choices(engine: nil).choice(.belief).status == .unavailable("Needs the Create engine (Choice 2)."))
         let shell = choices(engine: nil, running: true)
-        #expect(shell.summary[0] == "neo_session_protocol in the shell only, without Neo.")
+        #expect(shell.summary[0] == "Create in the shell only, without an agent.")
         #expect(shell.choice(.workflow).value == "neo_session_protocol")
-        #expect(shell.choice(.crew).status == .unavailable("The shell-only session has no Neo."))
+        #expect(shell.choice(.crew).status == .unavailable("The shell-only session has no Create agent."))
     }
 
     @Test func theSummaryMirrorsTheChoicesInPlainSentences() {

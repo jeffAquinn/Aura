@@ -74,6 +74,7 @@ public struct HOLChoiceInput: Equatable, Sendable {
 }
 
 public struct HOLChoices: Equatable, Sendable {
+    private static let createWorkflowIdentifier = "neo_session_protocol"
     public let choices: [HOLChoice]
     /// Before launch, the first Choice that still needs an answer: the pane opens it by itself.
     public let firstOpen: HOLChoiceID?
@@ -105,58 +106,58 @@ public struct HOLChoices: Equatable, Sendable {
             status: input.running ? .locked
                 : input.workflow == nil ? .unavailable("No approved session workflow is deployed.")
                 : input.blueprintConfirmed ? .chosen : .needed,
-            tooltip: "Describe what you want Neo to do. Aura proposes a blueprint: the kind of work, its tasks, "
-                + "and the skills Neo gets. You confirm it.",
+            tooltip: "Describe what you want Create to do. Aura proposes a blueprint: the kind of work, its tasks, "
+                + "and the skills Create gets. You confirm it.",
             detail: "Write your goal in your own words, or start from one of the approved workflows. Aura reads it, "
                 + "with a description of the source staged in Choice 3 (never its contents), and proposes one of "
                 + "seven kinds of work: Research & Design, Discovery & Analysis, Build, Fix, Write, Review, or "
-                + "Gather & Curate (Neo reads what you staged in Choice 3 and files cited notes in Knowledge/Neo "
+                + "Gather & Curate (Create reads what you staged in Choice 3 and files cited notes in Knowledge/Neo "
                 + "and Wisdom/Neo, which reach your Vault only when you allow them at Ship). The "
                 + "proposal lists the tasks and ticks the approved skills that fit; change them before you confirm. "
-                + "Only the skills you confirm are installed for Neo and his crew. A gap is a skill the goal needs "
+                + "Only the skills you confirm are installed for Create and its crew. A gap is a skill the goal needs "
                 + "that isn't approved: Request opens it in the Workshop, where the audit and your approval work as "
                 + "always. While the session runs you can add an approved skill to it; the goal itself is fixed.")
 
         let engineStatus: HOLChoiceStatus = input.running ? .locked
             : (input.engine == nil || input.engineProblem != nil) ? .needed : .chosen
         let engine = HOLChoice(
-            id: .engine, number: 2, title: "Neo's engine",
+            id: .engine, number: 2, title: "Create engine",
             value: input.engine == nil ? "Not chosen" : engineName + (input.engineProblem == nil ? "" : " (unavailable)"),
             status: engineStatus,
-            tooltip: "Claude Code or Codex runs Neo. Your signed-in account sets the model and its limits.",
-            detail: "Neo runs in Aura's isolated Developer container on the engine you choose. Claude Code brings "
-                + "his crew (Choice 4) and can be granted computer use (Choice 6). Codex runs Neo alone, without "
+            tooltip: "Claude Code or Codex runs Create. Your signed-in account sets the model and its limits.",
+            detail: "Create runs in Aura's isolated Developer container on the engine you choose. Claude Code brings "
+                + "its crew (Choice 4) and can be granted computer use (Choice 6). Codex runs Create alone, without "
                 + "either. Credentials never enter the HOL shell. Fixed once the session runs."
                 + (input.engineProblem.map { "\n\nNot available now: \($0)" } ?? ""))
 
         let source = HOLChoice(
             id: .source, number: 3, title: "Source",
             value: input.source ?? "None yet", status: .optional,
-            tooltip: "Optional: a repository, library, file, folder or docs site for Neo to read. Nothing is run.",
-            detail: "Aura stages what you give it in the Vault's Neo incoming folder, and only that path is "
-                + "mounted read-only for Neo. Stage a site reads up to 50 pages under an https address with the "
+            tooltip: "Optional: a repository, library, file, folder or docs site for Create to read. Nothing is run.",
+            detail: "Aura stages what you give it in the Vault's Create incoming folder, and only that path is "
+                + "mounted read-only for Create. Stage a site reads up to 50 pages under an https address with the "
                 + "Web Reader, and staging it approves that site. You can stage before launch or any time during "
-                + "the session; during the session, Begin Neo cycle sends the staged path to Neo.")
+                + "the session; during the session, Begin Create cycle sends the staged path to Create.")
 
         let crewStatus: HOLChoiceStatus = claude ? .chosen
-            : shellOnly ? .unavailable("The shell-only session has no Neo.")
+            : shellOnly ? .unavailable("The shell-only session has no Create agent.")
             : input.engine == nil ? .unavailable("Follows Choice 2.") : needsClaude
         let crew = HOLChoice(
             id: .crew, number: 4, title: "Crew",
             value: claude ? "On" : "Off", status: crewStatus,
-            tooltip: "Neo's crew of subagents. On with Claude Code, off with Codex: it follows Choice 2.",
-            detail: "With Claude Code, Neo can delegate to his crew: Agents Smith, Jones and Brown review each "
-                + "ticket, and the other roles help with their stages, using Neo's own tools in the same "
-                + "workspace. Codex has no subagents, so Neo works alone and the review runs on Claude Code. "
+            tooltip: "Create's crew of subagents. On with Claude Code, off with Codex: it follows Choice 2.",
+            detail: "With Claude Code, Create can delegate to its crew: Agents Smith, Jones and Brown review each "
+                + "ticket, and the other roles help with their stages, using Create's own tools in the same "
+                + "workspace. Codex has no subagents, so Create works alone and the review runs on Claude Code. "
                 + "Nothing to pick here: change Choice 2 to change it.")
 
         let belief = HOLChoice(
             id: .belief, number: 5, title: "Belief",
             value: NeoBelief.label(input.belief),
-            status: input.engine == nil ? .unavailable(shellOnly ? "The shell-only session has no Neo." : "Needs Neo's engine (Choice 2).") : .chosen,
-            tooltip: "How many of his own change decisions Neo may make. Low, the default, leaves every decision to you.",
+            status: input.engine == nil ? .unavailable(shellOnly ? "The shell-only session has no Create agent." : "Needs the Create engine (Choice 2).") : .chosen,
+            tooltip: "How many of its own change decisions Create may make. Low, the default, leaves every decision to you.",
             detail: NeoBelief.levels.map { "\($0.label): \($0.detail)" }.joined(separator: "\n")
-                + "\n\nAt every level, Neo's Allow needs the reviewed revision, and he can't approve protected or "
+                + "\n\nAt every level, Create's Allow needs the reviewed revision, and it can't approve protected or "
                 + "binary files, files you held, or a Push. You can change the level during the session; it lasts "
                 + "only this session, and Stop returns it to Low.")
 
@@ -175,7 +176,7 @@ public struct HOLChoices: Equatable, Sendable {
             id: .computer, number: 6, title: "Computer use",
             value: computerValue, status: computerStatus,
             tooltip: "Optional: screenshots, mouse and keyboard in apps you name, for this session only.",
-            detail: "Request it, tick the apps Neo may use, then approve. Every action is checked by the server, "
+            detail: "Request it, tick the apps Create may use, then approve. Every action is checked by the server, "
                 + "shown in the terminal and logged; clicks outside those apps, browsers, terminals, Aura itself "
                 + "and password fields are refused. Revoke stops the next action. Only Claude Code can use it, "
                 + "and the grant ends with the session.")
@@ -187,7 +188,7 @@ public struct HOLChoices: Equatable, Sendable {
         } else if input.workflow == nil {
             launchBlocker = "Choice 1: no approved session workflow is deployed and enabled."
         } else if input.engine == nil {
-            launchBlocker = "Make Choice 2: pick Neo's engine."
+            launchBlocker = "Make Choice 2: pick the Create engine."
         } else if let problem = input.engineProblem {
             launchBlocker = "Choice 2: \(problem)"
         } else if !input.blueprintConfirmed {
@@ -205,8 +206,9 @@ public struct HOLChoices: Equatable, Sendable {
             computerLine = "Computer use: " + (computerValue == "Off" ? "off" : computerValue) + "."
         }
         let plan = input.blueprintKind.map { "A \($0) blueprint" } ?? "No blueprint yet"
+        let shellWorkflow = input.workflow == Self.createWorkflowIdentifier ? "Create" : (input.workflow ?? "No workflow")
         var lines = [
-            shellOnly ? "\(input.workflow ?? "No workflow") in the shell only, without Neo."
+            shellOnly ? "\(shellWorkflow) in the shell only, without an agent."
                 : "\(plan) on \(input.engine == nil ? "no engine yet" : engineName), "
                 + (claude ? "with the crew." : "without the crew."),
         ]

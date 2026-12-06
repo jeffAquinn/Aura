@@ -104,7 +104,7 @@ public struct HOLTerminalView: View {
             Text("The current Vault Aura copy will be replaced by this savepoint. The Git checkout is unaffected.")
         }
         .confirmationDialog(NeoSessionLaunchPrompt.title, isPresented: $showNeoLaunchPrompt, titleVisibility: .visible) {
-            Button("Launch") { launchNeoSession() }
+            Button("Create") { launchNeoSession() }
             Button("Decline", role: .destructive) { Task { await store.declineLaunch() } }
             Button("Decide later", role: .cancel) {}
         } message: {
@@ -172,10 +172,10 @@ public struct HOLTerminalView: View {
             sessionCard
             Section {
                 DisclosureGroup("Save points and recovery", isExpanded: $toolsOpen) { recoveryTools }
-                    .help("Save the Vault's Aura copy before changes, restore it, review changes kept from ended sessions, and push Neo's history to GitHub.")
+                    .help("Save the Vault's Aura copy before changes, restore it, review changes kept from ended sessions, and push Create's history to GitHub.")
                 if choices.choice(.crew).status == .chosen || store.terminal?.running == true {
-                    DisclosureGroup("Neo team", isExpanded: $crewOpen) { neoAgentRoster }
-                        .help("Neo, Trinity, Aura and the crew, and what each is doing now.")
+                    DisclosureGroup("Create team", isExpanded: $crewOpen) { neoAgentRoster }
+                        .help("Create, Trinity, Aura and the crew, and what each is doing now.")
                 }
             } header: {
                 Text("Tools")
@@ -198,7 +198,7 @@ public struct HOLTerminalView: View {
     @ViewBuilder private var historySection: some View {
         if let history = store.history, history.initialized {
             VStack(alignment: .leading, spacing: 6) {
-                Label("Neo history: \(history.count) commit\(history.count == 1 ? "" : "s") in Aura_Vault/Aura",
+                Label("Create history: \(history.count) commit\(history.count == 1 ? "" : "s") in Aura_Vault/Aura",
                       systemImage: "clock.arrow.circlepath")
                     .font(.caption.weight(.semibold))
                 ForEach(history.commits.prefix(3)) { commit in
@@ -281,7 +281,7 @@ public struct HOLTerminalView: View {
     /// the user applies their decisions.
     private func keptReview(_ review: HOLKeptReview) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Kept from an ended Neo session (\(review.changes.count) change\(review.changes.count == 1 ? "" : "s"))",
+            Label("Kept from an ended Create session (\(review.changes.count) change\(review.changes.count == 1 ? "" : "s"))",
                   systemImage: "tray.full.fill")
                 .font(.caption.weight(.semibold)).foregroundStyle(.orange)
             ForEach(review.changes) { change in
@@ -437,15 +437,16 @@ public struct HOLTerminalView: View {
                         .font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Button("Launch Neo Session") { showNeoLaunchPrompt = true }
+                    // Create is the public name for this existing Neo session launch flow.
+                    Button("Create") { showNeoLaunchPrompt = true }
                         .buttonStyle(MatrixTerminalButtonStyle())
-                        .accessibilityHint("Shows the Docker requirement before starting the Neo session.")
+                        .accessibilityHint("Shows the Docker requirement before starting Create.")
                         .disabled(store.busy || store.coherence != .complete || choices.launchBlocker != nil || session == nil)
                 }
             }
-            .help("Neo runs in a disposable, no-network Docker container on a copy of the Vault (\(store.overview?.vaultProject ?? "Aura_Vault/Aura")). The downloaded Git checkout is never mounted.")
+            .help("Create runs in a disposable, no-network Docker container on a copy of the Vault (\(store.overview?.vaultProject ?? "Aura_Vault/Aura")). The downloaded Git checkout is never mounted.")
         } header: {
-            Text(running ? (store.neo?.blueprint == nil ? "Your session (running)" : "Active blueprint") : "Your Neo Protocol session")
+            Text(running ? (store.neo?.blueprint == nil ? "Your session (running)" : "Active blueprint") : "Create")
         }
     }
 
@@ -465,18 +466,18 @@ public struct HOLTerminalView: View {
     private var goalEditor: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextField(
-                "Describe what you want Neo to do",
+                "Describe what you want Create to do",
                 text: Binding(get: { store.goal }, set: { store.goal = $0 }),
                       axis: .vertical)
                 .lineLimit(2...6)
                 .textFieldStyle(MatrixTerminalTextFieldStyle())
                 .font(.caption)
-                .accessibilityLabel("Your goal for the Neo session")
+                .accessibilityLabel("Your goal for Create")
             HStack {
                 Menu("Start from a workflow") {
                     ForEach(store.overview?.sessions ?? []) { workflow in
-                        Button(workflow.name) { store.startFrom(workflow) }
-                            .help(workflow.purpose)
+                        Button(workflowDisplayName(workflow)) { store.startFrom(workflow) }
+                            .help(displayWorkflowCopy(workflow.purpose))
                     }
                 }
                 .fixedSize()
@@ -489,11 +490,11 @@ public struct HOLTerminalView: View {
                 .help("Aura reads your goal and a description of the source in Choice 3 (not its contents) and proposes a blueprint. Nothing starts.")
             }
             if let blueprint = store.blueprint { proposal(blueprint) }
-            DisclosureGroup("Session workflow: \(store.selectedSession.isEmpty ? "none" : store.selectedSession)") {
+            DisclosureGroup("Session workflow: \(store.selectedSession.isEmpty ? "none" : workflowDisplayName(store.selectedSession))") {
                 neoSessionLaunch
             }
             .font(.caption)
-            .help("The approved workflow skill that runs the session. The Neo Protocol workflow is the default; a starter sets it too.")
+            .help("The approved workflow skill that runs the session. The Create workflow is the default; a starter sets it too.")
         }
     }
 
@@ -516,7 +517,7 @@ public struct HOLTerminalView: View {
                 .onChange(of: store.proposingBlueprint) { _, proposing in  // a new proposal: its tasks
                     if !proposing { tasksDraft = store.blueprint?.tasks.joined(separator: "\n") ?? "" }
                 }
-            Text("Skills Neo and his crew get").font(.caption.weight(.semibold))
+            Text("Skills Create and its crew get").font(.caption.weight(.semibold))
             if store.availableSkills.isEmpty {
                 Text("No team skills are approved and enabled in the Workshop.").font(.caption).foregroundStyle(.secondary)
             }
@@ -548,7 +549,7 @@ public struct HOLTerminalView: View {
             Button(store.blueprintConfirmed ? "Blueprint confirmed" : "Confirm blueprint") { store.confirmBlueprint() }
                 .buttonStyle(MatrixTerminalButtonStyle())
                 .disabled(store.blueprintConfirmed)
-                .help("Only the skills ticked here are installed for Neo and his crew.")
+                .help("Only the skills ticked here are installed for Create and its crew.")
         }
         .padding(8)
         .background(Color.primary.opacity(0.04), in: .rect(cornerRadius: 8))
@@ -573,13 +574,13 @@ public struct HOLTerminalView: View {
                             Spacer()
                             Button("Add") { Task { await store.addSkill(skill.name) } }
                                 .font(.caption).disabled(store.busy)
-                                .help("Installs \(skill.name) for Neo and his crew from his next turn. Recorded in the audit log.")
+                                .help("Installs \(skill.name) for Create and its crew from the next turn. Recorded in the audit log.")
                         }
                     }
                 }
             }
         } else {
-            Text("This session started without a blueprint, so Neo has every approved team skill.")
+            Text("This session started without a blueprint, so Create has every approved team skill.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -589,7 +590,7 @@ public struct HOLTerminalView: View {
             if store.overview?.sessions.isEmpty ?? true {
                 Text("No approved HOL sessions are available.")
                     .font(.headline)
-                Text("A Neo session uses an approved workflow and a selected Claude Code or Codex diver. The workflow remains a reviewed HOL skill; it is not an arbitrary shell script.")
+                Text("Create uses an approved workflow and a selected Claude Code or Codex diver. The workflow remains a reviewed HOL skill; it is not an arbitrary shell script.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("To add an existing skill, improve it in Workshop with a valid [hol] declaration, pass the Governor audit, approve and deploy it, enable it, then refresh this terminal.")
@@ -597,16 +598,16 @@ public struct HOLTerminalView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Open Workshop…", action: openWorkshop)
             } else {
-                Text("Choose an approved workflow, then choose Claude Code or Codex below. Neo is the lead developer here, Trinity plans and reviews in ChatView, and Aura remains Oracle guidance.")
+                Text("Choose an approved workflow, then choose Claude Code or Codex below. Create is the lead developer here, Trinity plans and reviews in ChatView, and Aura remains Oracle guidance.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Picker("Approved workflow", selection: Binding(get: { store.selectedSession }, set: { store.selectedSession = $0 })) {
                     ForEach(store.overview?.sessions ?? []) { session in
-                        Text(session.version.map { "\(session.name) \($0)" } ?? session.name).tag(session.name)
+                    Text(workflowDisplayName(session)).tag(session.name)
                     }
                 }
                 if let session = session {
-                    Text("Purpose: \(session.purpose)").font(.caption).foregroundStyle(.secondary)
+                    Text("Purpose: \(displayWorkflowCopy(session.purpose))").font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Text("Runner: \(session.runner) · \(session.version.map { "live version \($0)" } ?? "live version unavailable") · declarative and Governor-gated")
                         .font(.caption2).foregroundStyle(.secondary)
@@ -629,12 +630,12 @@ public struct HOLTerminalView: View {
                         .disabled(neoSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || neoIntakeBusy)
                     Button("Stage a site") { stageNeoSite() }
                         .disabled(NeoIntake.siteAddress(neoSource) == nil || neoIntakeBusy)
-                        .help("Aura's Web Reader reads up to 50 pages under this https address into Neo's incoming folder. Staging it approves the site.")
+                        .help("Aura's Web Reader reads up to 50 pages under this https address into Create's incoming folder. Staging it approves the site.")
                     Button("Browse…") { showNeoFileImporter = true }
                         .disabled(neoIntakeBusy)
                     Button { openNeoStagingFolder() } label: { Image(systemName: "folder") }
                         .buttonStyle(.borderless)
-                        .help("Open the Neo incoming folder")
+                        .help("Open the Create incoming folder")
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Drop local files or folders here", systemImage: neoDropTargeted ? "arrow.down.circle.fill" : "tray.and.arrow.down")
@@ -661,9 +662,9 @@ public struct HOLTerminalView: View {
                         Text(staged.hostPath).font(.caption2.monospaced()).textSelection(.enabled).lineLimit(2)
                         Text("HOL path: \(staged.containerPath)").font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(2)
                     }
-                    Button("Begin Neo cycle") { beginNeoCycle(staged) }
+                    Button("Begin Create cycle") { beginNeoCycle(staged) }
                         .disabled(store.terminal?.running != true || store.activeEngine == nil || store.busy || store.hasUndecidedChanges)
-                        .help("Send only the staged /vault path to Neo for Ingestion and Decoding")
+                        .help("Send only the staged /vault path to Create for Ingestion and Decoding")
                 }
                 if neoIntakeBusy { ProgressView("Staging…").controlSize(.small) }
                 if let error = neoIntakeError {
@@ -677,7 +678,7 @@ public struct HOLTerminalView: View {
 
     private var neoDeveloper: some View {
         Group {
-            Picker("Neo's engine", selection: selectedEngine) {
+            Picker("Create engine", selection: selectedEngine) {
                 Text("Choose an engine").tag(Optional<String>.none)
                 ForEach(store.overview?.developers ?? []) { engine in
                     Text(engine.problem == nil ? engine.label : "\(engine.label) — unavailable")
@@ -699,6 +700,31 @@ public struct HOLTerminalView: View {
         Task { await store.start(session) }
     }
 
+    private func workflowDisplayName(_ session: HOLSession) -> String {
+        session.name == HOLStore.defaultWorkflow
+            ? "Create"
+            : (session.version.map { "\(session.name) \($0)" } ?? session.name)
+    }
+
+    private func workflowDisplayName(_ name: String) -> String {
+        name == HOLStore.defaultWorkflow ? "Create" : name
+    }
+
+    private func displayWorkflowCopy(_ text: String) -> String { Self.displayWorkflowCopy(text) }
+
+    /// Server text with the workflow's and its lead's public name. Only the whole word changes:
+    /// a path or file name (Knowledge/Neo, Neo_Logs, neo-incoming) and a longer word (Neovim) stay
+    /// as they are, so what the user reads still names real folders.
+    static func displayWorkflowCopy(_ text: String) -> String {
+        wholeWordNeo.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
+                                              withTemplate: "Create")
+    }
+
+    private static let wholeWordNeo: NSRegularExpression = {
+        // NSRegularExpression: Swift's own Regex has no lookbehind. The pattern is a constant.
+        try! NSRegularExpression(pattern: #"(?<![\w/.-])Neo(?: Protocol)?(?![\w/-]|\.\w)"#)
+    }()
+
     private var neoAgentRoster: some View {
         Group {
             ForEach(NeoAgentID.allCases) { agentID in
@@ -706,7 +732,7 @@ public struct HOLTerminalView: View {
                 HStack(spacing: 8) {
                     neoAvatar(agentID, size: 28)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(agentID.rawValue).font(.caption.weight(.semibold))
+                        Text(agentDisplayName(agentID.rawValue)).font(.caption.weight(.semibold))
                         Text(status?.personality ?? "Available governed role")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
@@ -720,9 +746,13 @@ public struct HOLTerminalView: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("Neo agent \(agentID.rawValue), \(status?.status.rawValue ?? "idle")")
+                .accessibilityLabel("Create agent \(agentDisplayName(agentID.rawValue)), \(status?.status.rawValue ?? "idle")")
             }
         }
+    }
+
+    private func agentDisplayName(_ name: String) -> String {
+        name == "Neo" ? "Create" : name
     }
 
     /// The prompt-context header over the transcript (Stage B): blueprint, goal, stage, active skill.
@@ -751,7 +781,7 @@ public struct HOLTerminalView: View {
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Human Out of Loop")
+                        Text("Human Out of the Loop")
                             .font(.headline)
                             .foregroundStyle(MatrixTerminalTheme.brightGreen)
                         Text(store.overview?.notice ?? "Connecting to Aura…")
@@ -934,7 +964,7 @@ public struct HOLTerminalView: View {
             if let neo = store.neo {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Label("Neo Protocol · \(neo.dispatchPolicy)", systemImage: "person.3.sequence.fill")
+                        Label("Create · \(neo.dispatchPolicy)", systemImage: "person.3.sequence.fill")
                             .font(.headline)
                             .foregroundStyle(.cyan)
                         Spacer()
@@ -961,18 +991,23 @@ public struct HOLTerminalView: View {
                     }
                     if let workflow = neo.workflow {
                         Divider().overlay(.white.opacity(0.15))
-                        NeoWorkflowPanel(workflow: workflow, label: neo.workflowLabel, planOnly: neo.planOnly)
+                        NeoWorkflowPanel(workflow: workflow,
+                                         label: { displayWorkflowCopy(neo.workflowLabel($0)) },
+                                         planOnly: neo.planOnly)
                     }
                     ForEach(neo.agents) { agent in
                         MatrixAgentCard(agent: agent,
                                         avatar: agent.agentID.flatMap(neoAgentImage),
-                                        statusColor: neoStatusColor(agent.status))
+                                        statusColor: neoStatusColor(agent.status),
+                                        displayName: agentDisplayName(agent.name),
+                                        displayPersonality: displayWorkflowCopy(agent.personality),
+                                        displayDetail: displayWorkflowCopy(agent.detail))
                     }
                     if !neo.tasks.isEmpty {
                         Divider().overlay(.white.opacity(0.15))
                         Text("Task graph").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.78))
                         ForEach(neo.tasks) { task in
-                            Text("[\(task.assignedAgent)] \(task.id) · \(task.status.rawValue) · \(task.description)")
+                            Text(displayWorkflowCopy("[\(task.assignedAgent)] \(task.id) · \(task.status.rawValue) · \(task.description)"))
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.white.opacity(0.72))
                                 .lineLimit(2)
@@ -984,7 +1019,7 @@ public struct HOLTerminalView: View {
                         ForEach(threads) { thread in
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 5) {
-                                    Text(thread.agentName).font(.caption2.weight(.semibold))
+                                    Text(agentDisplayName(thread.agentName)).font(.caption2.weight(.semibold))
                                     Text(thread.id).font(.caption2.monospaced()).foregroundStyle(.white.opacity(0.55))
                                     Spacer()
                                     Text(thread.status.capitalized).font(.caption2.weight(.semibold))
@@ -1001,7 +1036,7 @@ public struct HOLTerminalView: View {
                 .background(MatrixTerminalTheme.panel)
                 .overlay(Rectangle().stroke(MatrixTerminalTheme.green.opacity(0.7), lineWidth: 1))
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel("Neo Protocol sequential role graph. Human approval required. Roles are UI labels only and cannot self-authorize.")
+                .accessibilityLabel("Create sequential role graph. Human approval required. Roles are UI labels only and cannot self-authorize.")
             }
         }
     }
@@ -1065,14 +1100,14 @@ public struct HOLTerminalView: View {
                     Text("Launch the session first: the grant belongs to a running session.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if !store.computerAvailable {
-                    Text("This session runs the shell only. Computer use is granted to Neo, so stop it and launch "
-                         + "Neo with Claude Code or Codex as the Developer.")
+                    Text("This session runs the shell only. Computer use is granted to Create, so stop it and launch "
+                         + "Create with Claude Code or Codex as the Developer.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     switch grant.state {
                     case "requested":
-                        Text("Apps Neo may use (browsers stay in ChatView). Your approval lasts for later sessions until you revoke it:")
+                        Text("Apps Create may use (browsers stay in ChatView). Your approval lasts for later sessions until you revoke it:")
                             .font(.caption.weight(.semibold))
                             .fixedSize(horizontal: false, vertical: true)
                         Text("Only open apps are listed. To add one, open it: it appears here.")
@@ -1116,12 +1151,12 @@ public struct HOLTerminalView: View {
                             .disabled(store.busy)
                     }
                     permissionRow(CGPreflightPostEventAccess(), "Mouse and keyboard",
-                                  missing: "Neo can't click or type until macOS allows Aura to control them.") {
+                                  missing: "Create can't click or type until macOS allows Aura to control them.") {
                         CGRequestPostEventAccess()
                         openPrivacyPane("Privacy_Accessibility")  // "Allow assistive applications to control the computer"
                     }
                     permissionRow(CGPreflightScreenCaptureAccess(), "Screen Recording",
-                                  missing: "Neo can't take screenshots until macOS allows Aura.") {
+                                  missing: "Create can't take screenshots until macOS allows Aura.") {
                         CGRequestScreenCaptureAccess()
                         openPrivacyPane("Privacy_ScreenCapture")
                     }
@@ -1133,7 +1168,7 @@ public struct HOLTerminalView: View {
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Choice 6, Neo's computer use. \(computerTitle(grant)).")
+            .accessibilityLabel("Choice 6, Create's computer use. \(computerTitle(grant)).")
         }
     }
 
@@ -1143,7 +1178,7 @@ public struct HOLTerminalView: View {
         Group {
             VStack(alignment: .leading, spacing: 7) {
                 if store.terminal?.running == true && !store.computerAvailable {
-                    Text("This session runs the shell only, so there is no Neo to set a level for.")
+                    Text("This session runs the shell only, so there is no Create agent to set a level for.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -1169,12 +1204,12 @@ public struct HOLTerminalView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if store.belief == "the_one" {
-                        Label("The ONE is on: Neo approves his own reviewed changes and may use the Aura app. Aura's core and Push stay yours.",
+                        Label("The ONE is on: Create approves its own reviewed changes and may use the Aura app. Aura's core and Push stay yours.",
                               systemImage: "exclamationmark.shield")
                             .font(.caption.weight(.semibold)).foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text("Each of Neo's own decisions is shown in the terminal and logged. Stop returns the level to Low.")
+                    Text("Each of Create's own decisions is shown in the terminal and logged. Stop returns the level to Low.")
                         .font(.caption2).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1183,12 +1218,12 @@ public struct HOLTerminalView: View {
                 Button("Turn on The ONE", role: .destructive) { Task { await store.setBelief("the_one") } }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Neo will approve his own reviewed changes of any size for this session, after a second "
+                Text("Create will approve its own reviewed changes of any size for this session, after a second "
                      + "model's goals review, and may use the Aura app and approve its cards. Aura's core and Push "
                      + "still wait for you. A save point is made first.\n\n" + (NeoBelief.warning("the_one") ?? ""))
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Neo's belief level: \(NeoBelief.label(store.belief)).")
+            .accessibilityLabel("Create's belief level: \(NeoBelief.label(store.belief)).")
         }
     }
 
@@ -1230,18 +1265,18 @@ public struct HOLTerminalView: View {
     private func computerTitle(_ grant: HOLComputerGrant) -> String {
         switch grant.state {
         case "requested": "Requested: choose the apps, then approve"
-        case "approved": "Approved: Neo can use the named apps"
-        case "revoked": "Revoked: Neo has no computer use"
-        default: "Off: Neo has no computer use"
+        case "approved": "Approved: Create can use the named apps"
+        case "revoked": "Revoked: Create has no computer use"
+        default: "Off: Create has no computer use"
         }
     }
 
     private func computerDescription(_ grant: HOLComputerGrant) -> String {
         switch grant.state {
-        case "requested": "Neo gets screenshots, mouse and keyboard in the apps you tick, for this session only."
+        case "requested": "Create gets screenshots, mouse and keyboard in the apps you tick, for this session only."
         case "approved": "Screenshots show only these apps' front windows; clicks outside them, browsers and password fields are refused. Revoke stops the next action."
-        case "revoked": "You stopped Neo's computer use. Reset before asking again."
-        default: "Neo works in its container with no access to your screen, mouse or keyboard."
+        case "revoked": "You stopped Create's computer use. Reset before asking again."
+        default: "Create works in its container with no access to your screen, mouse or keyboard."
         }
     }
 
@@ -1506,11 +1541,11 @@ public struct HOLTerminalView: View {
                 }
                 .disabled(store.busy)
                 if store.holdAvailable {  // H7: never the default; nothing reaches the Vault
-                    Button("Hold for Neo's next turn") {
+                    Button("Hold for Create's next turn") {
                         Task { await store.holdChanges() }  // the same files stay listed: keep the toggles
                     }
                     .disabled(store.busy)
-                    .help("Keep Neo's files in the workspace so the next turn builds on them. Nothing is written to Aura_Vault.")
+                    .help("Keep Create's files in the workspace so the next turn builds on them. Nothing is written to Aura_Vault.")
                 }
             }
             shipRefusalBox(.live)
@@ -1855,7 +1890,7 @@ struct NeoWorkflowPanel: View {
                     .foregroundStyle(MatrixTerminalTheme.brightGreen)
             }
             if let planOnly {
-                Label(planOnly ? "Plan-only: Neo's next turn can't change files" : "Edits allowed: Check first or Implement",
+                Label(planOnly ? "Plan-only: Create's next turn can't change files" : "Edits allowed: Check first or Implement",
                       systemImage: planOnly ? "lock.fill" : "pencil")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(planOnly ? MatrixTerminalTheme.amber : MatrixTerminalTheme.brightGreen)

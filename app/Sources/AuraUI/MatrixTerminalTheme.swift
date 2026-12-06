@@ -140,11 +140,18 @@ public struct MatrixAgentCard: View {
     public let agent: NeoAgentStatus
     public let avatar: NSImage?
     public let statusColor: Color
+    public let displayName: String?
+    public let displayPersonality: String?
+    public let displayDetail: String?
 
-    public init(agent: NeoAgentStatus, avatar: NSImage?, statusColor: Color) {
+    public init(agent: NeoAgentStatus, avatar: NSImage?, statusColor: Color,
+                displayName: String? = nil, displayPersonality: String? = nil, displayDetail: String? = nil) {
         self.agent = agent
         self.avatar = avatar
         self.statusColor = statusColor
+        self.displayName = displayName
+        self.displayPersonality = displayPersonality
+        self.displayDetail = displayDetail
     }
 
     public var body: some View {
@@ -165,14 +172,14 @@ public struct MatrixAgentCard: View {
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(agent.name).font(.caption.weight(.bold)).foregroundStyle(MatrixTerminalTheme.brightGreen)
-                        Text(agent.personality).font(.caption2).foregroundStyle(MatrixTerminalTheme.green.opacity(0.72))
+                        Text(displayName ?? agent.name).font(.caption.weight(.bold)).foregroundStyle(MatrixTerminalTheme.brightGreen)
+                        Text(displayPersonality ?? agent.personality).font(.caption2).foregroundStyle(MatrixTerminalTheme.green.opacity(0.72))
                         Spacer(minLength: 4)
                         Text(agent.status.rawValue.uppercased())
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(statusColor)
                     }
-                    Text(agent.detail)
+                    Text(displayDetail ?? agent.detail)
                         .font(.caption2.monospaced())
                         .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.78))
                         .lineLimit(2)

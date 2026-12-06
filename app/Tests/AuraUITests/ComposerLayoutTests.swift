@@ -86,10 +86,10 @@ extension ComposerLayoutTests {
         let claude = EngineInfo(name: "claude", label: "Claude Code", vendor: "Anthropic", capsCost: false)
         let codex = EngineInfo(name: "codex", label: "Codex", vendor: "OpenAI", capsCost: false)
 
-        #expect(DeveloperPicker.neoProtocolLabel(for: claude) == "Claude Code (Neo Protocol)")
-        #expect(DeveloperPicker.neoProtocolLabel(for: codex) == "Codex (Neo Protocol)")
-        #expect(InputBar.neoProtocolPrompt(for: claude) == "Use Claude Code for Neo Protocol...")
-        #expect(InputBar.neoProtocolPrompt(for: codex) == "Use Codex for Neo Protocol...")
+        #expect(DeveloperPicker.neoProtocolLabel(for: claude) == "Claude Code (Create)")
+        #expect(DeveloperPicker.neoProtocolLabel(for: codex) == "Codex (Create)")
+        #expect(InputBar.neoProtocolPrompt(for: claude) == "Use Claude Code for Create...")
+        #expect(InputBar.neoProtocolPrompt(for: codex) == "Use Codex for Create...")
     }
 
     /// A long model name in the chat box's model menu stays in its own lane: it never runs over

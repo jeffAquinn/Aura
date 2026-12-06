@@ -857,64 +857,94 @@ struct WelcomeView: View {
     static func subtitle(starting: Bool, neoProtocol: Bool) -> String {
         if starting { return "Starting Aura Server and your model." }
         if neoProtocol {
-            return "Bring research from the web into your project for any creative process. Trinity and Neo help you plan, build, review, and refine it through an approved workflow."
+            return "Create leads implementation; Trinity plans and reviews, with specialist agents handling focused tasks."
         }
         return "Bring your imagination to life. A framework for turning complex ideas into reality."
     }
 
     var body: some View {
-        VStack(spacing: 14) {
-            Spacer(minLength: 8)
-            AvatarView(image: avatar, size: 84, pulsing: starting && !reduceMotion)
+        VStack(spacing: 18) {
+            Spacer(minLength: 12)
+            AvatarView(image: avatar, size: 72, pulsing: starting && !reduceMotion)
                 .scaleEffect(breathe ? 1.04 : 1)
                 .opacity(breathe ? 1 : 0.9)
             Text(starting ? "Getting \(name) ready…" : "Hi, I'm \(name).")
-                .font(.title3.weight(.semibold))
+                .font(.title2.weight(.semibold))
                 .contentTransition(.opacity)
-            if !starting && !neoProtocol {
-                VStack(spacing: 3) {
-                    Text("Bring your imagination to life")
-                        .font(.callout.weight(.bold))
-                        .foregroundStyle(MatrixTerminalTheme.green)
-                    Text("A framework for turning complex ideas into reality.")
-                        .font(.callout)
-                        .foregroundStyle(MatrixTerminalTheme.whiteGreen)
-                }
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 360)
-                .opacity(0.6)
-                .contentTransition(.opacity)
-            } else {
-                Text(Self.subtitle(starting: starting, neoProtocol: neoProtocol))
-                    .font(.callout)
-                    .foregroundStyle(MatrixTerminalTheme.whiteGreen)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 360)
-                    .opacity(0.6)
+
+            VStack(alignment: .center, spacing: 16) {
+                if !starting && !neoProtocol {
+                    VStack(alignment: .center, spacing: 10) {
+                        Text("Bring your imagination to life")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(MatrixTerminalTheme.green)
+                        Text("Human-Out-of-the-Loop")
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(MatrixTerminalTheme.green)
+                    }
+                    .frame(maxWidth: .infinity)
                     .contentTransition(.opacity)
+
+                    Rectangle()
+                        .fill(.primary.opacity(0.10))
+                        .frame(height: 1)
+
+                    VStack(alignment: .center, spacing: 10) {
+                        welcomeBullet("A Framework for turning complex ideas into reality.")
+                        welcomeBullet("A self-governing ecosystem where multi-agent teams navigate complex logic and sustained execution.")
+                        welcomeBullet("Designed to reduce the friction of building software.")
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentTransition(.opacity)
+                } else {
+                    Text(Self.subtitle(starting: starting, neoProtocol: neoProtocol))
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .contentTransition(.opacity)
+
+                    Rectangle()
+                        .fill(.primary.opacity(0.10))
+                        .frame(height: 1)
+
+                    VStack(alignment: .center, spacing: 8) {
+                        Text("Human-Out-of-the-Loop")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(MatrixTerminalTheme.green)
+                        Text(neoProtocol
+                             ? "Create receives Trinity's plan only when you forward it. At the default belief level, you approve every file change."
+                             : "A self-governing ecosystem where multi-agent teams navigate complex logic and sustained execution.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Designed to reduce the friction of building software.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
             }
-            VStack(spacing: 5) {
-                Text("Human-Out-of-the-Loop")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(MatrixTerminalTheme.green)
-                Text("A self-governing ecosystem where multi-agent teams navigate complex logic and sustained execution.")
-                Text("Designed to reduce the friction of building software.")
+            .padding(20)
+            .frame(maxWidth: 520)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.08), lineWidth: 1)
             }
-            .font(.caption)
-            .foregroundStyle(MatrixTerminalTheme.whiteGreen)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 360)
-            .opacity(0.6)
             .contentTransition(.opacity)
+
             Text("⌥Space shows or hides this panel")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
-                .padding(.top, 2)
                 .opacity(starting ? 0 : 1)
-            Spacer(minLength: 8)
+            Spacer(minLength: 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(20)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 12)
         .animation(.smooth(duration: 0.4), value: starting)
         .onChange(of: starting, initial: true) { _, isStarting in
             if isStarting && !reduceMotion {
@@ -923,6 +953,13 @@ struct WelcomeView: View {
                 withAnimation(.smooth(duration: 0.6)) { breathe = false }
             }
         }
+    }
+
+    private func welcomeBullet(_ text: String) -> some View {
+        Text("•  \(text)")
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -1256,7 +1293,7 @@ struct NeoAgentBubble: View {
                     HStack(spacing: 6) {
                         Text(message.agentID.rawValue)
                             .font(chat.font(0.82, weight: .semibold))
-                        Text("Neo Protocol")
+                        Text("Create")
                             .font(chat.font(0.72))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -1968,7 +2005,7 @@ struct InputBar: View {
     }
 
     static func neoProtocolPrompt(for engine: EngineInfo) -> String {
-        "Use \(engine.label) for Neo Protocol..."
+        "Use \(engine.label) for Create..."
     }
 
     private func send() {
@@ -2036,7 +2073,7 @@ struct DeveloperPicker: View {
     }
 
     static func neoProtocolLabel(for engine: EngineInfo) -> String {
-        "\(engine.label) (Neo Protocol)"
+        "\(engine.label) (Create)"
     }
 }
 

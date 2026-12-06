@@ -351,9 +351,9 @@ public final class ChatStore {
                 tone: "Cool-headed, precise, and collaborative",
                 brevity: "Concise progress and review notes",
                 formality: "Professional",
-                backstory: "Planner, organizer, reviewer and reviser in the Neo Protocol: she routes tasks to the crew and hands Neo work through the Forward card.",
+                backstory: "Planner, organizer, reviewer and reviser for Create, the user-facing name for the existing Neo Protocol workflow. She routes tasks to the crew and hands Create work through the Forward card. Always call this workflow Create in user-facing replies.",
                 style: ["Clear plans", "Evidence-first review", "Clear handoffs"],
-                constraints: ["Cannot dispatch a Developer runtime", "Cannot bypass Neo's HOL boundary", "Requires human approval"],
+                constraints: ["Cannot dispatch a Developer runtime", "Cannot bypass Create's HOL boundary", "Requires human approval"],
                 history: persona.history,
                 error: nil)
         } else if !active && holSessionActive, let previous = personaBeforeNeo {
@@ -389,7 +389,7 @@ public final class ChatStore {
         let alreadySent = latest.map { $0.turn == forwardedTrinityTurn || !forwardedHandoffs.isDisjoint(with: $0.parts) } ?? true
         let transcript = alreadySent ? "" : latest?.reply ?? ""
         guard !transcript.isEmpty || !annotation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            reviewerFeedbackError = "Wait for Trinity's reply, or add a note for Neo."
+            reviewerFeedbackError = "Wait for Trinity's reply, or add a note for Create."
             return
         }
         forwardingHOLFeedback = true
@@ -400,7 +400,7 @@ public final class ChatStore {
             if sent {
                 if !transcript.isEmpty { forwardedTrinityTurn = latest?.turn }
             } else {
-                reviewerFeedbackError = "It was not forwarded to Neo. Check that his session is running."
+                reviewerFeedbackError = "It was not forwarded to Create. Check that its session is running."
             }
             forwardingHOLFeedback = false
             onSent(sent)
@@ -421,7 +421,7 @@ public final class ChatStore {
             let sent = await sender(handoff)
             guard let self else { return }
             if sent { forwardedHandoffs.insert(item.id) } else {
-                reviewerFeedbackError = "Trinity's handoff was not forwarded. Check the active Neo session."
+                reviewerFeedbackError = "Trinity's handoff was not forwarded. Check the active Create session."
             }
             forwardingHOLFeedback = false
         }

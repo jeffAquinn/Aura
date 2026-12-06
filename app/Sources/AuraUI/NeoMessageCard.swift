@@ -33,8 +33,8 @@ struct NeoMessageCard: View {
                 AvatarView(image: Self.portrait, size: ChatAppearance.avatarSize(avatarSize))
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Text("Neo").font(chat.font(0.82, weight: .bold))
-                        Text(lead?.runsOn ?? "Neo Protocol").font(chat.font(0.72)).opacity(0.75)
+                        Text("Create").font(chat.font(0.82, weight: .bold))
+                        Text(lead?.runsOn ?? "lead developer").font(chat.font(0.72)).opacity(0.75)
                     }
                     ParsedMarkdown(text: text, vaultRoot: nil).equatable()
                         .tint(ink)
@@ -44,7 +44,7 @@ struct NeoMessageCard: View {
                             .font(chat.font(0.66))
                             .opacity(0.8)
                             .fixedSize(horizontal: false, vertical: true)
-                            .help("Neo's permissions in this session, as Aura's server enforces them")
+                            .help("Create's permissions in this session, as Aura's server enforces them")
                     }
                     if !steps.isEmpty {
                         DisclosureGroup("\(steps.count) step\(steps.count == 1 ? "" : "s")") {
@@ -73,12 +73,12 @@ struct NeoMessageCard: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
-            .help("Copy Neo's message")
+            .help("Copy Create's message")
             .opacity(hovering || copied ? 1 : 0)
             Spacer(minLength: 8)
         }
         .onHover { hovering = $0; if !$0 { copied = false } }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Neo, \(lead?.runsOn ?? "Neo Protocol"): \(text)")
+        .accessibilityLabel("Create, \(lead?.runsOn ?? "lead developer"): \(text)")
     }
 }

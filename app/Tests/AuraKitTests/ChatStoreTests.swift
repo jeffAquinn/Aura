@@ -396,7 +396,7 @@ struct ChatStoreTests {
         var release: CheckedContinuation<Void, Never>?
         s.onLaunchNeo = { _ in
             await withCheckedContinuation { release = $0 }
-            return ["Neo Protocol launched."]
+            return ["Create launched."]
         }
         s.developer = "codex"
         #expect(s.send("Plan the login fix"))
@@ -406,7 +406,7 @@ struct ChatStoreTests {
         await s.turnTask?.value
         #expect(fake.sent.isEmpty)
         #expect(!s.items.contains { $0.role == .error })
-        #expect(s.items.last?.text == "Neo Protocol launched.")
+        #expect(s.items.last?.text == "Create launched.")
         #expect(s.phase == .idle)
     }
 

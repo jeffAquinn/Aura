@@ -538,7 +538,7 @@ public struct NeoLaunchIncomplete: Error, LocalizedError, Sendable, Equatable {
 
     public init(missing: [String]) { self.missing = missing }
     public var errorDescription: String? {
-        "Neo can't launch yet. " + missing.joined(separator: " ") + " Open the HOL Terminal to finish these phases."
+        "Create can't launch yet. " + missing.joined(separator: " ") + " Open the HOL Terminal to finish these phases."
     }
 }
 
@@ -946,7 +946,7 @@ public final class HOLStore {
             return true
         }
         guard let transport = transport(), activeEngine != nil else {
-            lastError = "This session runs the shell only, so there is no Neo to set a belief level for."
+            lastError = "This session runs the shell only, so there is no Create agent to set a belief level for."
             return false
         }
         busy = true
@@ -999,13 +999,13 @@ public final class HOLStore {
     @discardableResult
     public func moveComputer(_ action: String, apps: [HOLComputerGrant.App] = []) async -> Bool {
         guard let transport = transport(), let terminal, terminal.running else {
-            lastError = "Launch a Neo session first: the computer-use grant (Choice 6) belongs to a running session."
+            lastError = "Start Create first: the computer-use grant (Choice 6) belongs to a running session."
             computerError = lastError
             return false
         }
         guard activeEngine != nil else {
-            lastError = "This session runs the shell only, so there is no Neo to grant computer use to. Stop it and "
-                + "launch Neo with Claude Code or Codex as the Developer."
+            lastError = "This session runs the shell only, so there is no Create agent to grant computer use to. Stop it and "
+                + "launch Create with Claude Code or Codex as the Developer."
             computerError = lastError
             return false
         }
@@ -1109,7 +1109,7 @@ public final class HOLStore {
     @discardableResult
     public func start(_ session: HOLSession, mirrorToChat: Bool = true) async -> HOLRun? {
         guard launchDecision != .declined else {
-            lastError = "Neo Protocol was declined for this session. Start a new HOL session to try again."
+            lastError = "Create was declined for this session. Start a new HOL session to try again."
             return nil
         }
         guard let transport = transport(), let overview, coherence == .complete else {
@@ -1265,11 +1265,11 @@ public final class HOLStore {
         }
         let engine = overview.developers.first { $0.name == Self.defaultEngine }
         if engine == nil {
-            missing.append("Choice 2 · Neo's engine: Claude Code isn't available.")
+            missing.append("Choice 2 · Create engine: Claude Code isn't available.")
         } else if let problem = engine?.problem {
             missing.append(problem.localizedCaseInsensitiveContains("docker")
                            ? "Docker container: \(problem)"
-                           : "Choice 2 · Neo's engine: Claude Code isn't ready. \(problem)")
+                           : "Choice 2 · Create engine: Claude Code isn't ready. \(problem)")
         }
         guard missing.isEmpty, let workflow else { throw NeoLaunchIncomplete(missing: missing) }
         selectedSession = workflow.name
@@ -1283,14 +1283,14 @@ public final class HOLStore {
         }
         guard await start(workflow, mirrorToChat: false) != nil else {
             clearBlueprint()  // a failed launch leaves nothing confirmed for a later one
-            throw HOLSessionError(lastError ?? "The Neo session could not be started.")
+            throw HOLSessionError(lastError ?? "Create could not be started.")
         }
         let version = workflow.version.map { " \($0)" } ?? ""
         let plan = confirmed.map { " A \($0.kind) blueprint, with " + ($0.skills.isEmpty ? "no skills" : $0.skills.joined(separator: ", ")) + "." } ?? ""
-        return ["Neo Protocol launched: \(workflow.name)\(version), with Neo on Claude Code. ChatView is Trinity." + plan,
-                "Optional, in the HOL Terminal: Choice 3 stages a source for Neo (a repo, library or folder), and"
-                + " Choice 6 lets him use apps on this Mac.",
-                "Neo works on a copy of your Aura_Vault. Claude Code may send what it reads to Anthropic, and"
+        return ["Create launched: \(workflow.name)\(version), with Create on Claude Code. ChatView is Trinity." + plan,
+                "Optional, in the HOL Terminal: Choice 3 stages a source for Create (a repo, library or folder), and"
+                + " Choice 6 lets it use apps on this Mac.",
+                "Create works on a copy of your Aura_Vault. Claude Code may send what it reads to Anthropic, and"
                 + " changes reach the Vault only after you allow each one."]
     }
 
@@ -1329,13 +1329,13 @@ public final class HOLStore {
     public func sendReviewFeedback(transcriptSnippet: String, annotation: String, handoff: Bool = false) async -> Bool {
         guard let transport = transport(), let terminal, terminal.running, activeEngine != nil,
               let activeSession, !busy else {
-            lastError = "Start Neo's session before forwarding to him."
+            lastError = "Start Create before forwarding to it."
             return false
         }
         let feedback = HOLReviewerFeedback(sessionID: activeSession, transcriptSnippet: transcriptSnippet, userAnnotation: annotation,
                                            forwardedHandoff: handoff)
         guard !feedback.transcriptSnippet.isEmpty || !feedback.userAnnotation.isEmpty else {
-            lastError = "Wait for Trinity's reply, or add a note for Neo."
+            lastError = "Wait for Trinity's reply, or add a note for Create."
             return false
         }
         busy = true
@@ -1445,7 +1445,7 @@ public final class HOLStore {
         busy = true
         do {
             try await transport.discardKeptHOL(id)
-            appendOutput(["Discarded the kept changes from an ended Neo session. The Vault is unchanged."])
+            appendOutput(["Discarded the kept changes from an ended Create session. The Vault is unchanged."])
             lastError = nil
         } catch { lastError = FriendlyMessage.describe(error) }
         busy = false
