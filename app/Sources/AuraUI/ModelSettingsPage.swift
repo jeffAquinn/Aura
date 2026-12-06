@@ -273,6 +273,10 @@ struct SettingRow: View {
         case "saved": "saved by you"
         case "recommended": "recommended for this model"
         case "aura": "Aura's default"
+        case "runtime": "the window the server allocated"
+        case "profile": "the window last seen for this model"
+        case "cap": "your limit"
+        case "fallback": "a safe guess until the model loads"
         default: value == nil ? "not sent: the model's own default" : "the model's own default, not sent"
         }
         return value.map { "In effect: \($0) · \(source)" } ?? "In effect: \(source)"

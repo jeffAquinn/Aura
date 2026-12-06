@@ -19,6 +19,12 @@ OMLX_CLI = next((p for p in ("/opt/homebrew/bin/omlx", "/usr/local/bin/omlx", "~
 
 HUGGINGFACE_DIR = Path("~/.cache/huggingface").expanduser()
 
+def _auto_or_int(raw: str) -> int | None:
+    """"auto" or empty: None (worked out at run time). A number: that number."""
+    raw = raw.strip().lower()
+    return None if raw in ("", "auto") else int(raw)
+
+
 @dataclass(frozen=True)
 class Settings:
     # Any OpenAI-compatible endpoint: Ollama, LM Studio, vLLM, a hosted API, ...
@@ -50,9 +56,11 @@ class Settings:
     omlx_max_reply_tokens: int = 1024
     # "none" | "low" | "medium" | "high"; None omits the parameter for servers that reject it.
     reasoning_effort: str | None = "none"
-    # The context window the *server* actually allocates (see `ollama ps`). Ollama silently
-    # drops the oldest messages past this, so Aura compacts its memory before reaching it.
-    context_tokens: int = 16384
+    # Ollama's context window. None ("auto", the default): Aura reads the window Ollama allocated
+    # (`ollama ps`), remembers it per model, and falls back to a small one when it can't tell
+    # (context_capacity.py). A number is a cap, as before: Ollama silently drops the oldest
+    # messages past its window, so Aura compacts its memory before reaching it.
+    context_tokens: int | None = None
     # llama-server's window, which Aura sets itself (-c); Aura's memory budget for llama.cpp models.
     # 32k: about 4 GB of q8_0 KV cache for a 27B model, which fits beside it in 24 GB.
     llamacpp_context_tokens: int = 32768
@@ -109,7 +117,7 @@ class Settings:
             omlx_context_tokens=int(env("AURA_OMLX_CONTEXT_TOKENS", d.omlx_context_tokens)),
             omlx_max_reply_tokens=int(env("AURA_OMLX_MAX_REPLY_TOKENS", d.omlx_max_reply_tokens)),
             reasoning_effort=env("AURA_REASONING_EFFORT", d.reasoning_effort) or None,
-            context_tokens=int(env("AURA_CONTEXT_TOKENS", d.context_tokens)),
+            context_tokens=_auto_or_int(env("AURA_CONTEXT_TOKENS", "auto")),
             llamacpp_context_tokens=int(env("AURA_LLAMACPP_CONTEXT_TOKENS", d.llamacpp_context_tokens)),
             model_keep_alive=env("AURA_MODEL_KEEP_ALIVE", d.model_keep_alive),
             max_reply_tokens=int(env("AURA_MAX_REPLY_TOKENS", d.max_reply_tokens)),

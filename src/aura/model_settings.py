@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from aura.config import Settings
+from aura.context_capacity import FALLBACK_TOKENS
 from aura.model_routing import ModelChoice, llamacpp_root, local_root
 
 # name: (lowest, highest, type)
@@ -241,13 +242,24 @@ class ModelSettingsStore:
         return checked
 
 
-def budget(settings: Settings, choice: ModelChoice, values: dict[str, Any]) -> int | None:
-    """Aura's local context budget; cloud providers own their context window."""
+def explicit_budget(settings: Settings, choice: ModelChoice, values: dict[str, Any]) -> int | None:
+    """The context budget the user or Aura's own defaults name for a local model: the model's saved
+    or recommended context_budget, else the backend's configured number. None when the backend's
+    setting is "auto" and nothing is saved, and for a cloud model."""
     if PROVIDERS[choice.provider].window == "none":
         return None
     if "context_budget" in values:
         return int(values["context_budget"])
-    return int(getattr(settings, PROVIDERS[choice.provider].budget_from))
+    configured = getattr(settings, PROVIDERS[choice.provider].budget_from)
+    return int(configured) if configured is not None else None
+
+
+def budget(settings: Settings, choice: ModelChoice, values: dict[str, Any]) -> int | None:
+    """Aura's local context budget before any runtime is asked; cloud providers own their context
+    window (None). With no number anywhere, the conservative fallback."""
+    if PROVIDERS[choice.provider].window == "none":
+        return None
+    return explicit_budget(settings, choice, values) or FALLBACK_TOKENS
 
 
 def reply_tokens(settings: Settings, choice: ModelChoice, values: dict[str, Any], context: int | None) -> int:
@@ -355,6 +367,28 @@ def ollama_window(settings: Settings, model: str) -> int | None:
         if names & {m.get("name"), m.get("model")} and m.get("context_length"):
             return int(m["context_length"])
     return None
+
+
+_QUANTIZATIONS: dict[str, tuple[float, str]] = {}
+
+
+def ollama_quantization(settings: Settings, model: str) -> str:
+    """An Ollama model's quantization level (`/api/show` details), "" if Ollama can't say. Part of
+    a context profile's key: another quantization of the same tag gets its own window. Kept for an
+    hour once known, a minute otherwise."""
+    import time
+
+    seen = _QUANTIZATIONS.get(model)
+    if seen is not None and time.monotonic() - seen[0] < (MAX_WINDOW_TTL if seen[1] else 60.0):
+        return seen[1]
+    found = ""
+    try:
+        info = httpx.post(f"{local_root(settings.base_url)}/api/show", json={"model": model}, timeout=2).json()
+        found = str((info.get("details") or {}).get("quantization_level") or "")
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+        found = ""
+    _QUANTIZATIONS[model] = (time.monotonic(), found)
+    return found
 
 
 _MAX_WINDOWS: dict[str, tuple[float, int | None]] = {}

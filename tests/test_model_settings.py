@@ -209,6 +209,7 @@ def test_an_ollama_budget_beyond_its_window_is_capped_and_recorded_once(settings
     ModelSettingsStore(settings).put(QWEN, {"context_budget": 32768})
     aura, _ = make_aura(settings)
     aura._injected_model = False  # the check is skipped for a test's stand-in model
+    monkeypatch.setattr(brain_module, "ollama_quantization", lambda _s, model: "Q4_K_M")
     monkeypatch.setattr(brain_module, "ollama_window", lambda _s, model: 16384)
     assert aura._context_budget(QWEN) == 16384 and aura._context_budget(QWEN) == 16384
     capped = [e for e in aura.toolbox.audit.entries() if e["event"] == "context_budget_capped"]
@@ -218,7 +219,9 @@ def test_an_ollama_budget_beyond_its_window_is_capped_and_recorded_once(settings
     assert aura._context_budget(QWEN) == 32768
     aura._windows.clear()
     monkeypatch.setattr(brain_module, "ollama_window", lambda _s, model: None)  # not loaded yet:
-    assert aura._context_budget(QWEN) == settings.context_tokens  # its configured window is assumed
+    assert aura._context_budget(QWEN) == 32768  # the window last seen (65,536), under the saved cap
+    monkeypatch.setattr(brain_module, "ollama_quantization", lambda _s, model: "Q8_0")  # nothing seen for it:
+    assert aura._context_budget(QWEN) == settings.context_tokens  # the configured window is assumed
     aura._injected_model = True
 
 

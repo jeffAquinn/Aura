@@ -51,11 +51,15 @@ from aura.model_settings import (
     PROVIDERS,
     ModelSettingsStore,
     clear_task_settings,
+    explicit_budget,
+    ollama_quantization,
     ollama_window,
     reply_tokens,
     request_options,
     set_task_settings,
 )
+from aura.context_capacity import ContextProfiles
+from aura.context_capacity import resolve as resolve_context
 from aura.model_settings import budget as model_budget
 from aura.model_settings import validate as validate_settings
 from aura.omlx_memory import AdmissionState, OmlxAdmission, classify, user_message as omlx_user_message
@@ -649,6 +653,7 @@ class Aura:
         self._capped: tuple[str, int] | None = None  # the last budget cap recorded (once per change)
         self._omlx_reply_cap: int | None = None  # warning-state cap, scoped to the active turn
         self._windows: dict[str, tuple[float, int | None]] = {}  # Ollama's window per model, briefly kept
+        self.context_source = "cap"  # where the last budget worked out came from (context_capacity.py)
         self._budget = self._context_budget(self.active_model)
         self.fit = FitRecord(f"{self.active_model.provider}:{self.active_model.model}", self._budget)
         # Model advice (docs/model-advice.md): set by the server, which knows the installed models.
@@ -1060,26 +1065,34 @@ class Aura:
         """
         if choice.provider == "anthropic":
             return None
-        wanted = model_budget(self.settings, choice, ModelSettingsStore(self.settings).get(choice))
+        values = ModelSettingsStore(self.settings).get(choice)
         # Only Ollama exposes a reliable live window through /api/ps. Aura owns the request budget
         # for MLX/oMLX as well as llama-server; routing those providers through the Ollama probe
         # would silently replace the 24GB oMLX profile with the generic context_tokens default.
         if choice.provider != "ollama" or self._injected_model:
-            return wanted
+            self.context_source = "cap" if explicit_budget(self.settings, choice, values) else "fallback"
+            return model_budget(self.settings, choice, values)
         seen = self._windows.get(choice.model)
         if seen is None or time.monotonic() - seen[0] > 60:  # Ollama's window changes only on a reload
             seen = (time.monotonic(), ollama_window(self.settings, choice.model))
             self._windows[choice.model] = seen
-        # Until Ollama has loaded the model (it loads on the first request), assume the window it
-        # is configured with (AURA_CONTEXT_TOKENS): the turn-start check below corrects it later.
-        window = seen[1] if seen[1] is not None else self.settings.context_tokens
-        if wanted <= window:
-            return wanted
-        if self._capped != (choice.model, window):
-            self._capped = (choice.model, window)
+        reported = seen[1]
+        # Until Ollama has loaded the model (it loads on the first request), the window is the one
+        # last seen for this model, quantization and device, else the configured number, else a
+        # conservative fallback: the turn-start check corrects it once the model is loaded.
+        quantization = ollama_quantization(self.settings, choice.model)
+        profiles = ContextProfiles(self.settings.data_dir)
+        if reported:
+            profiles.remember(choice.provider, choice.model, quantization, reported)
+        cap = explicit_budget(self.settings, choice, values)
+        tokens, self.context_source = resolve_context(
+            cap, reported, None if reported else profiles.window(choice.provider, choice.model, quantization),
+            assumed=self.settings.context_tokens)
+        if cap and reported and cap > reported and self._capped != (choice.model, reported):
+            self._capped = (choice.model, reported)
             self.toolbox.audit.record("context_budget_capped", model=choice.model, provider=choice.provider,
-                                      budget=wanted, window=window)
-        return window
+                                      budget=cap, window=reported)
+        return tokens
 
     def chat_input_capacity(self) -> dict[str, Any]:
         """Return the safe prompt room for the model currently selected for the next turn.

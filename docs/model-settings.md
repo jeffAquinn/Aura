@@ -45,10 +45,24 @@ The Anthropic column follows the `claude-api` reference. Fable 5.x, Opus 5.5, 5,
   - repeat_penalty 0.5 to 2
   - context budget at least 4,096
   - reply length 1,024 to 32,768 tokens, and for a local model at most half its context budget (a longer value is capped at that, with the same warning as the context check)
-- **No setting means the defaults:** the model's recommended values if it has any (§5, §5a); otherwise the global `reasoning_effort=none`, `AURA_CONTEXT_TOKENS`, `AURA_MAX_REPLY_TOKENS` (8,192), and no sampling values sent.
+- **No setting means the defaults:** the model's recommended values if it has any (§5, §5a); otherwise the global `reasoning_effort=none`, an automatic context budget (§4a), `AURA_MAX_REPLY_TOKENS` (8,192), and no sampling values sent.
 - **Reply length is an override:** a model's `max_reply_tokens` replaces the global `AURA_MAX_REPLY_TOKENS` for that model only. `build_model` applies it, as it applies the global value today; nothing else in a turn changes.
 - **HOL:** a HOL session's own effort choice still wins over the model's setting.
 - **Context check:** Aura's context budget is a compaction limit. The server's context window is what Ollama or llama-server allocates, which Aura can't set. If the budget is larger than the window, Settings warns, and Aura uses the smaller of the two, so the server never drops or refuses part of a conversation.
+
+## 4a. Automatic context budget (2026-12-06)
+
+`AURA_CONTEXT_TOKENS` defaults to `auto`. For an Ollama model, Aura takes the first of these as the window:
+
+1. the window Ollama reports for the loaded model (`/api/ps`, the CONTEXT column of `ollama ps`);
+2. the window last seen for the same model, quantization, backend and device, kept in `context_profiles.json` in Aura's data folder (sizes only);
+3. the number in `AURA_CONTEXT_TOKENS`, if one is set;
+4. 8,192 tokens. This fallback is small on purpose: a guess that is too small compacts early, and one that is too large lets Ollama drop the oldest messages without saying so.
+
+- A number in `AURA_CONTEXT_TOKENS`, or a model's saved context budget, is a cap. Aura never uses more than it, and uses less when Ollama allocates less.
+- The budget is worked out again when the model changes and at the start of each turn, so it follows a reload with another window.
+- Model settings shows the budget in effect for the answering model and where it came from: the server's window, the remembered one, your limit, or the fallback.
+- llama.cpp and oMLX keep their own defaults (32,768 and the per-family values in §5a and §5b). MLX-LM, which reports no window, uses the configured number or the fallback.
 
 ## 5. Bonsai
 

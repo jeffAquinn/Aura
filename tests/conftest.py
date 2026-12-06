@@ -97,6 +97,9 @@ def settings(tmp_path) -> Settings:
                     # Existing suites exercise the pre-T6 direct-turn contract; T6 tests opt in
                     # explicitly while production Settings keeps Creative Process on by default.
                     creative_process=False,
+                    # A fixed window, as before the default became "auto" (test_context_capacity.py
+                    # covers auto): these suites size their conversations against it.
+                    context_tokens=16384,
                     # Never the Mac's real model caches: a test may clear them.
                     omlx_cache_dir=tmp_path / "omlx-cache", huggingface_dir=tmp_path / "huggingface",
                     omlx_models_dir=tmp_path / "omlx-models")

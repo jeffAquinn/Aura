@@ -300,7 +300,8 @@ public struct ModelSettingsInfo: Codable, Sendable, Equatable {
 }
 
 /// One setting's value in effect, and its source: "saved" (by the user), "recommended" (Aura's value for
-/// the model's family), "aura" (Aura's own default, sent), or "model" (not sent: the model's or server's
+/// the model's family), "aura" (Aura's own default, sent), for the answering model's context budget
+/// "runtime", "profile", "cap" or "fallback" (how its window was worked out), or "model" (not sent: the model's or server's
 /// own default; its value when the server says).
 public struct SettingInEffect: Codable, Sendable, Equatable {
     public let value: JSONValue?

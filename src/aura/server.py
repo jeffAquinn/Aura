@@ -2130,10 +2130,18 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         from aura import model_settings as ms
 
         store = ms.ModelSettingsStore(aura.settings)
+        in_effect = ms.in_effect(aura.settings, choice, store,
+                                 {} if aura._injected_model else ms.server_defaults(aura.settings, choice))
+        shown = in_effect.get("context_budget")
+        if shown is not None and (worked_out := aura._context_budget(choice)) is not None:
+            # The budget Aura works out for this model (context_capacity.py), when it isn't simply
+            # the number shown: the runtime's window, a remembered one, or the fallback.
+            source = aura.context_source
+            if source != "cap" or worked_out < (shown["value"] or 0):
+                in_effect["context_budget"] = {"value": worked_out, "source": source}
         return {"provider": choice.provider, "model": choice.model, "saved": store.stored(choice) or {},
                 "effective": store.get(choice), "recommended": ms.recommended(choice),
-                "in_effect": ms.in_effect(aura.settings, choice, store,
-                                          {} if aura._injected_model else ms.server_defaults(aura.settings, choice)),
+                "in_effect": in_effect,
                 "accepted": sorted(ms.ACCEPTED.get(choice.provider, ())), "efforts": list(ms.EFFORTS[choice.provider]),
                 "ranges": {name: [low, high] for name, (low, high, _) in ms.RANGES.items()}}
 
