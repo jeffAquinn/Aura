@@ -24,7 +24,7 @@ from aura.developer.engines import EngineEvent, WithWebTools
 from aura.developer.workflow import Developer
 from aura.hol_agent import WEB_TOOLS_NOTE, AgentSession, HolAgent, reads_web
 from aura.masking import PATTERNS_ONLY, Masker
-from aura.persona import TRINITY_GUIDANCE
+from aura.persona import TRINITY_GUIDANCE, UNSLOP_CHAT_GUIDANCE
 
 MAX_HISTORY = 8_000  # characters of each transcript carried into a turn
 MAX_TURNS = 40  # ChatView exchanges kept per Neo session
@@ -128,6 +128,7 @@ class TrinityAgent:
             "You are Trinity, in the ChatView of Aura, the user's personal AI agent on their Mac. You are running "
             f"on {label}.\n\n"
             f"{TRINITY_GUIDANCE}\n"
+            f"{UNSLOP_CHAT_GUIDANCE}\n"
             + ((corrections + "\n\n") if (corrections := section("trinity")) else "")  # Trust Ledger B3
             + "The current directory (/work) is a read-only copy of Neo's working snapshot of the user's Aura_Vault, "
             "including Neo's changes the user has not reviewed yet. You cannot change files and must not try. Read "

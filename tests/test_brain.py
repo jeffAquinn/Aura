@@ -221,6 +221,8 @@ def test_persona_describes_the_tools_and_their_limits(settings):
     assert "never ask for permission in chat" in prompt  # no double confirmation
     assert "Never say an action happened unless a tool result confirms it" in prompt
     assert "use English for every user-facing chat reply" in prompt
+    assert "Unslop pass (always on in Chat)" in prompt
+    assert "Preserve facts, numbers, names, code, quoted text" in prompt
 
 
 def test_live_skill_registry_prompt_overrides_stale_conversation_claims(settings):

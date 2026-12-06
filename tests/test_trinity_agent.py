@@ -57,6 +57,7 @@ def test_trinity_reads_neos_workspace_read_only_and_answers_while_neo_is_busy(se
 
     assert calls[0]["workspace"] == session.work and calls[0]["read_only"] is True
     assert TRINITY_GUIDANCE in calls[0]["prompt"]
+    assert "Unslop pass (always on in Chat)" in calls[0]["prompt"]
     assert "change 'Aura/answer.txt'" in calls[0]["prompt"]  # Neo's pending change is in view
     assert "Review Neo's change." in calls[0]["prompt"]
     assert any(isinstance(e, Status) and "Reading Aura/answer.txt" in e.text for e in events)
