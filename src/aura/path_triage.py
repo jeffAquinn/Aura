@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 
-
 _EXPLICIT_PLAN = re.compile(
     r"(?im)^\s*(?:please\s+)?(?:plan\s*:|project\s*:|plan\s+mode\b|plan\s+(?=\S))"
     r"|\b(?:use|enter|switch\s+to)\s+plan\s+mode\b"
@@ -12,32 +11,38 @@ _EXPLICIT_PLAN = re.compile(
 _MULTI_ARTIFACT = re.compile(
     r"\b(?:multiple|several|across)\s+(?:[\w-]+\s+){0,2}"
     r"(?:files?|folders?|documents?|repositories|repos|systems)\b"
-    r"|\b(?:multi[- ]file|cross[- ]file|cross[- ]folder)\b"
+    r"|\b(?:multi[- ]file|cross[- ]file|cross[- ]folder)\b",
+    re.IGNORECASE,
 )
 _MULTI_SOURCE = re.compile(
     r"\b(?:multiple|several|different)\s+(?:independent\s+)?sources\b"
     r"|\bmulti[- ]source\b"
     r"|\b(?:compare|synthesize|reconcile)\b.{0,100}\b(?:sources|studies|papers|articles|reports|"
-    r"datasets|documents|options|systems)\b"
+    r"datasets|documents|options|systems)\b",
+    re.IGNORECASE,
 )
 _TRANSFORMATIVE = re.compile(
     r"\b(?:refactor|migrate|reorganize|architect(?:ure|ural)?|end[- ]to[- ]end|"
-    r"long[- ]term project|build a new skill|audit the entire)\b"
+    r"long[- ]term project|build a new skill|audit the entire)\b",
+    re.IGNORECASE,
 )
 _HIGH_RISK_CHANGE = re.compile(
     r"\b(?:delete|remove|overwrite|migrate|deploy|publish|change permissions|"
     r"rotate credentials|production rollout)\b"
     r"|\b(?:change|disable|grant|modify|weaken|remove)\b.{0,60}"
-    r"\b(?:security|authentication|encryption|permissions|credentials|production)\b"
+    r"\b(?:security|authentication|encryption|permissions|credentials|production)\b",
+    re.IGNORECASE,
 )
 _SEQUENCED_ACTIONS = re.compile(
-    r"\b(?:then|after that|before that|once .*? is done|first .*? then)\b"
+    r"\b(?:then|after that|before that|once .*? is done|first .*? then)\b",
+    re.IGNORECASE,
 )
 _ACTION = re.compile(
     r"\b(?:read|search|compare|summari[sz]e|draft|write|create|update|edit|report|"
-    r"review|verify|test|deploy|publish|send|delete|migrate|refactor)\b"
+    r"review|verify|test|deploy|publish|send|delete|migrate|refactor)\b",
+    re.IGNORECASE,
 )
-_FILE_PATH = re.compile(r"(?<!\w)[\w./-]+\.(?:py|swift|js|ts|tsx|jsx|md|toml|json|yaml|yml|sh)\b", re.I)
+_FILE_PATH = re.compile(r"(?<!\w)[\w./-]+\.(?:py|swift|js|ts|tsx|jsx|md|toml|json|yaml|yml|sh)\b", re.IGNORECASE)
 
 
 def has_explicit_plan_intent(request: str) -> bool:

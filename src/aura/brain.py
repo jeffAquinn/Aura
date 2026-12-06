@@ -600,7 +600,7 @@ class _BoundedPlannerModel:
         def run() -> None:
             try:
                 result.append((True, self.model.invoke(messages, **kwargs)))
-            except BaseException as error:  # the planner converts every failure to its fallback
+            except BaseException as error:  # noqa: BLE001 — the planner converts every failure to its fallback
                 result.append((False, error))
             finally:
                 with self._state_lock:
@@ -1600,7 +1600,7 @@ class Aura:
             return self.llm
         try:
             return build_model(self.settings, choice, context=self._context_budget(choice))
-        except Exception as error:  # an unavailable local model leaves today's turn unchanged
+        except Exception as error:  # noqa: BLE001 — an unavailable local model leaves today's turn unchanged
             log.info("T6 path planner unavailable: %s", type(error).__name__)
             return None
 

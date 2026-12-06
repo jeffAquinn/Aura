@@ -7,6 +7,7 @@ import json
 
 from conftest import call, make_aura, tool_turn
 from langchain_core.messages import AIMessage, ToolMessage
+
 from aura.brain import ApprovalNeeded, Status
 from aura.path_planner import Path
 
@@ -24,7 +25,7 @@ def test_t6_two_or_more_steps_seed_the_existing_plan_card_and_audit(settings, mo
     monkeypatch.setattr("aura.brain.path_planner.propose", lambda *args: _path(steps))
     aura, _ = make_aura(settings, creative_process=True)
 
-    events = list(aura.stream("Read notes.txt from my vault and summarize it."))
+    events = list(aura.stream("Read notes.txt and todo.md from my vault, then summarize both."))
     card = next(event for event in events if isinstance(event, ApprovalNeeded))
 
     assert isinstance(events[0], Status) and events[0].text == "Planning the path…"
@@ -319,3 +320,11 @@ def test_criteria_from_a_stale_view_are_refused(settings, monkeypatch):
     list(aura.stream("Make a plan for a note on tides."))
     list(aura.resume([True]))
     assert "changed while" in results(aura, "finish_step")[-1]
+
+
+def test_t6_triage_counts_an_action_that_starts_the_sentence():
+    from aura.path_triage import needs_path_plan
+
+    assert needs_path_plan("Read notes.txt from my vault, then report its first line.")
+    assert needs_path_plan("Refactor the importer")
+    assert not needs_path_plan("Read notes.txt from my vault and summarize it.")  # one source: a direct answer

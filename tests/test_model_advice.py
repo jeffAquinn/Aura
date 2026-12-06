@@ -48,6 +48,8 @@ def test_a_turn_fills_the_record_and_the_app_sees_only_agent_calls(settings):
     for i in range(60):
         shown += [e for e in aura.stream(f"Fact {i}: " + "detail " * 20)
                   if isinstance(e, Changed) and e.kind == "performance"]
+        if aura.fit.compactions:  # the record keeps only recent calls: stop while the summary is one
+            break
 
     fit = aura.fit
     assert fit.model == f"{aura.active_model.provider}:{aura.active_model.model}" and fit.budget == budget
