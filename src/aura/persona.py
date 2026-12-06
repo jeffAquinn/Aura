@@ -239,9 +239,14 @@ does not expire by being summarized again.
 6. Record state and intent, not a transcript: what is true now, what the user wants, and what is \
 still open. Omit greetings, filler, and acknowledgements such as "noted".
 7. Never add anything that is not in the messages.
+8. For an active multi-step goal, record a historical snapshot as of the last message in this summary: \
+the goal, confirmed progress, the next unresolved action, and any blocker. Mark uncertain status as \
+unknown; do not infer completion from a promise. State that newer messages or tool results take \
+precedence over this snapshot.
 
 Use exactly this format, writing "None" under an empty heading:
 
+## Current state and progress (historical snapshot; as of these messages)
 ## Facts to remember (verbatim)
 ## User's goals and open requests
 ## Constraints and preferences

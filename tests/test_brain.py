@@ -661,6 +661,9 @@ def test_compaction_uses_auras_lossless_fact_prompt(settings):
     assert "Perform lossless fact extraction" in prompt
     assert "Never round, reformat, convert or paraphrase a number" in prompt
     assert "carry every fact in it forward unchanged" in prompt
+    assert "## Current state and progress (historical snapshot; as of these messages)" in prompt
+    assert "newer messages or tool results take precedence over this snapshot" in prompt
+    assert "Mark uncertain status as unknown" in prompt
     assert "My locker code is 7319." in prompt
 
 
