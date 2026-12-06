@@ -40,7 +40,7 @@ KINDS = (("containers", ("container_", "sandbox_", "docker_", "developer_image_"
                          "hol_terminal_stopped", "web_reader_image_")), ("egress", ("egress_", "search_", "web_read", "site_")),
          ("vault", ("vault_",)), ("connections", ("connection_", "secret_", "slack_", "developer_connection")),
          ("actions", ("approval", "code_run", "skill_", "agent_", "build_", "developer_run", "hol_", "continuous_",
-                         "persona_", "voice_", "capabilities_", "local_model_", "local_provider_", "context_budget_", "model_advice_", "plan_",
+                         "persona_", "voice_", "capabilities_", "local_model_", "local_provider_", "context_", "model_advice_", "plan_",
                          "verification_", "correction_", "ledger_", "change_", "disk_cache_", "personal_data_", "path_",
                       "conversation_tainted")))  # fmt: skip
 

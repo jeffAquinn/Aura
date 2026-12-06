@@ -261,6 +261,7 @@ def test_every_event_aura_records_has_a_kind():
     src = Path(__file__).resolve().parent.parent / "src" / "aura"
     names = {m for f in src.rglob("*.py") for m in re.findall(r'\.record\(\s*"([a-z_]+)"', f.read_text())}
     names |= {"skill_audited", "agent_audited"}  # workshop.py records these by variable
+    names |= {"context_request_cut", "context_request_refused"}  # so does the request check (middleware.RequestFit)
     assert len(names) > 80
     assert {n for n in names if category(n) == "other"} == set()
     assert category("agent_audit_failed") == "alerts" and category("hol_agent_vault_drift") == "alerts"

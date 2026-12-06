@@ -20,7 +20,8 @@ from datetime import date
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware.summarization import _provider_matches
+from langchain.agents.middleware._retry import default_retry_on
+from langchain.agents.middleware.summarization import _provider_matches, _summary_config
 from langchain.agents.middleware import (
     AgentMiddleware,
     HumanInTheLoopMiddleware,
@@ -33,7 +34,7 @@ from langchain.agents.middleware import (
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
-from langchain_core.messages.utils import count_tokens_approximately
+from langchain_core.messages.utils import count_tokens_approximately, get_buffer_string
 from langchain_core.outputs import LLMResult
 from langchain_core.runnables import RunnableConfig
 from langchain_anthropic import ChatAnthropic
@@ -80,7 +81,7 @@ from aura.middleware import (
     filesystem_evidence_limit,
     reply_settings,
 )
-from aura.persona import MEMORY_PROMPT, system_prompt
+from aura.persona import MEMORY_PROMPT, MEMORY_PROMPT_SHORT, system_prompt
 from aura.transcripts import TranscriptStore
 from aura import path_planner
 from aura.path_triage import has_explicit_plan_intent, needs_path_plan
@@ -139,6 +140,21 @@ class InputLimitError(ValueError):
     """The prompt is valid text, but cannot safely fit beside this model's context and reply."""
 
 
+SUMMARY_INPUT_SHARE = 2  # a summary call reads at most half the window
+SUMMARY_OUTPUT_SHARE = 0.15  # and writes at most this share of it,
+SUMMARY_MAX_TOKENS = 2048  # never more than this: a summary is a list of facts, however large the window
+NO_SUMMARY = ("Previous conversation was too long to summarize.",)  # LangChain's own stand-ins for a failed summary
+
+
+def summary_caps(budget: int) -> tuple[int, int]:
+    """(the most a summary call may read, the most it may write), in tokens, for this window (B5)."""
+    return budget // SUMMARY_INPUT_SHARE, max(1, min(int(budget * SUMMARY_OUTPUT_SHARE), SUMMARY_MAX_TOKENS))
+
+
+class SummaryFailed(RuntimeError):
+    """No summary could be made: nothing is compacted, and the request check (C2) guards the call."""
+
+
 class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
     """Compact the conversation within the room the fixed prompt leaves.
 
@@ -157,18 +173,58 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
 
     def __init__(self, *args: Any, budget: int | None = None,
                  on_compact: Callable[[int | None, int | None, int], None] | None = None,
-                 on_cut: Callable[[Sequence[Any]], None] | None = None, **kwargs: Any) -> None:
+                 on_cut: Callable[[Sequence[Any]], None] | None = None,
+                 reply_reserve: Callable[[], int] | None = None,
+                 fixed_prompt: Callable[[], int | None] | None = None,
+                 short_prompt: str = MEMORY_PROMPT_SHORT,
+                 on_failure: Callable[[int], None] | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.budget = budget
         self.on_compact = on_compact  # (room, fixed prompt, summary tokens): for model advice
         self.on_cut = on_cut  # the messages a summary is about to replace: the transcript keeps them (C3)
+        self.reply_reserve = reply_reserve  # the reply the request check keeps room for (C2); None: it is off
+        self.fixed_prompt = fixed_prompt  # the fixed prompt's size as the request check last sized it
+        self.short_prompt = short_prompt
+        self.on_failure = on_failure  # (tokens that stayed in context): no summary could be made
         self._warned = False
+        # The summarizer's own caps (C4, B5). Its reply cap goes with each call, merged with the
+        # model's own request fields, so a summary can't run on to the turn's reply length.
+        self.input_cap, self.output_cap = summary_caps(budget) if budget else (None, None)
+        if budget:
+            self.trim_tokens_to_summarize = self.input_cap
+            self._summary_model = self.model.bind(**reply_settings(self.model, {}, self.output_cap)).with_retry(
+                retry_if_exception_type=default_retry_on)
 
-    def _create_summary(self, messages_to_summarize: list[Any]) -> str:
-        """Both compaction paths (Aura's and LangChain's own) come through here with exactly the
-        messages that leave the context. They are stored for the transcript once the summary
-        exists; if storing fails, nothing is compacted, so nothing the user saw is lost."""
-        summary = super()._create_summary(messages_to_summarize)
+    def thresholds(self, room: int) -> tuple[int, int]:
+        """(compact when the history reaches this, down to this), in tokens, for the room the fixed
+        prompt leaves. With a reply reserve: as late as still leaves room for the reply and the
+        summary itself, and never before a third of the room is used; the history is then halved.
+        Nothing here is a fixed share of the window (B10). Without one, the configured shares."""
+        if self.reply_reserve is None:
+            return room * self._trigger_tokens() // self.budget, room * self.keep[1] // self.budget
+        trigger = max(room // 3, room - int(self.reply_reserve()) - (self.output_cap or 0))
+        return trigger, trigger // 2
+
+    def _short_summary(self, messages: list[Any]) -> str:
+        """The fallback's call: a shorter instruction on the messages given."""
+        if not messages:
+            return ""
+        prompt = self.short_prompt.format(messages=get_buffer_string(messages))
+        return self._summary_model.invoke(prompt, config=_summary_config()).text.strip()
+
+    def _create_summary(self, messages_to_summarize: list[Any], short: bool = False) -> str:
+        """The summary that replaces exactly these messages in the context, or SummaryFailed (a model
+        error, a timeout, an empty reply): then nothing is compacted. The messages are stored for
+        the transcript once the summary exists; if storing fails, nothing is compacted either, so
+        nothing the user saw is lost."""
+        summary = ""
+        try:
+            summary = (self._short_summary(messages_to_summarize) if short
+                       else super()._create_summary(messages_to_summarize))
+        except Exception:  # whatever went wrong, the caller decides what happens next
+            log.warning("the memory summary failed (%s prompt)", "short" if short else "full", exc_info=True)
+        if not summary.strip() or summary in NO_SUMMARY:
+            raise SummaryFailed("no summary could be made")
         if self.on_cut is not None:
             self.on_cut(messages_to_summarize)
         return summary
@@ -207,11 +263,17 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         prompt is what the server reported for the last AI message's request, less the history that
         request held (the messages before it). None when that isn't known, or when the fixed prompt
         leaves too little room for summaries to help."""
-        budget, last = self.budget, self._last_reported(messages)
-        if budget is None or last is None or self.keep[0] != "tokens" or self._trigger_tokens() is None:
+        budget = self.budget
+        if budget is None or self.keep[0] != "tokens" or self._trigger_tokens() is None:
             return None
-        index, reported = last
-        room = budget - max(0, reported - self._partial_token_counter(messages[:index]))
+        fixed = self.fixed_prompt() if self.fixed_prompt is not None else None
+        if fixed is None:  # from the server's count: its last request, less the history that request held
+            last = self._last_reported(messages)
+            if last is None:
+                return None
+            index, reported = last
+            fixed = max(0, reported - self._partial_token_counter(messages[:index]))
+        room = budget - fixed
         if room < budget * self.MIN_ROOM:
             if not self._warned:
                 log.warning("the fixed prompt (system prompt, tools, skills) leaves %d of %d tokens: "
@@ -221,19 +283,32 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         return budget, room
 
     def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
-        messages = state["messages"]
-        if (known := self._room(messages)) is None:
-            return self._compacted(super().before_model(state, runtime), None, None)
-        budget, room = known
-        history = self._partial_token_counter(messages)
-        trigger, keep = room * self._trigger_tokens() // budget, room * self.keep[1] // budget
-        last_summary = next((i for i in range(len(messages) - 1, -1, -1) if self._is_summary(messages[i])), -1)
-        fresh = self._partial_token_counter(messages[last_summary + 1:])
-        # Compact when the history reaches the trigger, and only once enough is new since the last
-        # summary (it stays in the history, so a large one must not re-fire at once), unless the
-        # history is close to overflowing the window anyway.
-        if history < trigger or (fresh < trigger - keep and history < room * self.FULL):
+        try:
+            return self._before_model(state, runtime)
+        except SummaryFailed:
+            # The history stays as it is. The request check still fits the call to the window (C2).
+            if self.on_failure is not None:
+                self.on_failure(self._partial_token_counter(state["messages"]))
             return None
+
+    def _before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        messages = state["messages"]
+        if self.budget is None or self.keep[0] != "tokens" or self._trigger_tokens() is None:
+            return self._compacted(super().before_model(state, runtime), None, None)
+        known = self._room(messages)
+        # Without a measured fixed prompt, the conversation's own count is held to the whole budget.
+        room = known[1] if known is not None else self.budget
+        history = self._partial_token_counter(messages)
+        trigger, keep = self.thresholds(room)
+        if history < trigger:
+            return None
+        if known is not None:
+            last_summary = next((i for i in range(len(messages) - 1, -1, -1) if self._is_summary(messages[i])), -1)
+            fresh = self._partial_token_counter(messages[last_summary + 1:])
+            # Only once enough is new since the last summary (it stays in the history, so a large
+            # one must not re-fire at once), unless the history is close to overflowing anyway.
+            if fresh < trigger - keep and history < room * self.FULL:
+                return None
         cutoff = next((cut for index in range(1, len(messages))
                        if self._partial_token_counter(messages[index:]) <= keep
                        and (cut := self._find_safe_cutoff_point(messages, index)) > 0), 0)
@@ -241,17 +316,40 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
             # Even the newest message alone is over the keep: keep it (or its whole tool-call
             # group) so it can still be answered; the rest is represented by the summary.
             cutoff = self._find_safe_cutoff_point(messages, len(messages) - 1)
+        # One summary call reads at most its input cap: fold away only as much as that, oldest
+        # first, so nothing is dropped unread (trimming an over-long slice drops its oldest end,
+        # which is where the earlier summary and its facts are). The rest goes next time.
+        cutoff = self._within(messages, cutoff, self.input_cap)
         if cutoff <= 0 or all(self._is_summary(m) for m in messages[:cutoff]):
             return None
         self._ensure_message_ids(messages)
-        summary = self._create_summary(messages[:cutoff])
+        try:
+            summary = self._create_summary(messages[:cutoff])
+        except SummaryFailed:
+            # Once more, on the shorter prompt and the older half of that slice (B5): a model under
+            # memory pressure is likelier to finish it, and the newer half waits for the next pass.
+            cutoff = self._within(messages, cutoff, self._partial_token_counter(messages[:cutoff]) // 2)
+            if cutoff <= 0 or all(self._is_summary(m) for m in messages[:cutoff]):
+                raise
+            summary = self._create_summary(messages[:cutoff], short=True)
+        measured = (room, self.budget - room) if known is not None else (None, None)
         return self._compacted({
             "messages": [
                 RemoveMessage(id=REMOVE_ALL_MESSAGES),
                 *self._build_new_messages(summary),
                 *messages[cutoff:],
             ]
-        }, room, budget - room)
+        }, *measured)
+
+    def _within(self, messages: Sequence[Any], cutoff: int, tokens: int | None) -> int:
+        """The cutoff moved back until the slice before it is at most `tokens`, at a point that
+        splits no tool call from its result. A single message group larger than that stays whole."""
+        while tokens and cutoff > 1 and self._partial_token_counter(messages[:cutoff]) > tokens:
+            shorter = self._find_safe_cutoff_point(messages, cutoff - 1)
+            if shorter <= 0 or shorter >= cutoff:
+                break
+            cutoff = shorter
+        return cutoff
 
 
 class OmlxReplyBudgetMiddleware(AgentMiddleware):
@@ -835,12 +933,13 @@ class Aura:
                 trigger=("tokens", int(budget * 0.6)),
                 keep=("tokens", int(budget * 0.3)),
                 summary_prompt=MEMORY_PROMPT,
-                # LangChain's default trims what it summarizes to 4k tokens by dropping
-                # the *oldest* messages: at a 16k budget that discards the earlier summary
-                # (every fact so far) before re-summarizing. Size it to the budget so the
-                # whole slice is summarized; it is ~30% of the budget in practice.
-                trim_tokens_to_summarize=int(budget * 0.6),
+                # What one summary call reads and writes is capped from the window (summary_caps).
                 budget=budget,
+                # With the request check on, the trigger is worked out from the room and the reply
+                # it keeps (C4); the fixed prompt's size is the one that check last measured.
+                reply_reserve=(lambda: self.request_fit.reply_cap()) if self.settings.fit_requests else None,
+                fixed_prompt=(lambda: self.request_fit.fixed_tokens) if self.settings.fit_requests else None,
+                on_failure=self._summary_failed,
                 on_compact=lambda room, overhead, summary: self.fit.compacted(room, overhead, summary),
                 on_cut=self._keep_for_transcript,
             )
@@ -1603,6 +1702,14 @@ class Aura:
         if isinstance(m, AIMessage) and m.text:
             return {"role": "aura", "text": m.text}
         return None
+
+    def _summary_failed(self, history_tokens: int) -> None:
+        """No memory summary could be made: recorded with sizes only (B8)."""
+        try:
+            self.toolbox.audit.record("context_summary_failed", model=self.active_model.model,
+                                      provider=self.active_model.provider, budget=self._budget, history_tokens=history_tokens)
+        except Exception:
+            log.warning("couldn't record the failed summary", exc_info=True)
 
     def _keep_for_transcript(self, messages: Sequence[Any]) -> None:
         """Compaction is about to replace these messages with a summary: store what the user saw of

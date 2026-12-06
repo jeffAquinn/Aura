@@ -246,7 +246,8 @@ and their titles, files and paths, URLs.
 3. Include every constraint, rule or preference the user set, as precisely as they stated it.
 4. If the messages begin with an earlier summary, carry every fact in it forward unchanged. A fact \
 does not expire by being summarized again.
-5. If a fact was later corrected, keep only the latest value and say that it changed.
+5. If a fact was later corrected, give the latest value as the fact and note what it replaced, \
+for example "the code is 7320 (corrected from 7319)". Carry such a note forward unchanged.
 6. Record state and intent, not a transcript: what is true now, what the user wants, and what is \
 still open. Omit greetings, filler, and acknowledgements such as "noted".
 7. Never add anything that is not in the messages.
@@ -263,6 +264,17 @@ Use exactly this format, writing "None" under an empty heading:
 ## Constraints and preferences
 ## Decisions and completed actions (including files changed and approvals given or denied)
 ## Commitments Aura made
+
+<messages>
+{messages}
+</messages>"""
+
+# Used once when the full prompt's summary fails or comes back empty (C4): a shorter instruction
+# on half the input, which a model under memory pressure is likelier to finish.
+MEMORY_PROMPT_SHORT = """\
+List what must not be forgotten from the messages below, as short lines and nothing else: every \
+exact number, code, name, date and path as written; each correction with what it replaced; each \
+decision; and what is still open. Carry an earlier summary's lines forward unchanged.
 
 <messages>
 {messages}

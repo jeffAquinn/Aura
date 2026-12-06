@@ -609,6 +609,11 @@ class RequestFit(AgentMiddleware):
         self.audit, self.on_decision = audit, on_decision
         self.ratio = UNREPORTED_MARGIN
         self.decisions: list[FitDecision] = []
+        self.fixed_tokens: int | None = None  # the system prompt and tool schemas as last sized: what no summary shrinks
+
+    def reply_cap(self) -> int:
+        """The reply the next request keeps room for."""
+        return int(self._reply_cap())
 
     def _record(self, event: str, decision: FitDecision) -> None:
         if self.audit is None:
@@ -624,6 +629,7 @@ class RequestFit(AgentMiddleware):
         if window is None:
             return handler(request)
         raw = request_tokens(request.system_message, request.tools, request.messages)
+        self.fixed_tokens = math.ceil(request_tokens(request.system_message, request.tools, []) * self.ratio)
         messages, decision = fit_request(request.system_message, request.tools, request.messages,
                                          int(window), self._reply_cap(), self.ratio)
         self.decisions = [*self.decisions, decision][-self.KEPT:]

@@ -87,6 +87,14 @@ When a conversation outgrows the budget, Aura replaces its oldest messages in th
 - If storing fails, nothing is compacted.
 - New Chat, and deleting the open chat, remove the stored messages.
 
+## 4d. Compaction's own bounds (2026-12-06)
+
+- **When it runs.** With the request check on, the trigger is worked out, not a fixed 60% of the window: the history is compacted when it would crowd out the reply and the summary (`room - reply reserve - summary cap`, where the room is the window less Aura's fixed prompt as the request check last sized it), and never before a third of the room is used. It is then halved.
+- **What one summary call reads.** At most half the window. A longer stretch isn't trimmed, because trimming drops the oldest messages, which is where the earlier summary and its facts are. Instead, one pass folds away only as much as the cap allows, oldest first, and the rest goes at the next pass.
+- **What it writes.** At most 15% of the window and never more than 2,048 tokens, sent as that call's own reply cap.
+- **If the summary fails** (a model error, a timeout, an empty reply), it runs once more on a shorter prompt and the older half of that stretch. If that fails too, nothing is compacted, `context_summary_failed` is recorded with sizes only, and the request check still fits the call to the window.
+- **Corrections.** The summary keeps a corrected fact with what it replaced, for example "the code is 7320 (corrected from 7319)", and carries that note forward.
+
 ## 5. Bonsai
 
 - `scripts/llama-server-bonsai.sh` gains flash attention (`-fa on`) and a q8_0 KV cache (`--cache-type-k q8_0 --cache-type-v q8_0`), each checked against this llama.cpp build.
