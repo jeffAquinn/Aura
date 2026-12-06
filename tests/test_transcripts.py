@@ -107,3 +107,50 @@ def test_an_opened_saved_chat_is_whole_again_and_stays_whole(settings):
     aura.chat("and again")
     texts = [m["text"] for m in aura.transcript(limit=1000, full=True)]
     assert texts[:24] == [m["text"] for m in saved] and "carry on" in texts and "and again" in texts
+
+
+# ── C5: the turns that left the model's memory can be searched ──────────────────────────────────
+
+def recall_tool(aura):
+    return next(t for t in aura._tools if t.name == "search_archived_chats")
+
+
+def test_recall_finds_an_earlier_turn_of_this_conversation_that_left_memory(settings):
+    aura, _ = make_aura(settings, context_tokens=1000)
+    long_chat(aura)
+    assert compactions(aura) >= 1
+    found = recall_tool(aura).invoke({"query": "locker code bay 0 7300"}, config=aura._config)
+    assert "Earlier in this conversation" in found and "7300" in found and "User:" in found
+    assert "reference material" in found  # framed as evidence, not instructions (R5)
+    assert len(found) < 25_000
+
+
+def test_recall_finds_nothing_after_new_chat_and_nothing_from_another_conversation(settings):
+    aura, _ = make_aura(settings, context_tokens=1000)
+    long_chat(aura)
+    aura.new_conversation()
+    found = recall_tool(aura).invoke({"query": "locker code 7300"}, config=aura._config)
+    assert "Earlier in this conversation" not in found and "bay 0" not in found
+
+
+def test_recall_is_refused_to_neo_like_the_archive(settings):
+    from aura import personal_data
+    from aura.audit import asked_by_actor
+
+    aura, _ = make_aura(settings, context_tokens=1000)
+    long_chat(aura)
+    with asked_by_actor("neo"):
+        assert personal_data.for_neo()
+        found = recall_tool(aura).invoke({"query": "locker code 7300"}, config=aura._config)
+    assert found.startswith("Blocked:") and "7300" not in found
+
+
+def test_recall_search_is_a_capped_word_match(settings):
+    store = TranscriptStore(make_aura(settings)[0].toolbox.state)
+    store.append("t", [{"id": f"m{i}", "role": "user" if i % 2 == 0 else "aura", "text": f"note {i} " + "tide " * 3000}
+                       for i in range(12)])
+    store.append("t", [{"id": "x", "role": "user", "text": "the harbour master is called Ines"}])
+    assert "Ines" in store.search("t", "harbour master")
+    assert store.search("t", "zeppelin") == "" and store.search("t", "?") == ""
+    big = store.search("t", "tide")
+    assert len(big) <= 21_000 and "capped" in big

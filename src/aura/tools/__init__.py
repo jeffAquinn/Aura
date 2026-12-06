@@ -188,7 +188,9 @@ class Toolbox:
         tools += reading_tools(reading)
         tools += workshop_tools(workshop, developer)
         tools += developer_tools(developer, vault)
-        tools += chat_tools(vault.root, masker.mask)
+        from aura.transcripts import TranscriptStore
+
+        tools += chat_tools(vault.root, masker.mask, TranscriptStore(state, masker.mask))
         slack, discord = SlackConnection(secrets, audit), DiscordConnection(secrets, audit)
         connections = Connections(GoogleConnection(secrets, audit), slack, discord)
         inbox = Inbox()

@@ -139,7 +139,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     _c("search_knowledge", "Knowledge", "Knowledge", lambda a: f"Searching Knowledge for '{a.get('query')}'..."),
     _c("search_archived_chats", "Knowledge", "Conversation_History",
        lambda a: f"Searching archived chats for '{a.get('query')}'...",
-       base_cues=("archived", "archive")),
+       base_cues=("archived", "archive", "earlier", "previously")),
     # Web: the Egress Gatekeeper
     _c("web_search", "Web", "Web_Search_Tool", lambda a: f"Searching for '{a.get('query')}'...",
        floor="egress", egress="internet", gated_arg="query"),

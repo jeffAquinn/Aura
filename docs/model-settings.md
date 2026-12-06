@@ -86,6 +86,7 @@ When a conversation outgrows the budget, Aura replaces its oldest messages in th
 - `GET /v1/conversation` and the saved chat are the stored messages followed by the ones still in context.
 - If storing fails, nothing is compacted.
 - New Chat, and deleting the open chat, remove the stored messages.
+- Aura can search those stored turns: `search_archived_chats` also covers the earlier part of the conversation being held, with a plain word match, capped, framed as reference material. It is refused to Neo like the archive.
 
 ## 4d. Compaction's own bounds (2026-12-06)
 
