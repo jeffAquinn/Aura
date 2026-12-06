@@ -189,6 +189,22 @@ class OmlxServer:
         return {str(m["id"]): m["max_model_len"] for m in listed
                 if isinstance(m, dict) and m.get("id") and isinstance(m.get("max_model_len"), int) and m["max_model_len"] > 0}
 
+    def disk_window(self, model: str) -> int | None:
+        """The model's own largest context from its folder, for when the daemon isn't up to report
+        it: its config's max_position_embeddings, held to a per-model limit set in oMLX."""
+        try:
+            config = json.loads((self.models_dir / model / "config.json").read_text())
+        except (OSError, ValueError):
+            return None
+        text = config.get("text_config") if isinstance(config, dict) and isinstance(config.get("text_config"), dict) else {}
+        trained = config.get("max_position_embeddings", text.get("max_position_embeddings")) if isinstance(config, dict) else None
+        try:
+            limit = json.loads((self.models_dir.parent / "model_settings.json").read_text())["models"][model].get("max_context_window")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            limit = None
+        known = [n for n in (trained, limit) if isinstance(n, int) and n > 0]
+        return min(known) if known else None
+
     def _kv_bits(self, model: str) -> float | None:
         """The KV-cache quantization oMLX applies to the model (its own per-model settings), if any."""
         try:

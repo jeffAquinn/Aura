@@ -130,6 +130,7 @@ def test_model_settings_show_the_budget_worked_out_and_where_it_came_from(settin
                           headers=AUTH).json()["in_effect"]["context_budget"]
 
     assert shown() == {"value": 32768, "source": "runtime"}
+    aura._context_budget(QWEN)  # a turn remembers the window; showing it doesn't
     monkeypatch.setattr(brain_module, "ollama_window", lambda _s, model: None)
     assert shown() == {"value": 32768, "source": "profile"}
     ModelSettingsStore(settings).put(QWEN, {"context_budget": 16384})
@@ -162,11 +163,14 @@ def test_omlx_tokens_that_fit_in_memory_leave_headroom():
 
 
 class FakeOmlx:
-    def __init__(self, windows=None, fits=None):
-        self._windows, self._fits = windows or {}, fits or {}
+    def __init__(self, windows=None, fits=None, on_disk=None):
+        self._windows, self._fits, self._on_disk = windows or {}, fits or {}, on_disk or {}
 
     def windows(self):
         return self._windows
+
+    def disk_window(self, model):
+        return self._on_disk.get(model)
 
     def memory_window(self, model):
         return self._fits.get(model)
@@ -198,14 +202,61 @@ def test_omlx_a_measured_value_is_a_cap_under_the_models_own_maximum(settings, m
     assert aura._context_budget(coder) == 32768 and aura.context_source == "runtime"
 
 
-def test_omlx_before_the_server_runs_memory_alone_decides_and_the_result_is_remembered(settings, monkeypatch):
+def test_omlx_before_the_daemon_is_up_the_models_own_folder_gives_its_maximum(settings, monkeypatch):
+    # Code review (2026-12-06): memory alone once decided, and gave a 32k model a 100k budget.
     model = ModelChoice("omlx", "some-new-model")
-    aura = omlx_aura(settings, monkeypatch, FakeOmlx({}, {model.model: 41_000}))
-    assert aura._context_budget(model) == 41_000
+    aura = omlx_aura(settings, monkeypatch, FakeOmlx({}, {model.model: 100_000}, {model.model: 32768}))
+    assert aura._context_budget(model) == 32768
+    assert ContextProfiles(aura.settings.data_dir).all() == {}  # not the daemon's word yet: not remembered
+    up = omlx_aura(settings, monkeypatch, FakeOmlx({model.model: 32768}, {model.model: 100_000}))
+    assert up._context_budget(model) == 32768
     later = omlx_aura(settings, monkeypatch, FakeOmlx())  # nothing can be read now
-    assert later._context_budget(model) == 41_000 and later.context_source == "profile"
+    assert later._context_budget(model) == 32768 and later.context_source == "profile"
     other = ModelChoice("omlx", "never-seen")
     assert later._context_budget(other) == FALLBACK_TOKENS and later.context_source == "fallback"
+
+
+def test_omlx_a_fit_of_nothing_and_a_small_maximum_are_both_respected(settings, monkeypatch):
+    from aura.context_capacity import MIN_WORKING_WINDOW
+
+    model = ModelChoice("omlx", "tight-model")
+    # The estimate says nothing fits: it isn't dropped as unknown, and isn't trusted below the working floor.
+    tight = omlx_aura(settings, monkeypatch, FakeOmlx({model.model: 262144}, {model.model: 0}))
+    assert tight._context_budget(model) == MIN_WORKING_WINDOW
+    # A model (or a per-model oMLX limit) smaller than any floor is never exceeded.
+    small = omlx_aura(settings, monkeypatch, FakeOmlx({model.model: 4096}, {model.model: 90_000}))
+    assert small._context_budget(model) == 4096
+
+
+def test_omlx_the_budget_is_worked_out_again_once_the_daemon_reports(settings, monkeypatch):
+    model = ModelChoice("omlx", "some-new-model")
+    omlx = FakeOmlx({}, {model.model: 100_000})
+    aura = omlx_aura(settings, monkeypatch, omlx)
+    aura.active_model = model
+    aura._budget = aura._resolve_budget(model)
+    assert aura._budget == 100_000 and not aura._budget_moved()
+    omlx._windows[model.model] = 32768  # the daemon is up now
+    aura._omlx_seen.clear()
+    assert aura._budget_moved()
+    aura._budget = aura._resolve_budget(model)
+    omlx._fits[model.model] = 99_000  # a small drift in the memory ceiling: not worth a rebuild
+    aura._omlx_seen.clear()
+    assert aura._budget == 32768 and not aura._budget_moved()
+
+
+def test_omlx_disk_window_is_the_trained_length_under_omlxs_own_limit(settings):
+    import json
+
+    from aura.omlx_server import OmlxServer
+
+    server = OmlxServer(settings)
+    folder = server.models_dir / "gemma-4-12B-it-4bit"
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text(json.dumps({"text_config": {"max_position_embeddings": 262144}}))
+    assert server.disk_window(folder.name) == 262144
+    (server.models_dir.parent / "model_settings.json").write_text(
+        json.dumps({"models": {folder.name: {"max_context_window": 65536}}}))
+    assert server.disk_window(folder.name) == 65536 and server.disk_window("not-installed") is None
 
 
 def test_omlx_a_configured_number_is_still_a_cap(settings, monkeypatch):
@@ -321,9 +372,54 @@ def test_llamacpp_an_unreadable_model_still_gets_a_window_from_memory(settings, 
     assert llama_server.llama_window(s, "odd") == int((20 * GiB - 2048) * 0.8) // (128 * 1024)
 
 
+def test_llamacpp_a_split_model_counts_every_part_and_a_tight_fit_keeps_a_working_window(settings, monkeypatch):
+    # Code review (2026-12-06): only the first part was counted, and a tight fit gave `-c 1`.
+    from aura.context_capacity import MIN_WORKING_WINDOW
+
+    s, llama_server = llama(settings, monkeypatch, installed_gb=4.0 + 4096 / GiB * 3)  # room for three small parts only
+    first = s.llamacpp_models_dir / "big-00001-of-00003.gguf"
+    write_gguf(first, **SHAPE)
+    for part in ("00002", "00003"):
+        (s.llamacpp_models_dir / f"big-{part}-of-00003.gguf").write_bytes(b"\0" * first.stat().st_size)
+    assert llama_server.gguf_bytes(first) == 3 * first.stat().st_size
+    assert llama_server.llama_window(s, "big") == MIN_WORKING_WINDOW  # nothing fits by the estimate: the floor, not 1
+
+
 def test_llamacpp_the_brain_budgets_for_the_window_the_server_gets(settings, monkeypatch):
     s, _ = llama(settings, monkeypatch)
     write_gguf(s.llamacpp_models_dir / "short.gguf", **dict(SHAPE, context_length=8192))
     aura, _ = make_aura(s)
     aura._injected_model = False
     assert aura._context_budget(ModelChoice("llamacpp", "short")) == 8192 and aura.context_source == "runtime"
+
+
+def test_showing_a_models_budget_records_and_remembers_nothing(settings, monkeypatch):
+    # Code review (2026-12-06): the settings view passed the source through a shared attribute and
+    # wrote the "once per change" cap entry on every view.
+    ModelSettingsStore(settings).put(QWEN, {"context_budget": 32768})
+    aura = live(auto(settings), monkeypatch, 16384)
+    aura.context_source = "untouched"
+    assert aura.context_capacity(QWEN) == (16384, "runtime")
+    assert aura.context_source == "untouched" and aura._capped is None
+    assert not [e for e in aura.toolbox.audit.entries() if e["event"] == "context_budget_capped"]
+    assert ContextProfiles(aura.settings.data_dir).all() == {}
+
+
+def test_model_settings_show_the_reply_length_that_is_sent(settings, monkeypatch):
+    from fastapi.testclient import TestClient
+    from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura.server import create_app
+
+    aura = live(dataclasses.replace(auto(settings), max_reply_tokens=None), monkeypatch, 32768)
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    shown = client.get("/v1/models/settings", params={"provider": "ollama", "model": QWEN.model}, headers=AUTH).json()
+    assert shown["in_effect"]["max_reply_tokens"]["value"] == 8192  # a quarter of the window worked out, not of the fallback
+
+
+def test_model_advice_takes_each_llamacpp_models_own_window():
+    from aura.model_advice import options
+
+    found = options(QWEN, 16384, {}, [], {}, {"a": 7 * GiB, "b": 19 * GiB}, {"a": 131072, "b": 16384}, {}, [])
+    windows = {o.choice.model: o.window for o in found if o.choice.provider == "llamacpp"}
+    assert windows == {"a": 131072, "b": 16384}

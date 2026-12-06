@@ -279,7 +279,7 @@ def reply_tokens(settings: Settings, choice: ModelChoice, values: dict[str, Any]
 
 
 def in_effect(settings: Settings, choice: ModelChoice, store: ModelSettingsStore,
-              model_defaults: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+              model_defaults: dict[str, Any] | None = None, context: int | None = None) -> dict[str, dict[str, Any]]:
     """Every setting the provider accepts, with the value in effect and where it comes from: saved by
     the user, Aura's recommended value for the family, Aura's own default (sent), or the model's or
     server's own default (not sent; its value when the server says, else None)."""
@@ -297,7 +297,7 @@ def in_effect(settings: Settings, choice: ModelChoice, store: ModelSettingsStore
         task = TASK.get(key(choice), {})
         source = "task" if name in task else "saved" if name in saved else "recommended" if name in rec else None
         if name == "max_reply_tokens":  # what is sent: a local model's reply is capped at half its window
-            shown[name] = {"value": reply_tokens(settings, choice, values, budget(settings, choice, values)),
+            shown[name] = {"value": reply_tokens(settings, choice, values, context or budget(settings, choice, values)),
                            "source": source or "aura"}
         elif source:
             shown[name] = {"value": values[name], "source": source}

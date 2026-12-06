@@ -26,6 +26,10 @@ log = logging.getLogger(__name__)
 # that is too small compacts early; one that is too large lets the server drop messages silently.
 FALLBACK_TOKENS = 8192
 RUNTIME, PROFILE, CAP, FALLBACK = "runtime", "profile", "cap", "fallback"
+# A memory estimate is an upper estimate of what a token costs, so it can come out too small.
+# Below this, Aura's own prompt and a reply don't fit, so a smaller estimate is not trusted:
+# the runtime's own guard decides instead. A model's own maximum still applies below it.
+MIN_WORKING_WINDOW = 16_384
 
 
 def resolve(cap: int | None, reported: int | None, remembered: int | None,

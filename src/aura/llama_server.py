@@ -32,7 +32,7 @@ import json
 import httpx
 
 from aura.model_routing import ModelChoice, llamacpp_root, valid_model_name
-from aura.context_capacity import FALLBACK_TOKENS, gguf_shape, kv_bytes_per_token, memory_tokens
+from aura.context_capacity import FALLBACK_TOKENS, MIN_WORKING_WINDOW, gguf_shape, kv_bytes_per_token, memory_tokens
 from aura.model_settings import ModelSettingsStore, explicit_budget
 from aura.omlx_memory import OS_RESERVE_GB, GiB, physical_memory_gb
 
@@ -90,9 +90,17 @@ def keep_alive_seconds(value: str | int) -> float | None:
     return sum(float(n) * _UNITS[u] for n, u in parts)
 
 
+def gguf_bytes(path: Path) -> int:
+    """A GGUF model's size on disk: every part of a split model ("-00001-of-00004"), not just its first."""
+    if not (part := re.search(r"-(\d{5})-of-(\d{5})\.gguf$", path.name)):
+        return path.stat().st_size
+    stem = path.name[: part.start()]
+    return sum(p.stat().st_size for p in path.parent.glob(f"{stem}-*-of-{part.group(2)}.gguf") if p.is_file())
+
+
 Q8_KV_BITS = 8.0  # Aura starts llama-server with a q8_0 KV cache (argv below)
 UNKNOWN_KV_BYTES_PER_TOKEN = 128 * 1024  # a model whose header gives no attention shape
-_WINDOWS: dict[tuple[str, int, int, float], int] = {}  # (path, size, mtime, installed memory) -> the window
+_WINDOWS: dict[tuple[str, int, int, float], int] = {}  # (path, size of every part, mtime, installed memory) -> the window
 
 
 def llama_window(settings: Settings, model: str) -> int:
@@ -110,15 +118,17 @@ def llama_window(settings: Settings, model: str) -> int:
     if path is None or installed is None:
         return FALLBACK_TOKENS
     try:
-        stat = path.stat()
+        size, changed = gguf_bytes(path), path.stat().st_mtime_ns  # every part of a split model
     except OSError:
         return FALLBACK_TOKENS
-    key = (str(path), stat.st_size, stat.st_mtime_ns, installed)
+    key = (str(path), size, changed, installed)
     if key not in _WINDOWS:
         shape = gguf_shape(path)
         per_token = kv_bytes_per_token(shape, Q8_KV_BITS) or UNKNOWN_KV_BYTES_PER_TOKEN
-        fits = memory_tokens(int((installed - OS_RESERVE_GB) * GiB), stat.st_size, per_token)
-        _WINDOWS[key] = max(1, min(fits, shape["context_length"]) if shape.get("context_length") else fits)
+        # The estimate is an upper one: too small to work in, it isn't trusted (llama-server then
+        # says itself whether the model loads).
+        fits = max(memory_tokens(int((installed - OS_RESERVE_GB) * GiB), size, per_token), MIN_WORKING_WINDOW)
+        _WINDOWS[key] = min(fits, shape["context_length"]) if shape.get("context_length") else fits
     return _WINDOWS[key]
 
 

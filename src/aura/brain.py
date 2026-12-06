@@ -58,13 +58,14 @@ from aura.model_settings import (
     request_options,
     set_task_settings,
 )
-from aura.context_capacity import FALLBACK_TOKENS, ContextProfiles
+from aura.context_capacity import MIN_WORKING_WINDOW, ContextProfiles
 from aura.context_capacity import resolve as resolve_context
 from aura.model_settings import budget as model_budget
 from aura.model_settings import validate as validate_settings
 from aura.omlx_memory import AdmissionState, OmlxAdmission, classify, user_message as omlx_user_message
 from aura.middleware import (
     REJECTION_NOTE,
+    REQUEST_CUT,
     CapabilitySelection,
     DenialMiddleware,
     FilesystemReviewBudget,
@@ -188,6 +189,8 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         if index is None:
             return None
         message = messages[index]
+        if message.response_metadata.get(REQUEST_CUT):  # the count is of a shortened copy, not of this history
+            return None
         reported = (message.usage_metadata or {}).get("input_tokens")
         provider = message.response_metadata.get("model_provider")
         if not (isinstance(reported, int) and reported > 0 and provider
@@ -824,8 +827,8 @@ class Aura:
             audit=self.toolbox.audit)
 
         def build(tools: list) -> Any:
-            # The memory budget follows the model answering: Aura sets llama-server's window itself
-            # (32k), while Ollama's is Ollama's own setting (Aura's default 16k). Rebuilt on a switch.
+            # The memory budget follows the model answering and its runtime (_context_capacity):
+            # nothing about a local model's window is fixed. Rebuilt on a switch.
             budget = self._budget  # worked out when the model was built (select_model, refresh_model)
             self._summarization = None if budget is None else UsageAwareSummarizationMiddleware(
                 model=self.llm,
@@ -1069,7 +1072,8 @@ class Aura:
         overhead = self.fit.overhead
         if overhead is None:  # the server's last count, less the history it held
             last = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage)), None)
-            reported = (messages[last].usage_metadata or {}).get("input_tokens") if last is not None else None
+            counted = last is not None and not messages[last].response_metadata.get(REQUEST_CUT)
+            reported = (messages[last].usage_metadata or {}).get("input_tokens") if counted else None
             overhead = (max(0, int(reported) - count_tokens_approximately(messages[:last]))
                         if isinstance(reported, int) and reported > 0 else ESTIMATED_OVERHEAD)
         return TaskNeed(tools=tools, overhead=overhead, summary=summary, history=history)
@@ -1089,47 +1093,70 @@ class Aura:
 
     def _resolve_budget(self, choice: ModelChoice) -> int | None:
         """The budget for the model about to answer, with where it came from kept beside it."""
-        budget = self._context_budget(choice)
-        self._budget_source = self.context_source
+        budget, self._budget_source = self._context_capacity(choice)
+        self.context_source = self._budget_source
         return budget
 
     def _fit_window(self) -> int | None:
-        """The window the request check (C2) holds a request to: the budget in use, when it is known.
-        A fallback is a guess, and Aura's own prompt can be larger than it, so a guess never refuses or
-        cuts a request: the runtime is asked again (Ollama reports its window once the first request
-        has loaded the model), and until it answers nothing is checked. None: no check."""
-        if self._budget is None or getattr(self, "_budget_source", "") != "fallback":
+        """The window the request check (C2) and the composer's limit hold a request to: the budget
+        in use, when it is known. A fallback is a guess, and Aura's own prompt can be larger than it,
+        so a guess never refuses or cuts anything: the runtime is asked again (Ollama reports its
+        window once the first request has loaded the model), and until it answers nothing is
+        checked. None: no check."""
+        if self._budget is None or self._budget_source != "fallback":
             return self._budget
         if self.active_model.provider != "ollama" or self._injected_model:
             return None
         self._windows.pop(self.active_model.model, None)
-        known = self._context_budget(self.active_model)  # the next turn's start check rebuilds the model with it
-        return known if self.context_source != "fallback" else None
+        known, source = self._context_capacity(self.active_model)  # the next turn's start check rebuilds the model with it
+        return known if source != "fallback" else None
+
+    def _budget_moved(self) -> bool:
+        """Has the answering model's window changed since its client was built? Ollama: it loaded
+        the model, or reloaded it with another window. oMLX: its daemon came up and reported the
+        model's own maximum, or its memory ceiling moved by more than a twentieth (a smaller drift
+        isn't worth rebuilding the model for)."""
+        provider = self.active_model.provider
+        if provider not in ("ollama", "omlx") or self._injected_model:
+            return False
+        tokens, source = self._context_capacity(self.active_model)
+        if tokens == self._budget and source == self._budget_source:
+            return False
+        if provider == "ollama" or source != self._budget_source or not tokens or not self._budget:
+            return True
+        return abs(tokens - self._budget) * 20 > self._budget
+
+    def context_capacity(self, choice: ModelChoice) -> tuple[int | None, str]:
+        """(a model's budget, where it came from), for showing: nothing is recorded or remembered."""
+        return self._context_capacity(choice, record=False)
 
     def _context_budget(self, choice: ModelChoice) -> int | None:
-        """Return Aura's local context budget; cloud providers own their context window.
+        """A model's budget alone (see `_context_capacity`)."""
+        tokens, self.context_source = self._context_capacity(choice)
+        return tokens
 
-        Local budgets still follow the selected model and runtime hardware: Ollama is capped to
-        its reported allocation, llama.cpp uses its requested server window, and oMLX applies its
-        live memory admission guard. A cloud choice returns ``None`` so Aura does not compact,
-        reject input, or impose the local filesystem evidence budget.
+    def _context_capacity(self, choice: ModelChoice, record: bool = True) -> tuple[int | None, str]:
+        """(Aura's local context budget, where it came from); cloud providers own their context
+        window (None).
+
+        Nothing is fixed for a local model. Ollama: the window it reports for the loaded model, else
+        the one remembered, else a fallback. oMLX: the model's own maximum, held to a measured value
+        or to what fits in memory. llama.cpp: the window Aura starts the server with. A number the
+        user set is a cap. `record`: note a cap in the audit log and remember a reported window.
         """
         if choice.provider == "anthropic":
-            return None
+            return None, "cloud"
         values = ModelSettingsStore(self.settings).get(choice)
-        if (choice.provider == "omlx" and not self._injected_model
-                and (local := self.toolbox.local_server) is not None):
-            return self._omlx_budget(choice, values, local.omlx)
-        if choice.provider == "llamacpp" and not self._injected_model:
+        explicit = explicit_budget(self.settings, choice, values)
+        if self._injected_model:
+            return model_budget(self.settings, choice, values), "cap" if explicit else "fallback"
+        if choice.provider == "omlx" and (local := self.toolbox.local_server) is not None:
+            return self._omlx_capacity(choice, explicit, local.omlx, record)
+        if choice.provider == "llamacpp":
             # Aura starts llama-server itself, with this same window (llama_server.llama_window).
-            self.context_source = "cap" if explicit_budget(self.settings, choice, values) else "runtime"
-            return llama_window(self.settings, choice.model)
-        # Only Ollama exposes a reliable live window through /api/ps. Aura owns the request budget
-        # for MLX/oMLX as well as llama-server; routing those providers through the Ollama probe
-        # would silently replace the 24GB oMLX profile with the generic context_tokens default.
-        if choice.provider != "ollama" or self._injected_model:
-            self.context_source = "cap" if explicit_budget(self.settings, choice, values) else "fallback"
-            return model_budget(self.settings, choice, values)
+            return llama_window(self.settings, choice.model), "cap" if explicit else "runtime"
+        if choice.provider != "ollama":  # MLX-LM reports no window
+            return model_budget(self.settings, choice, values), "cap" if explicit else "fallback"
         seen = self._windows.get(choice.model)
         if seen is None or time.monotonic() - seen[0] > 60:  # Ollama's window changes only on a reload
             seen = (time.monotonic(), ollama_window(self.settings, choice.model))
@@ -1140,40 +1167,40 @@ class Aura:
         # conservative fallback: the turn-start check corrects it once the model is loaded.
         quantization = ollama_quantization(self.settings, choice.model)
         profiles = ContextProfiles(self.settings.data_dir)
-        if reported:
+        if reported and record:
             profiles.remember(choice.provider, choice.model, quantization, reported)
-        cap = explicit_budget(self.settings, choice, values)
-        tokens, self.context_source = resolve_context(
-            cap, reported, None if reported else profiles.window(choice.provider, choice.model, quantization),
+        capacity = resolve_context(
+            explicit, reported, None if reported else profiles.window(choice.provider, choice.model, quantization),
             assumed=self.settings.context_tokens)
-        if cap and reported and cap > reported and self._capped != (choice.model, reported):
+        if record and explicit and reported and explicit > reported and self._capped != (choice.model, reported):
             self._capped = (choice.model, reported)
             self.toolbox.audit.record("context_budget_capped", model=choice.model, provider=choice.provider,
-                                      budget=cap, window=reported)
-        return tokens
+                                      budget=explicit, window=reported)
+        return capacity
 
-    def _omlx_budget(self, choice: ModelChoice, values: dict[str, Any], omlx: Any) -> int:
-        """An oMLX model's budget, worked out per model (C8): never more than the model's own maximum
-        as oMLX reports it. A value measured for the model (saved, recommended, or configured) is a
-        cap and is trusted over any estimate. Without one, the budget is also held to what fits in
-        memory beside the weights. The result is remembered for when nothing can be read."""
+    def _omlx_capacity(self, choice: ModelChoice, cap: int | None, omlx: Any, record: bool) -> tuple[int, str]:
+        """An oMLX model's budget, worked out per model (C8): never more than the model's own maximum,
+        as oMLX reports it or, before its daemon is up, as the model's own folder says. A value
+        measured for the model (saved, recommended, or configured) is a cap and is trusted over any
+        estimate. Without one, the budget is also held to what fits in memory beside the weights; an
+        estimate too small for Aura to work in is not trusted below MIN_WORKING_WINDOW. Only a
+        window the daemon reported is remembered."""
         seen = self._omlx_seen.get(choice.model)
         if seen is None or time.monotonic() - seen[0] > 60:
-            seen = (time.monotonic(), omlx.windows().get(choice.model), omlx.memory_window(choice.model))
+            seen = (time.monotonic(), omlx.windows().get(choice.model), omlx.disk_window(choice.model),
+                    omlx.memory_window(choice.model))
             self._omlx_seen[choice.model] = seen
-        _, reported, fits = seen
-        profiles = ContextProfiles(self.settings.data_dir)
-        cap = explicit_budget(self.settings, choice, values)
+        _, reported, on_disk, fits = seen
+        own_max = reported if reported is not None else on_disk
         if cap:
-            tokens, self.context_source = resolve_context(cap, reported, None)
-            return tokens
-        known = [n for n in (reported, fits) if n]
-        window = max(min(known), FALLBACK_TOKENS) if known else None
-        if window:
+            return resolve_context(cap, own_max, None)
+        profiles = ContextProfiles(self.settings.data_dir)
+        estimate = max(fits, MIN_WORKING_WINDOW) if fits is not None else None
+        known = [n for n in (own_max, estimate) if n is not None]
+        window = min(known) if known else None
+        if window and reported is not None and record:
             profiles.remember(choice.provider, choice.model, "", window)
-        tokens, self.context_source = resolve_context(
-            None, window, None if window else profiles.window(choice.provider, choice.model, ""))
-        return tokens
+        return resolve_context(None, window, None if window else profiles.window(choice.provider, choice.model, ""))
 
     def chat_input_capacity(self) -> dict[str, Any]:
         """Return the safe prompt room for the model currently selected for the next turn.
@@ -1185,7 +1212,8 @@ class Aura:
         character hint; validation below still uses the token estimate as the authority.
         """
         need = self._task_need([])
-        if self._budget is None:
+        known = self._fit_window()  # None for a cloud model, and while a local window is only a guess
+        if known is None:
             return {
                 "provider": self.active_model.provider,
                 "model": self.active_model.model,
@@ -1196,9 +1224,9 @@ class Aura:
                 "available_input_tokens": 0,
                 "max_characters": None,
                 "transport_max_characters": CHAT_INPUT_TRANSPORT_MAX_CHARS,
-                "estimated": False,
+                "estimated": self._budget is not None,
             }
-        budget = max(0, int(self._budget))
+        budget = max(0, int(known))
         overhead = max(0, int(need.overhead))
         history = max(0, int(need.history + need.summary))
         room = max(0, budget - overhead)
@@ -1915,10 +1943,9 @@ class Aura:
                             f"estimated against {admission.dynamic_limit_bytes:,}); Aura will not retry or "
                             "switch models automatically."
                         )
-        if self.active_model.provider == "ollama" and not self._injected_model \
-                and self._context_budget(self.active_model) != self._budget:
-            # Ollama loaded the model since it was built (or reloaded it with another window): the
-            # memory budget follows the window it really has, before this turn runs.
+        if self._budget_moved():
+            # The runtime knows more than when the model's client was built (Ollama loaded the
+            # model, oMLX's daemon came up): the budget follows the window it really has.
             self.refresh_model()
         performance = _LocalPerformanceRecorder() if self.active_model.provider in LOCAL_PROVIDERS else None
         callbacks: list[BaseCallbackHandler] = []

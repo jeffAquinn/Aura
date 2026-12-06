@@ -52,7 +52,15 @@ from aura.citations import verify_citations, warning as citation_warning
 from aura.agents import AgentError
 from aura.chats import ChatArchive
 from aura.lifecycle import Lifecycle, Turn
-from aura.llama_server import LlamaServer, LocalModelError, gguf_models, keep_alive_seconds, llama_window, llamacpp_models
+from aura.llama_server import (
+    LlamaServer,
+    LocalModelError,
+    gguf_bytes,
+    gguf_models,
+    keep_alive_seconds,
+    llama_window,
+    llamacpp_models,
+)
 from aura.local_server import LocalModelServer
 from aura.mlx_server import MlxServerError, mlx_models
 from aura.omlx_memory import server_refusal_message
@@ -424,14 +432,6 @@ def _valid(ms: Any, choice: ModelChoice, name: str, value: Any) -> bool:
         return True
     except ValueError:
         return False
-
-
-def gguf_bytes(path: Path) -> int:
-    """A GGUF model's size on disk: every part of a split model ("-00001-of-00004"), not just its first."""
-    if not (part := re.search(r"-(\d{5})-of-(\d{5})\.gguf$", path.name)):
-        return path.stat().st_size
-    stem = path.name[: part.start()]
-    return sum(p.stat().st_size for p in path.parent.glob(f"{stem}-*-of-{part.group(2)}.gguf") if p.is_file())
 
 
 def installed_ollama_models(settings: Settings) -> list[str]:
@@ -1348,7 +1348,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                  if aura.toolbox.secrets.get("anthropic_api_key") is not None else [])
         found = ma.options(aura.active_model, aura._budget, sizes, ms.ollama_loaded(settings) or [],
                            {name: w for name in sizes if (w := ms.ollama_max_window(settings, name))},
-                           ggufs, max((llama_window(settings, name) for name in ggufs), default=0), efforts, cloud)
+                           ggufs, {name: llama_window(settings, name) for name in ggufs}, efforts, cloud)
         current = next((o for o in found if o.choice == aura.active_model), None)  # options() keeps its name
         if current is None:  # a cloud model in use: advice is about local bottlenecks
             return None
@@ -2130,15 +2130,15 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         from aura import model_settings as ms
 
         store = ms.ModelSettingsStore(aura.settings)
+        # The budget Aura works out for this model (context_capacity.py). Reading it here records
+        # and remembers nothing. The reply length shown follows it, as the reply sent does.
+        worked_out, source = aura.context_capacity(choice)
         in_effect = ms.in_effect(aura.settings, choice, store,
-                                 {} if aura._injected_model else ms.server_defaults(aura.settings, choice))
+                                 {} if aura._injected_model else ms.server_defaults(aura.settings, choice),
+                                 context=worked_out)
         shown = in_effect.get("context_budget")
-        if shown is not None and (worked_out := aura._context_budget(choice)) is not None:
-            # The budget Aura works out for this model (context_capacity.py), when it isn't simply
-            # the number shown: the runtime's window, a remembered one, or the fallback.
-            source = aura.context_source
-            if source != "cap" or worked_out < (shown["value"] or 0):
-                in_effect["context_budget"] = {"value": worked_out, "source": source}
+        if shown is not None and worked_out is not None and (source != "cap" or worked_out < (shown["value"] or 0)):
+            in_effect["context_budget"] = {"value": worked_out, "source": source}
         return {"provider": choice.provider, "model": choice.model, "saved": store.stored(choice) or {},
                 "effective": store.get(choice), "recommended": ms.recommended(choice),
                 "in_effect": in_effect,
@@ -2601,7 +2601,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return None
         if proposing["call"] is not None and not proposing["call"].done():
             return None  # one model call at a time: an earlier one that timed out is still running
-        llm = aura.llm if choice == aura.active_model else build_model(aura.settings, choice)
+        llm = (aura.llm if choice == aura.active_model
+               else build_model(aura.settings, choice, context=aura.context_capacity(choice)[0]))
 
         class Bounded:
             def invoke(self, messages):

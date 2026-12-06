@@ -209,7 +209,7 @@ CLOUD_PICKS = ("claude-sonnet-5-5", "claude-opus-5-5")  # the cloud model advice
 
 
 def options(current: Any, budget: int, ollama_sizes: dict[str, int], loaded: list[dict[str, Any]],
-            max_windows: dict[str, int], ggufs: dict[str, int], llamacpp_window: int,
+            max_windows: dict[str, int], ggufs: dict[str, int], llamacpp_window: int | dict[str, int],
             efforts: dict[str, str | None], cloud: list[str]) -> list[ModelOption]:
     """The models advice may offer, from what the servers report: installed Ollama models (their
     size, the largest window they take, and a window's memory cost when one is loaded: its size in
@@ -237,8 +237,9 @@ def options(current: Any, budget: int, ollama_sizes: dict[str, int], loaded: lis
         mine = ("llamacpp", name) == in_use
         # llama-server's window is Aura's to set; a model's trained length isn't known without loading
         # it, so advice never goes past the window Aura already uses for llama.cpp models.
-        found.append(ModelOption(choice, weights_bytes=size, max_window=max(llamacpp_window, budget if mine else 0),
-                                 window=budget if mine else llamacpp_window, effort=efforts.get(f"llamacpp:{name}")))
+        its = llamacpp_window.get(name, 0) if isinstance(llamacpp_window, dict) else llamacpp_window  # per model, when worked out
+        found.append(ModelOption(choice, weights_bytes=size, max_window=max(its, budget if mine else 0),
+                                 window=budget if mine else its, effort=efforts.get(f"llamacpp:{name}")))
     pick = next((m for m in CLOUD_PICKS if m in cloud), cloud[0] if cloud else None)
     if pick is not None:
         found.append(ModelOption(ModelChoice("anthropic", pick), weights_bytes=0, max_window=200_000,

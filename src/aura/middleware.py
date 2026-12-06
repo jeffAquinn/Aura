@@ -515,6 +515,7 @@ log = logging.getLogger(__name__)
 
 CUT_TO_FIT = ("\n… [cut by Aura to fit this model's context: {omitted} more characters of this result were "
               "left out of this request. Ask for a narrower result if you need them.]")
+REQUEST_CUT = "aura_request_cut"  # on a reply's response_metadata: its usage counts a shortened request
 UNREPORTED_MARGIN = 1.15  # padding on the local estimate until the server has reported a real count
 MAX_MARGIN = 2.0
 MIN_REPLY_SHARE = 16  # a reply always gets at least 1/16 of the window
@@ -639,6 +640,10 @@ class RequestFit(AgentMiddleware):
         response = handler(request.override(
             messages=messages, model_settings=reply_settings(request.model, request.model_settings, decision.reply)))
         self._learn(response, raw, decision.cut)
+        if decision.cut:  # whoever derives the fixed prompt from this reply's usage must skip it
+            for reply in getattr(response, "result", None) or [response]:
+                if isinstance(reply, AIMessage):
+                    reply.response_metadata[REQUEST_CUT] = True
         return response
 
     def _learn(self, response: Any, raw: int, cut: int) -> None:

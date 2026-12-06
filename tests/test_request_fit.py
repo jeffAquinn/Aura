@@ -161,3 +161,35 @@ def test_a_guessed_window_never_refuses_and_the_runtime_is_asked_again(settings,
     assert aura._fit_window() is None
     monkeypatch.setattr(brain_module, "ollama_window", lambda _s, name: 32768)  # loaded by that request
     assert aura._fit_window() == 32768
+
+
+def test_a_guessed_window_limits_nothing_in_the_composer(settings):
+    # Code review (2026-12-06): validation enforced the 8,192 guess, which Aura's own prompt nearly
+    # fills, so a fresh install could type 3,870 characters and was later refused everything.
+    aura, _ = make_aura(fitting(settings, context_tokens=None, max_reply_tokens=None))
+    capacity = aura.chat_input_capacity()
+    assert capacity["context_tokens"] is None and capacity["max_characters"] is None and capacity["estimated"]
+    aura.validate_chat_input("word " * 5_000)  # nothing known: not refused
+    known, _ = make_aura(fitting(settings, context_tokens=16384))
+    assert known.chat_input_capacity()["context_tokens"] == 16384
+
+
+def test_a_reply_to_a_cut_request_is_marked_and_its_count_is_not_taken_for_the_fixed_prompt(settings):
+    # Code review (2026-12-06): the server's count of a shortened request, less the uncut history,
+    # understated Aura's fixed prompt.
+    from aura.middleware import REQUEST_CUT
+
+    aura, _ = make_aura(fitting(settings, context_tokens=16_000), AIMessage("Summary."), report_usage=True)
+    history = [HumanMessage("Read the note."),
+               AIMessage("", tool_calls=[{"name": "read_file", "args": {"path": "n.md"}, "id": "r0"}]),
+               ToolMessage("a line of the big note\n" * 1_620, tool_call_id="r0", name="read_file")]
+    aura._agent.update_state(aura._config, {"messages": [*history, AIMessage("I read it.")]})
+    list(aura.stream("Now summarize it."))
+    assert aura.request_fit.decisions[-1].cut == 1
+    messages = aura._agent.get_state(aura._config).values["messages"]
+    assert messages[-1].response_metadata.get(REQUEST_CUT) is True and messages[-1].usage_metadata
+    assert aura._summarization._last_reported(messages) is None
+    from aura.model_advice import ESTIMATED_OVERHEAD
+
+    aura.fit.overhead = None
+    assert aura._task_need([]).overhead == ESTIMATED_OVERHEAD

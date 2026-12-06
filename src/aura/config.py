@@ -50,8 +50,8 @@ class Settings:
     # Keep oMLX guarded while allowing large MLX models to fit on the target 24 GB Mac.
     # Override with AURA_OMLX_MEMORY_GUARD=balanced or safe when other apps need more headroom.
     omlx_memory_guard: str = "aggressive"
-    # Default oMLX profile for the 24 GiB/20 GiB-wired Mac: use the same 32,768-token context as
-    # llama.cpp and bounded 1K replies so KV cache and transient prefill have room to grow.
+    # oMLX's context and reply length are worked out per model (context-budgeting-design.md, B10):
+    # models differ too much for one number. A number set here is a cap for every oMLX model.
     omlx_context_tokens: int | None = None  # None ("auto"): worked out per model (brain._omlx_budget); a number is a cap
     omlx_max_reply_tokens: int | None = None  # None: a share of the window, as for every local model
     # "none" | "low" | "medium" | "high"; None omits the parameter for servers that reject it.
