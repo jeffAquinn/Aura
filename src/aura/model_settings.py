@@ -262,11 +262,20 @@ def budget(settings: Settings, choice: ModelChoice, values: dict[str, Any]) -> i
     return explicit_budget(settings, choice, values) or FALLBACK_TOKENS
 
 
+CLOUD_REPLY_TOKENS = 8192  # a cloud model's reply, when no number is set: its provider owns the window
+REPLY_SHARE = 4  # with no number set, a local model's reply may be a quarter of its window
+
+
 def reply_tokens(settings: Settings, choice: ModelChoice, values: dict[str, Any], context: int | None) -> int:
-    """The reply limit; only local models are capped at half Aura's context budget."""
-    default = getattr(settings, f"{choice.provider}_max_reply_tokens", settings.max_reply_tokens)
-    limit = int(values.get("max_reply_tokens", default))
-    return min(limit, context // 2) if PROVIDERS[choice.provider].reply_capped and context is not None else limit
+    """The reply limit. A local model's follows its window: a quarter of it when no number is set
+    (settings "auto"), and never more than half, whatever number is set. Models and runtimes differ
+    too much for one fixed length (context-budgeting-design.md, B10)."""
+    capped = PROVIDERS[choice.provider].reply_capped and context is not None
+    default = getattr(settings, f"{choice.provider}_max_reply_tokens", None) or settings.max_reply_tokens
+    limit = values.get("max_reply_tokens", default)
+    if limit is None:
+        return max(1, context // REPLY_SHARE) if capped else CLOUD_REPLY_TOKENS
+    return min(int(limit), context // 2) if capped else int(limit)
 
 
 def in_effect(settings: Settings, choice: ModelChoice, store: ModelSettingsStore,

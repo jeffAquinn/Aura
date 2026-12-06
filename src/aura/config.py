@@ -53,7 +53,7 @@ class Settings:
     # Default oMLX profile for the 24 GiB/20 GiB-wired Mac: use the same 32,768-token context as
     # llama.cpp and bounded 1K replies so KV cache and transient prefill have room to grow.
     omlx_context_tokens: int = 32768
-    omlx_max_reply_tokens: int = 1024
+    omlx_max_reply_tokens: int | None = None  # None: a share of the window, as for every local model
     # "none" | "low" | "medium" | "high"; None omits the parameter for servers that reject it.
     reasoning_effort: str | None = "none"
     # Ollama's context window. None ("auto", the default): Aura reads the window Ollama allocated
@@ -69,8 +69,13 @@ class Settings:
     model_keep_alive: str = "10m"
     # The most one model call may generate. Without a cap, a model stuck in a loop never stops:
     # Ollama shifts its context and keeps going (seen in a live test: one call ran 23 minutes).
-    # Half the window leaves room for the longest memory summary.
-    max_reply_tokens: int = 8192
+    # None ("auto", the default): a local model's reply may be a quarter of its window, since
+    # models and runtimes differ too much for one number. A number is a cap (and a cloud model's
+    # reply length); a local reply is never more than half the window.
+    max_reply_tokens: int | None = None
+    # The last check before each local model call: the request and a reply must fit the window
+    # (middleware.RequestFit). Off only for tests that size a conversation against a tiny window.
+    fit_requests: bool = True
     # Creative Process path planning is on by default; T8 will expose the app toggle.
     creative_process: bool = True
 
@@ -115,12 +120,13 @@ class Settings:
             huggingface_dir=Path(env("AURA_HUGGINGFACE_DIR", os.environ.get("HF_HOME") or str(d.huggingface_dir))).expanduser(),
             omlx_memory_guard=env("AURA_OMLX_MEMORY_GUARD", d.omlx_memory_guard).strip().lower() or d.omlx_memory_guard,
             omlx_context_tokens=int(env("AURA_OMLX_CONTEXT_TOKENS", d.omlx_context_tokens)),
-            omlx_max_reply_tokens=int(env("AURA_OMLX_MAX_REPLY_TOKENS", d.omlx_max_reply_tokens)),
+            omlx_max_reply_tokens=_auto_or_int(env("AURA_OMLX_MAX_REPLY_TOKENS", "auto")),
             reasoning_effort=env("AURA_REASONING_EFFORT", d.reasoning_effort) or None,
             context_tokens=_auto_or_int(env("AURA_CONTEXT_TOKENS", "auto")),
             llamacpp_context_tokens=int(env("AURA_LLAMACPP_CONTEXT_TOKENS", d.llamacpp_context_tokens)),
             model_keep_alive=env("AURA_MODEL_KEEP_ALIVE", d.model_keep_alive),
-            max_reply_tokens=int(env("AURA_MAX_REPLY_TOKENS", d.max_reply_tokens)),
+            max_reply_tokens=_auto_or_int(env("AURA_MAX_REPLY_TOKENS", "auto")),
+            fit_requests=env("AURA_FIT_REQUESTS", "on").strip().lower() not in {"0", "false", "no", "off"},
             creative_process=env("AURA_CREATIVE_PROCESS", str(d.creative_process)).strip().lower()
             not in {"0", "false", "no", "off"},
             vault_dir=Path(env("AURA_VAULT_DIR", str(d.vault_dir))).expanduser(),

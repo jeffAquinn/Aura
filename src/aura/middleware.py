@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import json
+import logging
+import math
 import threading
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, AgentState, ToolCallRequest, hook_config
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.messages.utils import count_tokens_approximately
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.runtime import Runtime
 
 from aura.events import emit
@@ -500,3 +504,149 @@ class ToolStatusMiddleware(AgentMiddleware):
                     self.audit.record("recursion_halted", tool=stopped.tool, command=stopped.command,
                                       result=stopped.result, attempts=list(stopped.attempts))
         return result
+
+
+# ── fitting a request to the window (context-budgeting-design.md, C2) ───────────────────────────
+#
+# Nothing here is a fixed size: the smallest reply, the reply reserve and how much of a tool result
+# survives all follow the window in use, because local models and their runtimes differ (B10).
+
+log = logging.getLogger(__name__)
+
+CUT_TO_FIT = ("\n… [cut by Aura to fit this model's context: {omitted} more characters of this result were "
+              "left out of this request. Ask for a narrower result if you need them.]")
+UNREPORTED_MARGIN = 1.15  # padding on the local estimate until the server has reported a real count
+MAX_MARGIN = 2.0
+MIN_REPLY_SHARE = 16  # a reply always gets at least 1/16 of the window
+KEPT_RESULT_SHARE = 32  # a cut tool result keeps at least 1/32 of the window (in tokens)
+CHARS_PER_TOKEN = 4  # LangChain's approximate count; the margin corrects it against the server's
+
+
+@dataclass(frozen=True)
+class FitDecision:
+    """What one request was sized to. Sizes only: never a message's text (B8)."""
+
+    window: int
+    prompt: int  # estimated tokens of the request as sent, margin included
+    reply: int  # the reply cap sent with it
+    cut: int = 0  # tool results shortened in the request
+    refused: bool = False
+
+
+def _schema(tool: Any) -> Any:
+    if isinstance(tool, dict):
+        return tool
+    try:
+        return convert_to_openai_tool(tool)
+    except Exception:  # noqa: BLE001 — an unusual tool object still counts for something
+        return {"name": getattr(tool, "name", ""), "description": getattr(tool, "description", "")}
+
+
+def request_tokens(system: Any, tools: Sequence[Any], messages: Sequence[BaseMessage]) -> int:
+    """An estimate of everything a request carries: the system prompt, the tool schemas and the
+    messages. The server's own count, when it reports one, corrects it (RequestFit's margin)."""
+    parts = [*([system] if system is not None else []), *messages]
+    schemas = sum(len(json.dumps(_schema(tool), default=str)) for tool in tools)
+    return count_tokens_approximately(parts) + schemas // CHARS_PER_TOKEN
+
+
+def fit_request(system: Any, tools: Sequence[Any], messages: Sequence[BaseMessage], window: int, reply_cap: int,
+                ratio: float = UNREPORTED_MARGIN) -> tuple[list[BaseMessage], FitDecision]:
+    """The messages to send, and what they were sized to. If the request and the smallest reply
+    don't fit `window`, the largest tool results are shortened in the copy sent (the conversation
+    keeps them whole). If it still doesn't fit, the decision is `refused` and nothing was changed."""
+    floor = max(1, window // MIN_REPLY_SHARE)
+    keep_chars = max(200, window // KEPT_RESULT_SHARE * CHARS_PER_TOKEN)
+
+    def need(candidate: Sequence[BaseMessage]) -> int:
+        return math.ceil(request_tokens(system, tools, candidate) * ratio)
+
+    fitted, prompt, cut = list(messages), need(messages), 0
+    if prompt + floor > window:
+        largest = sorted((i for i, m in enumerate(fitted) if isinstance(m, ToolMessage) and len(m.text) > keep_chars),
+                         key=lambda i: len(fitted[i].text), reverse=True)
+        for index in largest:
+            text = fitted[index].text
+            excess = math.ceil((prompt + floor - window) * CHARS_PER_TOKEN / ratio) + len(CUT_TO_FIT) + 64
+            kept = max(keep_chars, len(text) - excess)
+            fitted[index] = fitted[index].model_copy(
+                update={"content": text[:kept] + CUT_TO_FIT.format(omitted=len(text) - kept)})
+            cut, prompt = cut + 1, need(fitted)
+            if prompt + floor <= window:
+                break
+    if prompt + floor > window:
+        return list(messages), FitDecision(window, need(messages), 0, 0, True)
+    return fitted, FitDecision(window, prompt, max(floor, min(int(reply_cap), window - prompt)), cut)
+
+
+def reply_settings(model: Any, current: dict[str, Any], cap: int) -> dict[str, Any]:
+    """The request's model settings with the reply capped at `cap`. A local server takes the cap in
+    the request body, beside the model's own body fields (sampling values), which must survive: a
+    bare extra_body would replace them. Never above a cap already set."""
+    body = getattr(model, "extra_body", None)
+    if isinstance(body, dict) or "extra_body" in current:
+        merged = {**(body or {}), **(current.get("extra_body") or {})}
+        merged["max_tokens"] = min(int(cap), int(merged.get("max_tokens") or cap))
+        return {**current, "extra_body": merged}
+    return {**current, "max_tokens": min(int(cap), int(current.get("max_tokens") or cap))}
+
+
+class RequestFit(AgentMiddleware):
+    """The last check before a model call: the request must fit the window with room for a reply.
+
+    Innermost of the model-call wrappers, so it sees the system prompt and the tool schemas as
+    sent. `window`: the budget in use (None for a cloud model, which owns its window: nothing is
+    checked). `reply_cap`: the most a reply may be. `on_decision`: told each decision (sizes only).
+    """
+
+    KEPT = 50  # decisions kept, for the measurements (C6) and tests
+
+    def __init__(self, window: Callable[[], int | None], reply_cap: Callable[[], int], describe: Callable[[], str],
+                 audit: Any = None, on_decision: Callable[[FitDecision], None] | None = None) -> None:
+        super().__init__()
+        self._window, self._reply_cap, self._describe = window, reply_cap, describe
+        self.audit, self.on_decision = audit, on_decision
+        self.ratio = UNREPORTED_MARGIN
+        self.decisions: list[FitDecision] = []
+
+    def _record(self, event: str, decision: FitDecision) -> None:
+        if self.audit is None:
+            return
+        try:
+            self.audit.record(event, window=decision.window, prompt_tokens=decision.prompt,
+                              reply_tokens=decision.reply, results_cut=decision.cut)
+        except Exception:
+            log.warning("couldn't record %s", event, exc_info=True)
+
+    def wrap_model_call(self, request: Any, handler: Callable) -> Any:
+        window = self._window()
+        if window is None:
+            return handler(request)
+        raw = request_tokens(request.system_message, request.tools, request.messages)
+        messages, decision = fit_request(request.system_message, request.tools, request.messages,
+                                         int(window), self._reply_cap(), self.ratio)
+        self.decisions = [*self.decisions, decision][-self.KEPT:]
+        if self.on_decision is not None:
+            self.on_decision(decision)
+        if decision.refused:
+            self._record("context_request_refused", decision)
+            return AIMessage(
+                f"This is too large for {self._describe()} to answer here: the conversation and Aura's own "
+                f"instructions need about {decision.prompt:,} tokens, and the model's context holds {decision.window:,}. "
+                "Nothing was sent. Start a new chat, ask for less at once, or choose a model with a larger context.")
+        if decision.cut:
+            self._record("context_request_cut", decision)
+        response = handler(request.override(
+            messages=messages, model_settings=reply_settings(request.model, request.model_settings, decision.reply)))
+        self._learn(response, raw, decision.cut)
+        return response
+
+    def _learn(self, response: Any, raw: int, cut: int) -> None:
+        """Correct the margin with the server's own count of the request just sent."""
+        if cut or raw <= 0:  # a cut request's raw estimate isn't what was sent
+            return
+        replies = getattr(response, "result", None) or [response]
+        reported = next((u.get("input_tokens") for m in replies
+                         if (u := getattr(m, "usage_metadata", None)) and u.get("input_tokens")), None)
+        if isinstance(reported, int) and reported > 0:
+            self.ratio = min(MAX_MARGIN, max(1.0, reported / raw * 1.03))

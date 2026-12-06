@@ -370,9 +370,11 @@ def test_filesystem_review_budget_accounts_for_large_evidence_results():
 def test_every_model_call_has_a_length_cap():
     from aura.brain import build_model
 
-    assert build_model(Settings(context_tokens=16384)).extra_body["max_tokens"] == 8192  # a looping model stops, not runs forever
-    # With nothing known about the window, the reply is half the conservative fallback.
-    assert build_model(Settings()).extra_body["max_tokens"] == 4096
+    # A looping model stops, not runs forever. With no number set, the reply follows the window: a
+    # quarter of it (of the fallback, when nothing is known about the window).
+    assert build_model(Settings(context_tokens=16384)).extra_body["max_tokens"] == 4096
+    assert build_model(Settings()).extra_body["max_tokens"] == 2048
+    assert build_model(Settings(context_tokens=16384, max_reply_tokens=8192)).extra_body["max_tokens"] == 8192
     assert build_model(Settings(max_reply_tokens=2048)).extra_body["max_tokens"] == 2048
 
 
@@ -428,7 +430,7 @@ def test_the_length_cap_reaches_a_local_server_in_a_field_it_enforces(tmp_path):
     for choice in (ModelChoice("ollama", "gemma4:26b"), ModelChoice("llamacpp", "bonsai")):
         payload = build_model(settings, choice)._get_request_payload([HumanMessage("hi")])
         body = {**payload, **payload.get("extra_body", {})}
-        expected = 4096 if choice.provider == "llamacpp" else 8192
+        expected = 4096  # Bonsai's recommended reply; a quarter of Ollama's 16,384 window
         assert body.get("max_tokens") == expected and "max_completion_tokens" not in body, (choice, payload)
 
 

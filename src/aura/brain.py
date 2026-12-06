@@ -73,9 +73,11 @@ from aura.middleware import (
     ProviderThinkingSanitizer,
     RecursionCircuitBreaker,
     RecursionMiddleware,
+    RequestFit,
     ToolStatusMiddleware,
     filesystem_call_limit,
     filesystem_evidence_limit,
+    reply_settings,
 )
 from aura.persona import MEMORY_PROMPT, system_prompt
 from aura import path_planner
@@ -247,7 +249,10 @@ class OmlxReplyBudgetMiddleware(AgentMiddleware):
     def wrap_model_call(self, request: Any, handler: Callable) -> Any:
         cap = self._cap()
         if cap is not None and cap > 0:
-            request = request.override(model=request.model.bind(extra_body={"max_tokens": int(cap)}))
+            # Through the request's model settings, merged with the model's own body fields: a
+            # bare extra_body bound to the model replaced its sampling values and was lost when
+            # the tools were bound.
+            request = request.override(model_settings=reply_settings(request.model, request.model_settings, int(cap)))
         return handler(request)
 
 # Layer 1, the Soul: Aura's constitutional directive (Gemma's mandate, verbatim). It is the very
@@ -654,7 +659,8 @@ class Aura:
         self._omlx_reply_cap: int | None = None  # warning-state cap, scoped to the active turn
         self._windows: dict[str, tuple[float, int | None]] = {}  # Ollama's window per model, briefly kept
         self.context_source = "cap"  # where the last budget worked out came from (context_capacity.py)
-        self._budget = self._context_budget(self.active_model)
+        self._budget_source = "cap"  # the same, for the budget in use
+        self._budget = self._resolve_budget(self.active_model)
         self.fit = FitRecord(f"{self.active_model.provider}:{self.active_model.model}", self._budget)
         # Model advice (docs/model-advice.md): set by the server, which knows the installed models.
         self.advisor: Callable[[TaskNeed], Advice | None] | None = None
@@ -794,6 +800,14 @@ class Aura:
         self.reply_to: dict[str, Any] | None = None
         self.recovery_note: str | None = None  # what a restart left unfinished (shown once by the app)
 
+        # The last check before each model call (C2): the request and a reply must fit the window.
+        self.request_fit = RequestFit(
+            window=self._fit_window,
+            reply_cap=lambda: reply_tokens(self.settings, self.active_model,
+                                           ModelSettingsStore(self.settings).get(self.active_model), self._budget),
+            describe=lambda: f"{self.active_model.model} ({self.active_model.provider})",
+            audit=self.toolbox.audit)
+
         def build(tools: list) -> Any:
             # The memory budget follows the model answering: Aura sets llama-server's window itself
             # (32k), while Ollama's is Ollama's own setting (Aura's default 16k). Rebuilt on a switch.
@@ -836,6 +850,8 @@ class Aura:
                     self._selection,
                     RecursionMiddleware(),
                     HumanInTheLoopMiddleware(interrupt_on=interrupt_on),
+                    # Innermost of the model-call wrappers: it sizes the request as sent (C2).
+                    *([self.request_fit] if self.settings.fit_requests else []),
                     # Innermost: only calls that run. A private read taints the running plan (R2, T8).
                     PlanStepMiddleware(self._plan_steps.started, frozenset(PRIVATE_READS),
                                        self._private_read),
@@ -942,7 +958,7 @@ class Aura:
             # Test and embedding callers deliberately supplied a model object. Do not replace it
             # with a network model behind their back; retain the visible choice for the prompt.
             self.active_model = choice
-            self._budget = self._context_budget(choice)
+            self._budget = self._resolve_budget(choice)
             self._new_fit()
             self.reload_tools()
             return
@@ -954,7 +970,7 @@ class Aura:
     def refresh_model(self) -> None:
         """The active model's settings changed: rebuild it (and the agent around it) between turns."""
         if self._injected_model:
-            self._budget = self._context_budget(self.active_model)
+            self._budget = self._resolve_budget(self.active_model)
         else:
             self._build_llm(self.active_model)
         self._new_fit()
@@ -1052,8 +1068,27 @@ class Aura:
     def _build_llm(self, choice: ModelChoice) -> None:
         """The model's client, with its settings and memory budget (worked out once, here)."""
         key = self.toolbox.secrets.get("anthropic_api_key") if choice.provider == "anthropic" else None
-        self._budget = self._context_budget(choice)
+        self._budget = self._resolve_budget(choice)
         self.llm = build_model(self.settings, choice, key, context=self._budget)
+
+    def _resolve_budget(self, choice: ModelChoice) -> int | None:
+        """The budget for the model about to answer, with where it came from kept beside it."""
+        budget = self._context_budget(choice)
+        self._budget_source = self.context_source
+        return budget
+
+    def _fit_window(self) -> int | None:
+        """The window the request check (C2) holds a request to: the budget in use, when it is known.
+        A fallback is a guess, and Aura's own prompt can be larger than it, so a guess never refuses or
+        cuts a request: the runtime is asked again (Ollama reports its window once the first request
+        has loaded the model), and until it answers nothing is checked. None: no check."""
+        if self._budget is None or getattr(self, "_budget_source", "") != "fallback":
+            return self._budget
+        if self.active_model.provider != "ollama" or self._injected_model:
+            return None
+        self._windows.pop(self.active_model.model, None)
+        known = self._context_budget(self.active_model)  # the next turn's start check rebuilds the model with it
+        return known if self.context_source != "fallback" else None
 
     def _context_budget(self, choice: ModelChoice) -> int | None:
         """Return Aura's local context budget; cloud providers own their context window.

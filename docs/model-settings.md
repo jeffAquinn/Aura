@@ -45,7 +45,7 @@ The Anthropic column follows the `claude-api` reference. Fable 5.x, Opus 5.5, 5,
   - repeat_penalty 0.5 to 2
   - context budget at least 4,096
   - reply length 1,024 to 32,768 tokens, and for a local model at most half its context budget (a longer value is capped at that, with the same warning as the context check)
-- **No setting means the defaults:** the model's recommended values if it has any (§5, §5a); otherwise the global `reasoning_effort=none`, an automatic context budget (§4a), `AURA_MAX_REPLY_TOKENS` (8,192), and no sampling values sent.
+- **No setting means the defaults:** the model's recommended values if it has any (§5, §5a); otherwise the global `reasoning_effort=none`, an automatic context budget (§4a), an automatic reply length (§4b), and no sampling values sent.
 - **Reply length is an override:** a model's `max_reply_tokens` replaces the global `AURA_MAX_REPLY_TOKENS` for that model only. `build_model` applies it, as it applies the global value today; nothing else in a turn changes.
 - **HOL:** a HOL session's own effort choice still wins over the model's setting.
 - **Context check:** Aura's context budget is a compaction limit. The server's context window is what Ollama or llama-server allocates, which Aura can't set. If the budget is larger than the window, Settings warns, and Aura uses the smaller of the two, so the server never drops or refuses part of a conversation.
@@ -63,6 +63,18 @@ The Anthropic column follows the `claude-api` reference. Fable 5.x, Opus 5.5, 5,
 - The budget is worked out again when the model changes and at the start of each turn, so it follows a reload with another window.
 - Model settings shows the budget in effect for the answering model and where it came from: the server's window, the remembered one, your limit, or the fallback.
 - llama.cpp and oMLX keep their own defaults (32,768 and the per-family values in §5a and §5b). MLX-LM, which reports no window, uses the configured number or the fallback.
+
+## 4b. Reply length and the request check (2026-12-06)
+
+Nothing about a local model's sizes is fixed, because models and runtimes differ too much for one number.
+
+- **Reply length.** `AURA_MAX_REPLY_TOKENS` defaults to `auto`: a local model's reply may be a quarter of its window. A number, or a model's saved reply length, is a cap, and a local reply is never more than half the window. A cloud model's default stays 8,192.
+- **The request check.** Before each local model call, Aura sizes the request: its own prompt, the tool schemas, the messages, and room for a reply of at least 1/16 of the window. The estimate is padded by 15% until the server reports a real count, and corrected from then on.
+  - If it doesn't fit, the largest tool results are shortened in the copy that is sent, each with a marker that says how much was left out. The conversation keeps them whole.
+  - If it still doesn't fit, the model isn't called. Aura says so, with the two sizes, and records `context_request_refused`.
+  - A window Aura only guessed (the fallback) never cuts or refuses anything. Aura asks the runtime again, and checks from the moment it answers.
+- Entries for the Observer (`context_request_cut`, `context_request_refused`) hold sizes only, never text.
+- `AURA_FIT_REQUESTS=off` turns the check off.
 
 ## 5. Bonsai
 
