@@ -116,6 +116,23 @@ public struct ActivePlan: Codable, Sendable, Equatable {
         self.steps = steps
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, goal, done, total, criteriaPassed, criteriaTotal, steps
+    }
+
+    /// Criteria counts were added after the running-plan payload existed. Older Aura servers do
+    /// not send them, so keep those snapshots readable and represent the missing counts as zero.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        goal = try container.decode(String.self, forKey: .goal)
+        done = try container.decode(Int.self, forKey: .done)
+        total = try container.decode(Int.self, forKey: .total)
+        criteriaPassed = try container.decodeIfPresent(Int.self, forKey: .criteriaPassed) ?? 0
+        criteriaTotal = try container.decodeIfPresent(Int.self, forKey: .criteriaTotal) ?? 0
+        steps = try container.decode([Step].self, forKey: .steps)
+    }
+
     /// The step being worked on or waiting: the first that isn't finished.
     public var current: Step? { steps.first { ["running", "waiting", "pending"].contains($0.status) } }
 }
