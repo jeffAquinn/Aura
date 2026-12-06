@@ -136,3 +136,194 @@ def test_model_settings_show_the_budget_worked_out_and_where_it_came_from(settin
     assert shown() == {"value": 16384, "source": "saved"}  # the user's own number, under the window
     monkeypatch.setattr(brain_module, "ollama_window", lambda _s, model: 8192)
     assert shown() == {"value": 8192, "source": "runtime"}  # the allocation is smaller than the saved budget
+
+
+# ── oMLX (C8): the window and what fits in memory are worked out per model ──────────────────────
+
+GiB = 1024 ** 3
+QWEN14 = {"num_hidden_layers": 48, "num_key_value_heads": 8, "num_attention_heads": 40, "hidden_size": 5120}
+GEMMA = {"model_type": "gemma4_unified", "text_config": {"num_hidden_layers": 48, "num_key_value_heads": 8, "head_dim": 256}}
+
+
+def test_omlx_kv_memory_per_token_comes_from_the_models_own_shape():
+    from aura.context_capacity import kv_bytes_per_token
+
+    assert kv_bytes_per_token(QWEN14, None) == 2 * 48 * 8 * 128 * 2  # keys and values, fp16
+    assert kv_bytes_per_token(QWEN14, 8.0) == 2 * 48 * 8 * 128  # an 8-bit KV cache halves it
+    assert kv_bytes_per_token(GEMMA, None) == 2 * 48 * 8 * 256 * 2  # a nested text_config, with head_dim
+    assert kv_bytes_per_token({"model_type": "whisper"}, None) is None  # no shape: no estimate
+
+
+def test_omlx_tokens_that_fit_in_memory_leave_headroom():
+    from aura.context_capacity import memory_tokens
+
+    assert memory_tokens(ceiling=16 * GiB, used=8 * GiB, per_token=128 * 1024) == int(8 * GiB * 0.8) // (128 * 1024)
+    assert memory_tokens(ceiling=8 * GiB, used=9 * GiB, per_token=128 * 1024) == 0
+
+
+class FakeOmlx:
+    def __init__(self, windows=None, fits=None):
+        self._windows, self._fits = windows or {}, fits or {}
+
+    def windows(self):
+        return self._windows
+
+    def memory_window(self, model):
+        return self._fits.get(model)
+
+
+def omlx_aura(settings, monkeypatch, omlx, **overrides):
+    from types import SimpleNamespace
+
+    aura, _ = make_aura(dataclasses.replace(settings, omlx_context_tokens=None, **overrides))
+    aura._injected_model = False
+    aura.toolbox.local_server = SimpleNamespace(omlx=omlx)
+    return aura
+
+
+def test_omlx_an_unknown_model_gets_the_smaller_of_its_own_maximum_and_what_memory_holds(settings, monkeypatch):
+    model = ModelChoice("omlx", "gpt-oss-20b-MXFP4-Q8")
+    aura = omlx_aura(settings, monkeypatch, FakeOmlx({model.model: 131072}, {model.model: 50_000}))
+    assert aura._context_budget(model) == 50_000 and aura.context_source == "runtime"
+    roomy = omlx_aura(settings, monkeypatch, FakeOmlx({model.model: 131072}, {model.model: 400_000}))
+    assert roomy._context_budget(model) == 131072
+
+
+def test_omlx_a_measured_value_is_a_cap_under_the_models_own_maximum(settings, monkeypatch):
+    gemma = ModelChoice("omlx", "gemma-4-12B-it-4bit")  # measured on this Mac: 65,536
+    aura = omlx_aura(settings, monkeypatch, FakeOmlx({gemma.model: 262144}, {gemma.model: 20_000}))
+    assert aura._context_budget(gemma) == 65536  # the measurement beats the estimate
+    coder = ModelChoice("omlx", "Qwen2.5-Coder-14B-Instruct-4bit")  # recommended 65,536; the model takes 32,768
+    aura = omlx_aura(settings, monkeypatch, FakeOmlx({coder.model: 32768}, {coder.model: 90_000}))
+    assert aura._context_budget(coder) == 32768 and aura.context_source == "runtime"
+
+
+def test_omlx_before_the_server_runs_memory_alone_decides_and_the_result_is_remembered(settings, monkeypatch):
+    model = ModelChoice("omlx", "some-new-model")
+    aura = omlx_aura(settings, monkeypatch, FakeOmlx({}, {model.model: 41_000}))
+    assert aura._context_budget(model) == 41_000
+    later = omlx_aura(settings, monkeypatch, FakeOmlx())  # nothing can be read now
+    assert later._context_budget(model) == 41_000 and later.context_source == "profile"
+    other = ModelChoice("omlx", "never-seen")
+    assert later._context_budget(other) == FALLBACK_TOKENS and later.context_source == "fallback"
+
+
+def test_omlx_a_configured_number_is_still_a_cap(settings, monkeypatch):
+    model = ModelChoice("omlx", "gpt-oss-20b-MXFP4-Q8")
+    aura = omlx_aura(settings, monkeypatch, FakeOmlx({model.model: 131072}, {model.model: 90_000}))
+    aura.settings = dataclasses.replace(aura.settings, omlx_context_tokens=32768)
+    assert aura._context_budget(model) == 32768 and aura.context_source == "cap"
+
+
+def test_omlx_reports_each_models_own_maximum(settings, monkeypatch):
+    import httpx
+
+    from aura.omlx_server import OmlxServer
+
+    server = OmlxServer(settings)
+    payload = {"data": [{"id": "a", "max_model_len": 65536}, {"id": "b"}, {"id": "c", "max_model_len": "x"}]}
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: httpx.Response(200, json=payload))
+    assert server.windows() == {"a": 65536}
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: (_ for _ in ()).throw(httpx.ConnectError("down")))
+    assert server.windows() == {}
+
+
+def test_omlx_memory_window_reads_the_model_folder_and_this_macs_memory(settings, monkeypatch, tmp_path):
+    import json
+
+    from aura import omlx_server
+    from aura.omlx_server import OmlxServer
+
+    server = OmlxServer(settings)
+    folder = server.models_dir / "Qwen2.5-Coder-14B-Instruct-4bit"
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text(json.dumps(QWEN14))
+    (folder / "model.safetensors").write_bytes(b"x" * 1024)
+    settings_file = server.models_dir.parent / "model_settings.json"
+    settings_file.write_text(json.dumps({"models": {folder.name: {"turboquant_kv_enabled": True, "turboquant_kv_bits": 8.0}}}))
+    monkeypatch.setattr(server, "_memory_ceiling", lambda: None)  # oMLX isn't running
+    monkeypatch.setattr(omlx_server, "physical_memory_gb", lambda: 24.0)
+    per_token = 2 * 48 * 8 * 128  # 8-bit KV
+    assert server.memory_window(folder.name) == int((20 * GiB - 1024) * 0.8) // per_token
+    monkeypatch.setattr(server, "_memory_ceiling", lambda: 12 * GiB)  # oMLX's own ceiling, when it says
+    assert server.memory_window(folder.name) == int((12 * GiB - 1024) * 0.8) // per_token
+    assert server.memory_window("not-installed") is None
+
+
+# ── llama.cpp (C8): Aura sets llama-server's window, so it works the window out from the GGUF ──
+
+def write_gguf(path, arch="qwen35", **fields):
+    """A GGUF header with the given metadata (and a string array before it, as a tokenizer has)."""
+    import struct
+
+    def text(value):
+        raw = value.encode()
+        return struct.pack("<Q", len(raw)) + raw
+
+    items = [text("general.architecture") + struct.pack("<I", 8) + text(arch),
+             text("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, 3) + text("a") + text("b") + text("c")]
+    items += [text(f"{arch}.{name}") + struct.pack("<II", 4, value) for name, value in fields.items()]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, len(items)) + b"".join(items) + b"\0" * 4096)
+
+
+SHAPE = {"context_length": 262144, "block_count": 64, "embedding_length": 5120,
+         "attention.head_count": 24, "attention.head_count_kv": 4, "attention.key_length": 256}
+
+
+def test_llamacpp_gguf_metadata_is_read_without_the_gguf_package(tmp_path):
+    from aura.context_capacity import gguf_shape
+
+    write_gguf(tmp_path / "m.gguf", **SHAPE)
+    assert gguf_shape(tmp_path / "m.gguf") == {
+        "context_length": 262144, "num_hidden_layers": 64, "hidden_size": 5120, "num_attention_heads": 24,
+        "num_key_value_heads": 4, "head_dim": 256}
+    (tmp_path / "bad.gguf").write_bytes(b"not a gguf file")
+    assert gguf_shape(tmp_path / "bad.gguf") == {} and gguf_shape(tmp_path / "missing.gguf") == {}
+
+
+def llama(settings, monkeypatch, installed_gb=24.0, **overrides):
+    from aura import llama_server
+
+    s = dataclasses.replace(settings, llamacpp_context_tokens=None, **overrides)
+    monkeypatch.setattr(llama_server, "physical_memory_gb", lambda: installed_gb)
+    return s, llama_server
+
+
+def test_llamacpp_an_unknown_model_gets_what_its_shape_and_this_macs_memory_allow(settings, monkeypatch):
+    s, llama_server = llama(settings, monkeypatch)
+    write_gguf(s.llamacpp_models_dir / "new-model.gguf", **SHAPE)
+    per_token = 2 * 64 * 4 * 256  # Aura starts llama-server with a q8_0 KV cache: one byte a value
+    size = (s.llamacpp_models_dir / "new-model.gguf").stat().st_size
+    assert llama_server.llama_window(s, "new-model") == int((20 * GiB - size) * 0.8) // per_token
+    small = dict(SHAPE, context_length=8192)
+    write_gguf(s.llamacpp_models_dir / "short.gguf", **small)
+    assert llama_server.llama_window(s, "short") == 8192  # never past the model's trained length
+    # The server is started with the same window Aura budgets for.
+    argv = llama_server.LlamaServer(s).argv(s.llamacpp_models_dir / "short.gguf", "short")
+    assert argv[argv.index("-c") + 1] == "8192"
+
+
+def test_llamacpp_a_measured_or_configured_number_is_used_as_it_is(settings, monkeypatch):
+    s, llama_server = llama(settings, monkeypatch)
+    write_gguf(s.llamacpp_models_dir / "Ternary-Bonsai-2.5-27B-Q2_0.gguf", **SHAPE)
+    assert llama_server.llama_window(s, "Ternary-Bonsai-2.5-27B-Q2_0") == 32768  # Bonsai's measured value
+    write_gguf(s.llamacpp_models_dir / "other.gguf", **SHAPE)
+    capped = dataclasses.replace(s, llamacpp_context_tokens=16384)
+    assert llama_server.llama_window(capped, "other") == 16384
+
+
+def test_llamacpp_an_unreadable_model_still_gets_a_window_from_memory(settings, monkeypatch):
+    s, llama_server = llama(settings, monkeypatch)
+    path = s.llamacpp_models_dir / "odd.gguf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * 2048)
+    assert llama_server.llama_window(s, "odd") == int((20 * GiB - 2048) * 0.8) // (128 * 1024)
+
+
+def test_llamacpp_the_brain_budgets_for_the_window_the_server_gets(settings, monkeypatch):
+    s, _ = llama(settings, monkeypatch)
+    write_gguf(s.llamacpp_models_dir / "short.gguf", **dict(SHAPE, context_length=8192))
+    aura, _ = make_aura(s)
+    aura._injected_model = False
+    assert aura._context_budget(ModelChoice("llamacpp", "short")) == 8192 and aura.context_source == "runtime"

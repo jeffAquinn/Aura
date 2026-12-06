@@ -52,7 +52,7 @@ from aura.citations import verify_citations, warning as citation_warning
 from aura.agents import AgentError
 from aura.chats import ChatArchive
 from aura.lifecycle import Lifecycle, Turn
-from aura.llama_server import LlamaServer, LocalModelError, gguf_models, keep_alive_seconds, llamacpp_models
+from aura.llama_server import LlamaServer, LocalModelError, gguf_models, keep_alive_seconds, llama_window, llamacpp_models
 from aura.local_server import LocalModelServer
 from aura.mlx_server import MlxServerError, mlx_models
 from aura.omlx_memory import server_refusal_message
@@ -1348,7 +1348,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                  if aura.toolbox.secrets.get("anthropic_api_key") is not None else [])
         found = ma.options(aura.active_model, aura._budget, sizes, ms.ollama_loaded(settings) or [],
                            {name: w for name in sizes if (w := ms.ollama_max_window(settings, name))},
-                           ggufs, settings.llamacpp_context_tokens, efforts, cloud)
+                           ggufs, max((llama_window(settings, name) for name in ggufs), default=0), efforts, cloud)
         current = next((o for o in found if o.choice == aura.active_model), None)  # options() keeps its name
         if current is None:  # a cloud model in use: advice is about local bottlenecks
             return None

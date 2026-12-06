@@ -44,7 +44,7 @@ from langgraph.types import Command, Interrupt
 from aura.corrections import section as correction_section
 from aura.config import Settings
 from aura.model_routing import LOCAL_PROVIDERS, ModelChoice, llamacpp_root, mlx_root, omlx_root
-from aura.llama_server import API_KEY as LLAMA_API_KEY, LocalModelError
+from aura.llama_server import API_KEY as LLAMA_API_KEY, LocalModelError, llama_window
 from aura.model_advice import ESTIMATED_OVERHEAD, Advice, FitRecord, TaskNeed, TaskOverride
 from aura.model_advice import payload as advice_payload
 from aura.model_settings import (
@@ -58,7 +58,7 @@ from aura.model_settings import (
     request_options,
     set_task_settings,
 )
-from aura.context_capacity import ContextProfiles
+from aura.context_capacity import FALLBACK_TOKENS, ContextProfiles
 from aura.context_capacity import resolve as resolve_context
 from aura.model_settings import budget as model_budget
 from aura.model_settings import validate as validate_settings
@@ -659,6 +659,7 @@ class Aura:
         self._omlx_reply_cap: int | None = None  # warning-state cap, scoped to the active turn
         self._windows: dict[str, tuple[float, int | None]] = {}  # Ollama's window per model, briefly kept
         self.context_source = "cap"  # where the last budget worked out came from (context_capacity.py)
+        self._omlx_seen: dict[str, tuple[float, int | None, int | None]] = {}  # oMLX's maximum and memory fit, briefly kept
         self._budget_source = "cap"  # the same, for the budget in use
         self._budget = self._resolve_budget(self.active_model)
         self.fit = FitRecord(f"{self.active_model.provider}:{self.active_model.model}", self._budget)
@@ -1101,6 +1102,13 @@ class Aura:
         if choice.provider == "anthropic":
             return None
         values = ModelSettingsStore(self.settings).get(choice)
+        if (choice.provider == "omlx" and not self._injected_model
+                and (local := self.toolbox.local_server) is not None):
+            return self._omlx_budget(choice, values, local.omlx)
+        if choice.provider == "llamacpp" and not self._injected_model:
+            # Aura starts llama-server itself, with this same window (llama_server.llama_window).
+            self.context_source = "cap" if explicit_budget(self.settings, choice, values) else "runtime"
+            return llama_window(self.settings, choice.model)
         # Only Ollama exposes a reliable live window through /api/ps. Aura owns the request budget
         # for MLX/oMLX as well as llama-server; routing those providers through the Ollama probe
         # would silently replace the 24GB oMLX profile with the generic context_tokens default.
@@ -1127,6 +1135,29 @@ class Aura:
             self._capped = (choice.model, reported)
             self.toolbox.audit.record("context_budget_capped", model=choice.model, provider=choice.provider,
                                       budget=cap, window=reported)
+        return tokens
+
+    def _omlx_budget(self, choice: ModelChoice, values: dict[str, Any], omlx: Any) -> int:
+        """An oMLX model's budget, worked out per model (C8): never more than the model's own maximum
+        as oMLX reports it. A value measured for the model (saved, recommended, or configured) is a
+        cap and is trusted over any estimate. Without one, the budget is also held to what fits in
+        memory beside the weights. The result is remembered for when nothing can be read."""
+        seen = self._omlx_seen.get(choice.model)
+        if seen is None or time.monotonic() - seen[0] > 60:
+            seen = (time.monotonic(), omlx.windows().get(choice.model), omlx.memory_window(choice.model))
+            self._omlx_seen[choice.model] = seen
+        _, reported, fits = seen
+        profiles = ContextProfiles(self.settings.data_dir)
+        cap = explicit_budget(self.settings, choice, values)
+        if cap:
+            tokens, self.context_source = resolve_context(cap, reported, None)
+            return tokens
+        known = [n for n in (reported, fits) if n]
+        window = max(min(known), FALLBACK_TOKENS) if known else None
+        if window:
+            profiles.remember(choice.provider, choice.model, "", window)
+        tokens, self.context_source = resolve_context(
+            None, window, None if window else profiles.window(choice.provider, choice.model, ""))
         return tokens
 
     def chat_input_capacity(self) -> dict[str, Any]:

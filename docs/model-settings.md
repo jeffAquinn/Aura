@@ -62,7 +62,9 @@ The Anthropic column follows the `claude-api` reference. Fable 5.x, Opus 5.5, 5,
 - A number in `AURA_CONTEXT_TOKENS`, or a model's saved context budget, is a cap. Aura never uses more than it, and uses less when Ollama allocates less.
 - The budget is worked out again when the model changes and at the start of each turn, so it follows a reload with another window.
 - Model settings shows the budget in effect for the answering model and where it came from: the server's window, the remembered one, your limit, or the fallback.
-- llama.cpp and oMLX keep their own defaults (32,768 and the per-family values in §5a and §5b). MLX-LM, which reports no window, uses the configured number or the fallback.
+- **oMLX** (`AURA_OMLX_CONTEXT_TOKENS`, default `auto`): the budget is never more than the model's own maximum as oMLX reports it (`max_model_len` in `/v1/models`, which also reflects a per-model limit set in oMLX). A value measured for the model (saved in Model settings, or recommended in §5a and §5b) is a cap, and is trusted over any estimate. A model with no such value is also held to what fits in memory beside its weights: the KV-cache memory one token takes is worked out from the model's `config.json` (layers, KV heads, head size, and the KV-cache bits set in oMLX), against oMLX's own memory ceiling. oMLX's guard still decides each request.
+- **llama.cpp** (`AURA_LLAMACPP_CONTEXT_TOKENS`, default `auto`): Aura starts llama-server itself, so it picks the window and budgets for the same number. A measured or saved value is used as it is. Otherwise the window is the model's trained context length from its GGUF header, held to what fits in this Mac's memory beside the file with the q8_0 KV cache.
+- **MLX-LM** reports no window: it uses the configured number or the fallback.
 
 ## 4b. Reply length and the request check (2026-12-06)
 

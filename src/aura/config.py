@@ -52,7 +52,7 @@ class Settings:
     omlx_memory_guard: str = "aggressive"
     # Default oMLX profile for the 24 GiB/20 GiB-wired Mac: use the same 32,768-token context as
     # llama.cpp and bounded 1K replies so KV cache and transient prefill have room to grow.
-    omlx_context_tokens: int = 32768
+    omlx_context_tokens: int | None = None  # None ("auto"): worked out per model (brain._omlx_budget); a number is a cap
     omlx_max_reply_tokens: int | None = None  # None: a share of the window, as for every local model
     # "none" | "low" | "medium" | "high"; None omits the parameter for servers that reject it.
     reasoning_effort: str | None = "none"
@@ -62,8 +62,9 @@ class Settings:
     # messages past its window, so Aura compacts its memory before reaching it.
     context_tokens: int | None = None
     # llama-server's window, which Aura sets itself (-c); Aura's memory budget for llama.cpp models.
-    # 32k: about 4 GB of q8_0 KV cache for a 27B model, which fits beside it in 24 GB.
-    llamacpp_context_tokens: int = 32768
+    # None ("auto"): worked out per model from its GGUF header and this Mac's memory
+    # (llama_server.llama_window). A number is used for every model that has none of its own.
+    llamacpp_context_tokens: int | None = None
     # How long a local model (Ollama's, or llama-server's) stays loaded after a turn. Aura does
     # not preload models simply because its panel is visible.
     model_keep_alive: str = "10m"
@@ -119,11 +120,11 @@ class Settings:
             omlx_cache_max_size=env("AURA_OMLX_CACHE_MAX_SIZE", d.omlx_cache_max_size).strip() or d.omlx_cache_max_size,
             huggingface_dir=Path(env("AURA_HUGGINGFACE_DIR", os.environ.get("HF_HOME") or str(d.huggingface_dir))).expanduser(),
             omlx_memory_guard=env("AURA_OMLX_MEMORY_GUARD", d.omlx_memory_guard).strip().lower() or d.omlx_memory_guard,
-            omlx_context_tokens=int(env("AURA_OMLX_CONTEXT_TOKENS", d.omlx_context_tokens)),
+            omlx_context_tokens=_auto_or_int(env("AURA_OMLX_CONTEXT_TOKENS", "auto")),
             omlx_max_reply_tokens=_auto_or_int(env("AURA_OMLX_MAX_REPLY_TOKENS", "auto")),
             reasoning_effort=env("AURA_REASONING_EFFORT", d.reasoning_effort) or None,
             context_tokens=_auto_or_int(env("AURA_CONTEXT_TOKENS", "auto")),
-            llamacpp_context_tokens=int(env("AURA_LLAMACPP_CONTEXT_TOKENS", d.llamacpp_context_tokens)),
+            llamacpp_context_tokens=_auto_or_int(env("AURA_LLAMACPP_CONTEXT_TOKENS", "auto")),
             model_keep_alive=env("AURA_MODEL_KEEP_ALIVE", d.model_keep_alive),
             max_reply_tokens=_auto_or_int(env("AURA_MAX_REPLY_TOKENS", "auto")),
             fit_requests=env("AURA_FIT_REQUESTS", "on").strip().lower() not in {"0", "false", "no", "off"},

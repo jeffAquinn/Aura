@@ -19,9 +19,17 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from aura.context_capacity import kv_bytes_per_token, memory_tokens
 from aura.llama_server import LocalModelError
 from aura.model_routing import ModelChoice, omlx_root, valid_model_name
-from aura.omlx_memory import MiB, OmlxMemorySnapshot, server_refusal_message
+from aura.omlx_memory import (
+    OS_RESERVE_GB,
+    GiB,
+    MiB,
+    OmlxMemorySnapshot,
+    physical_memory_gb,
+    server_refusal_message,
+)
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +48,7 @@ RESTART_SERVICE = "Restart oMLX (brew services restart omlx) to use it."
 # no chat KV cache (speech, audio, embedding, reranking) have nothing to compress.
 KV8 = {"turboquant_kv_enabled": True, "turboquant_kv_scheme": "affine8", "turboquant_kv_bits": 8.0}
 NO_KV_CACHE = ("glm5_next", "tts", "whisper", "asr", "audio", "speech", "embed", "bert", "rerank")
+FALLBACK_KV_BYTES_PER_TOKEN = 128 * 1024  # a model whose config gives no attention shape (omlx_memory's estimate)
 OMLX_CONTEXT_DEFAULTS = {
     "mellum2.1-12b-a2.5b-thinking-6bit": 131072,
     "qwen2.5-coder-14b-instruct-4bit": 65536,
@@ -168,6 +177,58 @@ class OmlxServer:
             return {str(m.get("id")) for m in response.json().get("data", []) if isinstance(m, dict)}
         except (httpx.HTTPError, ValueError, AttributeError):
             return None
+
+    def windows(self) -> dict[str, int]:
+        """Each model's own largest context, as the running oMLX reports it (`max_model_len`: the
+        model's maximum, or the per-model limit set in oMLX). {} when oMLX can't say."""
+        try:
+            response = httpx.get(f"{self.root}/v1/models", timeout=3)
+            listed = response.json().get("data", []) if response.status_code == 200 else []
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return {}
+        return {str(m["id"]): m["max_model_len"] for m in listed
+                if isinstance(m, dict) and m.get("id") and isinstance(m.get("max_model_len"), int) and m["max_model_len"] > 0}
+
+    def _kv_bits(self, model: str) -> float | None:
+        """The KV-cache quantization oMLX applies to the model (its own per-model settings), if any."""
+        try:
+            entry = json.loads((self.models_dir.parent / "model_settings.json").read_text())["models"][model]
+            return float(entry["turboquant_kv_bits"]) if entry.get("turboquant_kv_enabled") else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def memory_window(self, model: str) -> int | None:
+        """How many tokens of context fit in memory beside the model's weights: worked out from the
+        model's own shape (config.json), its KV-cache setting, its weights' size and oMLX's live
+        memory ceiling (this Mac's installed memory when oMLX isn't running). None when the model
+        isn't installed or its config can't be read. An estimate: oMLX's own guard stays the
+        authority on each request."""
+        folder = self.models_dir / model
+        try:
+            config = json.loads((folder / "config.json").read_text())
+            weights = sum(f.stat().st_size for f in folder.glob("*.safetensors"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(config, dict) or weights <= 0:
+            return None
+        per_token = kv_bytes_per_token(config, self._kv_bits(model)) or FALLBACK_KV_BYTES_PER_TOKEN
+        ceiling = self._memory_ceiling()
+        if ceiling is None:
+            installed = physical_memory_gb()
+            if installed is None:
+                return None
+            ceiling = int((installed - OS_RESERVE_GB) * GiB)
+        return memory_tokens(ceiling, weights, per_token)
+
+    def _memory_ceiling(self) -> int | None:
+        """oMLX's memory ceiling for models, less its prefill margin; reported with or without a
+        model loaded. None when oMLX isn't running or doesn't say."""
+        try:
+            pool = httpx.get(f"{self.root}/health", timeout=1.5).json().get("engine_pool") or {}
+            ceiling = int(pool.get("final_ceiling") or 0)
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            return None
+        return ceiling - PREFILL_SAFETY_MARGIN_BYTES if ceiling > PREFILL_SAFETY_MARGIN_BYTES else None
 
     def loading(self, model: str) -> bool:
         """Starting Aura's own daemon for the model, or loading its weights on a service."""

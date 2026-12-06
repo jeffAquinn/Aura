@@ -60,7 +60,8 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_RECORD", str(record))
     settings = Settings(data_dir=tmp_path / "data", audit_log=tmp_path / "logs" / "actions.jsonl",
                         llamacpp_url=f"http://127.0.0.1:{free_port()}/v1", llamacpp_models_dir=models,
-                        llama_server=str(binary))
+                        llama_server=str(binary),
+                        llamacpp_context_tokens=32768)  # a set window; test_context_capacity.py covers auto
     servers: list[LlamaServer] = []
 
     def make(**changes) -> LlamaServer:

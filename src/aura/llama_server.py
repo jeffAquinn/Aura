@@ -32,7 +32,9 @@ import json
 import httpx
 
 from aura.model_routing import ModelChoice, llamacpp_root, valid_model_name
-from aura.model_settings import ModelSettingsStore, budget
+from aura.context_capacity import FALLBACK_TOKENS, gguf_shape, kv_bytes_per_token, memory_tokens
+from aura.model_settings import ModelSettingsStore, explicit_budget
+from aura.omlx_memory import OS_RESERVE_GB, GiB, physical_memory_gb
 
 if TYPE_CHECKING:
     from aura.config import Settings
@@ -86,6 +88,38 @@ def keep_alive_seconds(value: str | int) -> float | None:
         log.warning("couldn't read AURA_MODEL_KEEP_ALIVE=%r; using %.0f seconds", value, DEFAULT_IDLE)
         return DEFAULT_IDLE
     return sum(float(n) * _UNITS[u] for n, u in parts)
+
+
+Q8_KV_BITS = 8.0  # Aura starts llama-server with a q8_0 KV cache (argv below)
+UNKNOWN_KV_BYTES_PER_TOKEN = 128 * 1024  # a model whose header gives no attention shape
+_WINDOWS: dict[tuple[str, int, int, float], int] = {}  # (path, size, mtime, installed memory) -> the window
+
+
+def llama_window(settings: Settings, model: str) -> int:
+    """The window Aura starts llama-server with for `model`, and budgets for (one number, so the
+    server never drops what Aura sent). A number measured or set for the model (saved, recommended,
+    or AURA_LLAMACPP_CONTEXT_TOKENS) is used as it is. Otherwise it is worked out from the model's
+    own header and this Mac's memory: its trained context length, held to what fits beside the
+    weights (context-budgeting-design.md, B10)."""
+    choice = ModelChoice("llamacpp", model)
+    explicit = explicit_budget(settings, choice, ModelSettingsStore(settings).get(choice))
+    if explicit:
+        return explicit
+    path = gguf_models(settings).get(model)
+    installed = physical_memory_gb()
+    if path is None or installed is None:
+        return FALLBACK_TOKENS
+    try:
+        stat = path.stat()
+    except OSError:
+        return FALLBACK_TOKENS
+    key = (str(path), stat.st_size, stat.st_mtime_ns, installed)
+    if key not in _WINDOWS:
+        shape = gguf_shape(path)
+        per_token = kv_bytes_per_token(shape, Q8_KV_BITS) or UNKNOWN_KV_BYTES_PER_TOKEN
+        fits = memory_tokens(int((installed - OS_RESERVE_GB) * GiB), stat.st_size, per_token)
+        _WINDOWS[key] = max(1, min(fits, shape["context_length"]) if shape.get("context_length") else fits)
+    return _WINDOWS[key]
 
 
 def gguf_models(settings: Settings) -> dict[str, Path]:
@@ -184,9 +218,8 @@ class LlamaServer:
         ]
 
     def window(self, model: str) -> int:
-        """The window to serve `model` with: its own context budget, or the llama.cpp default."""
-        choice = ModelChoice("llamacpp", model)
-        return budget(self.settings, choice, ModelSettingsStore(self.settings).get(choice))
+        """The window to serve `model` with: its own context budget, or one worked out for it."""
+        return llama_window(self.settings, model)
 
     def ensure(self, model: str, cancel: threading.Event | None = None) -> None:
         """Serve `model`, starting (or switching) llama-server if needed; returns once it answers.
