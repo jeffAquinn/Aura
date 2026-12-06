@@ -70,7 +70,7 @@ The Anthropic column follows the `claude-api` reference. Fable 5.x, Opus 5.5, 5,
 
 Nothing about a local model's sizes is fixed, because models and runtimes differ too much for one number.
 
-- **Reply length.** `AURA_MAX_REPLY_TOKENS` defaults to `auto`: a local model's reply may be a quarter of its window. A number, or a model's saved reply length, is a cap, and a local reply is never more than half the window. A cloud model's default stays 8,192.
+- **Reply length.** `AURA_MAX_REPLY_TOKENS` defaults to `auto`: a local model's reply may be a quarter of its window. A number, or a model's saved reply length, is a cap, and a local reply is never more than half the window. It is also held to ten minutes of writing at the model's measured speed (§4e). A cloud model's default stays 8,192.
 - **The request check.** Before each local model call, Aura sizes the request: its own prompt, the tool schemas, the messages, and room for a reply of at least 1/16 of the window. The estimate is padded by 15% until the server reports a real count, and corrected from then on.
   - If it doesn't fit, the largest tool results are shortened in the copy that is sent, each with a marker that says how much was left out. The conversation keeps them whole.
   - If it still doesn't fit, the model isn't called. Aura says so, with the two sizes, and records `context_request_refused`.
@@ -95,6 +95,12 @@ When a conversation outgrows the budget, Aura replaces its oldest messages in th
 - **What it writes.** At most 15% of the window and never more than 2,048 tokens, sent as that call's own reply cap.
 - **If the summary fails** (a model error, a timeout, an empty reply), it runs once more on a shorter prompt and the older half of that stretch. If that fails too, nothing is compacted, `context_summary_failed` is recorded with sizes only, and the request check still fits the call to the window.
 - **Corrections.** The summary keeps a corrected fact with what it replaced, for example "the code is 7320 (corrected from 7319)", and carries that note forward.
+
+## 4e. Measurements, pressure and reply time (2026-12-06)
+
+- **One entry per turn, `context_turn`,** holds what the turn cost in context: the window and where it came from, the number of model calls, the largest prompt, the reply cap, tool results cut, compactions and the summary's size, seconds spent on prompts and in total, and the model's measured speed. Sizes and times only: no entry holds a word of the conversation. `context_budget_changed` records a budget that moved, with both sizes.
+- **Pressure.** A request that had to be cut or refused, or a summary that failed, means the budget was too generous for what is being sent. Compaction starts earlier at once (three quarters of the usual point each time, never under half). It eases one step after ten calls in a row that left a quarter of the window free.
+- **Reply time.** With no reply length set, a reply may be a quarter of the window. Once the model's speed has been measured over three replies, it is also held to what the model writes in ten minutes, so a model that loops stops in bounded time on a large window. A new model starts unmeasured.
 
 ## 5. Bonsai
 

@@ -60,6 +60,7 @@ from aura.model_settings import (
     set_task_settings,
 )
 from aura.context_capacity import MIN_WORKING_WINDOW, ContextProfiles
+from aura.context_meter import ContextMeter
 from aura.context_capacity import resolve as resolve_context
 from aura.model_settings import budget as model_budget
 from aura.model_settings import validate as validate_settings
@@ -177,7 +178,8 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
                  reply_reserve: Callable[[], int] | None = None,
                  fixed_prompt: Callable[[], int | None] | None = None,
                  short_prompt: str = MEMORY_PROMPT_SHORT,
-                 on_failure: Callable[[int], None] | None = None, **kwargs: Any) -> None:
+                 on_failure: Callable[[int], None] | None = None,
+                 pressure: Callable[[], float] | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.budget = budget
         self.on_compact = on_compact  # (room, fixed prompt, summary tokens): for model advice
@@ -186,6 +188,7 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         self.fixed_prompt = fixed_prompt  # the fixed prompt's size as the request check last sized it
         self.short_prompt = short_prompt
         self.on_failure = on_failure  # (tokens that stayed in context): no summary could be made
+        self.pressure = pressure  # the share of the usual compaction point in use (context_meter, B9); None: all of it
         self._warned = False
         # The summarizer's own caps (C4, B5). Its reply cap goes with each call, merged with the
         # model's own request fields, so a summary can't run on to the turn's reply length.
@@ -203,6 +206,8 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         if self.reply_reserve is None:
             return room * self._trigger_tokens() // self.budget, room * self.keep[1] // self.budget
         trigger = max(room // 3, room - int(self.reply_reserve()) - (self.output_cap or 0))
+        if self.pressure is not None:  # requests were cut or refused lately: start earlier
+            trigger = int(trigger * self.pressure())
         return trigger, trigger // 2
 
     def _short_summary(self, messages: list[Any]) -> str:
@@ -917,12 +922,15 @@ class Aura:
         self.recovery_note: str | None = None  # what a restart left unfinished (shown once by the app)
 
         # The last check before each model call (C2): the request and a reply must fit the window.
+        # What each turn cost in context, in sizes and times only (C6); it also steers compaction and
+        # the reply cap (C7). It belongs to the model answering: a switch starts a new one.
+        self.meter = ContextMeter()
         self.request_fit = RequestFit(
             window=self._fit_window,
-            reply_cap=lambda: reply_tokens(self.settings, self.active_model,
-                                           ModelSettingsStore(self.settings).get(self.active_model), self._budget),
+            reply_cap=self._reply_cap,
             describe=lambda: f"{self.active_model.model} ({self.active_model.provider})",
-            audit=self.toolbox.audit)
+            audit=self.toolbox.audit,
+            on_decision=lambda d: self.meter.fitted(d.window, d.prompt, d.reply, d.cut, d.refused))
 
         def build(tools: list) -> Any:
             # The memory budget follows the model answering and its runtime (_context_capacity):
@@ -940,7 +948,8 @@ class Aura:
                 reply_reserve=(lambda: self.request_fit.reply_cap()) if self.settings.fit_requests else None,
                 fixed_prompt=(lambda: self.request_fit.fixed_tokens) if self.settings.fit_requests else None,
                 on_failure=self._summary_failed,
-                on_compact=lambda room, overhead, summary: self.fit.compacted(room, overhead, summary),
+                on_compact=self._compacted,
+                pressure=lambda: self.meter.pressure,
                 on_cut=self._keep_for_transcript,
             )
             memory_middleware = [self._summarization] if self._summarization is not None else []
@@ -1098,6 +1107,8 @@ class Aura:
         """A new model or budget: a new record of how it fits (docs/model-advice.md T3)."""
         name = f"{self.active_model.provider}:{self.active_model.model}"
         if (self.fit.model, self.fit.budget) != (name, self._budget):
+            if self.fit.model != name:
+                self.meter = ContextMeter()  # another model: its speed and pressure are its own
             self.fit = FitRecord(name, self._budget)
 
     def _advise(self, pending: Any) -> Iterator[Event]:
@@ -1181,6 +1192,7 @@ class Aura:
         """Each finished model call goes to the fit record; the app is shown only Aura's own replies."""
         for measured in performance.drain():
             self.fit.called(measured)
+            self.meter.call(measured)
             if measured.get("kind") == "agent":
                 yield Changed("performance", measured)
 
@@ -1703,8 +1715,47 @@ class Aura:
             return {"role": "aura", "text": m.text}
         return None
 
+    def _reply_cap(self) -> int:
+        """The most the next reply may be. A number set or measured for the model is used as it is.
+        Otherwise it is the window's share for a reply, also held to what the model writes in ten
+        minutes at its measured speed (context_meter): a share of a very large window is a long time
+        for a model that loops."""
+        values = ModelSettingsStore(self.settings).get(self.active_model)
+        cap = reply_tokens(self.settings, self.active_model, values, self._budget)
+        named = "max_reply_tokens" in values or self.settings.max_reply_tokens is not None \
+            or getattr(self.settings, f"{self.active_model.provider}_max_reply_tokens", None) is not None
+        if named or not self._budget:
+            return cap
+        return self.meter.reply_cap(cap, floor=max(1, self._budget // 16))
+
+    def _compacted(self, room: int | None, overhead: int | None, summary_tokens: int) -> None:
+        self.fit.compacted(room, overhead, summary_tokens)
+        self.meter.compacted(summary_tokens)
+
+    def _note_budget(self, before: int | None, before_source: str, after: int | None, source: str) -> None:
+        """The answering model's budget changed (the runtime reported another window): both sizes."""
+        if (before, before_source) == (after, source):
+            return
+        try:
+            self.toolbox.audit.record("context_budget_changed", model=self.active_model.model,
+                                      provider=self.active_model.provider, before=before, after=after, source=source)
+        except Exception:
+            log.warning("couldn't record the budget change", exc_info=True)
+
+    def _record_turn(self) -> None:
+        """One entry per turn with what it cost in context: sizes and times, never text (B8)."""
+        measured = self.meter.turn()
+        if measured is None or self._budget is None:
+            return
+        try:
+            self.toolbox.audit.record("context_turn", model=self.active_model.model, provider=self.active_model.provider,
+                                      **{"window": self._budget, **measured, "source": self._budget_source})
+        except Exception:
+            log.warning("couldn't record the turn's context measurements", exc_info=True)
+
     def _summary_failed(self, history_tokens: int) -> None:
         """No memory summary could be made: recorded with sizes only (B8)."""
+        self.meter.squeezed()
         try:
             self.toolbox.audit.record("context_summary_failed", model=self.active_model.model,
                                       provider=self.active_model.provider, budget=self._budget, history_tokens=history_tokens)
@@ -2053,7 +2104,11 @@ class Aura:
         if self._budget_moved():
             # The runtime knows more than when the model's client was built (Ollama loaded the
             # model, oMLX's daemon came up): the budget follows the window it really has.
+            before = (self._budget, self._budget_source)
             self.refresh_model()
+            self._note_budget(*before, self._budget, self._budget_source)
+        if answering is None:
+            self.meter.turn()  # a turn that was stopped leaves nothing for this one's entry
         performance = _LocalPerformanceRecorder() if self.active_model.provider in LOCAL_PROVIDERS else None
         callbacks: list[BaseCallbackHandler] = []
         if cancel is not None:
@@ -2080,6 +2135,7 @@ class Aura:
             yield from self._measured(performance)
         if cancel is not None and cancel.is_set():
             return
+        self._record_turn()
         if answering:  # the approved continuation ran to the end
             self.toolbox.state.settle_approval(answering, "done")
         prune_checkpoints(self._checkpointer, self.thread_id)
