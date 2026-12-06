@@ -78,6 +78,15 @@ Nothing about a local model's sizes is fixed, because models and runtimes differ
 - Entries for the Observer (`context_request_cut`, `context_request_refused`) hold sizes only, never text.
 - `AURA_FIT_REQUESTS=off` turns the check off.
 
+## 4c. The transcript is not the model's context (2026-12-06)
+
+When a conversation outgrows the budget, Aura replaces its oldest messages in the model's context with a summary. Before that, the transcript was read from the same context, so those turns also left ChatView after a restart, and left the saved chat in `Chats/`.
+
+- What the user saw of each removed message (their own messages and Aura's replies, never tool calls or summaries) is now stored first, by conversation, in `state.sqlite` (`transcripts.py`). Secrets are masked as in saved chats.
+- `GET /v1/conversation` and the saved chat are the stored messages followed by the ones still in context.
+- If storing fails, nothing is compacted.
+- New Chat, and deleting the open chat, remove the stored messages.
+
 ## 5. Bonsai
 
 - `scripts/llama-server-bonsai.sh` gains flash attention (`-fa on`) and a q8_0 KV cache (`--cache-type-k q8_0 --cache-type-v q8_0`), each checked against this llama.cpp build.

@@ -80,6 +80,7 @@ from aura.middleware import (
     reply_settings,
 )
 from aura.persona import MEMORY_PROMPT, system_prompt
+from aura.transcripts import TranscriptStore
 from aura import path_planner
 from aura.path_triage import has_explicit_plan_intent, needs_path_plan
 from aura.plans import PLAN_TOOLS
@@ -154,11 +155,22 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
     MIN_ROOM = 0.25  # a fixed prompt leaving less than this share of the budget: summaries can't help
 
     def __init__(self, *args: Any, budget: int | None = None,
-                 on_compact: Callable[[int | None, int | None, int], None] | None = None, **kwargs: Any) -> None:
+                 on_compact: Callable[[int | None, int | None, int], None] | None = None,
+                 on_cut: Callable[[Sequence[Any]], None] | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.budget = budget
         self.on_compact = on_compact  # (room, fixed prompt, summary tokens): for model advice
+        self.on_cut = on_cut  # the messages a summary is about to replace: the transcript keeps them (C3)
         self._warned = False
+
+    def _create_summary(self, messages_to_summarize: list[Any]) -> str:
+        """Both compaction paths (Aura's and LangChain's own) come through here with exactly the
+        messages that leave the context. They are stored for the transcript once the summary
+        exists; if storing fails, nothing is compacted, so nothing the user saw is lost."""
+        summary = super()._create_summary(messages_to_summarize)
+        if self.on_cut is not None:
+            self.on_cut(messages_to_summarize)
+        return summary
 
     def _compacted(self, update: dict[str, Any] | None, room: int | None, overhead: int | None) -> dict[str, Any] | None:
         if update and self.on_compact is not None:
@@ -793,6 +805,8 @@ class Aura:
         # Conversation memory (and paused approvals): checkpointed per thread_id in SQLite, so it
         # survives agent rebuilds (deploying a skill) and restarts of the server.
         self._checkpointer = self.toolbox.checkpointer()
+        # What the user saw of the turns compaction removed from that memory (transcripts.py, C3).
+        self._transcripts = TranscriptStore(self.toolbox.state, self.toolbox.masker.mask)
         self.role = role or ("mac" if primary else "slack")
         self.turn_id: str | None = None  # the server's correlation id for the turn running now
         # Where the running turn began ("mac" or "slack") and, for Slack, where its reply goes. A
@@ -825,6 +839,7 @@ class Aura:
                 trim_tokens_to_summarize=int(budget * 0.6),
                 budget=budget,
                 on_compact=lambda room, overhead, summary: self.fit.compacted(room, overhead, summary),
+                on_cut=self._keep_for_transcript,
             )
             memory_middleware = [self._summarization] if self._summarization is not None else []
             return create_agent(
@@ -1280,6 +1295,7 @@ class Aura:
                 self._settle("The user started a new conversation before answering; nothing was carried out.")
             self.toolbox.state.stale_approvals(old, "the conversation was reset")
             self._checkpointer.delete_thread(old)  # forgotten means forgotten, on disk too
+            self._transcripts.clear(old)  # and so is what compaction had moved out of its memory (C3)
             if end_plan:
                 try:
                     self.stop_plan()
@@ -1549,22 +1565,38 @@ class Aura:
         record = self.toolbox.state.approval(self.approval_id) if self.approval_id else None
         return (record["origin"], record["reply_to"]) if record else ("mac", None)
 
+    @staticmethod
+    def _shown(m: Any) -> dict[str, str] | None:
+        """A message as the user saw it, or None for one they didn't (a tool call or result, a memory
+        summary, an empty reply)."""
+        if isinstance(m, HumanMessage) and m.additional_kwargs.get("lc_source") != "summarization":
+            origin = m.additional_kwargs.get("origin")  # "slack": the owner wrote it from Slack
+            return {"role": "user", "text": m.text.split("\n\n[I chose ", 1)[0], **({"origin": origin} if origin else {})}
+        if isinstance(m, AIMessage) and m.text:
+            return {"role": "aura", "text": m.text}
+        return None
+
+    def _keep_for_transcript(self, messages: Sequence[Any]) -> None:
+        """Compaction is about to replace these messages with a summary: store what the user saw of
+        them, so the transcript and the saved chat keep every turn (C3)."""
+        kept = [{"id": m.id, **shown} for m in messages if (shown := self._shown(m)) is not None and m.id]
+        self._transcripts.append(self.thread_id, kept)
+
     def transcript(self, limit: int = 200, full: bool = False) -> list[dict[str, str]]:
         """The conversation as the user saw it: their messages and Aura's replies (no tool calls,
-        no memory summaries). Long messages are cut with a marker, unless `full` (a saved chat)."""
+        no memory summaries). Long messages are cut with a marker, unless `full` (a saved chat).
+        It is not the model's context: the turns compaction summarized away come first, from the
+        transcript store, then the ones still in context."""
+        stored = self._transcripts.messages(self.thread_id)
+        seen = {m.get("id") for m in stored}
+        live = [shown for m in self._agent.get_state(self._config).values.get("messages", [])
+                if m.id not in seen and (shown := self._shown(m)) is not None]
         out: list[dict[str, str]] = []
-        for m in self._agent.get_state(self._config).values.get("messages", []):
-            origin = None
-            if isinstance(m, HumanMessage) and m.additional_kwargs.get("lc_source") != "summarization":
-                role, text = "user", m.text.split("\n\n[I chose ", 1)[0]
-                origin = m.additional_kwargs.get("origin")  # "slack": the owner wrote it from Slack
-            elif isinstance(m, AIMessage) and m.text:
-                role, text = "aura", m.text
-            else:
-                continue
+        for m in [*stored, *live]:
+            text, origin = str(m["text"]), m.get("origin")
             if len(text) > TRANSCRIPT_CHARS and not full:
                 text = text[:TRANSCRIPT_CHARS] + f"\n… [cut: {len(text) - TRANSCRIPT_CHARS} more characters]"
-            out.append({"role": role, "text": text, **({"origin": origin} if origin else {})})
+            out.append({"role": m["role"], "text": text, **({"origin": origin} if origin else {})})
         return out[-limit:]
 
     def record_exchange(self, text: str, reply: str, speaker: str = "Trinity") -> bool:
