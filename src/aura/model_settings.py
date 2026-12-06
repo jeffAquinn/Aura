@@ -106,6 +106,10 @@ RECOMMENDED: dict[str, dict[str, Any]] = {
     # clears it. The same profile is used by the MLX and llama.cpp variants.
     "bonsai": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0,
                "context_budget": 32768, "max_reply_tokens": 4096, "repeat_penalty": 1.0},
+    # These are the requested 8-bit-KV sweet spots for the quantized oMLX checkpoints. Mellum is a
+    # thinking model, so its larger reply allowance leaves room for a 4K–8K reasoning trace.
+    "mellum2.1-12b-a2.5b-thinking-6bit": {"context_budget": 131072, "max_reply_tokens": 8192},
+    "qwen2.5-coder-14b-instruct-4bit": {"context_budget": 65536},
 }
 
 

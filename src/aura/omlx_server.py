@@ -32,13 +32,18 @@ MEMORY_GUARDS = {"safe", "balanced", "aggressive"}
 # only used when the server does not expose the scheduler's admission line.
 PREFILL_SAFETY_MARGIN_BYTES = 512 * MiB
 # oMLX finds models only when it starts (2026-12-04): one installed while a service the user runs
-# (Homebrew) is up stays unknown to it until that service restarts, and Aura never restarts it.
+# (Homebrew) is up stays unknown to it until that service restarts. Aura restarts that service after
+# a Models-window download, from the user's Aura project root, so the same command also works there.
 RESTART_SERVICE = "Restart oMLX (brew services restart omlx) to use it."
 # 8-bit KV cache by default for each model Aura downloads (the user, 2026-12-04): about half the
 # context memory, with little loss. oMLX can't compress GLM-5.3's composite cache, and models with
 # no chat KV cache (speech, audio, embedding, reranking) have nothing to compress.
 KV8 = {"turboquant_kv_enabled": True, "turboquant_kv_scheme": "affine8", "turboquant_kv_bits": 8.0}
 NO_KV_CACHE = ("glm5_next", "tts", "whisper", "asr", "audio", "speech", "embed", "bert", "rerank")
+OMLX_CONTEXT_DEFAULTS = {
+    "mellum2.1-12b-a2.5b-thinking-6bit": 131072,
+    "qwen2.5-coder-14b-instruct-4bit": 65536,
+}
 
 
 class OmlxServerError(LocalModelError):
@@ -68,6 +73,15 @@ def omlx_server_path(settings: Any) -> str:
 
 def omlx_installed(settings: Any) -> bool:
     return os.access(omlx_server_path(settings), os.X_OK)
+
+
+def brew_path() -> str | None:
+    """Homebrew's executable, including the standard Apple-silicon and Intel locations."""
+    found = shutil.which("brew")
+    if found:
+        return found
+    return next((path for path in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew")
+                 if os.access(path, os.X_OK)), None)
 
 
 def _is_model_dir(path: Path) -> bool:
@@ -269,8 +283,15 @@ class OmlxServer:
                         raise OmlxServerError(f"oMLX hasn't seen {model} yet: it looks for new models only "
                                               f"when it starts. {RESTART_SERVICE}")
                     previous = self.model if self.model not in (None, model) else None
-                    if previous:
-                        self._unload_weights(previous, "another oMLX model was chosen")  # one at a time
+                    others = {previous} if previous else set()
+                    if not self._owned:
+                        # Aura may have restarted while the user's Homebrew service kept a model
+                        # loaded, so self.model can be empty even though oMLX has resident weights.
+                        # Unload every other model the service knows before loading this one (best
+                        # effort: unloading one that isn't loaded changes nothing).
+                        others |= (known if known is not None else set(self.models())) - {model}
+                    for other in sorted(others):  # one at a time, and each asked only once
+                        self._unload_weights(other, "another oMLX model was chosen")
                     self.model, self._ready = model, False  # loading: a second prepare waits for this one
                     self.before_load()
                     self._load_weights(model, cancel, previous)
@@ -346,8 +367,8 @@ class OmlxServer:
             pass
 
     def download(self, model: str) -> str | None:
-        """Download an MLX SafeTensors repository into oMLX's managed directory. Returns a note for
-        the user when a service they run must restart to find it."""
+        """Download an MLX SafeTensors repository into oMLX's managed directory. When a service the
+        user runs is up, it is restarted so it finds the model; the note says what happened."""
         if not model or "/" not in model:
             raise OmlxServerError("oMLX downloads use a Hugging Face repository, such as mlx-community/Qwen3-Coder-30B-A3B-Instruct-3bit.")
         target = self.models_dir / model.rsplit("/", 1)[-1]
@@ -373,27 +394,69 @@ class OmlxServer:
         if not was_running:
             self.stop("download completed")
         self._default_kv8(target)
-        if was_running and not self._owned:
-            return f"oMLX finds new models when it starts. {RESTART_SERVICE}"
-        return None
+        # Only a service the user runs needs the restart: oMLX finds models when it starts, and
+        # Aura's own daemon starts when the model is chosen. Restarting a service that isn't running
+        # would start a second oMLX beside Aura's.
+        return self.restart_brew_service() if was_running and not self._owned else None
+
+    def restart_brew_service(self) -> str:
+        """Restart the user-managed oMLX service from Aura's project root.
+
+        The download itself remains successful when Homebrew is unavailable or the service restart
+        fails; the returned note tells the user exactly how to finish it from their own terminal.
+        """
+        root = Path(self.settings.project_dir).expanduser()
+        command = ("brew", "services", "restart", "omlx")
+        brew = brew_path()
+        if brew is None:
+            return f"Downloaded successfully, but Homebrew was not found. Run `{ ' '.join(command) }` from {root}."
+        if not root.is_dir():
+            return f"Downloaded successfully, but Aura's project root {root} is unavailable. Run `{ ' '.join(command) }` from that folder."
+        try:
+            result = subprocess.run((brew, *command[1:]), cwd=str(root), check=False,
+                                    capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return f"Downloaded successfully, but oMLX could not restart. Run `{ ' '.join(command) }` from {root}: {error}"
+        if result.returncode != 0:
+            detail = " ".join((result.stderr or result.stdout or "Homebrew returned an error").split())[-300:]
+            return f"Downloaded successfully, but oMLX could not restart ({detail}). Run `{ ' '.join(command) }` from {root}."
+        # A Homebrew restart invalidates any model/ready state Aura cached for the external daemon.
+        self._ready, self.model = False, None
+        return f"oMLX restarted with `{ ' '.join(command) }` from {root}."
 
     def _default_kv8(self, target: Path) -> None:
-        """Turn 8-bit KV cache on for a downloaded model it applies to, in oMLX's own per-model
-        settings, which it reads when it starts. A choice the user already made stays. Nothing is
-        loaded: a model the setting doesn't suit is never tried."""
+        """Apply Aura's safe oMLX defaults in the model's own settings file.
+
+        The 8-bit KV profile applies to chat models. The two quantized checkpoints with measured
+        sweet spots also get their per-model context ceiling; an existing user value always wins.
+        Nothing is loaded here: a model the setting doesn't suit is never tried implicitly.
+        """
         try:
             kind = str(json.loads((target / "config.json").read_text()).get("model_type") or "").lower()
         except (OSError, ValueError, AttributeError):
             return  # no readable config.json: nothing is assumed
-        if not kind or any(word in kind for word in NO_KV_CACHE):
+        defaults = {}
+        if kind and not any(word in kind for word in NO_KV_CACHE):
+            defaults.update(KV8)
+        name = target.name.lower()
+        if context := next((value for family, value in OMLX_CONTEXT_DEFAULTS.items() if family in name), None):
+            defaults["max_context_window"] = context
+        if not defaults:
             return
         path = self.models_dir.parent / "model_settings.json"
         try:
             data = json.loads(path.read_text()) if path.exists() else {"version": 3, "models": {}}
             entry = data.setdefault("models", {}).setdefault(target.name, {})
-            if "turboquant_kv_enabled" in entry:
+            user_kv_choice = "turboquant_kv_enabled" in entry
+            changed = False
+            for setting, value in defaults.items():
+                if setting.startswith("turboquant_kv_") and user_kv_choice:
+                    continue  # a user's explicit KV choice owns the whole KV profile
+                if setting not in entry:
+                    entry[setting] = value
+                    changed = True
+            if not changed:
                 return
-            entry.update(KV8)
             temporary = path.with_name(path.name + ".aura-tmp")
             temporary.write_text(json.dumps(data, indent=2) + "\n")
             os.replace(temporary, path)

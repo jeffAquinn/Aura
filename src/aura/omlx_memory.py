@@ -8,6 +8,7 @@ that cannot fit is rejected before the model loop starts.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from enum import StrEnum
@@ -143,10 +144,38 @@ _REFUSALS = (
     r"process memory limit exceeded \(usage ([\d.]+) ?GB, abort threshold[^\d]*([\d.]+) ?GB",  # mid-run
 )
 
+_MODEL_TOO_LARGE = re.compile(
+    r"Model '([^']+)' \(([^\s)]+) ?GB\) does not fit under the dynamic memory ceiling "
+    r"\(([^\s)]+) ?GB\)",
+    re.DOTALL,
+)
 
-def server_refusal_message(error: str) -> str | None:
+
+def physical_memory_gb() -> float | None:
+    """This Mac's installed memory, or None when it can't be read."""
+    try:
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 1024 ** 3
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+OS_RESERVE_GB = 4.0  # what macOS and Aura keep for themselves: weights above the rest can never load
+
+
+def server_refusal_message(error: str, physical_gb: float | None = None) -> str | None:
     """A plain explanation of oMLX refusing a request for memory, with how far short it was;
-    None for any other error."""
+    None for any other error. Weights larger than this Mac could ever free get their own message:
+    closing apps won't help there. `physical_gb`: installed memory (read from the Mac when None)."""
+    if found := _MODEL_TOO_LARGE.search(error):
+        model, needed, ceiling = found[1], float(found[2]), float(found[3])
+        installed = physical_gb if physical_gb is not None else physical_memory_gb()
+        if installed is not None and needed > installed - OS_RESERVE_GB:
+            return (
+                f"oMLX doesn't have enough free memory for {model} (short by about {needed - ceiling:.2f} GB). "
+                f"Its weights need about {needed:.2f} GB and this Mac has {installed:.0f} GB, so closing other "
+                "apps won't be enough, and Top K and KV-cache settings don't make the weights smaller. "
+                "Install a smaller or more quantized checkpoint."
+            )
     for pattern in _REFUSALS:
         if found := re.search(pattern, error, re.DOTALL):
             short = float(found[1]) - float(found[2])

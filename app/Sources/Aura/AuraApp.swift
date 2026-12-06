@@ -540,6 +540,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let model { modelsNavigation.settingsModel = model }
         NSApp.activate()
         modelsWindow?.makeKeyAndOrderFront(nil)
+        // The window is retained between closes, so LocalModelsPage's polling task may not be
+        // recreated when the user opens Models again. Refresh the shared server snapshot on every
+        // open so an in-flight download remains visible after leaving the window.
+        Task {
+            await store.loadDownloadProgress()
+            await store.loadLocalModels()
+            await store.loadModelCatalog()
+        }
         AppLog.write("models opened")
     }
 

@@ -128,6 +128,8 @@ LOAD_REFUSED = ("Error code: 507 - Cannot load gemma-4-26b-a4b-it-UD-MLX-4bit: p
                 "the dynamic memory ceiling 16.62GB (current: 952.69MB, model: 15.75GB). Close other apps")
 DOES_NOT_FIT = ("Error code: 507 - Model 'gemma-4-26b-a4b-it-UD-MLX-4bit' (15.75GB) does not fit under the dynamic "
                 "memory ceiling (15.36GB). Close other apps to free RAM")
+MODEL_TOO_LARGE = ("Error code: 507 - Model 'Mellum2.1-12B-A2.5B-Thinking' (23.76GB) does not fit under the dynamic "
+                   "memory ceiling (15.52GB). Close other apps to free RAM")
 ABORTED = ("Request aborted: process memory limit exceeded (usage 17.0 GB, abort threshold (hard watermark) 16.6 GB, "
            "dynamic ceiling 16.9 GB). Close other apps to free RAM")
 
@@ -138,6 +140,12 @@ def test_omlx_memory_refusals_become_a_plain_explanation_with_the_shortfall():
     assert "short by about 0.21 GB" in server_refusal_message(PREFILL_REFUSED)
     assert "short by about 0.06 GB" in server_refusal_message(LOAD_REFUSED)
     assert "short by about 0.39 GB" in server_refusal_message(DOES_NOT_FIT)
+    # Weights no amount of closed apps could fit get their own message; a near miss doesn't.
+    message = server_refusal_message(MODEL_TOO_LARGE, physical_gb=24)
+    assert "Mellum2.1-12B-A2.5B-Thinking" in message and "short by about 8.24 GB" in message
+    assert "this Mac has 24 GB" in message and "closing other apps won't be enough" in message
+    assert "Close other apps" in server_refusal_message(DOES_NOT_FIT, physical_gb=24)
+    assert "Close other apps" in server_refusal_message(MODEL_TOO_LARGE, physical_gb=64)
     assert "short by about 0.40 GB" in server_refusal_message(ABORTED)
     message = server_refusal_message(PREFILL_REFUSED)
     assert message.startswith("oMLX doesn't have enough free memory")

@@ -2,6 +2,7 @@
 them on idle or when another model is chosen, also when oMLX runs as a service Aura didn't start."""
 
 import json
+import subprocess
 from pathlib import Path
 
 import httpx
@@ -171,15 +172,31 @@ def test_a_model_the_service_hasnt_discovered_is_refused_and_the_current_one_sta
     assert server.loaded("gemma-4-12B-it-4bit")
 
 
+def test_an_external_service_clears_untracked_models_before_a_switch(service, monkeypatch):
+    server, calls, _, _ = service
+    server.model = None  # Aura was restarted while Homebrew kept the service alive.
+    monkeypatch.setattr(server, "models", lambda: ["old-model", "new-model"])
+    monkeypatch.setattr(server, "served", lambda: {"old-model", "new-model"})
+    server.ensure("new-model")
+    assert calls == [f"{server.root}/v1/models/old-model/unload", f"{server.root}/v1/models/new-model/load"]
+
+
 def test_a_download_into_a_running_service_says_to_restart_it(service, monkeypatch, tmp_path):
     server, _, _, _ = service
     server.ensure("gemma-4-12B-it-4bit")  # the Homebrew service is running, with a model loaded
     fetched = []
+    commands = []
     monkeypatch.setattr("huggingface_hub.snapshot_download",
                         lambda repo_id, local_dir: fetched.append(repo_id) or Path(local_dir).mkdir(parents=True))
+    monkeypatch.setattr("aura.omlx_server.brew_path", lambda: "/opt/homebrew/bin/brew")
+    monkeypatch.setattr("aura.omlx_server.subprocess.run",
+                        lambda command, **kwargs: commands.append((command, kwargs))
+                        or subprocess.CompletedProcess(command, 0, "restarted", ""))
     note = server.download("mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit")
     assert fetched and "brew services restart omlx" in note
-    assert server.loaded("gemma-4-12B-it-4bit")  # left alone
+    assert commands[0][0] == ("/opt/homebrew/bin/brew", "services", "restart", "omlx")
+    assert commands[0][1]["cwd"] == str(server.settings.project_dir)
+    assert server.model is None  # the restart invalidated Aura's cached external-service state
 
 
 
@@ -190,6 +207,7 @@ def _downloaded(tmp_path, monkeypatch, server, config):
         if config is not None:
             (Path(local_dir) / "config.json").write_text(json.dumps(config))
     monkeypatch.setattr("huggingface_hub.snapshot_download", fetch)
+    monkeypatch.setattr(server, "restart_brew_service", lambda: "")
 
 
 @pytest.mark.parametrize("config, expected", [
@@ -214,6 +232,21 @@ def test_a_downloaded_chat_model_gets_an_8_bit_kv_cache(service, monkeypatch, tm
     else:
         assert "turboquant_kv_enabled" not in entry
     assert calls == []  # nothing loaded
+
+
+@pytest.mark.parametrize("model, config, context", [
+    ("Mellum2.1-12B-A2.5B-Thinking-6bit", {"model_type": "mellum"}, 131072),
+    ("Qwen2.5-Coder-14B-Instruct-4bit", {"model_type": "qwen2"}, 65536),
+])
+def test_quantized_code_models_get_their_context_sweet_spot(service, monkeypatch, tmp_path, model, config, context):
+    server, _, _, _ = service
+    _downloaded(tmp_path, monkeypatch, server, config)
+    server.download(f"org/{model}")
+    settings_file = server.models_dir.parent / "model_settings.json"
+    entry = json.loads(settings_file.read_text())["models"][model]
+    assert entry["turboquant_kv_enabled"] is True
+    assert entry["turboquant_kv_bits"] == 8.0
+    assert entry["max_context_window"] == context
 
 
 def test_the_users_own_settings_are_kept(service, monkeypatch, tmp_path):
@@ -252,6 +285,7 @@ def test_an_interrupted_download_resumes_instead_of_saying_installed(service, mo
         for shard in shards:
             (Path(local_dir) / shard).write_bytes(b"x")
     monkeypatch.setattr("huggingface_hub.snapshot_download", fetch)
+    monkeypatch.setattr(server, "restart_brew_service", lambda: "")
     server.download("lmstudio-community/gpt-oss-20b-MXFP4-Q4")
     assert resumed and not server.unfinished(folder.name)
     with pytest.raises(OmlxServerError, match="already installed"):  # a finished model still is
@@ -281,3 +315,26 @@ def test_a_model_without_an_index_is_finished_once_it_has_weights(service):
     (folder / ".cache/huggingface/download/abc.incomplete").write_bytes(b"")
     assert server.unfinished("small")  # a file still being fetched
     assert not server.unfinished("not-installed")
+
+
+def test_a_download_with_no_service_running_restarts_nothing(tmp_path, monkeypatch, settings):
+    """Aura's own daemon finds the model when it starts: `brew services restart` there would start
+    a second oMLX."""
+    from aura.omlx_server import OmlxServer
+
+    server = OmlxServer(settings)
+    monkeypatch.setattr(server, "ensure", lambda *a, **k: None)
+    monkeypatch.setattr(server, "stop", lambda *a, **k: None)
+    monkeypatch.setattr("huggingface_hub.snapshot_download",
+                        lambda repo_id, local_dir: Path(local_dir).mkdir(parents=True))
+    monkeypatch.setattr(server, "restart_brew_service", lambda: pytest.fail("restarted a service that wasn't running"))
+    assert server.download("mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit") is None
+
+
+def test_a_switch_on_a_service_asks_each_other_model_to_unload_once(service, monkeypatch):
+    server, calls, _, _ = service
+    server.ensure("gemma-4-12B-it-4bit")
+    calls.clear()
+    monkeypatch.setattr(server, "served", lambda: {"gemma-4-12B-it-4bit", "new-model"})
+    server.ensure("new-model")
+    assert calls == [f"{server.root}/v1/models/gemma-4-12B-it-4bit/unload", f"{server.root}/v1/models/new-model/load"]

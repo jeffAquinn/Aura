@@ -458,7 +458,7 @@ struct InstallLocalModel: View {
         switch provider {
         case "llamacpp": "Aura downloads the GGUF directly into the configured llama.cpp models folder. llama-server starts when you choose the model."
         case "mlx": "Aura starts MLX-LM to download and validate the Hugging Face model, records it locally, then stops the temporary server. MLX-LM starts again when you choose the model."
-        case "omlx": "Aura downloads the MLX SafeTensors repository into oMLX's managed folder, then starts oMLX with an aggressive memory guard and paged SSD KV caching when you choose it."
+        case "omlx": "Aura downloads the MLX SafeTensors repository, then restarts your oMLX service if it is running, so it finds the model. Otherwise oMLX starts when you choose the model."
         default: "Aura uses Ollama's local daemon and starts it temporarily if needed, stopping only the daemon Aura started. Use a tag such as qwen3-coder:30b."
         }
     }

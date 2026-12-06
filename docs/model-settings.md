@@ -63,6 +63,13 @@ The Anthropic column follows the `claude-api` reference. Fable 5.x, Opus 5.5, 5,
 - Model Settings shows each effective value with a `recommended` source until the user saves a model-specific override.
 - On MLX-LM, Gemma and Bonsai get only their sampling values (temperature, top_p, top_k, and Bonsai's min_p and presence_penalty). Without them, `mlx_lm.server` samples greedily: temperature 0, top_p 1, top_k off. Context and reply sizes were measured only on oMLX and llama.cpp, so MLX-LM keeps Aura's own values for those. MLX-LM names the repetition setting `repetition_penalty`, so Aura doesn't send `repeat_penalty` there. Ollama uses the sampling values in the model's own Modelfile.
 
+## 5b. Mellum 2.1 and Qwen 2.5 Coder
+
+- `Mellum2.1-12B-A2.5B-Thinking-6bit` uses an oMLX 8-bit KV cache and a 131,072-token context budget, the upper end of the measured 96K–131K 8-bit-KV sweet spot. Its default reply allowance is 8,192 tokens so a complex review can retain a 4K–8K thinking trace.
+- `Qwen2.5-Coder-14B-Instruct-4bit` uses an oMLX 8-bit KV cache and a 65,536-token context budget, the upper end of the measured 48K–64K 8-bit-KV sweet spot.
+- When either checkpoint is downloaded, Aura writes the matching oMLX per-model `max_context_window` alongside the 8-bit KV profile. Existing user-saved KV or context values remain authoritative.
+- These are memory-aware defaults, not model allowlists. The model's weights still must fit the Mac's live oMLX memory ceiling before a load can succeed.
+
 ## 6. Out of scope
 
 - Starting or stopping Ollama/oMLX, or changing a remote provider's context window, from Aura. Local oMLX's persisted operator cap is configured separately and is synchronized to 32,768 for the supported 24 GB profile.

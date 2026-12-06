@@ -15,6 +15,8 @@ BONSAI = ModelChoice("llamacpp", "Ternary-Bonsai-2.5-27B-Q2_0")
 BONSAI_OMLX = ModelChoice("omlx", "Ternary-Bonsai-2.5-27B")
 QWEN = ModelChoice("ollama", "qwen3.5:9b")
 QWEN_OMLX = ModelChoice("omlx", "Qwen3-Coder-30B-A3B-Instruct-3bit")
+MELLUM_OMLX = ModelChoice("omlx", "Mellum2.1-12B-A2.5B-Thinking-6bit")
+QWEN14_OMLX = ModelChoice("omlx", "Qwen2.5-Coder-14B-Instruct-4bit")
 CLAUDE = ModelChoice("anthropic", "claude-sonnet-5-5")
 
 
@@ -93,6 +95,13 @@ def test_installed_gemma_and_bonsai_families_keep_the_benchmarked_defaults(setti
         "presence_penalty": 0.0, "repeat_penalty": 1.0,
         "context_budget": 32768, "max_reply_tokens": 4096,
     }
+
+
+def test_quantized_mellum_and_qwen14_use_their_8_bit_kv_sweet_spots(settings):
+    from aura.model_settings import recommended
+
+    assert recommended(MELLUM_OMLX) == {"context_budget": 131072, "max_reply_tokens": 8192}
+    assert recommended(QWEN14_OMLX) == {"context_budget": 65536}
 
 
 def test_saving_only_a_context_budget_keeps_the_recommended_sampling(settings):

@@ -2359,7 +2359,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             # Read the catalog while a temporary Ollama daemon is still available; it is stopped
             # below only when Aura started it for this download.
             catalog = models()
-            progress.finish(f"Downloaded {body.model}", *([note] if note else []))
+            progress.finish(f"Downloaded {body.model}" + (f". {note}" if note else ""))
         except (OllamaModelError, LocalModelError, MlxServerError, OmlxServerError) as e:
             progress.finish(f"Could not download {body.model}", str(e))
             return _error(503, str(e))
