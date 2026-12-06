@@ -75,6 +75,7 @@ from aura.middleware import (
 )
 from aura.persona import MEMORY_PROMPT, system_prompt
 from aura import path_planner
+from aura.path_triage import has_explicit_plan_intent, needs_path_plan
 from aura.plans import PLAN_TOOLS
 from aura.tools.plans import card as plan_card
 from aura.tools.plans import is_valid as plan_is_valid
@@ -1575,10 +1576,13 @@ class Aura:
             and self.origin == "mac"
             and developer is None
             and not self._plan_running()
+            and needs_path_plan(text)
             and any(tool.name not in PLAN_TOOLS for tool in selected)
         )
         if path_candidate and (planner := self._local_planner_model()) is not None:
-            return self._creative_path_stream(text, messages, planner, cancel=cancel)
+            return self._creative_path_stream(
+                text, messages, planner, explicit=has_explicit_plan_intent(text), cancel=cancel,
+            )
         return self._run({"messages": messages}, cancel=cancel)
 
     def _said(self, text: str) -> HumanMessage:
@@ -1614,6 +1618,7 @@ class Aura:
         self._planner_lock.release()
 
     def _creative_path_stream(self, text: str, messages: list[Any], planner: BaseChatModel,
+                              explicit: bool = False,
                               cancel: threading.Event | None = None) -> Iterator[Event]:
         """Plan once, then seed the existing plan card or run the ordinary agent turn."""
         if not self._planner_lock.acquire(blocking=False):
@@ -1656,7 +1661,7 @@ class Aura:
             except Exception:
                 log.exception("couldn't audit T6 path planning")
 
-            if len(path.steps) >= 2:
+            if len(path.steps) >= 2 or (explicit and path.steps):
                 # The plan card remains the first approval floor. Each tool still passes through
                 # the existing Governor/HITL middleware when the approved plan runs.
                 self._selection.visible = self._selection.visible | {"make_plan"}
@@ -1670,7 +1675,8 @@ class Aura:
                 yield from self._run(None, cancel=cancel)
                 return
 
-        # A one-step path is inline: no plan card, but the ordinary per-tool approval policy remains.
+        # A one-step automatic path is inline; explicit plan intent was handled above. Tool approval
+        # remains in force either way.
         yield from self._run({"messages": messages}, cancel=cancel)
 
     def resume(self, approvals: Sequence[bool | dict[str, Any]], approval_id: str | None = None,

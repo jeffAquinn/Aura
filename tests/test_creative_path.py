@@ -42,7 +42,7 @@ def test_t6_one_step_is_inline_but_keeps_the_ordinary_turn(settings, monkeypatch
     )
     aura, model = make_aura(settings, AIMessage("I read the notes."), creative_process=True)
 
-    events = list(aura.stream("Read notes.txt from my vault."))
+    events = list(aura.stream("Read notes.txt from my vault, then report its first line."))
 
     assert isinstance(events[0], Status)
     assert not any(isinstance(event, ApprovalNeeded) and event.actions[0].tool == "make_plan" for event in events)
