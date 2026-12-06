@@ -18,6 +18,9 @@ sips -Z 256 "$TMP/square.png" --out "$OUT/Avatar.png" >/dev/null
 # Welcome: shared static background, shown while Aura starts and behind the ChatView.
 cp "$ROOT/assets/Welcome.png" "$OUT/Welcome.png"
 
+# Starfield: the ChatView loads this resource by its bundle name.
+cp "$ROOT/assets/Aura-Starfield.png" "$OUT/Starfield.png"
+
 # Header: the supplied transparent Aura starfield wordmark, centered at the top of the panel.
 # The source PNG is derived from the supplied Header_Image artwork with its preview checkerboard
 # removed; 480 px wide keeps the bundled asset compact while the view renders it slightly larger.
