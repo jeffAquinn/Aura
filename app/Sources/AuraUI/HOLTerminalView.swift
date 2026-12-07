@@ -1524,14 +1524,47 @@ public struct HOLTerminalView: View {
             Text("Review pending file changes").font(.headline).foregroundStyle(.orange)
             Text("Nothing is written to Aura_Vault until you choose each file below.")
                 .font(.caption).foregroundStyle(.white.opacity(0.75))
+            Text("Aura's server wrote each summary and flag from the file itself, not from Create's report. Flags are a best-effort aid: a file with no flag has not been checked safe.")
+                .font(.caption2).foregroundStyle(.white.opacity(0.6)).fixedSize(horizontal: false, vertical: true)
             ForEach(store.pendingChanges) { change in
                 Toggle(isOn: Binding(get: { changeDecisions[change.id] ?? false }, set: { changeDecisions[change.id] = $0 })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(change.description).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(change.path).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                        if let summary = change.summary {
+                            Text(summary).font(.caption).fixedSize(horizontal: false, vertical: true)
+                            ForEach(change.flags ?? [], id: \.self) { flag in
+                                Label(flag, systemImage: "flag.fill").font(.caption).foregroundStyle(.orange)
+                            }
+                            if !change.diffLines.isEmpty {
+                                DisclosureGroup("Show the lines") {
+                                    Text(change.diffLines.joined(separator: "\n"))
+                                        .font(.system(.caption, design: .monospaced))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .font(.caption)
+                            }
+                        } else {
+                            Text(change.description).fixedSize(horizontal: false, vertical: true)  // an older server
+                        }
                         Text("Default: deny").font(.caption2).foregroundStyle(.white.opacity(0.6))
                     }
                 }
                 .toggleStyle(.switch)
+                .accessibilityLabel("\(change.path). \(change.summary ?? change.description). \((change.flags ?? []).isEmpty ? "No flags." : "Flags: " + (change.flags ?? []).joined(separator: ", ") + ".")")
+            }
+            if store.hasFlaggedChanges {
+                HStack {
+                    Button("Allow only unflagged files") { changeDecisions = store.unflaggedOnly() }
+                        .disabled(store.busy)
+                        .help("Sets the switches: unflagged files to Allow, flagged files to Deny. Nothing is written until you press Apply selected changes.")
+                    Button("Send flagged files back to Create") {
+                        changeDecisions = [:]
+                        Task { await store.sendBackFlagged() }
+                    }
+                    .disabled(store.busy)
+                    .help("Removes the flagged files from Create's workspace and reopens the ticket with the flags as the reason. Nothing is written to Aura_Vault; unflagged files stay here for your decision.")
+                }
             }
             HStack {
                 Button("Apply selected changes") {

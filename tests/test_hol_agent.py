@@ -1737,3 +1737,32 @@ def test_neos_card_says_which_turn_each_permission_describes(settings):
     assert agent.sessions["terminal"].ledger.tickets[ticket.id].stage == "review"
     assert after[:2] == ["This turn could edit the workspace copy", "Next turn: read-only workspace (plan-only)"]
     agent.stop("terminal")
+
+
+def test_the_review_card_gets_a_server_summary_and_flags_and_flagged_files_can_go_back(settings):
+    """The user, 2026-12-07: the card must say in plain words what each file is and what is risky about
+    it, and offer a way to remove the risk. The server writes both from what it sees, never from
+    Neo's report; sending flagged files back drops them and reopens the ticket with the reason."""
+    agent, _developer, ticket = _ticketed(settings, ["failed", "passed"])
+    session = agent.sessions["terminal"]
+
+    result = agent.send("terminal", "Make it pass.")
+
+    (change,) = result["changes"]
+    assert change["summary"].startswith("Changes an existing file:") and "Inside the ticket's scope." in change["summary"]
+    assert change["flags"] == ["overwrites an existing file"]
+    assert session.ledger.tickets[ticket.id].stage == "review"
+
+    back = agent.send_back("terminal")
+
+    assert back["changes"] == [] and session.pending == []
+    assert (session.work / "Aura" / "answer.txt").read_text() == "original"  # dropped from the workspace too
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"  # and nothing reached the Vault
+    assert session.ledger.tickets[ticket.id].stage == "implement"
+    told = session.transcript[-1][1]
+    assert "Aura/answer.txt (overwrites an existing file)" in told and "sent back" in told
+    sent = [e for e in AuditLog(settings.audit_log).entries() if e["event"] == "hol_agent_changes_sent_back"]
+    assert len(sent) == 1 and sent[0]["files"] == 1
+    with pytest.raises(HolAgentError, match="no flagged"):
+        agent.send_back("terminal")
+    agent.stop("terminal")

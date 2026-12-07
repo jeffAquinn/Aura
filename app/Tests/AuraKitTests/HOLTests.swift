@@ -87,6 +87,11 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         messages.append(message)
         return HOLMessageResult(output: nextOutput ?? ["Feedback received"], changes: nextChanges, neo: nextNeo)
     }
+    var sentBack: [String] = []
+    func sendBackHOLChanges(_ id: String) async throws -> HOLMessageResult {
+        sentBack.append(id)
+        return HOLMessageResult(output: ["1 flagged file change sent back to Create."], changes: nextChanges, neo: nextNeo)
+    }
     var refuseHold = false
     func holdHOLChanges(_ id: String) async throws -> HOLMessageResult {
         if refuseHold { throw AuraClientError.badResponse }
@@ -360,6 +365,30 @@ struct HOLStoreTests {
         _ = try? await store.sendChatMessage("build on it", engine: "codex")
         #expect(transport.messages.count == sent + 1)
         #expect(!store.changesHeld)  // the turn's result is a new pending list: decide or hold it again
+    }
+
+    /// The user, 2026-12-07: the card says in plain words what each file is and what is risky, and
+    /// offers a way to remove the risk. Nothing is preselected: the switches change only on a press.
+    @Test func theReviewCardCarriesServerFlagsAndNeverPreselects() async throws {
+        let json = #"{"path":"a/run.sh","kind":"create","description":"create 'a/run.sh' (9 B, +1 lines):\n    │ +echo hi","added":1,"removed":0,"summary":"New file, 9 B, 1 line added. Outside the ticket's scope.","flags":["outside the ticket's scope","code that can be run"]}"#
+        let flagged = try JSONDecoder().decode(HOLChange.self, from: Data(json.utf8))
+        #expect(flagged.flagged && flagged.flags?.count == 2 && flagged.diffLines == ["    │ +echo hi"])
+        let old = try JSONDecoder().decode(HOLChange.self, from: Data(#"{"path":"a.txt","kind":"modify","description":"a","added":1,"removed":0}"#.utf8))
+        #expect(old.summary == nil && !old.flagged)  // an older server: the card falls back to the description
+
+        let transport = HOLMutableTransport(nextOverview: overview())
+        let plain = HOLChange(path: "Aura/a.txt", kind: "create", description: "a", added: 1, removed: 0, summary: "New file.", flags: [])
+        transport.nextChanges = [plain, flagged]
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("Go")
+        #expect(store.hasFlaggedChanges && store.decisions([:]) == [false, false])  // Deny until chosen
+        #expect(store.decisions(store.unflaggedOnly()) == [true, false])
+        transport.nextChanges = [plain]
+        await store.sendBackFlagged()
+        #expect(transport.sentBack.count == 1 && store.pendingChanges == [plain] && !store.hasFlaggedChanges)
+        #expect(store.decisions([:]) == [false])  // what is left is still at Deny
     }
 
     @Test func aRefusedHoldStopsOfferingHold() async {

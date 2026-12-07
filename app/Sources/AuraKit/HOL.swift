@@ -224,7 +224,14 @@ public struct HOLChange: Codable, Sendable, Equatable, Identifiable {
     public let description: String
     public let added: Int
     public let removed: Int
+    /// The server's own plain summary of the file and its advisory flags (never Neo's words).
+    /// Nil from an older server. No flag does not mean the file was checked safe.
+    public var summary: String? = nil
+    public var flags: [String]? = nil
     public var id: String { "\(kind):\(path)" }
+    public var flagged: Bool { !(flags ?? []).isEmpty }
+    /// The file's lines for the card, without the headline the summary replaces.
+    public var diffLines: [String] { Array(description.split(separator: "\n", omittingEmptySubsequences: false).dropFirst().map(String.init)) }
 }
 
 public enum NeoTaskStatus: String, Codable, Sendable, Equatable {
@@ -1459,6 +1466,32 @@ public final class HOLStore {
     /// The per-file decisions for the user's choices: a file they didn't choose is denied.
     public func decisions(_ chosen: [String: Bool]) -> [Bool] {
         pendingChanges.map { chosen[$0.id] ?? false }
+    }
+
+    /// "Allow only unflagged files": the switches that press sets, for the user to read and then
+    /// apply. Flagged files stay at Deny. It is never the card's starting state.
+    public func unflaggedOnly() -> [String: Bool] {
+        Dictionary(uniqueKeysWithValues: pendingChanges.map { ($0.id, !$0.flagged) })
+    }
+
+    public var hasFlaggedChanges: Bool { hasUndecidedChanges && pendingChanges.contains(where: \.flagged) }
+
+    /// "Send flagged files back to Create": the server drops every file it flagged from the
+    /// workspace and reopens the ticket with the flags as the reason. Nothing reaches the Vault.
+    public func sendBackFlagged() async {
+        guard hasFlaggedChanges, let transport = transport(), let terminal else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await transport.sendBackHOLChanges(terminal.id)
+            publishNeo(result.neo ?? neo)
+            appendOutput(result.output, mirrorToChat: true)
+            pendingChanges = result.changes
+            shipRefusal = nil
+            lastError = nil
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+        }
     }
 
     /// H7: Hold is offered only when the server says it applies; it is never the default.

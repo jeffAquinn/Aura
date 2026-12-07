@@ -30,7 +30,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from aura import personal_data
+from aura import change_review, personal_data
 from aura.audit import AuditLog, acting_as, attributed_to
 from aura.corrections import held_in_review
 from aura.corrections import section as correction_section
@@ -415,7 +415,7 @@ class HolAgent:
                 if not isinstance(error, HolAgentError):
                     raise
                 output += [line, f"Aura stopped continuing: {error}"]
-                result = {"output": [], "changes": [self._change(change) for change in session.pending]}
+                result = {"output": [], "changes": [self._change(change, session) for change in session.pending]}
                 break
             output = [text for text in output if not text.endswith(WAITING_LINE)] + [line, *result["output"]]
         return {**result, "output": output}
@@ -680,7 +680,7 @@ class HolAgent:
             session.plan_notice = why if plan_only else ""
             if session.pending:
                 output.append(f"{len(session.pending)} file change(s) are waiting for your HOL review.")
-            return {"output": output, "changes": [self._change(change) for change in session.pending]}
+            return {"output": output, "changes": [self._change(change, session) for change in session.pending]}
         except NeoGraphError as error:
             session.neo.stop_active("the Reviewer-to-Lead handoff was blocked")
             raise HolAgentError(str(error)) from error
@@ -890,6 +890,69 @@ class HolAgent:
         session.user_files = True  # theirs until decided, whoever holds them next (Neo, or the server's loop)
         return self._hold(session)
 
+    def send_back(self, terminal_id: str) -> dict:
+        """The user's "Send flagged files back to Create": every pending file the server flagged is
+        dropped from the workspace and from the pending set, and the open ticket returns to Implement
+        with the flags as the reason. Nothing reaches the Vault; unflagged files stay for the user's
+        decision, each still at Deny. Which files are flagged is the server's reading, not the client's."""
+        session = self._session(terminal_id)
+        if session.working:
+            raise HolAgentError("Neo is working on these files; decide them when the turn ends.")
+        scope = self._review_scope(session)
+        reviewed = [(change, change_review.review(change, scope, session.work)[1]) for change in session.pending]
+        flagged = [(change, flags) for change, flags in reviewed if flags]
+        if not flagged:
+            raise HolAgentError("There are no flagged file changes to send back.")
+        for change, _ in flagged:
+            self._drop_from_workspace(session, change)
+        session.pending = [change for change, flags in reviewed if not flags]
+        if not session.pending:
+            session.held, session.user_files = False, False
+            session.neo.resolve_file_review(False)
+        named = "; ".join(f"{change.path} ({', '.join(flags)})" for change, flags in flagged[:20])
+        ticket, where = self._active_ticket(session), ""
+        if ticket is not None and session.ledger is not None:
+            try:
+                if ticket.stage in ("verify", "review"):
+                    session.ledger.move(ticket.id, "implement", f"the user sent flagged files back: {named}"[:500], USER)
+                session.ledger.note(session.ledger.stage, "decision", "sent back", session.ledger.snapshot(),
+                                    f"flagged files sent back by {USER}: {named}"[:1000], actor=USER)
+                where = f" {ticket.id} is in {session.ledger.stage_label(ticket.stage)}."
+            except WorkflowError as error:
+                where = f" The workflow record refused the move for {ticket.id}: {error}"
+        count = len(flagged)
+        line = (f"{count} flagged file change{'s' if count != 1 else ''} sent back to Create and removed from the "
+                f"workspace: {named}. Nothing reached Aura_Vault.{where} Create: change the work so the flag no "
+                "longer applies, or report why it has to stay."
+                + (f" {len(session.pending)} unflagged file change(s) still wait for the user's decision."
+                   if session.pending else ""))
+        session.transcript.append(("Aura", line))
+        self.audit.record("hol_agent_changes_sent_back", terminal=terminal_id, files=count,
+                          flags=sorted({flag for _, flags in flagged for flag in flags}), by=USER)
+        self.log.record(session.root.name, session.created, "sent_back", files=[change.path for change, _ in flagged])
+        self._save_record(session)
+        return {"output": [line], "changes": [self._change(change, session) for change in session.pending]}
+
+    def _drop_from_workspace(self, session: AgentSession, change: vt.Change) -> None:
+        """Put one path of the workspace copy back as the Vault has it. Only inside the workspace:
+        a link is removed as a link, never followed."""
+        work = session.work.resolve()
+        target = session.work / change.path
+        if ".." in Path(change.path).parts or not target.parent.resolve().is_relative_to(work):
+            return
+        if target.is_symlink() or change.kind == "create":
+            target.unlink(missing_ok=True)
+        elif change.kind == "create_folder":
+            if target.is_dir() and not any(target.iterdir()):
+                target.rmdir()
+        elif change.kind == "delete_folder":
+            target.mkdir(parents=True, exist_ok=True)
+        else:  # modify, delete: the Vault's file again
+            source = self.vault.root / change.path
+            if source.is_file() and not source.is_symlink():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+
     def _hold(self, session: AgentSession, by: str = USER) -> dict:
         terminal_id = session.terminal_id
         paths = [change.path for change in session.pending]
@@ -903,7 +966,7 @@ class HolAgent:
         line = (f"{len(paths)} file change{'s' if len(paths) != 1 else ''} held for the next turn. Nothing reached "
                 f"Aura_Vault; Neo builds on them, and each file still needs {who} before it ships.")
         session.transcript.append(("Aura", line))
-        return {"output": [line], "changes": [self._change(change) for change in session.pending]}
+        return {"output": [line], "changes": [self._change(change, session) for change in session.pending]}
 
     # ── the Verify gate (workflow-loop W4a): Aura's server runs the agreed check ───────────────────
 
@@ -1256,7 +1319,7 @@ class HolAgent:
         line = f"{ticket.id} passed on your override of its review: {ticket.override}"
         session.transcript.append(("Aura", line))
         self.audit.record("hol_agent_review_overridden", terminal=terminal_id, ticket=ticket.id)
-        return {"output": [line], "changes": [self._change(change) for change in session.pending]}
+        return {"output": [line], "changes": [self._change(change, session) for change in session.pending]}
 
     @staticmethod
     def _after_check(ledger: WorkflowLedger, ticket: Ticket, stage: str, status: str, said: str) -> str:
@@ -1820,7 +1883,7 @@ class HolAgent:
             changes = vt.collect(self.vault, copy, work)
             if changes:
                 out.append({"id": root.name, "engine": record.get("engine", ""), "created": record.get("created", ""),
-                            "changes": [self._change(change) for change in changes]})
+                            "changes": [self._change(change, work=work) for change in changes]})
         return sorted(out, key=lambda row: row["created"], reverse=True)
 
     def decide_kept(self, session_id: str, allowed: list[bool], override: str = "") -> dict:
@@ -2164,6 +2227,20 @@ class HolAgent:
                 "crew use them when they fit. Each crew member speaks from its Neo Protocol persona. ")
 
     @staticmethod
-    def _change(change: vt.Change) -> dict:
+    def _review_scope(session: AgentSession) -> list[str]:
+        """The scope a pending file is compared with: the open ticket's, or every ticket's once all
+        are passed (the files then waiting are the whole workflow's)."""
+        if session.ledger is None:
+            return []
+        head = HolAgent._active_ticket(session)
+        tickets = [head] if head is not None else list(session.ledger.tickets.values())
+        return [entry for ticket in tickets for entry in ticket.scope]
+
+    @staticmethod
+    def _change(change: vt.Change, session: AgentSession | None = None, work: Path | None = None) -> dict:
+        """One pending file for the review card. The summary and the flags are the server's own
+        (change_review): what it sees in the file and the ticket, never what Neo reported."""
+        scope = HolAgent._review_scope(session) if session is not None else []
+        summary, flags = change_review.review(change, scope, session.work if session is not None else work)
         return {"path": change.path, "kind": change.kind, "description": change.describe(),
-                "added": change.added, "removed": change.removed}
+                "added": change.added, "removed": change.removed, "summary": summary, "flags": flags}

@@ -2765,6 +2765,21 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))
 
+    @app.post("/v1/hol/terminals/{terminal_id}/send-back")
+    def hol_terminal_send_back(terminal_id: str, request: Request) -> Response:
+        """The user sends every flagged pending file back to Create (the review card, 2026-12-07)."""
+        try:
+            if is_neo(request.headers):
+                return _error(403, "Sending flagged files back is the user's decision.")
+            if not hol_terminal.status(terminal_id, 0)["running"]:
+                hol_agent.stop(terminal_id)
+                sync_trinity()
+                return _error(409, "This HOL terminal has stopped.")
+            result = hol_agent.send_back(terminal_id)
+            return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
+        except (HolAgentError, HolTerminalError) as e:
+            return _error(409, str(e))
+
     # ── Phase 5: Neo's computer use. Aura.app long-polls for actions the server has checked ────────
     computer_moves = {"request": "requested", "approve": "approved", "deny": "unavailable",
                       "revoke": "revoked", "reset": "unavailable"}
