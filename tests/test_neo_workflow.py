@@ -16,7 +16,13 @@ from test_trinity import TerminalStub
 
 import aura.server as server_module
 from aura.developer.container import RunOutcome
-from aura.developer.engines import ClaudeCode, ClaudeCodeWithCrew, Codex, EngineEvent
+from aura.developer.engines import (
+    ClaudeCode,
+    ClaudeCodeWithCrew,
+    Codex,
+    EngineEvent,
+    base_engine,
+)
 from aura.hol import BUILTIN_NAME, HolManager
 from aura.server import create_app
 
@@ -97,7 +103,7 @@ def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, mo
                 + "\nEnd Reviewer Feedback.")
     neo = client.post(f"/v1/hol/terminals/{terminal}/message", json={"message": envelope}, headers=AUTH).json()
     neo_run = docker.runs[-1]
-    assert isinstance(getattr(neo_run["engine"], "inner", None), ClaudeCodeWithCrew) and neo_run["read_only"] is False
+    assert isinstance(base_engine(neo_run["engine"]), ClaudeCodeWithCrew) and neo_run["read_only"] is False
     assert "Goal: say hello in answer.txt" in neo_run["prompt"]
     assert "Neo → Agent Smith: Review the diff" in neo["output"]
     assert "Neo ← Agent Smith: VERDICT: PASS" in neo["output"]  # the report folds with his steps

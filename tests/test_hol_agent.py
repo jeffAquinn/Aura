@@ -436,7 +436,7 @@ class ClaudeStub(EngineStub):
 
 @pytest.mark.usefixtures("editing_turns")
 def test_neo_delegates_to_real_crew_subagents_on_claude_code(settings):
-    from aura.developer.engines import ClaudeCodeWithCrew, EngineEvent
+    from aura.developer.engines import ClaudeCodeWithCrew, EngineEvent, base_engine
 
     project = settings.vault_dir / "Aura"
     project.mkdir(parents=True)
@@ -464,7 +464,7 @@ def test_neo_delegates_to_real_crew_subagents_on_claude_code(settings):
 
     result = agent.send("terminal", "Change answer.txt.")
 
-    assert isinstance(runners[0], ClaudeCodeWithCrew)
+    assert isinstance(base_engine(runners[0]), ClaudeCodeWithCrew)
     assert "agent-smith (Agent Smith)" in developer.container.prompts[-1]
     assert result["output"][:4] == ["Neo → Agent Smith: Review the diff", "Neo ← Agent Smith: VERDICT: PASS",
                                     "Neo → Agent Jones: Audit provenance", "Neo ← Agent Jones: VERDICT: PASS"]
@@ -520,7 +520,7 @@ def test_a_forwarded_trinity_handoff_passes_smith_and_jones_and_reaches_neo(sett
 
 
 def test_neo_turn_installs_only_approved_aura_skills_and_never_collects_them(settings):
-    from aura.developer.engines import ClaudeCodeWithCrew
+    from aura.developer.engines import ClaudeCodeWithCrew, base_engine
 
     project = settings.vault_dir / "Aura"
     project.mkdir(parents=True)
@@ -531,7 +531,7 @@ def test_neo_turn_installs_only_approved_aura_skills_and_never_collects_them(set
     seen = {}
 
     def run(engine, workspace, run_dir, prompt, *args, **kwargs):
-        seen["agents"] = engine.agents if isinstance(engine, ClaudeCodeWithCrew) else None
+        seen["agents"] = engine.agents if isinstance(base_engine(engine), ClaudeCodeWithCrew) else None
         seen["skills"] = sorted(p.name for p in (workspace / ".claude" / "skills").iterdir())
         (workspace / "Aura" / "answer.txt").write_text("changed")
         return RunOutcome(exit_code=0, ok=True, result="done")

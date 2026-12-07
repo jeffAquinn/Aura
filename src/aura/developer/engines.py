@@ -29,6 +29,9 @@ WEB_MCP = Path(__file__).with_name("web_mcp.py")  # read_page and map_site over 
 WEB_MAILBOX, WEB_INSIDE, WEB_TOOL_DIR = "web", "/aura-web", "/opt/aura-web"
 DECIDE_MCP = Path(__file__).with_name("decide_mcp.py")  # Neo's decide_changes (belief levels, T3)
 DECIDE_FOLDER, DECIDE_INSIDE, DECIDE_TOOL_DIR = "decide", "/aura-decide", "/opt/aura-decide"
+# Neo's own notes and his blocker report (create-process-review.md, C2 and C7): a folder in the run
+# directory, outside the workspace, so nothing in it is collected as a change or reaches the Vault.
+NOTES_FOLDER, NOTES_INSIDE = "notes", "/aura-notes"
 
 
 @dataclass
@@ -419,6 +422,34 @@ class WithWebTools:
 
     def env_values(self, secrets: Secrets) -> dict[str, str]:
         return {**self.inner.env_values(secrets), "MCP_TOOL_TIMEOUT": "300000"}  # ms: a new site's card waits
+
+
+def base_engine(engine):
+    """The engine under any wrappers (WithNotes, WithDecideTool, WithWebTools)."""
+    while (inner := getattr(engine, "inner", None)) is not None:
+        engine = inner
+    return engine
+
+
+class WithNotes:
+    """An engine whose run can write to the session's notes folder. The folder outlives the turn: the
+    server reads notes.md into the next prompt, and reads blocked.md once when the turn ends."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    def mounts(self, run_dir: Path) -> list[tuple[Path, str]]:
+        return [*self.inner.mounts(run_dir), (run_dir / NOTES_FOLDER, NOTES_INSIDE)]
+
+    def prepare(self, run_dir: Path) -> None:
+        self.inner.prepare(run_dir)
+        folder = run_dir / NOTES_FOLDER
+        if folder.is_symlink():
+            folder.unlink()
+        folder.mkdir(parents=True, exist_ok=True)
 
 
 class WithDecideTool:

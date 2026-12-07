@@ -122,11 +122,18 @@ def test_raising_to_the_one_makes_a_save_point_and_lowering_drops_aura(tmp_path)
 
 
 def _decidable(tmp_path, belief):
-    session = SimpleNamespace(terminal_id="t1", root=tmp_path / "t1", created="now", belief=belief, working=False,
+    session = SimpleNamespace(terminal_id="t1", root=tmp_path / "t1", created="now", belief=belief, working=False, user_files=False,
                               pending=[SimpleNamespace(path="Wisdom/a.md"), SimpleNamespace(path="Wisdom/b.md")])
     agent = _agent(tmp_path, session)
     agent.decided = []
-    agent._neo_decides = lambda s, decision, reason: agent.decided.append(decision) or [f"Neo → {decision}"]
+    agent.user_held = []
+
+    def decides(s, decision, reason, user_held=False):
+        agent.decided.append(decision)
+        agent.user_held.append(user_held)
+        return [f"Neo → {decision}"]
+
+    agent._neo_decides = decides
     return agent
 
 
@@ -137,7 +144,10 @@ def test_neos_click_on_the_decide_card_goes_through_his_own_belief_rules(tmp_pat
     assert agent.decide_for_neo("t1", [True, True], hold=False, override="")["output"] == ["Neo → allow"]
     agent.decide_for_neo("t1", [False, False], hold=False, override="")
     agent.decide_for_neo("t1", [], hold=True, override="")
-    assert agent.decided == ["allow", "deny", "hold"]
+    assert agent.decided == ["allow", "deny", "hold"] and agent.user_held == [False] * 3
+    agent.sessions["t1"].user_files = True  # files the user held: his rules are told, so they refuse him
+    agent.decide_for_neo("t1", [True, True], hold=False, override="")
+    assert agent.user_held[-1] is True
     with pytest.raises(HolAgentError, match="review"):
         agent.decide_for_neo("t1", [True, True], hold=False, override="ship it anyway")
     with pytest.raises(HolAgentError, match="every file"):

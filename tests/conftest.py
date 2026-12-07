@@ -97,6 +97,8 @@ def settings(tmp_path) -> Settings:
                     # Existing suites exercise the pre-T6 direct-turn contract; T6 tests opt in
                     # explicitly while production Settings keeps Creative Process on by default.
                     creative_process=False,
+                    # One message, one turn, as before Create's automatic loop (test_create_loop.py opts in).
+                    create_auto_turns=0,
                     # A fixed window, as before the default became "auto" (test_context_capacity.py
                     # covers auto): these suites size their conversations against it.
                     context_tokens=16384, omlx_context_tokens=32768, llamacpp_context_tokens=32768, max_reply_tokens=8192, omlx_max_reply_tokens=1024, fit_requests=False,

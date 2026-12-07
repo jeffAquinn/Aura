@@ -25,6 +25,14 @@ def _auto_or_int(raw: str) -> int | None:
     return None if raw in ("", "auto") else int(raw)
 
 
+def _number(raw: str, default: float, least: float) -> float:
+    """A setting that must never stop the server from starting: blank or unreadable is the default."""
+    try:
+        return max(least, float(str(raw).strip()))
+    except ValueError:
+        return float(default)
+
+
 @dataclass(frozen=True)
 class Settings:
     # Any OpenAI-compatible endpoint: Ollama, LM Studio, vLLM, a hosted API, ...
@@ -81,6 +89,10 @@ class Settings:
     # its check passes, and only the current step's tools are shown while a plan runs. Off only for
     # tests of the older, model-driven steps.
     guided_path: bool = True
+    # Create (create-process-review.md, C1): after the user's message, how many more turns the server may
+    # start itself when its own evidence says the next move is Neo's, and for how long. 0 turns it off.
+    create_auto_turns: int = 3
+    create_auto_seconds: float = 1200.0
     # Creative Process path planning is on by default; T8 will expose the app toggle.
     creative_process: bool = True
 
@@ -132,6 +144,8 @@ class Settings:
             model_keep_alive=env("AURA_MODEL_KEEP_ALIVE", d.model_keep_alive),
             max_reply_tokens=_auto_or_int(env("AURA_MAX_REPLY_TOKENS", "auto")),
             fit_requests=env("AURA_FIT_REQUESTS", "on").strip().lower() not in {"0", "false", "no", "off"},
+            create_auto_turns=int(_number(env("AURA_CREATE_AUTO_TURNS", ""), d.create_auto_turns, 0)),
+            create_auto_seconds=_number(env("AURA_CREATE_AUTO_SECONDS", ""), d.create_auto_seconds, 60),
             guided_path=env("AURA_GUIDED_PATH", "on").strip().lower() not in {"0", "false", "no", "off"},
             creative_process=env("AURA_CREATIVE_PROCESS", str(d.creative_process)).strip().lower()
             not in {"0", "false", "no", "off"},

@@ -24,6 +24,30 @@ Every HOL session follows the loop in [workflow-loop.md](workflow-loop.md): Neo 
 
 A request moves through the stages above in order. Check first, Implement, Verify and Review repeat for each ticket. Only Check first and Implement change files, in the disposable Aura_Vault workspace, and each changed file still needs the user's allow or deny before it reaches Aura_Vault.
 
+### The loop runs until a person is needed (2026-12-06)
+
+One message used to be one turn. After a turn, the workflow record's new evidence says whose move is next, and when it is Neo's the server starts his next turn itself (review `Aura/docs/specs/create-process-review.md`, C1). Two cases count:
+
+- **His change failed the agreed check.** The files are held in the workspace, as Hold does, and the next turn starts with the check's output in front of him. Nothing reaches Aura_Vault, and each file still needs an Allow.
+- **The next ticket is up and Neo held the passed ticket's files** at his belief level, so the next one stacks on them. Files still waiting are a Ship decision, and files he denied or shipped change what the next ticket starts from, so the loop stops for the user in both cases.
+
+The server's note to Neo is marked as the server's, never as the user's message, and each automatic turn is one `hol_agent_continued` audit entry and one line in the terminal ("Aura continues (turn 2 of 4): …"). The loop stops, and says why, when:
+
+- the ticket reaches Review, is blocked, or its files are ready to Ship (those are the user's or the reviewers');
+- the check fails twice with the same output (run times aside);
+- a turn changes nothing (the check has nothing new to run on);
+- Neo reports a blocker;
+- the turn budget or the time budget runs out (`AURA_CREATE_AUTO_TURNS`, default 3 after the user's own; `AURA_CREATE_AUTO_SECONDS`, default 1200; 0 turns restores one message, one turn). The app waits four hours for the reply, and the server cuts the time budget so that the last turn it starts still ends inside that wait;
+- the user presses Stop, or a turn fails.
+
+Files the user held stay the user's until they are decided, whoever holds them next (the server's loop, or Neo): Neo can't Allow or Deny them at any belief level. The workflow record names Aura, not the user, for a hold the server made.
+
+**Notes.** Each turn is a new run of the engine, so Neo keeps a notes file at `/aura-notes/notes.md`. It lives in the session's run folder, outside the workspace: it is never collected as a change and never reaches Aura_Vault. Its newest 4,000 characters are in his next prompt, masked and labelled as data. It is removed with the session.
+
+**Blocker report.** When something outside his reach stops the work (a missing tool, an unreadable source, a check that can't run), Neo writes the reason to `/aura-notes/blocked.md`. The file is cleared before each turn, so only this turn's report counts. The server reads it once when the turn ends (also when the turn fails, so the reason arrives with the failure), shows "Neo reports a blocker: …", records `hol_agent_blocked` (the size, not the text), and starts no further turn.
+
+**The prompt's last lines** name the ticket, its scope and its check, the date and how long the session has run, and ask for a report that separates what was done, verified, unresolved, and decided without the user.
+
 The HOL Terminal's left pane is a list of numbered **Choices** that define the Neo Protocol session
 (spec `Aura/docs/specs/hol-choices-redesign-design.md`, approved by Aura on 2026-12-03). They come in
 the order they depend on each other:

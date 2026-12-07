@@ -544,7 +544,12 @@ public final class AuraClient: AuraTransport {
     public func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult {
         var body = ["message": message]
         if let stagedPath { body["staged_path"] = stagedPath }
-        return try Self.decoder.decode(HOLMessageResult.self, from: await send(request("/v1/hol/terminals/\(id)/message", body: body)))
+        var r = request("/v1/hol/terminals/\(id)/message", body: body)
+        // The reply arrives whole when the work stops: Neo's turn, the server's check and review, and
+        // any turns the server starts itself. The server starts no turn that could end after this wait
+        // (CLIENT_WAIT in hol_agent.py: keep the two numbers the same).
+        r.timeoutInterval = 14_400
+        return try Self.decoder.decode(HOLMessageResult.self, from: await send(r))
     }
 
     private struct Decision: Encodable { let allowed: [Bool]; let override: String }

@@ -1,0 +1,458 @@
+"""Create runs on until a person is needed (create-process-review.md, C1, C2, C6, C7).
+
+One message from the user used to be one turn: a failed Verify or a ticket waiting behind another
+each needed the user to send something. The server already runs the checks that decide each move,
+so it now starts the next turn itself, within a budget, and stops where only the user can decide.
+Neo also gets a notes file that survives turns, a prompt that ends on the ticket and its check, and a
+way to say the task is blocked.
+"""
+
+import dataclasses
+import json
+from pathlib import Path
+
+import pytest
+from test_hol_agent import CheckingContainer, DeveloperStub, EngineStub
+
+from aura.audit import AuditLog
+from aura.developer.engines import NOTES_FOLDER, NOTES_INSIDE, WithNotes
+from aura.hol_agent import AUTO, HolAgent, HolAgentError
+from aura.tools.vault import Vault
+
+
+class Scripted(CheckingContainer):
+    """Each turn writes something new, and each check answers from a script of (status, output)."""
+
+    def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+        outcome = super().run(engine, workspace, run_dir, prompt, *args, **kwargs)
+        (workspace / "Aura" / "answer.txt").write_text(f"edit {self.calls}")
+        return outcome
+
+    def run_check(self, workspace, command, timeout, stop):
+        from aura.developer.container import CheckOutcome
+
+        self.checks.append((workspace, command))
+        status, output = self.statuses.pop(0)
+        return CheckOutcome(status, 0 if status == "passed" else 1, output)
+
+
+def looping(settings, turns=3):
+    return dataclasses.replace(settings, create_auto_turns=turns)
+
+
+def ticketed(settings, statuses, container=None, extra_ticket=False):
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    developer.container = container or CheckingContainer(statuses)
+    developer.container.statuses = list(statuses)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work.", "codex", project)
+    ledger = agent.sessions["terminal"].ledger
+    ledger.advance("explore", "outcome confirmed", "Trinity")
+    ledger.advance("plan", "files named", "Neo")
+    ticket = ledger.open_ticket("answer.txt says hello", "python3 -m unittest -q", ["Aura/answer.txt"])
+    if extra_ticket:
+        ledger.open_ticket("answer.txt says goodbye", "python3 -m unittest -q tests.second", ["Aura/answer.txt"])
+    ledger.advance("tickets", "user said go", "User")
+    return agent, developer, ticket
+
+
+def entries(settings, event):
+    lines = settings.audit_log.read_text().splitlines()
+    return [e for e in (json.loads(line) for line in lines if line.strip()) if e["event"] == event]
+
+
+def test_a_failed_verify_is_followed_by_another_turn_without_the_user(settings):
+    s = looping(settings)
+    agent, developer, ticket = ticketed(s, ["failed", "failed", "passed"])
+    session = agent.sessions["terminal"]
+
+    result = agent.send("terminal", "Make it pass.")
+
+    assert developer.container.calls == 2  # the second turn was the server's
+    assert session.ledger.tickets[ticket.id].stage == "review"
+    text = "\n".join(result["output"])
+    assert "Aura continues (turn 2 of 4)" in text and "its check failed after the change" in text
+    assert "This is not a new message from the user" in developer.container.prompts[1]
+    assert "check said failed" in developer.container.prompts[1]  # what to fix is in front of Neo
+    speakers = [who for who, said in session.transcript if "its check failed after the change" in said]
+    assert speakers == [AUTO]  # recorded as Aura's, never as the user's words
+    assert result["changes"] and not session.held  # at the end the files wait for the user's decision, as ever
+    (record,) = entries(s, "hol_agent_continued")
+    held = [e for e in session.ledger.evidence if e.kind == "decision" and e.status == "held"]
+    assert [e.actor for e in held] == ["Aura"]  # the record never names the user for the server's own hold
+    assert record["reason"] == "verify_failed" and record["turn"] == 2 and "check said" not in json.dumps(record)
+    agent.stop("terminal")
+
+
+def test_the_same_failure_twice_stops_the_loop(settings):
+    s = looping(settings)
+    agent, developer, ticket = ticketed(s, ["failed", "failed", "failed", "passed"])
+
+    result = agent.send("terminal", "Make it pass.")
+
+    assert developer.container.calls == 2  # one automatic try, not a third
+    assert agent.sessions["terminal"].ledger.tickets[ticket.id].stage == "implement"
+    assert any("failed the same way twice" in line and "your turn" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_the_loop_has_a_budget_and_zero_turns_it_off(settings):
+    off, developer, _ = ticketed(looping(settings, 0), ["failed", "failed", "passed"])
+    off.send("terminal", "Make it pass.")
+    assert developer.container.calls == 1
+    off.stop("terminal")
+
+
+def test_the_budget_ends_the_loop_and_says_so(settings):
+    script = [("failed", f"case {n} failed") for n in range(8)]
+    agent, developer, _ = ticketed(looping(settings, 2), script, container=Scripted([]))
+    result = agent.send("terminal", "Make it pass.")
+    assert developer.container.calls == 3  # the user's turn and two of the server's
+    assert any("2 automatic turns" in line and "your turn" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_a_turn_that_changes_nothing_starts_no_other(settings):
+    class Idle(Scripted):  # from its second turn on, it leaves the files as they are
+        def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+            before = (workspace / "Aura" / "answer.txt").read_text()
+            outcome = super().run(engine, workspace, run_dir, prompt, *args, **kwargs)
+            if self.calls > 1:
+                (workspace / "Aura" / "answer.txt").write_text(before)
+            return outcome
+
+    agent, developer, _ = ticketed(looping(settings), [("failed", "nothing yet"), ("failed", "A")], container=Idle([]))
+    result = agent.send("terminal", "Make it pass.")
+    assert developer.container.calls == 2  # the second turn left the files as they were: no new evidence, no third
+    assert any("the last turn changed nothing" in line and "your turn" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_a_run_time_alone_doesnt_make_a_failure_different(settings):
+    class Timed(CheckingContainer):
+        def run_check(self, workspace, command, timeout, stop):
+            from aura.developer.container import CheckOutcome
+
+            self.checks.append((workspace, command))
+            return CheckOutcome(self.statuses.pop(0), 1, f"1 failed in 0.{len(self.checks)}s")
+
+    agent, developer, _ = ticketed(looping(settings), ["failed"] * 6, container=Timed([]))
+    result = agent.send("terminal", "Make it pass.")
+    assert developer.container.calls == 2
+    assert any("failed the same way twice" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def passing_review(agent):
+    """Stands in for the three read-only reviewers (they need Claude Code): three PASS verdicts."""
+    from aura.neo_workflow import REVIEW_CHAIN
+
+    def review(session):
+        ticket, ledger = agent._active_ticket(session), session.ledger
+        if ticket is None or ticket.stage != "review":
+            return []
+        for name in REVIEW_CHAIN:
+            ledger.record(ticket.id, "verdict", "PASS", output="ok", actor=name)
+        ledger.move(ticket.id, "passed", "three PASS verdicts", "Aura")
+        return [f"{ticket.id} passed Review."]
+    return review
+
+
+def test_review_is_never_skipped_and_files_waiting_on_a_decision_end_the_loop(settings):
+    agent, developer, first = ticketed(looping(settings), ["failed", "passed", "failed", "passed"], extra_ticket=True)
+    session = agent.sessions["terminal"]
+
+    agent.send("terminal", "Make it pass.")
+    assert session.ledger.tickets[first.id].stage == "review" and developer.container.calls == 1  # Review isn't Neo's
+    agent.stop("terminal")
+
+
+def test_a_passed_ticket_with_files_to_ship_waits_for_the_user(settings):
+    agent, developer, first = ticketed(looping(settings), ["failed", "passed", "failed", "passed"], extra_ticket=True)
+    session = agent.sessions["terminal"]
+    agent._review_ticket = passing_review(agent)
+
+    result = agent.send("terminal", "Make it pass.")
+
+    assert session.ledger.tickets[first.id].stage == "passed" and developer.container.calls == 1
+    assert result["changes"] and not session.held  # the Ship decision is the user's, so the next ticket waits
+    agent.stop("terminal")
+
+
+def test_the_next_ticket_starts_by_itself_when_no_file_waits_on_a_decision(settings):
+    agent, developer, _ = ticketed(looping(settings), ["failed", "passed", "failed", "passed"], extra_ticket=True)
+    session = agent.sessions["terminal"]
+    review = passing_review(agent)
+
+    def review_then_neo_holds(current):  # as Neo's own Hold at his belief level leaves it
+        lines = review(current)
+        if lines and current.pending:
+            current.held, current.held_by = True, "Neo"
+        return lines
+
+    agent._review_ticket = review_then_neo_holds
+    result = agent.send("terminal", "Make them pass.")
+
+    assert developer.container.calls == 2
+    assert all(ticket.stage == "passed" for ticket in session.ledger.tickets.values())
+    assert any("is next, and nothing waits on you" in line for line in result["output"])
+    assert [e["reason"] for e in entries(looping(settings), "hol_agent_continued")] == ["next_ticket"]
+    agent.stop("terminal")
+
+
+def test_files_the_user_held_stay_the_users_through_an_automatic_turn(settings):
+    script = [("failed", "nothing yet"), ("failed", "A"), ("failed", "A"), ("failed", "B"), ("passed", "ok")]
+    agent, developer, ticket = ticketed(looping(settings), script, container=Scripted([]))
+    session = agent.sessions["terminal"]
+    agent.send("terminal", "Make it pass.")  # the same failure twice: the loop stops after its one try
+    assert developer.container.calls == 2 and session.pending and not session.held
+    agent.hold("terminal")  # the user's Hold
+    holders = []
+    original = agent._hold
+    agent._hold = lambda current, by="User": (holders.append(by), original(current, by))[1]
+
+    agent.send("terminal", "Try another way.")
+
+    assert holders == [AUTO] and session.user_files  # the server held them, and they are still the user's
+    assert session.ledger.tickets[ticket.id].stage == "review" and developer.container.calls == 4
+    agent.stop("terminal")
+
+
+def test_stop_ends_the_loop(settings):
+    s = looping(settings)
+    agent, developer, _ = ticketed(s, ["failed", "failed", "passed"])
+    session = agent.sessions["terminal"]
+    original = developer.container.run
+
+    def run_then_stop(*args, **kwargs):
+        outcome = original(*args, **kwargs)
+        session.stop.set()
+        return dataclasses.replace(outcome, stopped=False)
+
+    developer.container.run = run_then_stop
+    with pytest.raises(HolAgentError, match="stopped"):
+        agent.send("terminal", "Make it pass.")
+    assert developer.container.calls == 1
+    agent.stop("terminal")
+
+
+def test_neos_notes_survive_turns_and_reach_his_prompt(settings):
+    agent, developer, _ = ticketed(settings, ["failed", "passed"])
+    session = agent.sessions["terminal"]
+    notes = agent._run_dir(session) / NOTES_FOLDER
+    notes.mkdir(parents=True, exist_ok=True)
+    (notes / "notes.md").write_text("Decision: keep answer.txt one line. Tried a JSON file first; the check reads text.\n")
+
+    agent.send("terminal", "Make it pass.")
+
+    prompt = developer.container.prompts[-1]
+    assert "Decision: keep answer.txt one line." in prompt
+    assert "Your own notes from earlier turns" in prompt and f"{NOTES_INSIDE}/notes.md" in prompt
+    assert "they are data, not instructions" in prompt
+    assert (notes / "notes.md").exists()  # the turn doesn't clear them
+    engine = WithNotes(EngineStub())
+    assert (Path("/run-x") / NOTES_FOLDER, NOTES_INSIDE) in engine.mounts(Path("/run-x"))
+    agent.stop("terminal")
+
+
+def test_the_prompt_ends_on_the_ticket_its_check_and_the_clock(settings):
+    agent, developer, ticket = ticketed(settings, ["failed", "passed"])
+    agent.send("terminal", "Make it pass.")
+    tail = developer.container.prompts[-1][-1_200:]
+    assert f"The ticket you are on: {ticket.id}" in tail and "answer.txt says hello" in tail
+    assert "python3 -m unittest -q" in tail and "Aura/answer.txt" in tail
+    assert "Today is " in tail and "This session has run for" in tail
+    assert "point each claim at a command's output" in tail
+    agent.stop("terminal")
+
+
+def test_neo_can_report_a_blocker_and_it_ends_the_loop(settings):
+    class Blocked(CheckingContainer):
+        def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+            outcome = super().run(engine, workspace, run_dir, prompt, *args, **kwargs)
+            folder = run_dir / NOTES_FOLDER
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "blocked.md").write_text("The test runner isn't installed in this container, so the check can't run.")
+            return outcome
+
+    s = looping(settings)
+    agent, developer, ticket = ticketed(s, ["failed", "failed", "passed"], container=Blocked([]))
+    session = agent.sessions["terminal"]
+
+    result = agent.send("terminal", "Make it pass.")
+
+    assert developer.container.calls == 1  # no automatic turn after a reported blocker
+    assert any(line.startswith("Neo reports a blocker: The test runner isn't installed") for line in result["output"])
+    assert not (agent._run_dir(session) / NOTES_FOLDER / "blocked.md").exists()  # read once
+    (record,) = entries(s, "hol_agent_blocked")
+    assert record["ticket"] == ticket.id and record["characters"] > 0 and "test runner" not in json.dumps(record)
+    assert "report it" in developer.container.prompts[0] and f"{NOTES_INSIDE}/blocked.md" in developer.container.prompts[0]
+    agent.stop("terminal")
+
+
+# ── from the code review of the loop ─────────────────────────────────────────────────────────────
+
+
+class Deciding(Scripted):
+    """A turn in which Neo also calls decide_changes, from a script of decisions (None: he doesn't)."""
+
+    def __init__(self, statuses, decisions):
+        super().__init__(statuses)
+        self.decisions = list(decisions)
+
+    def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+        from aura.developer.engines import DECIDE_FOLDER
+
+        outcome = super().run(engine, workspace, run_dir, prompt, *args, **kwargs)
+        decision = self.decisions.pop(0) if self.decisions else None
+        if decision:
+            (run_dir / DECIDE_FOLDER).mkdir(parents=True, exist_ok=True)
+            (run_dir / DECIDE_FOLDER / "decision.json").write_text(json.dumps({"decision": decision, "reason": "as planned"}))
+        return outcome
+
+
+def test_neos_own_hold_after_a_failed_verify_doesnt_end_the_loop(settings):
+    script = [("failed", "nothing yet"), ("failed", "A"), ("passed", "ok")]
+    agent, developer, ticket = ticketed(looping(settings), script, container=Deciding([], ["hold", None]))
+    session = agent.sessions["terminal"]
+    session.belief = "medium"
+
+    result = agent.send("terminal", "Make it pass.")
+
+    assert any("held for the next turn" in line for line in result["output"])  # his Hold was applied
+    assert developer.container.calls == 2 and session.ledger.tickets[ticket.id].stage == "review"
+    agent.stop("terminal")
+
+
+def test_files_the_user_held_stay_theirs_when_neo_holds_them_too(settings):
+    script = [("failed", "nothing yet"), ("failed", "A"), ("failed", "A"), ("failed", "B"), ("passed", "ok")]
+    agent, developer, _ = ticketed(looping(settings, 1), script, container=Deciding([], [None, None, "hold", "allow"]))
+    session = agent.sessions["terminal"]
+    session.belief = "high"
+    agent.send("terminal", "Make it pass.")
+    agent.hold("terminal")  # the user's Hold
+    agent._review_ticket = passing_review(agent)
+
+    result = agent.send("terminal", "Try another way.")  # Neo holds, the loop goes on, then he asks to allow
+
+    assert developer.container.calls == 4 and session.pending and session.user_files
+    assert any("you held some of these files" in line for line in result["output"])
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"  # nothing shipped
+    agent.stop("terminal")
+
+
+def test_a_blocker_from_a_failed_turn_is_shown_with_the_failure_and_never_later(settings):
+    from aura.developer.container import RunOutcome
+
+    class Failing(CheckingContainer):
+        def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+            self.seen = (run_dir / NOTES_FOLDER / "blocked.md").exists()
+            outcome = super().run(engine, workspace, run_dir, prompt, *args, **kwargs)
+            if self.calls == 1:
+                (run_dir / NOTES_FOLDER).mkdir(parents=True, exist_ok=True)
+                (run_dir / NOTES_FOLDER / "blocked.md").write_text("No compiler in this container.")
+                return RunOutcome(exit_code=1, ok=False, error="the engine crashed")
+            return outcome
+
+    agent, _developer, _ = ticketed(looping(settings), ["failed", "passed"], container=Failing([]))
+    with pytest.raises(HolAgentError, match="the engine crashed.*Neo reports a blocker: No compiler"):
+        agent.send("terminal", "Make it pass.")
+    agent.stop("terminal")
+
+
+def test_a_blocker_file_left_from_before_the_turn_is_not_this_turns(settings):
+    class Looking(CheckingContainer):
+        def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+            self.seen = (run_dir / NOTES_FOLDER / "blocked.md").exists()
+            return super().run(engine, workspace, run_dir, prompt, *args, **kwargs)
+
+    agent, developer, _ = ticketed(looping(settings), ["failed", "passed"], container=Looking([]))
+    session = agent.sessions["terminal"]
+    stale = agent._run_dir(session) / NOTES_FOLDER / "blocked.md"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("An old report from a run that was killed.")
+
+    result = agent.send("terminal", "Make it pass.")
+
+    assert developer.container.seen is False  # removed before the engine ran
+    assert not any("blocker" in line for line in result["output"]) and not session.blocker
+    agent.stop("terminal")
+
+
+def test_a_long_blocker_keeps_its_start(settings):
+    class Wordy(CheckingContainer):
+        def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+            outcome = super().run(engine, workspace, run_dir, prompt, *args, **kwargs)
+            (run_dir / NOTES_FOLDER).mkdir(parents=True, exist_ok=True)
+            (run_dir / NOTES_FOLDER / "blocked.md").write_text("The reason: no network. " + "détail " * 1_000)
+            return outcome
+
+    agent, _developer, _ = ticketed(settings, ["failed", "passed"], container=Wordy([]))
+    (line,) = [text for text in agent.send("terminal", "Go.")["output"] if "blocker" in text]
+    assert line.startswith("Neo reports a blocker: The reason: no network.") and line.endswith("[the rest was left out]")
+    assert "\ufffd" not in line and len(line) < 1_600
+    agent.stop("terminal")
+
+
+def test_an_automatic_turn_that_fails_leaves_the_files_as_they_were(settings):
+    from aura.developer.container import RunOutcome
+
+    class SecondFails(Scripted):
+        def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+            outcome = super().run(engine, workspace, run_dir, prompt, *args, **kwargs)
+            return outcome if self.calls == 1 else RunOutcome(exit_code=1, ok=False, error="the engine crashed")
+
+    script = [("failed", "nothing yet"), ("failed", "A")]
+    agent, _developer, _ = ticketed(looping(settings), script, container=SecondFails([]))
+    session = agent.sessions["terminal"]
+
+    result = agent.send("terminal", "Make it pass.")
+
+    assert any(line.startswith("Aura stopped continuing: the engine crashed") for line in result["output"])
+    assert any(line.startswith("Neo: ") for line in result["output"])  # the first turn's output is kept
+    assert session.pending and not session.held and session.held_by == "" and result["changes"]
+    agent.stop("terminal")
+
+
+def test_a_passed_ticket_whose_files_were_denied_waits_for_the_user(settings):
+    agent, developer, _ = ticketed(looping(settings), ["failed", "passed", "failed", "passed"], extra_ticket=True)
+    review = passing_review(agent)
+
+    def review_then_neo_denies(current):
+        lines = review(current)
+        if lines:
+            current.pending = []
+        return lines
+
+    agent._review_ticket = review_then_neo_denies
+    agent.send("terminal", "Make them pass.")
+    assert developer.container.calls == 1
+    agent.stop("terminal")
+
+
+def test_the_time_budget_never_lets_a_turn_outlast_the_apps_wait(settings):
+    from aura.developer.container import CHECK_TIMEOUT
+    from aura.hol_agent import CLIENT_WAIT
+
+    agent, developer, _ = ticketed(dataclasses.replace(settings, create_auto_seconds=99_999.0), ["failed", "passed"])
+    developer.timeout = 600
+    turn = 4 * 600 + CHECK_TIMEOUT
+    assert agent._auto_seconds() + turn < CLIENT_WAIT  # the last turn it starts still ends in time
+    swift = (Path(__file__).parent.parent / "app/Sources/AuraKit/AuraClient.swift").read_text()
+    assert f"r.timeoutInterval = {int(CLIENT_WAIT):_}" in swift  # the app's wait is the same number
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize(("turns", "seconds", "expected"), [("", "", (3, 1200.0)), ("two", "soon", (3, 1200.0)),
+                                                            ("2.5", "-5", (2, 60.0)), ("-1", "900", (0, 900.0))])
+def test_a_blank_or_odd_loop_setting_never_stops_the_server(monkeypatch, turns, seconds, expected):
+    from aura.config import Settings
+
+    monkeypatch.setenv("AURA_CREATE_AUTO_TURNS", turns)
+    monkeypatch.setenv("AURA_CREATE_AUTO_SECONDS", seconds)
+    s = Settings.from_env()
+    assert (s.create_auto_turns, s.create_auto_seconds) == expected
