@@ -107,7 +107,10 @@ class TrinityAgent:
             answer = self.masker.mask(raw).strip() or "I have nothing to add yet."
             # Shared with Neo, who reads it each turn on another thread: replaced in one step, never
             # changed in place.
-            session.chatview = (session.chatview + [("User", text), ("Trinity", answer)])[-2 * MAX_TURNS:]
+            turns = session.chatview + [("User", text), ("Trinity", answer)]
+            dropped = max(0, len(turns) - 2 * MAX_TURNS)
+            session.chat_forgotten = max(0, getattr(session, "chat_forgotten", 0) - dropped)  # it counts from the front
+            session.chatview = turns[dropped:]
             self.audit.record("hol_trinity_turn", engine=engine.name, session=session.root.name, characters=len(text))
             self.hol_agent.log.record(session.root.name, session.created, "trinity_turn", engine=engine.name,
                                       message=text, answer=answer)

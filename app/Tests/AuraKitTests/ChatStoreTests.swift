@@ -388,6 +388,19 @@ struct ChatStoreTests {
         #expect(s.send("Never mind, a question for Aura"))
         await s.turnTask?.value
         #expect(s.messageForTrinity == nil)  // a newer message replaced it
+
+        // Code review, 2026-12-07: a New Chat left it set, and a later launch for other work sent it.
+        s.developer = "codex"
+        #expect(s.send("A goal for the chat being left"))
+        await s.turnTask?.value
+        s.changePendingBlueprintInHOL()
+        #expect(s.messageForTrinity != nil)
+        await s.newConversation()
+        #expect(s.messageForTrinity == nil)
+        let sentBefore = fake.sent.count
+        s.setHOLSessionActive(true)
+        await s.turnTask?.value
+        #expect(fake.sent.count == sentBefore)  // nothing from the old conversation reaches Trinity
     }
 
     /// Code review (2026-12-04): the card goes away once Neo runs, and Stop during the proposal

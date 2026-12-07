@@ -969,6 +969,8 @@ def test_while_the_head_ticket_is_blocked_turns_are_plan_only(settings):
     agent, developer, ticket = _ticketed(settings, ["passed"])
     agent.send("terminal", "Write the failing test.")  # passes before the change: blocked, no turn
     assert developer.container.calls == 0
+    card = agent.neo_state("terminal")["lead"]["permissions"]
+    assert not any(p.startswith("This turn") for p in card)  # Neo didn't run: nothing to describe (code review, 12-07)
 
     result = agent.send("terminal", "What now?")
 
@@ -1712,6 +1714,7 @@ def test_a_personal_file_left_out_of_neos_copy_is_not_vault_drift(settings):
     told = developer.container.prompts[-1]  # Neo knows what he can't see, so he doesn't recreate it
     assert "2 file(s) of Aura_Vault are left out of your copy as personal data" in told and "don't recreate it" in told
     assert "keys.pem" not in told and "budget.md" not in told  # kinds only: never a path
+    assert "Finance" not in told and "1 in a personal folder" in told  # nor a folder's or a file's name (code review, 12-07)
     assert "left out by its name" not in told
     agent.decide("terminal", [False])
     (project / "other.txt").write_text("a real change outside the session")

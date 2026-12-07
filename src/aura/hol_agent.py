@@ -209,6 +209,7 @@ class AgentSession:
     # The session before this one, for Trinity only (ended, turns): Neo never reads it, so a handoff
     # in it can't become his work.
     earlier_chat: tuple[str, list[tuple[str, str]]] = ("", [])
+    chat_forgotten: int = 0  # how many of chatview's first turns a New Chat left behind: never kept for the next session
     pending: list[vt.Change] = field(default_factory=list)
     held: bool = False  # the user held the pending files for the next turn (W10 F3/F5, H1)
     user_files: bool = False  # the user held some of the pending files: theirs to decide until decided
@@ -337,9 +338,13 @@ class HolAgent:
         left = session.copy.left_out
         if not left:
             return ""
-        kinds = Counter(left.values())
+        # A reason can quote a name ("the folder 'Medical'", "the name 'tax-return.pdf'"): Neo gets the
+        # kind without it (code review, 2026-12-07).
+        kinds = Counter("in a personal folder" if why.startswith("the folder '") else
+                        "with a personal file name" if why.startswith("the name '") else f"with {why}"
+                        for why in left.values())
         return (f"\n\n{len(left)} file(s) of Aura_Vault are left out of your copy as personal data ("
-                + ", ".join(f"{count} with {why}" for why, count in sorted(kinds.items()))
+                + ", ".join(f"{count} {why}" for why, count in sorted(kinds.items()))
                 + "). You can't see their names or contents. A file you expect and can't find may be one of them: "
                 "don't recreate it, and say so when the work needs it.")
 
@@ -534,6 +539,7 @@ class HolAgent:
             if head is not None and was == "check_first" and head.stage == "blocked":
                 # The check passed before any change (finding 1): the user decides, Neo doesn't start.
                 session.neo.complete(neo_task, "not started: the agreed check passes before the change")
+                session.turn_edits = None  # Neo didn't run: the card has no "This turn" to describe
                 self.log.record(session.root.name, session.created, "neo_turn_skipped", message=message,
                                 reason=opened[-1])
                 return {"output": opened, "changes": []}
@@ -1650,15 +1656,17 @@ class HolAgent:
         """Keep the ended session's last ChatView turns, masked and bounded, for the next session's
         Trinity: a new session used to start her with nothing, and she re-planned from scratch. A
         session with no ChatView turns leaves the earlier record as it is."""
-        turns = [[who, self.masker.mask(said)[:EARLIER_CHARS]] for who, said in list(session.chatview)[-EARLIER_TURNS:]]
+        after_new_chat = list(session.chatview)[session.chat_forgotten:]
+        turns = [[who, self.masker.mask(said)[:EARLIER_CHARS]] for who, said in after_new_chat[-EARLIER_TURNS:]]
         if not turns:
             return
         path = self._earlier_chat_file()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, "w") as handle:
-                json.dump({"ended": datetime.now(UTC).isoformat(timespec="seconds"), "turns": turns}, handle)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:  # as written: an escape is six characters of the read cap
+                json.dump({"ended": datetime.now(UTC).isoformat(timespec="seconds"), "turns": turns}, handle,
+                          ensure_ascii=False)
         except OSError:
             pass  # best effort: the next session's Trinity starts without it
 
@@ -1667,20 +1675,29 @@ class HolAgent:
         can't be read as written."""
         try:
             fd = os.open(self._earlier_chat_file(), os.O_RDONLY | os.O_NOFOLLOW)
-            with os.fdopen(fd) as handle:
+            with os.fdopen(fd, encoding="utf-8") as handle:
                 raw = json.loads(handle.read(4 * EARLIER_TURNS * EARLIER_CHARS))
             ended = datetime.fromisoformat(raw["ended"])
             turns = [(str(who), str(said)[:EARLIER_CHARS]) for who, said in raw["turns"][-EARLIER_TURNS:]
                      if who in ("User", "Trinity")]
+            old = datetime.now(UTC) - ended > timedelta(days=EARLIER_DAYS)  # TypeError when it has no offset
         except (OSError, ValueError, KeyError, TypeError):
             return "", []
-        if not turns or datetime.now(UTC) - ended > timedelta(days=EARLIER_DAYS):
+        if not turns or old:
             return "", []
         return raw["ended"], turns
 
     def forget_earlier_chat(self) -> None:
-        """The user started a new chat: the next session's Trinity starts clean."""
-        self._earlier_chat_file().unlink(missing_ok=True)
+        """The user left the conversation (New Chat, another chat, deleting it): the next session's
+        Trinity starts clean. A session still live forgets too, or ending it would write the old
+        turns back (code review, 2026-12-07); what is said after this is kept as usual."""
+        for session in list(self.sessions.values()):
+            session.earlier_chat = ("", [])
+            session.chat_forgotten = len(session.chatview)
+        try:
+            self._earlier_chat_file().unlink(missing_ok=True)
+        except OSError:
+            pass  # best effort, like keeping it: a New Chat never fails on this file
 
     def measure(self) -> dict:
         """What a Neo session would copy into the container (for the Launch card's R2 disclosure)."""

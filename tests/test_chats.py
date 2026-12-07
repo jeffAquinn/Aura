@@ -109,3 +109,23 @@ def test_chat_archive_and_delete_endpoints(settings):
     deleted = client.post("/v1/chats/delete", json={"id": chat["id"]}, headers=AUTH)
     assert deleted.status_code == 200
     assert all(item["id"] != chat["id"] for item in client.get("/v1/chats", headers=AUTH).json()["chats"])
+
+
+def test_leaving_the_conversation_forgets_the_create_chat_kept_for_trinity(settings):
+    """Code review, 2026-12-07: only New Chat forgot the last Create session's ChatView turns, so
+    deleting the open chat or opening another left them as Trinity's background for a week."""
+    aura, _model = make_aura(settings, AIMessage("One."), AIMessage("Two."))
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    kept = settings.data_dir / "trinity-earlier.json"
+
+    client.post("/v1/chat", json={"text": "First chat."}, headers=AUTH)
+    first = client.get("/v1/chats", headers=AUTH).json()["current"]
+    client.post("/v1/conversation/new", headers=AUTH)
+    client.post("/v1/chat", json={"text": "Second chat."}, headers=AUTH)
+    kept.write_text("{}")
+    assert client.post("/v1/chats/open", json={"id": first}, headers=AUTH).status_code == 200
+    assert not kept.exists()  # another conversation is open now
+
+    kept.write_text("{}")
+    assert client.post("/v1/chats/delete", json={"id": first}, headers=AUTH).status_code == 200
+    assert not kept.exists()  # the open chat was deleted: a fresh conversation

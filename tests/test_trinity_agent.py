@@ -242,3 +242,35 @@ def test_the_next_sessions_trinity_reads_the_last_sessions_chatview_and_neo_does
     assert hol_agent._earlier_chat() == ("", [])  # over a week old
     kept.write_text("not json")
     assert hol_agent._earlier_chat() == ("", [])
+
+
+@pytest.mark.usefixtures("editing_turns")
+def test_the_kept_chat_survives_other_scripts_and_a_new_chat_in_a_live_session_stays_forgotten(settings):
+    """Code review, 2026-12-07: a long non-ASCII chat was cut mid-JSON on the way back in; a kept file
+    with no UTC offset stopped every launch; and New Chat during a live session only removed the file,
+    so ending that session wrote the old conversation back."""
+    developer, hol_agent, audit = live_neo(settings)
+    developer.container.run = lambda *a, **k: RunOutcome(exit_code=0, ok=True, result="了解しました。" * 400)
+    trinity = TrinityAgent(developer, hol_agent, audit)
+    for _ in range(8):
+        list(trinity.turn("単語を数えてください。" * 200, "codex", threading.Event()))
+    session = hol_agent.sessions["terminal"]
+    hol_agent._keep_chat(session)
+    assert len(hol_agent._earlier_chat()[1]) == 16  # read back whole, whatever the script
+
+    kept = hol_agent._earlier_chat_file()
+    kept.write_text('{"ended": "2026-12-01T10:00:00", "turns": [["User", "x"]]}')  # no offset: unreadable, not fatal
+    assert hol_agent._earlier_chat() == ("", [])
+
+    hol_agent.forget_earlier_chat()  # New Chat while the session is still live
+    assert session.earlier_chat == ("", [])
+    developer.container.run = lambda *a, **k: RunOutcome(exit_code=0, ok=True, result="After the new chat.")
+    list(trinity.turn("A new subject.", "codex", threading.Event()))
+    hol_agent.decide("terminal", [False]) if session.pending else None
+    hol_agent.stop("terminal")
+    turns = hol_agent._earlier_chat()[1]
+    assert turns == [("User", "A new subject."), ("Trinity", "After the new chat.")]  # nothing from before it
+
+    kept.unlink()
+    kept.mkdir()  # can't be unlinked as a file: New Chat must not fail on it
+    hol_agent.forget_earlier_chat()

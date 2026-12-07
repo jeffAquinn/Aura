@@ -375,7 +375,14 @@ public final class ChatStore {
         }
         if started, let waiting = messageForTrinity {
             messageForTrinity = nil
-            guard !isBusy, let transport else { return }
+            // Only from idle (code review, 2026-12-07): a running turn or a waiting approval card
+            // keeps its phase, and the user is told the message didn't go rather than left waiting.
+            guard canSend, let transport else {
+                var notice = Item(role: .aura, text: "Your earlier message didn't reach Trinity because Aura was busy. Send it again.")
+                notice.speaker = "notice"
+                items.append(notice)
+                return
+            }
             if let asked = items.last(where: { $0.role == .user && $0.text == waiting.message }) {
                 trinityTurns.insert(asked.id)
             }
@@ -963,6 +970,7 @@ public final class ChatStore {
         await turnTask?.value
         try? await transport?.newConversation()
         items.removeAll()
+        messageForTrinity = nil  // it belonged to the conversation just left
         phase = .idle
         await loadChats()
     }
@@ -1109,6 +1117,7 @@ public final class ChatStore {
         guard !isBusy, id != savedChats?.current, let transport, let info = try? await transport.openChat(id) else { return }
         flushPendingText()
         items.removeAll()  // another chat: none of the bubbles carry over
+        messageForTrinity = nil
         phase = .idle
         show(info)  // a card still waiting in it waits again
         await loadChats()
@@ -1135,6 +1144,7 @@ public final class ChatStore {
             if current {
                 flushPendingText()
                 items.removeAll()
+                messageForTrinity = nil
                 phase = .idle
                 show(info)
             }

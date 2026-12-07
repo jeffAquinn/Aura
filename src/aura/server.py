@@ -2084,6 +2084,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 return _error(404, "There's no saved chat with that id.")
             save_chat()
             aura.new_conversation()
+            hol_agent.forget_earlier_chat()  # another conversation: the Create one before it isn't its background
             aura.seed(messages)
             aura.toolbox.state.set_meta("chat:mac", body.id)
         finally:
@@ -2120,6 +2121,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 return _error(404, "There's no saved chat with that id.")
             if current:
                 aura.new_conversation(end_plan=True)
+                hol_agent.forget_earlier_chat()  # the deleted chat's Create turns go with it
                 aura.toolbox.state.set_meta("chat:mac", aura.thread_id)
         finally:
             turn.release()
