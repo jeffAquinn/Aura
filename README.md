@@ -98,9 +98,11 @@ Aura context compaction is enforced at runtime through lossless conversation sum
 HOL protocol layer through bounded objective/scope/evidence carry-forwards. Focused tests cover both
 layers; the exact `32,768`-token ceiling remains unchanged.
 
-`NEO-012` activates Trinity as the governed ChatView Principal Full-Stack Implementer. Neo remains
-the HOL diver and sole Developer-dispatch lead; Trinity helps Neo plan, review, verify, and prepare
-bounded implementation handoffs using `fullstack_implementer`, `vault_integrity`, and `retro`. Aura
+Trinity is the ChatView planner and reviewer (since 2026-12-02; `NEO-012` first shipped her as an
+"implementer", which no longer holds). Neo is the HOL Terminal's lead developer and the only role
+that runs the Developer engine: he builds and integrates, and a change ships from the HOL Terminal
+by the user's Allow and Push. Trinity plans, writes the handoffs the user forwards, and reviews; she
+never changes files or ships. See "Who does what in Create" in `docs/HOL_WORKFLOW.md`. Aura
 remains the Oracle/meta-guidance layer during an active Neo session. This is one coordinated runtime,
 not parallel Developer agents.
 
@@ -123,7 +125,7 @@ and dependencies is implemented through NEO-016a/016b.
 `NEO-015b` makes plan progress truthful: the header and plan line render one segment per server-
 reported step state. Done, running, waiting, failed, blocked, skipped, and pending are distinct;
 running work remains indeterminate inside its segment because the protocol does not report a safe
-fractional completion. When the Neo session is active, ChatView presents Trinity's implementation
+fractional completion. When the Neo session is active, ChatView presents Trinity's planner-and-reviewer
 persona while preserving Aura's saved persona for restoration after the session ends.
 
 `NEO-017` resolves the two previously unrelated Python regressions. The full suite now passes with

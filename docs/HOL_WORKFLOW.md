@@ -20,6 +20,24 @@ Every HOL session follows the loop in [workflow-loop.md](workflow-loop.md): Neo 
 | 8 Learn | Trinity | Dozer | `handoff`, `retro`, `unslop` | A handoff is written, and a retro if the session struggled. |
 <!-- hol-workflow:end -->
 
+## Who does what in Create
+
+"Create" is the app's name for this workflow (the Neo Protocol). The roles below are fixed by `src/aura/neo_agents.py` and hold at every Belief level, The ONE included. Read this section before describing the process to anyone.
+
+| Who | Where | Does | Never does |
+|---|---|---|---|
+| **Trinity** | ChatView | Plans and reviews. She leads Intake, Plan, Review and Learn: she turns the goal into a plan with a check, writes the handoff the user forwards to Neo, and reviews his results. | Change a file, run the engine, integrate, ship or push. She can't reach Neo except through the user's Forward. |
+| **Neo** | HOL Terminal | Builds. He leads Explore, Check first, Implement and Verify: he is the only role that runs Claude Code or Codex, and every changed file comes from his workspace. Integrating the change with the rest of the project is his work. | Approve his own output beyond what the session's Belief level allows, or Push. |
+| **The user** | HOL Terminal | Ships. Ship is the user's stage: Allow sends the reviewed files to Aura_Vault, and Push sends them to the remote after Dozer's pre-push checks. | |
+| **Aura's server** | neither pane | Runs each ticket's agreed check before and after Neo's change, and runs the three read-only reviewers (Agent Smith, Agent Jones, Agent Brown). Only these runs count as evidence. | |
+| **Aura** | ChatView | The Oracle for the user's intent. While a session runs she speaks as Trinity, and returns when it ends. | |
+
+So design and planning are Trinity's, in ChatView. Building, integration and deployment happen in the HOL Terminal: Neo builds and integrates, and the change is deployed there by Allow and Push. Nothing ships from ChatView.
+
+**What The ONE changes, and what it doesn't.** Belief levels change one thing: how much of the Ship decision Neo may make himself. At The ONE he may Allow any reviewed change except a protected file, once a second model's goals review passes, and he may use the Aura app and answer some of its cards. The roles don't move: Trinity still plans and reviews, Neo still builds, and Push stays the user's at every level.
+
+There is no separate certification, monitoring or user-support stage. Review is the three reviewers' verdicts, and Learn is a handoff and a retro.
+
 ## One request, one loop
 
 A request moves through the stages above in order. Check first, Implement, Verify and Review repeat for each ticket. Only Check first and Implement change files, in the disposable Aura_Vault workspace, and each changed file still needs the user's allow or deny before it reaches Aura_Vault.

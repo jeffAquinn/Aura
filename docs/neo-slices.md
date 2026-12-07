@@ -83,7 +83,8 @@ For `NEO-012`, the record is:
 
 - `aura-session-review` → bounded side-by-side Neo/Trinity plan and review → Trinity role metadata,
   supplied Principal Implementer persona, ChatView projection, Neo handoff, and deferred HOL
-  requirements → Aura approved the active Trinity implementation boundary → NEO-013.
+  requirements → Aura approved the active Trinity implementation boundary → NEO-013. (History:
+  since 2026-12-02 Trinity plans and reviews, and Neo implements.)
 
 For `NEO-013`, the record is:
 
@@ -208,7 +209,7 @@ For the ChatView correction, the record is:
 | `NEO-009` | Add a reviewed `VerificationReport` contract and connect it to the existing Observer/audit feed. | Complete | Immutable Smith/Jones/Brown reports emit `verification_report` activity events; focused tests and the no-skip CI gate pass. |
 | `NEO-010` | Add `fullstack_implementer`, which consumes approved `implement_spec` output and prepares a bounded task for `ask_developer`. | Complete | Skill tests pass; unapproved, unbounded, and malformed handoffs are blocked; approved output preserves the existing Developer and per-file approval boundaries. |
 | `NEO-011` | Add a security/diff review skill with approved-scope and secret-scanning rules. | Complete | Focused tests pass for valid, malformed, out-of-scope, deletion, placeholder, and secret-bearing diffs; output never echoes secret values. Next: NEO-012. |
-| `NEO-012` | Activate Trinity as the governed ChatView Principal Implementer alongside Neo in HOL. | Complete | Trinity is phase `implement` with `fullstack_implementer`, `vault_integrity`, and `retro`; Neo remains sole Developer-dispatch lead; persona, ChatView projection, handoffs, tests, and deferred backlog are synchronized. Next: NEO-013. |
+| `NEO-012` | Activate Trinity as the governed ChatView Principal Implementer alongside Neo in HOL. | Complete, then superseded on 2026-12-02: Trinity plans and reviews and Neo implements (see "Who does what in Create" in `HOL_WORKFLOW.md`) | As shipped then: Trinity is phase `implement` with `fullstack_implementer`, `vault_integrity`, and `retro`; Neo remains sole Developer-dispatch lead; persona, ChatView projection, handoffs, tests, and deferred backlog are synchronized. Next: NEO-013. |
 | `NEO-013` | Add the typed Swift Neo session-launch intent and align HOL labels with Neo/Trinity operation. | Complete | `NeoSessionLaunch` validates Claude Code/Codex, Neo as HOL diver, Trinity as ChatView lead, Aura as Oracle, and one runtime; `HOLStart` preserves the existing wire payload; 17 focused Swift HOL tests pass. Remaining Docker activation, Phase 1 ordering, and pane redesign move to NEO-014. |
 | `NEO-014` | Make Neo Session Launch the first visible HOL control and align the display with Phase 1. | Complete | `HOLTerminalView` now presents Phase 1 · Neo Session Launch before workspace, intake, roster, capability, engine, and savepoint controls; existing Docker-first start path is unchanged. Swift HOL: 17 passed; AuraUI snapshots: 34 passed; Python HOL/server/container tests: 55 passed, 3 live tests deselected. |
 | `NEO-015` | Add the typed Launch/Decline decision state and explicit Docker rationale for Phase 1. | Complete | `NeoSessionLaunchDecision` and `HOLStore.declineLaunch(reason:)` record pending/launched/declined state; Decline stops an active terminal and explains the Vault-only Docker boundary; the prompt appears after a valid refresh. HOLStore: 18 passed; snapshots: 34 passed; Python HOL/server/container tests: 55 passed, 3 live tests deselected. |

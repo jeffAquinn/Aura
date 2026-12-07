@@ -99,6 +99,11 @@ governed Developer seam; review and preflight lanes remain separate control surf
 The table is synchronization evidence for governed workers. The executable role contract, Security
 Governor, HOL Terminal, and per-file human approval remain authoritative.
 
+A lane is a subject a role works on, not permission to act in it. Trinity appears in the
+integration and release lanes because she plans and reviews that work. She never integrates, ships
+or pushes: Neo builds and integrates in the HOL Terminal, and a change ships there by the user's
+Allow and Push. See "Who does what in Create" in [HOL_WORKFLOW.md](HOL_WORKFLOW.md).
+
 ### Neo and Trinity operating model
 
 The user decided the team shape on 2026-12-02 (spec: `docs/specs/neo-team-v2.md` in the Vault's
