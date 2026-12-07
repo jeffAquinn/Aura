@@ -62,7 +62,8 @@ class StepIn(BaseModel):
     check: dict | None = Field(default=None, description=(
         'how code proves the step, one of: {"kind": "file_exists", "path"}, {"kind": "contains", "path", "text"}, '
         '{"kind": "count_at_least", "pattern", "n"} (matches in the tool result), {"kind": "tool_ok"} (the default), '
-        '{"kind": "python", "code"} (not run yet: it needs its own approval card, so it shows as unproven), '
+        '{"kind": "python", "code"} (proved by calling run_python with exactly that code before finish_step; '
+        "run_python asks the user), "
         'or {"kind": "judged"} when nothing can prove it'))
     after: list[int | str] = Field(default_factory=list, description="the steps it needs, by number, e.g. [1, 2]")
 
@@ -160,6 +161,28 @@ def evidence(plan: Plan, tool_name: str, messages: list[BaseMessage]) -> str | N
     return None
 
 
+PYTHON_TOOL = "run_python"  # the only way a `python` check's code runs: its own card, in the sandbox (T11)
+
+
+def python_runs(plan: Plan, messages: list[BaseMessage]) -> dict[str, str]:
+    """What run_python returned since the plan's last recorded change, by the exact code it ran (the
+    newest run of each). A denied card and an error count for nothing. A run from before that point
+    proves nothing about the state now, so it isn't here."""
+    start = next((i for i in range(len(messages) - 1, -1, -1) if _recorded(messages[i], plan)), None)
+    window = messages[start + 1:] if start is not None else _this_turn(messages)
+    code = {c["id"]: str(c["args"].get("code", "")) for m in window if isinstance(m, AIMessage)
+            for c in m.tool_calls if c["name"] == PYTHON_TOOL}
+    return {code[m.tool_call_id]: _result(window, m.tool_call_id) for m in window
+            if isinstance(m, ToolMessage) and m.name == PYTHON_TOOL and m.status != "error" and not _rejected(m)
+            and m.tool_call_id in code}
+
+
+def _needs_python(plan: Plan) -> bool:
+    """Is a `python` check still to be proved? Then run_python stays in view while the plan runs."""
+    return (any(s.status in OPEN and s.check.get("kind") == "python" for s in plan.steps.values())
+            or (not plan.ended and any(c.get("kind") == "python" for c in plan.criteria)))
+
+
 def _ruling(step: str, text: str) -> Ruling:
     parts = [p.strip() for p in re.split(r"\s*[—–]\s*", text.strip(), maxsplit=2)]
     parts += [""] * (3 - len(parts))
@@ -224,6 +247,8 @@ def progress(plan: Plan) -> str:
         elif ready:
             nxt = ready[0]
             how = "work it out yourself" if nxt.tool == "think" else f"call {nxt.tool}"
+            if nxt.check.get("kind") == "python":  # T11: the check's code runs only through run_python's own card
+                how += f"; then call {PYTHON_TOOL} with exactly the step's check code, so its check can be proved"
             lines.append(f"Next: {nxt.id}, {nxt.does} ({how}; done when: {nxt.done_when}), then "
                          f"finish_step(step=\"{nxt.id}\"). Go on through the steps without asking the user; "
                          "stop only when a card waits for them or a step needs their input.")
@@ -334,10 +359,11 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             # its tool's result, before the plan is read for the change, so a slow check never holds it.
             target = plan.step(step)
             proved = proof_in(plan)
-            result = (path_checks.evaluate(target.check, _result(messages, proved) if proved else "", vault)
+            ran = python_runs(plan, messages)  # T11: a python check is proved only by its own run_python call
+            result = (path_checks.evaluate(target.check, _result(messages, proved) if proved else "", vault, ran)
                       if finished and (proved or not target.uses_tool) else None)
             # T10: after a step that passed its own check, the goal's criteria are checked again.
-            goal = ([path_checks.evaluate(c, "", vault) for c in plan.criteria]
+            goal = ([path_checks.evaluate(c, "", vault, ran) for c in plan.criteria]
                     if plan.criteria and result is not None and result.status != path_checks.FAILED else None)
             saved = store.change(plan.id, apply)
         except PlanError as e:
@@ -613,4 +639,5 @@ def steps_in_use(store: PlanStore | None) -> set[str]:
     can_run = {s.tool for s in plan.steps.values()
                if s.status in OPEN or (s.status == FAILED and plan.verdict(s)[0] == RETRY)}
     correcting = {"replan"} if any(s.status == FAILED and plan.verdict(s)[0] == REPLAN for s in plan.steps.values()) else set()
-    return {"plan_status", "finish_step"} | correcting | {REVIEW_TOOL if t == REVIEW else t for t in can_run} - {THINK}
+    proving = {PYTHON_TOOL} if _needs_python(plan) else set()
+    return {"plan_status", "finish_step"} | correcting | proving | {REVIEW_TOOL if t == REVIEW else t for t in can_run} - {THINK}

@@ -177,6 +177,79 @@ def test_check_runs_no_python_without_the_users_ok(settings, monkeypatch):
     assert step.status == "done" and step.check_status == "unproven" and "OK" in step.check_why
 
 
+PY_CHECK = {"kind": "python", "code": "assert 'moon' in open('/vault/tides.md').read()"}
+
+
+def test_python_check_is_proved_by_running_exactly_its_code_through_run_pythons_own_card(settings, monkeypatch):
+    """T11 (Aura's ruling Q5): the check's code is shown on a card that defaults to Deny, and runs in
+    the sandbox only on Allow. That card is run_python's own."""
+    from aura.brain import ApprovalNeeded
+    from aura.tools.sandbox import RunResult, Sandbox
+
+    ran = []
+    monkeypatch.setattr(Sandbox, "run", lambda self, code, **k: ran.append(code) or RunResult("", "", 0, False, 0.1, "c"))
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    (settings.vault_dir / "tides.md").write_text("Tides follow the moon.\n")
+    steps = [{"does": "Find", "tool": "search_vault", "done_when": "listed", "check": PY_CHECK}]
+    aura, _ = make_aura(settings, tool_turn(plan_call(steps)), tool_turn(call("search_vault", query="moon")),
+                        tool_turn(call("run_python", code=PY_CHECK["code"])),
+                        tool_turn(call("finish_step", step="s1", outcome="done", summary="found")), AIMessage("Done."))
+    list(aura.stream("Make a plan for a note on tides."))
+    events = list(aura.resume([True]))  # the plan card; the plan's text names the check
+    (card,) = [e for e in events if isinstance(e, ApprovalNeeded)]
+    assert card.actions[0].tool == "run_python" and PY_CHECK["code"][:30] in card.actions[0].description
+    assert ran == []  # nothing ran before the user's answer
+    list(aura.resume([True]))
+    step = the_plan(aura).steps["s1"]
+    assert ran == [PY_CHECK["code"]] and step.status == "done" and step.check_status == "passed"
+    assert "run_python with exactly the step's check code" in results(aura, "make_plan")[-1]
+
+
+def test_python_check_fails_the_step_when_its_code_fails_and_other_code_proves_nothing(settings, monkeypatch):
+    from aura.path_checks import evaluate
+
+    code = PY_CHECK["code"]
+    assert evaluate(PY_CHECK, "", None, {code: "Exit code 1 (0.1s).\nstderr:\nAssertionError"}).status == "failed"
+    assert evaluate(PY_CHECK, "", None, {code: "Exit code 0 (0.1s)."}).status == "passed"
+    assert evaluate(PY_CHECK, "", None, {"assert True": "Exit code 0 (0.1s)."}).status == "unproven"  # not its code
+    assert evaluate(PY_CHECK, "", None, {code: "Timed out after 30s; the sandbox was stopped."}).status == "failed"
+
+
+def test_python_check_a_denied_card_proves_nothing(settings, monkeypatch):
+    from aura.tools.sandbox import Sandbox
+
+    monkeypatch.setattr(Sandbox, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("ran code after a Deny")))
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    steps = [{"does": "Find", "tool": "search_vault", "done_when": "listed", "check": PY_CHECK}]
+    aura, _ = make_aura(settings, tool_turn(plan_call(steps)), tool_turn(call("search_vault", query="moon")),
+                        tool_turn(call("run_python", code=PY_CHECK["code"])),
+                        tool_turn(call("finish_step", step="s1", outcome="done", summary="found")), AIMessage("Done."))
+    list(aura.stream("Make a plan for a note on tides."))
+    list(aura.resume([True]))
+    list(aura.resume([False]))  # Deny on run_python's card: the turn ends there
+    list(aura.stream("finish it anyway"))
+    step = the_plan(aura).steps["s1"]
+    assert step.status == "done" and step.check_status == "unproven" and "not run" in step.check_why
+
+
+def test_python_check_keeps_run_python_in_view_while_it_is_unproved(settings):
+    from aura.plans import make
+    from aura.tools.plans import python_runs, steps_in_use  # noqa: F401
+
+    class Store:
+        def __init__(self, plan):
+            self.plan = plan
+
+        def active(self):
+            return [self.plan]
+
+    tools = {"search_vault", "run_python"}
+    plan = make("g", [{"does": "a", "tool": "search_vault", "done_when": "x", "check": PY_CHECK}], tools)
+    assert "run_python" in steps_in_use(Store(plan))
+    plain = make("g", [{"does": "a", "tool": "search_vault", "done_when": "x"}], tools)
+    assert "run_python" not in steps_in_use(Store(plain))
+
+
 def test_check_runs_on_content_blocks_as_text():
     from aura.tools.plans import _result
 
@@ -204,7 +277,7 @@ def test_check_runs_and_an_audit_failure_still_reports_the_saved_step(settings, 
 def test_check_python_is_described_as_not_run_yet():
     from aura.tools.plans import StepIn
 
-    assert "not run yet" in StepIn.model_fields["check"].description
+    assert "run_python with exactly that code" in StepIn.model_fields["check"].description
 
 
 # ── T10: the goal's criteria, checked after every step; completion is gated on them ────────────
@@ -303,7 +376,7 @@ def test_criteria_from_a_stale_view_are_refused(settings, monkeypatch):
     real = pc.evaluate
     calls = []
 
-    def evaluate(check, result, vault):
+    def evaluate(check, result, vault, runs=None):
         if check == MOON[0] and not calls:  # another finish_step saves newer results meanwhile
             calls.append(1)
             store = aura_box[0].toolbox.plans

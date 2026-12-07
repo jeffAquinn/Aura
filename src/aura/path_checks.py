@@ -105,7 +105,7 @@ def describe(check: dict) -> str:
             "contains": f"{check.get('path')} contains “{check.get('text')}”",
             "count_at_least": f"at least {check.get('n')} × /{check.get('pattern')}/ in the result",
             "tool_ok": "the tool finished without an error",
-            "python": "a Python assertion passes (sandbox)",
+            "python": "a Python assertion passes (run in the sandbox with your OK on run_python's card)",
             "judged": "judged (unproven)"}.get(kind, str(kind))
 
 
@@ -131,8 +131,15 @@ def _file(vault: Any, path: str, need_text: bool) -> tuple[str | None, str]:
     return text or "", f"only the first {MAX_READ:,} bytes of {path} were read" if cut else ""
 
 
-def evaluate(check: Any, result: str, vault: Any) -> CheckResult:
-    """Run `check` against the step's tool `result` and the Vault. Never raises."""
+PYTHON_PASSED = "Exit code 0"  # how run_python's result starts when the code ran to the end
+
+
+def evaluate(check: Any, result: str, vault: Any, runs: Any = None) -> CheckResult:
+    """Run `check` against the step's tool `result` and the Vault. Never raises.
+
+    `runs`: what run_python returned in this plan, by the exact code it ran. A `python` check never
+    runs code itself (T11, Aura's ruling Q5): it is proved only by a run of exactly its code through
+    run_python, whose own card shows the code and defaults to Deny, in the sandbox."""
     normal, reasons = validate(check)
     if normal is None:
         return CheckResult(FAILED, "; ".join(reasons))
@@ -141,7 +148,13 @@ def evaluate(check: Any, result: str, vault: Any) -> CheckResult:
         if kind == "judged":
             return CheckResult(UNPROVEN, "nothing code can prove: judged")
         if kind == "python":
-            return CheckResult(UNPROVEN, "a Python check runs only with the user's OK, as run_python does; not run")
+            ran = (runs or {}).get(normal["code"])
+            if ran is None:
+                return CheckResult(UNPROVEN, "not run: a Python check needs the user's OK. Call run_python with "
+                                             "exactly the check's code (its card asks them), then finish the step")
+            if str(ran).lstrip().startswith(PYTHON_PASSED):
+                return CheckResult(PASSED)
+            return CheckResult(FAILED, "the check's code didn't pass: " + _clip(" ".join(str(ran).split()), 200))
         if kind == "tool_ok":
             head = result.lstrip()[:60]
             if not head or NOT_OK.match(head):
