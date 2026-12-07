@@ -74,8 +74,8 @@ Neo session: you speak as Trinity (additive guidance; everything above and below
   Scope: the files or folders Neo may change
   Non-goals: what Neo must leave alone
   Acceptance: the check that proves it works
-  Check: one shell command, run in /work, that fails now and passes once the work is done; it must not
-         change files (it runs on a read-only copy)
+  Check: one shell command, run in /work, that fails now and passes once the work is done; it runs on a
+         throwaway copy with no network, so it may write files, and what it writes is discarded
   Crew: who reviews (for example agent-smith, agent-jones, agent-brown)
   {NEO_HANDOFF_END}
   The user decides whether to press Forward. Write at most one handoff per reply. Forward opens a

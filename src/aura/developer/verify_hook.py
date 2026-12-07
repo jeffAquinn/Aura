@@ -2,7 +2,7 @@
 
 Copied into the Developer container, read-only, beside managed-settings.json in /etc/claude-code,
 and run by Claude Code inside the container, never on the Mac. It runs the ticket's agreed check
-(aura-check.json, next to this file) in Neo's working folder.
+(aura-check.json, next to this file) in a throwaway copy of Neo's working folder.
 
 - The check fails and this stop is not already a hook continuation: block the stop once (exit 2).
   Claude Code passes stderr to Neo as the reason to keep working.
@@ -12,9 +12,10 @@ and run by Claude Code inside the container, never on the Mac. It runs the ticke
 
 The check runs the way the server runs it: in the folder the server wrote into aura-check.json
 (/work), never the event's cwd, and with a bare environment (PATH, HOME=/tmp), so the command never
-sees the Claude token in this container (Aura's W4 review, finding 6). Here the check writes into the
-real /work; the server runs it in a throwaway copy, so a file a check leaves behind here becomes a
-pending change. Agreed checks should clean up after themselves.
+sees the Claude token in this container (Aura's W4 review, finding 6). Like the server's run, it works
+on a throwaway copy of that folder: run in /work itself, a file the check wrote became part of Neo's
+change as his turn ended, after he had cleaned up (fourth live run, 2026-12-07: stamp.txt, and a
+reviewer's BLOCK for it). If the copy can't be made (no room in /tmp), there is no reminder.
 
 This hook is a reminder only. It records nothing. Aura's server runs the same check in its own
 isolated container after the turn, and only that run is evidence (W4a).
@@ -25,8 +26,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 TIMEOUT = 240  # seconds; the hook's own limit in managed-settings.json is longer
@@ -43,9 +46,18 @@ def main() -> int:
     if not check or event.get("stop_hook_active"):
         return 0
     try:
+        scratch = tempfile.mkdtemp(prefix="aura-check-")
+    except OSError:
+        return 0
+    try:
+        copy = Path(scratch) / "work"
+        try:
+            shutil.copytree(str(agreed.get("cwd") or "/work"), copy, symlinks=True)
+        except (OSError, shutil.Error):
+            return 0  # no copy, no reminder: the server's own run still decides
         env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",
                "PYTHONDONTWRITEBYTECODE": "1"}
-        run = subprocess.run(["sh", "-c", check], cwd=str(agreed.get("cwd") or "/work"), env=env,
+        run = subprocess.run(["sh", "-c", check], cwd=str(copy), env=env,
                              capture_output=True, text=True, errors="replace", timeout=TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
         result, output = f"did not finish within {TIMEOUT} seconds", ""
@@ -55,6 +67,8 @@ def main() -> int:
         if run.returncode == 0:
             return 0
         result, output = f"fails (exit code {run.returncode})", (run.stdout + run.stderr)[-OUTPUT:]
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
     ticket = str(agreed.get("ticket") or "the ticket")
     sys.stderr.write(
         f"Aura's Verify gate: the agreed check for {ticket}, `{check}`, {result}. Fix the work so it passes "

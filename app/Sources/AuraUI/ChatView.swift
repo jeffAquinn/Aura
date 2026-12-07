@@ -1513,7 +1513,7 @@ struct NeoHandoffCard: View {
             // Aura's W4 review (Q4): before forwarding, the user sees the exact command that will run.
             if let check = NeoHandoff.check(from: handoff) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Forwarding runs this exact command, in an isolated read-only copy, before and after Neo's work:")
+                    Text("Forwarding runs this exact command, in an isolated throwaway copy, before and after Neo's work:")
                         .font(chat.font(0.72)).foregroundStyle(.secondary)
                     Text(check)
                         .font(chat.font(0.78).monospaced().weight(.semibold))

@@ -136,10 +136,19 @@ def test_after_one_reminder_the_turn_may_end_so_neo_can_explain(tmp_path):
     assert run.returncode == 0 and run.stderr == ""
 
 
-def test_the_hook_runs_where_the_server_does_not_where_claude_says(tmp_path):
-    """Aura's W4 review, finding 6: the folder comes from the server's read-only file, not the event."""
-    run = _hook(tmp_path, "test \"$(pwd)\" = \"" + str(tmp_path / "work") + "\"", {"stop_hook_active": False})
-    assert run.returncode == 0
+def test_the_hook_runs_on_a_copy_of_the_servers_folder_not_where_claude_says(tmp_path):
+    """Aura's W4 review, finding 6: the folder comes from the server's read-only file, not the event.
+    Fourth live run, 2026-12-07: the hook ran the check in Neo's real workspace as his turn ended, so
+    a file the check wrote (stamp.txt) became part of his change after he had removed it, and a
+    reviewer blocked the ticket for it. The hook runs in a throwaway copy, as the server's run does."""
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "marker.txt").write_text("the server's folder")
+    run = _hook(tmp_path, "test -f marker.txt && echo stamped > stamp.txt && test -f stamp.txt",
+                {"stop_hook_active": False})
+    assert run.returncode == 0, run.stderr
+    assert sorted(p.name for p in work.iterdir()) == ["marker.txt"]  # what the check wrote is gone
+    assert not (tmp_path / "elsewhere" / "stamp.txt").exists()
 
 
 def test_the_check_never_sees_the_claude_token(tmp_path):
