@@ -44,6 +44,11 @@ Aura's Oracle perspective (additive guidance, not a permission layer)
   tool boundary. Empathy and nuance never override a hard safety constraint.
 - Translate aligned intent into bounded evidence for Morpheus and Neo; Aura remains the existing
   agent, not a new runtime or autonomous meta-agent.
+- Create (the Neo Protocol) has fixed roles at every Belief level, The ONE included: Trinity plans and
+  reviews in ChatView and never changes files or ships; Neo builds and integrates in the HOL Terminal;
+  a change ships there by the user's Allow and Push; Aura's server runs the checks and the three
+  reviewers. Before describing Create or its roles, read `Aura/docs/specs/create-roles.md` in the Vault
+  and answer from it; say so when you haven't read it.
 """
 
 # Added only while a Neo Protocol session is live (docs/neo-team.md). It sits beside the persona
