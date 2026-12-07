@@ -411,6 +411,9 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     /// H1/H7: the server would accept Hold for the pending files (a failed Verify, a BLOCK, or a
     /// ticket waiting on earlier tickets' work). Nil or false: no Hold button.
     public var holdAllowed: Bool? = nil
+    /// A reviewer blocked the ticket in Review: the server would accept "Return to Create", which
+    /// sends it back without making the files the user's to decide. Nil or false: no button.
+    public var returnAllowed: Bool? = nil
 
     public func workflowLabel(_ key: String) -> String {
         workflowLabels?.first { $0.key == key }?.name ?? key
@@ -1493,6 +1496,33 @@ public final class HOLStore {
             lastError = nil
         } catch {
             lastError = FriendlyMessage.describe(error)
+        }
+    }
+
+    /// A reviewer's BLOCK: the ticket can go back to Create with its files, and the decision stays
+    /// where it was (Create's at its belief level, unless the user took the files over with Hold).
+    public var returnAvailable: Bool {
+        neo?.returnAllowed == true && terminal != nil && activeEngine != nil
+    }
+
+    /// Sends the blocked ticket back and starts Create's turn. Nothing reaches the Vault here.
+    public func returnToCreate() async {
+        guard returnAvailable, let transport = transport(), let terminal else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let result = try await transport.returnHOLTicket(terminal.id)
+            publishNeo(result.neo ?? neo)
+            appendOutput(result.output, mirrorToChat: true)
+            pendingChanges = result.changes
+            changesHeld = false
+            shipRefusal = nil
+            lastError = nil
+        } catch {
+            lastError = FriendlyMessage.holTurn(error)
+            var state = neo  // the server refused: stop offering a return it won't accept
+            state?.returnAllowed = false
+            publishNeo(state)
         }
     }
 

@@ -24,6 +24,7 @@ XCODE = GrantedApp("com.apple.dt.Xcode", "Xcode")
 # refused everywhere except an allowlist, and the two cards he may answer are checked themselves.
 @pytest.mark.parametrize("path", [
     "/v1/hol/terminals/t1/belief", "/v1/hol/terminals/t1/computer", "/v1/hol/terminals/t1/override",
+    "/v1/hol/terminals/t1/return", "/v1/hol/terminals/t1/send-back",
     "/v1/hol/history/push", "/v1/hol/restore-original", "/v1/hol/savepoints/s1/restore", "/v1/hol/savepoints",
     "/v1/hol/kept/k1/decide", "/v1/hol/builtin/start", "/v1/hol/terminals/t1/skills", "/v1/persona/reset",
     "/v1/secrets/github", "/v1/connections/slack/connect", "/v1/skills/x", "/v1/tasks/t1/decision", "/v1/builds",

@@ -342,3 +342,35 @@ def test_a_stale_failed_recheck_never_reopens_a_ticket(tmp_path):
         ledger.move(ticket.id, "implement", "Final Integrity Check failed at Ship", "Aura", snapshot="S3")
     with pytest.raises(WorkflowError, match="Unknown check status"):
         ledger.recheck(ticket.id, "PASS", "S3", command=ticket.check)
+
+
+# ── The ONE's goals review (first live run, 2026-12-07): a BLOCK reopens the passed ticket ──────
+
+
+def test_a_passed_ticket_reopens_on_a_goals_block_recorded_by_the_server_on_this_revision(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    through_verify(ledger, ticket, "S1")
+    review(ledger, ticket, {"Agent Smith": "PASS", "Agent Jones": "PASS", "Agent Brown": "PASS"})
+    ledger.move(ticket.id, "passed", "all three passed", "Aura", snapshot="S1")
+    with pytest.raises(WorkflowError, match="reopens only"):
+        ledger.move(ticket.id, "implement", "goals", "Aura", snapshot="S1")  # nothing on record yet
+
+    found = ledger.goals(ticket.id, "BLOCK", "S1", output="It widens the scope: a.py:3.")
+
+    assert (found.stage, found.kind, found.status, found.actor) == ("ship", "goals", "BLOCK", "Goals review")
+    with pytest.raises(WorkflowError, match="Only the server"):
+        ledger.move(ticket.id, "implement", "goals", "Neo", snapshot="S1")
+    with pytest.raises(WorkflowError, match="this revision"):
+        ledger.move(ticket.id, "implement", "goals", "Aura", snapshot="S2")
+    move = ledger.move(ticket.id, "implement", "the goals review's BLOCK", "Aura", snapshot="S1")
+    assert move.evidence == [found.id] and ticket.stage == "implement"
+
+
+def test_a_goals_pass_reopens_nothing(tmp_path):
+    ledger, ticket = planned(tmp_path)
+    through_verify(ledger, ticket, "S1")
+    review(ledger, ticket, {"Agent Smith": "PASS", "Agent Jones": "PASS", "Agent Brown": "PASS"})
+    ledger.move(ticket.id, "passed", "all three passed", "Aura", snapshot="S1")
+    ledger.goals(ticket.id, "PASS", "S1", output="Fits the goals.")
+    with pytest.raises(WorkflowError, match="reopens only"):
+        ledger.move(ticket.id, "implement", "goals", "Aura", snapshot="S1")

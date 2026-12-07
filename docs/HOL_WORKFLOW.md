@@ -48,6 +48,7 @@ One message used to be one turn. After a turn, the workflow record's new evidenc
 
 - **His change failed the agreed check.** The files are held in the workspace, as Hold does, and the next turn starts with the check's output in front of him. Nothing reaches Aura_Vault, and each file still needs an Allow.
 - **The next ticket is up and Neo held the passed ticket's files** at his belief level, so the next one stacks on them. Files still waiting are a Ship decision, and files he denied or shipped change what the next ticket starts from, so the loop stops for the user in both cases.
+- **The goals review blocked his Allow** (The ONE, 2026-12-07). The server records the review's whole reason, reopens the ticket that passed last (`passed → implement`) and holds his files. His next turn starts with that reason. The revised diff needs Verify and a fresh Review before any Allow, and a second block in a row is the user's turn.
 
 The server's note to Neo is marked as the server's, never as the user's message, and each automatic turn is one `hol_agent_continued` audit entry and one line in the terminal ("Aura continues (turn 2 of 4): …"). The loop stops, and says why, when:
 
@@ -59,6 +60,13 @@ The server's note to Neo is marked as the server's, never as the user's message,
 - the user presses Stop, or a turn fails.
 
 Files the user held stay the user's until they are decided, whoever holds them next (the server's loop, or Neo): Neo can't Allow or Deny them at any belief level. The workflow record names Aura, not the user, for a hold the server made.
+
+When a reviewer blocks a ticket, the review card offers two actions, and the audit log says which one happened (`hol_agent_changes_held` carries `action`; a return also writes `hol_agent_returned_to_neo`):
+
+The app says "Create" and the server says "Neo" for the same lead: the button is Return to Create, and its route (`/return`), method (`return_to_neo`) and audit rows (`hol_agent_returned_to_neo`, `action: "return"`) use Neo. Search the audit log for "neo".
+
+- **Return to Create** sends the ticket back to Implement with its files and starts Neo's turn. It takes nothing over: once the fix is verified and reviewed afresh, Neo may allow it at his belief level. Only the user can press it.
+- **Hold for Create's next turn** is the user's takeover. The files stay in the workspace and become the user's to decide, and a later Return to Create doesn't change that.
 
 **Notes.** Each turn is a new run of the engine, so Neo keeps a notes file at `/aura-notes/notes.md`. It lives in the session's run folder, outside the workspace: it is never collected as a change and never reaches Aura_Vault. Its newest 4,000 characters are in his next prompt, masked and labelled as data. It is removed with the session.
 
@@ -260,8 +268,12 @@ At every level, Neo's Allow needs the reviewed revision. He can't approve:
 He also can't give the reason that ships unreviewed work, change his own level, or Push.
 
 The ONE's goals review is a read-only Codex run. It reads the change, the tickets' specs, the README and
-the constitution, and answers PASS or BLOCK on whether the change fits the project's goals. A BLOCK, a
-missing verdict, or Codex not being signed in leaves the decision to the user. Each of Neo's
+the constitution, and answers PASS or BLOCK on whether the change fits the project's goals. A BLOCK
+sends the ticket back to Neo with the review's reason, shown whole in the terminal and in the audit log
+(`hol_goals_review`). The reason is a model's text, so it is masked and reaches Neo fenced and labelled
+as quoted data, never as the server's instruction. The review judges the whole revision; the ticket that
+passed last is the one reopened, and the terminal line says so. A missing verdict, a failed run, or Codex not being signed in leaves the decision
+to the user. Each of Neo's
 decisions, applied or refused, is shown in the terminal, logged and audited (`hol_belief_decision`).
 A commit he approved carries `Approved-by: Neo (<level> belief)`.
 

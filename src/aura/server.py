@@ -2769,6 +2769,22 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))
 
+    @app.post("/v1/hol/terminals/{terminal_id}/return")
+    def hol_terminal_return(terminal_id: str, request: Request) -> Response:
+        """The user returns a ticket a reviewer blocked to Create, without taking its files over
+        (Aura's review, 2026-12-07). It starts Create's turn, so the reply comes when the work stops."""
+        try:
+            if is_neo(request.headers):
+                return _error(403, "Returning a blocked ticket is the user's decision.")
+            if not hol_terminal.status(terminal_id, 0)["running"]:
+                hol_agent.stop(terminal_id)
+                sync_trinity()
+                return _error(409, "This HOL terminal has stopped.")
+            result = hol_agent.return_to_neo(terminal_id)
+            return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
+        except (HolAgentError, HolTerminalError) as e:
+            return _error(409, str(e))
+
     @app.post("/v1/hol/terminals/{terminal_id}/send-back")
     def hol_terminal_send_back(terminal_id: str, request: Request) -> Response:
         """The user sends every flagged pending file back to Create (the review card, 2026-12-07)."""

@@ -1587,12 +1587,20 @@ public struct HOLTerminalView: View {
                     Task { await store.decideChanges(allowed) }
                 }
                 .disabled(store.busy)
+                if store.returnAvailable {  // a reviewer's BLOCK: back to Create, and the decision stays where it was
+                    Button("Return to Create") {
+                        changeDecisions = [:]
+                        Task { await store.returnToCreate() }
+                    }
+                    .disabled(store.busy)
+                    .help("Sends the blocked ticket back to Create with its files and starts the fix. Nothing is written to Aura_Vault, and the decision stays where it was: Create's at its belief level once the fix is verified and reviewed, or yours if you held these files.")
+                }
                 if store.holdAvailable {  // H7: never the default; nothing reaches the Vault
                     Button("Hold for Create's next turn") {
                         Task { await store.holdChanges() }  // the same files stay listed: keep the toggles
                     }
                     .disabled(store.busy)
-                    .help("Keep Create's files in the workspace so the next turn builds on them. Nothing is written to Aura_Vault.")
+                    .help("Keep Create's files in the workspace so the next turn builds on them, and make them yours to decide: Create can't allow files you held. Nothing is written to Aura_Vault.")
                 }
             }
             shipRefusalBox(.live)

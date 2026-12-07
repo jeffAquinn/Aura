@@ -31,6 +31,7 @@ MAX_OUTPUT = 4_000  # characters of a command's output kept as evidence
 CHECK_STATUSES = frozenset({"passed", "failed", "timed_out", "interrupted", "missing"})
 VERDICTS = frozenset({"PASS", "BLOCK"})
 CHECK_ACTOR = "Aura"  # only the server records checks: it ran them itself
+GOALS_ACTOR = "Goals review"  # The ONE's second model, on the revision Neo asked to allow
 
 # Workflow-level stages (not per slice): intake → explore → plan → tickets → ship → learn → closed.
 WORKFLOW_MOVES: dict[str, set[str]] = {
@@ -49,7 +50,8 @@ TICKET_MOVES: dict[str, set[str]] = {
     "verify": {"review", "implement", "blocked", "cancelled"},  # a failed check goes back to Implement
     "review": {"passed", "implement", "blocked", "cancelled"},  # a BLOCK goes back to Implement
     "blocked": {"check_first", "implement", "cancelled"},
-    "passed": {"implement"},  # only the server, on a failed Final Integrity Check at Ship (H5)
+    # only the server: on a failed Final Integrity Check at Ship (H5), or the goals review's BLOCK (The ONE)
+    "passed": {"implement"},
     "cancelled": set(),
 }
 TERMINAL = {"passed", "cancelled"}
@@ -307,6 +309,20 @@ class WorkflowLedger:
                                          self._current(snapshot), ticket.check, command[:1_000], cwd[:500],
                                          self.masker.mask(output)[:MAX_OUTPUT], CHECK_ACTOR, _now()))
 
+    def goals(self, ticket_id: str, status: str, snapshot: str | None = None, *, output: str = "") -> Evidence:
+        """Save The ONE's goals review of a passed ticket's revision: the second model's verdict on
+        the change Neo asked to allow. Recorded at the workflow's Ship stage, like the Final Integrity
+        Check; a BLOCK is what lets the server reopen the ticket (first live run, 2026-12-07)."""
+        with self._lock:
+            ticket = self._ticket(ticket_id)
+            if status not in VERDICTS:
+                raise WorkflowError("A goals review is PASS or BLOCK.")
+            if ticket.stage != "passed":
+                raise WorkflowError("Only a passed ticket has a goals review.")
+            return self._append(Evidence(f"E-{len(self.evidence) + 1:04d}", ticket.id, "ship", "goals", status,
+                                         self._current(snapshot), ticket.check,
+                                         output=self.masker.mask(output)[:MAX_OUTPUT], actor=GOALS_ACTOR, at=_now()))
+
     def move(self, ticket_id: str, to_stage: str, reason: str, actor: str, *, snapshot: str | None = None) -> Move:
         """Move a ticket, if the move is allowed and its gate evidence exists for `snapshot`."""
         with self._lock:
@@ -442,17 +458,22 @@ class WorkflowLedger:
         """The evidence that allows this move, or WorkflowError. Returns the evidence ids used."""
         if to_stage in ("blocked", "cancelled") or (ticket.stage == "blocked"):
             return []
-        if ticket.stage == "passed":  # H5: the one way out of passed (Aura's ruling, Q2)
-            recheck = self._latest(ticket, "ship", "check")
-            if recheck is None or recheck.status != "failed":
-                raise WorkflowError("A passed ticket reopens only on a failed Final Integrity Check at Ship.")
+        if ticket.stage == "passed":  # H5 (Aura's ruling, Q2), and The ONE's goals review: the two ways out
             passed_at = next(m.after for m in reversed(self.moves) if m.subject == ticket.id and m.to_stage == "passed")
-            if self.evidence.index(recheck) < passed_at or (snapshot and recheck.snapshot != snapshot):
-                raise WorkflowError("That Final Integrity Check isn't on this revision since the ticket passed: "
-                                    "run it again.")
+            recheck, found = self._latest(ticket, "ship", "check"), self._latest(ticket, "ship", "goals")
+            causes = [e for e in (recheck, found) if e is not None and (e.kind, e.status) in (("check", "failed"),
+                                                                                              ("goals", "BLOCK"))]
+            if not causes:
+                raise WorkflowError("A passed ticket reopens only on a failed Final Integrity Check at Ship, or on "
+                                    "the goals review's BLOCK.")
+            cause = max(causes, key=self.evidence.index)
+            if self.evidence.index(cause) < passed_at or (snapshot and cause.snapshot != snapshot):
+                raise WorkflowError(("That Final Integrity Check" if cause.kind == "check" else "That goals review")
+                                    + " isn't on this revision since the ticket passed: run it again.")
             if actor != CHECK_ACTOR:
-                raise WorkflowError("Only the server reopens a passed ticket: it ran the Final Integrity Check.")
-            return [recheck.id]
+                raise WorkflowError("Only the server reopens a passed ticket: it ran the Final Integrity Check or "
+                                    "the goals review.")
+            return [cause.id]
         if ticket.stage == "check_first" and to_stage == "implement":
             check = self._latest(ticket, "check_first", "check")
             if check is None or check.status != "failed":

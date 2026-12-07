@@ -92,6 +92,13 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         sentBack.append(id)
         return HOLMessageResult(output: ["1 flagged file change sent back to Create."], changes: nextChanges, neo: nextNeo)
     }
+    var returned: [String] = []
+    var refuseReturn: Error?
+    func returnHOLTicket(_ id: String) async throws -> HOLMessageResult {
+        if let refuseReturn { throw refuseReturn }
+        returned.append(id)
+        return HOLMessageResult(output: ["T-1 goes back to Implement on Agent Jones's BLOCK."], changes: nextChanges, neo: nextNeo)
+    }
     var refuseHold = false
     func holdHOLChanges(_ id: String) async throws -> HOLMessageResult {
         if refuseHold { throw AuraClientError.badResponse }
@@ -408,6 +415,52 @@ struct HOLStoreTests {
         await store.sendMessage("change a")
         await store.holdChanges()
         #expect(store.lastError != nil && !store.holdAvailable && store.hasUndecidedChanges)
+    }
+
+    /// First live run at The ONE (2026-12-07): Hold was the only way to send a reviewer's BLOCK back,
+    /// and it made the files the user's. Return to Create is its own action, offered only when the
+    /// server says a BLOCK is waiting.
+    @Test func returnToCreateIsOfferedOnABlockAndIsNotAHold() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.nextChanges = [HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0)]
+        var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                          budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        transport.nextNeo = state
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("change a")
+        #expect(!store.returnAvailable)  // no BLOCK: no button
+        await store.returnToCreate()
+        #expect(transport.returned.isEmpty)
+
+        state.returnAllowed = true
+        transport.nextNeo = state
+        await store.sendMessage("change a again")
+        #expect(store.returnAvailable)
+        state.returnAllowed = false
+        transport.nextNeo = state
+        await store.returnToCreate()
+        #expect(transport.returned.count == 1 && transport.holds.isEmpty && !store.returnAvailable)
+        #expect(store.decisions([:]) == [false])  // whatever is listed afterwards is still at Deny
+    }
+
+    /// Aura's review, finding 6: a refused return shows the server's own reason, not a generic failure.
+    @Test func aRefusedReturnShowsTheServersReason() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.nextChanges = [HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0)]
+        var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                          budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        state.returnAllowed = true
+        transport.nextNeo = state
+        transport.refuseReturn = AuraClientError.http(status: 409, message: "There is no reviewer's BLOCK to return to Neo.")
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("change a")
+        await store.returnToCreate()
+        #expect(store.lastError == "There is no reviewer's BLOCK to return to Neo." && !store.returnAvailable)
+        #expect(store.hasUndecidedChanges)  // the files are still listed, at Deny
     }
 
     /// Phase 5 bug (2026-12-03): a shell-only HOL session has no Neo, so the server refuses the
