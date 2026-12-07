@@ -18,7 +18,7 @@ from pathlib import Path
 FOLDER = Path(os.environ.get("AURA_DECIDE_DIR", "/aura-decide"))
 LEVEL = os.environ.get("AURA_NEO_BELIEF", "low")
 RULES = {
-    "medium": "Medium: your Allow applies to a minor change (at most 50 lines, no new, deleted or protected files)",
+    "medium": "Medium: your Allow applies to a minor change (at most 100 lines, new text files included, 16 KB of them in all; nothing deleted, binary, hidden, protected or loaded by tools by itself, such as conftest.py or a script)",
     "high": "High: your Allow applies to any change that isn't major (over 200 lines, a deletion, or a protected file)",
     "the_one": "The ONE: your Allow applies to any change except protected files, once a second model's goals "
                "review passes",

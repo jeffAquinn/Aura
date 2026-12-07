@@ -20,7 +20,14 @@ from aura import personal_data
 LEVELS = ("low", "medium", "high", "the_one")
 LABELS = {"low": "Low", "medium": "Medium", "high": "High", "the_one": "The ONE"}
 DECISIONS = ("allow", "deny", "hold")
-MINOR_LINES = 50  # Medium: the user's choice, 2026-12-03
+MINOR_LINES = 100  # Medium: the user's choice (50 on 2026-12-03, 100 on 2026-12-06)
+# Medium may also allow new text files since 2026-12-06 (the user's choice). A new file counts by its
+# lines, and by its size too, so one very long line is never a minor change.
+MINOR_NEW_BYTES = 16_384  # all of a change's new files together
+# New files that other tools load or run by themselves once they land in a folder: never minor, so
+# Medium leaves them to the user (code review, 2026-12-06). Hidden files and folders count too.
+SELF_LOADING = re.compile(r"(^|/)(\.[^/]+|conftest\.py|sitecustomize\.py|usercustomize\.py|[^/]+\.pth|pytest\.ini|tox\.ini"
+                          r"|makefile|justfile|dockerfile|[^/]+\.(sh|command|plist))(/|$)", re.IGNORECASE)
 MAJOR_LINES = 200  # more than this is a major change
 
 # Files that make a change major, and that Neo never approves at any level (the user's decision 3:
@@ -116,9 +123,14 @@ def size(changes) -> tuple[str, str]:
         return "major", f"it changes {count} lines (more than {MAJOR_LINES})"
     if count > MINOR_LINES:
         return "standard", f"it changes {count} lines (more than {MINOR_LINES})"
-    if any(change.kind in ("create", "create_folder") or change.binary for change in changes):
-        return "standard", "it adds a file or changes a binary file"
-    return "minor", f"{count} lines, no new, deleted or protected files"
+    if any(change.binary for change in changes):
+        return "standard", "it adds or changes a binary file"
+    new = [change for change in changes if change.kind in ("create", "create_folder")]
+    if loaded := [change.path for change in new if SELF_LOADING.search(change.path)]:
+        return "standard", "it adds a hidden file or one that tools load by themselves: " + ", ".join(loaded[:3])
+    if (total := sum(change.size for change in new)) > MINOR_NEW_BYTES:
+        return "standard", f"its new files come to {total // 1024} KB (more than {MINOR_NEW_BYTES // 1024})"
+    return "minor", f"{count} lines, nothing deleted, binary or protected"
 
 
 def allows(level: str, decision: str, changes, evidence: Evidence) -> tuple[bool, str]:

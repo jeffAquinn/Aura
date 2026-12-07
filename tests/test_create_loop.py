@@ -456,3 +456,38 @@ def test_a_blank_or_odd_loop_setting_never_stops_the_server(monkeypatch, turns, 
     monkeypatch.setenv("AURA_CREATE_AUTO_SECONDS", seconds)
     s = Settings.from_env()
     assert (s.create_auto_turns, s.create_auto_seconds) == expected
+
+
+def test_above_low_belief_the_loop_gets_twice_the_turns_and_time(settings):
+    script = [("failed", f"case {n} failed") for n in range(12)]
+    agent, developer, _ = ticketed(looping(settings, 2), script, container=Scripted([]))
+    session = agent.sessions["terminal"]
+    low = agent._auto_budget(session)
+    session.belief = "medium"
+    assert agent._auto_budget(session) == (2 * low[0], 2 * low[1]) == (4, 2400.0)
+
+    result = agent.send("terminal", "Make it pass.")
+
+    assert developer.container.calls == 5  # the user's turn and four of the server's
+    assert any("Aura continues (turn 5 of 5)" in line for line in result["output"])
+    assert any("4 automatic turns" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_lowering_the_belief_level_mid_run_cuts_the_budget(settings):
+    class Lowering(Scripted):  # the user sets Low while the second turn runs
+        def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+            if self.calls == 1:
+                self.session.belief = "low"
+            return super().run(engine, workspace, run_dir, prompt, *args, **kwargs)
+
+    script = [("failed", f"case {n} failed") for n in range(12)]
+    agent, developer, _ = ticketed(looping(settings, 2), script, container=Lowering([]))
+    developer.container.session = agent.sessions["terminal"]
+    developer.container.session.belief = "medium"
+
+    result = agent.send("terminal", "Make it pass.")
+
+    assert developer.container.calls == 3  # Low's two automatic turns, not Medium's four
+    assert any("2 automatic turns" in line for line in result["output"])
+    agent.stop("terminal")

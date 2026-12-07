@@ -37,7 +37,7 @@ The server's note to Neo is marked as the server's, never as the user's message,
 - the check fails twice with the same output (run times aside);
 - a turn changes nothing (the check has nothing new to run on);
 - Neo reports a blocker;
-- the turn budget or the time budget runs out (`AURA_CREATE_AUTO_TURNS`, default 3 after the user's own; `AURA_CREATE_AUTO_SECONDS`, default 1200; 0 turns restores one message, one turn). The app waits four hours for the reply, and the server cuts the time budget so that the last turn it starts still ends inside that wait;
+- the turn budget or the time budget runs out (`AURA_CREATE_AUTO_TURNS`, default 3 after the user's own; `AURA_CREATE_AUTO_SECONDS`, default 1200; 0 turns restores one message, one turn). Above Low belief both budgets are doubled: the user has said Neo may decide more by himself. The level is read before each turn the server starts, so lowering it mid-run cuts the budget. The app waits four hours for the reply, and the server cuts the time budget so that the last turn it starts still ends inside that wait;
 - the user presses Stop, or a turn fails.
 
 Files the user held stay the user's until they are decided, whoever holds them next (the server's loop, or Neo): Neo can't Allow or Deny them at any belief level. The workflow record names Aura, not the user, for a hold the server made.
@@ -213,7 +213,7 @@ at Low, and Stop returns it to Low.
 | Level | Neo's own Allow is accepted for |
 |---|---|
 | Low | nothing: every decision is the user's |
-| Medium | a minor change: 50 changed lines or fewer, no new, deleted or protected files |
+| Medium | a minor change: 100 changed lines or fewer, new text files included (16 KB of them in all); no deleted, binary or protected file, and no new hidden file or file that tools load by themselves (`conftest.py`, a script, a Makefile) |
 | High | any change that isn't major: 200 changed lines or fewer, no deletion, no protected file |
 | The ONE | any change except a protected file, once a second model's goals review gives PASS |
 

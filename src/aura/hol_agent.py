@@ -320,8 +320,7 @@ class HolAgent:
         It stops for anything that is a person's: a Ship decision, Review, a BLOCK, a blocked
         ticket, Neo's blocker report, the same failure twice, the turn and time budgets, and Stop."""
         session = self._session(terminal_id)
-        budget = max(0, int(getattr(self.developer.settings, "create_auto_turns", 0)))
-        seconds = self._auto_seconds()
+        budget = self._auto_budget(session)[0]
         began, mark = time.monotonic(), self._newest_evidence(session)
         result = self._turn(terminal_id, message, staged_path)
         output, turns = list(result["output"]), 0
@@ -331,6 +330,9 @@ class HolAgent:
                     break  # stopped or replaced while the turn ran
             if session.blocker:
                 break  # his report is on screen already
+            budget, seconds = self._auto_budget(session)  # read again: the user may have changed the level
+            if not budget:
+                break
             move = self._next_move(session, mark)
             if move is None:
                 head = self._active_ticket(session)
@@ -383,11 +385,21 @@ class HolAgent:
         session.transcript.append(("Aura", line))
         return line
 
-    def _auto_seconds(self) -> float:
+    def _auto_seconds(self, scale: int = 1) -> float:
         """For how long the server may go on starting turns: the setting, cut so that one more whole
         turn (Neo, the check, three reviewers) still ends inside the app's wait."""
         turn = 4 * float(self.developer.timeout) + CHECK_TIMEOUT
-        return max(0.0, min(float(getattr(self.developer.settings, "create_auto_seconds", 0.0)), CLIENT_WAIT - 300 - 2 * turn))
+        if scale > 1:  # Neo's own Allow adds the Ship check, and at The ONE the goals review
+            turn += float(self.developer.timeout) + CHECK_TIMEOUT
+        wanted = scale * float(getattr(self.developer.settings, "create_auto_seconds", 0.0))
+        return max(0.0, min(wanted, CLIENT_WAIT - 300 - 2 * turn))
+
+    def _auto_budget(self, session: AgentSession) -> tuple[int, float]:
+        """How many turns the server may start by itself after the user's, and for how long. Above
+        Low belief both are doubled (the user's choice, 2026-12-06): the level says Neo may decide
+        more by himself. It is read before each turn the server starts, so lowering the level takes effect."""
+        scale = 1 if session.belief == "low" else 2
+        return scale * max(0, int(getattr(self.developer.settings, "create_auto_turns", 0))), self._auto_seconds(scale)
 
     @staticmethod
     def _newest_evidence(session: AgentSession) -> str:

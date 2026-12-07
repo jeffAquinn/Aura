@@ -26,9 +26,23 @@ def change(path="Aura/notes.md", kind="modify", added=5, removed=0, binary=False
 
 
 def test_sizes():
-    assert size([change(added=30, removed=20)])[0] == "minor"  # 50 lines
-    assert size([change(added=51)])[0] == "standard"
-    assert size([change(kind="create")])[0] == "standard"  # a new file is never minor
+    assert size([change(added=60, removed=40)])[0] == "minor"  # 100 lines (the user's choice, 2026-12-06)
+    assert size([change(added=101)])[0] == "standard"
+    assert size([change(kind="create", added=40)])[0] == "minor"  # a new text file counts by its lines
+    assert size([change(kind="create_folder", added=0)])[0] == "minor"
+    assert size([change(kind="create", added=101)])[0] == "standard"
+    assert size([change(kind="create", binary=True)])[0] == "standard"  # never a file nobody could read
+    long_line = Change(path="Aura/data.json", kind="create", added=1, size=16_385)
+    assert size([long_line])[0] == "standard"  # one very long line is not a minor change
+    many = [Change(path=f"Aura/data/{n}.txt", kind="create", added=1, size=4_000) for n in range(5)]
+    assert size(many)[0] == "standard" and "KB" in size(many)[1]  # the size limit is for all new files together
+    for path in ("Aura/tests/conftest.py", "Aura/.envrc", "Aura/.hidden/notes.md", "Aura/sitecustomize.py",
+                 "Aura/x.pth", "Aura/pytest.ini", "Aura/Makefile", "Aura/tools/run.sh", "Aura/Launch.plist"):
+        kind, why = size([change(path=path, kind="create", added=3)])
+        assert kind == "standard" and "by themselves" in why, path  # never Medium's to allow
+        assert not allows("medium", "allow", [change(path=path, kind="create", added=3)], REVIEWED)[0]
+        assert size([change(path=path, added=3)])[0] == "minor"  # editing one that exists is as before
+    assert size([change(path="Aura/tests/test_conftest_helpers.py", kind="create", added=3)])[0] == "minor"
     assert size([change(binary=True)])[0] == "standard"
     assert size([change(added=150), change(added=50)])[0] == "standard"  # 200 lines
     assert size([change(added=201)])[0] == "major"
@@ -48,9 +62,15 @@ def test_low_lets_neo_decide_nothing():
 
 
 def test_medium_allows_only_minor_reviewed_changes():
-    assert allows("medium", "allow", [change(added=50)], REVIEWED)[0]
-    ok, why = allows("medium", "allow", [change(added=51)], REVIEWED)
-    assert not ok and "51" in why
+    assert allows("medium", "allow", [change(added=100)], REVIEWED)[0]
+    ok, why = allows("medium", "allow", [change(added=101)], REVIEWED)
+    assert not ok and "101" in why
+    assert allows("medium", "allow", [change(added=30), change(path="Aura/tests/test_new.py", kind="create", added=60)],
+                  REVIEWED)[0]  # a ticket's new test file no longer sends the decision to the user
+    for refused in (change(kind="delete"), change(kind="create", binary=True), change(path="Aura/pyproject.toml"),
+                    change(path="Aura/scripts/new.sh", kind="create")):
+        assert not allows("medium", "allow", [refused], REVIEWED)[0], refused
+    assert not allows("medium", "allow", [change(kind="create")], Evidence(reviewed=False))[0]
     assert allows("medium", "deny", [change(added=500)], REVIEWED)[0]  # his own work: he may discard it
     assert allows("medium", "hold", [change(added=500)], REVIEWED)[0]
 
@@ -243,7 +263,7 @@ def test_turn_end_medium_refuses_a_change_beyond_its_size(settings):
     def big(engine, workspace, run_dir, prompt, *args, **kwargs):
         out = run(engine, workspace, run_dir, prompt, *args, **kwargs)
         if isinstance(engine, WithDecideTool):
-            (workspace / "Aura" / "answer.txt").write_text("\n".join(f"line {n}" for n in range(60)))
+            (workspace / "Aura" / "answer.txt").write_text("\n".join(f"line {n}" for n in range(120)))
             (run_dir / "decide").mkdir(parents=True, exist_ok=True)
             (run_dir / "decide" / "decision.json").write_text('{"decision": "allow", "reason": "done"}')
         return out

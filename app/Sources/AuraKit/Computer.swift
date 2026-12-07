@@ -241,9 +241,9 @@ public actor ComputerActionLoop {
 public enum NeoBelief {
     public static let levels: [(key: String, label: String, detail: String)] = [
         ("low", "Low", "Every decision is yours."),
-        ("medium", "Medium", "Neo may Allow minor reviewed changes (50 lines or fewer, no new, deleted or protected files)."),
-        ("high", "High", "Neo may Allow any reviewed change that isn't major (over 200 lines, a deletion or a protected file)."),
-        ("the_one", "The ONE", "Neo may Allow any reviewed change except protected files, once a second model's goals review passes, and may use the Aura app and approve its cards, except Aura's core. Push stays yours."),
+        ("medium", "Medium", "Neo may Allow minor reviewed changes (100 lines or fewer, new text files included, 16 KB of them in all; nothing deleted, binary, hidden, protected or run by tools by itself). Create may run twice as long by itself."),
+        ("high", "High", "Neo may Allow any reviewed change that isn't major (over 200 lines, a deletion or a protected file). Create may run twice as long by itself."),
+        ("the_one", "The ONE", "Neo may Allow any reviewed change except protected files, once a second model's goals review passes, and may use the Aura app and approve its cards, except Aura's core. Create may run twice as long by itself. Push stays yours."),
     ]
 
     /// The user's warning for any level above Low (2026-12-04, approved by Aura).
