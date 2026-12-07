@@ -534,7 +534,7 @@ Design: `Aura_Vault/Aura/docs/specs/creative-process-path-design.md`, with `crea
 Design and the live run that prompted it: `Aura_Vault/Aura/docs/specs/guided-path-design.md`. With `AURA_GUIDED_PATH` on (the default):
 
 - **Code finishes a step.** `PlanSteps.advance` runs when a step's tool returns: the step's check is evaluated on that result, and the step is done or failed at once. The tool's result ends with "[Plan] …" and what comes next. Calling a failed step's tool again is its retry. `finish_step` remains for think steps, questions to the user and `python` checks.
-- **Only the current step's tools.** `tools/plans.focus` gives `CapabilitySelection` the plan's own tools and those of the steps that can run now; any other call is refused.
+- **The tool list never changes; out-of-order calls are refused and detours counted.** `tools/plans.off_path`: a later step's tool before its turn is refused; any other call runs and counts against the step that is up (`STEP_DETOURS`, then the step fails); a plan waiting on the user gates nothing. Aura's note after a tool's output is a marked `system-reminder` block, and the marker is defused in the tool's own output.
 - **A failing tool fails its step:** three errors (`STEP_ERRORS`), or a result that found nothing (`path_checks.NOTHING`) under the default check.
 - **Search skips the request's own traces:** `_scratch/Plans/` and the open chat's saved file.
 

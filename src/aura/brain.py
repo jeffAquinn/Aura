@@ -88,7 +88,7 @@ from aura.transcripts import TranscriptStore
 from aura import path_planner
 from aura.path_triage import has_explicit_plan_intent, needs_path_plan
 from aura.plans import PLAN_TOOLS
-from aura.tools.plans import focus as plan_focus
+from aura.tools.plans import guard_reminders, off_path
 from aura.tools.plans import card as plan_card
 from aura.tools.plans import is_valid as plan_is_valid
 from aura.tools.plans import PlanSteps
@@ -1029,7 +1029,8 @@ class Aura:
                     # Innermost: only calls that run. A private read taints the running plan (R2, T8).
                     PlanStepMiddleware(self._plan_steps.started, frozenset(PRIVATE_READS),
                                        self._private_read,
-                                       advance=self._plan_steps.advance if self.settings.guided_path else None),
+                                       advance=self._plan_steps.advance if self.settings.guided_path else None,
+                                       guard=guard_reminders),
                 ],
                 checkpointer=self._checkpointer,
             )
@@ -1042,9 +1043,9 @@ class Aura:
         # Shared by every rebuild of the agent. A running plan's tools are shown on top of each turn's.
         self._selection = CapabilitySelection(
             lambda: steps_in_use(self.toolbox.plans) & self.toolbox.registered, load=self._load_family_of,
-            # While a plan runs, only its current step's tools (guided-path-design.md).
-            only=(lambda: None if (current := plan_focus(self.toolbox.plans)) is None else current & self.toolbox.registered)
-            if self.settings.guided_path else (lambda: None))
+            # While a plan runs, a later step's tool is refused and detours are counted; the tool list
+            # itself never changes (guided-path-design.md).
+            gate=(lambda name: off_path(self.toolbox.plans, name)) if self.settings.guided_path else (lambda name: None))
         self._finder = finder_tool(self._families, self._load)
         self.reload_tools()
         if primary:

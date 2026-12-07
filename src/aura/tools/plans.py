@@ -31,6 +31,7 @@ from aura.plans import (
     RETRY,
     REVIEW,
     RUNNING,
+    STEP_DETOURS,
     STEP_ERRORS,
     THINK,
     WAITING,
@@ -652,9 +653,10 @@ class PlanSteps:
             if step is None:
                 return None
             if step.check.get("kind") == "python" and not errored:  # only its own run_python call proves it (T11)
-                return (f"[Plan] {tool_name} returned for step {step.id}. Its check is Python: call {PYTHON_TOOL} with exactly "
-                        f"the step's check code, then finish_step(step=\"{step.id}\", outcome=\"done\", summary=...).")
-            head = _clip(" ".join(str(result).split()), 200)
+                return reminder(f"{tool_name} returned for step {step.id}. Its check is Python: call {PYTHON_TOOL} with exactly "
+                                f"the step's check code, then finish_step(step=\"{step.id}\", outcome=\"done\", summary=...).")
+            # The step's summary is quoted in Aura's own notes later: a marker in the tool's output is defused here too.
+            head = _clip(" ".join(guard_reminders(str(result)).split()), 200)
             checked = None if errored else path_checks.evaluate(step.check, str(result), self.vault, {})
             goal = (goal_results(plan, self.vault, {}) if checked is not None and plan.criteria
                     and checked.status != path_checks.FAILED else None)
@@ -689,7 +691,7 @@ class PlanSteps:
                 said = f"Step {step.id} failed its check: {after.summary if after is not None else ''}"
             else:
                 said = f"{tool_name} returned an error for step {step.id} ({after.errors if after else 0} of {STEP_ERRORS} before the step fails)"
-            return f"[Plan] {said}. finish_step isn't needed for it.\n" + progress(saved)
+            return reminder(f"{said}. finish_step isn't needed for it.\n" + progress(saved))
         except Exception:  # the plan's bookkeeping never breaks a tool call
             log.warning("couldn't advance the plan after %s", tool_name, exc_info=True)
             return None
@@ -736,10 +738,31 @@ class PlanSteps:
         self._apply(tool_name, change, args)
 
 
+REMINDER = "system-reminder"  # how Aura's own text is marked when it follows a tool's output
+
+
+def reminder(text: str) -> str:
+    """Aura's own note to the model, marked as such. It follows a tool's output, which is untrusted:
+    the marker says which part is Aura speaking (`guard_reminders` keeps tool output from faking it)."""
+    return f"<{REMINDER}>\n{text}\n</{REMINDER}>"
+
+
+def guard_reminders(tool_output: str) -> str:
+    """Tool output with any reminder marker of its own defused, so a file or a page can't pass text
+    off as Aura's (R5)."""
+    return re.sub(rf"(?i)<(/?){REMINDER}", r"<\1" + REMINDER.replace("-", "_") + "-in-tool-output", tool_output)
+
+
+def _current(plan: Plan) -> list[Step]:
+    """The steps that can run now: running, waiting, ready, or failed with a retry left."""
+    return [s for s in plan.steps.values()
+            if s.status in (RUNNING, WAITING) or (s.status == FAILED and plan.verdict(s)[0] == RETRY)] + plan.ready()
+
+
 def focus(store: PlanStore | None) -> set[str] | None:
-    """The only tools shown while a plan runs (guided-path-design.md): the plan's own, and the tools of
-    the steps that can run now (running, waiting, ready, or failed with a retry left). The path decides
-    what comes next, not the model's curiosity: a call to anything else is refused. None: no plan runs."""
+    """The tools of the running plan's current steps, with the plan's own. None: no plan runs.
+    Nothing is hidden by it (the tool list stays as the turn chose it, so the model's prompt prefix
+    stays the same from step to step); `off_path` uses it to tell a step's call from a detour."""
     try:
         active = store.active() if store is not None else []
     except Exception:
@@ -748,12 +771,54 @@ def focus(store: PlanStore | None) -> set[str] | None:
     if not active or not isinstance(active[-1], Plan):
         return None
     plan = active[-1]
-    current = [s for s in plan.steps.values()
-               if s.status in (RUNNING, WAITING) or (s.status == FAILED and plan.verdict(s)[0] == RETRY)] + plan.ready()
-    tools = {REVIEW_TOOL if s.tool == REVIEW else s.tool for s in current} - {THINK}
+    tools = {REVIEW_TOOL if s.tool == REVIEW else s.tool for s in _current(plan)} - {THINK}
     correcting = {"replan"} if any(s.status == FAILED and plan.verdict(s)[0] == REPLAN for s in plan.steps.values()) else set()
     proving = {PYTHON_TOOL} if _needs_python(plan) else set()
     return {"plan_status", "finish_step"} | tools | correcting | proving
+
+
+def off_path(store: PlanStore | None, tool_name: str) -> str | None:
+    """Why a call is refused while a plan runs, or None to let it through (guided-path-design.md, as
+    revised after Anthropic's agent guidance: the tool list is never swapped, and code gates only what
+    it can name).
+
+    - The plan waits on the user (a review, a gap, a question) or nothing can run: no gate at all.
+    - The tool of a step whose turn hasn't come: refused, with the step that is up. Order is what the
+      user approved on the plan card.
+    - Any other tool: let through, and counted against the step that is up. After STEP_DETOURS such
+      calls the step fails with "no progress", so curiosity is allowed but a loop is not."""
+    current = focus(store)
+    if current is None or tool_name in current or tool_name in STEPLESS:
+        return None
+    try:
+        plan = store.active()[-1]
+        up = _current(plan)
+        if not up:  # waiting on the user: Aura is free to help with anything else meanwhile
+            return None
+        now = up[0]
+        later = next((s for s in plan.steps.values() if s.tool == tool_name and s.status in ("pending", "blocked")), None)
+        if later is not None:
+            return (f"{tool_name} belongs to step {later.id} of the plan, which comes after {now.id}. The step up now is "
+                    f"{now.id}: {now.does}" + ("" if now.tool == THINK else f" (call {now.tool})") + ".")
+
+        def detour(p: Plan) -> None:
+            s = p.steps[now.id]
+            s.detours += 1
+            if s.detours > STEP_DETOURS and s.status in (RUNNING, WAITING, "pending"):
+                if s.status == "pending":
+                    p.start(s.id)
+                p.finish(s.id, "failed", f"no progress: {s.detours} calls that weren't {s.tool}")
+            elif s.detours > 2 * STEP_DETOURS and s.status == FAILED:  # its retry was offered and not taken
+                p.escalate(f"step {s.id} made no progress: {s.detours} calls that weren't {s.tool}")
+
+        saved = store.change(plan.id, detour)
+        if saved.steps[now.id].status == FAILED or saved.escalated:
+            _note_self_correction(store, saved, now.id)
+            return (f"Step {now.id} made no progress: {STEP_DETOURS} calls went to other tools. "
+                    + progress(saved))
+    except Exception:  # the plan's bookkeeping never breaks a tool call
+        log.warning("couldn't place %s against the running plan", tool_name, exc_info=True)
+    return None
 
 
 def steps_in_use(store: PlanStore | None) -> set[str]:
