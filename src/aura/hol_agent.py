@@ -397,7 +397,9 @@ class HolAgent:
                 result = self._turn(terminal_id, (
                     f"This is not a new message from the user. Aura's server started this turn because {why} "
                     + ("Go on with the same work: read the check's output above, fix the cause, and stop when the "
-                       "check should pass." if key == "verify_failed" else
+                       "check should pass. If the cause is the server's check environment (a read-only workspace, "
+                       "no network) and nothing in scope can fix it, don't try again: report the blocker."
+                       if key == "verify_failed" else
                        "Start it: its Check first result is above, and the files of the tickets before it are "
                        "still in the workspace.")
                     + " If you can't go on, report the blocker as your instructions describe."),
@@ -2024,7 +2026,12 @@ class HolAgent:
         if head is not None and session.ledger is not None:
             lines.append(f"The ticket you are on: {head.id}, {head.title[:300]} (stage: {session.ledger.stage_label(head.stage)}). "
                          f"Scope: {', '.join(head.scope)[:400] or 'not given'}. "
-                         + (f"It is done when this command passes, and Aura's server runs it, not you: `{head.check[:400]}`."
+                         + (f"It is done when this command passes, and Aura's server runs it, not you: `{head.check[:400]}`. "
+                            "The server runs it in its own container, from the top of your workspace, with the "
+                            "workspace mounted read-only and no network: only /tmp is writable there. A check that "
+                            "passes for you can fail there. If it can't pass under those conditions whatever you "
+                            "change within the scope, that is a blocker: report it and say what in the check or "
+                            "the handoff has to change."
                             if head.check else "It has no agreed check yet."))
         try:
             minutes = int((datetime.now(UTC) - datetime.fromisoformat(session.created)).total_seconds() // 60)
