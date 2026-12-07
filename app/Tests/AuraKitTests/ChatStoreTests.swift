@@ -360,6 +360,36 @@ struct ChatStoreTests {
         #expect(fake.sent == ["Fix the login test"] && s.items.last?.text == "Trinity here.")
     }
 
+    /// Live run, 2026-12-06: "Change in the HOL Terminal" dropped the message, so Trinity never saw
+    /// the goal. She gets it when the session launched there starts, unless a newer message came.
+    @Test func aMessageTakenToTheHOLTerminalReachesTrinityWhenCreateStarts() async {
+        let fake = FakeTransport(chat: [[.text("Trinity here."), .done]])
+        let s = store(fake)
+        let proposal = NeoBlueprint(kind: "Fix", goal: "Fix it", tasks: [], skills: [])
+        s.onProposeBlueprint = { _ in proposal }
+        s.onLaunchNeo = { _ in [] }
+        s.onOpenBlueprintInHOL = { _ in }
+        s.developer = "codex"
+        #expect(s.send("Fix the login test"))
+        await s.turnTask?.value
+        s.changePendingBlueprintInHOL()
+        #expect(fake.sent.isEmpty && s.messageForTrinity?.message == "Fix the login test")
+        #expect(s.items.last?.speaker == "notice" && s.items.last?.text.contains("Trinity answers it") == true)
+        s.setHOLSessionActive(true)  // launched from the HOL Terminal's Choices
+        await s.turnTask?.value
+        #expect(fake.sent == ["Fix the login test"] && fake.developers == ["codex"])
+        #expect(s.items.last?.text == "Trinity here." && s.messageForTrinity == nil)
+
+        s.setHOLSessionActive(false)
+        #expect(s.send("Another goal"))
+        await s.turnTask?.value
+        s.changePendingBlueprintInHOL()
+        s.developer = nil
+        #expect(s.send("Never mind, a question for Aura"))
+        await s.turnTask?.value
+        #expect(s.messageForTrinity == nil)  // a newer message replaced it
+    }
+
     /// Code review (2026-12-04): the card goes away once Neo runs, and Stop during the proposal
     /// shows no error.
     @Test func theBlueprintCardClearsWhenNeoRunsAndStopDuringTheProposalIsQuiet() async {

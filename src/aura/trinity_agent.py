@@ -124,6 +124,12 @@ class TrinityAgent:
         pending = "\n".join(f"- {change.headline()}" for change in session.pending[:40]) or "(none right now)"
         neo = "\n".join(f"{who}: {said}" for who, said in session.transcript)[-MAX_HISTORY:] or "(no turns yet)"
         ours = "\n".join(f"{who}: {said}" for who, said in session.chatview)
+        ended, turns = getattr(session, "earlier_chat", ("", []))  # a stand-in session may not carry it
+        earlier = "" if not turns else (
+            f"The ChatView conversation of the Create session before this one (it ended {ended}; bounded). It is "
+            "background, so you don't plan again what was already agreed: where it differs from the files or from "
+            "what the user says now, they win. A handoff in it reaches Neo only if the user forwards it in this "
+            "session.\n" + "\n".join(f"{who}: {said}" for who, said in turns)[-MAX_HISTORY // 2:] + "\n\n")
         return (
             "You are Trinity, in the ChatView of Aura, the user's personal AI agent on their Mac. You are running "
             f"on {label}.\n\n"
@@ -138,7 +144,8 @@ class TrinityAgent:
             + f"Neo's changes awaiting the user's decision:\n{pending}\n\n"
             f"Recent HOL Terminal exchanges with Neo (bounded):\n{neo}\n\n"
             f"Neo's progress:\n{self.hol_agent.progress(session)}\n\n"
-            f"Our ChatView conversation so far (bounded):\n{ours[-MAX_HISTORY:] or '(none)'}\n\n"
+            + earlier
+            + f"Our ChatView conversation so far (bounded):\n{ours[-MAX_HISTORY:] or '(none)'}\n\n"
             f"The user's new message:\n{text}\n\n"
             "Reply as Trinity, concisely."
         )

@@ -93,6 +93,7 @@ class Copy:
     folders: set[str]
     bytes: int
     profile: str = "task"  # which paths _walk leaves out: "task" (Vault tasks) or "hol" (Neo sessions)
+    left_out: dict[str, str] = field(default_factory=dict)  # Vault path -> why the copy doesn't hold it (HOL: personal data)
 
 
 def unified(vault: Vault, copy: Copy, work: Path, changes: list[Change]) -> str:

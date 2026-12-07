@@ -178,6 +178,10 @@ public final class ChatStore {
     }
     /// Nothing launches while this is set, until the user confirms it.
     public private(set) var pendingBlueprint: PendingBlueprint?
+    /// The message whose blueprint the user took to the HOL Terminal ("Change in the HOL Terminal").
+    /// Trinity gets it when that session starts, as she does after Confirm and launch: it was
+    /// dropped before (live run, 2026-12-06). Any newer message replaces it.
+    public private(set) var messageForTrinity: PendingBlueprint?
     private var proposingBlueprint = false
     private var launchingNeo = false  // Stop then lets the launch finish but asks Trinity nothing
     /// Trinity's engine when "Send to" is Trinity herself during a Neo session: Codex if it is ready,
@@ -363,10 +367,19 @@ public final class ChatStore {
             persona = previous
             personaBeforeNeo = nil
         }
+        let started = active && !holSessionActive
         holSessionActive = active
         if !active {
             reviewerFeedbackError = nil
             holNeo = nil
+        }
+        if started, let waiting = messageForTrinity {
+            messageForTrinity = nil
+            guard !isBusy, let transport else { return }
+            if let asked = items.last(where: { $0.role == .user && $0.text == waiting.message }) {
+                trinityTurns.insert(asked.id)
+            }
+            run(transport.trinityChat(waiting.message, engine: waiting.developer))  // as after Confirm and launch
         }
     }
 
@@ -459,6 +472,7 @@ public final class ChatStore {
         // InputBar's recovery observer to restore the text after the composer has cleared it.
         lastRejectedInput = nil
         localPerformance = nil
+        messageForTrinity = nil  // a newer message: the one waiting for Create's launch is no longer the request
         if developer == nil && chatModel == nil { automaticModel = nil }
         items.append(Item(role: .user, text: text, developer: developer))
         speech?.stop()  // a new message interrupts whatever Aura was saying
@@ -1225,6 +1239,10 @@ public final class ChatStore {
     public func changePendingBlueprintInHOL() {
         guard let pending = pendingBlueprint else { return }
         pendingBlueprint = nil
+        messageForTrinity = pending
+        var notice = Item(role: .aura, text: "Your message is kept: Trinity answers it when you launch Create in the HOL Terminal.")
+        notice.speaker = "notice"
+        items.append(notice)
         onOpenBlueprintInHOL?(pending.blueprint)
     }
 

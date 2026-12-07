@@ -506,3 +506,18 @@ def test_a_level_chosen_at_launch_is_logged_and_named_to_the_user(settings):
     started = [e for e in agent.log.events(session.root.name, session.created) if e.get("event") == "session_started"]
     assert started and started[0]["belief"] == "high"
     agent.stop("terminal")
+
+
+def test_neo_is_told_his_allow_waits_for_the_check_and_the_reviewers():
+    """Live run, 2026-12-06: at Medium Neo held a finished change "because the review hasn't run", and
+    the hold was refused. His decision is made in advance and applied after the server's check and review."""
+    from types import SimpleNamespace
+
+    from aura.developer.decide_mcp import TOOL
+    from aura.hol_agent import HolAgent
+
+    note = HolAgent._belief_note(SimpleNamespace(belief="medium"))
+    for text in (note, TOOL["description"]):
+        assert "decision in advance" in " ".join(text.split()) and "no reason to hold" in text
+        assert "three reviewers" in text
+    assert HolAgent._belief_note(SimpleNamespace(belief="low")) == ""

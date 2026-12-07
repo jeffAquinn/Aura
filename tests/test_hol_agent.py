@@ -1698,16 +1698,39 @@ def test_a_personal_file_left_out_of_neos_copy_is_not_vault_drift(settings):
     (project / "keys.pem").write_text("left out by its name")
     (project / "Finance" / "budget.md").write_text("left out with its folder")
     audit = AuditLog(settings.audit_log)
-    agent = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
-    agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
+    developer = DeveloperStub(settings)
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    started = agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
+    assert any(line.startswith("2 Vault file(s) are left out of Neo's copy as personal data: Aura/Finance/budget.md")
+               for line in started)  # the user is told at the start, by path and kind
     session = agent.sessions["terminal"]
     assert not (session.work / "Aura" / "keys.pem").exists() and not (session.work / "Aura" / "Finance").exists()
 
     assert agent.send("terminal", "Change answer.txt.")["changes"]
 
     assert not [e for e in audit.entries() if e["event"] == "hol_agent_vault_drift"]
+    told = developer.container.prompts[-1]  # Neo knows what he can't see, so he doesn't recreate it
+    assert "2 file(s) of Aura_Vault are left out of your copy as personal data" in told and "don't recreate it" in told
+    assert "keys.pem" not in told and "budget.md" not in told  # kinds only: never a path
+    assert "left out by its name" not in told
     agent.decide("terminal", [False])
     (project / "other.txt").write_text("a real change outside the session")
     with pytest.raises(HolAgentError, match="changed outside"):  # real drift is still caught
         agent.send("terminal", "Again.")
+    agent.stop("terminal")
+
+
+def test_neos_card_says_which_turn_each_permission_describes(settings):
+    """Live run, 2026-12-06: under a reply that wrote files the card read "Read-only workspace
+    (plan-only)", because it is built after the turn and described the next one."""
+    agent, _developer, ticket = _ticketed(settings, ["failed", "passed"])
+    before = agent.neo_state("terminal")["lead"]["permissions"]
+    assert not any(p.startswith("This turn") for p in before)  # no turn yet
+    assert any(p.startswith("Next turn may edit the workspace copy") for p in before)
+
+    agent.send("terminal", "Make it pass.")
+
+    after = agent.neo_state("terminal")["lead"]["permissions"]
+    assert agent.sessions["terminal"].ledger.tickets[ticket.id].stage == "review"
+    assert after[:2] == ["This turn could edit the workspace copy", "Next turn: read-only workspace (plan-only)"]
     agent.stop("terminal")

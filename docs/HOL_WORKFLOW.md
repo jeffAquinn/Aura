@@ -64,6 +64,15 @@ Files the user held stay the user's until they are decided, whoever holds them n
 
 **Blocker report.** When something outside his reach stops the work (a missing tool, an unreadable source, a check that can't run), Neo writes the reason to `/aura-notes/blocked.md`. The file is cleared before each turn, so only this turn's report counts. The server reads it once when the turn ends (also when the turn fails, so the reason arrives with the failure), shows "Neo reports a blocker: …", records `hol_agent_blocked` (the size, not the text), and starts no further turn.
 
+**Changes from the first live run (2026-12-06).**
+
+- **Neo's decision is made in advance.** At Medium belief and above, Neo calls `decide_changes` during his turn. The server then runs the ticket's check and the three reviewers, and only then applies his decision. An allow ships the files if all of them pass and the level covers the change. In the live run he held a finished change because the review hadn't run yet, and the hold was refused. His instructions now say that the review not having run is no reason to hold.
+- **Files left out of Neo's copy.** Personal data never reaches his container. The session's first lines list what was left out, by path and kind. Neo is told only how many files and of what kinds, never a path: he may not list personal files, and a name can itself be personal. The drift check ignores them, where it once refused every turn because of them.
+- **A refused turn shows its reason** in the terminal, Vault file names included, when it is one bounded line with no absolute path.
+- **Neo's card names the turn.** Its first lines say what the turn that just ended could do ("This turn could edit the workspace copy") and what the next one may do ("Next turn: read-only workspace (plan-only)").
+- **Trinity keeps the last session's conversation.** When a session ends, its last 16 ChatView turns are saved on this Mac, masked, in Aura's data folder. The next session's Trinity reads them as background for a week. Neo never reads them, the files and the user's new messages win where they differ, and New Chat removes them.
+- **"Change in the HOL Terminal" keeps your message.** Trinity answers it when the session launched from the Choices starts, as she does after Confirm and launch. A newer message replaces it.
+
 **The prompt's last lines** name the ticket, its scope and its check, the date and how long the session has run, and ask for a report that separates what was done, verified, unresolved, and decided without the user.
 
 The HOL Terminal's left pane is a list of numbered **Choices** that define the Neo Protocol session

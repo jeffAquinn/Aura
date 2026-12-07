@@ -2007,6 +2007,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         try:
             save_chat()  # the chat being left stays in Chats/
             aura.new_conversation(end_plan=True)
+            hol_agent.forget_earlier_chat()  # a new chat: the next Create session's Trinity starts clean
             aura.toolbox.state.set_meta("chat:mac", aura.thread_id)
         finally:
             turn.release()

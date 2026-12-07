@@ -26,9 +26,10 @@ RULES = {
 TOOL = {
     "name": "decide_changes",
     "description": ("Decide this turn's file changes yourself, as the user's belief level allows: allow (ship them "
-                    "to Aura_Vault), deny (discard them) or hold (keep them for the next turn). Aura applies it "
-                    "when your turn ends, after Verify and Review, and only if the level allows it; otherwise the "
-                    "user decides. An Allow always needs the reviewed revision. Give a short reason."),
+                    "to Aura_Vault), deny (discard them) or hold (keep them for the next turn). It is a decision in "
+                    "advance: after your turn Aura runs the ticket's check and the three reviewers, then applies "
+                    "it. An allow ships only if they all pass and the level covers the change; otherwise the user "
+                    "decides. The review not having run yet is no reason to hold. Give a short reason."),
     "inputSchema": {"type": "object", "required": ["decision", "reason"], "properties": {
         "decision": {"type": "string", "enum": ["allow", "deny", "hold"]},
         "reason": {"type": "string", "description": "Why, in one or two sentences."}}},

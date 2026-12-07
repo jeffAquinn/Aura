@@ -212,3 +212,33 @@ def test_trinity_reads_the_web_through_aura_on_codex(settings, tmp_path):
     assert seen["answer"]["ok"] and "# Docs" in seen["answer"]["text"]
     assert any(isinstance(e, Status) and "Trinity → read_page https://docs.python.org/3/" in e.text for e in events)
     hol_agent.stop("terminal")
+
+
+@pytest.mark.usefixtures("editing_turns")
+def test_the_next_sessions_trinity_reads_the_last_sessions_chatview_and_neo_does_not(settings):
+    """Live run, 2026-12-06: a new session started Trinity with nothing, and she planned different rules.
+    The ended session's last turns are kept (masked, bounded) for her; a new chat forgets them."""
+    developer, hol_agent, audit = live_neo(settings)
+    developer.container.run = lambda *a, **k: RunOutcome(exit_code=0, ok=True, result="Rule agreed: words are runs of letters.")
+    trinity = TrinityAgent(developer, hol_agent, audit)
+    list(trinity.turn("Count letters only. My key is sk-ant-" + "api03-" + "a" * 40, "codex", threading.Event()))
+    hol_agent.decide("terminal", [False])
+    hol_agent.stop("terminal")
+    kept = hol_agent._earlier_chat_file()
+    assert kept.stat().st_mode & 0o777 == 0o600 and "a" * 40 not in kept.read_text()  # masked on the way in
+
+    hol_agent.start("second", "neo_session_protocol", "Work.", "codex", settings.vault_dir / "Aura")
+    session = hol_agent.sessions["second"]
+    prompt = trinity._prompt(session, "Carry on.", "Codex")
+    assert "the Create session before this one" in prompt and "Rule agreed: words are runs of letters." in prompt
+    assert "they win" in prompt  # background: the files and the user's words now come first
+    assert session.chatview == [] and "Rule agreed" not in hol_agent.chatview_text(session)  # never Neo's
+    hol_agent.stop("second")  # no ChatView turns in it: the earlier record stays
+    assert hol_agent._earlier_chat()[1]
+
+    hol_agent.forget_earlier_chat()  # the user's New Chat
+    assert hol_agent._earlier_chat() == ("", [])
+    kept.write_text('{"ended": "2026-01-01T00:00:00+00:00", "turns": [["User", "old"]]}')
+    assert hol_agent._earlier_chat() == ("", [])  # over a week old
+    kept.write_text("not json")
+    assert hol_agent._earlier_chat() == ("", [])
