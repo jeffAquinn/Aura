@@ -12,9 +12,9 @@ and run by Claude Code inside the container, never on the Mac. It runs the ticke
 
 The check runs the way the server runs it: in the folder the server wrote into aura-check.json
 (/work), never the event's cwd, and with a bare environment (PATH, HOME=/tmp), so the command never
-sees the Claude token in this container (Aura's W4 review, finding 6). Here /work is writable, unlike
-the server's read-only run, so a check that writes files can pass here and still fail there; agreed
-checks must be free of side effects.
+sees the Claude token in this container (Aura's W4 review, finding 6). Here the check writes into the
+real /work; the server runs it in a throwaway copy, so a file a check leaves behind here becomes a
+pending change. Agreed checks should clean up after themselves.
 
 This hook is a reminder only. It records nothing. Aura's server runs the same check in its own
 isolated container after the turn, and only that run is evidence (W4a).

@@ -68,15 +68,24 @@ class CheckOutcome:
     seconds: float = 0.0
 
 
+# The check's own shell: copy the read-only workspace into the container's memory, then run the
+# agreed command there. The command arrives as "$1", so nothing in it is spliced into this script.
+CHECK_SCRIPT = ('cp -a /src/. /work/ 2>/tmp/aura-copy.err || { echo "Aura could not copy the workspace for the check: '
+                '$(head -c 300 /tmp/aura-copy.err)"; exit 125; }; exec sh -c "$1"')
+
+
 def check_argv(docker: str, name: str, workspace: Path, command: str) -> list[str]:
-    """The container an agreed check runs in: Neo's image, but no engine, no credentials, no
-    network at all, and the workspace read-only, so the check can't change what it measures."""
+    """The container an agreed check runs in: Neo's image, but no engine, no credentials and no
+    network at all. The workspace is mounted read-only at /src, so the check can't change what it
+    measures; it runs in /work, a copy held in the container's memory and gone with the container,
+    so a check may write files (third live run, 2026-12-07: one that wrote beside its script
+    could never pass on a read-only /work)."""
     return [docker, "run", "--rm", "--name", name, "--network", "none",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--memory", "2g", "--cpus", "2", "--pids-limit", "256",
             "--read-only", "--tmpfs", "/tmp:rw,size=256m", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
-            "-v", f"{workspace}:/work:ro", "-w", "/work",
-            IMAGE, "sh", "-c", command]  # fmt: skip
+            "-v", f"{workspace}:/src:ro", "--tmpfs", "/work:rw,exec,size=768m,uid=1000,gid=1000", "-w", "/work",
+            IMAGE, "sh", "-c", CHECK_SCRIPT, "aura-check", command]  # fmt: skip
 
 
 def execute_check(argv: list[str], timeout: float, stop: threading.Event, kill: Callable[[], None]) -> CheckOutcome:
@@ -314,13 +323,14 @@ class DevContainer:
 
     def run_check(self, workspace: Path, command: str, timeout: float, stop: threading.Event) -> CheckOutcome:
         """Run an agreed check against `workspace` in its own container (W4a). Only this run's
-        result becomes Verify evidence: Neo can't write it, and the check can't change the files."""
+        result becomes Verify evidence: Neo can't write it, and the check can't change the files
+        (it runs in a throwaway copy; the workspace itself is mounted read-only)."""
         try:
             docker = self.ensure(lambda _status: None)
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             return CheckOutcome("interrupted", None, str(e))
         name = f"aura-check-{uuid.uuid4().hex[:8]}"
-        self.audit.record("container_started", container=name, kind="check", network="none", workspace="read-only")
+        self.audit.record("container_started", container=name, kind="check", network="none", workspace="throwaway copy")
         try:
             outcome = execute_check(check_argv(docker, name, workspace, command), timeout, stop,
                                     kill=lambda: subprocess.run([docker, "kill", name], capture_output=True, check=False))

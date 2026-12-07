@@ -78,10 +78,12 @@ def test_a_failed_verify_is_followed_by_another_turn_without_the_user(settings):
     assert "Aura continues (turn 2 of 4)" in text and "its check failed after the change" in text
     assert "This is not a new message from the user" in developer.container.prompts[1]
     assert "check said failed" in developer.container.prompts[1]  # what to fix is in front of Neo
-    # Live run, 2026-12-06: a check that wrote beside itself passed for Neo and failed on the server's
-    # read-only mount; he saw why but filed no blocker. He is told how the check runs, and what to do then.
+    # Live run, 2026-12-06: a check passed for Neo and failed on the server's run; he saw why but filed
+    # no blocker. He is told how the check runs (since 12-07: on a throwaway copy, with no network) and
+    # what to do when it can't pass there.
     for prompt in developer.container.prompts:
-        assert "workspace mounted read-only and no network" in prompt and "that is a blocker" in prompt
+        assert "on a throwaway copy of your workspace, with no network" in prompt and "that is a blocker" in prompt
+        assert "mounted read-only and no network" not in prompt
     assert "don't try again: report the blocker" in developer.container.prompts[1]
     speakers = [who for who, said in session.transcript if "its check failed after the change" in said]
     assert speakers == [AUTO]  # recorded as Aura's, never as the user's words

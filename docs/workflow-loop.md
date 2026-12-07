@@ -85,8 +85,10 @@ evidence that allowed each move. Only the moves the contract permits are accepte
   handoff cancels the blocked ticket and opens a new one.
 - **One ticket at a time.** The first ticket not yet passed or cancelled holds the queue, even while
   it waits in Review. A later handoff's ticket waits behind it.
-- **Checks must be free of side effects.** The server's run mounts the workspace read-only, so a check
-  that writes inside `/work` fails there. `/tmp` is writable.
+- **A check may write files; they are thrown away.** The server mounts the workspace read-only at
+  `/src` and runs the check in `/work`, a copy held in the check container's memory. What the check
+  writes never reaches the workspace or the Vault (2026-12-07; until then `/work` was read-only and
+  a check that wrote beside its script could not pass).
 - **What a pass is tied to.** The ledger takes every snapshot itself, so no caller can supply one.
   A snapshot covers each file's content and mode, each link and its target, and each folder, empty
   ones included. Top-level dot-folders, `.git` and generated folders are outside it, so a check must

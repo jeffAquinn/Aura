@@ -1,6 +1,7 @@
 """W4a and W4c: Aura's server runs the agreed check itself, and only that run becomes Verify evidence.
 
-The check runs in its own container: no engine, no credentials, no network, the workspace read-only
+The check runs in its own container: no engine, no credentials, no network, and a throwaway copy of
+the workspace, which itself is mounted read-only
 (design: Aura/docs/specs/w4-verify-gate-design.md, section 3a).
 """
 
@@ -25,15 +26,22 @@ from aura.developer.container import (
 from aura.developer.engines import VERIFY_HOOK, ClaudeCodeWithCrew
 
 
-def test_the_check_container_has_no_network_no_credentials_and_a_read_only_workspace(tmp_path):
+def test_the_check_container_has_no_network_no_credentials_and_a_throwaway_copy_of_the_workspace(tmp_path):
+    """Third live run, 2026-12-07: a check that writes beside its script could never pass on the
+    read-only mount. The workspace is still mounted read-only, at /src; the check runs in a copy
+    of it held in the container's memory, which is gone when the container is."""
     argv = check_argv("docker", "aura-check-1", tmp_path, "python3 -m unittest -q")
     joined = " ".join(argv)
     assert argv[argv.index("--network") + 1] == "none"
-    assert f"{tmp_path}:/work:ro" in argv and argv[argv.index("-w") + 1] == "/work"
+    assert f"{tmp_path}:/src:ro" in argv and argv[argv.index("-w") + 1] == "/work"
+    assert not any(a.startswith(f"{tmp_path}:") and not a.endswith(":ro") for a in argv)  # the host copy is never writable
+    work = next(a for a in argv if a.startswith("/work:"))
+    assert argv[argv.index(work) - 1] == "--tmpfs" and "rw" in work and "exec" in work and "size=" in work
     assert "--read-only" in argv and "ALL" == argv[argv.index("--cap-drop") + 1]
     assert "no-new-privileges" in argv
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in joined and "OPENAI" not in joined and "--add-host" not in joined
-    assert argv[-3:] == ["sh", "-c", "python3 -m unittest -q"]  # the agreed command, as one argument
+    assert argv[-1] == "python3 -m unittest -q"  # the agreed command, as one argument, never spliced into the script
+    assert argv[-5:-3] == ["sh", "-c"] and argv[-2] == "aura-check" and "cp -a /src/. /work/" in argv[-3] and 'sh -c "$1"' in argv[-3]
     assert argv[argv.index("--name") + 1] == "aura-check-1"
 
 
