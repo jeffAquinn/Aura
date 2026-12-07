@@ -248,9 +248,15 @@ def explicit_budget(settings: Settings, choice: ModelChoice, values: dict[str, A
     setting is "auto" and nothing is saved, and for a cloud model."""
     if PROVIDERS[choice.provider].window == "none":
         return None
-    if "context_budget" in values:
-        return int(values["context_budget"])
     configured = getattr(settings, PROVIDERS[choice.provider].budget_from)
+    if "context_budget" in values:
+        named = int(values["context_budget"])
+        # A number the user set for the backend caps a value Aura only recommends for the model
+        # (live run, 2026-12-06: a 16,384 cap was ignored for a model recommended at 131,072).
+        # A budget the user saved, or took for this task, for the model itself stands as it is.
+        own = "context_budget" in (ModelSettingsStore(settings).stored(choice) or {}) \
+            or "context_budget" in TASK.get(key(choice), {})
+        return named if own or configured is None else min(named, int(configured))
     return int(configured) if configured is not None else None
 
 

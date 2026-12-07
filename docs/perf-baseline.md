@@ -56,3 +56,32 @@ model servers' own logs with `scripts/perf_report.py`. Rerun that script after e
 | 4 | Smaller default search results; large reads in parts | to measure |
 | 5 | F3 in `plans-check-findings.md` | waits for Aura |
 | 6 | Diagnose with `diagnosing-bugs` | to do |
+
+## Live checks, 2026-12-06 (automatic context budgets and the Creative Process)
+
+`uv run pytest -q -m live tests/test_live_context.py -s`, on oMLX with `Mellum2.1-12B-A2.5B-Thinking-6bit` already loaded (24 GB Mac), a scratch vault and data folder.
+
+**One scripted conversation at two windows** (14 turns of about 450 tokens each, with three planted facts and one correction, then one recall question):
+
+| | 16,384 window | 32,768 window |
+|---|---|---|
+| Compactions | 2 (turns 9 and 14) | 0 |
+| Median turn | 0.8 s | 0.8 s |
+| Slowest turn | 6.0 s (a compaction) | 4.4 s (the recall question) |
+| Whole run | 23 s | 16 s |
+| Largest prompt, as oMLX counted it | 7,217 tokens | 9,548 tokens |
+| Tool results cut, requests refused | 0, 0 | 0, 0 |
+| Messages in the transcript | 30 of 30 | 30 of 30 |
+| Recalled: code now 7320, was 7319, Ines Okafor, hull 4471 | all four | all four |
+
+- The small window compacted earlier, as it should, and a compaction cost about 4 to 5 seconds.
+- Both answers named the corrected code and the one it replaced, after two compactions in the small run.
+- A turn without compaction took under a second at either window: oMLX reuses the prompt it has already read.
+- The run found one bug, fixed the same day: a number set for the backend (`AURA_OMLX_CONTEXT_TOKENS`) didn't cap a model's recommended budget.
+
+**The Creative Process** (same model, automatic budget of 131,072): "Read tides.md and moon.md from my vault, then write a short note at Knowledge/tides-and-moon.md that explains how the moon causes tides."
+
+- The local planner proposed the path in 8 seconds: 4 steps and 3 goal criteria, no gaps.
+- It arrived on the plan card. The plan card and the write's own card were each answered.
+- Every check ran: three steps proved by code, the think step done without proof. The plan ended complete, 3 of 3 criteria, in 32 seconds, over 10 model calls at about 53 tokens a second.
+- This ran through Aura's agent in a test process, not the ChatView window.

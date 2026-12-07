@@ -423,3 +423,17 @@ def test_model_advice_takes_each_llamacpp_models_own_window():
     found = options(QWEN, 16384, {}, [], {}, {"a": 7 * GiB, "b": 19 * GiB}, {"a": 131072, "b": 16384}, {}, [])
     windows = {o.choice.model: o.window for o in found if o.choice.provider == "llamacpp"}
     assert windows == {"a": 131072, "b": 16384}
+
+
+def test_a_configured_number_caps_a_recommended_budget_but_not_one_the_user_saved(settings):
+    # Live run, 2026-12-06: AURA_OMLX_CONTEXT_TOKENS=16384 was ignored for a model Aura recommends 131,072 for.
+    from aura.model_settings import explicit_budget
+
+    mellum = ModelChoice("omlx", "Mellum2.1-12B-A2.5B-Thinking-6bit")
+    store = ModelSettingsStore(settings)
+    capped = dataclasses.replace(settings, omlx_context_tokens=16384)
+    assert explicit_budget(capped, mellum, store.get(mellum)) == 16384
+    assert explicit_budget(dataclasses.replace(settings, omlx_context_tokens=None), mellum, store.get(mellum)) == 131072
+    assert explicit_budget(dataclasses.replace(settings, omlx_context_tokens=262144), mellum, store.get(mellum)) == 131072
+    store.put(mellum, {"context_budget": 65536})  # the user's own number for this model stands
+    assert explicit_budget(capped, mellum, store.get(mellum)) == 65536
