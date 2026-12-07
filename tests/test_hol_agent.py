@@ -1665,3 +1665,24 @@ def test_without_claude_code_the_ticket_waits_in_review(settings):
     assert ticket.stage == "review"
     assert any("read-only review runs on Claude Code" in line for line in result["output"])
     agent.stop("terminal")
+
+
+def test_a_long_conversation_is_cut_between_messages_and_says_so():
+    """Review, 2026-12-06 (C2): the history Neo reads was cut by characters from its old end, in the
+    middle of a message and with no sign that anything was missing."""
+    from aura.hol_agent import bounded_conversation
+
+    turns = [("User", f"message {n} " + "word " * 40) for n in range(30)]
+    whole = bounded_conversation(turns[:3], 24_000)
+    assert whole.startswith("User: message 0 ") and "left out" not in whole
+    cut = bounded_conversation(turns, 2_000)
+    assert len(cut) <= 2_100
+    first, rest = cut.split("\n", 1)
+    assert first.startswith("[") and "earlier message(s) left out" in first
+    assert rest.startswith("User: message ") and cut.rstrip().endswith("word")  # whole messages only
+    assert "message 29" in cut and "message 0 " not in cut
+    kept = cut.count("User: message ")
+    assert f"[{30 - kept} earlier message(s) left out" in first
+    one = bounded_conversation([("User", "x" * 5_000)], 2_000)  # one message larger than the bound: its end, marked
+    assert one.startswith("[the start of this message was left out] ") and len(one) <= 2_100
+    assert bounded_conversation([], 2_000) == ""

@@ -126,6 +126,27 @@ def reads_web(agent) -> bool:
     return reading is not None and reading.reader is not None
 
 
+
+def bounded_conversation(turns: list[tuple[str, str]], limit: int) -> str:
+    """The newest messages that fit `limit` characters, whole, with a first line that says how many
+    earlier ones were left out. Cutting by characters dropped the old end in the middle of a message
+    and gave no sign of it (review, 2026-12-06). One message larger than the bound keeps its end."""
+    kept: list[str] = []
+    used = 0
+    for who, text in reversed(list(turns)):
+        line = f"{who}: {text}"
+        if used + len(line) + 1 > limit and kept:
+            break
+        if len(line) > limit:
+            line = "[the start of this message was left out] " + line[-(limit - 45):]
+        kept.append(line)
+        used += len(line) + 1
+        if used >= limit:
+            break
+    left_out = len(turns) - len(kept)
+    head = [f"[{left_out} earlier message(s) left out of this prompt: the oldest part of the conversation]"] if left_out else []
+    return "\n".join([*head, *reversed(kept)])
+
 class HolAgentError(ValueError):
     pass
 
@@ -1670,9 +1691,9 @@ class HolAgent:
     def chatview_text(session: AgentSession) -> str:
         """Trinity's conversation as Neo reads it. A handoff block is shown only as waiting: it
         becomes his work through the user's Forward, never by being in view (code review, 2026-12-03)."""
-        text = "\n".join(f"{who}: {said}" for who, said in list(session.chatview))
-        text = HANDOFF_BLOCK.sub("[Trinity's handoff, waiting for the user's Forward]", text)
-        return text[-MAX_TRANSCRIPT:]
+        waiting = "[Trinity's handoff, waiting for the user's Forward]"
+        return bounded_conversation([(who, HANDOFF_BLOCK.sub(waiting, said)) for who, said in list(session.chatview)],
+                                    MAX_TRANSCRIPT)
 
     def progress(self, session: AgentSession) -> str:
         """Where Neo's work stands, for Trinity: the workflow stage, each ticket, and whether his next
@@ -1691,8 +1712,7 @@ class HolAgent:
         return "\n".join(lines)
 
     def _turn_prompt(self, session: AgentSession, message: str, has_staged_source: bool = False) -> str:
-        history = "\n".join(f"{who}: {text}" for who, text in session.transcript)
-        history = history[-MAX_TRANSCRIPT:]
+        history = bounded_conversation(session.transcript, MAX_TRANSCRIPT)
         # Only skills the Workshop has loaded are named, so no prompt points at a skill that isn't
         # installed yet (W8a: new skills wait in the Skills Inbox until the user approves them).
         loaded = session.neo.loaded_skills()
