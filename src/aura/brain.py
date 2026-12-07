@@ -2001,7 +2001,11 @@ class Aura:
             except Exception:
                 log.exception("couldn't audit T6 path planning")
 
-            if len(path.steps) >= 2 or (explicit and path.steps):
+            # Only a path the model wrote and code validated goes on a plan card. The word-match fallback
+            # is one "Use <tool>" step for every tool a cue matched (once: 11 steps, delete_path among
+            # them, on the card of a request to summarise notes); it is too thin to show, so the turn
+            # runs as an ordinary one (T6 design, behaviour 5).
+            if path.source == "model" and (len(path.steps) >= 2 or (explicit and path.steps)):
                 # The plan card remains the first approval floor. Each tool still passes through
                 # the existing Governor/HITL middleware when the approved plan runs.
                 self._selection.visible = self._selection.visible | {"make_plan"}

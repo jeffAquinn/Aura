@@ -765,3 +765,20 @@ def test_the_running_plans_summary_carries_what_each_check_proved():
     shown = summary(plan)
     assert shown["steps"] == [{"id": "s1", "does": "a", "status": "done", "check": "unproven"}]
     assert shown["gaps"] == [] and shown["escalated"] == "" and shown["replans"] == 0
+
+
+def test_t6_the_word_match_fallback_never_reaches_a_plan_card(settings, monkeypatch):
+    """Live run in the app, 2026-12-06: the planner's reply didn't hold up, and the fallback (one
+    "Use <tool>" step per matched tool, delete_path and tidy_vault among them) was put on the card."""
+    from aura import path_planner
+
+    fallback = path_planner.match("Plan: search my vault for notes about tides, then write a summary and delete the old one",
+                                  ["search_vault", "write_file", "delete_path", "tidy_vault", "read_file"])
+    assert fallback.source == "match" and len(fallback.steps) >= 2
+    monkeypatch.setattr("aura.brain.path_planner.propose", lambda *args: fallback)
+    aura, model = make_aura(settings, AIMessage("Here is what I found."), creative_process=True)
+    events = list(aura.stream("Plan: search my vault for notes about tides, then write a summary and delete the old one."))
+    assert not any(isinstance(e, ApprovalNeeded) for e in events)  # no plan card: an ordinary turn
+    assert len(model.agent_calls()) == 1
+    planned = [json.loads(line) for line in settings.audit_log.read_text().splitlines() if '"path_planned"' in line]
+    assert planned[-1]["source"] == "match"  # still recorded, so the Observer shows the planner fell back

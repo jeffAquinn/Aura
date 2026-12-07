@@ -103,7 +103,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppearanceInstallDefaults.register()
-        NSApp.setActivationPolicy(.accessory)
+        // A menu-bar app, with no Dock icon. AURA_SHOW_IN_DOCK=1 runs it as a regular app for a debugging
+        // session: tools that drive the screen list only regular apps, so they can't see it otherwise.
+        let regular = ProcessInfo.processInfo.environment["AURA_SHOW_IN_DOCK"] == "1"
+        NSApp.setActivationPolicy(regular ? .regular : .accessory)
         audioRouting.onInputDeviceChanged = { [weak self] deviceID in
             self?.speechInput.setInputDevice(deviceID)
         }
