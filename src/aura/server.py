@@ -2543,6 +2543,10 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     hol_agent = HolAgent(aura.toolbox.developer, aura.toolbox.vault, aura.toolbox.audit,
                          masker=aura.toolbox.masker)
     hol_agent.savepoint = lambda label: hol.create_savepoint(label)  # The ONE begins with one
+    try:
+        hol_agent.prune_orphans()  # folders and run files of sessions a quit ended without a stop
+    except Exception as error:  # noqa: BLE001 - tidying never keeps the server from starting
+        aura.toolbox.audit.record("hol_orphan_sessions_not_cleared", error_type=type(error).__name__)
     hol_agent.reading = aura.toolbox.reading  # Neo and Trinity read pages through it (spec T5/T6)
 
     trinity_agent = TrinityAgent(aura.toolbox.developer, hol_agent, aura.toolbox.audit, masker)

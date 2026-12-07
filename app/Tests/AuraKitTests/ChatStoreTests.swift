@@ -375,6 +375,13 @@ struct ChatStoreTests {
         s.changePendingBlueprintInHOL()
         #expect(fake.sent.isEmpty && s.messageForTrinity?.message == "Fix the login test")
         #expect(s.items.last?.speaker == "notice" && s.items.last?.text.contains("Trinity answers it") == true)
+        s.setHOLSessionActive(true)  // a session with no engine chosen: no Trinity to answer, so it stays kept
+        await s.turnTask?.value
+        #expect(fake.sent.isEmpty && s.messageForTrinity != nil)
+        s.setHOLSessionActive(false)
+        let neo = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                        budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        s.mirrorHOLNeo(neo)  // the app publishes Neo's state before it reports the session
         s.setHOLSessionActive(true)  // launched from the HOL Terminal's Choices
         await s.turnTask?.value
         #expect(fake.sent == ["Fix the login test"] && fake.developers == ["codex"])
@@ -398,6 +405,7 @@ struct ChatStoreTests {
         await s.newConversation()
         #expect(s.messageForTrinity == nil)
         let sentBefore = fake.sent.count
+        s.mirrorHOLNeo(neo)
         s.setHOLSessionActive(true)
         await s.turnTask?.value
         #expect(fake.sent.count == sentBefore)  // nothing from the old conversation reaches Trinity

@@ -373,7 +373,9 @@ public final class ChatStore {
             reviewerFeedbackError = nil
             holNeo = nil
         }
-        if started, let waiting = messageForTrinity {
+        // Only a session with an engine has a Trinity (the picker allows "Choose an engine"): without
+        // one the message stays kept for a real launch (code review, 2026-12-07).
+        if started, holNeo != nil, let waiting = messageForTrinity {
             messageForTrinity = nil
             // Only from idle (code review, 2026-12-07): a running turn or a waiting approval card
             // keeps its phase, and the user is told the message didn't go rather than left waiting.

@@ -1774,3 +1774,34 @@ def test_the_review_card_gets_a_server_summary_and_flags_and_flagged_files_can_g
     assert len(sent) == 1 and sent[0]["files"] == 1
     agent.decide("terminal", [False])
     agent.stop("terminal")
+
+
+@pytest.mark.usefixtures("editing_turns")
+def test_folders_of_sessions_that_never_ended_are_cleared_at_the_next_start(settings):
+    """Live runs, 2026-12-07: quitting the app mid-session left the session's folder behind (about
+    thirty of them), with the engine's run files, which must never outlive a session. At the next
+    start a folder with nothing to decide is removed; one with changes keeps them for the user's
+    review but loses its run files; a live session is left alone."""
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    first = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
+    first.start("idle", "review", "Work.", "codex", project)
+    first.start("changed", "review", "Work.", "codex", project)
+    assert first.send("changed", "Change answer.txt.")["changes"]
+    idle, changed = first.sessions["idle"].root, first.sessions["changed"].root
+    for root in (idle, changed):
+        (root / "run").mkdir(exist_ok=True)
+        (root / "run" / "auth.json").write_text("a sign-in copy")
+
+    first.start("live", "review", "Work.", "codex", project)
+    live = first.sessions["live"].root
+    del first.sessions["idle"], first.sessions["changed"]  # as after a quit: never stopped
+    assert first.prune_orphans() == 1
+    assert not idle.exists() and live.exists()
+    assert changed.exists() and not (changed / "run").exists()
+    assert [row["id"] for row in first.kept()] == [changed.name]  # still there to decide
+    cleared = [e for e in audit.entries() if e["event"] == "hol_orphan_sessions_cleared"]
+    assert len(cleared) == 1 and cleared[0]["removed"] == 1
+    first.stop("live")

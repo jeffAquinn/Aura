@@ -1943,6 +1943,31 @@ class HolAgent:
             self.audit.record("hol_workflow_record_not_kept", session=root.name, error_type=type(error).__name__)
         shutil.rmtree(root, ignore_errors=True)
 
+    def prune_orphans(self) -> int:
+        """Clear what sessions that never ended left behind (the server stopped under them): the
+        engine's run files in every such folder, which must never outlive a session, and the whole
+        folder when it holds nothing to decide. A folder with changes stays for the user's review,
+        and one that can't be read is left as it is. Returns how many folders were removed."""
+        removed = 0
+        if not self.sessions_dir.is_dir():
+            return 0
+        for root in sorted(self.sessions_dir.iterdir()):
+            if not root.is_dir() or root.is_symlink() or root.name in self._live_ids() or root.name in self._deciding:
+                continue
+            shutil.rmtree(root / "run", ignore_errors=True)
+            try:
+                _, copy, work = self._load_kept(root.name)
+                shutil.rmtree(work / ".claude" / "skills", ignore_errors=True)
+                if vt.collect(self.vault, copy, work):
+                    continue
+            except (HolAgentError, OSError, ValueError):
+                continue
+            self._remove(root)
+            removed += 1
+        if removed:
+            self.audit.record("hol_orphan_sessions_cleared", removed=removed)
+        return removed
+
     def stop_all(self) -> None:
         with self._lock:
             ids = list(self.sessions)

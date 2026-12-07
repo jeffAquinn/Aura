@@ -30,6 +30,7 @@ public struct HOLTerminalView: View {
     @State private var neoDropTargeted = false
     @State private var showNeoFileImporter = false
     @State private var changeDecisions: [String: Bool] = [:]
+    @State private var shownLines: Set<String> = []  // the review card's files whose lines are open
     @State private var restoreOriginal = false
     @State private var restoreSavepoint: HOLSavepoint?
     @State private var showNeoLaunchPrompt = false
@@ -1539,13 +1540,23 @@ public struct HOLTerminalView: View {
                                 Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.white.opacity(0.7))
                             }
                             if !change.diffLines.isEmpty {
-                                DisclosureGroup("Show the lines") {
+                                // A plain button: a DisclosureGroup inside the switch's label opened
+                                // only from its small chevron (fourth live run, 2026-12-07).
+                                let open = shownLines.contains(change.id)
+                                Button {
+                                    if open { shownLines.remove(change.id) } else { shownLines.insert(change.id) }
+                                } label: {
+                                    Label(open ? "Hide the lines" : "Show the lines", systemImage: open ? "chevron.down" : "chevron.right")
+                                        .font(.caption).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint("Shows what the file adds and removes.")
+                                if open {
                                     Text(change.diffLines.joined(separator: "\n"))
                                         .font(.system(.caption, design: .monospaced))
                                         .fixedSize(horizontal: false, vertical: true)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                .font(.caption)
                             }
                         } else {
                             Text(change.description).fixedSize(horizontal: false, vertical: true)  // an older server
