@@ -100,6 +100,9 @@ def settings(tmp_path) -> Settings:
                     # A fixed window, as before the default became "auto" (test_context_capacity.py
                     # covers auto): these suites size their conversations against it.
                     context_tokens=16384, omlx_context_tokens=32768, llamacpp_context_tokens=32768, max_reply_tokens=8192, omlx_max_reply_tokens=1024, fit_requests=False,
+                    # These suites script the model's own finish_step calls; test_guided_path.py covers
+                    # steps that code finishes.
+                    guided_path=False,
                     # Never the Mac's real model caches: a test may clear them.
                     omlx_cache_dir=tmp_path / "omlx-cache", huggingface_dir=tmp_path / "huggingface",
                     omlx_models_dir=tmp_path / "omlx-models")

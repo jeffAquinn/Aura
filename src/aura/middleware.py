@@ -388,8 +388,12 @@ class CapabilitySelection(AgentMiddleware):
     apply inside each tool.
     """
 
-    def __init__(self, extra: Callable[[], set[str]] = set, load: Callable[[str], bool] = lambda name: False) -> None:
+    def __init__(self, extra: Callable[[], set[str]] = set, load: Callable[[str], bool] = lambda name: False,
+                 only: Callable[[], set[str] | None] = lambda: None) -> None:
         super().__init__()
+        # While a plan runs: the only tools shown and callable, the current step's (tools/plans.focus).
+        # None: no plan runs, and the turn's own selection applies.
+        self.only = only
         self.visible: frozenset[str] | None = None  # None: every registered tool
         # Shown on top of `visible`, re-read on every call: a running plan's tools, so the steps of a
         # plan approved mid-turn can run in that same turn (docs/orchestration.md T4).
@@ -397,6 +401,8 @@ class CapabilitySelection(AgentMiddleware):
         self.load = load  # loads a registered tool's family for the rest of the turn; False: not registered
 
     def _shown(self) -> frozenset[str] | None:
+        if (focus := self.only()) is not None:
+            return frozenset(focus)
         return None if self.visible is None else self.visible | self.extra()
 
     @staticmethod
@@ -410,6 +416,11 @@ class CapabilitySelection(AgentMiddleware):
 
     def wrap_tool_call(self, request: ToolCallRequest, handler: Callable) -> Any:
         name = request.tool_call["name"]
+        if (focus := self.only()) is not None and name not in focus:
+            # The path decides what comes next: no other tool is loaded on demand while a plan runs.
+            return ToolMessage(f"Error: {name} isn't part of the plan's current step. Tools available now: "
+                               f"{', '.join(sorted(focus))}. Call plan_status to see what the step needs.",
+                               tool_call_id=request.tool_call["id"], name=name, status="error")  # fmt: skip
         if (visible := self._shown()) is not None and name not in visible and not self.load(name):
             shown = ", ".join(sorted(visible)) or "none"
             return ToolMessage(f"Error: {name} isn't available in this turn. Tools available now: {shown}.",
@@ -422,9 +433,11 @@ class PlanStepMiddleware(AgentMiddleware):
     innermost hook, so it sees only calls that really run: approved, shown this turn, not refused."""
 
     def __init__(self, started: Callable[[str], None], private_reads: frozenset[str] = frozenset(),
-                 read_private: Callable[[str], bool] = lambda name: True) -> None:  # fmt: skip
+                 read_private: Callable[[str], bool] = lambda name: True,
+                 advance: Callable[[str, str, str, bool], str | None] | None = None) -> None:  # fmt: skip
         super().__init__()
         self.started = started
+        self.advance = advance  # code moves the plan on when a step's tool returns (guided-path-design.md)
         self.private_reads = private_reads
         self.read_private = read_private
 
@@ -437,7 +450,12 @@ class PlanStepMiddleware(AgentMiddleware):
                                "private data, so it won't read any.", tool_call_id=request.tool_call["id"],
                                name=name, status="error")  # fmt: skip
         self.started(name)
-        return handler(request)
+        result = handler(request)
+        if self.advance is not None and isinstance(result, ToolMessage):
+            note = self.advance(name, request.tool_call["id"], result.text, result.status == "error")
+            if note:  # what the plan made of this result, and what comes next
+                result = result.model_copy(update={"content": f"{result.text}\n\n{note}"})
+        return result
 
 
 class FilesystemReviewLimitMiddleware(AgentMiddleware):

@@ -529,6 +529,15 @@ Design: `Aura_Vault/Aura/docs/specs/creative-process-path-design.md`, with `crea
 - **Gaps (T7).** `Plan.gaps`, from the planner or `make_plan`. The plan stays open until each is answered through `POST /v1/plans/gap`: `python` adds a `run_python` step, `workshop` adds a `develop_skill` step, `skip` records a ruling. Audit: `path_gap_answered`.
 - **The app (T8).** `GET /v1/plans/active` returns `plan` and, when nothing runs, `escalated`. `PlanGapLine`, `PlanEscalatedLine` and the progress line's check marks are in `PlanViews.swift`.
 
+## 11b. The path guides itself (2026-12-06)
+
+Design and the live run that prompted it: `Aura_Vault/Aura/docs/specs/guided-path-design.md`. With `AURA_GUIDED_PATH` on (the default):
+
+- **Code finishes a step.** `PlanSteps.advance` runs when a step's tool returns: the step's check is evaluated on that result, and the step is done or failed at once. The tool's result ends with "[Plan] …" and what comes next. Calling a failed step's tool again is its retry. `finish_step` remains for think steps, questions to the user and `python` checks.
+- **Only the current step's tools.** `tools/plans.focus` gives `CapabilitySelection` the plan's own tools and those of the steps that can run now; any other call is refused.
+- **A failing tool fails its step:** three errors (`STEP_ERRORS`), or a result that found nothing (`path_checks.NOTHING`) under the default check.
+- **Search skips the request's own traces:** `_scratch/Plans/` and the open chat's saved file.
+
 ## 12. Not in this plan
 
 - Steps running at the same time.

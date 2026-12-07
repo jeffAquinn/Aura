@@ -355,6 +355,10 @@ answer: the step fails, and the plan stops and asks you what to do.
   step's tool still shows its card. The plan stops and asks you when a card was denied, the same
   reason failed twice, no criterion is one code can check, or the re-plans are used up. The line
   above the chat box then shows why, with **Re-plan** (a new plan on the plan card) and **Dismiss**.
+- **The path guides itself:** when a step's tool returns, Aura's code checks the result and marks the step done or
+  failed right away, so a plan doesn't depend on the model remembering to report each step. While a plan runs,
+  Aura can use only the tools of the step that is up next. A step that keeps finding nothing fails, and the
+  plan stops and tells you, instead of searching on.
 - **Gaps:** what the goal needs that no tool covers is listed on the plan card as "Not covered".
   While the plan runs, each gap has its own line: **Use Python**, **Draft a skill** (in the Workshop,
   with its usual build and audit), or **Skip**. Nothing is installed for a gap without you.

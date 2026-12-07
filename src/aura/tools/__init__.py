@@ -68,6 +68,16 @@ def status_line(tool_name: str, args: dict) -> str:
     return f"[Tool: {row.label}] {doing}" if doing else ""
 
 
+def _open_chat_file(vault: Any, state: Any) -> set[str]:
+    """The saved copy of the Mac conversation being held, as a vault path: a search leaves it out,
+    because it holds the words of the request itself."""
+    from aura.chats import ChatArchive
+
+    chat = state.get_meta("chat:mac") or state.get_meta("conversation:mac")
+    path = ChatArchive(vault.root)._find(chat) if chat else None
+    return {vault.rel(path)} if path is not None else set()
+
+
 @dataclass
 class Toolbox:
     audit: AuditLog
@@ -139,6 +149,7 @@ class Toolbox:
         masker = audit.masker = Masker.for_secrets(secrets)
         state = StateStore(settings.data_dir / "state.sqlite")
         vault = Vault(settings.vault_dir, audit)
+        vault.own_traces = lambda: _open_chat_file(vault, state)
         vault.changes = ChangeStore(settings.data_dir / CHANGES_FOLDER, audit)  # Trust Ledger B1
         vault.corrections = CorrectionStore(settings.data_dir / CORRECTIONS_FILE)  # B3: fences and prompts
         install_corrections(vault.corrections)

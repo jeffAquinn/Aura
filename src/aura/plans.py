@@ -41,6 +41,7 @@ MAX_ATTEMPTS = 2  # a failed step may be retried once, with a ruling
 # Self-correction (the Creative Process, T4; D13 and D14): after the retry, the rest of the path may
 # be re-planned without asking, twice at most; a step a re-plan repeats gets one more attempt.
 MAX_REPLANS = 2
+STEP_ERRORS = 3  # a step whose tool errors this often fails, instead of being called again and again
 TOTAL_ATTEMPTS = 3
 RETRY, REPLAN, ESCALATE = "retry", "replan", "escalate"
 # A gap's choices (T7, D11), and the step "python" and "workshop" add: (tool, does, done_when).
@@ -88,6 +89,7 @@ class Step:
     check_status: str = ""  # "", passed, failed or unproven
     check_why: str = ""
     denied: bool = False  # the user pressed Deny on its tool's card: an answer, never retried (T4)
+    errors: int = 0  # times its tool returned an error while it ran: at STEP_ERRORS the step fails
     failures: tuple[str, ...] = ()  # why each attempt failed, numbers folded: the same reason twice escalates
 
     @property

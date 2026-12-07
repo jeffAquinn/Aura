@@ -77,6 +77,10 @@ class Settings:
     # The last check before each local model call: the request and a reply must fit the window
     # (middleware.RequestFit). Off only for tests that size a conversation against a tiny window.
     fit_requests: bool = True
+    # The path guides itself (guided-path-design.md): code finishes a plan step when its tool returns and
+    # its check passes, and only the current step's tools are shown while a plan runs. Off only for
+    # tests of the older, model-driven steps.
+    guided_path: bool = True
     # Creative Process path planning is on by default; T8 will expose the app toggle.
     creative_process: bool = True
 
@@ -128,6 +132,7 @@ class Settings:
             model_keep_alive=env("AURA_MODEL_KEEP_ALIVE", d.model_keep_alive),
             max_reply_tokens=_auto_or_int(env("AURA_MAX_REPLY_TOKENS", "auto")),
             fit_requests=env("AURA_FIT_REQUESTS", "on").strip().lower() not in {"0", "false", "no", "off"},
+            guided_path=env("AURA_GUIDED_PATH", "on").strip().lower() not in {"0", "false", "no", "off"},
             creative_process=env("AURA_CREATIVE_PROCESS", str(d.creative_process)).strip().lower()
             not in {"0", "false", "no", "off"},
             vault_dir=Path(env("AURA_VAULT_DIR", str(d.vault_dir))).expanduser(),

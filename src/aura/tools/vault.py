@@ -261,6 +261,9 @@ class Vault:
         self.corrections: CorrectionStore | None = None
         self.root = root.expanduser().resolve()
         self.audit = audit
+        # Files a search leaves out because they are the request itself, not notes about it: the open
+        # chat's saved copy (set by the Toolbox). A search matched them first in a live run (2026-12-06).
+        self.own_traces: Callable[[], set[str]] = set
 
     def ensure_exists(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -512,12 +515,21 @@ class Vault:
         limit = max(1, min(int(limit), 100))
         phrase, unique = " ".join(words), set(words)
         found: list[_Match] = []
+        # The copies of plans (written for the user to read) and the open chat's saved copy hold the
+        # words of the request itself. They are left out unless the search is aimed at their folder.
+        plan_copies = self.root / SCRATCH / "Plans"
+        inside_copies = root == plan_copies or plan_copies in root.parents
+        try:
+            own = set(self.own_traces())
+        except (OSError, ValueError, RuntimeError):  # a search never fails over this: it then leaves nothing out
+            own = set()
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             dirnames[:] = sorted(d for d in dirnames if d not in BUILD_OUTPUT and not d.startswith(".")
-                                 and not (Path(dirpath) / d).is_symlink())
+                                 and not (Path(dirpath) / d).is_symlink()
+                                 and (inside_copies or Path(dirpath) / d != plan_copies))
             for name in sorted(filenames):
                 f = Path(dirpath) / name
-                if f.is_symlink() or name.startswith(".") or f.stat().st_size > 2_000_000:
+                if f.is_symlink() or name.startswith(".") or f.stat().st_size > 2_000_000 or self.rel(f) in own:
                     continue
                 data = f.read_bytes()
                 if b"\x00" in data[:8192]:

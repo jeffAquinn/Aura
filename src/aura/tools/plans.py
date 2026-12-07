@@ -31,6 +31,7 @@ from aura.plans import (
     RETRY,
     REVIEW,
     RUNNING,
+    STEP_ERRORS,
     THINK,
     WAITING,
     Plan,
@@ -637,6 +638,62 @@ class PlanSteps:
         except Exception:
             log.warning("couldn't note the private read %s on the running plan", tool_name, exc_info=True)
 
+    def advance(self, tool_name: str, call_id: str, result: str, errored: bool = False) -> str | None:
+        """A tool returned while a plan runs: code moves the plan on, so no step waits for the model
+        to remember finish_step (guided-path-design.md). The step this call serves is checked on the
+        result at once: passed (or unproven), it is done; failed, it fails and the retry, re-plan and
+        stop rules apply (T4). Calling a failed step's tool again is its retry. A tool that errors
+        STEP_ERRORS times fails its step. Returns what to add to the tool's result (what happened and
+        what comes next), or None when the call isn't a step's. Never raises."""
+        try:
+            if tool_name in STEPLESS or tool_name == REVIEW_TOOL or (plan := self._running()) is None:
+                return None
+            step = step_for(plan, tool_name)
+            if step is None:
+                return None
+            if step.check.get("kind") == "python" and not errored:  # only its own run_python call proves it (T11)
+                return (f"[Plan] {tool_name} returned for step {step.id}. Its check is Python: call {PYTHON_TOOL} with exactly "
+                        f"the step's check code, then finish_step(step=\"{step.id}\", outcome=\"done\", summary=...).")
+            head = _clip(" ".join(str(result).split()), 200)
+            checked = None if errored else path_checks.evaluate(step.check, str(result), self.vault, {})
+            goal = (goal_results(plan, self.vault, {}) if checked is not None and plan.criteria
+                    and checked.status != path_checks.FAILED else None)
+
+            def change(p: Plan) -> None:
+                s = p.steps[step.id]
+                if s.status == FAILED:  # the call is the retry (T4): no ruling to ask the model for
+                    p.retry(s.id, Ruling(s.id, f"called {tool_name} again", "the attempt before failed", "one more call"))
+                if s.status == "pending":
+                    p.start(s.id)
+                if s.status == WAITING:
+                    p.resume(s.id)
+                if errored:
+                    s.errors += 1
+                    if s.errors >= STEP_ERRORS:
+                        p.finish(s.id, "failed", f"{tool_name} failed {s.errors} times: {head}")
+                    return
+                p.finish(s.id, "done", head, evidence=call_id, check=checked, criteria=goal)
+
+            saved = self.store.change(plan.id, change)
+            after = saved.steps.get(step.id)
+            if checked is not None:
+                self.store.audit.record("path_step_checked", plan=plan.id, step=step.id, kind=step.check.get("kind"),
+                                        status=checked.status, why=_clip(checked.why, 300), by="code")
+                if goal is not None:
+                    self.store.audit.record("path_criteria_checked", plan=plan.id, step=step.id, total=len(saved.criteria),
+                                            passed=saved.criteria_passed, failed=[_clip(u, 160) for u in saved.goal_unmet])
+            _note_self_correction(self.store, saved, step.id)
+            if after is not None and after.status == DONE:
+                said = f"Step {step.id} is done" + (f" (its check: {checked.status})" if checked is not None else "")
+            elif after is not None and after.status == FAILED or saved.escalated:
+                said = f"Step {step.id} failed its check: {after.summary if after is not None else ''}"
+            else:
+                said = f"{tool_name} returned an error for step {step.id} ({after.errors if after else 0} of {STEP_ERRORS} before the step fails)"
+            return f"[Plan] {said}. finish_step isn't needed for it.\n" + progress(saved)
+        except Exception:  # the plan's bookkeeping never breaks a tool call
+            log.warning("couldn't advance the plan after %s", tool_name, exc_info=True)
+            return None
+
     def started(self, tool_name: str) -> None:
         """The tool is about to run: its step is running. A review step never starts this way: only
         its card's answer moves it."""
@@ -677,6 +734,26 @@ class PlanSteps:
             else:  # a Deny is an answer: the step isn't retried, and the path stops and asks (T4)
                 p.deny(s.id, f"You denied {tool_name} on its card.")
         self._apply(tool_name, change, args)
+
+
+def focus(store: PlanStore | None) -> set[str] | None:
+    """The only tools shown while a plan runs (guided-path-design.md): the plan's own, and the tools of
+    the steps that can run now (running, waiting, ready, or failed with a retry left). The path decides
+    what comes next, not the model's curiosity: a call to anything else is refused. None: no plan runs."""
+    try:
+        active = store.active() if store is not None else []
+    except Exception:
+        log.warning("couldn't read the running plan for its tools", exc_info=True)
+        return None
+    if not active or not isinstance(active[-1], Plan):
+        return None
+    plan = active[-1]
+    current = [s for s in plan.steps.values()
+               if s.status in (RUNNING, WAITING) or (s.status == FAILED and plan.verdict(s)[0] == RETRY)] + plan.ready()
+    tools = {REVIEW_TOOL if s.tool == REVIEW else s.tool for s in current} - {THINK}
+    correcting = {"replan"} if any(s.status == FAILED and plan.verdict(s)[0] == REPLAN for s in plan.steps.values()) else set()
+    proving = {PYTHON_TOOL} if _needs_python(plan) else set()
+    return {"plan_status", "finish_step"} | tools | correcting | proving
 
 
 def steps_in_use(store: PlanStore | None) -> set[str]:

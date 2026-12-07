@@ -34,6 +34,12 @@ MAX_SEARCH = 50_000  # characters of a tool result a pattern searches: a plain p
 # them): "Blocked: …", "Not applied: …", "Couldn't reach …", "The user declined …".
 NOT_OK = re.compile(r"(?i)^(?:(?:blocked|error|refused|denied|failed|not \w+)\s*:|couldn['’]t\b|could not\b"
                     r"|can['’]t\b|cannot\b|unable to\b|the user (?:declined|denied|stopped)\b)")
+# A result whose first sentence says the tool found or made nothing: "'x.md' does not exist.", "No file in
+# 'Knowledge/' contains 'tides'.", "'a.md' already exists. To replace it…". Not an error, but not what a
+# step set out to get either (live run, 2026-12-06: a missing file counted as "read").
+NOTHING = re.compile(r"(?i)^(?:no \S[^.\n]{0,80}\b(?:matched|contains?|found)\b"
+                     r"|['\"‘“][^'\"’”\n]{1,200}['\"’”] (?:does not exist|doesn['’]t exist|already exists|is not a \w+)\b"
+                     r"|nothing (?:matched|found)\b)")
 # A pattern that can backtrack for ever: a quantified group holding a quantifier or a choice, (a+)+ or (a|aa)*.
 RUNAWAY = re.compile(r"\((?:[^()\\]|\\.)*(?:[+*}]|\|)(?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d*,)")
 PASSED, FAILED, UNPROVEN = "passed", "failed", "unproven"
@@ -163,6 +169,8 @@ def evaluate(check: Any, result: str, vault: Any, runs: Any = None) -> CheckResu
             head = result.lstrip()[:60]
             if not head or NOT_OK.match(head):
                 return CheckResult(FAILED, "the tool returned " + (f"“{_clip(result, 120)}”" if head else "nothing"))
+            if NOTHING.match(result.lstrip()[:300]):
+                return CheckResult(FAILED, f"the tool found nothing: “{_clip(result, 120)}”")
             return CheckResult(PASSED)
         if kind == "count_at_least":
             count = len(re.findall(normal["pattern"], result[:MAX_SEARCH], re.MULTILINE))

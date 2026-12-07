@@ -88,6 +88,7 @@ from aura.transcripts import TranscriptStore
 from aura import path_planner
 from aura.path_triage import has_explicit_plan_intent, needs_path_plan
 from aura.plans import PLAN_TOOLS
+from aura.tools.plans import focus as plan_focus
 from aura.tools.plans import card as plan_card
 from aura.tools.plans import is_valid as plan_is_valid
 from aura.tools.plans import PlanSteps
@@ -820,6 +821,9 @@ class Aura:
         self.context_source = "cap"  # where the last budget worked out came from (context_capacity.py)
         self._omlx_seen: dict[str, tuple[float, int | None, int | None]] = {}  # oMLX's maximum and memory fit, briefly kept
         self._budget_source = "cap"  # the same, for the budget in use
+        self._text_of: Any = None  # the reply message being streamed, and its text held back so far
+        self._held_text = ""
+        self._text_started: dict[Any, bool] = {}
         self._budget = self._resolve_budget(self.active_model)
         self.fit = FitRecord(f"{self.active_model.provider}:{self.active_model.model}", self._budget)
         # Model advice (docs/model-advice.md): set by the server, which knows the installed models.
@@ -1024,7 +1028,8 @@ class Aura:
                     *([self.request_fit] if self.settings.fit_requests else []),
                     # Innermost: only calls that run. A private read taints the running plan (R2, T8).
                     PlanStepMiddleware(self._plan_steps.started, frozenset(PRIVATE_READS),
-                                       self._private_read),
+                                       self._private_read,
+                                       advance=self._plan_steps.advance if self.settings.guided_path else None),
                 ],
                 checkpointer=self._checkpointer,
             )
@@ -1035,8 +1040,11 @@ class Aura:
         self._plan_steps = PlanSteps(self.toolbox.plans, self.toolbox.vault)  # cards and tool calls -> the running plan's steps
         self._resuming_calls: frozenset[str] = frozenset()  # the answered card's calls (R2, T8)
         # Shared by every rebuild of the agent. A running plan's tools are shown on top of each turn's.
-        self._selection = CapabilitySelection(lambda: steps_in_use(self.toolbox.plans) & self.toolbox.registered,
-                                              load=self._load_family_of)
+        self._selection = CapabilitySelection(
+            lambda: steps_in_use(self.toolbox.plans) & self.toolbox.registered, load=self._load_family_of,
+            # While a plan runs, only its current step's tools (guided-path-design.md).
+            only=(lambda: None if (current := plan_focus(self.toolbox.plans)) is None else current & self.toolbox.registered)
+            if self.settings.guided_path else (lambda: None))
         self._finder = finder_tool(self._families, self._load)
         self.reload_tools()
         if primary:
@@ -1755,7 +1763,7 @@ class Aura:
         if isinstance(m, HumanMessage) and m.additional_kwargs.get("lc_source") != "summarization":
             origin = m.additional_kwargs.get("origin")  # "slack": the owner wrote it from Slack
             return {"role": "user", "text": m.text.split("\n\n[I chose ", 1)[0], **({"origin": origin} if origin else {})}
-        if isinstance(m, AIMessage) and m.text:
+        if isinstance(m, AIMessage) and m.text.strip():  # a tool call often carries only a newline or two
             return {"role": "aura", "text": m.text}
         return None
 
@@ -2221,6 +2229,18 @@ class Aura:
         # Only the agent's own model node; skips e.g. the summarizer's internal LLM call.
         # Streaming backends emit AIMessageChunks; non-streaming ones emit one AIMessage.
         if meta.get("langgraph_node") == "model" and isinstance(chunk, AIMessage) and chunk.text:
+            # A message's leading whitespace is held back until real text follows: a tool call often
+            # carries only a newline or two, and the app drew an empty bubble for each (2026-12-06).
+            key = getattr(chunk, "id", None)
+            if key != self._text_of:
+                self._text_of, self._held_text = key, ""
+            if not self._text_started.get(key):
+                self._held_text += chunk.text
+                if not self._held_text.strip():
+                    return
+                self._text_started = {key: True}
+                yield Text(self._held_text.lstrip())
+                return
             yield Text(chunk.text)
 
 
