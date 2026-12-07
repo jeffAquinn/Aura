@@ -518,6 +518,17 @@ security or architecture.
     models loaded at once (Aura's own and the test's) also don't fit in this Mac's 24 GB: the live test
     now checks memory and the loaded models first.
 
+## 11a. The Creative Process, as built (2026-12-06)
+
+Design: `Aura_Vault/Aura/docs/specs/creative-process-path-design.md`, with `creative-process-t6-design.md` and `creative-process-t4-design.md`. Tickets T1–T8, T10 and T11 are built. T9's live run is still to do.
+
+- **Path (T5, T6).** `path_triage.py` decides whether a request needs a path. `path_planner.propose` asks a local model for one, with no tools, and code validates it: registered tools only, the fixed check kinds, at most 20 steps. Two or more steps are entered as a `make_plan` call, so the ordinary plan card appears. One step runs as an ordinary turn.
+- **Checks (T1–T3, T11).** `path_checks.py`: `file_exists`, `contains`, `count_at_least`, `tool_ok`, `python`, `judged`. A step is done only when its evidence exists and its check doesn't fail. A `python` check is proved only by a `run_python` call with exactly its code, made since the plan's last recorded change. That call has its own card, which defaults to Deny. A result that isn't a run (the sandbox is unavailable) proves nothing and fails nothing.
+- **Criteria (T10).** The goal's criteria are checked after every step that passes. A step that undoes a passing criterion fails. A plan is complete only when every criterion passes. A `python` criterion that passed stays passed until a run of its code fails.
+- **Self-correction (T4).** `Plan.verdict` gives a failed step one of three outcomes: retry (one, with a ruling), replan, or escalate. `replan(steps, ruling)` replaces the unfinished steps with no card. The goal, the criteria, the finished steps and the reviews owed are fixed, at most two re-plans are allowed, and the second needs more criteria passing than at the first. The plan escalates (stops itself, state `escalated`) on a denied card, the same folded reason twice, three attempts at one step, no criterion code can check, or a spent budget. Audit: `path_self_corrected`. Aura hasn't ruled on T4's five questions yet.
+- **Gaps (T7).** `Plan.gaps`, from the planner or `make_plan`. The plan stays open until each is answered through `POST /v1/plans/gap`: `python` adds a `run_python` step, `workshop` adds a `develop_skill` step, `skip` records a ruling. Audit: `path_gap_answered`.
+- **The app (T8).** `GET /v1/plans/active` returns `plan` and, when nothing runs, `escalated`. `PlanGapLine`, `PlanEscalatedLine` and the progress line's check marks are in `PlanViews.swift`.
+
 ## 12. Not in this plan
 
 - Steps running at the same time.
