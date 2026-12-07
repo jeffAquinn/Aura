@@ -752,3 +752,16 @@ def test_review_a_failed_think_step_isnt_told_to_call_a_tool_named_think():
     plan.start("s1"); plan.finish("s1", "failed", "a.md isn't there")
     text = progress(plan)
     assert "work it out again" in text and "call think" not in text
+
+
+def test_the_running_plans_summary_carries_what_each_check_proved():
+    """T8: the app marks each step proved, failed or done without proof."""
+    from aura.plans import make
+    from aura.tools.plans import summary
+
+    plan = make("g", [{"does": "a", "tool": "think", "done_when": "x"}], set())
+    plan.start("s1"); plan.finish("s1", "done", "thought")
+    plan.steps["s1"].check_status = "unproven"
+    shown = summary(plan)
+    assert shown["steps"] == [{"id": "s1", "does": "a", "status": "done", "check": "unproven"}]
+    assert shown["gaps"] == [] and shown["escalated"] == "" and shown["replans"] == 0

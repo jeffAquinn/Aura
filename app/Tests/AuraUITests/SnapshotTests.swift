@@ -538,6 +538,22 @@ struct SnapshotTests {
         #expect(BuildView.title(BuildInfo(id: "b", skill: "pdf_text", improve: true, stage: "developing")) == "Improving pdf_text")
     }
 
+    /// The Creative Process T8: the lines under the conversation for a gap and for a plan that stopped itself.
+    @Test func planGapAndStoppedPlanLines() throws {
+        let store = ChatStore(items: [])
+        let gap = ActivePlan.Gap(name: "chart_maker", why: "draw the tide chart")
+        let stopped = ActivePlan(id: "p-2", goal: "Write a research note on tides", done: 1, total: 3,
+                                 steps: [.init(id: "s1", does: "Find notes", status: "done", check: "passed")],
+                                 escalated: "step s2 failed twice for the same reason", replans: 1)
+        let lines = VStack(spacing: 0) {
+            PlanGapLine(gap: gap, store: store)
+            PlanEscalatedLine(plan: stopped, store: store)
+        }
+        #expect(try renderWide("41-plan-gap-and-stopped", width: 840, lines).height > 50)
+        #expect(PlanProgressLine.details(stopped).contains("s1 [done ✓] Find notes"))
+        #expect(PlanProgressLine.details(stopped).contains("Re-planned 1 time(s)."))
+    }
+
     private func renderWide(_ name: String, width: CGFloat = 760, dark: Bool = false, _ view: some View) throws -> CGSize {
         let framed = view.frame(width: width).background(.background)
             .environment(\.colorScheme, dark ? .dark : .light)

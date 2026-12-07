@@ -165,6 +165,17 @@ struct PlanProgressLine: View {
     let plan: ActivePlan
     let store: ChatStore
 
+    /// The tooltip: each step with its state and what code made of its check.
+    static func details(_ plan: ActivePlan) -> String {
+        var lines: [String] = plan.steps.map { step in
+            let mark = step.checkMark.isEmpty ? "" : " " + step.checkMark
+            return "\(step.id) [\(step.status)\(mark)] \(step.does)"
+        }
+        if plan.replans > 0 { lines.append("Re-planned \(plan.replans) time(s).") }
+        lines.append("✓ proved by code · ✗ check failed · ~ done, not proved")
+        return lines.joined(separator: "\n")
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "list.bullet.rectangle").foregroundStyle(.secondary)
@@ -201,10 +212,72 @@ struct PlanProgressLine: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .background(.ultraThinMaterial.opacity(0.6))
-        .help(plan.steps.map { "\($0.id) [\($0.status)] \($0.does)" }.joined(separator: "\n"))
+        .help(Self.details(plan))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Plan running: \(plan.goal), \(plan.done) of \(plan.total) steps done, "
                             + "\(plan.criteriaPassed) of \(plan.criteriaTotal) criteria pass")
+    }
+}
+
+/// Something the running plan needs that none of Aura's tools covers (the Creative Process T7). The
+/// plan waits for the user's choice. Python and the Workshop each ask again on their own card.
+struct PlanGapLine: View {
+    let gap: ActivePlan.Gap
+    let store: ChatStore
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "puzzlepiece.extension").foregroundStyle(.orange)
+            Text("Not covered: \(gap.name)").fontWeight(.semibold)
+            Text(gap.why).lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary).layoutPriority(-1)
+            Spacer(minLength: 8)
+            Button("Use Python") { Task { await store.answerGap(gap, choice: "python") } }
+                .help("Add a step that covers it with code in the sandbox. The code is shown on its own card first.")
+            Button("Draft a skill") { Task { await store.answerGap(gap, choice: "workshop") } }
+                .help("Add a step that drafts a skill in the Workshop. Its build and audit ask you as usual.")
+            Button("Skip") { Task { await store.answerGap(gap, choice: "skip") } }
+                .help("Leave it out of this plan.")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .font(.caption)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial.opacity(0.6))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("The plan needs \(gap.name), which no tool covers: \(gap.why). Choose Python, a skill, or skip.")
+    }
+}
+
+/// A plan that stopped itself and asks what to do (the Creative Process T4): its automatic retry and
+/// re-plans ran out, or a card was denied. Re-plan proposes a new plan on the ordinary plan card.
+struct PlanEscalatedLine: View {
+    let plan: ActivePlan
+    let store: ChatStore
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+            Text("Plan stopped: \(plan.goal)").lineLimit(1).truncationMode(.tail)
+            Text(plan.escalated).lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary).layoutPriority(-1)
+            Spacer(minLength: 8)
+            Text("\(plan.done) of \(plan.total) done").monospacedDigit().foregroundStyle(.secondary)
+            if store.canSend {
+                Button("Re-plan") { store.replanEscalated() }
+                    .help("Ask Aura for a new plan toward the same goal. You approve it on the plan card first.")
+            }
+            Button("Dismiss") { store.dismissEscalated() }
+                .help("Put this away. To change the request, type it in the chat box.")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .font(.caption)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial.opacity(0.6))
+        .help(plan.escalated)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("The plan \(plan.goal) stopped itself: \(plan.escalated)")
     }
 }
 

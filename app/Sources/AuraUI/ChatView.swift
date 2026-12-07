@@ -122,6 +122,11 @@ public struct ChatView: View {
             .animation(.smooth(duration: 0.3), value: store.items.isEmpty)
             if let plan = store.activePlan {
                 PlanProgressLine(plan: plan, store: store).transition(.opacity)
+                ForEach(plan.openGaps) { gap in
+                    PlanGapLine(gap: gap, store: store).transition(.opacity)
+                }
+            } else if let stopped = store.escalatedPlan {
+                PlanEscalatedLine(plan: stopped, store: store).transition(.opacity)
             }
             ForEach(store.siteRequests) { request in
                 SiteRequestCard(store: store, request: request).transition(.opacity)

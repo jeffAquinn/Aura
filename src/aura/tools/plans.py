@@ -122,7 +122,8 @@ def summary(plan: Plan) -> dict[str, Any]:
             "total": len(plan.steps), "criteria_passed": plan.criteria_passed, "criteria_total": len(plan.criteria),
             "state": plan.state, "escalated": plan.escalated, "replans": plan.replans,
             "gaps": [{"name": g["name"], "why": g.get("why", ""), "choice": g.get("choice", "")} for g in plan.gaps],
-            "steps": [{"id": s.id, "does": s.does, "status": s.status} for s in plan.steps.values()]}
+            "steps": [{"id": s.id, "does": s.does, "status": s.status, "check": s.check_status}
+                      for s in plan.steps.values()]}
 
 
 def is_valid(goal: Any, steps: Any, available: Iterable[str], criteria: Any = None, gaps: Any = None) -> bool:

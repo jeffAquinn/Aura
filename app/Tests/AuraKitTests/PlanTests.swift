@@ -54,4 +54,27 @@ import Testing
         #expect(plan.current?.id == "s2" && plan.done == 1)
         #expect(try decoder.decode(ActivePlanReply.self, from: Data(#"{"plan": null}"#.utf8)).plan == nil)
     }
+
+    /// The Creative Process T4, T7 and T8: what a plan's check proved, what no tool covers, and a
+    /// plan that stopped itself.
+    @Test func theRunningPlanCarriesChecksGapsAndAStoppedPlan() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let json = #"""
+        {"plan": {"id": "p-1", "goal": "Tides", "done": 1, "total": 2, "criteria_passed": 1, "criteria_total": 2, "replans": 1,
+                  "state": "running", "escalated": "",
+                  "steps": [{"id": "s1", "does": "a", "status": "done", "check": "passed"},
+                            {"id": "s2", "does": "b", "status": "failed", "check": "failed"}],
+                  "gaps": [{"name": "chart_maker", "why": "draw the chart", "choice": ""},
+                           {"name": "pdf_export", "why": "export it", "choice": "skip"}]},
+         "escalated": null}
+        """#
+        let plan = try #require(try decoder.decode(ActivePlanReply.self, from: Data(json.utf8)).plan)
+        #expect(plan.steps.map(\.checkMark) == ["✓", "✗"] && plan.replans == 1)
+        #expect(plan.openGaps.map(\.name) == ["chart_maker"] && plan.gaps.count == 2)
+        let stopped = #"{"plan": null, "escalated": {"id": "p-2", "goal": "Tides", "done": 0, "total": 1, "escalated": "you denied write_file for step s1", "steps": [{"id": "s1", "does": "a", "status": "failed"}]}}"#
+        let reply = try decoder.decode(ActivePlanReply.self, from: Data(stopped.utf8))
+        #expect(reply.plan == nil && reply.escalated?.escalated == "you denied write_file for step s1")
+        #expect(reply.escalated?.steps.first?.checkMark == "" && reply.escalated?.gaps.isEmpty == true)  // an older step shape still decodes
+    }
 }

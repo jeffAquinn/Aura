@@ -126,6 +126,10 @@ public protocol AuraTransport: ComputerChannel {
     func activePlan() async throws -> ActivePlan?
     /// Stop the running plan: the steps not finished are skipped (T7). Returns the plan stopped, if any.
     func stopPlan() async throws -> String?
+    /// The running plan and, when none runs, the newest plan if it stopped itself (Creative Process T4).
+    func planStatus() async throws -> ActivePlanReply
+    /// The user's choice for a gap of the running plan: "python", "workshop" or "skip" (T7).
+    func answerGap(name: String, choice: String) async throws
     /// Make a saved chat the current conversation again.
     func openChat(_ id: String) async throws -> ConversationInfo
     /// Archive or restore a saved chat transcript.
@@ -420,7 +424,15 @@ public final class AuraClient: AuraTransport {
     }
 
     public func activePlan() async throws -> ActivePlan? {
-        try Self.decoder.decode(ActivePlanReply.self, from: await send(request("/v1/plans/active"))).plan
+        try await planStatus().plan
+    }
+
+    public func planStatus() async throws -> ActivePlanReply {
+        try Self.decoder.decode(ActivePlanReply.self, from: await send(request("/v1/plans/active")))
+    }
+
+    public func answerGap(name: String, choice: String) async throws {
+        _ = try await send(request("/v1/plans/gap", body: ["name": name, "choice": choice]))
     }
 
     public func stopPlan() async throws -> String? {
@@ -1104,4 +1116,9 @@ public extension AuraTransport {
     func trinityChat(_ text: String, engine: String) -> AsyncThrowingStream<AuraEvent, Error> {
         chat(text, developer: engine, model: nil)
     }
+}
+
+public extension AuraTransport {
+    func planStatus() async throws -> ActivePlanReply { ActivePlanReply(plan: try await activePlan()) }
+    func answerGap(name: String, choice: String) async throws {}
 }

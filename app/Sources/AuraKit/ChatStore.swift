@@ -117,6 +117,9 @@ public final class ChatStore {
     public private(set) var savedChats: SavedChats?
     /// The running plan, for the progress line (refreshed after every turn and every card answered).
     public internal(set) var activePlan: ActivePlan?
+    /// The newest plan, when it stopped itself and asks what to do (the Creative Process T4).
+    public internal(set) var escalatedPlan: ActivePlan?
+    private var dismissedEscalation: String?
     /// Developer account readiness, including the result of an explicit isolated connection check.
     public private(set) var developerInfo: DeveloperInfo?
     /// Speaks replies and approval requests when spoken replies are on.
@@ -1051,10 +1054,35 @@ public final class ChatStore {
         await loadActivePlan()
     }
 
-    /// Refresh the running plan's progress line.
+    /// Refresh the running plan's progress line, and the plan that stopped itself, if one did.
     public func loadActivePlan() async {
         guard let transport else { return }
-        if let plan = try? await transport.activePlan() { activePlan = plan } else { activePlan = nil }
+        let status = try? await transport.planStatus()
+        activePlan = status?.plan
+        let stopped = status?.escalated
+        escalatedPlan = stopped?.id == dismissedEscalation ? nil : stopped
+    }
+
+    /// The user's choice for something the running plan needs that no tool covers (T7).
+    public func answerGap(_ gap: ActivePlan.Gap, choice: String) async {
+        guard let transport else { return }
+        try? await transport.answerGap(name: gap.name, choice: choice)
+        await loadActivePlan()
+        if choice != "skip", canSend { continuePlan() }  // the step it added waits for Aura to take it up
+    }
+
+    /// Ask for a new plan toward the goal of the plan that stopped itself (T4). It is proposed on
+    /// the ordinary plan card, so nothing starts without the user's answer there.
+    public func replanEscalated() {
+        guard let plan = escalatedPlan else { return }
+        dismissEscalated()
+        send("Plan: \(plan.goal)")
+    }
+
+    /// Put the stopped plan's line away. Changing the request is done in the chat box, as usual.
+    public func dismissEscalated() {
+        dismissedEscalation = escalatedPlan?.id
+        escalatedPlan = nil
     }
 
     /// Refresh the new-chat menu's list (the server saves the open chat first).

@@ -89,11 +89,49 @@ public struct ActivePlan: Codable, Sendable, Equatable {
         public let id: String
         public let does: String
         public let status: String  // pending, running, waiting, done, failed, blocked, skipped
+        /// What code made of the step's check: "passed", "failed", "unproven", or "" (not checked yet).
+        public let check: String
 
-        public init(id: String, does: String, status: String) {
+        public init(id: String, does: String, status: String, check: String = "") {
             self.id = id
             self.does = does
             self.status = status
+            self.check = check
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, does, status, check }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            does = try c.decode(String.self, forKey: .does)
+            status = try c.decode(String.self, forKey: .status)
+            check = try c.decodeIfPresent(String.self, forKey: .check) ?? ""
+        }
+
+        /// The check's result as one mark: proved, failed, or done without proof.
+        public var checkMark: String {
+            switch check {
+            case "passed": "✓"
+            case "failed": "✗"
+            case "unproven": "~"
+            default: ""
+            }
+        }
+    }
+
+    /// Something the goal needs that no approved tool covers (the Creative Process T7). The user
+    /// chooses: "python", "workshop" or "skip". `choice` is empty until they have.
+    public struct Gap: Codable, Sendable, Equatable, Identifiable {
+        public let name: String
+        public let why: String
+        public let choice: String
+        public var id: String { name }
+
+        public init(name: String, why: String, choice: String = "") {
+            self.name = name
+            self.why = why
+            self.choice = choice
         }
     }
 
@@ -104,9 +142,15 @@ public struct ActivePlan: Codable, Sendable, Equatable {
     public let criteriaPassed: Int
     public let criteriaTotal: Int
     public let steps: [Step]
+    /// What no tool covers, with the user's choice for each (T7).
+    public let gaps: [Gap]
+    /// Why the plan stopped itself and asks (T4); empty for a plan that didn't.
+    public let escalated: String
+    /// How many times the rest of the path was re-planned (T4).
+    public let replans: Int
 
     public init(id: String, goal: String, done: Int, total: Int, criteriaPassed: Int = 0,
-                criteriaTotal: Int = 0, steps: [Step]) {
+                criteriaTotal: Int = 0, steps: [Step], gaps: [Gap] = [], escalated: String = "", replans: Int = 0) {
         self.id = id
         self.goal = goal
         self.done = done
@@ -114,11 +158,17 @@ public struct ActivePlan: Codable, Sendable, Equatable {
         self.criteriaPassed = criteriaPassed
         self.criteriaTotal = criteriaTotal
         self.steps = steps
+        self.gaps = gaps
+        self.escalated = escalated
+        self.replans = replans
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, goal, done, total, criteriaPassed, criteriaTotal, steps
+        case id, goal, done, total, criteriaPassed, criteriaTotal, steps, gaps, escalated, replans
     }
+
+    /// The gaps the user hasn't chosen for yet.
+    public var openGaps: [Gap] { gaps.filter { $0.choice.isEmpty } }
 
     /// Criteria counts were added after the running-plan payload existed. Older Aura servers do
     /// not send them, so keep those snapshots readable and represent the missing counts as zero.
@@ -131,6 +181,9 @@ public struct ActivePlan: Codable, Sendable, Equatable {
         criteriaPassed = try container.decodeIfPresent(Int.self, forKey: .criteriaPassed) ?? 0
         criteriaTotal = try container.decodeIfPresent(Int.self, forKey: .criteriaTotal) ?? 0
         steps = try container.decode([Step].self, forKey: .steps)
+        gaps = try container.decodeIfPresent([Gap].self, forKey: .gaps) ?? []
+        escalated = try container.decodeIfPresent(String.self, forKey: .escalated) ?? ""
+        replans = try container.decodeIfPresent(Int.self, forKey: .replans) ?? 0
     }
 
     /// The step being worked on or waiting: the first that isn't finished.
@@ -140,4 +193,19 @@ public struct ActivePlan: Codable, Sendable, Equatable {
 /// GET /v1/plans/active.
 public struct ActivePlanReply: Codable, Sendable, Equatable {
     public let plan: ActivePlan?
+    /// The newest plan, if it stopped itself and nothing runs now (T4).
+    public let escalated: ActivePlan?
+
+    public init(plan: ActivePlan?, escalated: ActivePlan? = nil) {
+        self.plan = plan
+        self.escalated = escalated
+    }
+
+    private enum CodingKeys: String, CodingKey { case plan, escalated }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        plan = try c.decodeIfPresent(ActivePlan.self, forKey: .plan)
+        escalated = try c.decodeIfPresent(ActivePlan.self, forKey: .escalated)
+    }
 }
