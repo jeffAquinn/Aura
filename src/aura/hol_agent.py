@@ -891,7 +891,7 @@ class HolAgent:
         return self._hold(session)
 
     def send_back(self, terminal_id: str) -> dict:
-        """The user's "Send flagged files back to Create": every pending file the server flagged is
+        """The user's "Send flagged files back to Create": every pending file with a risk flag is
         dropped from the workspace and from the pending set, and the open ticket returns to Implement
         with the flags as the reason. Nothing reaches the Vault; unflagged files stay for the user's
         decision, each still at Deny. Which files are flagged is the server's reading, not the client's."""
@@ -913,11 +913,15 @@ class HolAgent:
         ticket, where = self._active_ticket(session), ""
         if ticket is not None and session.ledger is not None:
             try:
-                if ticket.stage in ("verify", "review"):
+                same = (ticket.stage == "review" and not session.ledger.revision_changed(ticket)
+                        and not session.ledger.blocking(ticket))
+                if ticket.stage in ("verify", "review") and not same:
                     session.ledger.move(ticket.id, "implement", f"the user sent flagged files back: {named}"[:500], USER)
                 session.ledger.note(session.ledger.stage, "decision", "sent back", session.ledger.snapshot(),
                                     f"flagged files sent back by {USER}: {named}"[:1000], actor=USER)
-                where = f" {ticket.id} is in {session.ledger.stage_label(ticket.stage)}."
+                where = (f" {ticket.id} stays in Review: without those files the workspace is again the revision "
+                         "its check passed on." if same else
+                         f" {ticket.id} is in {session.ledger.stage_label(ticket.stage)}.")
             except WorkflowError as error:
                 where = f" The workflow record refused the move for {ticket.id}: {error}"
         count = len(flagged)
@@ -2242,6 +2246,6 @@ class HolAgent:
         """One pending file for the review card. The summary and the flags are the server's own
         (change_review): what it sees in the file and the ticket, never what Neo reported."""
         scope = HolAgent._review_scope(session) if session is not None else []
-        summary, flags = change_review.review(change, scope, session.work if session is not None else work)
+        summary, flags, notes = change_review.review(change, scope, session.work if session is not None else work)
         return {"path": change.path, "kind": change.kind, "description": change.describe(),
-                "added": change.added, "removed": change.removed, "summary": summary, "flags": flags}
+                "added": change.added, "removed": change.removed, "summary": summary, "flags": flags, "notes": notes}

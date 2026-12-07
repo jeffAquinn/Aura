@@ -370,9 +370,12 @@ struct HOLStoreTests {
     /// The user, 2026-12-07: the card says in plain words what each file is and what is risky, and
     /// offers a way to remove the risk. Nothing is preselected: the switches change only on a press.
     @Test func theReviewCardCarriesServerFlagsAndNeverPreselects() async throws {
-        let json = #"{"path":"a/run.sh","kind":"create","description":"create 'a/run.sh' (9 B, +1 lines):\n    │ +echo hi","added":1,"removed":0,"summary":"New file, 9 B, 1 line added. Outside the ticket's scope.","flags":["outside the ticket's scope","code that can be run"]}"#
+        let json = #"{"path":"a/run.sh","kind":"create","description":"create 'a/run.sh' (9 B, +1 lines):\n    │ +echo hi","added":1,"removed":0,"summary":"New file, 9 B, 1 line added. Outside the ticket's scope.","flags":["outside the ticket's scope"],"notes":["code that can be run"]}"#
         let flagged = try JSONDecoder().decode(HOLChange.self, from: Data(json.utf8))
-        #expect(flagged.flagged && flagged.flags?.count == 2 && flagged.diffLines == ["    │ +echo hi"])
+        #expect(flagged.flagged && flagged.flags?.count == 1 && flagged.notes == ["code that can be run"])
+        #expect(flagged.diffLines == ["    │ +echo hi"])
+        let code = HOLChange(path: "a.py", kind: "create", description: "a", added: 1, removed: 0, summary: "New file.", flags: [], notes: ["code that can be run"])
+        #expect(!code.flagged)  // a note is not a flag: the ticket's own script isn't sent back for being code
         let old = try JSONDecoder().decode(HOLChange.self, from: Data(#"{"path":"a.txt","kind":"modify","description":"a","added":1,"removed":0}"#.utf8))
         #expect(old.summary == nil && !old.flagged)  // an older server: the card falls back to the description
 

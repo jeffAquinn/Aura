@@ -228,6 +228,8 @@ public struct HOLChange: Codable, Sendable, Equatable, Identifiable {
     /// Nil from an older server. No flag does not mean the file was checked safe.
     public var summary: String? = nil
     public var flags: [String]? = nil
+    /// What kind of change it is (overwrites a file, runnable code, large): shown, and acts on nothing.
+    public var notes: [String]? = nil
     public var id: String { "\(kind):\(path)" }
     public var flagged: Bool { !(flags ?? []).isEmpty }
     /// The file's lines for the card, without the headline the summary replaces.

@@ -1524,7 +1524,7 @@ public struct HOLTerminalView: View {
             Text("Review pending file changes").font(.headline).foregroundStyle(.orange)
             Text("Nothing is written to Aura_Vault until you choose each file below.")
                 .font(.caption).foregroundStyle(.white.opacity(0.75))
-            Text("Aura's server wrote each summary and flag from the file itself, not from Create's report. Flags are a best-effort aid: a file with no flag has not been checked safe.")
+            Text("Aura's server wrote each summary, flag and note from the file itself, not from Create's report. A flag marks a risk; a note says what kind of change it is. Both are a best-effort aid: a file with no flag has not been checked safe.")
                 .font(.caption2).foregroundStyle(.white.opacity(0.6)).fixedSize(horizontal: false, vertical: true)
             ForEach(store.pendingChanges) { change in
                 Toggle(isOn: Binding(get: { changeDecisions[change.id] ?? false }, set: { changeDecisions[change.id] = $0 })) {
@@ -1534,6 +1534,9 @@ public struct HOLTerminalView: View {
                             Text(summary).font(.caption).fixedSize(horizontal: false, vertical: true)
                             ForEach(change.flags ?? [], id: \.self) { flag in
                                 Label(flag, systemImage: "flag.fill").font(.caption).foregroundStyle(.orange)
+                            }
+                            ForEach(change.notes ?? [], id: \.self) { note in
+                                Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.white.opacity(0.7))
                             }
                             if !change.diffLines.isEmpty {
                                 DisclosureGroup("Show the lines") {
@@ -1551,7 +1554,7 @@ public struct HOLTerminalView: View {
                     }
                 }
                 .toggleStyle(.switch)
-                .accessibilityLabel("\(change.path). \(change.summary ?? change.description). \((change.flags ?? []).isEmpty ? "No flags." : "Flags: " + (change.flags ?? []).joined(separator: ", ") + ".")")
+                .accessibilityLabel("\(change.path). \(change.summary ?? change.description). \((change.flags ?? []).isEmpty ? "No flags." : "Flags: " + (change.flags ?? []).joined(separator: ", ") + ".") \((change.notes ?? []).isEmpty ? "" : "Notes: " + (change.notes ?? []).joined(separator: ", ") + ".")")
             }
             if store.hasFlaggedChanges {
                 HStack {

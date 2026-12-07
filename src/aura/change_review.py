@@ -1,10 +1,16 @@
 """What the file-change review card says about one pending file (the user, 2026-12-07).
 
-A plain summary and a list of advisory flags, both written by the server from what it can see:
+A plain summary, risk flags and notes, all written by the server from what it can see:
 the path, the kind of change, the sizes, the ticket's scope and the file's own bytes. Nothing here
 comes from Neo's report, which is the thing under review. The flags inform the user's decision and
 change no default: every file still starts at Deny, and a file with no flag is not a checked-safe
 file (the credential and personal-data checks are best-effort pattern matches).
+
+Two tiers (fourth live run, 2026-12-07). A risk flag marks something the ticket didn't ask for or
+the user can't see: outside the scope, a deletion, a path that leaves the folder or follows a link,
+a credential or personal-data shape, a binary. A note says what kind of change it is: it overwrites
+a file, it is code that can be run, it is large. Notes are shown and act on nothing. With one tier,
+"Send flagged files back" returned a ticket's own in-scope script for being code.
 """
 
 from __future__ import annotations
@@ -93,26 +99,27 @@ def _runnable(change: Change, target: Path) -> bool:
         return False
 
 
-def review(change: Change, scope: list[str], work: Path) -> tuple[str, list[str]]:
-    """(summary, flags) for the card. `scope` is the open ticket's (empty: none); `work` is the
-    session's workspace copy, where the new content lies."""
+def review(change: Change, scope: list[str], work: Path) -> tuple[str, list[str], list[str]]:
+    """(summary, risk flags, notes) for the card. `scope` is the open ticket's (empty: none);
+    `work` is the session's workspace copy, where the new content lies."""
     scoped = in_scope(change.path, scope)
     flags = [OUT_OF_SCOPE] if scoped is False else []
+    notes = []
     if change.kind in ("delete", "delete_folder"):
         flags.append("deletes a file" if change.kind == "delete" else "deletes a folder")
     elif change.kind == "modify":
-        flags.append("overwrites an existing file")
+        notes.append("overwrites an existing file")
     escapes = _path_flags(change, work)
     flags += escapes
     target = work / change.path
     if change.kind in ("create", "modify") and not escapes:  # a path that leaves or links is never opened
         if _runnable(change, target):
-            flags.append("code that can be run")
+            notes.append("code that can be run")
         if not change.binary and target.is_file() and (why := personal_data.personal_file(target, change.path)):
             flags.append("its path looks personal (best-effort check)" if why.startswith(("the folder '", "the name '"))
                          else f"may hold {why} (best-effort check)")
     if change.binary:
         flags.append("binary: the content can't be shown")
     if change.size > LARGE_BYTES or change.added + change.removed > LARGE_LINES:
-        flags.append("large change")
-    return _summary(change, scoped), flags
+        notes.append("large change")
+    return _summary(change, scoped), flags, notes
