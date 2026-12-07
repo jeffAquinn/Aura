@@ -73,6 +73,13 @@ public struct MatrixCodeBackground: View {
                 let rows = Int(size.height / rowHeight) + 10
                 let cycle = Double(max(size.height + 180, 180))
                 let now = timeline.date.timeIntervalSinceReferenceDate
+                // Each glyph is resolved once a frame and drawn many times. Building a Text per cell
+                // (thousands a frame in a large window) held the main thread at 100% CPU: the Choices
+                // pane stopped redrawing on scroll and the window stopped answering accessibility
+                // (live run, 2026-12-07).
+                let font = Font.system(size: 12 * symbolScale, design: .monospaced)
+                let heads = Self.glyphs.map { context.resolve(Text(String($0)).font(font).foregroundStyle(MatrixTerminalTheme.whiteGreen)) }
+                let tails = Self.glyphs.map { context.resolve(Text(String($0)).font(font).foregroundStyle(MatrixTerminalTheme.green)) }
 
                 for column in 0..<columns {
                     let speed = 18.0 + Double((column * 13) % 23)
@@ -82,15 +89,10 @@ public struct MatrixCodeBackground: View {
                         let y = head - CGFloat(row) * rowHeight
                         guard y >= -rowHeight, y <= size.height + rowHeight else { continue }
                         let fade = max(0.08, 0.42 - Double(row) * 0.026)
-                        let glyph = String(Self.glyphs[(column * 17 + row * 11) % Self.glyphs.count])
-                        let color = row == 0 ? MatrixTerminalTheme.whiteGreen : MatrixTerminalTheme.green
-                        let opacity = row < length ? fade : fade * 0.35
-                        context.draw(
-                            Text(glyph)
-                                .font(.system(size: 12 * symbolScale, design: .monospaced))
-                                .foregroundStyle(color.opacity(opacity)),
-                            at: CGPoint(x: CGFloat(column) * columnWidth + 7, y: y)
-                        )
+                        let glyph = (column * 17 + row * 11) % Self.glyphs.count
+                        context.opacity = row < length ? fade : fade * 0.35
+                        context.draw(row == 0 ? heads[glyph] : tails[glyph],
+                                     at: CGPoint(x: CGFloat(column) * columnWidth + 7, y: y))
                     }
                 }
             }
