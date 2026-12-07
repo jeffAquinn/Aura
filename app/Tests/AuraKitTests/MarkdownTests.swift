@@ -143,6 +143,20 @@ struct FriendlyMessageTests {
             == "Aura is still working on your last request.")
     }
 
+    @Test func aRefusedCreateTurnShowsItsReasonWithVaultFiles() {
+        // Live run, 2026-12-06: this refusal was shown as "Aura is still working on your last request."
+        let drift = "Aura_Vault changed outside this HOL session (new file: Aura/notes.md; changed file: Knowledge/a b.md). The isolated workspace was refreshed; review the Vault and send again."
+        #expect(FriendlyMessage.holTurn(AuraClientError.http(status: 409, message: drift)) == drift)
+        for leaky in ["Neo's copy is at /Users/jeff/Library/x and can't be read.",
+                      "Neo's copy (/private/tmp/work) can't be read by the session.",
+                      "Neo's copy is at ~/Library/x and can't be read by the session.",
+                      "Claude Code or Codex is busy with another Aura job; wait for it to finish."] {
+            #expect(FriendlyMessage.holTurn(AuraClientError.http(status: 409, message: leaky))
+                == "Aura is still working on your last request.")
+        }
+        #expect(FriendlyMessage.holTurn(URLError(.timedOut)) == FriendlyMessage.describe(URLError(.timedOut)))
+    }
+
     @Test func nothingTechnicalEverLeaks() {
         let errors: [Error] = [
             AuraClientError.http(status: 500, message: "Traceback (most recent call last)…"),

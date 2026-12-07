@@ -1686,3 +1686,28 @@ def test_a_long_conversation_is_cut_between_messages_and_says_so():
     one = bounded_conversation([("User", "x" * 5_000)], 2_000)  # one message larger than the bound: its end, marked
     assert one.startswith("[the start of this message was left out] ") and len(one) <= 2_100
     assert bounded_conversation([], 2_000) == ""
+
+
+@pytest.mark.usefixtures("editing_turns")
+def test_a_personal_file_left_out_of_neos_copy_is_not_vault_drift(settings):
+    """Live run, 2026-12-06: the copy leaves personal files out, and the drift check then called each
+    one a new file, so every turn was refused. Only what the copy could hold counts as drift."""
+    project = settings.vault_dir / "Aura"
+    (project / "Finance").mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    (project / "keys.pem").write_text("left out by its name")
+    (project / "Finance" / "budget.md").write_text("left out with its folder")
+    audit = AuditLog(settings.audit_log)
+    agent = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
+    session = agent.sessions["terminal"]
+    assert not (session.work / "Aura" / "keys.pem").exists() and not (session.work / "Aura" / "Finance").exists()
+
+    assert agent.send("terminal", "Change answer.txt.")["changes"]
+
+    assert not [e for e in audit.entries() if e["event"] == "hol_agent_vault_drift"]
+    agent.decide("terminal", [False])
+    (project / "other.txt").write_text("a real change outside the session")
+    with pytest.raises(HolAgentError, match="changed outside"):  # real drift is still caught
+        agent.send("terminal", "Again.")
+    agent.stop("terminal")

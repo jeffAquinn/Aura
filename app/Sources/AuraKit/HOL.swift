@@ -1225,7 +1225,7 @@ public final class HOLStore {
             lastError = nil
             return result
         } catch {
-            lastError = FriendlyMessage.describe(error)
+            lastError = FriendlyMessage.holTurn(error)
             say(.aura, lastError ?? "")  // the conversation says Neo's turn failed, and why
             return nil
         }
@@ -1351,7 +1351,7 @@ public final class HOLStore {
             lastError = nil
             return true
         } catch {
-            lastError = FriendlyMessage.describe(error)
+            lastError = FriendlyMessage.holTurn(error)
             say(.aura, lastError ?? "")  // the conversation says the turn failed, and why
             return false
         }

@@ -58,6 +58,23 @@ public enum FriendlyMessage {
         return "Something went wrong. Please try again."
     }
 
+    /// A refused Create turn (the HOL Terminal's message and Forward). The server writes these
+    /// reasons for the user, and they name Vault files ("new file: Aura/notes.md"), which the
+    /// user needs to act. Shown as written when bounded, one line, and free of absolute paths;
+    /// anything else gets `describe`'s wording. (Live run, 2026-12-06: a refusal that named a Vault
+    /// file was shown as "Aura is still working on your last request.")
+    public static func holTurn(_ error: Error) -> String {
+        if case let .http(409, message)? = error as? AuraClientError, isVaultReason(message) { return message }
+        return describe(error)
+    }
+
+    static func isVaultReason(_ message: String) -> Bool {
+        (20...600).contains(message.count) && message.hasSuffix(".") && !message.contains("\n")
+            && !message.contains("\\") && !message.contains("Traceback") && !message.contains("~")
+            && !message.localizedCaseInsensitiveContains("busy")
+            && message.range(of: #"(^|[^A-Za-z0-9._\-])/"#, options: .regularExpression) == nil
+    }
+
     /// A server refusal written for people: bounded, one line, no paths or tracebacks, and not the
     /// generic busy notice (which keeps its friendlier wording).
     static func isPlainReason(_ message: String) -> Bool {

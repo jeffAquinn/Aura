@@ -450,7 +450,7 @@ class HolAgent:
             session.staged_source = self._resolve_staged_source(staged_path)
             self.audit.record("hol_agent_intake_staged", terminal=terminal_id,
                               source=session.staged_source.relative_to(self.vault.root).as_posix())
-        if drift := vt.baseline_drift(self.vault, session.copy):
+        if drift := vt.baseline_drift(self.vault, session.copy, self._snapshot):
             if session.held:  # never refresh held work away (Aura's ruling, Q3): the user decides it first
                 self.audit.record("hol_agent_vault_drift_held", terminal=terminal_id, changes=len(drift))
                 raise HolAgentError("Aura_Vault changed outside this HOL session (" + "; ".join(drift[:3])
@@ -1811,13 +1811,19 @@ class HolAgent:
             raise HolAgentError("The staged Neo intake path is unavailable.")
         return source
 
-    def _prepare(self, source: Path, work: Path) -> tuple[Path, vt.Copy]:
+    @staticmethod
+    def _snapshot(source: Path) -> tuple[list[Path], list[Path]]:
+        """The files and folders of Neo's copy. Personal data never reaches his container (the user,
+        2026-12-04): a personal folder and everything in it, and a file personal by its name or its
+        text, stay out. Ship and the drift check compare only these, so nothing left out can look
+        deleted or new."""
         files, folders = vt._walk(source, "hol")
-        # Personal data never reaches Neo's container (the user, 2026-12-04): a personal folder and
-        # everything in it, and a file personal by its name or its text, stay out of the copy. Ship
-        # compares only what was copied, so nothing left out can look deleted.
         folders = [f for f in folders if not personal_data.personal(f.relative_to(source).as_posix(), is_dir=True)]
         files = [p for p in files if not personal_data.personal_file(p, p.relative_to(source).as_posix())]
+        return files, folders
+
+    def _prepare(self, source: Path, work: Path) -> tuple[Path, vt.Copy]:
+        files, folders = HolAgent._snapshot(source)  # by class: a test calls this unbound
         size = sum(path.stat().st_size for path in files)
         if len(files) > MAX_FILES or size > MAX_BYTES:
             raise HolAgentError(f"Aura_Vault is too large for a bounded Neo session "

@@ -214,18 +214,20 @@ def prepare(vault: Vault, folder: str, work: Path) -> Copy:
     return copy
 
 
-def baseline_drift(vault: Vault, copy: Copy) -> list[str]:
+def baseline_drift(vault: Vault, copy: Copy, walk=None) -> list[str]:
     """Bounded, synchronous differences between a session's copy and its Vault source.
 
     This is deliberately a just-in-time check, not a watcher.  HOL already bounds a copied
     project at session start, so checking that same bounded baseline before another connected
     turn prevents an external edit from silently becoming part of the agent's mental model.
+    `walk(origin)` is the caller's own choice of files and folders, when its copy leaves out more
+    than the profile does: what a copy never holds is not a change to it.
     """
     try:
         _, origin = source_folder(vault, copy.folder)
     except VaultTaskError as error:
         return [str(error)]
-    files, folders = _walk(origin, copy.profile)
+    files, folders = walk(origin) if walk else _walk(origin, copy.profile)
     current = {path.relative_to(origin).as_posix(): path for path in files}
     current_folders = {path.relative_to(origin).as_posix() for path in folders}
     changed = [rel for rel in sorted(set(copy.files) & set(current)) if _sha(current[rel]) != copy.files[rel]]
