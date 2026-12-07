@@ -1007,6 +1007,11 @@ class ChangeEditIn(BaseModel):
     expected_sha256: str | None = Field(None, max_length=64)  # the state the user opened (None: no file)
 
 
+class PlanGapIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    choice: Literal["python", "workshop", "skip"]
+
+
 class ChatIn(BaseModel):
     # The transport limit is intentionally above the old 20k ceiling. The model-aware check in
     # ``Aura.validate_chat_input`` applies the smaller effective limit for the loaded model.
@@ -2021,6 +2026,25 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             newest = store.newest()
             escalated = summary(newest) if newest is not None and newest.escalated else None
         return {"plan": summary(active[-1]) if active else None, "escalated": escalated}
+
+    @app.post("/v1/plans/gap", response_model=None)
+    def answer_gap(body: PlanGapIn) -> dict | Response:
+        """The user's choice for something the running plan needs that no tool covers (the Creative
+        Process T7): cover it with Python, draft a skill in the Workshop, or skip it. Python and the
+        Workshop add a step whose tool keeps its own card; nothing is installed here."""
+        from aura.plans import PlanError
+        from aura.tools.plans import summary
+
+        store = aura.toolbox.plans
+        active = store.active() if store is not None else []
+        if not active:
+            return _error(409, "No plan is running.")
+        try:
+            saved = store.change(active[-1].id, lambda p: p.resolve_gap(body.name, body.choice, aura.toolbox.registered))
+        except PlanError as e:
+            return _error(409, str(e))
+        aura.toolbox.audit.record("path_gap_answered", plan=saved.id, gap=body.name, choice=body.choice)
+        return {"plan": summary(saved)}
 
     @app.post("/v1/plans/stop", response_model=None)
     def stop_plan() -> dict | Response:

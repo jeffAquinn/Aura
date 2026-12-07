@@ -68,16 +68,17 @@ class StepIn(BaseModel):
     after: list[int | str] = Field(default_factory=list, description="the steps it needs, by number, e.g. [1, 2]")
 
 
-def checked(goal: Any, steps: Any, available: Iterable[str], criteria: Any = None) -> Plan:
+def checked(goal: Any, steps: Any, available: Iterable[str], criteria: Any = None, gaps: Any = None) -> Plan:
     """The plan, checked (PlanError with every reason)."""
-    return make(goal, steps, available, criteria=criteria)
+    return make(goal, steps, available, criteria=criteria, gaps=gaps)
 
 
-def card(goal: Any, steps: Any, available: Iterable[str], running: Plan | None, criteria: Any = None) -> str:
+def card(goal: Any, steps: Any, available: Iterable[str], running: Plan | None, criteria: Any = None,
+         gaps: Any = None) -> str:
     """The plan card's text (shown only for a plan that passed its checks; on resume it is built again,
     and a plan that no longer passes says so rather than raising)."""
     try:
-        plan = checked(goal, steps, available, criteria)
+        plan = checked(goal, steps, available, criteria, gaps)
     except PlanError as e:
         return "This plan no longer passes its checks: " + "; ".join(e.reasons)
     lines = [f"Start this plan? {plan.goal}", ""]
@@ -86,6 +87,10 @@ def card(goal: Any, steps: Any, available: Iterable[str], running: Plan | None, 
         lines.append(f"{s.id}. {s.does} [{s.tool}]{waits}. Done when: {s.done_when}")
     if plan.criteria:
         lines += ["", "Goal reached when: " + "; ".join(path_checks.describe(c) for c in plan.criteria)]
+    if plan.gaps:  # T7: shown, never filled in silently
+        lines += ["", "Not covered by any of Aura's tools:", *(f"- {g['name']}: {g['why']}" for g in plan.gaps),
+                  ("Once the plan runs, choose for each: cover it with Python, draft a skill in the Workshop, or "
+                   "skip it. Python and the Workshop each ask you again before anything runs or is built.")]
     lines += ["", ("Approving starts the plan. It doesn't approve its actions: every step that writes, runs "
                    "code, searches the web, hands work to the Developer or sends a message still asks you "
                    "first, and once this conversation holds your private data, anything else that leaves "
@@ -96,14 +101,14 @@ def card(goal: Any, steps: Any, available: Iterable[str], running: Plan | None, 
 
 
 def preview(goal: Any, steps: Any, available: Iterable[str], running: Plan | None,
-            criteria: Any = None) -> dict[str, Any] | None:
+            criteria: Any = None, gaps: Any = None) -> dict[str, Any] | None:
     """The plan card's content for the app (T5): the checked plan with its real step IDs, and the plan
     it replaces. None for a plan that doesn't pass its checks (it gets no card)."""
     try:
-        plan = checked(goal, steps, available, criteria)
+        plan = checked(goal, steps, available, criteria, gaps)
     except PlanError:
         return None
-    return {"goal": plan.goal,
+    return {"goal": plan.goal, "gaps": [{"name": g["name"], "why": g["why"]} for g in plan.gaps],
             "steps": [{"id": s.id, "does": s.does, "tool": s.tool, "after": list(s.after), "done_when": s.done_when,
                        "check": s.check, "check_line": path_checks.describe(s.check)}
                       for s in plan.steps.values()],
@@ -116,12 +121,13 @@ def summary(plan: Plan) -> dict[str, Any]:
     return {"id": plan.id, "goal": plan.goal, "done": sum(s.status == DONE for s in plan.steps.values()),
             "total": len(plan.steps), "criteria_passed": plan.criteria_passed, "criteria_total": len(plan.criteria),
             "state": plan.state, "escalated": plan.escalated, "replans": plan.replans,
+            "gaps": [{"name": g["name"], "why": g.get("why", ""), "choice": g.get("choice", "")} for g in plan.gaps],
             "steps": [{"id": s.id, "does": s.does, "status": s.status} for s in plan.steps.values()]}
 
 
-def is_valid(goal: Any, steps: Any, available: Iterable[str], criteria: Any = None) -> bool:
+def is_valid(goal: Any, steps: Any, available: Iterable[str], criteria: Any = None, gaps: Any = None) -> bool:
     try:
-        checked(goal, steps, available, criteria)
+        checked(goal, steps, available, criteria, gaps)
     except PlanError:
         return False
     return True
@@ -231,6 +237,11 @@ def progress(plan: Plan) -> str:
                              "replan(steps=[...], ruling=\"what changed — why — what it costs if wrong\") with new steps "
                              "from the current state to the same goal. Finished steps and the goal's criteria stay; "
                              f"keep every review step not yet given. {left} re-plan(s) left.")
+        if plan.open_gaps:  # T7: the user's choice, on the plan's card
+            lines.append("Not covered by any tool, waiting for the user's choice on the plan's card: "
+                         + "; ".join(f"{g['name']} ({g['why']})" for g in plan.open_gaps)
+                         + ". Don't improvise these. Go on with the other steps; when those are done, tell the user "
+                           "the plan is waiting for their choice.")
         waiting = [s for s in plan.steps.values() if s.status == "waiting"]
         ready = plan.ready()
         for s in (s for s in plan.steps.values() if s.status == RUNNING and s.uses_tool):
@@ -280,12 +291,14 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
 
     @tool
     def make_plan(goal: str, steps: list[StepIn], state: Annotated[dict, InjectedState],
-                  criteria: list[dict] | None = None) -> str:
+                  criteria: list[dict] | None = None, gaps: list[dict] | None = None) -> str:
         """Plan a large job as steps, when it needs several tool calls that depend on each other (a research
         note from vault notes and web sources; reorganising a folder). Every step needs does, tool and
         done_when. At most 20 steps. The user sees the plan and approves it; each step's tool still asks
         the user as usual. criteria: up to 5 checks that show the goal is reached (file_exists, contains,
-        python or judged), checked after every step; the plan is complete only when they hold."""
+        python or judged), checked after every step; the plan is complete only when they hold.
+        gaps: what the goal needs that none of your tools covers, each {"name", "why"}: the user chooses
+        what to do about each on the card. Never fill a gap with a step that pretends to cover it."""
         steps = [s.model_dump() if isinstance(s, BaseModel) else s for s in steps]
         messages = state.get("messages", [])
         asked = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
@@ -295,7 +308,7 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
         invalid = sum(isinstance(m, ToolMessage) and m.name == "make_plan" and str(m.content).startswith(INVALID)
                       for m in turn)
         try:
-            plan = checked(goal, steps, available(), criteria)
+            plan = checked(goal, steps, available(), criteria, gaps)
         except PlanError as e:
             if invalid >= MAX_INVALID:  # only invalid plans are counted: a valid one always goes ahead
                 return (f"{INVALID}: {invalid} plans were refused this turn, so no more are checked. Tell the "

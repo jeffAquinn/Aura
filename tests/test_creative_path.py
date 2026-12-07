@@ -570,3 +570,102 @@ def test_failed_check_an_escalated_plan_starts_nothing_shows_why_and_lets_the_pl
     assert "no goal criterion" in shown["escalated"]["escalated"]
     copy = next(aura.toolbox.plans.copy_dir.glob("*.md")).read_text()
     assert "escalated (step s1 failed twice" in copy
+
+
+# ── T7: what no tool covers is shown, and the user chooses (D11) ────────────────────────────────
+
+GAPS = [{"name": "Chart Maker", "why": "draw the tide chart"}, {"name": "search_vault", "why": "a tool Aura has"}]
+
+
+def test_gap_is_on_the_plan_card_and_never_named_after_a_tool_aura_has():
+    from aura.tools.plans import card, preview
+
+    tools = {"search_vault", "write_file", "run_python", "develop_skill"}
+    text = card("Write a note on tides", NOTE_STEPS, tools, None, MOON, GAPS)
+    assert "Not covered by any of Aura's tools:" in text and "- chart_maker: draw the tide chart" in text
+    assert "search_vault: a tool Aura has" not in text
+    assert "each ask you again" in text  # choosing grants nothing
+    assert preview("Write a note on tides", NOTE_STEPS, tools, None, MOON, GAPS)["gaps"] == [
+        {"name": "chart_maker", "why": "draw the tide chart"}]
+    assert "Not covered" not in card("Write a note on tides", NOTE_STEPS, tools, None, MOON)
+
+
+def gap_plan(choice=None):
+    from aura.plans import make
+
+    tools = {"search_vault", "write_file", "run_python", "develop_skill"}
+    plan = make("Write a note on tides", NOTE_STEPS, tools, criteria=MOON, gaps=GAPS)
+    return plan, tools
+
+
+def test_gap_choices_add_a_carded_step_or_a_ruling_and_install_nothing():
+    import pytest
+
+    from aura.plans import PlanError
+
+    plan, tools = gap_plan()
+    assert [g["name"] for g in plan.open_gaps] == ["chart_maker"] and not plan.ended
+    step = plan.resolve_gap("chart_maker", "python", tools)
+    assert (step.id, step.tool, step.status) == ("s3", "run_python", "pending") and "draw the tide chart" in step.does
+    assert plan.open_gaps == [] and plan.gaps[0]["choice"] == "python"
+    with pytest.raises(PlanError, match="already answered"):
+        plan.resolve_gap("chart_maker", "skip", tools)
+
+    plan, tools = gap_plan()
+    assert plan.resolve_gap("chart_maker", "workshop", tools).tool == "develop_skill"  # its own card: the usual build and audit
+
+    plan, tools = gap_plan()
+    assert plan.resolve_gap("chart_maker", "skip", tools) is None and len(plan.steps) == 2
+    assert plan.rulings[-1].step == "chart_maker" and "skipped" in plan.rulings[-1].what
+
+    plan, tools = gap_plan()
+    with pytest.raises(PlanError, match="run_python isn't available"):
+        plan.resolve_gap("chart_maker", "python", tools - {"run_python"})
+    with pytest.raises(PlanError, match="no gap 'teleport'"):
+        plan.resolve_gap("teleport", "skip", tools)
+    with pytest.raises(PlanError, match="choice must be one of"):
+        plan.resolve_gap("chart_maker", "install", tools)
+
+
+def test_gap_keeps_the_plan_open_until_the_user_chooses(settings):
+    from fastapi.testclient import TestClient
+    from test_model_routing import AUTH, TOKEN, NoopKeeper
+
+    from aura.server import create_app
+
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    plan_args = call("make_plan", goal="Write a note on tides", steps=NOTE_STEPS, criteria=MOON, gaps=GAPS)
+    aura, _ = make_aura(settings, tool_turn(plan_args), tool_turn(call("search_vault", query="moon")),
+                        tool_turn(call("finish_step", step="s1", outcome="done", summary="found")),
+                        tool_turn(call("write_file", path="Knowledge/tides-note.md", content="Tides follow the moon.")),
+                        tool_turn(call("finish_step", step="s2", outcome="done", summary="saved")), AIMessage("Waiting on your choice."))
+    list(aura.stream("Make a plan for a note on tides."))
+    events = list(aura.resume([True]))
+    while events and getattr(events[-1], "actions", None):
+        events = list(aura.resume([True]))
+    plan = the_plan(aura)
+    assert plan.steps_done and not plan.complete and not plan.ended  # the goal is reached, a choice is owed
+    assert "waiting for the user's choice" in results(aura, "finish_step")[-1]
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    shown = client.get("/v1/plans/active", headers=AUTH).json()["plan"]
+    assert shown["gaps"] == [{"name": "chart_maker", "why": "draw the tide chart", "choice": ""}]
+    assert client.post("/v1/plans/gap", json={"name": "chart_maker", "choice": "install"}, headers=AUTH).status_code == 422
+    assert client.post("/v1/plans/gap", json={"name": "nope", "choice": "skip"}, headers=AUTH).status_code == 409
+    answered = client.post("/v1/plans/gap", json={"name": "chart_maker", "choice": "skip"}, headers=AUTH)
+    assert answered.status_code == 200 and answered.json()["plan"]["gaps"][0]["choice"] == "skip"
+    assert the_plan(aura).complete
+    entries = [json.loads(line) for line in settings.audit_log.read_text().splitlines() if line.strip()]
+    assert [(e["gap"], e["choice"]) for e in entries if e.get("event") == "path_gap_answered"] == [("chart_maker", "skip")]
+
+
+def test_gap_from_the_planner_reaches_the_plan_card(settings, monkeypatch):
+    steps = [{"does": "Read the notes", "tool": "read_file", "done_when": "notes read", "check": {"kind": "tool_ok"}},
+             {"does": "Summarize the notes", "tool": "think", "done_when": "summary drafted", "after": [1], "check": {"kind": "judged"}}]
+    import dataclasses
+
+    path = dataclasses.replace(_path(steps), gaps=[{"name": "chart_maker", "why": "draw the tide chart"}])
+    monkeypatch.setattr("aura.brain.path_planner.propose", lambda *args: path)
+    aura, _ = make_aura(settings, creative_process=True)
+    events = list(aura.stream("Read notes.txt and todo.md from my vault, then summarize both."))
+    card = next(event for event in events if isinstance(event, ApprovalNeeded))
+    assert "chart_maker: draw the tide chart" in card.actions[0].description

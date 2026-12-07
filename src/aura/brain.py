@@ -889,7 +889,7 @@ class Aura:
             if tool_call["name"] == "make_plan":
                 active = self.toolbox.plans.active() if self.toolbox.plans else []
                 return plan_card(args.get("goal"), args.get("steps"), self.toolbox.registered,
-                                 active[-1] if active else None, criteria=args.get("criteria"))
+                                 active[-1] if active else None, criteria=args.get("criteria"), gaps=args.get("gaps"))
             return vault.describe_change(tool_call["name"], args)
 
         approval = InterruptOnConfig(allowed_decisions=["approve", "reject"], description=describe)
@@ -1714,7 +1714,7 @@ class Aura:
         active = self.toolbox.plans.active()
         args = request["args"]
         return plan_preview(args.get("goal"), args.get("steps"), self.toolbox.registered, active[-1] if active else None,
-                            criteria=args.get("criteria"))
+                            criteria=args.get("criteria"), gaps=args.get("gaps"))
 
     def _register(self, interrupt: Interrupt, actions: tuple[Action, ...]) -> str:
         """Bind a new approval to its turn, conversation, tools and argument digest."""
@@ -1999,7 +1999,7 @@ class Aura:
                 call_id = "creative-path-" + uuid.uuid4().hex
                 direct = AIMessage(content="", tool_calls=[{
                     "name": "make_plan",
-                    "args": {"goal": path.goal, "steps": path.steps, "criteria": path.criteria},
+                    "args": {"goal": path.goal, "steps": path.steps, "criteria": path.criteria, "gaps": path.gaps},
                     "id": call_id,
                 }])
                 self._agent.update_state(self._config, {"messages": [*messages, direct]}, as_node="model")

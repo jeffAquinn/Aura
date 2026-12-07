@@ -43,6 +43,11 @@ MAX_ATTEMPTS = 2  # a failed step may be retried once, with a ruling
 MAX_REPLANS = 2
 TOTAL_ATTEMPTS = 3
 RETRY, REPLAN, ESCALATE = "retry", "replan", "escalate"
+# A gap's choices (T7, D11), and the step "python" and "workshop" add: (tool, does, done_when).
+GAP_CHOICES = ("python", "workshop", "skip")
+GAP_STEPS = {"python": ("run_python", "Cover '{name}' with Python: {why}", "the code ran without an error"),
+             "workshop": ("develop_skill", "Draft the '{name}' skill in the Workshop: {why}", "the Workshop took the build")}
+MAX_GAPS = 5
 PROVABLE = ("file_exists", "contains")  # criteria kinds code proves: what fixes "done" across a re-plan
 THINK, REVIEW = "think", "review"  # steps with no tool call
 BUILT_IN = (THINK, REVIEW)
@@ -122,6 +127,9 @@ class Plan:
     replans: int = 0
     replan_baseline: int = -1
     escalated: str = ""
+    # Gaps (T7, D11): what the request needs that no approved tool covers, each {name, why, choice}.
+    # The user chooses on the plan's card: "python", "workshop" or "skip". Nothing is installed for one.
+    gaps: list[dict] = field(default_factory=list)
 
     # -- reading ------------------------------------------------------------------------------
 
@@ -159,7 +167,12 @@ class Plan:
         """Every step is done, and code proved every goal criterion (T10: the goal is checked, not
         assumed). A criterion code can't prove (judged, python before its card) never completes a plan:
         the user judges it."""
-        return self.steps_done and self.criteria_passed == len(self.criteria)
+        return self.steps_done and self.criteria_passed == len(self.criteria) and not self.open_gaps
+
+    @property
+    def open_gaps(self) -> list[dict]:
+        """The gaps the user hasn't chosen for yet."""
+        return [g for g in self.gaps if not g.get("choice")]
 
     @property
     def state(self) -> str:
@@ -171,7 +184,7 @@ class Plan:
             return "escalated"
         if self.complete:
             return "complete"
-        if self.steps_done:
+        if self.steps_done and not self.open_gaps:  # with a gap unanswered, the plan is still running (T7)
             return "goal_unmet" if self.goal_unmet else "goal_unproven"
         return "ended" if self.ended else "running"
 
@@ -205,6 +218,8 @@ class Plan:
         stopped itself (escalated) has ended: the user decides what happens next."""
         if self.stopped or self.escalated:
             return True
+        if self.open_gaps:  # the user's choice may still add a step (T7)
+            return False
         return not any(s.status in OPEN or (s.status == FAILED and self.verdict(s)[0] != ESCALATE)
                        for s in self.steps.values())
 
@@ -319,6 +334,35 @@ class Plan:
         self.escalated = _clip(why, MAX_TEXT)
         return skipped
 
+    def resolve_gap(self, name: str, choice: str, available: Iterable[str]) -> Step | None:
+        """The user's choice for a gap (T7, D11). "python": a step that covers it with run_python.
+        "workshop": a step that drafts the skill with develop_skill. Either tool keeps its own card,
+        and nothing is installed here. "skip": it is left out, with a ruling. Returns the step added."""
+        if self.stopped or self.escalated:
+            raise PlanError([f"plan {self.id} has ended: make a new plan to go on"])
+        gap = next((g for g in self.gaps if g.get("name") == name), None)
+        if gap is None:
+            raise PlanError([f"no gap {name!r} in this plan (its gaps: {', '.join(g['name'] for g in self.gaps) or 'none'})"])
+        if gap.get("choice"):
+            raise PlanError([f"the gap {name} was already answered: {gap['choice']}"])
+        if choice not in GAP_CHOICES:
+            raise PlanError([f"choice must be one of {', '.join(GAP_CHOICES)}, not {choice!r}"])
+        added = None
+        if choice != "skip":
+            tool, does, done = GAP_STEPS[choice]
+            if tool not in set(available):
+                raise PlanError([f"{tool} isn't available now, so this gap can't be covered that way"])
+            if len(self.steps) >= MAX_STEPS:
+                raise PlanError([f"the plan already has {MAX_STEPS} steps"])
+            number = max((int(i[1:]) for i in self.steps if i[1:].isdigit()), default=0) + 1
+            added = Step(id=f"s{number}", does=_clip(does.format(name=name, why=gap.get("why", "")), MAX_TEXT),
+                         tool=tool, done_when=done, check={"kind": "tool_ok"})
+            self.steps[added.id] = added
+        else:
+            self.rulings.append(Ruling(name, "skipped this gap", "the user chose to", "the goal may be reached without it, or not"))
+        gap["choice"] = choice
+        return added
+
     def replan(self, new: Plan, ruling: Ruling) -> list[str]:
         """Replace every unfinished step with `new`'s steps (already checked by `make`), keeping the
         goal, the criteria and the finished steps with their evidence. Allowed only when a failed
@@ -412,7 +456,7 @@ class Plan:
                 "rulings": [asdict(r) for r in self.rulings], "version": self.version, "stopped": self.stopped, "created": self.created,
                 "tainted_by": self.tainted_by, "criteria": self.criteria, "criteria_results": self.criteria_results,
                 "progress": self.progress, "replans": self.replans, "replan_baseline": self.replan_baseline,
-                "escalated": self.escalated}
+                "escalated": self.escalated, "gaps": self.gaps}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Plan:
@@ -425,7 +469,7 @@ class Plan:
                    tainted_by=str(data.get("tainted_by", "")), criteria=list(data.get("criteria", [])),
                    criteria_results=list(data.get("criteria_results", [])), progress=list(data.get("progress", [])),
                    replans=int(data.get("replans", 0)), replan_baseline=int(data.get("replan_baseline", -1)),
-                   escalated=str(data.get("escalated", "")))
+                   escalated=str(data.get("escalated", "")), gaps=[dict(g) for g in data.get("gaps", []) if isinstance(g, dict)])
 
 
 KIND = "plan"  # state.sqlite's record kind
@@ -553,6 +597,9 @@ def render(plan: Plan, mask: Callable[[str], str] = lambda text: text) -> str:
             r = plan.criteria_results[i] if i < len(plan.criteria_results) else {}
             status = r.get("status", "not checked yet")
             lines.append(f"- {cell(path_checks.describe(c))}: {status}" + (f" ({cell(r['why'])})" if r.get("why") else ""))
+    if plan.gaps:
+        lines += ["", "## Not covered by any tool", "",
+                  *(f"- {cell(g['name'])}: {cell(g.get('why', ''))} ({g.get('choice') or 'waiting for your choice'})" for g in plan.gaps)]
     if plan.rulings:
         lines += ["", "## Rulings", "", *(f"- {cell(r.line())}" for r in plan.rulings)]
     return "\n".join(lines) + "\n"
@@ -574,7 +621,7 @@ def default_check(tool: str) -> str:
 
 
 def make(goal: Any, steps: Any, available: Iterable[str], plan_id: str | None = None,
-         criteria: Any = None) -> Plan:
+         criteria: Any = None, gaps: Any = None) -> Plan:
     """Check a plan the model wrote and build it, or raise PlanError with every reason.
 
     `steps`: a list of {"does", "tool", "done_when", "after"?, "id"?}. A step's own `id` is only a
@@ -659,7 +706,19 @@ def make(goal: Any, steps: Any, available: Iterable[str], plan_id: str | None = 
     goal_checks = _criteria(criteria, reasons)
     if reasons:
         raise PlanError(reasons)
-    return Plan(id=plan_id or f"p-{secrets.token_hex(4)}", goal=goal_text, steps=built, criteria=goal_checks)
+    return Plan(id=plan_id or f"p-{secrets.token_hex(4)}", goal=goal_text, steps=built, criteria=goal_checks,
+                gaps=_gaps(gaps, tools))
+
+
+def _gaps(raw: Any, tools: set[str]) -> list[dict]:
+    """What the planner said no approved tool covers (T7): a short name and one sentence each. A gap
+    is information for the user, so a malformed one is left out; so is one named after a tool Aura has."""
+    kept: list[dict] = []
+    for item in raw if isinstance(raw, list) else []:
+        name = re.sub(r"[^a-z0-9_]+", "_", str(item.get("name", "")).strip().lower()).strip("_")[:40] if isinstance(item, dict) else ""
+        if name and name not in tools and all(g["name"] != name for g in kept) and len(kept) < MAX_GAPS:
+            kept.append({"name": name, "why": _clip(" ".join(str(item.get("why", "")).split()), 200), "choice": ""})
+    return kept
 
 
 def _criteria(raw: Any, reasons: list[str]) -> list[dict]:

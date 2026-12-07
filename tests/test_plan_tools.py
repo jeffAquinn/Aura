@@ -282,7 +282,7 @@ def test_the_plan_card_carries_the_checked_plan_with_its_real_step_ids(settings)
                    "check": {"kind": "tool_ok"}, "check_line": "the tool finished without an error"},
                   {"id": "s2", "does": "Draft", "tool": "think", "after": ["s1"], "done_when": "a draft",
                    "check": {"kind": "judged"}, "check_line": "judged (unproven)"}],
-        "criteria": []}
+        "criteria": [], "gaps": []}
     assert aura.pending()["actions"][0]["plan"] == card.actions[0].plan  # the card shown again after a restart
 
 
