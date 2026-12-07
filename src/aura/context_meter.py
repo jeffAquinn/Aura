@@ -25,11 +25,12 @@ from typing import Any
 
 SHRINK = 0.75  # each sign of pressure starts compaction this much earlier
 LOWEST = 0.5  # never earlier than half the usual point
-ROOMY_SHARE = 0.75  # a call that used at most this share of the window left headroom
+ROOMY_SHARE = 0.75  # a prompt of at most this share of the window left headroom
 ROOMY_CALLS = 10  # this many in a row before the pressure eases one step
 REPLY_SECONDS = 600  # the longest a single reply may take at the model's measured speed
 MEASURED_CALLS = 3  # a speed is trusted once this many replies were timed
 RECENT_SPEEDS = 12
+MIN_SPEED_TOKENS = 32  # a shorter reply says little about speed
 
 
 @dataclass
@@ -54,7 +55,11 @@ class ContextMeter:
         turn["prompt_seconds"] = round(turn.get("prompt_seconds", 0.0) + float(measured.get("prompt_duration") or 0.0), 3)
         turn["seconds"] = round(turn.get("seconds", 0.0) + float(measured.get("total_duration", 0.0)), 3)
         speed = float(measured.get("output_tokens_per_second") or 0.0)
-        if speed > 0 and int(measured.get("output_tokens", 0)) >= 8:  # a few tokens say nothing about speed
+        # Only a reply whose writing was timed apart from its prompt (a streamed reply, or the
+        # engine's own timing), and long enough to mean something. A tool call that arrives in one
+        # piece is timed over the whole call, prompt included, and would read as a very slow model.
+        timed = float(measured.get("prompt_duration") or 0.0) > 0
+        if speed > 0 and timed and int(measured.get("output_tokens", 0)) >= MIN_SPEED_TOKENS:
             self._speeds.append(speed)
 
     def fitted(self, window: int, prompt: int, reply: int, cut: int, refused: bool) -> None:
@@ -64,10 +69,12 @@ class ContextMeter:
         turn["fitted_prompt_tokens"] = max(turn.get("fitted_prompt_tokens", 0), prompt)
         turn["reply_tokens"] = min(turn.get("reply_tokens", reply), reply) if reply else turn.get("reply_tokens", 0)
         if cut or refused:
-            turn["results_cut"] = turn.get("results_cut", 0) + cut
+            turn["results_cut"] = max(turn.get("results_cut", 0), cut)  # the same results are cut again on each call
             turn["refused"] = turn.get("refused", 0) + int(refused)
-            self.squeezed()
-        elif prompt + reply <= window * ROOMY_SHARE:
+            if not turn.get("squeezed"):  # once a turn: a cut result stays in the history and is cut again
+                turn["squeezed"] = True
+                self.squeezed()
+        elif prompt <= window * ROOMY_SHARE:  # the prompt alone: the reply's room is reserved, rarely used
             self._roomy += 1
             if self._roomy >= ROOMY_CALLS and self.pressure < 1.0:
                 self.pressure, self._roomy = min(1.0, self.pressure / SHRINK), 0
@@ -99,6 +106,7 @@ class ContextMeter:
     def turn(self) -> dict[str, Any] | None:
         """The turn's measurements, and a clean slate for the next one. None if nothing was measured."""
         measured, self._turn = self._turn, {}
+        measured.pop("squeezed", None)
         if not measured:
             return None
         return {**measured, "pressure": round(self.pressure, 3),

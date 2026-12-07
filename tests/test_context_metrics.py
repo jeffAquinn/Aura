@@ -43,6 +43,7 @@ def test_a_cut_request_is_counted_and_raises_the_pressure(settings):
     list(aura.stream("Now summarize it."))
     (entry,) = turns(aura)
     assert entry["results_cut"] == 1 and entry["pressure"] == 0.75 and "big note" not in str(entry)
+    assert "squeezed" not in entry
 
 
 def test_compaction_is_counted_with_the_summarys_size(settings):
@@ -58,20 +59,27 @@ def test_pressure_rises_at_once_and_eases_one_step_after_ten_roomy_calls():
     meter = ContextMeter()
     meter.fitted(window=10_000, prompt=9_000, reply=600, cut=1, refused=False)
     assert meter.pressure == 0.75
+    # Code review (2026-12-06): a cut result stays in the history and is cut again on each call of
+    # the turn; that is one sign of pressure, not three.
+    meter.fitted(window=10_000, prompt=9_000, reply=600, cut=1, refused=False)
     meter.fitted(window=10_000, prompt=9_500, reply=0, cut=0, refused=True)
+    assert meter.pressure == 0.75 and meter.turn()["results_cut"] == 1
+    meter.fitted(window=10_000, prompt=9_500, reply=0, cut=0, refused=True)  # the next turn
     assert meter.pressure == 0.75 * 0.75
     for _ in range(20):
         meter.squeezed()
     assert meter.pressure == LOWEST  # never earlier than half the usual point
+    # Roomy is judged on the prompt alone: on a small window the reply's reserved quarter would
+    # otherwise mean no call ever counted, and the pressure never eased (code review).
     for _ in range(ROOMY_CALLS - 1):
-        meter.fitted(window=10_000, prompt=4_000, reply=2_000, cut=0, refused=False)
+        meter.fitted(window=10_000, prompt=7_000, reply=2_500, cut=0, refused=False)
     assert meter.pressure == LOWEST
     meter.fitted(window=10_000, prompt=9_000, reply=900, cut=0, refused=False)  # a full call breaks the run
     for _ in range(ROOMY_CALLS):
-        meter.fitted(window=10_000, prompt=4_000, reply=2_000, cut=0, refused=False)
+        meter.fitted(window=10_000, prompt=7_000, reply=2_500, cut=0, refused=False)
     assert meter.pressure == LOWEST / 0.75  # one step, not all the way
     for _ in range(ROOMY_CALLS * 5):
-        meter.fitted(window=10_000, prompt=4_000, reply=2_000, cut=0, refused=False)
+        meter.fitted(window=10_000, prompt=7_000, reply=2_500, cut=0, refused=False)
     assert meter.pressure == 1.0  # and never past normal
 
 
@@ -79,16 +87,24 @@ def test_the_reply_cap_follows_the_models_measured_speed():
     meter = ContextMeter()
     assert meter.reply_cap(32_768, floor=8_192) == 32_768  # nothing measured: the window's share
     for speed in (20.0, 22.0, 18.0):
-        meter.call({"kind": "agent", "output_tokens": 200, "output_tokens_per_second": speed, "total_duration": 10.0})
+        meter.call({"kind": "agent", "output_tokens": 200, "output_tokens_per_second": speed, "total_duration": 10.0,
+                    "prompt_duration": 1.5})
     assert meter.tokens_per_second() == 20.0
     assert meter.reply_cap(32_768, floor=8_192) == 20 * REPLY_SECONDS  # ten minutes of writing, not 32,768 tokens
     assert meter.reply_cap(4_096, floor=1_024) == 4_096  # a small window's share is already less
     meter.call({"kind": "summary", "output_tokens": 500, "output_tokens_per_second": 900.0, "total_duration": 1.0})
-    meter.call({"kind": "agent", "output_tokens": 2, "output_tokens_per_second": 900.0, "total_duration": 0.1})
-    assert meter.tokens_per_second() == 20.0  # a summary, or a two-token reply, says nothing about speed
+    meter.call({"kind": "agent", "output_tokens": 2, "output_tokens_per_second": 900.0, "total_duration": 0.1,
+                "prompt_duration": 0.05})
+    # Code review: a tool call that arrives in one piece is timed over the whole call, prompt
+    # included (no prompt_duration of its own). It would read as a 2 tok/s model.
+    for _ in range(6):
+        meter.call({"kind": "agent", "output_tokens": 40, "output_tokens_per_second": 2.0, "total_duration": 20.0,
+                    "prompt_duration": 0.0})
+    assert meter.tokens_per_second() == 20.0  # none of those says anything about speed
     slow = ContextMeter()
     for _ in range(3):
-        slow.call({"kind": "agent", "output_tokens": 100, "output_tokens_per_second": 2.0, "total_duration": 50.0})
+        slow.call({"kind": "agent", "output_tokens": 100, "output_tokens_per_second": 2.0, "total_duration": 50.0,
+                   "prompt_duration": 4.0})
     assert slow.reply_cap(32_768, floor=8_192) == 8_192  # never under the floor a reply is promised
 
 
@@ -119,3 +135,15 @@ def test_a_changed_budget_is_recorded_with_both_sizes(settings, monkeypatch):
     aura._note_budget(8_192, "fallback", 32_768, "runtime")
     (entry,) = [e for e in aura.toolbox.audit.entries() if e["event"] == "context_budget_changed"]
     assert (entry["before"], entry["after"], entry["source"]) == (8_192, 32_768, "runtime")
+
+
+def test_a_turn_with_approval_cards_writes_one_entry(settings):
+    # Code review (2026-12-06): an entry was written each time the turn paused on a card.
+    from conftest import approving, tool_turn
+
+    aura, _ = make_aura(fitting(settings, context_tokens=32_000),
+                        tool_turn({"name": "web_search", "args": {"query": "london weather"}, "id": "w1"}),
+                        AIMessage("It is raining."), report_usage=True)
+    approving(aura, aura.stream("What's the weather in London?"))
+    (entry,) = turns(aura)
+    assert entry["calls"] == 2

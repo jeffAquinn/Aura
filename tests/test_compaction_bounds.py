@@ -133,3 +133,94 @@ def test_the_trigger_is_worked_out_from_the_room_and_the_reply_reserve(settings)
     legacy = UsageAwareSummarizationMiddleware(model=ChatOpenAI(model="m", api_key="k"), trigger=("tokens", 600),
                                                keep=("tokens", 300), budget=1000)
     assert legacy.thresholds(500) == (300, 150)
+
+
+# ── code review, 2026-12-06 ─────────────────────────────────────────────────────────────────────
+
+def bare(budget, **kw):
+    from langchain_openai import ChatOpenAI
+
+    return UsageAwareSummarizationMiddleware(model=ChatOpenAI(model="m", api_key="k"), trigger=("tokens", int(budget * 0.6)),
+                                             keep=("tokens", int(budget * 0.3)), budget=budget, **kw)
+
+
+def test_a_tool_group_larger_than_the_input_cap_is_still_folded_away(settings):
+    """Backing the cutoff up to before such a group left only the earlier summary in front of it,
+    and compaction then did nothing for good."""
+    from langchain_core.messages import ToolMessage
+
+    middleware = bare(2000)
+    summary = HumanMessage("Here is a summary: FACT 1.", additional_kwargs={"lc_source": "summarization"}, id="s")
+    group = [AIMessage("", tool_calls=[{"name": "read_file", "args": {}, "id": "c1"}], id="a"),
+             ToolMessage("line of the note\n" * 600, tool_call_id="c1", name="read_file", id="t")]  # about 2.5k tokens
+    messages = [summary, *group, HumanMessage("thanks", id="h"), AIMessage("ok", id="o")]
+    assert middleware._within(messages, 3, middleware.input_cap) == 3  # the group stays in the slice, whole
+    readable = middleware._bounded(messages[:3])
+    assert readable[0] is summary and len(readable) == 3  # the oldest is still read
+    assert len(readable[2].content) < len(group[1].content)  # the oversize result is what gets shortened
+    assert count_tokens_approximately(readable) <= middleware.input_cap * 1.1
+
+
+def test_nothing_is_trimmed_from_the_oldest_end(settings):
+    assert bare(16384).trim_tokens_to_summarize is None
+
+
+def test_a_model_with_its_own_reply_length_keeps_it_for_the_summary_call(settings):
+    """A thinking model's reasoning counts against the reply cap: at the summary's own small cap its
+    visible summary came back empty, every time."""
+    assert bare(131072, reply_floor=8192)._summary_model.kwargs["max_tokens"] == 8192
+    assert bare(131072)._summary_model.kwargs["max_tokens"] == SUMMARY_MAX_TOKENS
+
+
+def test_stop_during_a_summary_ends_the_turn_and_is_not_a_failed_summary(settings, monkeypatch):
+    import pytest
+
+    from aura.brain import TurnCancelled
+
+    middleware = bare(1000)
+
+    def stopped(self, messages):
+        raise TurnCancelled
+
+    monkeypatch.setattr("langchain.agents.middleware.summarization.SummarizationMiddleware._create_summary", stopped)
+    with pytest.raises(TurnCancelled):
+        middleware._create_summary([HumanMessage("x", id="1")])
+
+
+def test_a_failing_summarizer_is_not_asked_again_until_the_history_grows(settings, monkeypatch):
+    aura, _ = remembering(settings, 1000)
+    attempts = []
+
+    def broken(self, messages):
+        attempts.append(len(messages))
+        raise RuntimeError("no summary")
+
+    monkeypatch.setattr("langchain.agents.middleware.summarization.SummarizationMiddleware._create_summary", broken)
+    monkeypatch.setattr(UsageAwareSummarizationMiddleware, "_short_summary", broken)
+    for i in range(9):
+        aura.chat(f"turn {i} " + "detail " * 60)
+    first = len(attempts)
+    assert first >= 2  # the full prompt and the short one, once
+    aura.chat("ok")  # hardly any growth: no new attempt
+    assert len(attempts) == first
+    assert aura.meter.pressure == 1.0  # and a failed summary says nothing about the budget
+
+
+def test_the_trigger_is_in_the_same_units_as_the_history(settings):
+    margin = [1.0]
+    middleware = bare(65536, reply_reserve=lambda: 16384, fixed_prompt=lambda: 9000, margin=lambda: margin[0])
+    plain, _ = middleware.thresholds(56_536)
+    margin[0] = 1.5  # the server counts half as much again as the local estimate
+    assert middleware.thresholds(56_536)[0] == int(plain / 1.5)
+
+
+def test_the_fixed_prompt_is_the_largest_recently_sized_and_resets_with_the_model():
+    from aura.middleware import RequestFit
+
+    fit = RequestFit(window=lambda: None, reply_cap=lambda: 1, describe=lambda: "m")
+    assert fit.fixed_tokens is None
+    fit._fixed = [5_000, 12_000, 6_000]  # the schemas shown differ from call to call
+    assert fit.fixed_tokens == 12_000
+    fit.ratio = 1.6
+    fit.reset()
+    assert fit.fixed_tokens is None and fit.ratio == 1.15

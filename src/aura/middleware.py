@@ -609,7 +609,18 @@ class RequestFit(AgentMiddleware):
         self.audit, self.on_decision = audit, on_decision
         self.ratio = UNREPORTED_MARGIN
         self.decisions: list[FitDecision] = []
-        self.fixed_tokens: int | None = None  # the system prompt and tool schemas as last sized: what no summary shrinks
+        # The system prompt and tool schemas as recently sized: what no summary shrinks. The
+        # largest of the last few calls, because the schemas shown change from call to call and
+        # compaction decides before the next request exists.
+        self._fixed: list[int] = []
+
+    @property
+    def fixed_tokens(self) -> int | None:
+        return max(self._fixed) if self._fixed else None
+
+    def reset(self) -> None:
+        """Another model or tool set: what was measured for the last one no longer holds."""
+        self._fixed, self.ratio = [], UNREPORTED_MARGIN
 
     def reply_cap(self) -> int:
         """The reply the next request keeps room for."""
@@ -629,7 +640,7 @@ class RequestFit(AgentMiddleware):
         if window is None:
             return handler(request)
         raw = request_tokens(request.system_message, request.tools, request.messages)
-        self.fixed_tokens = math.ceil(request_tokens(request.system_message, request.tools, []) * self.ratio)
+        self._fixed = [*self._fixed, math.ceil(request_tokens(request.system_message, request.tools, []) * self.ratio)][-8:]
         messages, decision = fit_request(request.system_message, request.tools, request.messages,
                                          int(window), self._reply_cap(), self.ratio)
         self.decisions = [*self.decisions, decision][-self.KEPT:]

@@ -77,6 +77,7 @@ from aura.middleware import (
     RecursionCircuitBreaker,
     RecursionMiddleware,
     RequestFit,
+    fit_request,
     ToolStatusMiddleware,
     filesystem_call_limit,
     filesystem_evidence_limit,
@@ -179,7 +180,9 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
                  fixed_prompt: Callable[[], int | None] | None = None,
                  short_prompt: str = MEMORY_PROMPT_SHORT,
                  on_failure: Callable[[int], None] | None = None,
-                 pressure: Callable[[], float] | None = None, **kwargs: Any) -> None:
+                 pressure: Callable[[], float] | None = None,
+                 margin: Callable[[], float] | None = None,
+                 reply_floor: int | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.budget = budget
         self.on_compact = on_compact  # (room, fixed prompt, summary tokens): for model advice
@@ -189,13 +192,20 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         self.short_prompt = short_prompt
         self.on_failure = on_failure  # (tokens that stayed in context): no summary could be made
         self.pressure = pressure  # the share of the usual compaction point in use (context_meter, B9); None: all of it
+        self.margin = margin  # the request check's margin on the local count (its room is in those units)
+        self._failed_at: int | None = None  # the history's size when no summary could be made: wait for it to grow
         self._warned = False
         # The summarizer's own caps (C4, B5). Its reply cap goes with each call, merged with the
         # model's own request fields, so a summary can't run on to the turn's reply length.
         self.input_cap, self.output_cap = summary_caps(budget) if budget else (None, None)
         if budget:
-            self.trim_tokens_to_summarize = self.input_cap
-            self._summary_model = self.model.bind(**reply_settings(self.model, {}, self.output_cap)).with_retry(
+            # Nothing is trimmed: `_within` bounds what one pass folds away, and `_bounded` shortens
+            # an oversize tool result. Trimming drops the oldest messages, where the facts are.
+            self.trim_tokens_to_summarize = None
+            # A model with its own reply length set (a thinking model: its reasoning counts against
+            # the cap) keeps that for the summary call, or the visible summary comes back empty.
+            call_cap = max(self.output_cap, reply_floor or 0)
+            self._summary_model = self.model.bind(**reply_settings(self.model, {}, call_cap)).with_retry(
                 retry_if_exception_type=default_retry_on)
 
     def thresholds(self, room: int) -> tuple[int, int]:
@@ -208,7 +218,21 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         trigger = max(room // 3, room - int(self.reply_reserve()) - (self.output_cap or 0))
         if self.pressure is not None:  # requests were cut or refused lately: start earlier
             trigger = int(trigger * self.pressure())
+        if self.margin is not None:
+            # The room is in the request check's units (its estimate times its margin); the history
+            # is counted without the margin, so the trigger is brought back to that count.
+            trigger = int(trigger / max(1.0, self.margin()))
         return trigger, trigger // 2
+
+    def _bounded(self, messages: list[Any]) -> list[Any]:
+        """The messages as the summarizer reads them: when one tool-call group alone is over the
+        input cap, its largest tool results are shortened (as the request check does), so every
+        message, the oldest included, is still read."""
+        if not self.input_cap or self._partial_token_counter(messages) <= self.input_cap:
+            return messages
+        shortened, decision = fit_request(None, [], messages, window=self.input_cap + self.input_cap // 16,
+                                          reply_cap=0, ratio=1.0)
+        return messages if decision.refused else shortened
 
     def _short_summary(self, messages: list[Any]) -> str:
         """The fallback's call: a shorter instruction on the messages given."""
@@ -223,9 +247,11 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         the transcript once the summary exists; if storing fails, nothing is compacted either, so
         nothing the user saw is lost."""
         summary = ""
+        readable = self._bounded(messages_to_summarize)
         try:
-            summary = (self._short_summary(messages_to_summarize) if short
-                       else super()._create_summary(messages_to_summarize))
+            summary = self._short_summary(readable) if short else super()._create_summary(readable)
+        except TurnCancelled:  # the user pressed Stop: the turn ends, it isn't a failed summary
+            raise
         except Exception:  # whatever went wrong, the caller decides what happens next
             log.warning("the memory summary failed (%s prompt)", "short" if short else "full", exc_info=True)
         if not summary.strip() or summary in NO_SUMMARY:
@@ -292,8 +318,11 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
             return self._before_model(state, runtime)
         except SummaryFailed:
             # The history stays as it is. The request check still fits the call to the window (C2).
+            # The summarizer isn't asked again until the history has grown by a tenth: without
+            # that, every call of a tool loop would pay for the same failing attempts.
+            self._failed_at = self._partial_token_counter(state["messages"])
             if self.on_failure is not None:
-                self.on_failure(self._partial_token_counter(state["messages"]))
+                self.on_failure(self._failed_at)
             return None
 
     def _before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
@@ -306,6 +335,8 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         history = self._partial_token_counter(messages)
         trigger, keep = self.thresholds(room)
         if history < trigger:
+            return None
+        if self._failed_at is not None and history < self._failed_at * 1.1:
             return None
         if known is not None:
             last_summary = next((i for i in range(len(messages) - 1, -1, -1) if self._is_summary(messages[i])), -1)
@@ -337,6 +368,7 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
             if cutoff <= 0 or all(self._is_summary(m) for m in messages[:cutoff]):
                 raise
             summary = self._create_summary(messages[:cutoff], short=True)
+        self._failed_at = None
         measured = (room, self.budget - room) if known is not None else (None, None)
         return self._compacted({
             "messages": [
@@ -351,8 +383,8 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         splits no tool call from its result. A single message group larger than that stays whole."""
         while tokens and cutoff > 1 and self._partial_token_counter(messages[:cutoff]) > tokens:
             shorter = self._find_safe_cutoff_point(messages, cutoff - 1)
-            if shorter <= 0 or shorter >= cutoff:
-                break
+            if shorter <= 0 or shorter >= cutoff or all(self._is_summary(m) for m in messages[:shorter]):
+                break  # the group that follows is larger than the cap: it stays whole (see `_bounded`)
             cutoff = shorter
         return cutoff
 
@@ -948,6 +980,8 @@ class Aura:
                 reply_reserve=(lambda: self.request_fit.reply_cap()) if self.settings.fit_requests else None,
                 fixed_prompt=(lambda: self.request_fit.fixed_tokens) if self.settings.fit_requests else None,
                 on_failure=self._summary_failed,
+                margin=(lambda: self.request_fit.ratio) if self.settings.fit_requests else None,
+                reply_floor=ModelSettingsStore(self.settings).get(self.active_model).get("max_reply_tokens"),
                 on_compact=self._compacted,
                 pressure=lambda: self.meter.pressure,
                 on_cut=self._keep_for_transcript,
@@ -1109,6 +1143,7 @@ class Aura:
         if (self.fit.model, self.fit.budget) != (name, self._budget):
             if self.fit.model != name:
                 self.meter = ContextMeter()  # another model: its speed and pressure are its own
+                self.request_fit.reset()  # and so are its margin and the size of its fixed prompt
             self.fit = FitRecord(name, self._budget)
 
     def _advise(self, pending: Any) -> Iterator[Event]:
@@ -1755,7 +1790,6 @@ class Aura:
 
     def _summary_failed(self, history_tokens: int) -> None:
         """No memory summary could be made: recorded with sizes only (B8)."""
-        self.meter.squeezed()
         try:
             self.toolbox.audit.record("context_summary_failed", model=self.active_model.model,
                                       provider=self.active_model.provider, budget=self._budget, history_tokens=history_tokens)
@@ -2134,12 +2168,14 @@ class Aura:
         if performance is not None:
             yield from self._measured(performance)
         if cancel is not None and cancel.is_set():
+            self.meter.turn()  # a stopped turn leaves nothing for a later entry
             return
-        self._record_turn()
         if answering:  # the approved continuation ran to the end
             self.toolbox.state.settle_approval(answering, "done")
         prune_checkpoints(self._checkpointer, self.thread_id)
         interrupts = self._agent.get_state(self._config).interrupts
+        if not interrupts:  # a card pauses the turn: its entry is written when the turn ends
+            self._record_turn()
         if interrupts:
             self._pending = interrupts[0]
             for request in self._pending.value["action_requests"]:

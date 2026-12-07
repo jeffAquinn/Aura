@@ -91,16 +91,16 @@ When a conversation outgrows the budget, Aura replaces its oldest messages in th
 ## 4d. Compaction's own bounds (2026-12-06)
 
 - **When it runs.** With the request check on, the trigger is worked out, not a fixed 60% of the window: the history is compacted when it would crowd out the reply and the summary (`room - reply reserve - summary cap`, where the room is the window less Aura's fixed prompt as the request check last sized it), and never before a third of the room is used. It is then halved.
-- **What one summary call reads.** At most half the window. A longer stretch isn't trimmed, because trimming drops the oldest messages, which is where the earlier summary and its facts are. Instead, one pass folds away only as much as the cap allows, oldest first, and the rest goes at the next pass.
-- **What it writes.** At most 15% of the window and never more than 2,048 tokens, sent as that call's own reply cap.
-- **If the summary fails** (a model error, a timeout, an empty reply), it runs once more on a shorter prompt and the older half of that stretch. If that fails too, nothing is compacted, `context_summary_failed` is recorded with sizes only, and the request check still fits the call to the window.
+- **What one summary call reads.** At most half the window (a single tool-call group larger than that has its largest results shortened for the summarizer). A longer stretch isn't trimmed, because trimming drops the oldest messages, which is where the earlier summary and its facts are. Instead, one pass folds away only as much as the cap allows, oldest first, and the rest goes at the next pass.
+- **What it writes.** At most 15% of the window and never more than 2,048 tokens, sent as that call's own reply cap. A model with its own reply length set (a thinking model, whose reasoning counts against the cap) keeps that length for the summary call.
+- **If the summary fails** (a model error, a timeout, an empty reply), it runs once more on a shorter prompt and the older half of that stretch. If that fails too, nothing is compacted, `context_summary_failed` is recorded with sizes only, and the request check still fits the call to the window. The summarizer isn't asked again until the history has grown by a tenth. Stop during a summary ends the turn; it isn't a failed summary.
 - **Corrections.** The summary keeps a corrected fact with what it replaced, for example "the code is 7320 (corrected from 7319)", and carries that note forward.
 
 ## 4e. Measurements, pressure and reply time (2026-12-06)
 
 - **One entry per turn, `context_turn`,** holds what the turn cost in context: the window and where it came from, the number of model calls, the largest prompt, the reply cap, tool results cut, compactions and the summary's size, seconds spent on prompts and in total, and the model's measured speed. Sizes and times only: no entry holds a word of the conversation. `context_budget_changed` records a budget that moved, with both sizes.
-- **Pressure.** A request that had to be cut or refused, or a summary that failed, means the budget was too generous for what is being sent. Compaction starts earlier at once (three quarters of the usual point each time, never under half). It eases one step after ten calls in a row that left a quarter of the window free.
-- **Reply time.** With no reply length set, a reply may be a quarter of the window. Once the model's speed has been measured over three replies, it is also held to what the model writes in ten minutes, so a model that loops stops in bounded time on a large window. A new model starts unmeasured.
+- **Pressure.** A request that had to be cut or refused means the budget was too generous for what is being sent. Compaction starts earlier at once (three quarters of the usual point, once per turn, never under half). It eases one step after ten calls in a row whose prompt left a quarter of the window free.
+- **Reply time.** With no reply length set, a reply may be a quarter of the window. Once the model's speed has been measured over three streamed replies of 32 tokens or more, it is also held to what the model writes in ten minutes, so a model that loops stops in bounded time on a large window. A new model starts unmeasured.
 
 ## 5. Bonsai
 
