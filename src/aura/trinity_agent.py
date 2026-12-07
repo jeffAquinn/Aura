@@ -150,5 +150,6 @@ class TrinityAgent:
             + earlier
             + f"Our ChatView conversation so far (bounded):\n{ours[-MAX_HISTORY:] or '(none)'}\n\n"
             f"The user's new message:\n{text}\n\n"
-            "Reply as Trinity, concisely."
+            "Reply as Trinity, concisely. Do not introduce yourself or begin a reply with 'I'm Trinity'; "
+            "the ChatView already identifies you."
         )
