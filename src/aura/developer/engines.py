@@ -34,6 +34,12 @@ DECIDE_FOLDER, DECIDE_INSIDE, DECIDE_TOOL_DIR = "decide", "/aura-decide", "/opt/
 NOTES_FOLDER, NOTES_INSIDE = "notes", "/aura-notes"
 
 
+# The most of a final reply that is kept. It was 2,000 characters, which cut Trinity's handoff inside
+# its Check line and ended a reviewer's report before its last lines (fourth live run, 2026-12-07).
+# Callers bound what they store or show; this only stops a runaway reply.
+RESULT_CAP = 32_000
+
+
 @dataclass
 class EngineEvent:
     kind: str  # "status" (an action), "message" (the engine's own words), "result", "error",
@@ -155,7 +161,7 @@ class ClaudeCode(Engine):
             return out
         if e.get("type") == "result":
             ok = not e.get("is_error") and e.get("subtype") == "success"
-            return [EngineEvent("result", str(e.get("result") or e.get("subtype") or "")[:2000],
+            return [EngineEvent("result", str(e.get("result") or e.get("subtype") or "")[:RESULT_CAP],
                                 cost_usd=float(e.get("total_cost_usd") or 0.0), ok=ok)]  # fmt: skip
         return []
 

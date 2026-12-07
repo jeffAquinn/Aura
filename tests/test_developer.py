@@ -417,6 +417,14 @@ def test_claude_code_runs_on_the_users_plan_without_web_tools():
     [result] = ClaudeCode().parse(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                                               "total_cost_usd": 0.31, "result": "Done."}))
     assert result.cost_usd == 0.31 and result.ok
+    # Fourth live run, 2026-12-07: the reply was cut at 2,000 characters, which ended Trinity's handoff
+    # in the middle of its Check line, so no handoff card appeared. A handoff, a turn report and a
+    # reviewer's verdict arrive whole; the bound is there only against a runaway reply.
+    handoff = "Plan. " * 600 + "<<NEO HANDOFF>>\nCheck: true\n<<END NEO HANDOFF>>"
+    [long] = ClaudeCode().parse(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": handoff}))
+    assert long.text == handoff
+    [runaway] = ClaudeCode().parse(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "x" * 90_000}))
+    assert len(runaway.text) == 32_000
 
 
 def test_codex_runs_without_chatgpt_extras_and_parses_its_events():
