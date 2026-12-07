@@ -132,6 +132,7 @@ def _file(vault: Any, path: str, need_text: bool) -> tuple[str | None, str]:
 
 
 PYTHON_PASSED = "Exit code 0"  # how run_python's result starts when the code ran to the end
+PYTHON_RAN = ("Exit code", "Timed out")  # how it starts whenever the code ran at all
 
 
 def evaluate(check: Any, result: str, vault: Any, runs: Any = None) -> CheckResult:
@@ -152,9 +153,12 @@ def evaluate(check: Any, result: str, vault: Any, runs: Any = None) -> CheckResu
             if ran is None:
                 return CheckResult(UNPROVEN, "not run: a Python check needs the user's OK. Call run_python with "
                                              "exactly the check's code (its card asks them), then finish the step")
-            if str(ran).lstrip().startswith(PYTHON_PASSED):
+            ran = str(ran).lstrip()
+            if ran.startswith(PYTHON_PASSED):
                 return CheckResult(PASSED)
-            return CheckResult(FAILED, "the check's code didn't pass: " + _clip(" ".join(str(ran).split()), 200))
+            if not ran.startswith(PYTHON_RAN):  # e.g. the sandbox is unavailable: the code never ran
+                return CheckResult(UNPROVEN, "the check's code didn't run: " + _clip(" ".join(ran.split()), 200))
+            return CheckResult(FAILED, "the check's code didn't pass: " + _clip(" ".join(ran.split()), 200))
         if kind == "tool_ok":
             head = result.lstrip()[:60]
             if not head or NOT_OK.match(head):

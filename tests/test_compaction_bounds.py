@@ -224,3 +224,28 @@ def test_the_fixed_prompt_is_the_largest_recently_sized_and_resets_with_the_mode
     fit.ratio = 1.6
     fit.reset()
     assert fit.fixed_tokens is None and fit.ratio == 1.15
+
+
+def test_a_failed_summary_in_one_conversation_doesnt_hold_back_a_smaller_one():
+    middleware = bare(1000)
+    middleware._failed_at = 40_000  # another, longer conversation
+    state = {"messages": [HumanMessage("x " * 900, id="1"), AIMessage("ok", id="2"), HumanMessage("y " * 900, id="3"),
+                          AIMessage("ok", id="4")]}
+    import contextlib
+
+    from aura.brain import SummaryFailed
+
+    with contextlib.suppress(SummaryFailed):  # the stand-in model can't be reached: a summary was tried, which is the point
+        middleware._before_model(state, None)
+    assert middleware._failed_at is None
+
+
+def test_the_summary_calls_cap_leaves_room_for_what_it_reads():
+    assert bare(16384, reply_floor=32768)._summary_model.kwargs["max_tokens"] == 16384 // 4
+    assert bare(131072, reply_floor=8192)._summary_model.kwargs["max_tokens"] == 8192
+
+
+def test_stop_is_never_retried_by_the_summary_call():
+    from aura.brain import TurnCancelled, _retry_summary
+
+    assert _retry_summary(TurnCancelled()) is False and _retry_summary(TimeoutError()) is True

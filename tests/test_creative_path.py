@@ -669,3 +669,86 @@ def test_gap_from_the_planner_reaches_the_plan_card(settings, monkeypatch):
     events = list(aura.stream("Read notes.txt and todo.md from my vault, then summarize both."))
     card = next(event for event in events if isinstance(event, ApprovalNeeded))
     assert "chart_maker: draw the tide chart" in card.actions[0].description
+
+
+# ── code review, 2026-12-06 (T4 and T11) ────────────────────────────────────────────────────────
+
+def test_review_a_deny_on_the_card_a_retry_raised_is_an_answer(settings):
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    aura, _ = make_aura(settings, tool_turn(call("make_plan", goal="Write a note on tides", steps=[WRITE], criteria=MOON)),
+                        write("Tides follow the moon."), finish(),
+                        write("Tides follow the moon. Sources: none.", overwrite=True), AIMessage("Stopped."))
+    list(aura.stream("Make a plan for a note on tides."))
+    list(aura.resume([True]))  # the plan card
+    list(aura.resume([True]))  # the first write: it fails its check, and the model retries
+    list(aura.resume([False]))  # Deny on the retry's card
+    plan = the_plan(aura)
+    assert plan.steps["s1"].denied and plan.state == "escalated" and "you denied write_file" in plan.escalated
+
+
+def test_review_one_new_step_at_most_takes_over_a_failed_steps_attempts():
+    from aura.plans import Ruling, make
+
+    tools = {"write_file"}
+    spec = {"does": "a", "tool": "write_file", "done_when": "x"}
+    plan = make("g", [spec], tools, criteria=[{"kind": "file_exists", "path": "a.md"}])
+    plan.start("s1"); plan.finish("s1", "failed", "no room")
+    plan.retry("s1", Ruling("s1", "w", "y", "c"))
+    plan.start("s1"); plan.finish("s1", "failed", "no file")
+    plan.replan(make("g", [dict(spec, does="one"), dict(spec, does="two"), dict(spec, does="three")], tools),
+                Ruling("re-plan", "w", "y", "c"))
+    assert [s.attempts for s in plan.steps.values()] == [2, 0, 0]  # three writes of three files aren't three repeats
+
+
+def test_review_a_python_check_that_failed_cant_be_waved_through_and_an_unavailable_sandbox_isnt_a_failure(settings, monkeypatch):
+    from aura.path_checks import evaluate
+    from aura.tools.sandbox import RunResult, Sandbox
+
+    code = PY_CHECK["code"]
+    assert evaluate(PY_CHECK, "", None, {code: "The code sandbox is unavailable: Docker isn't running"}).status == "unproven"
+
+    monkeypatch.setattr(Sandbox, "run", lambda self, c, **k: RunResult("", "AssertionError", 1, False, 0.1, "c"))
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    steps = [{"does": "Find", "tool": "search_vault", "done_when": "listed", "check": PY_CHECK}]
+    aura, _ = make_aura(settings, tool_turn(call("make_plan", goal="g", steps=steps, criteria=MOON)),
+                        tool_turn(call("search_vault", query="moon")), tool_turn(call("run_python", code=code)),
+                        tool_turn(call("finish_step", step="s1", outcome="done", summary="found")),
+                        tool_turn(call("search_vault", query="tide")),
+                        tool_turn(call("finish_step", step="s1", outcome="done", summary="again", ruling="w — y — c")),
+                        AIMessage("Done."))
+    list(aura.stream("Make a plan."))
+    events = list(aura.resume([True]))
+    while events and getattr(events[-1], "actions", None):
+        events = list(aura.resume([True]))
+    step = the_plan(aura).steps["s1"]
+    assert step.status == "failed"  # not done: its only proof failed and wasn't run again
+    assert "Python check failed before" in results(aura, "finish_step")[-1]
+    assert "then run_python with exactly the step's check code" in results(aura, "finish_step")[0]
+
+
+def test_review_a_python_criterion_that_passed_stays_passed_until_its_code_fails():
+    from aura.path_checks import PASSED
+    from aura.plans import make
+    from aura.tools.plans import _unproved_python, goal_results, progress
+
+    criterion = {"kind": "python", "code": "assert 1 + 1 == 2"}
+    plan = make("g", [{"does": "a", "tool": "think", "done_when": "x"}, {"does": "b", "tool": "think", "done_when": "y", "after": [1]}],
+                {"run_python"}, criteria=[criterion])
+    assert _unproved_python(plan) == [criterion["code"]] and "A goal criterion needs proof" in progress(plan)
+    first = goal_results(plan, None, {criterion["code"]: "Exit code 0 (0.1s)."})
+    assert first[0].status == PASSED
+    plan.criteria_results = [{"status": first[0].status, "why": ""}]
+    assert goal_results(plan, None, {})[0].status == PASSED  # the next step, or a review's Continue: still proved
+    assert goal_results(plan, None, {criterion["code"]: "Exit code 1 (0.1s)."})[0].status == "failed"
+    assert _unproved_python(plan) == []
+
+
+def test_review_a_failed_think_step_isnt_told_to_call_a_tool_named_think():
+    from aura.plans import make
+    from aura.tools.plans import progress
+
+    plan = make("g", [{"does": "Draft", "tool": "think", "done_when": "x", "check": {"kind": "file_exists", "path": "a.md"}}], set(),
+                criteria=[{"kind": "file_exists", "path": "a.md"}])
+    plan.start("s1"); plan.finish("s1", "failed", "a.md isn't there")
+    text = progress(plan)
+    assert "work it out again" in text and "call think" not in text

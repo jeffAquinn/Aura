@@ -183,10 +183,33 @@ def python_runs(plan: Plan, messages: list[BaseMessage]) -> dict[str, str]:
             and m.tool_call_id in code}
 
 
+def goal_results(plan: Plan, vault: Any, runs: dict[str, str]) -> list[path_checks.CheckResult]:
+    """The goal's criteria, checked now. A `python` criterion is proved by a run of its code, and a
+    run only counts until the plan's next change; so one that passed stays passed until a later run
+    of its code says otherwise, instead of falling back to unproven at the next step."""
+    results = [path_checks.evaluate(c, "", vault, runs) for c in plan.criteria]
+    for i, (check, result) in enumerate(zip(plan.criteria, results, strict=False)):
+        before = plan.criteria_results[i] if i < len(plan.criteria_results) else {}
+        if (check.get("kind") == "python" and result.status == path_checks.UNPROVEN
+                and before.get("status") == path_checks.PASSED and check.get("code") not in runs):
+            results[i] = path_checks.CheckResult(path_checks.PASSED)
+    return results
+
+
+def _unproved_python(plan: Plan) -> list[str]:
+    """The code of each `python` goal criterion that hasn't passed yet."""
+    results = plan.criteria_results + [{}] * (len(plan.criteria) - len(plan.criteria_results))
+    return [str(c.get("code", "")) for c, r in zip(plan.criteria, results, strict=False)
+            if c.get("kind") == "python" and r.get("status") != path_checks.PASSED]
+
+
 def _needs_python(plan: Plan) -> bool:
     """Is a `python` check still to be proved? Then run_python stays in view while the plan runs."""
-    return (any(s.status in OPEN and s.check.get("kind") == "python" for s in plan.steps.values())
-            or (not plan.ended and any(c.get("kind") == "python" for c in plan.criteria)))
+    def live(s: Step) -> bool:
+        return s.status in OPEN or (s.status == FAILED and plan.verdict(s)[0] == RETRY)
+
+    return (any(live(s) and s.check.get("kind") == "python" for s in plan.steps.values())
+            or (not plan.ended and bool(_unproved_python(plan))))
 
 
 def _ruling(step: str, text: str) -> Ruling:
@@ -228,8 +251,10 @@ def progress(plan: Plan) -> str:
         if (failed := plan.failed_step()) is not None:  # self-correction (T4): no need to ask the user
             move, _ = plan.verdict(failed)
             if move == RETRY:
-                lines.append(f"Step {failed.id} failed. Retry it now, without asking the user: call {failed.tool} again "
-                             f"with a changed approach, then finish_step(step=\"{failed.id}\", ruling=\"what changed — "
+                again = "work it out again" if failed.tool == THINK else f"call {failed.tool} again"
+                proof = (f", then {PYTHON_TOOL} with exactly the step's check code" if failed.check.get("kind") == "python" else "")
+                lines.append(f"Step {failed.id} failed. Retry it now, without asking the user: {again} "
+                             f"with a changed approach{proof}, then finish_step(step=\"{failed.id}\", ruling=\"what changed — "
                              "why — what it costs if wrong\").")
             elif move == REPLAN:
                 left = MAX_REPLANS - plan.replans
@@ -237,6 +262,9 @@ def progress(plan: Plan) -> str:
                              "replan(steps=[...], ruling=\"what changed — why — what it costs if wrong\") with new steps "
                              "from the current state to the same goal. Finished steps and the goal's criteria stay; "
                              f"keep every review step not yet given. {left} re-plan(s) left.")
+        for code in _unproved_python(plan):  # T11: a goal criterion only its own run can prove
+            lines.append(f"A goal criterion needs proof: before the last step is finished, call {PYTHON_TOOL} with "
+                         f"exactly this code: {_clip(code, 300)}")
         if plan.open_gaps:  # T7: the user's choice, on the plan's card
             lines.append("Not covered by any tool, waiting for the user's choice on the plan's card: "
                          + "; ".join(f"{g['name']} ({g['why']})" for g in plan.open_gaps)
@@ -362,6 +390,10 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
                 p.retry(step, _ruling(step, ruling))
             if s.status == "pending":
                 p.start(step)
+            if (finished and s.failures and s.check.get("kind") == "python" and result is not None
+                    and result.status == path_checks.UNPROVEN):
+                raise PlanError([(f"step {step}'s Python check failed before: call {PYTHON_TOOL} with exactly the "
+                                  "check's code after the retry, then finish_step again")])
             proof = proof_in(p)
             if proof != proved or (goal is not None and p.criteria_results != plan.criteria_results):
                 raise PlanError([f"plan {plan.id} changed while step {step}'s check ran: call finish_step again"])
@@ -376,7 +408,7 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             result = (path_checks.evaluate(target.check, _result(messages, proved) if proved else "", vault, ran)
                       if finished and (proved or not target.uses_tool) else None)
             # T10: after a step that passed its own check, the goal's criteria are checked again.
-            goal = ([path_checks.evaluate(c, "", vault, ran) for c in plan.criteria]
+            goal = (goal_results(plan, vault, ran)
                     if plan.criteria and result is not None and result.status != path_checks.FAILED else None)
             saved = store.change(plan.id, apply)
         except PlanError as e:
@@ -517,6 +549,9 @@ def step_for(plan: Plan, tool_name: str) -> Step | None:
     for s in plan.steps.values():
         if s.tool == tool_name and s.status in (RUNNING, WAITING):
             return s
+    for s in plan.steps.values():  # T4: the call that retries a failed step
+        if s.tool == tool_name and s.status == FAILED and plan.verdict(s)[0] == RETRY:
+            return s
     return next((s for s in plan.ready() if s.tool == tool_name), None)
 
 
@@ -622,12 +657,15 @@ class PlanSteps:
         Continue (Allow) ends the review step done, and Stop (Deny) stops the whole plan."""
         review = tool_name == REVIEW_TOOL
         running = self._running() if review and allowed else None
-        goal = ([path_checks.evaluate(c, "", self.vault) for c in running.criteria]
+        goal = (goal_results(running, self.vault, {})
                 if running is not None and running.criteria and self.vault is not None else None)
 
         def change(p: Plan, s: Step) -> None:
             if review and not allowed:  # Stop wins, whatever else the card held or answered first
                 p.stop()
+                return
+            if s.status == FAILED and not allowed:  # Deny on the card a retry raised: an answer too (T4)
+                p.deny(s.id, f"You denied {tool_name} on its card.")
                 return
             if s.status != WAITING:
                 return

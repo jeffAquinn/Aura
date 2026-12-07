@@ -153,6 +153,11 @@ def summary_caps(budget: int) -> tuple[int, int]:
     return budget // SUMMARY_INPUT_SHARE, max(1, min(int(budget * SUMMARY_OUTPUT_SHARE), SUMMARY_MAX_TOKENS))
 
 
+def _retry_summary(error: BaseException) -> bool:
+    """LangChain's own rule for retrying a summary call, except that Stop is never retried."""
+    return not isinstance(error, TurnCancelled) and default_retry_on(error)
+
+
 class SummaryFailed(RuntimeError):
     """No summary could be made: nothing is compacted, and the request check (C2) guards the call."""
 
@@ -204,9 +209,10 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
             self.trim_tokens_to_summarize = None
             # A model with its own reply length set (a thinking model: its reasoning counts against
             # the cap) keeps that for the summary call, or the visible summary comes back empty.
-            call_cap = max(self.output_cap, reply_floor or 0)
+            # Never so much that what the call reads (half the window) and its prompt no longer fit.
+            call_cap = min(max(self.output_cap, reply_floor or 0), max(self.output_cap, budget // 4))
             self._summary_model = self.model.bind(**reply_settings(self.model, {}, call_cap)).with_retry(
-                retry_if_exception_type=default_retry_on)
+                retry_if_exception_type=_retry_summary)
 
     def thresholds(self, room: int) -> tuple[int, int]:
         """(compact when the history reaches this, down to this), in tokens, for the room the fixed
@@ -336,14 +342,17 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         trigger, keep = self.thresholds(room)
         if history < trigger:
             return None
-        if self._failed_at is not None and history < self._failed_at * 1.1:
-            return None
+        if self._failed_at is not None:
+            if self._failed_at <= history < self._failed_at * 1.1:
+                return None
+            self._failed_at = None  # it grew, or this is another (smaller) conversation: try again
         if known is not None:
             last_summary = next((i for i in range(len(messages) - 1, -1, -1) if self._is_summary(messages[i])), -1)
             fresh = self._partial_token_counter(messages[last_summary + 1:])
             # Only once enough is new since the last summary (it stays in the history, so a large
             # one must not re-fire at once), unless the history is close to overflowing anyway.
-            if fresh < trigger - keep and history < room * self.FULL:
+            full = room * self.FULL / (max(1.0, self.margin()) if self.margin is not None else 1.0)
+            if fresh < trigger - keep and history < full:
                 return None
         cutoff = next((cut for index in range(1, len(messages))
                        if self._partial_token_counter(messages[index:]) <= keep

@@ -322,8 +322,11 @@ class Plan:
     def deny(self, step_id: str, summary: str) -> Step:
         """The user pressed Deny on the step's tool card. A Deny is an answer: the step fails and is
         never retried or re-planned around; the path stops and asks (T4)."""
-        step = self._expect(step_id, RUNNING, WAITING)
+        step = self._expect(step_id, RUNNING, WAITING, FAILED)
         step.denied = True
+        if step.status == FAILED:  # denied on the card its retry raised: no further attempt
+            self.escalate(self.verdict(step)[1])
+            return step
         return self.finish(step_id, "failed", summary)
 
     def escalate(self, why: str) -> list[str]:
@@ -387,9 +390,12 @@ class Plan:
         first = max((int(i[1:]) for i in self.steps if i[1:].isdigit()), default=0) + 1
         names = {old: f"s{first + n}" for n, old in enumerate(new.steps)}
         added: dict[str, Step] = {}
+        repeated: set[str] = set()  # a failed step is repeated by one new step at most: the first like it
         for old, step in new.steps.items():
-            before = next((d for d in dropped if d.status in (FAILED, SKIPPED) and (d.tool, d.check) == (step.tool, step.check)
-                           and d.attempts), None)
+            before = next((d for d in dropped if d.status == FAILED and d.id not in repeated
+                           and (d.tool, d.check) == (step.tool, step.check)), None)
+            if before is not None:
+                repeated.add(before.id)
             added[names[old]] = Step(id=names[old], does=step.does, tool=step.tool, done_when=step.done_when,
                                      after=tuple(names[a] for a in step.after), check=step.check,
                                      attempts=before.attempts if before else 0,
