@@ -81,6 +81,8 @@ evidence that allowed each move. Only the moves the contract permits are accepte
   - A timeout or a Stop moves nothing.
 - **No check.** A handoff without `Check:` opens a ticket whose check is recorded as `missing`.
   That ticket can't complete Verify.
+- **A check over several lines.** The check is everything from `Check:` to the next field, without a
+  code fence or backticks, and it is never cut. The Forward card shows the whole command that will run.
 - **A check that already passes.** The ticket is blocked and Neo doesn't start. Forwarding a revised
   handoff cancels the blocked ticket and opens a new one.
 - **One ticket at a time.** The first ticket not yet passed or cancelled holds the queue, even while

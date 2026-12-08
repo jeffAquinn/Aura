@@ -951,6 +951,16 @@ struct NeoHandoffCheckTests {
         #expect(NeoHandoff.check(from: "Goal: x\nCheck: first\nCheck: second") == "first")
     }
 
+    /// Second live run at The ONE (2026-12-07): a check over several lines was cut to its first.
+    /// The card shows the whole command, read as `hol_agent.handoff_fields` reads it.
+    @Test func aCheckOverSeveralLinesIsShownWhole() {
+        let command = "python3 -c 'import os\nfor d in (\"Aura\",):\n    assert os.path.isdir(d)' && true"
+        #expect(NeoHandoff.check(from: "Goal: x\nCheck: \(command)\nCrew: agent-smith") == command)
+        #expect(NeoHandoff.check(from: "Goal: x\nCheck:\n```sh\n\(command)\n```\nCrew: agent-smith") == command)
+        #expect(NeoHandoff.check(from: "Check: first\n  second line\nScope: a.txt\nCheck: later") == "first\n  second line")
+        #expect(NeoHandoff.check(from: "Check: `one line`\n") == "one line")
+    }
+
     @Test func aHandoffWithoutACheckHasNone() {
         #expect(NeoHandoff.check(from: "Goal: x\nAcceptance: it works") == nil)
         #expect(NeoHandoff.check(from: "Goal: x\nCheck: ``") == nil)

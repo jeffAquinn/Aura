@@ -139,6 +139,35 @@ WAITING_LINE = "waiting for your HOL review."
 TIMINGS = re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds|m|min)\b")  # a run's duration is not its reason
 EDIT_STAGES = frozenset(stage.key for stage in WORKFLOW_STAGES if stage.edits)  # Check first, Implement (W5)
 HANDOFF_FIELDS = frozenset({"goal", "scope", "non-goals", "acceptance", "check", "crew"})  # Trinity's handoff lines
+
+
+def handoff_fields(handoff: str) -> dict[str, str]:
+    """The fields of Trinity's handoff, the first of each. Every field is its own line, except the
+    check: it runs from `Check:` to the next field, so a command written over several lines, or in a
+    code fence under the field, is read whole and never cut (second live run at The ONE, 2026-12-07:
+    only the first line ran, a command with an open quote). `NeoHandoff.check` in the app reads it
+    the same way, so the Forward card shows the command that will run."""
+    fields: dict[str, str] = {}
+    check: list[str] | None = None  # the check's lines while it is being read
+    for raw in handoff.splitlines():
+        key, sep, value = raw.strip().partition(":")
+        name = key.strip().lower()
+        if sep and name in HANDOFF_FIELDS:
+            check = None
+            if name not in fields:
+                fields[name] = value.strip()
+                if name == "check":
+                    check = [value.strip()]
+        elif check is not None:
+            check.append(raw.rstrip())
+            fields["check"] = "\n".join(check)
+    if "check" in fields:
+        text = fields["check"].strip()
+        if text.startswith("```"):  # a fenced block: its fence lines aren't the command
+            lines = text.splitlines()[1:]
+            text = "\n".join(lines[:-1] if lines and lines[-1].strip() == "```" else lines)
+        fields["check"] = text.strip().strip("`").strip()  # Trinity may write it as inline code
+    return fields
 # A handoff block in Trinity's ChatView conversation (unfinished blocks too, to the end of her reply).
 HANDOFF_BLOCK = re.compile(re.escape(NEO_HANDOFF_START) + r".*?(?:" + re.escape(NEO_HANDOFF_END) + r"|\Z)", re.DOTALL)
 SESSIONS_FOLDER = "hol-sessions"  # under Aura's data folder; one folder per Neo session
@@ -1066,15 +1095,11 @@ class HolAgent:
         """The user forwarded Trinity's handoff (W4b): its Goal, Scope and Check: lines open a ticket."""
         if session.ledger is None:
             return []
-        fields: dict[str, str] = {}
-        for raw in handoff.splitlines():
-            key, sep, value = raw.strip().partition(":")
-            if sep and key.strip().lower() in HANDOFF_FIELDS and key.strip().lower() not in fields:
-                fields[key.strip().lower()] = value.strip()
+        fields = handoff_fields(handoff)
         title = fields.get("goal") or "Trinity's handoff"
         scope = [part.strip() for part in fields.get("scope", "").split(",") if part.strip()]
         try:
-            check = fields.get("check", "").strip().strip("`").strip()  # Trinity may write it as code
+            check = fields.get("check", "")
             if session.ledger.stage in ("learn", "closed"):  # W8b: shipped; new work is the next workflow
                 self._next_workflow(session)
             ticket = session.ledger.accept_handoff(title, check, scope, spec=handoff)

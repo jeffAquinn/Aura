@@ -28,6 +28,7 @@ from aura.masking import PATTERNS_ONLY, Masker
 from aura.neo_agents import REVIEW_CHAIN, STAGE_BY_KEY, USER
 
 MAX_OUTPUT = 4_000  # characters of a command's output kept as evidence
+MAX_CHECK = 4_000  # a handoff's own limit (NeoHandoff.maximum): a check is never cut, which would change the command
 CHECK_STATUSES = frozenset({"passed", "failed", "timed_out", "interrupted", "missing"})
 VERDICTS = frozenset({"PASS", "BLOCK"})
 CHECK_ACTOR = "Aura"  # only the server records checks: it ran them itself
@@ -234,7 +235,7 @@ class WorkflowLedger:
                 raise WorkflowError("A ticket needs a title.")
             # A ticket may open without an agreed check (a handoff with no Check: line). Its check is
             # then recorded as "missing", and Verify can never complete (A1).
-            ticket = Ticket(f"T-{uuid.uuid4().hex[:6]}", title.strip()[:200], check.strip()[:1_000], list(scope or []),
+            ticket = Ticket(f"T-{uuid.uuid4().hex[:6]}", title.strip()[:200], check.strip()[:MAX_CHECK], list(scope or []),
                             spec=spec.strip()[:8_000])
             self.tickets[ticket.id] = ticket
             move = Move(ticket.id, "", "check_first", "ticket planned", "Trinity", at=_now())

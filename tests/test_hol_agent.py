@@ -721,6 +721,42 @@ def test_forwarding_a_handoff_with_a_check_opens_the_ticket_and_runs_it(settings
     agent.stop("terminal")
 
 
+MULTI_LINE_CHECK = ("python3 -I -c 'import os\nbad = 0\nfor d in (\"Aura\",):\n    bad += not os.path.isdir(d)\n"
+                    "raise SystemExit(bad)' && python3 -I Aura/tests/check.py")
+
+
+@pytest.mark.parametrize("written", [
+    "Check: " + MULTI_LINE_CHECK + "\n",                       # as Trinity wrote it in the live run
+    "Check:\n```sh\n" + MULTI_LINE_CHECK + "\n```\n",          # under the field, in a code fence
+    "Check: `" + MULTI_LINE_CHECK + "`\n",                     # as inline code
+])
+def test_a_check_written_over_several_lines_is_run_whole(settings, written):
+    """Second live run at The ONE (2026-12-07): the server took only the first line of Trinity's
+    check, a command with an open quote that could never pass. The check is everything from Check:
+    to the next field, and that whole command is what runs."""
+    agent, developer = _forwarding(settings, ["failed", "passed"])
+    session = agent.sessions["terminal"]
+
+    agent.send("terminal", _handoff(written))
+
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.check == MULTI_LINE_CHECK
+    assert [command for _, command in developer.container.checks] == [MULTI_LINE_CHECK] * 2
+    assert ticket.scope == ["Aura/answer.txt", "Aura/tests"]  # the fields around it are read as before
+    agent.stop("terminal")
+
+
+def test_the_fields_of_a_handoff_end_where_the_next_field_begins():
+    from aura.hol_agent import handoff_fields
+
+    fields = handoff_fields("Goal: say hello\nCheck: first\n  second line\nCrew: agent-smith\nCheck: later\nnote: x")
+    assert fields["check"] == "first\n  second line" and fields["crew"] == "agent-smith"
+    assert handoff_fields("Goal: x\nAcceptance: it works\nand more")["goal"] == "x"  # other fields: one line, as before
+    assert "check" not in handoff_fields("Checklist: not a check") and handoff_fields("Check: ``")["check"] == ""
+    long = "x" * 3_500
+    assert handoff_fields(f"Check: {long}")["check"] == long  # never cut: a cut command is a different command
+
+
 def test_a_handoff_without_a_check_opens_a_ticket_that_cannot_complete_verify(settings):
     agent, developer = _forwarding(settings, [])
     session = agent.sessions["terminal"]

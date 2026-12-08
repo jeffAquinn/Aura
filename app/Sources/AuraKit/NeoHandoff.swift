@@ -16,19 +16,37 @@ public enum NeoHandoff {
         return String(body.prefix(maximum))
     }
 
-    /// The handoff's `Check:` command, exactly as Aura's server will run it (W4): the first
-    /// `Check:` line, trimmed, without code backticks. Nil when there is none. Parsed the same way
-    /// as `hol_agent._open_handoff_ticket`, so the Forward card shows the command that will run.
+    static let fields: Set<String> = ["goal", "scope", "non-goals", "acceptance", "check", "crew"]
+
+    /// The handoff's `Check:` command, exactly as Aura's server will run it (W4): everything from
+    /// the first `Check:` to the next field, without a code fence or code backticks. Nil when there
+    /// is none. Read the same way as `hol_agent.handoff_fields`, so the Forward card shows the
+    /// command that will run. A check over several lines used to be cut to its first (2026-12-07).
     public static func check(from handoff: String) -> String? {
-        for line in handoff.split(separator: "\n", omittingEmptySubsequences: false) {
-            let parts = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.count == 2,
-                  parts[0].trimmingCharacters(in: .whitespaces).lowercased() == "check" else { continue }
-            let command = parts[1].trimmingCharacters(in: .whitespaces)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "`"))
-                .trimmingCharacters(in: .whitespaces)
-            return command.isEmpty ? nil : command
+        var lines: [String]?
+        for raw in handoff.components(separatedBy: .newlines) {
+            let parts = raw.trimmingCharacters(in: .whitespaces).split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            if parts.count == 2, fields.contains(parts[0].trimmingCharacters(in: .whitespaces).lowercased()) {
+                if lines != nil { break }  // the next field ends the check; a second Check: is not read
+                if parts[0].trimmingCharacters(in: .whitespaces).lowercased() == "check" {
+                    lines = [parts[1].trimmingCharacters(in: .whitespaces)]
+                }
+            } else if lines != nil {
+                var line = raw
+                while let last = line.last, last == " " || last == "\t" { line.removeLast() }
+                lines?.append(line)
+            }
         }
-        return nil
+        guard let lines else { return nil }
+        var text = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("```") {  // a fenced block: its fence lines aren't the command
+            var body = Array(text.components(separatedBy: "\n").dropFirst())
+            if body.last?.trimmingCharacters(in: .whitespaces) == "```" { body.removeLast() }
+            text = body.joined(separator: "\n")
+        }
+        let command = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "`"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return command.isEmpty ? nil : command
     }
 }
