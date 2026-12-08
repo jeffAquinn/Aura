@@ -175,19 +175,23 @@ public struct HOLStart: Encodable, Sendable {
     public let belief: String?
     /// Choice 1's confirmed blueprint: only its skills are installed (hol-blueprint-design.md).
     public let blueprint: NeoBlueprint?
+    /// Trinity's adviser for Neo's consults (P11): the model picked in ChatView, as the Launch card named
+    /// it. The server fixes it for the session; nil: Neo gets no consult tool.
+    public let adviser: ModelChoice?
     /// The validated client-side projection. It is intentionally not added to the server payload
     /// until the server has a corresponding versioned contract.
     public let neoLaunch: NeoSessionLaunch?
 
     public init(snapshot: String, model: ModelChoice, effort: String?, launch: NeoSessionLaunch? = nil,
-                belief: String? = nil, blueprint: NeoBlueprint? = nil) {
+                belief: String? = nil, blueprint: NeoBlueprint? = nil, adviser: ModelChoice? = nil) {
         self.snapshot = snapshot; self.model = model; self.effort = effort
         self.engine = launch?.engine; self.neoLaunch = launch
         self.belief = launch == nil ? nil : belief  // only a Neo session has a level
         self.blueprint = launch == nil ? nil : blueprint  // and a blueprint
+        self.adviser = launch == nil ? nil : adviser  // and an adviser
     }
 
-    private enum CodingKeys: String, CodingKey { case snapshot, model, effort, engine, belief, blueprint }
+    private enum CodingKeys: String, CodingKey { case snapshot, model, effort, engine, belief, blueprint, adviser }
 
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -197,6 +201,7 @@ public struct HOLStart: Encodable, Sendable {
         try values.encodeIfPresent(engine, forKey: .engine)
         try values.encodeIfPresent(belief, forKey: .belief)
         try values.encodeIfPresent(blueprint.map(HOLBlueprintBody.init), forKey: .blueprint)
+        try values.encodeIfPresent(adviser, forKey: .adviser)
     }
 }
 
@@ -988,6 +993,9 @@ public final class HOLStore {
     /// mirror and never authorizes work.
     @ObservationIgnored public var onOutput: ([String]) -> Void = { _ in }
     @ObservationIgnored public var onSessionStateChange: (Bool) -> Void = { _ in }
+    /// The model picked in ChatView, which answers Neo's consults as Trinity's adviser for this session
+    /// (P11). The Launch card names it and its vendor, and the same choice is sent with the launch.
+    @ObservationIgnored public var adviserModel: () -> ModelChoice? = { nil }
     /// Trinity's engine for the planning request, as ChatView will choose it (the Launch card names it).
     @ObservationIgnored public var plannerEngine: () -> String? = { nil }
     @ObservationIgnored public var onCapabilityEvent: (HOLCapabilityEvent) -> Void = { _ in }
@@ -1124,7 +1132,9 @@ public final class HOLStore {
     }
 
     @discardableResult
-    public func start(_ session: HOLSession, mirrorToChat: Bool = true) async -> HOLRun? {
+    /// `adviserNamed`: the Launch card, which names Trinity's adviser and where consults go, was shown.
+    /// A launch that showed no such sentence starts without an adviser (code review, 2026-12-08).
+    public func start(_ session: HOLSession, mirrorToChat: Bool = true, adviserNamed: Bool = true) async -> HOLRun? {
         guard launchDecision != .declined else {
             lastError = "Create was declined for this session. Start a new HOL session to try again."
             return nil
@@ -1149,7 +1159,8 @@ public final class HOLStore {
         do {
             let run = try await transport.startHOL(session.name, request: HOLStart(snapshot: overview.snapshot, model: selectedModel, effort: effort,
                                                                                     launch: launch, belief: chosenBelief,
-                                                                                    blueprint: blueprintConfirmed ? blueprint : nil))
+                                                                                    blueprint: blueprintConfirmed ? blueprint : nil,
+                                                                                    adviser: adviserNamed ? adviserModel() : nil))
             terminal = run.terminal
             activeEngine = run.engine
             activeSession = session.name
@@ -1298,7 +1309,8 @@ public final class HOLStore {
             blueprint = confirmed
             confirmBlueprint()
         }
-        guard await start(workflow, mirrorToChat: false) != nil else {
+        // ChatView's card doesn't name an adviser, so this launch has none: nothing goes anywhere unannounced.
+        guard await start(workflow, mirrorToChat: false, adviserNamed: false) != nil else {
             clearBlueprint()  // a failed launch leaves nothing confirmed for a later one
             throw HOLSessionError(lastError ?? "Create could not be started.")
         }

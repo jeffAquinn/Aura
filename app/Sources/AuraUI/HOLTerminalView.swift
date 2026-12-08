@@ -110,7 +110,8 @@ public struct HOLTerminalView: View {
             Button("Decide later", role: .cancel) {}
         } message: {
             Text(NeoSessionLaunchPrompt.message(vault: store.overview?.vaultSnapshot, belief: store.belief,
-                                                planner: store.blueprintConfirmed ? store.plannerEngine() : nil))
+                                                planner: store.blueprintConfirmed ? store.plannerEngine() : nil,
+                                                adviser: store.adviserModel(), engine: store.selectedEngine != nil))
         }
         }
     }

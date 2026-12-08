@@ -11,7 +11,8 @@ public enum NeoSessionLaunchPrompt {
     public static let message = "Docker is required to start Create. It provides the Vault-only execution boundary, disabled network, and isolated Developer path."
     /// The Launch card's message with the R2 disclosure of what leaves this Mac.
     /// `belief`: the level chosen in Choice 5, named here so the card never contradicts it.
-    public static func message(vault: HOLVaultSnapshot?, belief: String = "low", planner: String? = nil) -> String {
+    public static func message(vault: HOLVaultSnapshot?, belief: String = "low", planner: String? = nil,
+                               adviser: ModelChoice? = nil, engine: Bool = false) -> String {
         let size = vault.map { "\($0.files) files, \(ByteCountFormatter.string(fromByteCount: Int64($0.bytes), countStyle: .file))" }
         let who = belief == "low" ? "after you allow each one"
             : "after you allow each one, or Create allows it within the \(NeoBelief.label(belief)) belief level you chose"
@@ -19,6 +20,7 @@ public enum NeoSessionLaunchPrompt {
             + ", without Aura's own folders or the live skill registry. Claude Code or Codex may send what it reads"
             + " to Anthropic or OpenAI."
             + (planner.map { " " + planDisclosure($0) } ?? "")
+            + (engine ? " " + adviserDisclosure(adviser) : "")
             + (belief == "the_one" ? " " + theOneDisclosure : "")
             + " Changes reach the Vault only \(who), and changes nobody"
             + " has decided are kept after the session ends."
@@ -28,6 +30,20 @@ public enum NeoSessionLaunchPrompt {
     public static func planDisclosure(_ planner: String) -> String {
         let named = planner == "claude" ? "Claude Code (Anthropic)" : "Codex (OpenAI)"
         return "When Create starts, your goal goes to Trinity on \(named) for the plan, without a further message from you."
+    }
+    /// R2 for Neo's consults (P11; Aura's ruling 1): the adviser can't open files, but it reads what Neo
+    /// quotes from them. The words match `neo_consult.disclosure` on the server.
+    public static func adviserDisclosure(_ adviser: ModelChoice?) -> String {
+        guard let adviser else {
+            return "Neo has no adviser this session: to give him one, pick a model in ChatView before you start."
+        }
+        let what = "his questions, the file excerpts he quotes, and the ticket's context (your goal, the plan's tickets"
+            + " and the check's output)"
+        if adviser.provider != "anthropic" {
+            return "When Neo consults Trinity's adviser (\(adviser.model)), \(what) stay on this Mac."
+        }
+        return "When Neo consults Trinity's adviser (\(adviser.model)), \(what) go to Anthropic, without a further"
+            + " message from you. Personal data is refused and secrets are masked first."
     }
     /// R2: what The ONE sends off this Mac without a further message. Shown on the Launch card and on
     /// "Turn on The ONE?", so a level raised mid-session is told the same (code review, 2026-12-08).

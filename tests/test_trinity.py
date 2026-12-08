@@ -65,7 +65,7 @@ class AgentStub:
     def kept(self):
         return []
 
-    def start(self, terminal_id, skill, prompt, engine, project, belief="low", blueprint=None):  # 2026-12-03: Choices 5 and 1 at launch
+    def start(self, terminal_id, skill, prompt, engine, project, belief="low", blueprint=None, adviser=None):  # 2026-12-03: Choices 5 and 1 at launch
         self.sessions[terminal_id] = object()
         return ["Codex is ready."]
 

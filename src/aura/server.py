@@ -1221,6 +1221,9 @@ class HolStartIn(BaseModel):
     belief: Literal["low", "medium", "high", "the_one"] = "low"
     # Choice 1's confirmed blueprint (hol-blueprint-design.md): only its skills are installed.
     blueprint: HolBlueprintIn | None = None
+    # Trinity's adviser for Neo's consults (create-full-cycle-design.md, P11): the model picked in
+    # ChatView at launch, which the Launch card named. Fixed for the session; None: no consults.
+    adviser: ModelChoiceIn | None = None
 
 
 class HolSessionCandidateIn(BaseModel):
@@ -2563,6 +2566,14 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         aura.toolbox.audit.record("hol_orphan_sessions_not_cleared", error_type=type(error).__name__)
     hol_agent.reading = aura.toolbox.reading  # Neo and Trinity read pages through it (spec T5/T6)
 
+    def adviser_model(choice: ModelChoice) -> Any:
+        """The bare model for one consult: no tools, no conversation, none of Aura's context
+        (neo_consult.py; Aura's ruling 3). Built per call, so a key added or removed since launch counts."""
+        key = aura.toolbox.secrets.get("anthropic_api_key") if choice.provider == "anthropic" else None
+        return build_model(aura.settings, choice, api_key=key)
+
+    hol_agent.adviser_factory = adviser_model
+
     trinity_agent = TrinityAgent(aura.toolbox.developer, hol_agent, aura.toolbox.audit, masker)
 
     def sync_trinity() -> None:
@@ -2714,6 +2725,19 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                     neo_blueprints.available(skills))
             except neo_blueprints.BlueprintError as e:
                 return _error(422, str(e))
+        adviser = None
+        if body.adviser is not None and body.engine is not None:
+            try:  # refused here, before anything starts, rather than at the first consult
+                adviser = ModelChoice(body.adviser.provider, body.adviser.model).validate()
+            except ValueError as e:
+                return _error(422, f"Trinity's adviser: {e}")
+            if adviser.provider == "ollama" and urlsplit(aura.settings.base_url).hostname not in LOCAL_HOSTS:
+                # The card would say "stays on this Mac" for a model reached on another machine.
+                return _error(409, "Trinity's adviser would be reached at another machine (AURA_BASE_URL), not on this "
+                                   "Mac. Pick a model that runs here, or a Claude cloud model, in ChatView.")
+            if adviser.provider == "anthropic" and aura.toolbox.secrets.get("anthropic_api_key") is None:
+                return _error(409, "Trinity's adviser is a Claude cloud model, and no Anthropic API key is set. Add "
+                                   "one in the Models window, or pick another model in ChatView.")
         try:
             model, effort = hol_choice(body)
             prepared = hol.start(name, model=model, effort=effort)
@@ -2727,7 +2751,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 if body.engine is not None:
                     prepared["output"] += hol_agent.start(terminal["id"], name, prepared["prompt"], body.engine,
                                                             Path(prepared["working_directory"]), belief=body.belief,
-                                                            blueprint=blueprint)
+                                                            blueprint=blueprint, adviser=adviser)
                     sync_trinity()
             except Exception as error:  # noqa: BLE001 - the UI receives only the fixed diagnostic
                 hol_terminal.stop(terminal["id"])

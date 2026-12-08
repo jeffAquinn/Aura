@@ -283,6 +283,22 @@ struct HOLStoreTests {
         let codex = NeoSessionLaunchPrompt.message(vault: nil, planner: "codex")
         #expect(codex.contains("your goal goes to Trinity on Codex (OpenAI) for the plan"))
         #expect(NeoSessionLaunchPrompt.message(vault: nil, planner: "claude").contains("Trinity on Claude Code (Anthropic)"))
+        // P11 (Aura's ruling 1): the card says that what Neo quotes from the workspace goes to the adviser's vendor.
+        #expect(!text.contains("adviser"))  // a shell-only session has no Neo, so no adviser line
+        let opus = NeoSessionLaunchPrompt.message(vault: nil, adviser: ModelChoice(provider: "anthropic", model: "claude-opus-5-5"), engine: true)
+        #expect(opus.contains("Trinity's adviser (claude-opus-5-5)") && opus.contains("the check's output) go to Anthropic"))
+        #expect(opus.contains("the file excerpts he quotes") && opus.contains("your goal, the plan's tickets"))
+        #expect(opus.contains("Personal data is refused and secrets are masked first"))
+        let gemma = NeoSessionLaunchPrompt.message(vault: nil, adviser: ModelChoice(provider: "omlx", model: "gemma-4-12B-it-4bit"), engine: true)
+        #expect(gemma.contains("stay on this Mac") && !gemma.contains("Anthropic,"))
+        #expect(NeoSessionLaunchPrompt.message(vault: nil, engine: true).contains("Neo has no adviser this session"))
+        let start = HOLStart(snapshot: "s", model: ModelChoice(provider: "omlx", model: "m"), effort: nil,
+                             launch: try? NeoSessionLaunch(engine: "claude", decision: .launched),
+                             adviser: ModelChoice(provider: "anthropic", model: "claude-opus-5-5"))
+        let sent = String(data: (try? JSONEncoder().encode(start)) ?? Data(), encoding: .utf8) ?? ""
+        #expect(sent.contains("\"adviser\":{") && sent.contains("claude-opus-5-5"))
+        #expect(HOLStart(snapshot: "s", model: ModelChoice(provider: "omlx", model: "m"), effort: nil,
+                         adviser: ModelChoice(provider: "anthropic", model: "x")).adviser == nil)  // no Neo, no adviser
         // A plan's handoffs are approved together: no Forward card for ticket 0 alone.
         #expect(NeoHandoff.extract(from: "<<NEO PLAN>>\n<<NEO HANDOFF>>\nGoal: a\n<<END NEO HANDOFF>>\n<<END NEO PLAN>>") == nil)
         #expect(NeoHandoff.extract(from: "<<NEO HANDOFF>>\nGoal: a\n<<END NEO HANDOFF>>") == "Goal: a")
