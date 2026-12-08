@@ -48,6 +48,12 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
         return play(chatScripts.isEmpty ? [] : chatScripts.removeFirst())
     }
 
+    private(set) var planRequests: [String] = []  // Trinity's engine for each planning request
+    func planChat(engine: String) -> AsyncThrowingStream<AuraEvent, Error> {
+        planRequests.append(engine)
+        return play(chatScripts.isEmpty ? [] : chatScripts.removeFirst())
+    }
+
     private(set) var trinityTurns: [String] = []  // the engine of each message marked for Trinity
     func trinityChat(_ text: String, engine: String) -> AsyncThrowingStream<AuraEvent, Error> {
         trinityTurns.append(engine)
@@ -340,7 +346,12 @@ struct ChatStoreTests {
         var launched: [NeoBlueprint?] = []
         var opened: [NeoBlueprint] = []
         s.onProposeBlueprint = { goal in #expect(goal == "Fix the login test"); return proposal }
-        s.onLaunchNeo = { blueprint in launched.append(blueprint); s.setHOLSessionActive(true); return ["Launched."] }
+        let neo = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                        budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        // As the app reports it: Neo's state, then the session with its confirmed blueprint (P2).
+        s.onLaunchNeo = { blueprint in
+            launched.append(blueprint); s.mirrorHOLNeo(neo); s.setHOLSessionActive(true, plan: true); return ["Launched."]
+        }
         s.onOpenBlueprintInHOL = { opened.append($0) }
         s.developer = "codex"
         #expect(s.send("Fix the login test"))
@@ -356,8 +367,33 @@ struct ChatStoreTests {
         await s.turnTask?.value
         s.confirmPendingBlueprint()
         await s.turnTask?.value
+        #expect(fake.planRequests.isEmpty)  // launched from this card: the user's message goes, not a second request
         #expect(launched.count == 1 && launched.first??.kind == "Fix")
         #expect(fake.sent == ["Fix the login test"] && s.items.last?.text == "Trinity here.")
+    }
+
+    /// create-full-cycle-design.md, P2: a session launched with a confirmed blueprint asks Trinity for
+    /// the plan by itself. The app sends no words of its own: the server builds the request.
+    @Test func aSessionWithAConfirmedBlueprintAsksTrinityForThePlan() async {
+        let fake = FakeTransport(chat: [[.text("Here is the plan."), .done]])
+        let s = store(fake)
+        let neo = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                        budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        s.chatModel = ModelChoice(provider: "anthropic", model: "claude-opus-5-5")
+        s.mirrorHOLNeo(neo)
+        s.setHOLSessionActive(true, plan: true)
+        await s.turnTask?.value
+        // On Trinity's engine, as her typed turns are, whatever the chat model; and with no text from the app.
+        #expect(fake.planRequests == ["codex"] && fake.sent.isEmpty)
+        #expect(s.items.contains { $0.speaker == "notice" && $0.text.contains("asked Trinity to plan") })
+        #expect(s.items.last?.text == "Here is the plan.")
+        #expect(s.trinityLatestReply == "Here is the plan.")  // anchored, so Forward to Neo can send it
+
+        s.setHOLSessionActive(false)
+        s.mirrorHOLNeo(neo)
+        s.setHOLSessionActive(true)  // no confirmed blueprint: nothing is asked
+        await s.turnTask?.value
+        #expect(fake.planRequests.count == 1)
     }
 
     /// Live run, 2026-12-06: "Change in the HOL Terminal" dropped the message, so Trinity never saw

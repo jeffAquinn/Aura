@@ -1022,6 +1022,9 @@ class ChatIn(BaseModel):
     # ChatView meant this for Trinity (a Neo session it believes is live). Refused, never handed to a
     # Developer, if the session has already ended (code review, 2026-12-03).
     trinity: bool = False
+    # The planning request for the live Create session (create-full-cycle-design.md, P2). `text` is
+    # ignored: the server builds the request from the blueprint it stored at launch.
+    plan: bool = False
 
 
 class ModelChoiceIn(BaseModel):
@@ -1736,14 +1739,23 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         if t is None:
             return busy()
         mark_active()
-        if body.trinity and not aura.trinity:
+        if (body.trinity or body.plan) and not aura.trinity:
             lifecycle.end(t, "refused", "no Neo session")
             return _error(409, "Neo's session has ended, so Trinity isn't here. Choose who to send to again.")
+        if body.plan:
+            if body.developer is None:  # Trinity plans on an engine that reads Neo's workspace, as her other turns do
+                lifecycle.end(t, "refused", "no engine for the plan")
+                return _error(409, "Trinity plans on Codex or Claude Code. Choose one in Send to.")
+            try:  # the server's own words, from its stored blueprint: never the client's text (Aura's ruling Q5)
+                body = body.model_copy(update={"text": trinity_agent.plan_request()})
+            except TrinityError as e:
+                lifecycle.end(t, "refused", str(e))
+                return _error(409, str(e))
         if body.developer is not None and aura.trinity:
             # A Neo session is live: Codex or Claude Code in the chat box is Trinity's engine, reading
             # Neo's workspace read-only. It never becomes a Vault task or reaches Neo by itself.
             try:
-                events = trinity_agent.turn(body.text, body.developer, t.cancel)
+                events = trinity_agent.turn(body.text, body.developer, t.cancel, **({"automatic": True} if body.plan else {}))
             except TrinityError as e:
                 lifecycle.end(t, "refused", str(e))
                 return _error(409, str(e))
@@ -1756,7 +1768,9 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 save_chat()
 
             return stream_turn(events, lifecycle, t, keeper, check_cold=False, masker=masker,
-                               broadcast=broadcast, said=body.text, provider=body.developer, on_end=remember,
+                               # a plan request is the server's: other devices never see it as what the user said
+                               broadcast=broadcast, said=None if body.plan else body.text, provider=body.developer,
+                               on_end=remember,
                                actor="trinity")
         try:
             chosen, route_notice, developer = choose_turn_model(body.text, body.developer, body.model)

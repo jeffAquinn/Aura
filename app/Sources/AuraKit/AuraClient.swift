@@ -35,6 +35,9 @@ public protocol AuraTransport: ComputerChannel {
     /// A message for Trinity on `engine` during a Neo session. The server refuses it if the session
     /// has ended, rather than handing it to that Developer (code review, 2026-12-03).
     func trinityChat(_ text: String, engine: String) -> AsyncThrowingStream<AuraEvent, Error>
+    /// The planning request for the live Create session (P2). It carries no text: the server builds the
+    /// request from the blueprint it stored at launch. `engine` is Trinity's, as for `trinityChat`.
+    func planChat(engine: String) -> AsyncThrowingStream<AuraEvent, Error>
     /// The active model's safe composer capacity, after history and reply headroom are reserved.
     func chatInputCapacity() async throws -> ChatInputCapacity
     func registerVoices(_ voices: [VoiceInfo]) async throws
@@ -390,6 +393,12 @@ public final class AuraClient: AuraTransport {
     public func trinityChat(_ text: String, engine: String) -> AsyncThrowingStream<AuraEvent, Error> {
         struct Body: Encodable, Sendable { let text: String; let developer: String; let trinity: Bool }
         return stream("/v1/chat", body: Body(text: text, developer: engine, trinity: true))
+    }
+
+    public func planChat(engine: String) -> AsyncThrowingStream<AuraEvent, Error> {
+        struct Body: Encodable, Sendable { let text: String; let developer: String; let trinity: Bool; let plan: Bool }
+        // `text` is required by the route and ignored for a plan: the server writes the request itself.
+        return stream("/v1/chat", body: Body(text: "plan", developer: engine, trinity: true, plan: true))
     }
 
     struct Answer<A: Encodable & Sendable>: Encodable, Sendable {
@@ -1136,6 +1145,11 @@ public extension AuraTransport {
     /// Transports without a Trinity route send it as an ordinary Developer choice.
     func trinityChat(_ text: String, engine: String) -> AsyncThrowingStream<AuraEvent, Error> {
         chat(text, developer: engine, model: nil)
+    }
+
+    /// Transports without the plan route ask nothing: only the server may write the planning request.
+    func planChat(engine: String) -> AsyncThrowingStream<AuraEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
     }
 }
 

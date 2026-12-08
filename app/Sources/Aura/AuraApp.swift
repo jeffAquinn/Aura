@@ -34,8 +34,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hol.onOutput = { [weak self] lines in
             self?.store.mirrorHOLTranscript(lines)
         }
-        hol.onSessionStateChange = { [weak self] active in
-            self?.store.setHOLSessionActive(active)
+        hol.onSessionStateChange = { [weak self, weak hol] active in
+            // A session launched with a confirmed blueprint asks Trinity for the plan (P2).
+            self?.store.setHOLSessionActive(active, plan: active && hol?.blueprintConfirmed == true)
+        }
+        hol.plannerEngine = { [weak self] in
+            guard let store = self?.store else { return nil }
+            return store.developer ?? ChatStore.trinityEngine(among: store.developerInfo?.engines)
         }
         hol.onNeoStateChange = { [weak self] state in
             self?.store.mirrorHOLNeo(state)

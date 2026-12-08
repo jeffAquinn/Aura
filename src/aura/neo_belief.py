@@ -35,7 +35,7 @@ MAJOR_LINES = 200  # more than this is a major change
 # The code that enforces these levels, Neo's sandbox and the approvals is protected too (code review,
 # 2026-12-03), so Neo can never approve a change that loosens his own limits.
 PROTECTED = re.compile(
-    r"(^|/)(constitution\.md|neo_belief\.py|neo_workflow\.py|neo_plan\.py|neo_agents\.py|hol_agent\.py|hol\.py|server\.py"
+    r"(^|/)(constitution\.md|neo_belief\.py|neo_workflow\.py|neo_plan\.py|trinity_agent\.py|neo_agents\.py|hol_agent\.py|hol\.py|server\.py"
     r"|brain\.py|middleware\.py|masking\.py|audit\.py|persona\.py|secrets\.py|claude\.md|agents\.md"
     r"|approvals?[^/]*|keychain[^/]*|connections?[^/]*|egress[^/]*|sandbox[^/]*|security[^/]*"
     r"|pyproject\.toml|uv\.lock|requirements[^/]*\.txt|setup\.(py|cfg)|package\.swift|package\.resolved"

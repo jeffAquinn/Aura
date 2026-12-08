@@ -6,9 +6,14 @@ public enum NeoHandoff {
     public static let start = "<<NEO HANDOFF>>"
     public static let end = "<<END NEO HANDOFF>>"
     public static let maximum = 4_000
+    /// A plan for one Create cycle (`persona.NEO_PLAN_START` on the server).
+    public static let planStart = "<<NEO PLAN>>"
 
     /// The first complete handoff in a reply, trimmed and bounded, or nil.
     public static func extract(from text: String) -> String? {
+        // A plan's handoffs are approved together on the plan card, never one by one: forwarding ticket 0
+        // alone would open it with no goal check and no approved plan (create-full-cycle-design.md, P2).
+        guard !text.contains(planStart) else { return nil }
         guard let open = text.range(of: start),
               let close = text.range(of: end, range: open.upperBound..<text.endIndex) else { return nil }
         let body = text[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)

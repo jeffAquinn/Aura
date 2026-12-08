@@ -988,6 +988,8 @@ public final class HOLStore {
     /// mirror and never authorizes work.
     @ObservationIgnored public var onOutput: ([String]) -> Void = { _ in }
     @ObservationIgnored public var onSessionStateChange: (Bool) -> Void = { _ in }
+    /// Trinity's engine for the planning request, as ChatView will choose it (the Launch card names it).
+    @ObservationIgnored public var plannerEngine: () -> String? = { nil }
     @ObservationIgnored public var onCapabilityEvent: (HOLCapabilityEvent) -> Void = { _ in }
     /// One-way, read-only Neo projection for ChatView attribution.
     @ObservationIgnored public var onNeoStateChange: (NeoOrchestrationState?) -> Void = { _ in }

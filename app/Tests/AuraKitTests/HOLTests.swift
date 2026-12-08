@@ -278,6 +278,14 @@ struct HOLStoreTests {
         // Security review (2026-12-03): a level chosen before launch is named, never contradicted.
         let high = NeoSessionLaunchPrompt.message(vault: nil, belief: "high")
         #expect(high.contains("or Create allows it within the High belief level you chose"))
+        // P2 (Aura's ruling 7): the first build that sends the goal to Trinity's model unasked says where it goes.
+        #expect(!text.contains("Trinity"))  // no planner known: nothing is claimed
+        let codex = NeoSessionLaunchPrompt.message(vault: nil, planner: "codex")
+        #expect(codex.contains("your goal goes to Trinity on Codex (OpenAI) for the plan"))
+        #expect(NeoSessionLaunchPrompt.message(vault: nil, planner: "claude").contains("Trinity on Claude Code (Anthropic)"))
+        // A plan's handoffs are approved together: no Forward card for ticket 0 alone.
+        #expect(NeoHandoff.extract(from: "<<NEO PLAN>>\n<<NEO HANDOFF>>\nGoal: a\n<<END NEO HANDOFF>>\n<<END NEO PLAN>>") == nil)
+        #expect(NeoHandoff.extract(from: "<<NEO HANDOFF>>\nGoal: a\n<<END NEO HANDOFF>>") == "Goal: a")
         // create-full-cycle-design.md, step 3 (Aura's ruling): at The ONE the goal goes to Codex unasked.
         #expect(!high.contains("goals review"))
         let one = NeoSessionLaunchPrompt.message(vault: nil, belief: "the_one")

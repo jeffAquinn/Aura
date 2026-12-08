@@ -321,8 +321,10 @@ public final class ChatStore {
 
     /// The latest Trinity turn and her whole reply to it (every text part, joined).
     private var latestTrinityTurn: (turn: UUID, reply: String, parts: [UUID])? {
-        guard holSessionActive, let start = items.lastIndex(where: { $0.role == .user && trinityTurns.contains($0.id) })
-        else { return nil }
+        // A turn starts at the user's message, or at the notice of a request Aura's server made (the plan).
+        guard holSessionActive, let start = items.lastIndex(where: {
+            trinityTurns.contains($0.id) && ($0.role == .user || $0.speaker == "notice")
+        }) else { return nil }
         let after = items[(start + 1)...]
         let end = after.firstIndex { $0.role == .user } ?? items.endIndex
         let parts = items[(start + 1)..<end].filter { $0.role == .aura && $0.speaker == nil && !$0.text.isEmpty }
@@ -346,7 +348,10 @@ public final class ChatStore {
         }
     }
 
-    public func setHOLSessionActive(_ active: Bool) {
+    /// `plan`: the session started with a confirmed blueprint, so Trinity is asked for the plan
+    /// (create-full-cycle-design.md, P2). A message kept for her from ChatView goes instead: it is the
+    /// user's own request for this session.
+    public func setHOLSessionActive(_ active: Bool, plan: Bool = false) {
         if active { pendingBlueprint = nil }  // Neo runs: the card's launch no longer applies
         if active && !holSessionActive {
             holTranscript = nil  // a new session: never forward the last session's output
@@ -389,6 +394,21 @@ public final class ChatStore {
                 trinityTurns.insert(asked.id)
             }
             run(transport.trinityChat(waiting.message, engine: waiting.developer))  // as after Confirm and launch
+        } else if started, holNeo != nil, plan, !launchingNeo {
+            // (A launch from ChatView's own card sends the user's message to Trinity itself.)
+            guard canSend, let transport else {
+                // Trinity's prompt carries the confirmed blueprint, so a typed request plans the same goal.
+                var notice = Item(role: .aura, text: "Trinity wasn't asked for the plan, because Aura was busy or not connected. Ask her here: \"Plan this cycle.\"")
+                notice.speaker = "notice"
+                items.append(notice)
+                return
+            }
+            var notice = Item(role: .aura, text: "Aura asked Trinity to plan this Create cycle from your confirmed blueprint.")
+            notice.speaker = "notice"
+            items.append(notice)
+            trinityTurns.insert(notice.id)  // the turn's anchor, so her reply can be forwarded like any other
+            // On an engine that reads Neo's workspace, as her typed turns are (the user, 2026-12-03).
+            run(transport.planChat(engine: developer ?? Self.trinityEngine(among: developerInfo?.engines)))
         }
     }
 

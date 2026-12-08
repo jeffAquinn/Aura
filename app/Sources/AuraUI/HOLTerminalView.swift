@@ -109,7 +109,8 @@ public struct HOLTerminalView: View {
             Button("Decline", role: .destructive) { Task { await store.declineLaunch() } }
             Button("Decide later", role: .cancel) {}
         } message: {
-            Text(NeoSessionLaunchPrompt.message(vault: store.overview?.vaultSnapshot, belief: store.belief))
+            Text(NeoSessionLaunchPrompt.message(vault: store.overview?.vaultSnapshot, belief: store.belief,
+                                                planner: store.blueprintConfirmed ? store.plannerEngine() : nil))
         }
         }
     }

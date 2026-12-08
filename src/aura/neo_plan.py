@@ -32,9 +32,9 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from aura.persona import NEO_HANDOFF_END, NEO_HANDOFF_START
+from aura.persona import NEO_PLAN_END as PLAN_END
+from aura.persona import NEO_PLAN_START as PLAN_START
 
-PLAN_START = "<<NEO PLAN>>"
-PLAN_END = "<<END NEO PLAN>>"
 MAX_TICKETS = 8  # one Create cycle (the user's decision 4); a larger goal is a chain of cycles
 MIN_TICKETS = 2  # ticket 0 (the acceptance test) and at least one ticket that builds
 MAX_HANDOFF = 4_000  # NeoHandoff.maximum in the app: a handoff is never cut, which would change it
@@ -256,3 +256,35 @@ def expected_failure_seen(output: str, expected: str) -> bool:
     the case or the line breaks. No model judges it (Aura's second review, finding 1)."""
     wanted = " ".join(expected.lower().split())
     return bool(wanted) and wanted in " ".join(output.lower().split())
+
+
+MARKERS = (PLAN_START, PLAN_END, NEO_HANDOFF_START, NEO_HANDOFF_END)
+
+
+def _plain(text: str) -> str:
+    """Text for the planning request with no plan or handoff marker left in it. The goal is the
+    user's and the tasks a model's: neither may arrive looking like a plan Trinity already wrote."""
+    for marker in MARKERS:
+        text = text.replace(marker, marker.replace("<<", "‹‹").replace(">>", "››"))
+    return text
+
+
+def plan_request(goal: str, kind: str, tasks: list[str], skills: list[str], source: str = "", cycle: int = 1) -> str:
+    """What Aura's server asks Trinity when a session with a confirmed blueprint starts (ticket P2;
+    Aura's ruling Q5: the server builds it from its stored blueprint, and it is recorded as the
+    server's, never as the user's message). The goal is labelled as the user's words and the tasks
+    as Aura's proposal, since her local model wrote them. The plan's form is in Trinity's guidance;
+    the request holds no plan marker itself, so it can never be read as a plan."""
+    listed = "; ".join(f"{n}) {_plain(task)}" for n, task in enumerate(tasks, 1)) or "none listed"
+    return (
+        "Aura (automatic): this request comes from Aura's server because a Create session started with a "
+        "confirmed blueprint. It is not a message the user typed.\n\n"
+        f"Plan Create cycle {cycle} for this goal.\n\n"
+        f"The user's goal (his own words):\n{_plain(goal)}\n\n"
+        f"Kind of work: {_plain(kind)}.\n"
+        f"Tasks (Aura's proposal, which the user confirmed; they are a starting point, not the plan): {listed}\n"
+        f"Skills confirmed for this session: {', '.join(_plain(skill) for skill in skills) or 'none'}.\n"
+        + (f"Staged source: {_plain(source)}\n" if source else "")
+        + "\nReply with one plan in the plan form from your guidance: ticket 0 is the acceptance test, "
+        f"then the tickets that build, {MAX_TICKETS} tickets at most in all. The user approves the plan once, on "
+        "its card. If the goal doesn't say what done means, ask the user for it instead of planning.")
