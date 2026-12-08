@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
+import shutil
+import subprocess
+import sys
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,6 +22,57 @@ from aura.brain import Aura
 from aura.config import Settings
 from aura.tools import Toolbox
 from aura.tools.web import Hit, WebSearch
+
+TEST_TMP = Path("/private/tmp")
+FSEVENTSD_LIMIT_KB = 1024 * 1024  # restart fseventsd once it holds more than 1 GB
+
+
+def removable_basetemp(basetemp: str | None) -> Path | None:
+    """The run's --basetemp, if it is one of ours (/private/tmp/aura-pytest-*); otherwise None,
+    so a mistyped --basetemp can never delete anything else."""
+    if not basetemp:
+        return None
+    path = Path(basetemp).expanduser().resolve()
+    if path.parent == TEST_TMP and path.name.startswith("aura-pytest-"):
+        return path
+    return None
+
+
+def restart_fseventsd(run=subprocess.run) -> str:
+    """Restart macOS's fseventsd when test churn has bloated it (2026-12-08: 54 GB after 9 days of
+    runs). launchd starts it again at once. Needs a passwordless sudo rule for exactly
+    `/usr/bin/killall fseventsd`; without one, `sudo -n` fails and this only reports it."""
+    try:
+        pid = run(["/usr/bin/pgrep", "-x", "fseventsd"], capture_output=True, text=True, timeout=5).stdout.split()
+        rss = run(["/bin/ps", "-o", "rss=", "-p", pid[0]], capture_output=True, text=True, timeout=5).stdout.strip() if pid else ""
+        if not rss or int(rss) <= FSEVENTSD_LIMIT_KB:
+            return "fseventsd: under 1 GB, left alone"
+        done = run(["/usr/bin/sudo", "-n", "/usr/bin/killall", "fseventsd"], capture_output=True, text=True, timeout=10)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return f"fseventsd: not checked ({e})"
+    if done.returncode == 0:
+        return f"fseventsd: restarted (was {int(rss) // 1024} MB)"
+    return (f"fseventsd: {int(rss) // 1024} MB, NOT restarted: sudo needs a password. "
+            "Run `sudo killall fseventsd`, or add the sudoers rule (see CLAUDE.md).")
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session, exitstatus):
+    """After every run: delete our --basetemp if all tests passed, then check fseventsd."""
+    config = session.config
+    if hasattr(config, "workerinput"):  # an xdist worker: the controller cleans up
+        return
+    notes = []
+    path = removable_basetemp(config.getoption("basetemp", None))
+    if path is not None and exitstatus == 0:
+        shutil.rmtree(path, ignore_errors=True)
+        notes.append(f"removed {path}")
+    elif path is not None:
+        notes.append(f"kept {path} (tests did not all pass)")
+    if sys.platform == "darwin":
+        notes.append(restart_fseventsd())
+    for note in notes:
+        print(f"\n[cleanup] {note}", file=sys.stderr)
 
 
 class MemoryKeyring:
