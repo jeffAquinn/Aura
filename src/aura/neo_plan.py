@@ -1,0 +1,258 @@
+"""Trinity's plan for a goal: its format, the reasons one is refused, and its digest.
+
+Spec: Aura/docs/specs/create-full-cycle-design.md, step 1 (the user's decision of 2026-12-08: one
+plan-card approval replaces a Forward per ticket). What the user approves must be exactly what Neo
+later receives, so the plan is parsed strictly here, refused with a reason when it is malformed, and
+hashed whole with the session id (Aura's ruling Q2). The server stores the parsed plan and forwards
+its own copy; it never compares a text Trinity sends again.
+
+A plan in Trinity's reply:
+
+    <<NEO PLAN>>
+    Goal check: one command that fails now and passes when the whole goal is done
+    Expected failure: text the failing output must contain before the first ticket
+    Size: small | medium | large        (these three lines describe the handoff that follows)
+    Stages: the loop stages the ticket goes through
+    Skills: the skills it needs
+    <<NEO HANDOFF>>
+    Goal: … Scope: … Non-goals: … Acceptance: … Check: … Crew: …
+    <<END NEO HANDOFF>>
+    … one to seven more tickets …
+    <<END NEO PLAN>>
+
+The first ticket is ticket 0, the acceptance test the whole-goal check runs. Pure: no I/O.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from aura.persona import NEO_HANDOFF_END, NEO_HANDOFF_START
+
+PLAN_START = "<<NEO PLAN>>"
+PLAN_END = "<<END NEO PLAN>>"
+MAX_TICKETS = 8  # one Create cycle (the user's decision 4); a larger goal is a chain of cycles
+MIN_TICKETS = 2  # ticket 0 (the acceptance test) and at least one ticket that builds
+MAX_HANDOFF = 4_000  # NeoHandoff.maximum in the app: a handoff is never cut, which would change it
+MAX_CHECK = 4_000
+MAX_EXPECTED = 300
+MIN_EXPECTED = 12
+SIZES = ("small", "medium", "large")
+HANDOFF_FIELDS = frozenset({"goal", "scope", "non-goals", "acceptance", "check", "crew"})  # Trinity's handoff lines
+PLAN_FIELDS = frozenset({"goal check", "expected failure"})
+TICKET_FIELDS = frozenset({"size", "stages", "skills"})
+_BLOCK = re.compile(re.escape(NEO_HANDOFF_START) + r"(.*?)" + re.escape(NEO_HANDOFF_END), re.DOTALL)
+
+
+class PlanError(ValueError):
+    """A plan the server refuses; the message is for the user and for Trinity."""
+
+
+def handoff_fields(handoff: str) -> dict[str, str]:
+    """The fields of Trinity's handoff, the first of each. Every field is its own line, except the
+    check: it runs from `Check:` to the next field, so a command written over several lines, or in a
+    code fence under the field, is read whole and never cut (second live run at The ONE, 2026-12-07:
+    only the first line ran, a command with an open quote). `NeoHandoff.check` in the app reads it
+    the same way, so the Forward card shows the command that will run."""
+    fields: dict[str, str] = {}
+    check: list[str] | None = None  # the check's lines while it is being read
+    for raw in handoff.splitlines():
+        key, sep, value = raw.strip().partition(":")
+        name = key.strip().lower()
+        if sep and name in HANDOFF_FIELDS:
+            check = None
+            if name not in fields:
+                fields[name] = value.strip()
+                if name == "check":
+                    check = [value.strip()]
+        elif check is not None:
+            check.append(raw.rstrip())
+            fields["check"] = "\n".join(check)
+    if "check" in fields:
+        fields["check"] = _command(fields["check"])
+    return fields
+
+
+_INLINE = re.compile(r"(`+)([^`]+)\1")  # one run of backticks each side, none inside: inline code
+
+
+def _command(text: str) -> str:
+    """A command as it will run: without the code fence or the inline-code backticks around it.
+    A fenced block ends at its closing fence, so a sentence written under it is never run. Only a
+    matched pair of backtick runs is removed, so a command substitution keeps its own backticks
+    (code review, 2026-12-08)."""
+    text = text.strip()
+    lines = text.splitlines()
+    if len(lines) > 1 and lines[0].lstrip().startswith("```"):  # a fenced block: its fence lines aren't the command
+        body: list[str] = []
+        for line in lines[1:]:
+            if line.strip().startswith("```"):
+                break
+            body.append(line)
+        return "\n".join(body).strip()
+    if not text.strip("`"):
+        return ""  # nothing but backticks: no command
+    inline = _INLINE.fullmatch(text)
+    return inline.group(2).strip() if inline else text
+
+
+def _goal_command(text: str) -> str:
+    """The whole-goal check: a fenced block, or else the lines up to the first blank one, so a
+    heading or a sentence under the command is never taken into it."""
+    text = text.strip()
+    if not text.startswith("```") or "\n" not in text:
+        text = text.split("\n\n", 1)[0] if "\n\n" in text else re.split(r"\n[ \t]*\n", text, maxsplit=1)[0]
+    return _command(text)
+
+
+@dataclass
+class PlanTicket:
+    handoff: str  # the text Neo receives, exactly as approved
+    title: str
+    check: str
+    scope: list[str] = field(default_factory=list)
+    size: str = "medium"
+    stages: str = ""
+    skills: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Plan:
+    tickets: list[PlanTicket]
+    goal_check: str
+    expected_failure: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> Plan:
+        """A stored plan, read back. Anything that isn't one is refused, never guessed at."""
+        unreadable = PlanError("The stored plan can't be read.")
+        if not isinstance(raw, dict) or not isinstance(raw.get("tickets"), list):
+            raise unreadable
+        if not all(isinstance(raw.get(name), str) for name in ("goal_check", "expected_failure")):
+            raise unreadable
+        tickets = []
+        for item in raw["tickets"]:
+            if not isinstance(item, dict) or not all(isinstance(item.get(name), str) for name in ("handoff", "size", "stages")):
+                raise unreadable
+            skills = item.get("skills")
+            if not isinstance(skills, list) or not all(isinstance(skill, str) for skill in skills):
+                raise unreadable
+            # The title, check and scope are read from the handoff again, never taken from the file:
+            # the check the server runs is always the one in the text Neo receives.
+            tickets.append(_ticket(item["handoff"], item["size"], item["stages"], skills))
+        plan = cls(tickets, raw["goal_check"], raw["expected_failure"])
+        _validate(plan)
+        return plan
+
+
+def _ticket(handoff: str, size: str, stages: str, skills: list[str]) -> PlanTicket:
+    fields = handoff_fields(handoff)
+    return PlanTicket(handoff=handoff, title=fields.get("goal", ""), check=fields.get("check", ""),
+                      scope=[part.strip() for part in fields.get("scope", "").split(",") if part.strip()],
+                      size=size, stages=stages, skills=skills)
+
+
+def _fields(text: str, names: frozenset[str], multiline: str = "") -> dict[str, str]:
+    """The first of each named `Name: value` line in `text`. `multiline` names the one field whose
+    value runs on to the next line that starts any of the plan's fields (a command over several
+    lines), so a goal check written last never takes the next ticket's Size line into the command."""
+    found: dict[str, str] = {}
+    running: list[str] | None = None
+    for raw in text.splitlines():
+        # "**Size:** large" and "- Size: large" are the Size line too (code review, 2026-12-08)
+        key, sep, value = raw.strip().lstrip("-*#> \t").partition(":")
+        name = " ".join(key.replace("*", "").replace("_", " ").lower().split())
+        value = value.strip().strip("*").strip()
+        if sep and name in PLAN_FIELDS | TICKET_FIELDS and name not in names:
+            running = None
+        elif sep and name in names:
+            running = None
+            if name not in found:
+                found[name] = value.strip()
+                if name == multiline:
+                    running = [value.strip()]
+        elif running is not None:
+            running.append(raw.rstrip())
+            found[multiline] = "\n".join(running)
+    return found
+
+
+def parse(reply: str) -> Plan | None:
+    """The plan in Trinity's reply; None when the reply holds no plan block. A block that is there
+    but malformed raises PlanError with the reason, so nothing half-read is ever shown for approval."""
+    start = reply.find(PLAN_START)
+    if start < 0:
+        return None
+    if reply.count(PLAN_START) > 1:
+        raise PlanError("The reply holds more than one plan. Send one plan for this cycle.")
+    end = reply.find(PLAN_END, start)
+    if end < 0:
+        raise PlanError(f"The plan has no {PLAN_END} line, so it may be cut short.")
+    body = reply[start + len(PLAN_START):end]
+    blocks = list(_BLOCK.finditer(body))
+    rest = _BLOCK.sub("", body)
+    if NEO_HANDOFF_START in rest or NEO_HANDOFF_END in rest or any(NEO_HANDOFF_START in b.group(1) for b in blocks):
+        # a ticket with one marker missing would be dropped, or merged into its neighbour, unseen
+        raise PlanError("The plan holds an unfinished handoff: every ticket needs its start and end markers.")
+    head = _fields(body[:blocks[0].start()] if blocks else body, PLAN_FIELDS, multiline="goal check")
+    tickets, before = [], blocks[0].start() if blocks else 0
+    for number, block in enumerate(blocks):
+        lead = body[before:block.start()] if number else body[:block.start()]
+        meta = _fields(lead, TICKET_FIELDS)
+        size = meta.get("size", "medium").strip().lower() or "medium"
+        tickets.append(_ticket(block.group(1).strip(), size, " ".join(meta.get("stages", "").split())[:300],
+                               [s.strip() for s in meta.get("skills", "").split(",") if s.strip()][:12]))
+        before = block.end()
+    plan = Plan(tickets, _goal_command(head.get("goal check", "")), " ".join(head.get("expected failure", "").split()))
+    _validate(plan)
+    return plan
+
+
+def _validate(plan: Plan) -> None:
+    if not plan.goal_check:
+        raise PlanError("The plan has no `Goal check:` line: one command that proves the whole goal.")
+    if len(plan.goal_check) > MAX_CHECK:
+        raise PlanError(f"The plan's goal check is longer than {MAX_CHECK} characters.")
+    if not plan.expected_failure:
+        raise PlanError("The plan has no `Expected failure:` line: the text the goal check's output must "
+                        "contain while the goal isn't built.")
+    if not MIN_EXPECTED <= len(plan.expected_failure) <= MAX_EXPECTED:
+        # too short and any failing output holds it ("e", "error"): the check would pass for any reason
+        raise PlanError(f"The plan's expected failure must be {MIN_EXPECTED} to {MAX_EXPECTED} characters of the "
+                        "output the goal check prints while the goal isn't built.")
+    if len(plan.tickets) < MIN_TICKETS:
+        raise PlanError("A plan has at least two tickets: ticket 0, the acceptance test, and one that builds.")
+    if len(plan.tickets) > MAX_TICKETS:
+        raise PlanError(f"A plan has at most {MAX_TICKETS} tickets. Plan the first cycle now; the next cycle is "
+                        "planned when this one ships.")
+    for number, ticket in enumerate(plan.tickets):
+        if len(ticket.handoff) > MAX_HANDOFF:
+            raise PlanError(f"Ticket {number}'s handoff is longer than {MAX_HANDOFF} characters.")
+        if not ticket.title:
+            raise PlanError(f"Ticket {number} has no `Goal:` line.")
+        if not ticket.check:
+            raise PlanError(f"Ticket {number} has no `Check:` line, so it could never complete Verify.")
+        if ticket.size not in SIZES:
+            raise PlanError(f"Ticket {number}'s size must be small, medium or large.")
+
+
+def digest(plan: Plan, session_id: str) -> str:
+    """What one approval covers: every handoff's whole text, the order, each ticket's size, stages
+    and skills, the whole-goal check, its expected failure, and the session. One changed character
+    is another plan."""
+    # ASCII-escaped, so a lone surrogate from a badly decoded reply is hashed, never an encoding error
+    return hashlib.sha256(json.dumps([session_id, plan.to_dict()], sort_keys=True).encode("ascii")).hexdigest()
+
+
+def expected_failure_seen(output: str, expected: str) -> bool:
+    """Whether a failing check's output holds the plan's expected failure: the same words, whatever
+    the case or the line breaks. No model judges it (Aura's second review, finding 1)."""
+    wanted = " ".join(expected.lower().split())
+    return bool(wanted) and wanted in " ".join(output.lower().split())
