@@ -1690,12 +1690,13 @@ class HolAgent:
             ok, rule = False, "you held some of these files, so they wait for your decision, not his"
         if ok and decision == "hold" and (problem := self._hold_problem(session, turn_end=True)):
             ok, rule = False, problem.rstrip(".")
-        blocked = ""  # what the goals review found, when it gave a BLOCK of its own
+        blocked = noted = ""  # what the goals review found, when it gave a BLOCK of its own; its note on a PASS
         if ok and goals_needed(level, decision):
             verdict, why, given = self._goals_review(session)
             ok = verdict == "PASS"
             rule = f"{rule}; goals review PASS" if ok else f"the goals review didn't pass ({why})"
             blocked = why if given and not ok else ""
+            noted = why[why.index("NOTE:"):] if ok and "NOTE:" in why else ""  # a doubt that didn't block: shown
         if ok and (session.stop.is_set() or session.belief != level):  # the user stopped or changed the level
             ok, rule = False, "the user stopped the session or changed the level before it applied"
         self.audit.record("hol_belief_decision", terminal=session.terminal_id, level=level, by="neo", decision=decision,
@@ -1714,6 +1715,9 @@ class HolAgent:
             return [line, *back]
         by = f"Neo ({BELIEF_LABELS[level]} belief)"
         head = f"Neo → {decision.capitalize()} {count} ({rule})" + (f": {reason}" if reason else "")
+        if noted:
+            head = (f"Goals review PASS, with a note for the user. {FINDING_IS_DATA}.\n" + quoted_finding(noted)
+                    + "\n" + head)
         try:
             if decision == "hold":
                 done = self._hold(session, by=by)["output"]
