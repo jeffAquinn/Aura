@@ -589,6 +589,7 @@ def test_until_the_revised_diff_is_verified_and_reviewed_neos_allow_stays_refuse
     (ticket,) = session.ledger.tickets.values()
     assert ticket.stage == "implement" and session.held and len(session.pending) == 1
     assert not session.user_files  # the server held them for Neo: this is not the user's takeover
+    assert agent.neo_state("terminal")["held"] is True  # the app reads this: held files don't block a message
     assert agent.neo_state("terminal")["hold_allowed"] is False  # held already; the next message goes to Neo
     (refused,) = agent.decide_for_neo("terminal", [True], False, "")["output"]  # his click on the card
     assert refused.startswith("Refused: Neo → allow") and "Implement" in refused

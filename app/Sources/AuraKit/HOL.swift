@@ -414,6 +414,9 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     /// A reviewer blocked the ticket in Review: the server would accept "Return to Create", which
     /// sends it back without making the files the user's to decide. Nil or false: no button.
     public var returnAllowed: Bool? = nil
+    /// The pending files are held in the workspace for Create's next turn, by anyone: the user's
+    /// Hold, Create's own, or the server after a goals-review BLOCK. Held files don't block a message.
+    public var held: Bool? = nil
 
     public func workflowLabel(_ key: String) -> String {
         workflowLabels?.first { $0.key == key }?.name ?? key
@@ -807,7 +810,7 @@ public final class HOLStore {
     /// longer block a message. Any new pending list (a turn, a decision, Stop) clears it.
     public private(set) var changesHeld = false
     /// Files waiting on the user's Allow or Deny, which block Neo's next turn. Held files don't.
-    public var hasUndecidedChanges: Bool { !pendingChanges.isEmpty && !changesHeld }
+    public var hasUndecidedChanges: Bool { !pendingChanges.isEmpty && !changesHeld && neo?.held != true }
     /// W8b: the last Allow the server refused, waiting for the user's reason or Cancel.
     public private(set) var shipRefusal: HOLShipRefusal?
     /// W8b: Dozer's pre-push checks, fetched when the user asks to push.

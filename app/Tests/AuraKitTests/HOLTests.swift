@@ -445,7 +445,30 @@ struct HOLStoreTests {
         #expect(store.decisions([:]) == [false])  // whatever is listed afterwards is still at Deny
     }
 
-    /// Aura's review, finding 6: a refused return shows the server's own reason, not a generic failure.
+    /// Live run (2026-12-07): after a second goals-review BLOCK the server held the files and said
+    /// "say what to change", but the app kept its message field disabled: it only knew its own Hold.
+    @Test func filesTheServerHoldsDoNotBlockAMessage() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.nextChanges = [HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0)]
+        var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                          budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        transport.nextNeo = state
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("change a")
+        #expect(store.hasUndecidedChanges)  // pending and not held: decide them first
+
+        state.held = true
+        transport.nextNeo = state
+        await store.sendMessage("change a again")
+        #expect(!store.hasUndecidedChanges && !store.changesHeld)  // held by the server, not by the user's Hold
+        #expect(store.pendingChanges.map(\.path) == ["Aura/a.txt"] && store.decisions([:]) == [false])  // still listed, at Deny
+        let sent = transport.messages.count
+        _ = try? await store.sendChatMessage("keep every Run line", engine: "codex")
+        #expect(transport.messages.count == sent + 1)
+    }
+
     @Test func aRefusedReturnShowsTheServersReason() async {
         let transport = HOLMutableTransport(nextOverview: overview())
         transport.nextChanges = [HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0)]

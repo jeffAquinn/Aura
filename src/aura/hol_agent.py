@@ -1815,6 +1815,10 @@ class HolAgent:
         state = session.neo.state()
         state["computer"] = session.computer.view(session.belief)  # Phase 5: Neo's computer use
         state["belief"] = session.belief  # the user's level for this session (neo_belief.py)
+        # Whoever held them (the user, the server after a goals-review BLOCK, Neo): held files don't
+        # block the next message, and the app must know, or "say what to change" has no field to say
+        # it in (live run, 2026-12-07: the server held the files and the app kept its field disabled).
+        state["held"] = bool(session.pending) and session.held
         state["lead"] = self._lead_card(session)
         if session.blueprint is not None:  # Stage B: the active blueprint and the skill its stage uses
             head = self._active_ticket(session)
