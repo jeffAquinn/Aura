@@ -658,7 +658,8 @@ public struct HOLTerminalView: View {
                 }
                 if let staged = neoStagedSource {
                     VStack(alignment: .leading, spacing: 3) {
-                        Label("Staged \(staged.kind.label)", systemImage: "checkmark.circle.fill")
+                        Label(staged.reused ? "Already staged: using the existing copy, nothing was added"
+                                            : "Staged \(staged.kind.label)", systemImage: "checkmark.circle.fill")
                             .font(.caption.weight(.semibold)).foregroundStyle(.green)
                         Text(staged.hostPath).font(.caption2.monospaced()).textSelection(.enabled).lineLimit(2)
                         Text("HOL path: \(staged.containerPath)").font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(2)

@@ -157,6 +157,8 @@ of the session, because later lifecycle turns still read it, and each staging is
 log. It remains untrusted evidence, not instructions, and is separate from the disposable workspace
 whose changes go through the existing approval flow.
 
+Staging a download or a single local file whose bytes are already in that folder adds nothing: the existing copy becomes the staged source, and Choice 3 says so (2026-12-07; staging one archive twice used to leave two identical files). Folders and several files at once are still copied.
+
 Computer-use interaction invariant: when Neo, Trinity, Aura, or a connected Developer operates a
 UI through computer use, it must use visible UI controls only. It must not issue keyboard commands,
 keyboard shortcuts, or system shortcuts. This is an interaction constraint, not a permission grant:

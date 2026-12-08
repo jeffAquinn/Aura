@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The kind of source that entered the Neo Protocol intake lane.
@@ -21,12 +22,15 @@ public struct NeoStagedSource: Sendable, Equatable {
     public let submitted: String
     public let hostPath: String
     public let containerPath: String
+    /// The same bytes were already in the incoming folder, so that copy is used and nothing was added.
+    public let reused: Bool
 
-    public init(kind: NeoSourceKind, submitted: String, hostPath: String, containerPath: String) {
+    public init(kind: NeoSourceKind, submitted: String, hostPath: String, containerPath: String, reused: Bool = false) {
         self.kind = kind
         self.submitted = submitted
         self.hostPath = hostPath
         self.containerPath = containerPath
+        self.reused = reused
     }
 }
 
@@ -147,17 +151,58 @@ public enum NeoIntake {
             throw NeoIntakeError.responseRejected
         }
         try enforceSize(of: temporary)
-        let directory = try makeStagingDirectory(vaultProject: vaultProject)
-        let name = safeName(url.lastPathComponent.isEmpty ? "source" : url.lastPathComponent)
-        let destination = uniqueURL(in: directory, name: name)
+        return try place(downloaded: temporary, named: url.lastPathComponent, submitted: submitted ?? url.absoluteString,
+                         vaultProject: vaultProject)
+    }
+
+    /// Put a finished download in the incoming folder, unless the same bytes are staged there
+    /// already: then that copy is the staged source and the download is dropped. Staging one archive
+    /// twice used to leave two identical files (second live run at The ONE, 2026-12-07).
+    static func place(downloaded temporary: URL, named: String, submitted: String, vaultProject: String) throws -> NeoStagedSource {
+        let directory: URL
+        do { directory = try makeStagingDirectory(vaultProject: vaultProject) }
+        catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+        }
+        if let existing = stagedCopy(of: temporary, in: directory) {
+            try? FileManager.default.removeItem(at: temporary)
+            return staged(kind: .url, submitted: submitted, destination: existing, vaultProject: vaultProject, reused: true)
+        }
+        let destination = uniqueURL(in: directory, name: safeName(named.isEmpty ? "source" : named))
         do {
             try FileManager.default.moveItem(at: temporary, to: destination)
         } catch {
             try? FileManager.default.removeItem(at: temporary)
             throw NeoIntakeError.downloadFailed
         }
-        return staged(kind: .url, submitted: submitted ?? url.absoluteString, destination: destination,
-                      vaultProject: vaultProject)
+        return staged(kind: .url, submitted: submitted, destination: destination, vaultProject: vaultProject)
+    }
+
+    /// A regular file in the incoming folder with exactly the bytes of `file`, or nil. Files are
+    /// compared by size first and then by SHA-256, read in pieces; links are never followed.
+    private static func stagedCopy(of file: URL, in directory: URL) -> URL? {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        guard let wanted = try? file.resourceValues(forKeys: keys), wanted.isRegularFile == true,
+              let size = wanted.fileSize,
+              let items = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) else {
+            return nil
+        }
+        let candidates = items.filter { item in
+            guard let values = try? item.resourceValues(forKeys: keys) else { return false }
+            return values.isRegularFile == true && values.isSymbolicLink != true && values.fileSize == size
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard !candidates.isEmpty, let digest = sha256(of: file) else { return nil }
+        // Named from `directory`, so the path has the same form as a newly staged file's (/var, not /private/var).
+        return candidates.first { sha256(of: $0) == digest }.map { directory.appending(path: $0.lastPathComponent) }
+    }
+
+    private static func sha256(of file: URL) -> SHA256.Digest? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
+        return hasher.finalize()
     }
 
     public static func stage(local urls: [URL], vaultProject: String) throws -> NeoStagedSource {
@@ -176,6 +221,10 @@ public enum NeoIntake {
         }
 
         let destination: URL
+        if sources.count == 1, let existing = stagedCopy(of: sources[0], in: directory) {
+            return staged(kind: .local, submitted: sources[0].path, destination: existing, vaultProject: vaultProject,
+                          reused: true)  // one file whose bytes are staged already: the user's own file is untouched
+        }
         if sources.count == 1 {
             destination = uniqueURL(in: directory, name: safeName(sources[0].lastPathComponent))
             try FileManager.default.copyItem(at: sources[0], to: destination)
@@ -221,11 +270,12 @@ public enum NeoIntake {
         }
     }
 
-    private static func staged(kind: NeoSourceKind, submitted: String, destination: URL, vaultProject: String) -> NeoStagedSource {
+    private static func staged(kind: NeoSourceKind, submitted: String, destination: URL, vaultProject: String,
+                               reused: Bool = false) -> NeoStagedSource {
         let root = URL(fileURLWithPath: vaultProject).deletingLastPathComponent().standardizedFileURL
         let relative = destination.standardizedFileURL.path.replacingOccurrences(of: root.path + "/", with: "")
         return NeoStagedSource(kind: kind, submitted: submitted, hostPath: destination.path,
-                               containerPath: "/vault/\(relative)")
+                               containerPath: "/vault/\(relative)", reused: reused)
     }
 
     private static func enforceSize(of url: URL) throws {

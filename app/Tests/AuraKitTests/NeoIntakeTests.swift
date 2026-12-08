@@ -42,6 +42,49 @@ struct NeoIntakeTests {
 
     /// Live run (2026-12-03): a repository's .git link staged GitHub's web page, not its files.
     /// Staging takes only the downloadable file and points the user to it.
+    /// Second live run at The ONE (2026-12-07): staging the same archive again wrote a byte-identical
+    /// main-f8fc53ae.zip beside main-ca72389c.zip. A download that is already staged is reused.
+    @Test func aDownloadThatIsAlreadyStagedIsReusedAndNotCopiedAgain() throws {
+        let vault = try temporaryVault()
+        let project = vault.appending(path: "Aura").path
+        let downloads = vault.appending(path: "downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        func download(_ bytes: String) throws -> URL {
+            let file = downloads.appending(path: UUID().uuidString + ".tmp")
+            try bytes.write(to: file, atomically: true, encoding: .utf8)
+            return file
+        }
+
+        let first = try NeoIntake.place(downloaded: try download("archive v1"), named: "main.zip", submitted: "u", vaultProject: project)
+        let again = try download("archive v1")
+        let second = try NeoIntake.place(downloaded: again, named: "main.zip", submitted: "u", vaultProject: project)
+        let lane = NeoIntake.stagingDirectory(vaultProject: project)
+
+        #expect(!first.reused && second.reused && second.hostPath == first.hostPath)
+        #expect(second.containerPath == first.containerPath)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: lane.path).count == 1)
+        #expect(!FileManager.default.fileExists(atPath: again.path))  // the second download isn't left behind
+
+        let changed = try NeoIntake.place(downloaded: try download("archive v2"), named: "main.zip", submitted: "u", vaultProject: project)
+        #expect(!changed.reused && changed.hostPath != first.hostPath)  // a new version is a new file
+        let sameSize = try NeoIntake.place(downloaded: try download("archive v3"), named: "main.zip", submitted: "u", vaultProject: project)
+        #expect(!sameSize.reused)  // the same length isn't the same file
+        #expect(try FileManager.default.contentsOfDirectory(atPath: lane.path).count == 3)
+    }
+
+    @Test func aLocalFileThatIsAlreadyStagedIsReused() throws {
+        let vault = try temporaryVault()
+        let project = vault.appending(path: "Aura").path
+        let file = vault.appending(path: "notes.md")
+        try "same notes".write(to: file, atomically: true, encoding: .utf8)
+        let first = try NeoIntake.stage(local: [file], vaultProject: project)
+        let second = try NeoIntake.stage(local: [file], vaultProject: project)
+        #expect(!first.reused && second.reused && second.hostPath == first.hostPath)
+        #expect(FileManager.default.fileExists(atPath: file.path))  // the user's own file is never removed
+        let lane = NeoIntake.stagingDirectory(vaultProject: project)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: lane.path).count == 1)
+    }
+
     @Test func gitHubPageLinksPointToTheDownloadableFile() {
         let zip = "https://github.com/EbookFoundation/free-programming-books/archive/HEAD.zip"
         for link in ["https://github.com/EbookFoundation/free-programming-books.git",
