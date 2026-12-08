@@ -156,6 +156,27 @@ public final class ChatStore {
     /// Explicit approval callback for a Neo task already marked pending by the HOL Lead. Ordinary
     /// ChatView messages never invoke this path.
     @ObservationIgnored public var onDecideHOLTask: (@MainActor (String, Bool) async -> Bool)?
+    /// The user's answer to the plan card (create-full-cycle-design.md, P3/P4). The host sends it to the
+    /// HOL session; it returns why the server refused, or nil. Nothing else approves a plan.
+    @ObservationIgnored public var onDecideHOLPlan: (@MainActor (Bool) async -> String?)?
+    public private(set) var decidingHOLPlan = false
+    public private(set) var holPlanError: String?
+    /// Trinity's plan as the server holds it, while a session runs: the plan card's content.
+    public var holPlan: NeoPlanState? { holSessionActive ? holNeo?.plan : nil }
+
+    /// Approve or Deny the plan the card shows. Approve starts Create's first turn, so the card stays
+    /// busy until that work stops.
+    public func decideHOLPlan(approve: Bool) {
+        guard !decidingHOLPlan, holPlan?.canApprove == true, let sender = onDecideHOLPlan else { return }
+        decidingHOLPlan = true
+        holPlanError = nil
+        Task { @MainActor [weak self] in
+            let problem = await sender(approve)
+            self?.holPlanError = problem
+            self?.decidingHOLPlan = false
+        }
+    }
+
     /// A selected Codex/Claude turn is sent through the approved HOL session instead of the
     /// one-shot /v1/chat ask_developer handoff. The desktop host installs these callbacks.
     @ObservationIgnored public var onDeveloperMessage: (@MainActor (String, String) async throws -> HOLMessageResult)?
@@ -413,7 +434,10 @@ public final class ChatStore {
     }
 
     /// Mirrors Neo state for attribution only. This is intentionally separate from `send(_:)`.
-    public func mirrorHOLNeo(_ state: NeoOrchestrationState?) { holNeo = state }
+    public func mirrorHOLNeo(_ state: NeoOrchestrationState?) {
+        if state?.plan?.digest != holNeo?.plan?.digest { holPlanError = nil }  // another plan: its own card, no old refusal
+        holNeo = state
+    }
 
     /// Explicitly answers a pending Neo task through the HOL file-change approval path.
     public func decideHOLTask(approvalID: String, approve: Bool) {

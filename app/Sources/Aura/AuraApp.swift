@@ -64,6 +64,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let hol else { return false }
             return await hol.sendReviewFeedback(transcriptSnippet: "", annotation: handoff, handoff: true)
         }
+        store.onDecideHOLPlan = { [weak hol] approve in
+            guard let hol else { return "Create isn't running." }
+            return await hol.decidePlan(approve: approve) ? nil : (hol.planError ?? "The plan wasn't decided.")
+        }
         store.onDecideHOLTask = { [weak hol] approvalID, approve in
             guard let hol else { return false }
             return await hol.decideNeoTask(approvalID: approvalID, approve: approve)

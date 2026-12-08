@@ -155,6 +155,12 @@ public struct ChatView: View {
     @ViewBuilder
     private var bottomControls: some View {
         VStack(spacing: 0) {
+            // While a plan is approved the card is put away, unless the server has something to say about it.
+            if let plan = store.holPlan, plan.state != "approved" || !plan.problem.isEmpty {
+                NeoPlanCard(store: store, plan: plan)
+                    .padding(.top, ChatLayout.transcriptBottomPadding)
+                    .transition(.opacity)
+            }
             if store.canForwardHOLFeedback || store.forwardingHOLFeedback {
                 ReviewerFeedbackCard(store: store)
                     .padding(.top, ChatLayout.transcriptBottomPadding)
@@ -1437,6 +1443,109 @@ struct BlueprintCard: View {
 
 /// "Forward to Neo": sends Trinity's latest reply and the user's note to Neo as reviewer feedback.
 /// Nothing reaches Neo from here without this deliberate action.
+/// The plan card (create-full-cycle-design.md, P3/P4). One approval opens every ticket from the text
+/// shown here, which is the server's stored copy: each ticket's whole handoff, its check, and the
+/// whole-goal check. Deny is the default; only this card approves a plan.
+struct NeoPlanCard: View {
+    let store: ChatStore
+    let plan: NeoPlanState
+    @Environment(\.chatText) private var chat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(plan.tickets.isEmpty ? "Trinity's plan can't be approved"
+                                       : "Trinity's plan · \(plan.tickets.count) tickets",
+                  systemImage: "list.bullet.clipboard")
+                .font(chat.font(0.86, weight: .semibold))
+            if !plan.problem.isEmpty {
+                Label(plan.problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(chat.font(0.76)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !plan.tickets.isEmpty {
+                Text("Approve it once and Create opens every ticket from the text below, in this order. Later changes to a ticket need your Forward. Each file still needs an Allow: yours, or Create's within the Belief level you chose.")
+                    .font(chat.font(0.76)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(plan.tickets) { ticket in NeoPlanTicketRow(ticket: ticket) }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Whole-goal check, run once when you approve, before the first ticket:")
+                                .font(chat.font(0.72)).foregroundStyle(.secondary)
+                            Text(plan.goalCheck).font(chat.font(0.78).monospaced().weight(.semibold)).textSelection(.enabled)
+                            Text("It must fail now with: \(plan.expectedFailure)")
+                                .font(chat.font(0.72)).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 320)
+                if let limits = plan.limitsLine {
+                    Text(limits).font(chat.font(0.72)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Text("No estimate yet: minutes and tokens per ticket come with a later build.")
+                    .font(chat.font(0.72)).foregroundStyle(.secondary)
+            }
+            if let error = store.holPlanError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(chat.font(0.74)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            if plan.canApprove {
+                HStack {
+                    if store.decidingHOLPlan {
+                        ProgressView().controlSize(.small)
+                        Text("Create is working…").font(chat.font(0.74)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Approve plan") { store.decideHOLPlan(approve: true) }
+                        .help("Runs the whole-goal check, which must fail now, then opens the tickets and starts Create.")
+                    Button("Deny") { store.decideHOLPlan(approve: false) }
+                        .keyboardShortcut(.defaultAction)
+                        .help("Drops this plan. Nothing is opened.")
+                }
+                .disabled(store.decidingHOLPlan)
+            }
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 14))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Trinity's plan card. Nothing opens unless you press Approve plan. Deny is the default.")
+    }
+}
+
+/// One ticket on the plan card: what it is for, its check, and the whole handoff, folded.
+struct NeoPlanTicketRow: View {
+    let ticket: NeoPlanTicket
+    @Environment(\.chatText) private var chat
+
+    private var details: String {
+        ([ticket.size] + (ticket.stages.isEmpty ? [] : [ticket.stages])
+            + (ticket.skills.isEmpty ? [] : ["skills: " + ticket.skills.joined(separator: ", ")])).joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Ticket \(ticket.number)\(ticket.number == 0 ? " · the acceptance test" : ""): \(ticket.title)")
+                .font(chat.font(0.8, weight: .semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            Text(details).font(chat.font(0.72)).foregroundStyle(.secondary)
+            if !ticket.scope.isEmpty {
+                Text("Scope: " + ticket.scope.joined(separator: ", ")).font(chat.font(0.72)).foregroundStyle(.secondary)
+            }
+            Text(ticket.check).font(chat.font(0.76).monospaced()).textSelection(.enabled)
+            DisclosureGroup("The handoff Create receives") {
+                Text(ticket.handoff)
+                    .font(chat.font(0.74).monospaced())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .font(chat.font(0.72))
+        }
+    }
+}
+
 struct ReviewerFeedbackCard: View {
     let store: ChatStore
     @State private var annotation = ""

@@ -1247,6 +1247,12 @@ class HolMessageIn(BaseModel):
     staged_path: str | None = Field(default=None, max_length=4_096)
 
 
+class HolPlanIn(BaseModel):
+    # The plan card's answer: the digest the card showed, and Approve (False: Deny, the default).
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    approve: bool = False
+
+
 class HolPushIn(BaseModel):
     # W8b: the full hashes of the listed commits the user confirmed after Dozer's checks
     confirm: list[str] = Field(default_factory=list, max_length=20_000)  # a long pre-W8b history, listed once
@@ -1768,6 +1774,10 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 # Trinity's turn joins Aura's conversation, so ChatView keeps it after a restart.
                 if state == "done" and reply.strip():
                     aura.record_exchange(text, reply)
+                    # A plan in her reply: the server keeps its own copy for the plan card (P3).
+                    live = getattr(trinity_agent, "live_session", lambda: None)()
+                    if live is not None:
+                        hol_agent.propose_plan(live, reply)
                 save_chat()
 
             return stream_turn(events, lifecycle, t, keeper, check_cold=False, masker=masker,
@@ -2785,6 +2795,30 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 sync_trinity()
                 return _error(409, "This HOL terminal has stopped.")
             result = hol_agent.send(terminal_id, body.message, staged_path=body.staged_path)
+            return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
+        except (HolAgentError, HolTerminalError) as e:
+            return _error(409, str(e))
+
+    @app.get("/v1/hol/terminals/{terminal_id}/plan")
+    def hol_terminal_plan_view(terminal_id: str) -> Response:
+        """The plan card's content, for the app to poll: a plan appears when Trinity's turn ends, which
+        no terminal request reports."""
+        try:
+            return JSONResponse({"plan": hol_agent.plan_view(terminal_id)})
+        except (HolAgentError, HolTerminalError) as e:
+            return _error(404, str(e))
+
+    @app.post("/v1/hol/terminals/{terminal_id}/plan")
+    def hol_terminal_plan(terminal_id: str, body: HolPlanIn) -> Response:
+        """The user's answer to the plan card (create-full-cycle-design.md, P3). Approve starts Create's
+        first turn, so the reply comes when the work stops. Neo's actor header never reaches here: this
+        route is not one he may use (`neo_belief.NEO_MAY`)."""
+        try:
+            if not hol_terminal.status(terminal_id, 0)["running"]:
+                hol_agent.stop(terminal_id)
+                sync_trinity()
+                return _error(409, "This HOL terminal has stopped.")
+            result = hol_agent.decide_plan(terminal_id, body.digest, body.approve)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))

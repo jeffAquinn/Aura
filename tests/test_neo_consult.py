@@ -477,6 +477,7 @@ def test_the_adviser_sees_the_plans_other_tickets_in_order_with_their_state_and_
     session.adviser = OPUS
     session.plan = Plan([PlanTicket("Goal: a ticket the record doesn't hold yet\nCheck: true", "later", "true")] * 2,
                         "cd _scratch/wc && python3 -m unittest -q", "No such file or directory")
+    session.plan_state = "approved"  # an ended plan advises no one
     session.ledger.tickets[first.id].stage = "implement"
     assert agent._consult(session, "q", "f")["ok"]
     sent = adviser.calls[0][0][1]

@@ -372,6 +372,42 @@ struct ChatStoreTests {
         #expect(fake.sent == ["Fix the login test"] && s.items.last?.text == "Trinity here.")
     }
 
+    /// P3/P4: the plan card shows the server's plan while a session runs, and only it approves one.
+    @Test func thePlanCardAnswersThroughTheHostAndShowsARefusal() async {
+        let s = store(FakeTransport(chat: []))
+        let ticket = NeoPlanTicket(number: 0, title: "Write the acceptance test", check: "test -f t.py", handoff: "Goal: x")
+        let plan = NeoPlanState(state: "proposed", digest: String(repeating: "a", count: 64), tickets: [ticket, ticket],
+                                goalCheck: "python3 -m unittest", expectedFailure: "No such file or directory",
+                                limits: .init(turns: 6, minutes: 40))
+        var neo = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                        budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        neo.plan = plan
+        s.mirrorHOLNeo(neo)
+        #expect(s.holPlan == nil)  // no session: no card
+        s.setHOLSessionActive(true)
+        #expect(s.holPlan == plan && plan.canApprove)
+        #expect(plan.limitsLine?.contains("up to 6 further turns") == true)
+        var answers: [Bool] = []
+        s.onDecideHOLPlan = { approve in answers.append(approve); return approve ? "The plan wasn't approved: its whole-goal check already passes." : nil }
+        s.decideHOLPlan(approve: true)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(answers == [true] && s.holPlanError?.contains("already passes") == true && !s.decidingHOLPlan)
+        s.decideHOLPlan(approve: false)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(answers == [true, false] && s.holPlanError == nil)
+
+        let refused = NeoPlanState(state: "refused", digest: "", problem: "The plan has no `Expected failure:` line",
+                                   tickets: [], goalCheck: "", expectedFailure: "")
+        #expect(!refused.canApprove)
+        neo.plan = refused
+        s.mirrorHOLNeo(neo)
+        s.decideHOLPlan(approve: true)  // nothing to approve: the host is never asked
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(answers.count == 2)
+        #expect(NeoPlanState(state: "proposed", digest: String(repeating: "a", count: 64), tickets: [ticket], goalCheck: "c",
+                             expectedFailure: "e", limits: .init(turns: 0, minutes: 0)).limitsLine?.contains("one turn per message") == true)
+    }
+
     /// create-full-cycle-design.md, P2: a session launched with a confirmed blueprint asks Trinity for
     /// the plan by itself. The app sends no words of its own: the server builds the request.
     @Test func aSessionWithAConfirmedBlueprintAsksTrinityForThePlan() async {

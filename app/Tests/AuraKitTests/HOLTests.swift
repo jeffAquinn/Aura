@@ -270,6 +270,30 @@ struct HOLStoreTests {
         #expect(decoded.kept?.first?.changes.first?.path == "Aura/answer.txt")
     }
 
+    /// The server's plan view (hol_agent._plan_view), as it arrives: a key that didn't map would hide the card.
+    @Test func thePlanCardsContentDecodesFromTheServersShape() throws {
+        let json = """
+        {"plan": {"state": "proposed", "digest": "\(String(repeating: "a", count: 64))", "problem": "",
+          "tickets": [{"number": 0, "title": "Write the acceptance test", "scope": ["_scratch/wc/"], "check": "test -f t.py",
+                       "size": "small", "stages": "Check first, Implement", "skills": ["acceptance_check"],
+                       "handoff": "Goal: Write the acceptance test\\nCheck: test -f t.py"}],
+          "goal_check": "cd _scratch/wc && python3 -m unittest -q", "expected_failure": "No such file or directory",
+          "limits": {"turns": 0, "minutes": 0}, "estimate": null}}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let plan = try #require(try decoder.decode(HOLPlanAnswer.self, from: Data(json.utf8)).plan)
+        #expect(plan.canApprove && plan.goalCheck.hasPrefix("cd _scratch/wc") && plan.expectedFailure == "No such file or directory")
+        #expect(plan.tickets.first?.handoff.contains("Check: test -f t.py") == true && plan.tickets.first?.skills == ["acceptance_check"])
+        #expect(try decoder.decode(HOLPlanAnswer.self, from: Data(#"{"plan": null}"#.utf8)).plan == nil)
+        let state = try decoder.decode(NeoOrchestrationState.self, from: Data("""
+        {"dispatch_policy": "sequential", "human_approval_required": true, "mandate": "safe", "agents": [], "tasks": [],
+         "events": [], "plan": {"state": "refused", "digest": "", "problem": "no Goal check", "tickets": [],
+         "goal_check": "", "expected_failure": "", "limits": {"turns": 6, "minutes": 40}, "estimate": null}}
+        """.utf8))
+        #expect(state.plan?.state == "refused" && state.plan?.canApprove == false)
+    }
+
     @Test func launchCardDisclosesWhatLeavesThisMac() {
         let text = NeoSessionLaunchPrompt.message(vault: HOLVaultSnapshot(files: 412, bytes: 20_971_520, withinLimits: true))
         #expect(text.contains("412 files"))

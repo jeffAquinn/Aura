@@ -388,6 +388,63 @@ public struct NeoThreadState: Codable, Sendable, Equatable, Identifiable {
 }
 
 /// Logical Neo roles are displayed for accountability; they are not executable identities or permissions.
+/// One ticket of Trinity's plan, as the server parsed and stored it (create-full-cycle-design.md, P3/P4).
+public struct NeoPlanTicket: Codable, Sendable, Equatable, Identifiable {
+    public let number: Int
+    public let title: String
+    public let scope: [String]
+    public let check: String
+    public let size: String
+    public let stages: String
+    public let skills: [String]
+    /// The whole text Neo will receive, exactly as approved.
+    public let handoff: String
+    public var id: Int { number }
+
+    public init(number: Int, title: String, scope: [String] = [], check: String, size: String = "medium",
+                stages: String = "", skills: [String] = [], handoff: String) {
+        self.number = number; self.title = title; self.scope = scope; self.check = check; self.size = size
+        self.stages = stages; self.skills = skills; self.handoff = handoff
+    }
+}
+
+/// The plan card's content. `state`: "proposed" (waiting for the user), "approved", or "refused"
+/// (Trinity's newest plan can't be offered; `problem` says why).
+public struct NeoPlanState: Codable, Sendable, Equatable {
+    public struct Limits: Codable, Sendable, Equatable {
+        public let turns: Int
+        public let minutes: Int
+        public init(turns: Int, minutes: Int) { self.turns = turns; self.minutes = minutes }
+    }
+    public let state: String
+    public let digest: String
+    public let problem: String
+    public let tickets: [NeoPlanTicket]
+    public let goalCheck: String
+    public let expectedFailure: String
+    public let limits: Limits?
+
+    public init(state: String, digest: String, problem: String = "", tickets: [NeoPlanTicket], goalCheck: String,
+                expectedFailure: String, limits: Limits? = nil) {
+        self.state = state; self.digest = digest; self.problem = problem; self.tickets = tickets
+        self.goalCheck = goalCheck; self.expectedFailure = expectedFailure; self.limits = limits
+    }
+
+    /// The card offers Approve only for a readable plan that is still waiting.
+    public var canApprove: Bool { state == "proposed" && !tickets.isEmpty && digest.count == 64 }
+    /// What the loop does by itself after one of the user's messages, in the server's own numbers.
+    public var limitsLine: String? {
+        guard let limits else { return nil }
+        return limits.turns == 0
+            ? "Create runs one turn per message here; each next ticket starts when you send one."
+            : "After your approval Create starts up to \(limits.turns) further turn\(limits.turns == 1 ? "" : "s") by itself, for at most \(limits.minutes) minutes, then waits for you."
+    }
+}
+
+public struct HOLPlanAnswer: Codable, Sendable, Equatable {
+    public let plan: NeoPlanState?
+}
+
 public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     public let dispatchPolicy: String
     public let humanApprovalRequired: Bool
@@ -419,6 +476,8 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     /// A reviewer blocked the ticket in Review: the server would accept "Return to Create", which
     /// sends it back without making the files the user's to decide. Nil or false: no button.
     public var returnAllowed: Bool? = nil
+    /// Trinity's plan for this Create cycle, as the server holds it: the plan card's content.
+    public var plan: NeoPlanState? = nil
     /// The pending files are held in the workspace for Create's next turn, by anyone: the user's
     /// Hold, Create's own, or the server after a goals-review BLOCK. Held files don't block a message.
     public var held: Bool? = nil
@@ -1522,6 +1581,46 @@ public final class HOLStore {
         neo?.returnAllowed == true && terminal != nil && activeEngine != nil
     }
 
+    /// The plan card's content from the server. Trinity's turn ends in ChatView, which no terminal
+    /// request reports, so it is polled while a session runs.
+    public func refreshPlan() async {
+        guard let transport = transport(), let terminal, activeEngine != nil, !decidingPlan,
+              let answer = try? await transport.holPlan(terminal.id), var state = neo, state.plan != answer.plan
+        else { return }
+        state.plan = answer.plan
+        publishNeo(state)
+    }
+
+    public private(set) var decidingPlan = false
+    /// Why the server refused the plan's approval (its whole-goal check, a changed plan): shown on the card.
+    public private(set) var planError: String?
+
+    /// The user's answer to the plan card. Approve opens every ticket from the server's stored copy and
+    /// starts Create's first turn, so it returns when that work stops. Deny drops the proposal.
+    @discardableResult
+    public func decidePlan(approve: Bool) async -> Bool {
+        planError = nil  // an earlier plan's refusal is never reported for this one
+        guard let transport = transport(), let terminal, let plan = neo?.plan, plan.canApprove, !decidingPlan else { return false }
+        decidingPlan = true
+        busy = true
+        defer { decidingPlan = false; busy = false }
+        do {
+            let result = try await transport.decideHOLPlan(terminal.id, digest: plan.digest, approve: approve)
+            publishNeo(result.neo ?? neo)
+            appendOutput(result.output, mirrorToChat: true)
+            pendingChanges = result.changes
+            planError = nil
+            lastError = nil
+            return true
+        } catch let AuraClientError.http(_, message) {
+            planError = message  // the server's refusal as written: the reason and the check's own output
+            return false
+        } catch {
+            planError = FriendlyMessage.holTurn(error)
+            return false
+        }
+    }
+
     /// Sends the blocked ticket back and starts Create's turn. Nothing reaches the Vault here.
     public func returnToCreate() async {
         guard returnAvailable, let transport = transport(), let terminal else { return }
@@ -1651,6 +1750,7 @@ public final class HOLStore {
                 await self.refreshTerminal()
                 tick += 1
                 if tick % 3 == 0 { await self.refreshSiteRequests() }  // about once a second
+                if tick % 3 == 1 { await self.refreshPlan() }  // a plan appears when Trinity's turn ends
             }
             await self?.publishSiteRequests([])  // the session ended: nothing of it waits
         }

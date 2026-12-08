@@ -158,6 +158,9 @@ public protocol AuraTransport: ComputerChannel {
     /// The review card: drop every flagged pending file and reopen the ticket with the flags as the reason.
     func sendBackHOLChanges(_ id: String) async throws -> HOLMessageResult
     func returnHOLTicket(_ id: String) async throws -> HOLMessageResult
+    /// The plan card's content for a running session, and the user's answer to it (P3/P4).
+    func holPlan(_ id: String) async throws -> HOLPlanAnswer
+    func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult
     func holHistory() async throws -> HOLHistory
     func setHOLRemote(_ url: String) async throws -> HOLHistory
     /// Dozer's pre-push checks (W8b): what the user sees before pressing Push.
@@ -306,6 +309,8 @@ extension AuraTransport {
     public func holdHOLChanges(_ id: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func sendBackHOLChanges(_ id: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func returnHOLTicket(_ id: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
+    public func holPlan(_ id: String) async throws -> HOLPlanAnswer { HOLPlanAnswer(plan: nil) }
+    public func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func holHistory() async throws -> HOLHistory { throw AuraClientError.badResponse }
     public func setHOLRemote(_ url: String) async throws -> HOLHistory { throw AuraClientError.badResponse }
     public func holHistoryCheck() async throws -> HOLPushCheck { throw AuraClientError.badResponse }
@@ -591,6 +596,17 @@ public final class AuraClient: AuraTransport {
     public func returnHOLTicket(_ id: String) async throws -> HOLMessageResult {
         var r = request("/v1/hol/terminals/\(id)/return", body: [String: String]())
         r.timeoutInterval = 14_400  // it starts Create's turn: the same wait as a message (CLIENT_WAIT)
+        return try Self.decoder.decode(HOLMessageResult.self, from: await send(r))
+    }
+
+    public func holPlan(_ id: String) async throws -> HOLPlanAnswer {
+        try Self.decoder.decode(HOLPlanAnswer.self, from: await send(request("/v1/hol/terminals/\(id)/plan")))
+    }
+
+    public func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult {
+        struct Body: Encodable { let digest: String; let approve: Bool }
+        var r = request("/v1/hol/terminals/\(id)/plan", body: Body(digest: digest, approve: approve))
+        r.timeoutInterval = 14_400  // Approve starts Create's turn: the same wait as a message (CLIENT_WAIT)
         return try Self.decoder.decode(HOLMessageResult.self, from: await send(r))
     }
 
