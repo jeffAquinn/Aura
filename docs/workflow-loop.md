@@ -87,7 +87,7 @@ evidence that allowed each move. Only the moves the contract permits are accepte
   handoff cancels the blocked ticket and opens a new one.
 - **One ticket at a time.** The first ticket not yet passed or cancelled holds the queue, even while
   it waits in Review. A later handoff's ticket waits behind it.
-- **A check may write files; they are thrown away.** The server mounts the workspace read-only at
+- **A check may write files; they are thrown away. The copy leaves out caches and build output (`__pycache__`, `node_modules`, `.venv` and the like), as the workspace snapshot does, so a check never depends on them.** The server mounts the workspace read-only at
   `/src` and runs the check in `/work`, a copy held in the check container's memory. What the check
   writes never reaches the workspace or the Vault (2026-12-07; until then `/work` was read-only and
   a check that wrote beside its script could not pass).

@@ -24,6 +24,7 @@ from pathlib import Path
 from aura.audit import AuditLog
 from aura.developer.engines import CLAUDE_VERSION, CODEX_VERSION, Engine, EngineEvent
 from aura.secrets import Secrets
+from aura.tools.vault import BUILD_OUTPUT
 from aura.tools.sandbox import DEFAULT_IMAGE, Sandbox, SandboxUnavailable, _daemon_down, container_limits, find_docker
 
 IMAGE = f"aura-dev:codex-{CODEX_VERSION}-claude-{CLAUDE_VERSION}"
@@ -68,10 +69,17 @@ class CheckOutcome:
     seconds: float = 0.0
 
 
-# The check's own shell: copy the read-only workspace into the container's memory, then run the
-# agreed command there. The command arrives as "$1", so nothing in it is spliced into this script.
+# The check's own shell: copy the read-only workspace into the container's memory, take out the
+# generated folders, then run the agreed command there. The command arrives as "$1", so nothing in it
+# is spliced into this script. Generated folders (caches, build output) are left out of the workspace
+# snapshot and of the change list, so the check must not see them either: a __pycache__ from Neo's own
+# run once failed a check that pinned the file list, and removing it changed nothing the server
+# compares, so the check never ran again (third fpb run at The ONE, 2026-12-07).
+_GENERATED = " -o ".join(f"-name {name}" for name in sorted(BUILD_OUTPUT))  # fixed names from Aura's own list
 CHECK_SCRIPT = ('cp -a /src/. /work/ 2>/tmp/aura-copy.err || { echo "Aura could not copy the workspace for the check: '
-                '$(head -c 300 /tmp/aura-copy.err)"; exit 125; }; exec sh -c "$1"')
+                '$(head -c 300 /tmp/aura-copy.err)"; exit 125; }; '
+                f'find /work -type d \\( {_GENERATED} \\) -prune -exec rm -rf {{}} + 2>/dev/null; '
+                'exec sh -c "$1"')
 
 
 def check_argv(docker: str, name: str, workspace: Path, command: str) -> list[str]:

@@ -34,6 +34,11 @@ from pathlib import Path
 
 TIMEOUT = 240  # seconds; the hook's own limit in managed-settings.json is longer
 OUTPUT = 1_500  # characters of the check's output Neo sees
+# Caches and build output: left out of the copy, as the server's own check copy leaves them out, so a
+# check sees what Aura's workspace snapshot sees. The same names as aura.tools.vault.BUILD_OUTPUT (a
+# test keeps the two lists equal; this file is copied alone into the container).
+GENERATED = (".build", ".swiftpm", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache",
+             ".mypy_cache", "DerivedData")
 
 
 def main() -> int:
@@ -52,7 +57,8 @@ def main() -> int:
     try:
         copy = Path(scratch) / "work"
         try:
-            shutil.copytree(str(agreed.get("cwd") or "/work"), copy, symlinks=True)
+            shutil.copytree(str(agreed.get("cwd") or "/work"), copy, symlinks=True,
+                            ignore=shutil.ignore_patterns(*GENERATED))  # as the server's copy leaves them out
         except (OSError, shutil.Error):
             return 0  # no copy, no reminder: the server's own run still decides
         env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",

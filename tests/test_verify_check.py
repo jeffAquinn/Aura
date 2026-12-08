@@ -45,6 +45,22 @@ def test_the_check_container_has_no_network_no_credentials_and_a_throwaway_copy_
     assert argv[argv.index("--name") + 1] == "aura-check-1"
 
 
+def test_the_check_copy_leaves_out_the_generated_folders_the_snapshot_leaves_out(tmp_path):
+    """Third fpb run at The ONE (2026-12-07): Neo's own run of check.py left a __pycache__ beside it.
+    The workspace snapshot and the change list ignore such folders, but the check's copy held it, so a
+    check that pinned the file list failed, and deleting the folder changed nothing the server could
+    see: the check never ran again. A check now sees what the snapshot sees."""
+    from aura.developer import vault_tasks as vt
+
+    script = check_argv("docker", "aura-check-1", tmp_path, "true")[-3]
+    copy, clean, run = script.index("cp -a /src/. /work/"), script.index("find /work"), script.index('exec sh -c "$1"')
+    assert copy < clean < run  # copied, cleaned, then the agreed command
+    for name in vt.GENERATED:
+        assert f"-name {name}" in script, name
+    assert "-type d" in script and "-prune" in script and "rm -rf" in script
+    assert "$1" not in script[clean:run]  # the agreed command is never part of the clean-up
+
+
 @pytest.mark.parametrize(("command", "status", "code"), [
     ("echo ok", "passed", 0),
     ("echo broken >&2; exit 3", "failed", 3),
@@ -149,6 +165,20 @@ def test_the_hook_runs_on_a_copy_of_the_servers_folder_not_where_claude_says(tmp
     assert run.returncode == 0, run.stderr
     assert sorted(p.name for p in work.iterdir()) == ["marker.txt"]  # what the check wrote is gone
     assert not (tmp_path / "elsewhere" / "stamp.txt").exists()
+
+
+def test_the_hooks_copy_leaves_out_generated_folders_too(tmp_path):
+    from aura.developer import vault_tasks as vt
+    from aura.developer import verify_hook
+
+    assert set(verify_hook.GENERATED) == set(vt.GENERATED)  # the hook is copied alone into the container
+    work = tmp_path / "work"
+    (work / "tools" / "__pycache__").mkdir(parents=True)
+    (work / "tools" / "__pycache__" / "curate.cpython-311.pyc").write_bytes(b"\0")
+    (work / "tools" / "curate.py").write_text("x = 1\n")
+    run = _hook(tmp_path, "test -f tools/curate.py && test ! -e tools/__pycache__", {"stop_hook_active": False})
+    assert run.returncode == 0, run.stderr
+    assert (work / "tools" / "__pycache__").is_dir()  # Neo's own folder is untouched
 
 
 def test_the_check_never_sees_the_claude_token(tmp_path):
