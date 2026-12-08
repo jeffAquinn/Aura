@@ -369,6 +369,9 @@ class DevContainer:
                 *intake_mount,
                 *[a for host, inside in engine.mounts(run_dir) for a in ("-v", f"{host}:{inside}")],
                 *[a for n in engine.env_names() for a in ("-e", n)],  # values come from the environment
+                # No bytecode cache in the workspace: a __pycache__ never ships, but a reviewer reading
+                # /work took it for a new folder and blocked the ticket (fourth fpb run, 2026-12-07).
+                "-e", "PYTHONDONTWRITEBYTECODE=1",
                 IMAGE, *command]  # fmt: skip
 
     def _run_engine(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path, prompt: str,

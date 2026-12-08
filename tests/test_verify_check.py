@@ -167,6 +167,23 @@ def test_the_hook_runs_on_a_copy_of_the_servers_folder_not_where_claude_says(tmp
     assert not (tmp_path / "elsewhere" / "stamp.txt").exists()
 
 
+def test_neos_container_writes_no_python_cache_and_reviewers_are_told_caches_are_not_the_change(tmp_path):
+    """Fourth fpb run at The ONE (2026-12-07): the server's check passed, then Agent Smith blocked the
+    ticket because __pycache__ sat beside the script in /work. It can never reach the Vault. Python in
+    Neo's container writes no bytecode cache, and a reviewer is told that such folders aren't the change."""
+    from aura.developer import vault_tasks as vt
+    from aura.developer.engines import Codex
+    from aura.neo_agents import review_prompt
+
+    box = dc.DevContainer.__new__(dc.DevContainer)
+    argv = box.argv("docker", "aura-dev-x", Codex(), tmp_path, tmp_path, ["true"], proxy_ip="172.30.99.2")
+    assert "PYTHONDONTWRITEBYTECODE=1" in argv and argv[argv.index("PYTHONDONTWRITEBYTECODE=1") - 1] == "-e"
+    prompt = review_prompt("Agent Smith", "spec", "diff", "evidence", {})
+    for name in vt.GENERATED:
+        assert name in prompt, name
+    assert "never reach the Vault" in prompt and "not a reason to BLOCK" in prompt
+
+
 def test_the_hooks_copy_leaves_out_generated_folders_too(tmp_path):
     from aura.developer import vault_tasks as vt
     from aura.developer import verify_hook
