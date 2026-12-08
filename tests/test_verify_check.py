@@ -184,6 +184,14 @@ def test_neos_container_writes_no_python_cache_and_reviewers_are_told_caches_are
     assert "never reach the Vault" in prompt and "not a reason to BLOCK" in prompt
 
 
+def test_the_image_turns_bytecode_caches_off_for_every_python_run_and_has_its_own_tag():
+    """`python3 -I`, which Neo and the checks use, ignores PYTHONDONTWRITEBYTECODE. The image sets it
+    in a .pth file, which site reads under -I too, and the tag changes so the image is rebuilt."""
+    assert "sys.dont_write_bytecode = True" in dc.DOCKERFILE and ".pth" in dc.DOCKERFILE
+    assert dc.DOCKERFILE.index("npm install") < dc.DOCKERFILE.index(".pth") < dc.DOCKERFILE.index("USER 1000")
+    assert dc.IMAGE.endswith("-nocache1")
+
+
 def test_the_hooks_copy_leaves_out_generated_folders_too(tmp_path):
     from aura.developer import vault_tasks as vt
     from aura.developer import verify_hook

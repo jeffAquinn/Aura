@@ -15,6 +15,7 @@ for explicit per-file decisions before anything reaches the Vault.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import itertools
 import json
 import os
@@ -117,6 +118,25 @@ RETURNED = "the user's Return to Neo"
 GOALS_OF_REVISION = "Goals review of the revision: "
 HOLD_ACTIONS = {AUTO: "auto", RETURNED: "return"}  # for the audit log; the user's Hold is "hold", Neo's "neo"
 GOALS_REASON = 4_000  # characters of the goals review's reason kept, shown and audited
+
+
+def workspace_listing(work: Path) -> str:
+    """Every entry under the workspace by path and size, caches and dot-folders included, without
+    reading any file. It answers what the content snapshot can't: did an entry the snapshot ignores
+    appear, go or change size in this turn? (Third fpb run at The ONE, 2026-12-07: a cache folder was
+    removed after a failed check, the snapshot ignores such folders, and the check never ran again.)
+    Change times are left out: a file written again with the same content is no change. Links are
+    not followed."""
+    rows = []
+    for folder, folders, files in os.walk(work):
+        rows += [os.path.relpath(os.path.join(folder, name), work) + "/" for name in folders]
+        for name in files:
+            try:
+                size = os.lstat(os.path.join(folder, name)).st_size
+            except OSError:
+                continue
+            rows.append(f"{os.path.relpath(os.path.join(folder, name), work)}\0{size}")
+    return hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
 
 
 def quoted_finding(finding: str) -> str:
@@ -667,6 +687,9 @@ class HolAgent:
             # H3: with held files the workspace already differs from the Vault, so "Neo changed files"
             # is measured against the workspace as this turn found it.
             start = workspace_snapshot(session.work) if session.held else None
+            # After a failed check, a change the snapshot doesn't count (a cache folder removed) still
+            # earns the check once more: otherwise the ticket sits in Implement with nothing to run.
+            listing = workspace_listing(session.work) if start is not None and self._verify_failed(session) else None
             # Neo is the development lead, but the HOL Terminal remains the only governed seam
             # into Claude Code/Codex.  Keep this runtime check beside the actual engine call so a
             # future role-routing change cannot silently create another execution path.
@@ -725,6 +748,8 @@ class HolAgent:
             if session.pending:
                 session.neo.request_file_review(len(session.pending))
             changed = bool(session.pending) if start is None else workspace_snapshot(session.work) != start
+            if not changed and listing is not None and workspace_listing(session.work) != listing:
+                changed = True
             checked = self._check_ticket(session, changed=changed)
             checked += self._review_ticket(session)  # W6: Verify passed → the read-only review pass
             checked += self._read_blocker(session)
@@ -1121,6 +1146,16 @@ class HolAgent:
         (session.root / "workflow.json").replace(session.root / f"workflow-{number}.json")  # never overwrites
         session.ledger = self._ledger(session.root, session.created, lambda: session.work,
                                       f"{session.root.name}.{number + 1}")
+
+    @staticmethod
+    def _verify_failed(session: AgentSession) -> bool:
+        """Whether the active ticket is in Implement because its last Verify check failed."""
+        ticket, ledger = HolAgent._active_ticket(session), session.ledger
+        if ticket is None or ledger is None or ticket.stage != "implement":
+            return False
+        last = next((e for e in reversed(ledger.evidence) if e.ticket == ticket.id and e.kind == "check"
+                     and e.stage == "verify"), None)
+        return last is not None and last.status == "failed"
 
     def _check_ticket(self, session: AgentSession, changed: bool, before_turn: bool = False) -> list[str]:
         """Run the active ticket's agreed check in its own container and move the ticket by the result.

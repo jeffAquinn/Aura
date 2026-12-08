@@ -27,13 +27,17 @@ from aura.secrets import Secrets
 from aura.tools.vault import BUILD_OUTPUT
 from aura.tools.sandbox import DEFAULT_IMAGE, Sandbox, SandboxUnavailable, _daemon_down, container_limits, find_docker
 
-IMAGE = f"aura-dev:codex-{CODEX_VERSION}-claude-{CLAUDE_VERSION}"
+# "-nocache1": the image's own revision. Change it when DOCKERFILE changes, so the image is built again.
+IMAGE = f"aura-dev:codex-{CODEX_VERSION}-claude-{CLAUDE_VERSION}-nocache1"
 DOCKERFILE = f"""\
 FROM node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 \\
  && rm -rf /var/lib/apt/lists/*
 RUN npm install -g @openai/codex@{CODEX_VERSION} @anthropic-ai/claude-code@{CLAUDE_VERSION} \\
  && npm cache clean --force
+# No __pycache__ from any Python run in this image. `python3 -I` ignores PYTHONDONTWRITEBYTECODE, but site
+# still reads .pth files, so the switch lives there (fpb runs at The ONE, 2026-12-07).
+RUN python3 -c "import pathlib, site; d = pathlib.Path(site.getsitepackages()[0]); d.mkdir(parents=True, exist_ok=True); (d / 'aura-no-bytecode.pth').write_text('import sys; sys.dont_write_bytecode = True\\n')"
 USER 1000
 WORKDIR /work
 """

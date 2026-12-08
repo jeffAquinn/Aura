@@ -1445,6 +1445,31 @@ def test_a_turn_that_changes_nothing_on_held_files_runs_no_check(settings):
     agent.stop("terminal")
 
 
+def test_after_a_failed_check_a_turn_that_only_removes_an_ignored_folder_gets_the_check_again(settings):
+    """Third fpb run at The ONE (2026-12-07): the check failed because of a cache folder, Neo removed
+    it, and the server saw "nothing changed" (the snapshot ignores such folders), so the check never ran
+    again and the ticket sat in Implement. After a failed check, any change in the workspace gets the
+    check once more; a turn that touches nothing at all still doesn't."""
+    agent, developer, session = _held(settings)
+    cache = session.work / "Aura" / "__pycache__"
+    cache.mkdir()
+    (cache / "answer.cpython-311.pyc").write_bytes(b"\0")
+    checks = len(developer.container.checks)
+
+    def tidy(engine, workspace, *args, **kwargs):
+        shutil.rmtree(workspace / "Aura" / "__pycache__", ignore_errors=True)  # the reviewers' runs come here too
+        return RunOutcome(exit_code=0, ok=True, result="Removed the cache folder.")
+
+    developer.container.run = tidy
+    developer.container.statuses = ["passed"]
+    result = agent.send("terminal", "Remove the cache folder the check tripped on.")
+
+    assert len(developer.container.checks) == checks + 1
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.stage == "review" and any("check passed" in line for line in result["output"])
+    agent.stop("terminal")
+
+
 def test_a_stacked_tickets_reviewers_see_both_diffs(settings):
     """H4 (Aura's ruling, Q4): T-B builds on T-A's held work. T-B's reviewers judge T-B's own diff
     against its spec, with the cumulative diff since the last Ship and T-A's spec as context."""
