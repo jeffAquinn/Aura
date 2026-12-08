@@ -79,6 +79,13 @@ evidence that allowed each move. Only the moves the contract permits are accepte
   - A pass moves the ticket to Review on that exact snapshot.
   - A failure sends it back to Implement, and Neo's next turn gets the end of the output.
   - A timeout or a Stop moves nothing.
+- **Earlier tickets' checks.** When a ticket's own check passes Verify, the server also runs the
+  checks of the tickets that passed before it in this workflow, on the same workspace. If one no
+  longer passes, that failure is recorded on the current ticket and it goes back to Implement.
+  Above Low belief the server starts Neo's fix itself, once; the same failure twice stops for the
+  user. At Low the retry is the user's to start. A cancelled ticket, or one sent back when its
+  files were denied, is not passed and its check isn't run (2026-12-08; until then a broken
+  earlier check was found only by the Final Integrity Check at Ship).
 - **No check.** A handoff without `Check:` opens a ticket whose check is recorded as `missing`.
   That ticket can't complete Verify.
 - **A check over several lines.** The check is everything from `Check:` to the next field, without a

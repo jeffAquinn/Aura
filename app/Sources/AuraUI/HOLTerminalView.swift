@@ -1222,7 +1222,8 @@ public struct HOLTerminalView: View {
             } message: {
                 Text("Create will approve its own reviewed changes of any size for this session, after a second "
                      + "model's goals review, and may use the Aura app and approve its cards. Aura's core and Push "
-                     + "still wait for you. A save point is made first.\n\n" + (NeoBelief.warning("the_one") ?? ""))
+                     + "still wait for you. A save point is made first. " + NeoSessionLaunchPrompt.theOneDisclosure
+                     + "\n\n" + (NeoBelief.warning("the_one") ?? ""))
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Create's belief level: \(NeoBelief.label(store.belief)).")

@@ -278,6 +278,10 @@ struct HOLStoreTests {
         // Security review (2026-12-03): a level chosen before launch is named, never contradicted.
         let high = NeoSessionLaunchPrompt.message(vault: nil, belief: "high")
         #expect(high.contains("or Create allows it within the High belief level you chose"))
+        // create-full-cycle-design.md, step 3 (Aura's ruling): at The ONE the goal goes to Codex unasked.
+        #expect(!high.contains("goals review"))
+        let one = NeoSessionLaunchPrompt.message(vault: nil, belief: "the_one")
+        #expect(one.contains("your goal and each change go to Codex (OpenAI) for the goals review"))
     }
 
     @Test func historyIsLoadedConnectedAndPushedOnlyWhenAsked() async {

@@ -1473,7 +1473,7 @@ def test_after_a_failed_check_a_turn_that_only_removes_an_ignored_folder_gets_th
 def test_a_stacked_tickets_reviewers_see_both_diffs(settings):
     """H4 (Aura's ruling, Q4): T-B builds on T-A's held work. T-B's reviewers judge T-B's own diff
     against its spec, with the cumulative diff since the last Ship and T-A's spec as context."""
-    agent, developer = _reviewing(settings, ["failed", "failed", "passed", "failed", "passed"], [PASS] * 6)
+    agent, developer = _reviewing(settings, ["failed", "failed", "passed", "failed", "passed", "passed"], [PASS] * 6)
     session = agent.sessions["terminal"]
     agent.send("terminal", _handoff("Check: python3 -m unittest tests.a\n"))  # T-A fails Verify
     agent.hold("terminal")
@@ -1510,7 +1510,7 @@ def test_a_stacked_tickets_reviewers_see_both_diffs(settings):
 
 def _stack(settings, b_writes, statuses=None, reports=None):
     """T-A fails Verify, is held, passes when T-B is forwarded; T-B is held and then worked by b_writes."""
-    agent, developer = _reviewing(settings, statuses or ["failed", "failed", "passed", "failed", "passed"],
+    agent, developer = _reviewing(settings, statuses or ["failed", "failed", "passed", "failed", "passed", "passed"],
                                   reports or [PASS] * 6)
     agent.send("terminal", _handoff("Check: python3 -m unittest tests.a\n"))
     agent.hold("terminal")
@@ -1577,7 +1577,7 @@ def test_a_start_that_cannot_be_saved_refuses_the_turn_and_leaves_nothing(settin
 def test_a_ticket_reopened_at_ship_starts_again_from_the_final_revision(settings):
     """H4 review: after a Final Integrity Check reopens T-A, T-B's changes aren't T-A's own."""
     agent, _developer, session = _stack(settings, lambda aura: (aura / "notes.txt").write_text("T-B"),
-                                        statuses=["failed", "failed", "passed", "failed", "passed", "failed", "passed"])
+                                        statuses=["failed", "failed", "passed", "failed", "passed", "passed", "failed", "passed"])
     agent.send("terminal", "Now T-B.")
     first, _second = session.ledger.tickets.values()
     with pytest.raises(ShipRefused):
@@ -1619,7 +1619,7 @@ def test_two_held_tickets_ship_as_one_reviewed_revision(settings):
     """H6 (F5): T-A and T-B pass Review one after the other on held work, and one Allow ships both
     as the reviewed revision. The Ship record lists both tickets; the commit holds both tickets' files."""
     agent, _developer, session = _stack(settings, lambda aura: (aura / "notes.txt").write_text("T-B"),
-                                        statuses=["failed", "failed", "passed", "failed", "passed", "passed", "passed"])
+                                        statuses=["failed", "failed", "passed", "failed", "passed", "passed", "passed", "passed"])
     agent.send("terminal", "Now T-B.")
     first, second = session.ledger.tickets.values()
     assert (first.stage, second.stage) == ("passed", "passed")

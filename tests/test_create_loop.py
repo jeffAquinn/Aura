@@ -191,7 +191,8 @@ def test_a_passed_ticket_with_files_to_ship_waits_for_the_user(settings):
 
 
 def test_the_next_ticket_starts_by_itself_when_no_file_waits_on_a_decision(settings):
-    agent, developer, _ = ticketed(looping(settings), ["failed", "passed", "failed", "passed"], extra_ticket=True)
+    agent, developer, _ = ticketed(looping(settings), ["failed", "passed", "failed", "passed", "passed"],  # + the first's again
+                                   extra_ticket=True)
     session = agent.sessions["terminal"]
     review = passing_review(agent)
 
@@ -497,4 +498,142 @@ def test_lowering_the_belief_level_mid_run_cuts_the_budget(settings):
 
     assert developer.container.calls == 3  # Low's two automatic turns, not Medium's four
     assert any("2 automatic turns" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+# ── Earlier tickets' checks run on later tickets (create-full-cycle-design.md, step 3) ────────────
+
+
+def stacked(settings, statuses, level="medium"):
+    """Two tickets whose reviews pass and whose files Neo holds, as at his belief level."""
+    agent, developer, first = ticketed(looping(settings), statuses, container=Scripted([]), extra_ticket=True)
+    session = agent.sessions["terminal"]
+    review = passing_review(agent)
+
+    def review_then_neo_holds(current):
+        lines = review(current)
+        if lines and current.pending:
+            current.held, current.held_by = True, "Neo"
+        return lines
+
+    agent._review_ticket = review_then_neo_holds
+    if level != "low":
+        agent.set_belief("terminal", level)
+    return agent, developer, session, first
+
+
+def test_a_later_ticket_that_breaks_an_earlier_tickets_check_goes_back_to_implement(settings):
+    """Each ticket ran only its own check, so ticket 2 could break ticket 1 unseen (Aura's review,
+    2026-12-08). After its own check passes, the server runs the passed tickets' checks too."""
+    ok, bad = ("passed", ""), ("failed", "")
+    agent, developer, session, first = stacked(settings, [bad, ok, bad, ok, ("failed", "first broke"), ok, ok])
+    second = next(t for t in session.ledger.tickets.values() if t.id != first.id)
+
+    result = agent.send("terminal", "Make them pass.")
+
+    assert [command for _, command in developer.container.checks] == [
+        first.check, first.check, second.check, second.check, first.check, second.check, first.check]
+    broke = [e for e in session.ledger.evidence if e.ticket == second.id and e.kind == "check" and e.status == "failed"
+             and e.command == first.check]
+    assert len(broke) == 1 and "first broke" in broke[0].output and first.id in broke[0].output
+    assert any(f"{second.id}'s own check passed, but {first.id}'s check failed" in line for line in result["output"])
+    assert [e["reason"] for e in entries(looping(settings), "hol_agent_continued")] == ["next_ticket", "verify_failed"]
+    assert all(ticket.stage == "passed" for ticket in session.ledger.tickets.values())
+    assert session.ledger.reviewed_revision().check.command == second.check  # the Ship record names its own check
+    agent.stop("terminal")
+
+
+def test_at_low_belief_a_broken_earlier_check_stops_for_the_user(settings):
+    """Aura's ruling (step 3, change 2): at Low the retry after an earlier ticket's check fails is the user's."""
+    ok, bad = ("passed", ""), ("failed", "")
+    agent, developer, session, first = stacked(settings, [bad, ok, bad, ok, ("failed", "first broke")], level="low")
+    second = next(t for t in session.ledger.tickets.values() if t.id != first.id)
+
+    result = agent.send("terminal", "Make them pass.")
+
+    assert developer.container.calls == 2 and session.ledger.tickets[second.id].stage == "implement"
+    assert any("at Low belief" in line and "your turn" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_the_same_earlier_failure_twice_stops_the_loop(settings):
+    ok, bad, broke = ("passed", ""), ("failed", ""), ("failed", "first broke")
+    agent, developer, _, _ = stacked(settings, [bad, ok, bad, ok, broke, ok, broke])
+
+    result = agent.send("terminal", "Make them pass.")
+
+    assert developer.container.calls == 3
+    assert any("failed the same way twice" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_a_ticket_that_didnt_pass_never_fails_a_later_one(settings):
+    """Aura's ruling (step 3, change 3): only tickets whose files are in the workspace count. A
+    cancelled ticket's check isn't run."""
+    ok, bad = ("passed", ""), ("failed", "")
+    agent, developer, first = ticketed(looping(settings), [bad, ok], container=Scripted([]), extra_ticket=True)
+    session = agent.sessions["terminal"]
+    session.ledger.move(first.id, "cancelled", "the user dropped it", "User")
+    second = next(t for t in session.ledger.tickets.values() if t.id != first.id)
+    agent._review_ticket = passing_review(agent)
+
+    agent.send("terminal", "Make it pass.")
+
+    assert [command for _, command in developer.container.checks] == [second.check, second.check]
+    assert session.ledger.tickets[second.id].stage == "passed"
+    agent.stop("terminal")
+
+
+def test_a_passed_ticket_whose_files_the_user_declined_never_fails_a_later_one(settings):
+    """Code review, 2026-12-08: a declined Ship leaves the ticket `passed` while its files leave the
+    workspace, so its check would fail every later ticket for a change that isn't there."""
+    ok, bad = ("passed", ""), ("failed", "")
+    agent, developer, first = ticketed(looping(settings), [bad, ok, bad, ok], container=Scripted([]), extra_ticket=True)
+    session = agent.sessions["terminal"]
+    review = passing_review(agent)
+
+    def review_then_the_user_declines(current):
+        lines = review(current)
+        if lines and current.ledger.tickets[first.id].stage == "passed" and not declined:
+            current.ledger.note("tickets", "decision", "declined", "", "declined the Ship of the reviewed revision")
+            declined.append(True)
+            current.pending = []
+        return lines
+
+    declined: list[bool] = []
+    agent._review_ticket = review_then_the_user_declines
+    agent.send("terminal", "Make the first pass.")
+    agent.send("terminal", "Now the second.")
+
+    second = next(t for t in session.ledger.tickets.values() if t.id != first.id)
+    assert [command for _, command in developer.container.checks] == [first.check, first.check, second.check, second.check]
+    assert session.ledger.tickets[second.id].stage == "passed"
+    agent.stop("terminal")
+
+
+def test_an_earlier_check_that_couldnt_run_doesnt_hold_the_ticket_in_verify(settings):
+    """Code review, 2026-12-08: a timeout proves nothing about this change. The ticket goes on to
+    Review and the line says the earlier check didn't run; Ship's Final Integrity Check runs it again."""
+    ok, bad = ("passed", ""), ("failed", "")
+    agent, developer, session, first = stacked(settings, [bad, ok, bad, ok, ("timed_out", "")])
+
+    result = agent.send("terminal", "Make them pass.")
+
+    assert all(ticket.stage == "passed" for ticket in session.ledger.tickets.values())
+    assert any(f"of {first.id} couldn't run here" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_a_long_check_of_the_tickets_own_is_never_taken_for_an_earlier_tickets(settings):
+    """Code review, 2026-12-08: the record keeps 1,000 characters of a command, a check may have 4,000."""
+    agent, _, ticket = ticketed(looping(settings), [("failed", ""), ("failed", "boom"), ("failed", "boom")],
+                                container=Scripted([]))
+    session = agent.sessions["terminal"]
+    ticket.check = "python3 -m unittest -q " + "x" * 1_500
+    session.ledger.tickets[ticket.id].check = ticket.check
+
+    result = agent.send("terminal", "Make it pass.")
+
+    assert not any("earlier ticket" in line for line in result["output"])
+    assert any("failed the same way twice" in line for line in result["output"])
     agent.stop("terminal")

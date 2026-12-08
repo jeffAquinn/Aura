@@ -17,9 +17,15 @@ public enum NeoSessionLaunchPrompt {
             : "after you allow each one, or Create allows it within the \(NeoBelief.label(belief)) belief level you chose"
         return message + " Create works on a copy of your Aura_Vault" + (size.map { " (\($0))" } ?? "")
             + ", without Aura's own folders or the live skill registry. Claude Code or Codex may send what it reads"
-            + " to Anthropic or OpenAI. Changes reach the Vault only \(who), and changes nobody"
+            + " to Anthropic or OpenAI."
+            + (belief == "the_one" ? " " + theOneDisclosure : "")
+            + " Changes reach the Vault only \(who), and changes nobody"
             + " has decided are kept after the session ends."
     }
+    /// R2: what The ONE sends off this Mac without a further message. Shown on the Launch card and on
+    /// "Turn on The ONE?", so a level raised mid-session is told the same (code review, 2026-12-08).
+    public static let theOneDisclosure = "At The ONE, your goal and each change go to Codex (OpenAI) for the goals review"
+        + " before Create allows it, without a further message from you."
     public static let declineExplanation = "Create stopped: Docker is required to prepare it inside the Vault-only execution boundary."
 }
 
