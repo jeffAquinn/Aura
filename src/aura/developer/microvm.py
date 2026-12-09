@@ -51,9 +51,10 @@ RUN_SCRIPT = (
     'echo "$mark:exit:$code" >&2\n'
     "exit $code"
 )
-NETWORK = re.compile(r"network(?::[a-z0-9_-]+)?")  # a rule's resource type: "network", "network:udp", ...
-# The resource types `sbx policy ls --json` printed on 2026-12-09. Any other is a rule this module
-# doesn't understand, and it refuses: a new kind of rule may be a new way to open the network.
+# The resource types `sbx policy ls --json` printed on 2026-12-09, and no other. A rule of any other
+# type, "network:udp" included, is one this module has never seen: it refuses, since a new kind of
+# rule may be a new way to open the network (Aura's fourth review: an explicit list, not a pattern).
+NETWORK = "network"
 OTHER_RESOURCES = frozenset({"filesystem:read", "filesystem:write"})
 RULE_STATUSES = frozenset({"active", "disabled", "inactive"})
 # `sbx secret ls --json` with nothing stored, as measured: exactly these fields, of these types.
@@ -86,9 +87,14 @@ def find_sbx() -> str | None:
 
 
 def environment(home: Path) -> dict[str, str]:
-    """The whole environment of every `sbx` call: a home for its own sign-in, a fixed PATH, and
-    Docker's usage telemetry off (the user's decision, 2026-12-09). Never the server's own, which
-    holds its tokens and whatever the user's shell had."""
+    """The whole environment of every `sbx` call: a home, a fixed PATH, and Docker's usage telemetry
+    off (the user's decision, 2026-12-09). Never the server's own, which holds its tokens and
+    whatever the user's shell had.
+
+    `home` decides the namespace. `sbx` keeps its daemon socket, sandboxes, policy, secrets and
+    sign-in under HOME (measured: another HOME gives a stopped daemon of its own and "not signed
+    in"). The server passes a folder of Aura's own, so no other `sbx` client lists, replaces or
+    re-policies Aura's sandboxes (ticket S2)."""
     return {"HOME": str(home), "PATH": PATH, "SBX_NO_TELEMETRY": "1"}
 
 
@@ -265,12 +271,12 @@ def require_offline(policy: str) -> None:
             raise unreadable
         if kind in OTHER_RESOURCES:
             continue
-        if not NETWORK.fullmatch(kind):
+        if kind != NETWORK:
             raise unreadable  # a kind of rule this doesn't know: it may open the network another way
         if decision == "allow":
             hosts = ", ".join(str(host) for host in rule["resources"][:5])
             raise MicroVMError(f"A network rule allows {hosts or 'something'} for this sandbox, so it isn't offline.")
-        if kind == "network" and rule["resources"] == ["**"] and rule.get("status") == "active":
+        if rule["resources"] == ["**"] and rule.get("status") == "active":
             denied = True
     if not denied:
         raise MicroVMError("The network policy has no active default deny of everything, so the sandbox isn't offline.")

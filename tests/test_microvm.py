@@ -244,7 +244,8 @@ def test_the_effective_policy_is_offline_only_with_default_deny_and_no_network_a
     (RULES + [ALLOW], "allows"),                                                    # one host opened for this sandbox
     (RULES + [{**ALLOW, "scope": "global", "applies_to": "all"}], "allows"),        # or for every sandbox
     (RULES + [{**ALLOW, "status": "disabled"}], "allows"),                          # whatever its status says
-    (RULES + [{**ALLOW, "resource_type": "network:udp"}], "allows"),
+    (RULES + [{**ALLOW, "resource_type": "network:udp"}], "read"),                  # a type never measured
+    (RULES + [{**RULES[2], "resource_type": "network:udp"}], "read"),               # ... even as a deny
     (RULES[:2], "default"),                                                         # no default deny at all
     (RULES[:2] + [{**RULES[2], "resources": ["*.example.com"]}], "default"),        # a deny, but not of everything
     (RULES[:2] + [{**RULES[2], "status": "disabled"}], "default"),
