@@ -229,38 +229,37 @@ ALLOW = {"scope": f"sandbox:{NAME}", "applies_to": f"sandbox:{NAME}", "resource_
          "resources": ["example.com"], "status": "active"}
 
 
-def test_the_effective_policy_is_offline_only_with_default_deny_and_no_network_allow():
-    """Aura's second review: `denies_by_default()` reads a phrase about the fallback. This reads the
-    rules that apply to the sandbox, as `sbx policy ls NAME --json` gives them (measured: a scoped
-    allow survives a restart, so the server reads this before setup and before every run)."""
+def test_the_policy_is_offline_only_when_it_is_exactly_the_three_defaults():
+    """Aura's fifth review: the check accepted extra rules of a known type and skipped filesystem
+    rules. It is now an exact match, for the namespace and for one sandbox's read-back alike
+    (measured: a sandbox with nothing scoped to it prints the same three rules)."""
     assert microvm.policy_argv("/bin/sbx", NAME) == ["/bin/sbx", "--no-input", "policy", "ls", NAME, "--json"]
     assert microvm.policy_argv("/bin/sbx") == ["/bin/sbx", "--no-input", "policy", "ls", "--json"]
     with pytest.raises(microvm.MicroVMError):
         microvm.policy_argv("/bin/sbx", "claude-mine")
     microvm.require_offline(json.dumps({"rules": RULES}))  # no error
+    microvm.require_offline(json.dumps({"rules": list(reversed(RULES))}))  # in any order
 
 
 @pytest.mark.parametrize("rules, why", [
-    (RULES + [ALLOW], "allows"),                                                    # one host opened for this sandbox
-    (RULES + [{**ALLOW, "scope": "global", "applies_to": "all"}], "allows"),        # or for every sandbox
-    (RULES + [{**ALLOW, "status": "disabled"}], "allows"),                          # whatever its status says
-    (RULES + [{**ALLOW, "resource_type": "network:udp"}], "read"),                  # a type never measured
-    (RULES + [{**RULES[2], "resource_type": "network:udp"}], "read"),               # ... even as a deny
-    (RULES[:2], "default"),                                                         # no default deny at all
-    (RULES[:2] + [{**RULES[2], "resources": ["*.example.com"]}], "default"),        # a deny, but not of everything
-    (RULES[:2] + [{**RULES[2], "status": "disabled"}], "default"),
-    (RULES + [{"scope": "global", "resource_type": "network", "decision": "audit", "resources": ["**"]}], "read"),
+    (RULES + [ALLOW], "beyond"),                                                    # one host opened for this sandbox
+    (RULES + [{**ALLOW, "scope": "global", "applies_to": "all"}], "beyond"),        # or for every sandbox
+    (RULES + [{**ALLOW, "status": "disabled"}], "beyond"),                          # whatever its status says
+    (RULES + [{**ALLOW, "resource_type": "network:udp"}], "beyond"),                # a type never measured
+    (RULES + [{**RULES[2], "resource_type": "network:udp"}], "beyond"),             # ... even as a deny
+    (RULES + [{**RULES[2], "resources": ["*.example.com"]}], "beyond"),             # an extra deny of a known type
+    (RULES + [{**RULES[0], "scope": f"sandbox:{NAME}"}], "beyond"),                 # a default, but scoped
+    (RULES + [{**RULES[1], "resources": ["/Users/someone"]}], "beyond"),            # a filesystem rule of another shape
+    (RULES + [{**RULES[1], "decision": "deny"}], "beyond"),
+    (RULES + [RULES[2]], "missing or repeated"),                                    # a default twice
+    (RULES[:2], "missing or repeated"),                                             # no default deny at all
+    (RULES[1:], "missing or repeated"),                                             # a filesystem default gone
+    (RULES[:2] + [{**RULES[2], "status": "disabled"}], "beyond"),
+    (RULES[:2] + [{k: v for k, v in RULES[2].items() if k != "status"}], "beyond"),
     (RULES + [{"scope": "global", "decision": "allow"}], "read"),                   # a rule with no resource type
-    (RULES + ["odd"], "read"),
-    # Aura's third review: a rule of a form this doesn't know is refused, never skipped.
-    (RULES + [{**ALLOW, "resource_type": "net"}], "read"),
-    (RULES + [{**ALLOW, "resource_type": "NETWORK"}], "read"),
-    (RULES + [{**ALLOW, "resource_type": "egress:http"}], "read"),
-    (RULES + [{**ALLOW, "resource_type": "network:"}], "read"),
-    (RULES + [{**RULES[2], "resources": []}], "read"),
     (RULES + [{**RULES[2], "resources": [7]}], "read"),
-    (RULES + [{**RULES[2], "status": "pending-review"}], "read"),
-    (RULES + [{k: v for k, v in RULES[2].items() if k != "status"}], "read"),
+    (RULES + [{**RULES[2], "resources": "**"}], "read"),
+    (RULES + ["odd"], "read"),
 ])
 def test_anything_else_is_refused_with_the_reason(rules, why):
     with pytest.raises(microvm.MicroVMError, match=why):

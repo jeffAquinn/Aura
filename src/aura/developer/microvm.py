@@ -51,12 +51,15 @@ RUN_SCRIPT = (
     'echo "$mark:exit:$code" >&2\n'
     "exit $code"
 )
-# The resource types `sbx policy ls --json` printed on 2026-12-09, and no other. A rule of any other
-# type, "network:udp" included, is one this module has never seen: it refuses, since a new kind of
-# rule may be a new way to open the network (Aura's fourth review: an explicit list, not a pattern).
-NETWORK = "network"
-OTHER_RESOURCES = frozenset({"filesystem:read", "filesystem:write"})
-RULE_STATUSES = frozenset({"active", "disabled", "inactive"})
+# The whole policy of an offline namespace, as `sbx policy ls --json` printed it on 2026-12-09 under the
+# deny-all preset: these three rules, each active and global, and nothing else. A sandbox with no rule
+# of its own prints the same three. Any other rule, a scoped one included, means something this
+# module hasn't read has a say in what the sandbox can reach (Aura's fifth review: an exact match).
+OFFLINE_RULES = frozenset({
+    ("filesystem:read", "allow", ("**",)),
+    ("filesystem:write", "allow", ("**",)),
+    ("network", "deny", ("**",)),
+})
 # `sbx secret ls --json` with nothing stored, as measured: exactly these fields, of these types.
 SECRET_FIELDS = {"secrets": list, "custom_secrets": list, "shadowed_services": list, "env_only_count": int}
 
@@ -250,10 +253,12 @@ def owned(listing: str, name: str, sandbox_id: str) -> str | None:
 
 
 def require_offline(policy: str) -> None:
-    """Raise unless the rules `sbx policy ls [NAME] --json` printed leave the sandbox with no network:
-    an active rule that denies every network resource, and no rule of any scope or status that allows
-    one. An answer that can't be read, or holds a rule this doesn't understand, refuses too. A scoped
-    allow outlives a restart (measured), so the server asks before setup and before every run."""
+    """Raise unless the rules `sbx policy ls [NAME] --json` printed are exactly OFFLINE_RULES: the
+    three defaults of the deny-all preset, each once, active and global, and no other rule of any
+    type, scope or status. The same check serves the namespace and one sandbox's read-back: a
+    sandbox with nothing scoped to it prints the same three. An answer that can't be read refuses.
+    A scoped allow outlives a restart (measured), so the server asks before setup, before every run
+    and while a sandbox runs."""
     unreadable = MicroVMError("The sandbox's network policy couldn't be read, so nothing runs in it.")
     try:
         answer = json.loads(policy)
@@ -262,24 +267,24 @@ def require_offline(policy: str) -> None:
     rules = answer.get("rules") if isinstance(answer, dict) else None
     if not isinstance(rules, list) or not rules:
         raise unreadable
-    denied = False
+    seen = []
     for rule in rules:
-        kind, decision = (rule.get("resource_type"), rule.get("decision")) if isinstance(rule, dict) else (None, None)
-        resources, status = (rule.get("resources"), rule.get("status")) if isinstance(rule, dict) else (None, None)
-        if (not isinstance(kind, str) or decision not in ("allow", "deny") or status not in RULE_STATUSES
-                or not isinstance(resources, list) or not resources or not all(isinstance(r, str) for r in resources)):
+        if not isinstance(rule, dict):
             raise unreadable
-        if kind in OTHER_RESOURCES:
-            continue
-        if kind != NETWORK:
-            raise unreadable  # a kind of rule this doesn't know: it may open the network another way
-        if decision == "allow":
-            hosts = ", ".join(str(host) for host in rule["resources"][:5])
-            raise MicroVMError(f"A network rule allows {hosts or 'something'} for this sandbox, so it isn't offline.")
-        if rule["resources"] == ["**"] and rule.get("status") == "active":
-            denied = True
-    if not denied:
-        raise MicroVMError("The network policy has no active default deny of everything, so the sandbox isn't offline.")
+        kind, decision, resources = rule.get("resource_type"), rule.get("decision"), rule.get("resources")
+        if (not isinstance(kind, str) or not isinstance(decision, str) or not isinstance(resources, list)
+                or not all(isinstance(resource, str) for resource in resources)):
+            raise unreadable
+        form = (kind, decision, tuple(resources))
+        if form not in OFFLINE_RULES or rule.get("status") != "active" or rule.get("scope") != "global":
+            what = f"{decision} {kind} {', '.join(resources[:5])}".strip()
+            where = rule.get("scope") if isinstance(rule.get("scope"), str) else "an unknown scope"
+            raise MicroVMError(f"The policy holds a rule beyond the three offline defaults ({what}, {where}, "
+                               f"{rule.get('status')}), so the sandbox isn't known to be offline.")
+        seen.append(form)
+    if sorted(seen) != sorted(OFFLINE_RULES):
+        raise MicroVMError("The policy isn't exactly the three offline defaults (one is missing or repeated), so "
+                           "the sandbox isn't known to be offline.")
 
 
 def require_no_secrets(inventory: str) -> None:
