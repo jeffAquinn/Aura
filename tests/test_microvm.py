@@ -135,6 +135,24 @@ def test_a_command_cannot_forge_another_calls_lines():
     assert forged.stderr.count(other) == 2  # someone else's lines are just output
 
 
+@pytest.mark.parametrize("kind, code, stdout, denied", [
+    ("completed", 0, "aura-sudo:1\n", True),          # measured: "a password is required", exit 1
+    ("completed", 0, "\naura-sudo:127\n", True),      # no sudo at all is also no root
+    ("completed", 0, "aura-sudo:0\n", False),         # sudo worked: setup didn't hold
+    ("completed", 1, "aura-sudo:1\n", False),         # the probe itself always exits 0
+    ("completed", 0, "", False),
+    ("completed", 0, "aura-sudo:\n", False),
+    ("completed", 0, "aura-sudo:1\nsomething else\n", False),
+    ("launch_failed", None, "", False),               # Aura's sixth review: never reaching the guest is not a refusal
+    ("interrupted", None, "aura-sudo:1\n", False),
+    ("timed_out", None, "", False),
+    ("setup_failed", None, "", False),
+])
+def test_the_sudo_probe_counts_only_when_the_guest_itself_answered(kind, code, stdout, denied):
+    assert "sudo -n true" in microvm.SUDO_PROBE and microvm.SUDO_PROBE.endswith('echo "aura-sudo:$?"')
+    assert microvm.sudo_denied(microvm.Outcome(kind, code, stdout, "")) is denied
+
+
 def test_stop_and_remove_name_one_of_ours_and_never_everything():
     assert microvm.stop_argv("/bin/sbx", NAME) == ["/bin/sbx", "--no-input", "stop", NAME]
     remove = microvm.remove_argv("/bin/sbx", NAME)

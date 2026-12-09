@@ -35,6 +35,9 @@ PLAIN_USER = "1000:1000"  # the kit's user by number, with its own group only
 MARK = re.compile(r"[0-9a-f]{32}")
 # Run once, as the kit's own user, right after create. A constant: no text of anyone's is part of it.
 SETUP_SCRIPT = "ln -sfn /tmp/aura-work /work && rm -f /etc/sudoers.d/*"
+# Run as a plain run right after setup, to prove the setup held. It always exits 0 and prints what
+# sudo answered, so "sudo refused" is something the guest said, not a failure to reach the guest.
+SUDO_PROBE = 'sudo -n true >/dev/null 2>&1; echo "aura-sudo:$?"'
 # $1 is the workspace's host path and $2 the agent's command: arguments, never text of this script.
 # The call's mark arrives on standard input, so it is in no argument and no environment variable the
 # command could read; the command itself gets an empty standard input. The wrapper prints three kinds
@@ -184,6 +187,20 @@ def outcome(code: int | None, stdout: str, stderr: str, mark: str, timed_out: bo
     if ended.isdigit() and code is not None and int(ended) == code:
         return Outcome("completed", code, stdout, shown)
     return Outcome("interrupted", None, stdout, shown)
+
+
+def sudo_denied(result: Outcome) -> bool:
+    """Whether a run of SUDO_PROBE proves the plain profile can't become root: the run completed in
+    the guest with exit 0 and printed sudo's own refusal. A probe that never reached the guest (a
+    launch failure, an interruption, a timeout) proves nothing, and the sandbox is not ready
+    (Aura's sixth review: a non-zero `sbx exec` is not a refusal by sudo)."""
+    if result.kind != "completed" or result.exit_code != 0:
+        return False
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if len(lines) != 1 or not lines[0].startswith("aura-sudo:"):
+        return False
+    answer = lines[0].removeprefix("aura-sudo:")
+    return answer.isdigit() and int(answer) != 0
 
 
 def stop_argv(sbx: str, name: str) -> list[str]:
