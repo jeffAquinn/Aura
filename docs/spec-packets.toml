@@ -1,0 +1,19 @@
+# The code packets for specs in the Vault (ticket F3 of sop-md-audit.md).
+# `uv run python scripts/spec-packets.py` writes each packet from the commit at HEAD;
+# `--check` compares every quote in the Vault's packets with the repository at the commit it names.
+# A quote is a whole file, or `lines` lines from the one line that holds `start`.
+
+[docker-sandboxes]
+title = "Docker Sandboxes: the code the spec cites"
+spec = "docker-sandboxes-design.md"
+note = "The adapter builds `sbx` command lines and reads what comes back. Nothing calls it yet. Its tests are `tests/test_microvm.py`; the same functions were also run against the real CLI on 2026-12-09 (a scoped allow refused, a run stopped mid-way reported as interrupted, a sandbox of the right name with another id refused)."
+
+[[docker-sandboxes.cite]]
+path = "src/aura/developer/microvm.py"
+about = "The adapter, whole: tickets S1, S1b, S1c and S1d."
+
+[[docker-sandboxes.cite]]
+path = "src/aura/developer/engines.py"
+start = "class WithConsultTool:"
+lines = 31
+about = "What the sandbox tool (ticket S3) copies: the consult tool's wrapper, with a script mounted read-only, a request folder the container writes and a response folder it can only read."
