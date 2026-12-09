@@ -988,6 +988,20 @@ struct TranscriptView: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
             if following { position.scrollTo(edge: .bottom) }
         }
+        // A card appearing under the transcript (Forward to Neo, the blueprint, the plan) shrinks the
+        // viewport while the content stays the same height, so nothing above fired and the newest
+        // lines ended up below the card's top edge (the user, 2026-12-09). The card's top is the new
+        // bottom: follow it too, and once more after the card's own layout settles.
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { old, new in
+            guard following, new < old else { return }
+            position.scrollTo(edge: .bottom)
+            Task { @MainActor in
+                for _ in 0..<3 {
+                    try? await Task.sleep(for: .milliseconds(60))
+                    if following { position.scrollTo(edge: .bottom) }
+                }
+            }
+        }
         // Your own new message always brings the view to the end, once laid out (the lazy list
         // measures a new row a moment after it's added, so one scroll alone stopped short).
         .onChange(of: store.items.count) { old, new in
