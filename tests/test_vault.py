@@ -471,3 +471,31 @@ def test_search_vault_marks_gaps_and_ignores_the_file_extension(tmp_path):
     assert "  …\n" in out  # two passages, apart
     assert vault.search("md").startswith("No file")  # ".md" is the extension, not a name word
     assert "plan.md" not in vault.search("an")  # a name word matches whole, not as part of "plan"
+
+
+def test_search_knowledge_base_in_the_workstation_is_searched_with_the_knowledge_library(env):
+    """Ticket F8 of sop-md-audit.md: the reference notes under Workstation/knowledge_base were
+    outside the one tool that searches reference material."""
+    _vault, tools, root, outside, _ = env
+    base = root / "Workstation" / "knowledge_base"
+    base.mkdir(parents=True)
+    (base / "database_design.md").write_text("# Database design\nNormalize to third normal form first.")
+    (base / "leak.md").symlink_to(outside)
+    (root / "Workstation" / "projects").mkdir()
+    (root / "Workstation" / "projects" / "notes.md").write_text("normal form, but this is a project, not reference")
+
+    result = use(tools, "search_knowledge", query="normal form")  # with no Knowledge folder at all
+
+    assert "[Source: Workstation/knowledge_base/database_design.md]" in result
+    assert "projects/notes.md" not in result and "TOP SECRET" not in result
+
+    (root / "Knowledge").mkdir()
+    (root / "Knowledge" / "forms.md").write_text("A normal form is a shape a schema takes.")
+    both = use(tools, "search_knowledge", query="normal form")
+    assert "Knowledge/forms.md" in both and "Workstation/knowledge_base/database_design.md" in both
+    assert "No Knowledge sources matched" in use(tools, "search_knowledge", query="zebra crossing")
+
+
+def test_search_knowledge_base_missing_everywhere_says_so(env):
+    _, tools, _root, _, _ = env
+    assert "has not been created yet" in use(tools, "search_knowledge", query="anything at all")
