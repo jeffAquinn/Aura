@@ -870,7 +870,7 @@ struct WelcomeView: View {
         if neoProtocol {
             return "Create leads implementation; Trinity plans and reviews, with specialist agents handling focused tasks."
         }
-        return "Bring your imagination to life. A framework for turning complex ideas into reality."
+        return "A framework for turning complex ideas into reality."
     }
 
     var body: some View {
@@ -885,21 +885,6 @@ struct WelcomeView: View {
 
             VStack(alignment: .center, spacing: 16) {
                 if !starting && !neoProtocol {
-                    VStack(alignment: .center, spacing: 10) {
-                        Text("Bring your imagination to life")
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(MatrixTerminalTheme.green)
-                        Text("Human-Out-of-the-Loop")
-                            .font(.headline.weight(.semibold))
-                            .foregroundStyle(MatrixTerminalTheme.green)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .contentTransition(.opacity)
-
-                    Rectangle()
-                        .fill(.primary.opacity(0.10))
-                        .frame(height: 1)
-
                     VStack(alignment: .center, spacing: 10) {
                         welcomeBullet("A Framework for turning complex ideas into reality.")
                         welcomeBullet("A self-governing ecosystem where multi-agent teams navigate complex logic and sustained execution.")
@@ -922,9 +907,6 @@ struct WelcomeView: View {
                         .frame(height: 1)
 
                     VStack(alignment: .center, spacing: 8) {
-                        Text("Human-Out-of-the-Loop")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(MatrixTerminalTheme.green)
                         Text(neoProtocol
                              ? "Create receives Trinity's plan only when you forward it. At the default belief level, you approve every file change."
                              : "A self-governing ecosystem where multi-agent teams navigate complex logic and sustained execution.")
