@@ -283,7 +283,7 @@ def plan_request(goal: str, kind: str, tasks: list[str], skills: list[str], sour
         f"The user's goal (his own words):\n{_plain(goal)}\n\n"
         f"Kind of work: {_plain(kind)}.\n"
         f"Tasks (Aura's proposal, which the user confirmed; they are a starting point, not the plan): {listed}\n"
-        f"Skills confirmed for this session: {', '.join(_plain(skill) for skill in skills) or 'none'}.\n"
+        f"Skills in /work/.claude/skills for this session: {', '.join(_plain(skill) for skill in skills) or 'none'}.\n"
         + (f"Staged source: {_plain(source)}\n" if source else "")
         + "\nReply with one plan in the plan form from your guidance: ticket 0 is the acceptance test, "
         f"then the tickets that build, {MAX_TICKETS} tickets at most in all. The user approves the plan once, on "

@@ -1366,6 +1366,53 @@ def test_the_users_hold_starts_creates_next_turn_on_the_ticket_that_stacks(setti
     agent.stop("terminal")
 
 
+def test_a_second_press_of_hold_while_the_first_is_applied_starts_nothing(settings):
+    """Aura's ruling, 2026-12-09: repeated presses start at most one turn."""
+    import threading
+
+    agent, developer, session, _first, second = _two_plan_tickets(
+        settings, ["failed", "passed", "failed", "passed", "passed"], [PASS] * 6)
+    inside, release, errors = threading.Event(), threading.Event(), []
+    slow = developer.container.run
+
+    def waiting(engine, workspace, *args, **kwargs):
+        from aura.developer.engines import ClaudeCodeReviewer
+
+        if not isinstance(engine, ClaudeCodeReviewer):
+            inside.set()
+            assert release.wait(10)
+        return slow(engine, workspace, *args, **kwargs)
+
+    developer.container.run = waiting
+    first_press = threading.Thread(target=lambda: agent.hold_and_continue("terminal"))
+    first_press.start()
+    assert inside.wait(10)  # Create's turn is running
+    try:
+        agent.hold_and_continue("terminal")
+    except HolAgentError as error:
+        errors.append(str(error))
+    release.set()
+    first_press.join(20)
+
+    assert errors and "already being applied" in errors[0]
+    assert developer.container.turns == 1 and second.stage == "passed" and not session.holding
+    agent.stop("terminal")
+
+
+def test_a_started_ticket_whose_saved_start_is_gone_gets_no_earlier_tickets_scope(tmp_path):
+    """Aura's review (N8): "not started yet" and "started, but its start can't be read" are different.
+    The second is missing evidence, and the file then answers to the open ticket's scope."""
+    session, head = _two_tickets(tmp_path, ["t/tally.py"])
+    assert HolAgent._review_scope(session, "t/test_tally.py") == ["t/test_tally.py"]  # not started: the earlier ticket's
+    head.stage = "implement"  # it has started, and no start was ever saved
+    assert HolAgent._review_scope(session, "t/test_tally.py") == ["t/tally.py"]
+    head.stage = "check_first"
+    start = HolAgent._ticket_start(session, head)
+    start.mkdir(parents=True)
+    (start / "manifest.json").write_text("{not json")  # saved, but unreadable
+    assert HolAgent._review_scope(session, "t/test_tally.py") == ["t/tally.py"]
+
+
 def test_a_hold_on_a_reviewers_block_starts_nothing(settings):
     """A BLOCK is the user's to read: Return to Create is the button that sends it back."""
     block = "VERDICT: BLOCK\nanswer.txt:1 doesn't match the spec."

@@ -267,6 +267,8 @@ class AgentSession:
     user_files: bool = False  # the user held some of the pending files: theirs to decide until decided
     blocker: str = ""  # what Neo reported as blocking him in the last turn (C7)
     held_by: str = ""  # who held them: the user's held files are never Neo's to decide (belief levels)
+    holding: bool = False  # the user's Hold is being applied and its turn may be running: a second press starts nothing
+    skills: tuple[str, ...] = ()  # the skill folders in the workspace now, as last published (_install_skills)
     working: bool = False  # a Neo turn is running on this session's workspace
     review_diff: str = ""  # the diff that passed Verify, kept for the review pass and its retries (W6)
     review_cumulative: str = ""  # H4: every change since the last Ship, when tickets are stacked
@@ -1042,6 +1044,16 @@ class HolAgent:
         reviewer's BLOCK (Return to Create is the button for that), Neo's blocker report, the same
         failure twice. If the turn can't start or doesn't finish, the Hold stands and the reason is said."""
         session = self._session(terminal_id)
+        with self._lock:  # Aura's ruling: repeated presses start at most one turn
+            if session.holding:
+                raise HolAgentError("Your Hold is already being applied; Create's turn is starting or running.")
+            session.holding = True
+        try:
+            return self._hold_and_continue(session, terminal_id)
+        finally:
+            session.holding = False
+
+    def _hold_and_continue(self, session: AgentSession, terminal_id: str) -> dict:
         blocker = session.blocker  # read before anything else: only a turn clears it
         result = self.hold(terminal_id)
         head = self._active_ticket(session)
@@ -2920,11 +2932,23 @@ class HolAgent:
         files = crew_skill_files(self.developer.settings.project_dir, self.developer.settings.skills_dir, loaded)
         root = session.work / ".claude" / "skills"
         if self._skills_installed(root) == files:
+            session.skills = tuple(sorted(files))
             return sorted(files)  # unchanged: Trinity may be reading the folder, so it isn't rewritten
-        shutil.rmtree(root, ignore_errors=True)
+        # Published whole (Aura's review, N8): the new set is written beside the folder and swapped in
+        # with two renames, so a reader never finds a half-written set. Between the renames the folder
+        # is absent for an instant; it never holds some of the skills and not the others.
+        fresh, old = root.with_name("skills.new"), root.with_name("skills.old")
+        for leftover in (fresh, old):
+            shutil.rmtree(leftover, ignore_errors=True)
+        fresh.mkdir(parents=True)
         for slug, text in files.items():
-            (root / slug).mkdir(parents=True, exist_ok=True)
-            (root / slug / "SKILL.md").write_text(text, encoding="utf-8")
+            (fresh / slug).mkdir()
+            (fresh / slug / "SKILL.md").write_text(text, encoding="utf-8")
+        if root.exists():
+            root.rename(old)
+        fresh.rename(root)
+        shutil.rmtree(old, ignore_errors=True)
+        session.skills = tuple(sorted(files))
         return sorted(files)
 
     @staticmethod
@@ -2994,7 +3018,11 @@ class HolAgent:
         start is saved before its first check), or the file was held then and is the same now."""
         manifest = HolAgent._start_manifest(session, ticket)
         if manifest is None:
-            return True
+            # Not started: its start is saved before its first check, so nothing of it exists yet. A
+            # ticket past Check first, or one whose start folder is there, has started: its start is
+            # then missing or unreadable, and the file answers to the open ticket's scope (Aura's
+            # review, N8: unavailable evidence must not inherit an earlier ticket's scope).
+            return ticket.stage == "check_first" and not HolAgent._ticket_start(session, ticket).exists()
         held = manifest["files"]
         if path not in held:
             return False

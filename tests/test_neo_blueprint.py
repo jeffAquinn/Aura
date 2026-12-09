@@ -328,6 +328,50 @@ def test_a_skill_added_to_the_session_is_installed_at_once(settings, monkeypatch
     agent.stop("t")
 
 
+def test_a_changed_skill_set_is_published_whole(settings, monkeypatch):
+    """Aura's review (N8): the folder was deleted and then rewritten skill by skill, so a reader
+    could find some of the set. It is now written beside the folder and swapped in."""
+    agent, _ = _agent(settings, monkeypatch)
+    agent.start("t", "neo_session_protocol", "Run.", "codex", settings.vault_dir / "Aura",
+                blueprint=Blueprint("Fix", "Fix it", ["Fix"], ["diagnosing_bugs", "implement_spec"]))
+    session = agent.sessions["t"]
+    skills = session.work / ".claude" / "skills"
+    assert session.skills == ("diagnosing-bugs", "implement-spec")
+    seen = []
+    real_rename = type(skills).rename
+
+    def watching(self, target):
+        if self.name == "skills.new":  # the moment the new set goes live
+            seen.append(sorted(p.name for p in self.iterdir()))
+            assert all((self / name / "SKILL.md").is_file() for name in seen[-1])  # complete before it is visible
+        return real_rename(self, target)
+
+    monkeypatch.setattr(type(skills), "rename", watching)
+    session.blueprint.skills.append("unslop")
+    assert agent._install_skills(session) == ["diagnosing-bugs", "implement-spec", "unslop"]
+    assert seen == [["diagnosing-bugs", "implement-spec", "unslop"]]
+    assert sorted(p.name for p in skills.parent.iterdir()) == ["skills"]  # nothing left beside it
+    assert session.skills == ("diagnosing-bugs", "implement-spec", "unslop")
+    agent.stop("t")
+
+
+def test_the_plan_request_names_the_skills_that_are_really_in_the_workspace(settings, monkeypatch):
+    """Aura's review (N8): the request listed the blueprint's skills, and Trinity was told of one that
+    was never written. It lists the published folders."""
+    from aura.trinity_agent import TrinityAgent
+
+    agent, audit = _agent(settings, monkeypatch)
+    agent.start("t", "neo_session_protocol", "Run.", "codex", settings.vault_dir / "Aura",
+                blueprint=Blueprint("Fix", "Fix it", ["Fix"], ["diagnosing_bugs", "implement_spec"]))
+    session = agent.sessions["t"]
+    session.blueprint.skills.append("not_a_crew_skill")  # ticked, but never written
+    text = TrinityAgent(agent.developer, agent, audit).plan_request()
+    line = next(line for line in text.splitlines() if line.startswith("Skills in /work/.claude/skills"))
+    assert line == "Skills in /work/.claude/skills for this session: diagnosing-bugs, implement-spec."
+    assert sorted(p.name for p in (session.work / ".claude" / "skills").iterdir()) == ["diagnosing-bugs", "implement-spec"]
+    agent.stop("t")
+
+
 def test_return_to_aura_removes_the_sessions_skills(settings, monkeypatch):
     agent, _ = _agent(settings, monkeypatch)
     agent.start("t", "neo_session_protocol", "Run.", "codex", settings.vault_dir / "Aura",

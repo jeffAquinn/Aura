@@ -57,8 +57,10 @@ class TrinityAgent:
         if blueprint is None:
             raise TrinityError("This session has no confirmed blueprint, so there is no goal to plan. Describe the "
                                "goal to Trinity instead.")
+        # The skills it names are the folders published in the workspace, not the blueprint's list:
+        # a ticked skill that isn't approved, enabled or the crew's was never written (Aura's review, N8).
         return self.masker.mask(plan_request(blueprint.goal, blueprint.kind, list(blueprint.tasks),
-                                             list(blueprint.skills), blueprint.source))
+                                             list(getattr(session, "skills", ()) or ()), blueprint.source))
 
     def turn(self, text: str, engine_name: str, cancel: threading.Event, automatic: bool = False) -> Iterator[Event]:
         """One Trinity reply, streamed as Status lines and then the reply Text. `automatic`: the
