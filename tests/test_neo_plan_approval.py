@@ -58,6 +58,14 @@ def test_trinitys_plan_becomes_a_proposal_the_card_shows_whole(settings):
     agent.stop("terminal")
 
 
+def test_a_waiting_plan_is_said_to_neo_and_not_only_shown_on_the_card(settings):
+    """The user, 2026-12-09: a confirmation that waits must say so where the one who acts next is
+    reading. Neo's prompt is built from the transcript, which gave no sign of a plan waiting."""
+    _agent, _developer, session, _settings = proposed(settings)
+    said = [text for who, text in session.transcript if who == "Aura" and "waits for the user's Approve" in text]
+    assert len(said) == 1 and "None of its tickets is open" in said[0] and "plan card in ChatView" in said[0]
+
+
 def test_a_reply_without_a_plan_changes_nothing_and_a_broken_plan_says_why(settings):
     agent, _, session, _ = planning(settings)
     agent.propose_plan(session, "Nothing to plan yet.\n" + handoff("one handoff alone"))

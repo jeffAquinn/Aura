@@ -357,6 +357,9 @@ struct ChatStoreTests {
         #expect(s.send("Fix the login test"))
         await s.turnTask?.value
         #expect(s.pendingBlueprint?.blueprint == proposal && launched.isEmpty && fake.sent.isEmpty)
+        // The wait is said in the transcript, not only shown on the card (the user, 2026-12-09).
+        #expect(s.items.last?.speaker == "notice" && s.items.last?.text == ChatStore.blueprintWaitingNotice(kind: "Fix"))
+        #expect(ChatStore.blueprintWaitingNotice(kind: "Fix").contains("Nothing has started"))
         s.changePendingBlueprintInHOL()
         #expect(opened == [proposal] && s.pendingBlueprint == nil && launched.isEmpty)
         #expect(s.send("Fix the login test"))

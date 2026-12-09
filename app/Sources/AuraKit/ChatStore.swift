@@ -1272,6 +1272,11 @@ public final class ChatStore {
             switch outcome {
             case let .success(blueprint) where !stopped && !self.holSessionActive:
                 self.pendingBlueprint = PendingBlueprint(blueprint: blueprint, message: text, developer: developer)
+                // Said in the transcript too (the user, 2026-12-09): the card sits under the chat box, and
+                // whoever follows the conversation instead of the window missed that it was waiting.
+                var notice = Item(role: .aura, text: Self.blueprintWaitingNotice(kind: blueprint.kind))
+                notice.speaker = "notice"
+                self.items.append(notice)
             case let .failure(error) where !stopped && !(error is CancellationError):
                 var item = Item(role: .error, text: FriendlyMessage.describe(error))
                 item.opensHOLTerminal = true
@@ -1281,6 +1286,12 @@ public final class ChatStore {
             }
             if self.phase == .thinking || self.phase == .stopping { self.phase = .idle }
         }
+    }
+
+    /// What the transcript says while the blueprint card waits. Nothing has started at that point.
+    public static func blueprintWaitingNotice(kind: String) -> String {
+        "Aura proposed a \(kind) blueprint. Nothing has started: your message is answered only after you press "
+            + "Confirm and launch on the card under the chat box (or Cancel it)."
     }
 
     /// "Does this capture your intent?" Yes: launch with this blueprint, then Trinity answers.

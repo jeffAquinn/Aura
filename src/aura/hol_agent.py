@@ -1815,6 +1815,14 @@ class HolAgent:
             return
         session.proposed, session.proposed_digest = plan, plan_digest(plan, session.root.name)
         session.plan_problem = ""
+        # Said to Neo too (the user, 2026-12-09): a card that waits for the user must say so where the
+        # one who acts next is reading. Without this line Neo's prompt gave no sign that a plan existed
+        # and that none of its tickets was his to start.
+        count = len(plan.tickets)
+        session.transcript.append(("Aura", (
+            f"Trinity proposed a plan of {count} ticket{'s' if count != 1 else ''}. It waits for the user's Approve on "
+            "the plan card in ChatView. None of its tickets is open, so none of its work is yours to start: if the "
+            "user writes to you before he approves, say that the plan is waiting for him.")))
         self.audit.record("hol_plan_proposed", terminal=session.terminal_id, session=session.root.name, valid=True,
                           digest=session.proposed_digest, tickets=len(plan.tickets))
 
