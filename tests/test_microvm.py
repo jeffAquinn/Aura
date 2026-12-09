@@ -136,20 +136,24 @@ def test_a_command_cannot_forge_another_calls_lines():
 
 
 @pytest.mark.parametrize("kind, code, stdout, denied", [
-    ("completed", 0, "aura-sudo:1\n", True),          # measured: "a password is required", exit 1
-    ("completed", 0, "\naura-sudo:127\n", True),      # no sudo at all is also no root
-    ("completed", 0, "aura-sudo:0\n", False),         # sudo worked: setup didn't hold
-    ("completed", 1, "aura-sudo:1\n", False),         # the probe itself always exits 0
+    ("completed", 0, "aura-sudo:1:sudo: a password is required\n", True),          # measured after setup
+    ("completed", 0, "\naura-sudo:1:sudo: a password is required\n", True),
+    ("completed", 0, "aura-sudo:0:\n", False),                                     # sudo worked: setup didn't hold
+    # Aura's seventh review: a non-zero status alone is not a refusal.
+    ("completed", 0, "aura-sudo:127:sh: 1: sudo: not found\n", False),             # sudo couldn't be invoked
+    ("completed", 0, "aura-sudo:1:sudo: unable to resolve host\n", False),         # failed, but not a refusal
+    ("completed", 0, "aura-sudo:1:\n", False),
+    ("completed", 0, "aura-sudo:126:sudo: a password is required\n", False),
+    ("completed", 1, "aura-sudo:1:sudo: a password is required\n", False),         # the probe itself always exits 0
     ("completed", 0, "", False),
-    ("completed", 0, "aura-sudo:\n", False),
-    ("completed", 0, "aura-sudo:1\nsomething else\n", False),
-    ("launch_failed", None, "", False),               # Aura's sixth review: never reaching the guest is not a refusal
-    ("interrupted", None, "aura-sudo:1\n", False),
+    ("completed", 0, "aura-sudo:1:sudo: a password is required\nsomething else\n", False),
+    ("launch_failed", None, "", False),                                            # never reached the guest
+    ("interrupted", None, "aura-sudo:1:sudo: a password is required\n", False),
     ("timed_out", None, "", False),
     ("setup_failed", None, "", False),
 ])
-def test_the_sudo_probe_counts_only_when_the_guest_itself_answered(kind, code, stdout, denied):
-    assert "sudo -n true" in microvm.SUDO_PROBE and microvm.SUDO_PROBE.endswith('echo "aura-sudo:$?"')
+def test_the_sudo_probe_counts_only_when_sudo_itself_refused_in_the_guest(kind, code, stdout, denied):
+    assert "sudo -n true 2>&1" in microvm.SUDO_PROBE and "aura-sudo:$?:$said" in microvm.SUDO_PROBE
     assert microvm.sudo_denied(microvm.Outcome(kind, code, stdout, "")) is denied
 
 
