@@ -143,6 +143,38 @@ def test_auto_learns_a_cloud_capacity_refusal_before_the_next_turn(settings):
     assert "recently reached its account limit" in second.text
 
 
+def test_a_model_the_user_picked_says_why_the_provider_refused_it(settings):
+    """2026-12-09: with Opus picked in ChatView and the API account out of credit, every turn ended in
+    "Something went wrong". The reason was shown only when Auto had picked the model."""
+    class CreditError(RuntimeError):
+        status_code = 400
+
+    class OutOfCredit(ScriptedModel):
+        def _generate(self, *args, **kwargs):
+            raise CreditError("Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', 'message': "
+                              "'Your credit balance is too low to access the Anthropic API. Please go to Plans & "
+                              "Billing to upgrade or purchase credits.'}}")
+
+    aura, _ = make_aura(settings)
+    aura.toolbox.secrets.set("anthropic_api_key", "sk-ant-api03-" + "a" * 40)
+    broken = type(aura)(settings=aura.settings, model=OutOfCredit(), toolbox=aura.toolbox)
+    client = TestClient(create_app(broken, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+
+    picked = ModelChoice("anthropic", "claude-opus-5-5").public()
+    reply = client.post("/v1/chat", json={"text": "Hello", "model": picked}, headers=AUTH)
+
+    assert reply.status_code == 200, reply.text
+    assert "credit balance is too low" in reply.text and "Plans & Billing" in reply.text
+    assert "Something went wrong" not in reply.text
+    # The user's own pick is never skipped for him: only Auto's choice is.
+    assert "claude-opus-5-5" not in server_module.CloudModelAvailability(settings).unavailable_models()
+
+
+def test_a_provider_refusal_is_put_in_plain_words():
+    assert "credit balance is too low" in server_module.cloud_refusal_reason(RuntimeError("Your credit balance is too low to access"))
+    assert "limit" in server_module.cloud_refusal_reason(RuntimeError("You have reached your limit for this model."))
+
+
 def test_usable_ollama_models_requires_the_runtime_readiness_probe(settings, monkeypatch):
     def ready(url, **kwargs):
         if url.endswith("/api/tags"):

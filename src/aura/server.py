@@ -374,6 +374,16 @@ def is_cloud_capacity_refusal(error: Exception) -> bool:
     ))
 
 
+def cloud_refusal_reason(error: Exception) -> str:
+    """Why the provider refused, in plain words, for a refusal is_cloud_capacity_refusal recognises.
+    Written here from the kind of refusal: the provider's own text never reaches the chat."""
+    detail = str(error).lower()
+    if any(phrase in detail for phrase in ("credit balance", "insufficient credit", "billing")):
+        return ("the API account's credit balance is too low. Add credits under Plans & Billing in the Anthropic "
+                "Console, or pick another model")
+    return "the account has reached a rate or usage limit. Wait a little, or pick another model"
+
+
 def available_anthropic_models(api_key: str) -> list[str]:
     """Read the account-visible Claude catalog from Anthropic's documented Models API.
 
@@ -937,6 +947,10 @@ def stream_turn(
                         f"{selected_model.model} has no account capacity right now. Aura will skip it in Auto "
                         f"for about {minutes} minutes and use an available local model instead."
                     )})
+                elif provider == "anthropic" and is_cloud_capacity_refusal(e):
+                    # The user picked this model himself, so it isn't skipped for him; he is told why
+                    # it was refused (2026-12-09: an account out of credit showed only "Something went wrong").
+                    yield out("error", {"message": f"Anthropic refused this request: {cloud_refusal_reason(e)}."})
                 else:
                     yield out("error", {"message": "Something went wrong while Aura was working. Please try again."})
             await _close(events, pending, actor)
