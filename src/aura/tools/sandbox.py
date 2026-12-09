@@ -22,7 +22,7 @@ from langchain_core.tools import BaseTool, tool
 
 from aura import personal_data
 from aura.audit import AuditLog
-from aura.tools.vault import BUILD_OUTPUT
+from aura.tools.vault import BUILD_OUTPUT, SOURCE_MIRROR
 
 DEFAULT_IMAGE = "aura-sandbox:1"
 # Built from stdin (no build context), so the image can be built from wherever Aura runs.
@@ -271,7 +271,8 @@ def vault_mount(sandbox: Any, wanted: bool = True) -> Iterator[tuple[bool, tuple
         yield wanted, ()
         return
     with tempfile.TemporaryDirectory(prefix="aura-neo-vault-") as copy:
-        left_out = personal_data.public_copy(sandbox.vault_dir, Path(copy), skip_dirs=BUILD_OUTPUT)
+        # The source mirror too: it is for Aura's reading and is in none of Neo's copies (F4).
+        left_out = personal_data.public_copy(sandbox.vault_dir, Path(copy), skip_dirs=BUILD_OUTPUT | {SOURCE_MIRROR})
         if left_out:
             sandbox.audit.record("personal_data_refused", path=f"{len(left_out)} file(s) in /vault",
                                  reason="left out of the sandbox copy", actor="neo")

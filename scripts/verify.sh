@@ -11,10 +11,14 @@ trap 'rm -rf "$base"' EXIT
 # The code packets Aura reviews from (F3; her ruling, 2026-12-09): every quote must be what the
 # repository held at the commit it names, and no packet may be behind the code it cites at HEAD. After a
 # commit that changes cited code, write the packets again (uv run python scripts/spec-packets.py).
-# Skipped where there is no Vault (another machine). First, because it takes a second.
+# Skipped where there is no Vault (another machine). First, because it takes seconds.
 if [[ -d "$HOME/Documents/Aura_Vault/Aura/docs/specs" ]]; then
   echo "== code packets (docs/spec-packets.toml)"
   uv run python scripts/spec-packets.py --check --strict
+  # The source mirror Aura reads (F4): exactly the commit at HEAD, or it is written again
+  # (scripts/after-commit.sh). A missing mirror fails too: a write that died may have left none.
+  echo "== source mirror (Aura_Vault/Aura_Source)"
+  uv run python scripts/source-mirror.py --check
 fi
 
 echo "== pytest (non-live)"
