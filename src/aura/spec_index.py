@@ -154,6 +154,30 @@ def entries(folder: Path) -> list[Entry]:
     return sorted(found, key=lambda entry: (entry.changed, entry.name), reverse=True)
 
 
+def sections(path: Path) -> list[tuple[int, str]]:
+    """(character offset, heading) of a file's second-level sections, the first heading included.
+    The offset is what `read_file(path, offset=...)` takes: the read then starts at that heading."""
+    found, offset = [], 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True):
+        match = HEADING.match(line.rstrip("\n"))
+        if match and len(match.group(1)) <= 2:
+            found.append((offset, match.group(2)))
+        offset += len(line)
+    return found
+
+
+def unindexable(folder: Path) -> list[str]:
+    """The files over one read that have no section to point a reader at, or a section itself longer
+    than one read: F2's rule is one read, or a row per section with its offset."""
+    bad = []
+    for name, characters in over_one_read(folder):
+        marks = [offset for offset, _ in sections(folder / name)]
+        spans = [b - a for a, b in zip(marks, [*marks[1:], characters], strict=True)]
+        if len(marks) < 2 or max(spans) > READ_LIMIT:
+            bad.append(name)
+    return bad
+
+
 def over_one_read(folder: Path) -> list[tuple[str, int]]:
     """(name, characters) of the files a reader can't take in one call: candidates for splitting (F2)."""
     return [(entry.name, entry.characters) for entry in entries(folder) if entry.characters > ONE_READ]
@@ -208,6 +232,13 @@ def render(folder: Path, today: date, commit: str, other: Path | None = None) ->
         out.append(f"| `{entry.name}` | {_cell(entry.title, 80) or '(no title)'} | {entry.kind} | {entry.stage} | "
                    f"{_cell(entry.status, 70)} | {entry.changed.isoformat()} | {entry.reads} | "
                    f"{f'`{entry.packet}`' if entry.packet else ''} | {asks} | {_cell(', '.join(entry.words), 80)} |")
+    big = [(name, characters) for name, characters in over_one_read(folder) if name not in unindexable(folder)]
+    if big:
+        out += ["", "## Sections of the files over one read", "",
+                "Read a section with `read_file(path, offset=N)`: the read starts at its heading.", "",
+                "| File | Offset | Section |", "|---|---|---|"]
+        for name, _characters in big:
+            out += [f"| `{name}` | {offset} | {_cell(heading, 70)} |" for offset, heading in sections(folder / name)]
     extra = outside(folder, other) if other is not None and other.is_dir() else []
     if extra:
         out += ["", f"## In `{other.name}` only, and not specs", "",

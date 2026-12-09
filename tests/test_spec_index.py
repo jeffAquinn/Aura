@@ -117,6 +117,34 @@ def test_a_title_or_status_cannot_break_the_table_or_run_long(tmp_path):
     assert "(no title)" in next(line for line in text.splitlines() if "untitled.md" in line)
 
 
+def test_a_file_over_one_read_gets_a_row_per_section_with_the_offset_to_read_it_from(tmp_path):
+    """F2 (Aura's sixth review): one read, or a row per section with its offset."""
+    folder = tmp_path / "specs"
+    folder.mkdir()
+    body = "# Orchestration\n\nintro\n\n## One\n\n" + "a" * 12_000 + "\n\n## Two\n\n" + "b" * 14_000 + "\n"
+    (folder / "orchestration.md").write_text(body)
+    marks = spec_index.sections(folder / "orchestration.md")
+    assert [heading for _, heading in marks] == ["Orchestration", "One", "Two"]
+    for offset, heading in marks:
+        assert body[offset:].startswith(("# " if heading == "Orchestration" else "## ") + heading)  # what read_file returns
+    assert spec_index.unindexable(folder) == []
+    text = spec_index.render(folder, today=date(2026, 12, 9), commit="abc1234")
+    assert "## Sections of the files over one read" in text
+    assert f"| `orchestration.md` | {marks[2][0]} | Two |" in text
+
+
+def test_a_file_over_one_read_that_cannot_be_given_section_rows_fails_the_index(tmp_path):
+    folder = tmp_path / "specs"
+    folder.mkdir()
+    (folder / "wall.md").write_text("# Wall\n\n" + "x" * (READ_LIMIT + 500) + "\n")          # no sections at all
+    (folder / "lump.md").write_text("# Lump\n\n## A\n\n" + "y" * (READ_LIMIT + 500) + "\n\n## B\n\nshort\n")  # one too long
+    (folder / "fine.md").write_text("# Fine\n\n## A\n\n" + "z" * 15_000 + "\n\n## B\n\n" + "z" * 15_000 + "\n")
+    assert sorted(spec_index.unindexable(folder)) == ["lump.md", "wall.md"]
+    text = spec_index.render(folder, today=date(2026, 12, 9), commit="abc1234")
+    assert "| `fine.md` |" in text.split("## Sections of the files over one read")[1]
+    assert "`wall.md` |" not in text.split("## Sections of the files over one read")[1]
+
+
 def test_files_over_one_read_are_reported_for_splitting(tmp_path):
     over = spec_index.over_one_read(_specs(tmp_path))
     assert [name for name, _ in over] == ["create-full-cycle-design.md"] and over[0][1] > READ_LIMIT * 2

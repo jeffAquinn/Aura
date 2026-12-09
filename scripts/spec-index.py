@@ -3,6 +3,9 @@ Vault's _scratch folder, which Aura's whole-Vault reviews read. Run it after add
 
     uv run python scripts/spec-index.py            # write both copies and list the files over one read
     uv run python scripts/spec-index.py --print    # print the index and write nothing
+
+It exits 1 when a file is over one read and can't be given section rows (no headings, or a section
+longer than a read): that file has to be split.
 """
 
 from __future__ import annotations
@@ -41,9 +44,11 @@ def main() -> int:
         if folder.is_dir():
             (folder / spec_index.INDEX).write_text(text, encoding="utf-8")
             print(f"wrote {folder / spec_index.INDEX} ({len(text):,} characters)")
+    stuck = spec_index.unindexable(args.specs)
     for name, characters in spec_index.over_one_read(args.specs):
-        print(f"over one read: {name} ({characters:,} characters)")
-    return 0
+        print(f"over one read: {name} ({characters:,} characters)"
+              + (": NO SECTION ROWS POSSIBLE, split it or give it headings" if name in stuck else ", sections listed"))
+    return 1 if stuck else 0  # F2: one read, or a row per section; anything else fails
 
 
 if __name__ == "__main__":
