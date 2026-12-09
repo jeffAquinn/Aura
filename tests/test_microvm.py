@@ -61,35 +61,40 @@ def test_setup_is_the_one_privileged_run_and_takes_no_text_from_anyone():
 def test_a_run_has_no_root_and_no_docker_unless_the_profile_is_elevated():
     """S1c (Aura's ruling 6): `-u 1000:1000` drops the sudo and docker groups sbx gives a run."""
     work = Path("/data/hol sessions/h-88f2d0d5/work")
-    plain = microvm.exec_argv("/bin/sbx", NAME, work, "pytest -q", MARK)
-    assert plain[:6] == ["/bin/sbx", "--no-input", "exec", "-u", microvm.PLAIN_USER, NAME] and plain[6] == "--"
+    plain = microvm.exec_argv("/bin/sbx", NAME, work, "pytest -q")
+    assert plain[:7] == ["/bin/sbx", "--no-input", "exec", "-i", "-u", microvm.PLAIN_USER, NAME] and plain[7] == "--"
     assert microvm.PLAIN_USER == "1000:1000"
-    elevated = microvm.exec_argv("/bin/sbx", NAME, work, "docker compose up -d", MARK, elevated=True)
-    assert elevated[:5] == ["/bin/sbx", "--no-input", "exec", NAME, "--"] and "-u" not in elevated
+    elevated = microvm.exec_argv("/bin/sbx", NAME, work, "docker compose up -d", elevated=True)
+    assert elevated[:6] == ["/bin/sbx", "--no-input", "exec", "-i", NAME, "--"] and "-u" not in elevated
     assert "sudo" not in microvm.RUN_SCRIPT  # a run never asks for root, whatever its profile
 
 
-def test_exec_passes_the_command_as_one_argument_the_script_never_reads_as_code():
+def test_exec_passes_the_command_as_one_argument_and_the_mark_on_standard_input():
+    """The mark is never an argument or an environment variable, where the command could read it:
+    the wrapper reads it from standard input, and the command gets an empty one."""
     work = Path("/data/hol sessions/h-88f2d0d5/work")
     command = "docker compose up -d && pytest -q 'tests/it test.py'; echo \"$HOME\""
-    argv = microvm.exec_argv("/bin/sbx", NAME, work, command, MARK)
+    argv = microvm.exec_argv("/bin/sbx", NAME, work, command)
     script = argv.index("--") + 1
     assert argv[script:script + 3] == ["sh", "-c", microvm.RUN_SCRIPT] and argv[script + 3] == "aura-microvm"
-    assert argv[script + 4:] == [str(work), command, MARK]
-    assert command not in microvm.RUN_SCRIPT and MARK not in microvm.RUN_SCRIPT
-    for positional in ('"$1"', '"$2"', '"$3:'):  # each used inside double quotes, as data
+    assert argv[script + 4:] == [str(work), command]
+    assert command not in microvm.RUN_SCRIPT
+    assert "read -r mark" in microvm.RUN_SCRIPT and "</dev/null" in microvm.RUN_SCRIPT
+    for positional in ('"$1"', '"$2"'):  # each used inside double quotes, as data
         assert positional in microvm.RUN_SCRIPT
-
-
-def test_exec_refuses_an_empty_command_a_bad_mark_and_a_sandbox_that_isnt_ours():
-    work = Path("/a/work")
-    with pytest.raises(microvm.MicroVMError):
-        microvm.exec_argv("/bin/sbx", NAME, work, "  ", MARK)
-    with pytest.raises(microvm.MicroVMError):
-        microvm.exec_argv("/bin/sbx", "claude-mine", work, "true", MARK)
+    assert "exec sh" not in microvm.RUN_SCRIPT  # the wrapper stays, to report the command's end itself
+    assert microvm.stdin_for(MARK) == MARK + "\n"
     for mark in ("", "short", "has space " * 4, "$(rm -rf /)aaaaaaaaaaaaaaaaaaaaaa"):
         with pytest.raises(microvm.MicroVMError):
-            microvm.exec_argv("/bin/sbx", NAME, work, "true", mark)
+            microvm.stdin_for(mark)
+
+
+def test_exec_refuses_an_empty_command_and_a_sandbox_that_isnt_ours():
+    work = Path("/a/work")
+    with pytest.raises(microvm.MicroVMError):
+        microvm.exec_argv("/bin/sbx", NAME, work, "  ")
+    with pytest.raises(microvm.MicroVMError):
+        microvm.exec_argv("/bin/sbx", "claude-mine", work, "true")
 
 
 def test_every_call_gets_a_mark_of_its_own():
@@ -98,34 +103,36 @@ def test_every_call_gets_a_mark_of_its_own():
 
 
 @pytest.mark.parametrize("code, stderr, timed_out, cancelled, kind, exit_code", [
-    (0, f"{MARK}:started\n", False, False, "completed", 0),
-    (3, f"{MARK}:started\nboom\n", False, False, "completed", 3),
-    (125, f"{MARK}:started\n", False, False, "completed", 125),          # the command's own 125
+    (0, f"{MARK}:started\n{MARK}:exit:0\n", False, False, "completed", 0),
+    (3, f"{MARK}:started\nboom\n{MARK}:exit:3\n", False, False, "completed", 3),
+    (125, f"{MARK}:started\n{MARK}:exit:125\n", False, False, "completed", 125),      # the command's own 125
     (125, f"cp: cannot stat\n{MARK}:setup-failed\n", False, False, "setup_failed", None),
-    (125, "error: sandbox not found\n", False, False, "launch_failed", None),   # sbx's own 125
+    (125, "error: sandbox not found\n", False, False, "launch_failed", None),          # sbx's own 125
     (1, "error: not signed in to Docker\n", False, False, "launch_failed", None),
-    (0, "", False, False, "launch_failed", None),                        # no mark at all: nothing proves it ran
+    (0, "", False, False, "launch_failed", None),                                       # no mark: nothing proves it ran
+    # Measured 2026-12-09: the sandbox stopped mid-command. sbx exits 143 and only the start line arrives.
+    (143, f"{MARK}:started\n", False, False, "interrupted", None),
+    (0, f"{MARK}:started\n", False, False, "interrupted", None),                        # even with a clean exit status
+    (7, f"{MARK}:started\n{MARK}:exit:0\n", False, False, "interrupted", None),         # the two disagree: trust neither
     (None, f"{MARK}:started\n", True, False, "timed_out", None),
     (None, f"{MARK}:started\n", False, True, "cancelled", None),
-    (0, f"{MARK}:started\n", True, True, "cancelled", None),             # the user's Stop wins over the clock
+    (0, f"{MARK}:started\n{MARK}:exit:0\n", True, True, "cancelled", None),             # the user's Stop wins
 ])
 def test_a_runs_outcome_says_what_happened_not_just_a_number(code, stderr, timed_out, cancelled, kind, exit_code):
-    """S1b (Aura's finding): exit 125 has three sources (the command, sbx, the copy of the workspace).
-    The wrapper marks each call, so they are told apart and an infrastructure failure never looks
-    like the command's result."""
+    """S1b and Aura's second review: exit 125 has three sources, and the start line only proves the
+    wrapper reached the command. A run is completed only when the wrapper also reported the command's
+    end, with the same status sbx returned. Anything less never looks like the command's result."""
     outcome = microvm.outcome(code, "out\n", stderr, MARK, timed_out=timed_out, cancelled=cancelled)
     assert (outcome.kind, outcome.exit_code) == (kind, exit_code)
     assert MARK not in outcome.stderr and outcome.stdout == "out\n"
     assert outcome.ran == (kind == "completed")
 
 
-def test_a_command_cannot_forge_a_setup_failure_or_a_start():
-    """Only the first mark line counts, and the wrapper prints it before the command starts: whatever
-    the command prints afterwards, even with the mark, changes nothing."""
-    forged = microvm.outcome(0, "", f"{MARK}:started\n{MARK}:setup-failed\n", MARK)
-    assert forged.kind == "completed" and forged.exit_code == 0
-    other = microvm.outcome(0, "", "b" * 32 + ":started\n", MARK)  # some other call's mark
-    assert other.kind == "launch_failed"
+def test_a_command_cannot_forge_another_calls_lines():
+    other = "b" * 32
+    forged = microvm.outcome(0, "", f"{other}:started\n{other}:exit:0\n", MARK)  # it doesn't know this call's mark
+    assert forged.kind == "launch_failed"
+    assert forged.stderr.count(other) == 2  # someone else's lines are just output
 
 
 def test_stop_and_remove_name_one_of_ours_and_never_everything():
@@ -169,6 +176,90 @@ def test_a_listing_that_cannot_be_read_is_an_error_not_an_empty_inventory(broken
     to the code that removes leftovers."""
     with pytest.raises(microvm.MicroVMError):
         microvm.ours(broken)
+
+
+@pytest.mark.parametrize("rows", [
+    [{"name": NAME, "id": "a1", "status": "running"}, {"name": NAME, "id": "b2", "status": "stopped"}],  # two of one name
+    [{"name": NAME, "status": "running"}],                                                                # no id
+    [{"name": NAME, "id": "", "status": "running"}],
+    [{"name": NAME, "id": 7, "status": "running"}],
+])
+def test_a_listing_with_a_duplicate_name_or_a_missing_id_is_refused(rows):
+    """Aura's second review: `ours()` let a later row overwrite an earlier one and accepted a row with
+    no id. Stop and removal need one unambiguous name and its immutable id."""
+    with pytest.raises(microvm.MicroVMError):
+        microvm.ours(json.dumps(rows))
+
+
+def test_ownership_is_the_name_and_the_recorded_id_together():
+    listing = json.dumps([{"name": NAME, "id": "ba1cacb6", "status": "stopped"}])
+    assert microvm.owned(listing, NAME, "ba1cacb6") == "stopped"
+    assert microvm.owned("[]", NAME, "ba1cacb6") is None  # gone: removal is confirmed
+    with pytest.raises(microvm.MicroVMError, match="another id"):
+        microvm.owned(listing, NAME, "ffffffff")  # the same name, made by someone else or made again
+    with pytest.raises(microvm.MicroVMError):
+        microvm.owned(listing, NAME, "")
+    with pytest.raises(microvm.MicroVMError):
+        microvm.owned("error: daemon not running", NAME, "ba1cacb6")
+
+
+RULES = [  # `sbx policy ls NAME --json` on 2026-12-09, deny-all preset, cut to the fields that matter
+    {"scope": "global", "applies_to": "all", "resource_type": "filesystem:read", "decision": "allow", "resources": ["**"], "status": "active"},
+    {"scope": "global", "applies_to": "all", "resource_type": "filesystem:write", "decision": "allow", "resources": ["**"], "status": "active"},
+    {"scope": "global", "applies_to": "all", "resource_type": "network", "decision": "deny", "resources": ["**"], "status": "active"},
+]
+ALLOW = {"scope": f"sandbox:{NAME}", "applies_to": f"sandbox:{NAME}", "resource_type": "network", "decision": "allow",
+         "resources": ["example.com"], "status": "active"}
+
+
+def test_the_effective_policy_is_offline_only_with_default_deny_and_no_network_allow():
+    """Aura's second review: `denies_by_default()` reads a phrase about the fallback. This reads the
+    rules that apply to the sandbox, as `sbx policy ls NAME --json` gives them (measured: a scoped
+    allow survives a restart, so the server reads this before setup and before every run)."""
+    assert microvm.policy_argv("/bin/sbx", NAME) == ["/bin/sbx", "--no-input", "policy", "ls", NAME, "--json"]
+    assert microvm.policy_argv("/bin/sbx") == ["/bin/sbx", "--no-input", "policy", "ls", "--json"]
+    with pytest.raises(microvm.MicroVMError):
+        microvm.policy_argv("/bin/sbx", "claude-mine")
+    microvm.require_offline(json.dumps({"rules": RULES}))  # no error
+
+
+@pytest.mark.parametrize("rules, why", [
+    (RULES + [ALLOW], "allows"),                                                    # one host opened for this sandbox
+    (RULES + [{**ALLOW, "scope": "global", "applies_to": "all"}], "allows"),        # or for every sandbox
+    (RULES + [{**ALLOW, "status": "disabled"}], "allows"),                          # whatever its status says
+    (RULES + [{**ALLOW, "resource_type": "network:udp"}], "allows"),
+    (RULES[:2], "default"),                                                         # no default deny at all
+    (RULES[:2] + [{**RULES[2], "resources": ["*.example.com"]}], "default"),        # a deny, but not of everything
+    (RULES[:2] + [{**RULES[2], "status": "disabled"}], "default"),
+    (RULES + [{"scope": "global", "resource_type": "network", "decision": "audit", "resources": ["**"]}], "read"),
+    (RULES + [{"scope": "global", "decision": "allow"}], "read"),                   # a rule with no resource type
+    (RULES + ["odd"], "read"),
+])
+def test_anything_else_is_refused_with_the_reason(rules, why):
+    with pytest.raises(microvm.MicroVMError, match=why):
+        microvm.require_offline(json.dumps({"rules": rules}))
+
+
+@pytest.mark.parametrize("answer", ["", "[]", "{}", "error: sandbox 'aura-h-0000ffff' not found\n  try: sbx ls",
+                                    '{"rules": "none"}', '{"rules": []}', "null"])
+def test_a_policy_answer_that_cannot_be_read_is_refused(answer):
+    with pytest.raises(microvm.MicroVMError):
+        microvm.require_offline(answer)
+
+
+def test_no_secret_may_be_stored_for_sbx_at_all():
+    """`sbx secret ls --json` with nothing stored, as measured. A global secret would be injected
+    into Aura's sandboxes, so any entry of any kind refuses."""
+    assert microvm.secrets_argv("/bin/sbx") == ["/bin/sbx", "--no-input", "secret", "ls", "--json"]
+    empty = {"secrets": [], "custom_secrets": [], "shadowed_services": [], "env_only_count": 0}
+    microvm.require_no_secrets(json.dumps(empty))  # no error
+    for change in ({"secrets": [{"service": "anthropic"}]}, {"custom_secrets": [{"name": "x"}]},
+                   {"shadowed_services": ["openai"]}, {"env_only_count": 1}, {"new_kind_of_secret": ["x"]}):
+        with pytest.raises(microvm.MicroVMError):
+            microvm.require_no_secrets(json.dumps({**empty, **change}))
+    for unreadable in ("", "No secrets", "[]", '{"secrets": []}', "null"):  # a missing field is not an empty one
+        with pytest.raises(microvm.MicroVMError):
+            microvm.require_no_secrets(unreadable)
 
 
 def test_only_a_default_deny_preset_counts_as_offline():

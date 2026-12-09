@@ -35,16 +35,24 @@ PLAIN_USER = "1000:1000"  # the kit's user by number, with its own group only
 MARK = re.compile(r"[0-9a-f]{32}")
 # Run once, as the kit's own user, right after create. A constant: no text of anyone's is part of it.
 SETUP_SCRIPT = "ln -sfn /tmp/aura-work /work && rm -f /etc/sudoers.d/*"
-# $1 is the workspace's host path, $2 the agent's command and $3 this call's mark: arguments, never
-# text of this script. The mark's two lines on standard error tell a failed copy and a command that
-# started from everything else. Only the first mark line counts and it is printed before the command
-# starts, so nothing the command prints can change what the run is taken for.
+# $1 is the workspace's host path and $2 the agent's command: arguments, never text of this script.
+# The call's mark arrives on standard input, so it is in no argument and no environment variable the
+# command could read; the command itself gets an empty standard input. The wrapper prints three kinds
+# of line on standard error, each starting with the mark: a failed copy, the command's start, and the
+# command's end with its exit status. It stays alive to print the last one (no `exec`): the start
+# line alone only proves the wrapper reached the command (Aura's second review).
 RUN_SCRIPT = (
+    "IFS= read -r mark || exit 125\n"
     'rm -rf /tmp/aura-work && mkdir -p /tmp/aura-work && cp -R "$1"/. /tmp/aura-work/ && cd /work '
-    '|| { echo "$3:setup-failed" >&2; exit 125; }\n'
-    'echo "$3:started" >&2\n'
-    'exec sh -c "$2"'
+    '|| { echo "$mark:setup-failed" >&2; exit 125; }\n'
+    'echo "$mark:started" >&2\n'
+    'sh -c "$2" </dev/null\n'
+    "code=$?\n"
+    'echo "$mark:exit:$code" >&2\n'
+    "exit $code"
 )
+NETWORK = re.compile(r"network(?::.*)?")  # a rule's resource type: "network", "network:udp", ...
+SECRET_FIELDS = ("secrets", "custom_secrets", "shadowed_services", "env_only_count")
 
 
 class MicroVMError(ValueError):
@@ -53,9 +61,10 @@ class MicroVMError(ValueError):
 
 @dataclass(frozen=True)
 class Outcome:
-    """What one run came to. `kind` is "completed" (the command ran; `exit_code` is its own),
-    "setup_failed" (the workspace couldn't be copied in), "launch_failed" (`sbx` never started the
-    command), "timed_out" or "cancelled". Only "completed" says anything about the command."""
+    """What one run came to. `kind` is "completed" (the command ran to its end; `exit_code` is its
+    own), "setup_failed" (the workspace couldn't be copied in), "launch_failed" (`sbx` never started
+    the command), "interrupted" (it started and its end never arrived: the sandbox stopped, the
+    connection broke), "timed_out" or "cancelled". Only "completed" says anything about the command."""
     kind: str
     exit_code: int | None
     stdout: str
@@ -119,37 +128,48 @@ def setup_argv(sbx: str, name: str) -> list[str]:
     return [sbx, "--no-input", "exec", _ours(name), "--", "sudo", "sh", "-c", SETUP_SCRIPT]
 
 
-def exec_argv(sbx: str, name: str, workspace: Path, command: str, mark: str, elevated: bool = False) -> list[str]:
+def exec_argv(sbx: str, name: str, workspace: Path, command: str, elevated: bool = False) -> list[str]:
     """Run one command in a fresh copy of the workspace, at /work as in the agents' own containers.
     Without root and without Docker, unless `elevated`: the profile the user approved by name, which
-    keeps the kit's docker group. Read the result with outcome() and the same `mark`."""
+    keeps the kit's docker group. Give the run stdin_for(mark) and read it with outcome(..., mark)."""
     if not command.strip():
         raise MicroVMError("There is no command to run.")
+    user = [] if elevated else ["-u", PLAIN_USER]
+    return [sbx, "--no-input", "exec", "-i", *user, _ours(name), "--", "sh", "-c", RUN_SCRIPT, "aura-microvm",
+            str(workspace), command]  # fmt: skip
+
+
+def stdin_for(mark: str) -> str:
+    """The run's standard input: its mark and nothing else."""
     if not MARK.fullmatch(mark):
         raise MicroVMError("A run needs a mark from new_mark().")
-    user = [] if elevated else ["-u", PLAIN_USER]
-    return [sbx, "--no-input", "exec", *user, _ours(name), "--", "sh", "-c", RUN_SCRIPT, "aura-microvm",
-            str(workspace), command, mark]  # fmt: skip
+    return mark + "\n"
 
 
 def outcome(code: int | None, stdout: str, stderr: str, mark: str, timed_out: bool = False,
             cancelled: bool = False) -> Outcome:
-    """What a finished (or killed) run came to. Exit 125 alone says nothing: the command, `sbx` and
-    the workspace copy can each produce it. The wrapper's first mark line decides: "started" means
-    the command ran and the exit status is its own; "setup-failed" means the copy failed; neither
-    means `sbx` never started the command. The mark lines are taken out of what is returned."""
+    """What a finished (or killed) run came to. An exit status alone says nothing: the command,
+    `sbx` and the workspace copy can each produce 125, and `sbx` returns its own when the sandbox
+    stops mid-run (143, measured). The wrapper's lines decide. Completed needs both its start line
+    and its end line, with the status `sbx` itself returned; a start with no end, or one that
+    disagrees, is interrupted. The wrapper's lines are taken out of what is returned."""
     lines = stderr.splitlines(keepends=True)
-    first = next((line.strip() for line in lines if line.startswith(mark + ":")), "")
+    mine = [line.strip() for line in lines if line.startswith(mark + ":")]
     shown = "".join(line for line in lines if not line.startswith(mark + ":"))
     if cancelled:
         return Outcome("cancelled", None, stdout, shown)
     if timed_out:
         return Outcome("timed_out", None, stdout, shown)
-    if first == f"{mark}:started" and code is not None:
-        return Outcome("completed", code, stdout, shown)
-    if first == f"{mark}:setup-failed":
+    if not mine:
+        return Outcome("launch_failed", None, stdout, shown)
+    if mine[0] == f"{mark}:setup-failed":
         return Outcome("setup_failed", None, stdout, shown)
-    return Outcome("launch_failed", None, stdout, shown)
+    if mine[0] != f"{mark}:started":
+        return Outcome("launch_failed", None, stdout, shown)
+    ended = mine[-1].removeprefix(f"{mark}:exit:") if len(mine) == 2 and mine[-1].startswith(f"{mark}:exit:") else ""
+    if ended.isdigit() and code is not None and int(ended) == code:
+        return Outcome("completed", code, stdout, shown)
+    return Outcome("interrupted", None, stdout, shown)
 
 
 def stop_argv(sbx: str, name: str) -> list[str]:
@@ -165,26 +185,101 @@ def list_argv(sbx: str) -> list[str]:
     return [sbx, "--no-input", "ls", "--json"]
 
 
-def policy_argv(sbx: str) -> list[str]:
-    return [sbx, "--no-input", "policy", "ls"]
+def policy_argv(sbx: str, name: str | None = None) -> list[str]:
+    """The rules that apply to one sandbox, or the machine's own when no name is given, as JSON."""
+    return [sbx, "--no-input", "policy", "ls", *([_ours(name)] if name is not None else []), "--json"]
 
 
-def ours(listing: str) -> dict[str, dict[str, str]]:
-    """{name: {"id", "status"}} of the sandboxes with Aura's name shape in `sbx ls --json` output.
-    An empty listing is `[]`. Anything else that isn't a list is an error: "none left" and "couldn't
-    tell" must never look alike to the code that removes leftovers."""
+def secrets_argv(sbx: str) -> list[str]:
+    return [sbx, "--no-input", "secret", "ls", "--json"]
+
+
+def _rows(listing: str) -> list[dict[str, str]]:
     try:
         rows = json.loads(listing)
     except ValueError as error:
         raise MicroVMError("The list of sandboxes couldn't be read.") from error
     if not isinstance(rows, list):
         raise MicroVMError("The list of sandboxes couldn't be read.")
-    return {row["name"]: {"id": str(row.get("id", "")), "status": str(row.get("status", ""))} for row in rows
-            if isinstance(row, dict) and isinstance(row.get("name"), str) and is_ours(row["name"])}
+    found = [row for row in rows if isinstance(row, dict) and isinstance(row.get("name"), str) and is_ours(row["name"])]
+    for row in found:
+        if not isinstance(row.get("id"), str) or not row["id"]:
+            raise MicroVMError(f"The sandbox {row['name']} is listed without an id, so it can't be told from another.")
+    return found
+
+
+def ours(listing: str) -> dict[str, dict[str, str]]:
+    """{name: {"id", "status"}} of the sandboxes with Aura's name shape in `sbx ls --json` output.
+    An empty listing is `[]`. Anything else that isn't a list is an error: "none left" and "couldn't
+    tell" must never look alike to the code that removes leftovers. So are two rows of one name and
+    a row with no id: a stop or a removal needs one unambiguous sandbox (Aura's second review)."""
+    rows = _rows(listing)
+    names = [row["name"] for row in rows]
+    if len(set(names)) != len(names):
+        raise MicroVMError("Two sandboxes are listed under one name, so neither can be acted on by name.")
+    return {row["name"]: {"id": row["id"], "status": str(row.get("status", ""))} for row in rows}
+
+
+def owned(listing: str, name: str, sandbox_id: str) -> str | None:
+    """The status of the sandbox Aura recorded as `name` with `sandbox_id`, or None when no sandbox
+    of that name is listed (after a removal, that confirms it). A sandbox of that name with another
+    id is not Aura's: someone made it, or made it again, and it is never stopped or removed."""
+    if not sandbox_id:
+        raise MicroVMError(f"No id is recorded for {name}, so it can't be acted on.")
+    row = ours(listing).get(_ours(name))
+    if row is None:
+        return None
+    if row["id"] != sandbox_id:
+        raise MicroVMError(f"The sandbox {name} is listed with another id than the one Aura recorded.")
+    return row["status"]
+
+
+def require_offline(policy: str) -> None:
+    """Raise unless the rules `sbx policy ls [NAME] --json` printed leave the sandbox with no network:
+    an active rule that denies every network resource, and no rule of any scope or status that allows
+    one. An answer that can't be read, or holds a rule this doesn't understand, refuses too. A scoped
+    allow outlives a restart (measured), so the server asks before setup and before every run."""
+    unreadable = MicroVMError("The sandbox's network policy couldn't be read, so nothing runs in it.")
+    try:
+        answer = json.loads(policy)
+    except ValueError as error:
+        raise unreadable from error
+    rules = answer.get("rules") if isinstance(answer, dict) else None
+    if not isinstance(rules, list) or not rules:
+        raise unreadable
+    denied = False
+    for rule in rules:
+        kind, decision = (rule.get("resource_type"), rule.get("decision")) if isinstance(rule, dict) else (None, None)
+        if not isinstance(kind, str) or decision not in ("allow", "deny") or not isinstance(rule.get("resources"), list):
+            raise unreadable
+        if not NETWORK.fullmatch(kind):
+            continue
+        if decision == "allow":
+            hosts = ", ".join(str(host) for host in rule["resources"][:5])
+            raise MicroVMError(f"A network rule allows {hosts or 'something'} for this sandbox, so it isn't offline.")
+        if kind == "network" and rule["resources"] == ["**"] and rule.get("status") == "active":
+            denied = True
+    if not denied:
+        raise MicroVMError("The network policy has no active default deny of everything, so the sandbox isn't offline.")
+
+
+def require_no_secrets(inventory: str) -> None:
+    """Raise unless `sbx secret ls --json` shows nothing stored. `sbx` injects a stored secret into
+    outbound requests of the sandboxes it applies to, and Aura's get none. Every field must be there
+    and empty: a missing or unknown one is not taken for empty."""
+    unreadable = MicroVMError("sbx's stored secrets couldn't be listed, so no sandbox is started.")
+    try:
+        answer = json.loads(inventory)
+    except ValueError as error:
+        raise unreadable from error
+    if not isinstance(answer, dict) or any(field not in answer for field in SECRET_FIELDS):
+        raise unreadable
+    if any(answer.values()):
+        raise MicroVMError("sbx has a stored secret, which it would add to a sandbox's requests. Remove it with "
+                           "`sbx secret rm`, or Aura starts no sandbox.")
 
 
 def denies_by_default(policy: str) -> bool:
-    """Whether `sbx policy ls` shows the machine's preset as default deny. Any other answer, an
-    error included, is a no. This reads the fallback only: the server also reads the sandbox's own
-    rules before it starts one (ticket S2)."""
+    """Whether the plain `sbx policy ls` table shows the machine's preset as default deny. A summary
+    for a status line only: require_offline() is the check the server acts on."""
     return any("network:" in line and "deny when no rule decides" in line for line in policy.splitlines())
