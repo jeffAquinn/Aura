@@ -164,7 +164,7 @@ def test_sbx_is_taken_from_a_known_place_and_never_from_the_path(tmp_path, monke
 
 def test_the_listing_gives_only_our_sandboxes_with_their_ids():
     listing = json.dumps([{"name": NAME, "id": "57c775c3", "status": "running"}, {"name": "claude-mine", "status": "stopped"},
-                          {"name": "aura-h-0000aaaa", "id": "9d1e", "status": "stopped"}, {"status": "running"}, "odd"])
+                          {"name": "aura-h-0000aaaa", "id": "9d1e", "status": "stopped"}])  # the user's own needs no id
     assert microvm.ours(listing) == {NAME: {"id": "57c775c3", "status": "running"},
                                      "aura-h-0000aaaa": {"id": "9d1e", "status": "stopped"}}
     assert microvm.ours("[]") == {}  # what `sbx ls --json` prints when there is none (measured)
@@ -189,6 +189,23 @@ def test_a_listing_with_a_duplicate_name_or_a_missing_id_is_refused(rows):
     no id. Stop and removal need one unambiguous name and its immutable id."""
     with pytest.raises(microvm.MicroVMError):
         microvm.ours(json.dumps(rows))
+
+
+@pytest.mark.parametrize("rows", [
+    [{"name": NAME, "id": "a1", "status": "running"}, "odd"],             # a row that isn't an object
+    [{"name": NAME, "id": "a1", "status": "running"}, {"status": "running"}],   # a row with no name
+    [{"id": "a1"}],
+    [{"name": 7, "id": "a1"}],
+    [{"name": "", "id": "a1"}],
+    [None],
+])
+def test_a_listing_with_a_row_it_cannot_read_is_refused_whoever_the_row_belongs_to(rows):
+    """Aura's third review: a dropped row could have been Aura's own sandbox, and the listing would
+    then read as a confirmed absence."""
+    with pytest.raises(microvm.MicroVMError, match="couldn't be read"):
+        microvm.ours(json.dumps(rows))
+    with pytest.raises(microvm.MicroVMError):
+        microvm.owned(json.dumps(rows), NAME, "a1")
 
 
 def test_ownership_is_the_name_and_the_recorded_id_together():
@@ -234,6 +251,15 @@ def test_the_effective_policy_is_offline_only_with_default_deny_and_no_network_a
     (RULES + [{"scope": "global", "resource_type": "network", "decision": "audit", "resources": ["**"]}], "read"),
     (RULES + [{"scope": "global", "decision": "allow"}], "read"),                   # a rule with no resource type
     (RULES + ["odd"], "read"),
+    # Aura's third review: a rule of a form this doesn't know is refused, never skipped.
+    (RULES + [{**ALLOW, "resource_type": "net"}], "read"),
+    (RULES + [{**ALLOW, "resource_type": "NETWORK"}], "read"),
+    (RULES + [{**ALLOW, "resource_type": "egress:http"}], "read"),
+    (RULES + [{**ALLOW, "resource_type": "network:"}], "read"),
+    (RULES + [{**RULES[2], "resources": []}], "read"),
+    (RULES + [{**RULES[2], "resources": [7]}], "read"),
+    (RULES + [{**RULES[2], "status": "pending-review"}], "read"),
+    (RULES + [{k: v for k, v in RULES[2].items() if k != "status"}], "read"),
 ])
 def test_anything_else_is_refused_with_the_reason(rules, why):
     with pytest.raises(microvm.MicroVMError, match=why):
@@ -257,9 +283,14 @@ def test_no_secret_may_be_stored_for_sbx_at_all():
                    {"shadowed_services": ["openai"]}, {"env_only_count": 1}, {"new_kind_of_secret": ["x"]}):
         with pytest.raises(microvm.MicroVMError):
             microvm.require_no_secrets(json.dumps({**empty, **change}))
-    for unreadable in ("", "No secrets", "[]", '{"secrets": []}', "null"):  # a missing field is not an empty one
-        with pytest.raises(microvm.MicroVMError):
+    for unreadable in ("", "No secrets", "[]", '{"secrets": []}', "null", "error: daemon not running"):
+        with pytest.raises(microvm.MicroVMError):  # a missing field is not an empty one
             microvm.require_no_secrets(unreadable)
+    # Aura's third review: an unknown field or a wrong type is refused even when it is falsy.
+    for change in ({"new_kind_of_secret": []}, {"future_count": 0}, {"secrets": None}, {"secrets": ""}, {"secrets": {}},
+                   {"env_only_count": False}, {"env_only_count": "0"}, {"custom_secrets": 0}):
+        with pytest.raises(microvm.MicroVMError, match="couldn't be listed"):
+            microvm.require_no_secrets(json.dumps({**empty, **change}))
 
 
 def test_only_a_default_deny_preset_counts_as_offline():

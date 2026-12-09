@@ -51,8 +51,13 @@ RUN_SCRIPT = (
     'echo "$mark:exit:$code" >&2\n'
     "exit $code"
 )
-NETWORK = re.compile(r"network(?::.*)?")  # a rule's resource type: "network", "network:udp", ...
-SECRET_FIELDS = ("secrets", "custom_secrets", "shadowed_services", "env_only_count")
+NETWORK = re.compile(r"network(?::[a-z0-9_-]+)?")  # a rule's resource type: "network", "network:udp", ...
+# The resource types `sbx policy ls --json` printed on 2026-12-09. Any other is a rule this module
+# doesn't understand, and it refuses: a new kind of rule may be a new way to open the network.
+OTHER_RESOURCES = frozenset({"filesystem:read", "filesystem:write"})
+RULE_STATUSES = frozenset({"active", "disabled", "inactive"})
+# `sbx secret ls --json` with nothing stored, as measured: exactly these fields, of these types.
+SECRET_FIELDS = {"secrets": list, "custom_secrets": list, "shadowed_services": list, "env_only_count": int}
 
 
 class MicroVMError(ValueError):
@@ -201,7 +206,11 @@ def _rows(listing: str) -> list[dict[str, str]]:
         raise MicroVMError("The list of sandboxes couldn't be read.") from error
     if not isinstance(rows, list):
         raise MicroVMError("The list of sandboxes couldn't be read.")
-    found = [row for row in rows if isinstance(row, dict) and isinstance(row.get("name"), str) and is_ours(row["name"])]
+    # Every row must be readable, the user's own sandboxes included: a row this can't read might be
+    # one of Aura's, and dropping it would make "couldn't tell" look like "not there" (Aura's third review).
+    if any(not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"] for row in rows):
+        raise MicroVMError("The list of sandboxes holds a row that couldn't be read.")
+    found = [row for row in rows if is_ours(row["name"])]
     for row in found:
         if not isinstance(row.get("id"), str) or not row["id"]:
             raise MicroVMError(f"The sandbox {row['name']} is listed without an id, so it can't be told from another.")
@@ -250,10 +259,14 @@ def require_offline(policy: str) -> None:
     denied = False
     for rule in rules:
         kind, decision = (rule.get("resource_type"), rule.get("decision")) if isinstance(rule, dict) else (None, None)
-        if not isinstance(kind, str) or decision not in ("allow", "deny") or not isinstance(rule.get("resources"), list):
+        resources, status = (rule.get("resources"), rule.get("status")) if isinstance(rule, dict) else (None, None)
+        if (not isinstance(kind, str) or decision not in ("allow", "deny") or status not in RULE_STATUSES
+                or not isinstance(resources, list) or not resources or not all(isinstance(r, str) for r in resources)):
             raise unreadable
-        if not NETWORK.fullmatch(kind):
+        if kind in OTHER_RESOURCES:
             continue
+        if not NETWORK.fullmatch(kind):
+            raise unreadable  # a kind of rule this doesn't know: it may open the network another way
         if decision == "allow":
             hosts = ", ".join(str(host) for host in rule["resources"][:5])
             raise MicroVMError(f"A network rule allows {hosts or 'something'} for this sandbox, so it isn't offline.")
@@ -266,14 +279,17 @@ def require_offline(policy: str) -> None:
 def require_no_secrets(inventory: str) -> None:
     """Raise unless `sbx secret ls --json` shows nothing stored. `sbx` injects a stored secret into
     outbound requests of the sandboxes it applies to, and Aura's get none. Every field must be there
-    and empty: a missing or unknown one is not taken for empty."""
+    and empty, of the type measured, and no other field may be there: nothing is taken for empty
+    that isn't an empty list or a zero (Aura's third review)."""
     unreadable = MicroVMError("sbx's stored secrets couldn't be listed, so no sandbox is started.")
     try:
         answer = json.loads(inventory)
     except ValueError as error:
         raise unreadable from error
-    if not isinstance(answer, dict) or any(field not in answer for field in SECRET_FIELDS):
-        raise unreadable
+    if not isinstance(answer, dict) or set(answer) != set(SECRET_FIELDS):
+        raise unreadable  # a missing field, or one this doesn't know, which may be a new kind of secret
+    if any(type(answer[field]) is not kind for field, kind in SECRET_FIELDS.items()):
+        raise unreadable  # null, a string, true: not the empty list or the zero that was measured
     if any(answer.values()):
         raise MicroVMError("sbx has a stored secret, which it would add to a sandbox's requests. Remove it with "
                            "`sbx secret rm`, or Aura starts no sandbox.")
