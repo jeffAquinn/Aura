@@ -17,3 +17,32 @@ path = "src/aura/developer/engines.py"
 start = "class WithConsultTool:"
 lines = 31
 about = "What the sandbox tool (ticket S3) copies: the consult tool's wrapper, with a script mounted read-only, a request folder the container writes and a response folder it can only read."
+
+[create-full-cycle-2026-12-09]
+title = "The full Create cycle, 2026-12-09: the code that part cites"
+spec = "create-full-cycle-2026-12-09.md"
+note = "The fixes and gates built on 2026-12-09 after the two live runs. Their tests are in `tests/test_hol_agent.py`, `tests/test_neo_blueprint.py` and `tests/test_verify_check.py`."
+
+[[create-full-cycle-2026-12-09.cite]]
+path = "src/aura/developer/container.py"
+start = "def could_not_run(code: int | None, output: str, command: str = \"\") -> str:"
+lines = 34
+about = "N7: when a check's command never ran as written."
+
+[[create-full-cycle-2026-12-09.cite]]
+path = "src/aura/hol_agent.py"
+start = "def _review_scope(session: AgentSession, path: str) -> list[str]:"
+lines = 39
+about = "The scope a waiting file is compared with, and when an earlier ticket's file counts as untouched."
+
+[[create-full-cycle-2026-12-09.cite]]
+path = "src/aura/hol_agent.py"
+start = "def _hold_starts(session: AgentSession, head: Ticket | None, blocker: str) -> str:"
+lines = 19
+about = "When the user's Hold starts Create's next turn, and when the next words are his."
+
+[[create-full-cycle-2026-12-09.cite]]
+path = "src/aura/hol_agent.py"
+start = "def _install_skills(self, session: AgentSession) -> list[str]:"
+lines = 32
+about = "The session's skills, published whole."
