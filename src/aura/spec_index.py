@@ -176,7 +176,8 @@ def render(folder: Path, today: date, commit: str, other: Path | None = None) ->
     rows = entries(folder)
     long = sum(1 for entry in rows if entry.reads > 1)
     made = (f"Generated on {today.isoformat()} from the repository at `{commit}` by `scripts/spec-index.py`; do not "
-            "edit it by hand. Read this file first, then the file you need with `read_file`.")
+            f"edit it by hand. It lists {len(rows)} files. Read this file first, then the file you need with "
+            "`read_file`.")
     reads = (f"- **Reads** is how many `read_file` calls a file takes ({READ_LIMIT:,} characters each). For the second "
              f"part of a longer file use `read_file(path, offset={READ_LIMIT})`, then `offset={READ_LIMIT * 2}`, and "
              "so on." + (f" {long} file{'s take' if long != 1 else ' takes'} more than one read." if long else ""))
