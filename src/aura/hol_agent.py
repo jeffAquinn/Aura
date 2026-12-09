@@ -375,6 +375,14 @@ class HolAgent:
         session.blueprint = blueprint
         session.adviser = adviser
         session.ledger = self._ledger(root, session.created, lambda: session.work)
+        # Before any turn: Trinity is asked for the plan first, and her request names these skills
+        # (live run h-88f2d0d5, 2026-12-09: she found none and refused to plan).
+        try:
+            self._install_skills(session)
+        except OSError as error:
+            shutil.rmtree(root, ignore_errors=True)
+            raise HolAgentError(f"The session's skills couldn't be written ({type(error).__name__}), so nothing "
+                                "started.") from error
         self._save_record(session)
         with self._lock:  # with the stored approval, so a Revoke at this moment can't miss this session
             # Approved until the user revokes it (2026-12-04). Only Claude Code gets the computer tools.
@@ -722,8 +730,8 @@ class HolAgent:
             session.neo.assert_developer_dispatch(neo_task.assigned_agent)
             # On Claude Code, Neo's crew are real subagents (Neo's tools, no nesting).
             runner = engine
+            skills = self._install_skills(session)  # on either engine: Trinity reads them from this workspace too
             if engine.name == "claude":
-                skills = self._install_skills(session)
                 active = self._active_ticket(session)
                 remind = ({"ticket": active.id, "check": active.check}
                           if active is not None and active.stage == "implement" and active.check else None)
@@ -1058,8 +1066,8 @@ class HolAgent:
         session = self._session(terminal_id)
         if session.working:
             raise HolAgentError("Neo is working on these files; decide them when the turn ends.")
-        scope = self._review_scope(session)
-        reviewed = [(change, change_review.review(change, scope, session.work)[1]) for change in session.pending]
+        reviewed = [(change, change_review.review(change, self._review_scope(session, change.path), session.work)[1])
+                    for change in session.pending]
         flagged = [(change, flags) for change, flags in reviewed if flags]
         if not flagged:
             raise HolAgentError("There are no flagged file changes to send back.")
@@ -1352,10 +1360,11 @@ class HolAgent:
     def _ticket_start(session: AgentSession, ticket: Ticket) -> Path:
         return session.root / "starts" / ticket.id
 
-    def _start_manifest(self, session: AgentSession, ticket: Ticket) -> dict | None:
+    @staticmethod
+    def _start_manifest(session: AgentSession, ticket: Ticket) -> dict | None:
         """The saved start of a ticket: {"files": {path: existed}, "moves": n}, or None if not saved."""
         try:
-            raw = json.loads((self._ticket_start(session, ticket) / "manifest.json").read_text(encoding="utf-8"))
+            raw = json.loads((HolAgent._ticket_start(session, ticket) / "manifest.json").read_text(encoding="utf-8"))
             return raw if isinstance(raw.get("files"), dict) else None
         except (OSError, ValueError, AttributeError):
             return None
@@ -2836,11 +2845,23 @@ class HolAgent:
             loaded &= set(neo_blueprints.available(manager))
         files = crew_skill_files(self.developer.settings.project_dir, self.developer.settings.skills_dir, loaded)
         root = session.work / ".claude" / "skills"
+        if self._skills_installed(root) == files:
+            return sorted(files)  # unchanged: Trinity may be reading the folder, so it isn't rewritten
         shutil.rmtree(root, ignore_errors=True)
         for slug, text in files.items():
             (root / slug).mkdir(parents=True, exist_ok=True)
             (root / slug / "SKILL.md").write_text(text, encoding="utf-8")
         return sorted(files)
+
+    @staticmethod
+    def _skills_installed(root: Path) -> dict[str, str] | None:
+        """What the workspace's skills folder holds, as {slug: SKILL.md text}; None when it holds
+        anything else or can't be read."""
+        try:
+            entries = list(root.iterdir()) if root.is_dir() else []
+            return {entry.name: (entry / "SKILL.md").read_text(encoding="utf-8") for entry in entries}
+        except (OSError, ValueError):
+            return None
 
     def add_skill(self, terminal_id: str, name: str, approved: dict[str, str], version: str) -> list[str]:
         """The user's Add to session (Choice 1, B4): an approved, enabled team skill joins the running
@@ -2855,6 +2876,8 @@ class HolAgent:
             self.audit.record("hol_skill_added", terminal=terminal_id, skill=name, version=version, by=USER.lower())
             self.log.record(session.root.name, session.created, "skill_added", skill=name, version=version)
             session.transcript.append(("Aura", f"The user added the {name} skill to this session's blueprint."))
+            if not session.working:  # Trinity may be asked before Neo's next turn, which installs it anyway
+                self._install_skills(session)
         return list(session.blueprint.skills)
 
     @staticmethod
@@ -2873,20 +2896,47 @@ class HolAgent:
                 "crew use them when they fit. Each crew member speaks from its Neo Protocol persona. ")
 
     @staticmethod
-    def _review_scope(session: AgentSession) -> list[str]:
-        """The scope a pending file is compared with: the open ticket's, or every ticket's once all
-        are passed (the files then waiting are the whole workflow's)."""
+    def _review_scope(session: AgentSession, path: str) -> list[str]:
+        """The scope a waiting file is compared with. The open ticket's, as a rule. An earlier
+        ticket's file that waits with it for the one Ship, and that the open ticket hasn't changed,
+        is compared with the passed tickets' scopes: it is their work (live run h-88f2d0d5,
+        2026-12-09: a plan's ticket 0 was flagged against ticket 1). Once the open ticket changes
+        such a file it is compared with the open ticket's scope again. With every ticket passed,
+        the files waiting are the whole workflow's."""
         if session.ledger is None:
             return []
+        tickets = list(session.ledger.tickets.values())
         head = HolAgent._active_ticket(session)
-        tickets = [head] if head is not None else list(session.ledger.tickets.values())
-        return [entry for ticket in tickets for entry in ticket.scope]
+        if head is None:
+            return [entry for ticket in tickets for entry in ticket.scope]
+        earlier = [entry for ticket in tickets if ticket.stage == "passed" for entry in ticket.scope]
+        if earlier and HolAgent._untouched_by(session, head, path):
+            return earlier
+        return list(head.scope)
+
+    @staticmethod
+    def _untouched_by(session: AgentSession, ticket: Ticket, path: str) -> bool:
+        """Whether a waiting file is as it was when `ticket` started: the ticket hasn't started (its
+        start is saved before its first check), or the file was held then and is the same now."""
+        manifest = HolAgent._start_manifest(session, ticket)
+        if manifest is None:
+            return True
+        held = manifest["files"]
+        if path not in held:
+            return False
+        now = session.work / path
+        try:
+            old = (HolAgent._ticket_start(session, ticket) / "files" / path).read_bytes() if held[path] else None
+            new = now.read_bytes() if now.is_file() else None
+        except OSError:
+            return False
+        return old == new
 
     @staticmethod
     def _change(change: vt.Change, session: AgentSession | None = None, work: Path | None = None) -> dict:
         """One pending file for the review card. The summary and the flags are the server's own
         (change_review): what it sees in the file and the ticket, never what Neo reported."""
-        scope = HolAgent._review_scope(session) if session is not None else []
+        scope = HolAgent._review_scope(session, change.path) if session is not None else []
         summary, flags, notes = change_review.review(change, scope, session.work if session is not None else work)
         return {"path": change.path, "kind": change.kind, "description": change.describe(),
                 "added": change.added, "removed": change.removed, "summary": summary, "flags": flags, "notes": notes}

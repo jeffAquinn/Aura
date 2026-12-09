@@ -299,6 +299,35 @@ def test_the_user_adds_an_approved_skill_mid_session(settings, monkeypatch):
     agent.stop("t")
 
 
+def test_the_confirmed_skills_are_in_the_workspace_before_any_turn(settings, monkeypatch):
+    """Live run h-88f2d0d5 (2026-12-09): the automatic plan request reaches Trinity before Neo's first
+    turn. The skills were written only when that turn began, so she found none of the skills her
+    request named and refused to plan."""
+    agent, _ = _agent(settings, monkeypatch)
+    agent.start("t", "neo_session_protocol", "Run.", "codex", settings.vault_dir / "Aura",
+                blueprint=Blueprint("Fix", "Fix it", ["Fix"], ["diagnosing_bugs", "implement_spec"]))
+    session = agent.sessions["t"]
+    installed = sorted(p.name for p in (session.work / ".claude" / "skills").iterdir())
+    assert installed == ["diagnosing-bugs", "implement-spec"]
+    agent.stop("t")
+
+
+def test_a_skill_added_to_the_session_is_installed_at_once(settings, monkeypatch):
+    """Code review, 2026-12-09: Trinity may be asked before Neo's next turn, so Add to session writes
+    the skill then; an unchanged folder is left as it is."""
+    agent, _ = _agent(settings, monkeypatch)
+    agent.start("t", "neo_session_protocol", "Run.", "codex", settings.vault_dir / "Aura",
+                blueprint=Blueprint("Fix", "Fix it", ["Fix"], ["diagnosing_bugs"]))
+    session = agent.sessions["t"]
+    skills = session.work / ".claude" / "skills"
+    before = (skills / "diagnosing-bugs" / "SKILL.md").stat().st_mtime_ns
+    assert agent._install_skills(session) == ["diagnosing-bugs"]
+    assert (skills / "diagnosing-bugs" / "SKILL.md").stat().st_mtime_ns == before  # not rewritten
+    agent.add_skill("t", "unslop", {"unslop": "1.2.0"}, "1.2.0")
+    assert sorted(p.name for p in skills.iterdir()) == ["diagnosing-bugs", "unslop"]
+    agent.stop("t")
+
+
 def test_return_to_aura_removes_the_sessions_skills(settings, monkeypatch):
     agent, _ = _agent(settings, monkeypatch)
     agent.start("t", "neo_session_protocol", "Run.", "codex", settings.vault_dir / "Aura",

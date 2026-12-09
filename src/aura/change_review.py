@@ -100,7 +100,8 @@ def _runnable(change: Change, target: Path) -> bool:
 
 
 def review(change: Change, scope: list[str], work: Path) -> tuple[str, list[str], list[str]]:
-    """(summary, risk flags, notes) for the card. `scope` is the open ticket's (empty: none);
+    """(summary, risk flags, notes) for the card. `scope` is the one this file answers to: the open
+    ticket's, or the passed tickets' for a file of theirs that still waits unchanged (empty: none);
     `work` is the session's workspace copy, where the new content lies."""
     scoped = in_scope(change.path, scope)
     flags = [OUT_OF_SCOPE] if scoped is False else []

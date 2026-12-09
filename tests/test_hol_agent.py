@@ -1530,6 +1530,70 @@ def _stack(settings, b_writes, statuses=None, reports=None):
     return agent, developer, agent.sessions["terminal"]
 
 
+def _two_tickets(tmp_path, head_scope):
+    """Ticket 0 passed with its test file waiting; ticket 1 open. As in live run h-88f2d0d5."""
+    from types import SimpleNamespace
+
+    work = tmp_path / "work"
+    (work / "t").mkdir(parents=True)
+    (work / "t" / "test_tally.py").write_text("the acceptance test")
+    passed = SimpleNamespace(id="T-0", stage="passed", scope=["t/test_tally.py"])
+    cancelled = SimpleNamespace(id="T-x", stage="cancelled", scope=["t/dropped.py"])
+    head = SimpleNamespace(id="T-1", stage="check_first", scope=head_scope)
+    ledger = SimpleNamespace(stage="tickets", tickets={"a": passed, "b": cancelled, "c": head})
+    return SimpleNamespace(ledger=ledger, root=tmp_path, work=work), head
+
+
+def _started(session, head, held):
+    """Save `head`'s start the way _save_ticket_start does: the held files and a manifest."""
+    start = HolAgent._ticket_start(session, head)
+    for path in held:
+        (start / "files" / path).parent.mkdir(parents=True, exist_ok=True)
+        (start / "files" / path).write_bytes((session.work / path).read_bytes())
+    start.mkdir(parents=True, exist_ok=True)
+    (start / "manifest.json").write_text(json.dumps({"files": {path: True for path in held}, "moves": 0}))
+
+
+def test_a_passed_tickets_waiting_file_answers_to_its_own_scope(tmp_path):
+    """Live run h-88f2d0d5 (2026-12-09): a plan's ticket 0 passed Review and its file waited for the
+    user while ticket 1 was open. The card compared the file with ticket 1's scope alone and flagged
+    it as outside the ticket's scope. Before ticket 1 starts and after, while it leaves the file alone,
+    the file answers to the passed tickets' scopes."""
+    session, head = _two_tickets(tmp_path, ["t/tally.py"])
+    assert HolAgent._review_scope(session, "t/test_tally.py") == ["t/test_tally.py"]  # ticket 1 hasn't started
+    _started(session, head, ["t/test_tally.py"])
+    assert HolAgent._review_scope(session, "t/test_tally.py") == ["t/test_tally.py"]
+    assert HolAgent._review_scope(session, "t/tally.py") == ["t/tally.py"]  # ticket 1's own file: its scope
+
+
+def test_an_earlier_tickets_file_the_open_ticket_changed_answers_to_the_open_ticket(tmp_path):
+    """Code review, 2026-12-09: Neo weakening ticket 0's acceptance test while he builds ticket 1 must
+    still be flagged, so a changed file is compared with the open ticket's scope alone."""
+    session, head = _two_tickets(tmp_path, ["t/tally.py"])
+    _started(session, head, ["t/test_tally.py"])
+    (session.work / "t" / "test_tally.py").write_text("a weaker test")
+    assert HolAgent._review_scope(session, "t/test_tally.py") == ["t/tally.py"]
+    (session.work / "t" / "test_tally.py").unlink()  # and so must deleting it
+    assert HolAgent._review_scope(session, "t/test_tally.py") == ["t/tally.py"]
+
+
+def test_an_open_ticket_without_a_named_scope_keeps_its_own_files_unflagged(tmp_path):
+    """Code review, 2026-12-09: a passed ticket's paths must not turn the open ticket's unnamed
+    scope into a strict comparison for the open ticket's own files."""
+    from aura import change_review
+
+    session, head = _two_tickets(tmp_path, ["the tally module only"])
+    _started(session, head, ["t/test_tally.py"])
+    scope = HolAgent._review_scope(session, "t/tally.py")
+    assert scope == ["the tally module only"] and change_review.in_scope("t/tally.py", scope) is None
+
+
+def test_with_no_passed_ticket_every_file_answers_to_the_open_ticket(tmp_path):
+    session, _head = _two_tickets(tmp_path, ["t/tally.py"])
+    session.ledger.tickets["a"].stage = "cancelled"
+    assert HolAgent._review_scope(session, "t/test_tally.py") == ["t/tally.py"]
+
+
 def test_a_lone_ticket_never_gets_the_stacked_framing(settings):
     """H4 review: stacking is decided by the ticket's start, not by comparing two diff strings."""
     agent, developer = _reviewing(settings, ["failed", "passed"], [PASS] * 3)
