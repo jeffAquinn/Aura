@@ -30,7 +30,7 @@ def main() -> int:
         return 2
     head = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
                           check=False)
-    text = spec_index.render(args.specs, date.today(), head.stdout.strip() or "unknown")
+    text = spec_index.render(args.specs, date.today(), head.stdout.strip() or "unknown", other=args.copy_to)
     if args.show:
         print(text, end="")
         return 0

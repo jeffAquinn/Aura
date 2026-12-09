@@ -35,6 +35,59 @@ def test_each_spec_gets_one_entry_with_what_a_reader_needs_first(tmp_path):
     big = entries["create-full-cycle-design.md"]
     assert big.reads == 3 and big.status == "" and big.questions == 0
     assert entries["sop-md-audit.md"].questions == 3 and entries["sop-md-audit.md"].kind == "audit"
+    # Aura's review of F1: the stage, whose the questions are, and words to find the file by.
+    assert design.stage == "held" and design.asks == (("Aura", 2),)
+    assert entries["sop-md-audit.md"].asks == (("Aura", 2), ("user", 1))
+    assert big.stage == "not recorded" and big.asks == ()
+    assert design.words[:4] == ("docker", "sandboxes", "agents", "microvm") and "questions" in design.words
+
+
+def test_the_stage_is_read_from_the_status_line_in_a_fixed_order(tmp_path):
+    cases = {
+        "Status: built 2026-12-02 (`7c36383`), awaiting Aura's review.": "in review",
+        "Status: **approved by Aura (architect), 2026-11-26.** Implementation in progress.": "approved",
+        "Status: approved by the user 2026-12-02; built and pushed (`1ddb5f9`).": "built",
+        "Status: draft, 2026-12-02. Needs the user's approval and Aura's architecture review.": "draft",  # it says so first
+        "Status: design only. No code is written until Aura has reviewed it.": "in review",
+        "Status: revision 3. The adapter is built. S2 is held for Aura's ruling.": "held",
+        "Status: superseded by w9-design.md; it was built in November.": "superseded",
+        "Status: proposed 2026-12-02.": "draft",
+        "Status: something nobody anticipated": "not recorded",
+        # A line that names its stage first means it, whatever else it mentions.
+        "Status: draft (living spec): steps 1 and 3 built; N4 is held.": "draft",
+        "Status: in review. Built on 2026-12-02 and approved by the user.": "in review",
+    }
+    folder = tmp_path / "specs"
+    folder.mkdir()
+    for number, line in enumerate(cases):
+        (folder / f"s{number}.md").write_text(f"# Title {number}\n\n{line}\n")
+    found = {entry.status: entry.stage for entry in spec_index.entries(folder)}
+    for line, stage in cases.items():
+        assert found[line.split(":", 1)[1].strip()] == stage, line
+
+
+def test_a_keywords_line_wins_and_questions_without_an_owner_say_so(tmp_path):
+    folder = tmp_path / "specs"
+    folder.mkdir()
+    (folder / "x-design.md").write_text(
+        "# Something long about retrieval\n\nKeywords: search, vault map, tides\n\n## Open questions\n\n"
+        "1. Whose is this?\n\n### For the user\n\n1. And this?\n")
+    (entry,) = spec_index.entries(folder)
+    assert entry.words == ("search", "vault map", "tides")
+    assert entry.asks == (("unassigned", 1), ("user", 1))
+
+
+def test_notes_that_are_only_in_the_scratch_folder_are_named_as_outside_the_inventory(tmp_path):
+    folder = _specs(tmp_path)
+    scratch = tmp_path / "_scratch"
+    scratch.mkdir()
+    (scratch / "sop-md-audit.md").write_text("a review copy")
+    (scratch / "w4-verify-gate-review.md").write_text("a note kept only here")
+    (scratch / "notes.txt").write_text("not Markdown")
+    assert spec_index.outside(folder, scratch) == ["w4-verify-gate-review.md"]
+    text = spec_index.render(folder, today=date(2026, 12, 9), commit="42f3f90", other=scratch)
+    assert "## In `_scratch` only, and not specs" in text and "- `w4-verify-gate-review.md`" in text
+    assert "whole inventory of specs" in text
 
 
 def test_the_index_is_one_table_newest_first_and_says_how_to_read_a_long_file(tmp_path):
@@ -45,10 +98,10 @@ def test_the_index_is_one_table_newest_first_and_says_how_to_read_a_long_file(tm
     rows = [line for line in text.splitlines() if line.startswith("| `")]
     assert len(rows) == 4
     big = next(row for row in rows if "create-full-cycle-design.md" in row)
-    assert "| 3 |" in big and "not recorded" in big
+    assert "| 3 |" in big and "| not recorded |" in big
     assert f"offset={READ_LIMIT}" in text  # how to read the next part of a long file
     design = next(row for row in rows if "docker-sandboxes-design.md" in row)
-    assert "`docker-sandboxes-code.md`" in design and "| 2 |" in design
+    assert "`docker-sandboxes-code.md`" in design and "| Aura 2 |" in design and "| held |" in design
     assert "|" not in design.split("| ")[2].replace("\\|", "")  # a pipe in a title can't break the table
     assert len(text) <= spec_index.ONE_READ  # the index itself is one read
 
