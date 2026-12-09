@@ -174,14 +174,16 @@ def check(text: str, read_at: Callable[[str, str], str]) -> list[str]:
 def stale(packet: Packet, text: str, read: Callable[[str], str]) -> list[str]:
     """The files whose quoted lines read differently now (`read(path)`, the current content) than in
     the packet. Not an error: the packet is still true of its commit. It says the packet is behind."""
-    quoted = {path: body for path, _first, _last, _commit, _digest_, body in _quotes(text)}
+    # Quote by quote, in the manifest's order: one file may be quoted more than once.
+    quotes = _quotes(text)
     behind = []
-    for cite in packet.cites:
+    for number, cite in enumerate(packet.cites):
+        quoted = quotes[number] if number < len(quotes) else None
         try:
             now = _excerpt(read(cite.path), cite)[2]
         except (PacketError, OSError, KeyError):
-            behind.append(cite.path)
-            continue
-        if quoted.get(cite.path) != now:
+            now = None
+        differs = quoted is None or quoted[0] != cite.path or quoted[5] != now
+        if differs and cite.path not in behind:
             behind.append(cite.path)
     return behind

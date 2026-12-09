@@ -75,6 +75,20 @@ def test_what_is_out_of_date_is_told_apart_from_what_is_wrong():
     assert spec_packets.stale(packet, text, _read) == []
 
 
+def test_two_quotes_of_one_file_are_each_compared_with_their_own_lines():
+    """2026-12-09: a packet quoting one file twice was reported behind the moment it was written,
+    because the two quotes were kept under the file's name and the second replaced the first."""
+    manifest = ('[p]\ntitle = "T"\nspec = "p-design.md"\n'
+                '[[p.cite]]\npath = "src/a.py"\nstart = "class Tool:"\nlines = 3\n'
+                '[[p.cite]]\npath = "src/a.py"\nstart = "def other():"\nlines = 2\n')
+    (packet,) = spec_packets.load(manifest)
+    text = spec_packets.render(packet, _read, "abc1234")
+    assert spec_packets.stale(packet, text, _read) == []
+    assert spec_packets.check(text, lambda _commit, path: SOURCE[path]) == []
+    later = {**SOURCE, "src/a.py": SOURCE["src/a.py"].replace("return 1", "return 2")}
+    assert spec_packets.stale(packet, text, lambda path: later[path]) == ["src/a.py"]
+
+
 @pytest.mark.parametrize("manifest, why", [
     ('[p]\ntitle = "T"\nspec = "p-design.md"\n[[p.cite]]\npath = "src/a.py"\nstart = "return"\nlines = 2\n', "more than one"),
     ('[p]\ntitle = "T"\nspec = "p-design.md"\n[[p.cite]]\npath = "src/a.py"\nstart = "class Nope"\nlines = 2\n', "not found"),
