@@ -680,6 +680,39 @@ def test_a_check_that_passes_before_the_change_blocks_the_ticket_and_neo_does_no
     agent.stop("terminal")
 
 
+def test_a_check_that_cannot_run_blocks_the_ticket_and_neo_does_not_run(settings):
+    """N7 (Aura's ruling, 2026-12-09): Check first moves a ticket on only when its check ran and
+    failed. In live run h-88f2d0d5 `python: not found` counted as that failure, and Neo built a
+    ticket whose Verify could never pass."""
+    agent, developer, ticket = _ticketed(settings, ["unrunnable"])
+    session = agent.sessions["terminal"]
+
+    result = agent.send("terminal", "Write the failing test.")
+
+    assert developer.container.calls == 0  # no Neo turn ran
+    assert session.ledger.tickets[ticket.id].stage == "blocked"
+    assert any("couldn't run" in line and "Neo didn't start" in line for line in result["output"])
+    move = session.ledger.moves[-1]
+    assert (move.to_stage, move.actor) == ("blocked", "Aura") and "couldn't run" in move.reason
+    details = [task.detail for task in session.neo.tasks]  # Neo's task says the real reason (code review)
+    assert any("couldn't run" in detail for detail in details)
+    assert not any("passes before the change" in detail for detail in details)
+    agent.stop("terminal")
+
+
+def test_a_check_that_cannot_run_at_verify_goes_back_to_implement_and_is_tried_again(settings):
+    """It never counts as a pass, and the ticket doesn't sit in Verify, where Neo can't change files."""
+    agent, _developer, ticket = _ticketed(settings, ["failed", "unrunnable"])
+    session = agent.sessions["terminal"]
+
+    agent.send("terminal", "Make it pass.")
+
+    assert session.ledger.tickets[ticket.id].stage == "implement"
+    assert "couldn't run" in session.ledger.moves[-1].reason
+    assert HolAgent._verify_failed(session)  # so the check runs again after the next turn
+    agent.stop("terminal")
+
+
 def _handoff(check_line: str) -> str:
     handoff = ("Goal: answer.txt says hello\nScope: Aura/answer.txt, Aura/tests\nNon-goals: everything else\n"
                f"Acceptance: the test passes\n{check_line}Crew: agent-smith, agent-jones, agent-brown")

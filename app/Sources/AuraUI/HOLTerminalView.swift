@@ -1996,7 +1996,7 @@ struct NeoWorkflowPanel: View {
     static func color(_ status: String) -> Color {
         switch status {
         case "passed", "PASS": MatrixTerminalTheme.brightGreen
-        case "failed", "BLOCK", "timed_out", "interrupted", "missing", "blocked": .red
+        case "failed", "BLOCK", "unrunnable", "timed_out", "interrupted", "missing", "blocked": .red
         case "cancelled": .white.opacity(0.5)
         default: .white.opacity(0.8)
         }

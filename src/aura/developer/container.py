@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import threading
 import time
@@ -85,10 +86,11 @@ PROBLEM_TTL = 5.0  # seconds
 @dataclass
 class CheckOutcome:
     """One run of an agreed check (W4a): `status` is a neo_workflow.CHECK_STATUSES value."""
-    status: str  # "passed", "failed", "timed_out" or "interrupted"
+    status: str  # "passed", "failed", "unrunnable", "timed_out" or "interrupted"
     exit_code: int | None
     output: str
     seconds: float = 0.0
+    problem: str = ""  # for "unrunnable": why the command never ran (could_not_run)
 
 
 # The check's own shell: copy the read-only workspace into the container's memory, take out the
@@ -98,7 +100,8 @@ class CheckOutcome:
 # run once failed a check that pinned the file list, and removing it changed nothing the server
 # compares, so the check never ran again (third fpb run at The ONE, 2026-12-07).
 _GENERATED = " -o ".join(f"-name {name}" for name in sorted(BUILD_OUTPUT))  # fixed names from Aura's own list
-CHECK_SCRIPT = ('cp -a /src/. /work/ 2>/tmp/aura-copy.err || { echo "Aura could not copy the workspace for the check: '
+COPY_FAILED = "Aura could not copy the workspace for the check"
+CHECK_SCRIPT = ('cp -a /src/. /work/ 2>/tmp/aura-copy.err || { echo "' + COPY_FAILED + ': '
                 '$(head -c 300 /tmp/aura-copy.err)"; exit 125; }; '
                 f'find /work -type d \\( {_GENERATED} \\) -prune -exec rm -rf {{}} + 2>/dev/null; '
                 'exec sh -c "$1"')
@@ -148,10 +151,59 @@ def execute_check(argv: list[str], timeout: float, stop: threading.Event, kill: 
     code = proc.wait()
     reader.join(timeout=2)
     output = "".join(tail)[-CHECK_OUTPUT:]
+    problem = ""
     if not status:
-        status = "passed" if code == 0 else "failed"
+        problem = could_not_run(code, output, argv[-1] if argv else "")
+        status = "unrunnable" if problem else "passed" if code == 0 else "failed"
     return CheckOutcome(status, None if status in ("timed_out", "interrupted") else code, output,
-                        round(time.monotonic() - started, 2))
+                        round(time.monotonic() - started, 2), problem)
+
+
+# What a shell prints when a command it was asked for isn't there or can't be executed, what a
+# wrapper such as `timeout` or `env` prints for the same, and what Python prints when `-m` names a
+# module it doesn't have.
+_SHELL = r"^(?:/bin/|/usr/bin/)?(?:sh|bash|dash|zsh)(?:: (?:line )?\d+)?: (.{1,120}?): "
+_NOT_FOUND = re.compile(_SHELL + r"(?:command )?not found\s*$", re.MULTILINE)
+_NOT_EXECUTABLE = re.compile(_SHELL + r"Permission denied\s*$", re.MULTILINE)
+_WRAPPED = re.compile(r"^(?:timeout|env|xargs|nice|nohup|time): (?:failed to run command )?"
+                      r"[\u2018'\"]?([^\u2019'\"\s:]{1,120})[\u2019'\"]?: No such file or directory\s*$", re.MULTILINE)
+_NO_MODULE = re.compile(r"^\S*python[\d.]*: No module named (\S+?)\s*$", re.MULTILINE)
+_WORD = re.compile(r"[A-Za-z0-9_.+-]+")
+# Tools a check runs with `python -m` that belong to the sandbox and are never a ticket's own module.
+RUNNERS = frozenset({"pytest", "ruff", "pip", "mypy", "coverage", "tox", "nose2", "black", "flake8", "pylint"})
+
+
+def could_not_run(code: int | None, output: str, command: str = "") -> str:
+    """Why a check's command never ran as written, or "" when it ran (ticket N7; Aura's ruling,
+    2026-12-09). In live run h-88f2d0d5 `sh: 1: python: not found` was taken for the failing check a
+    ticket starts from, and the ticket could never pass Verify.
+
+    Only a tool the check itself calls counts: a word of `command`, named without a path, that the
+    shell or a wrapper reports missing, or a known runner the command starts with `python -m`. A
+    "not found" printed by anything the check runs (a test's own subprocess) is the work's, and so
+    is something named by its path or a module of the ticket's own, which may be exactly what the
+    ticket builds. A check that exits 0 ran: a miss it tolerates (`ruff --version || true`) is its
+    own business, and one it hides makes it pass before the change, which Check first refuses."""
+    if code == 125 and COPY_FAILED in output:
+        return "Aura couldn't copy the workspace into the check's container"
+    if code in (0, None):
+        return ""
+    words = set(_WORD.findall(command))
+    for pattern, said in ((_NOT_FOUND, "isn't installed"), (_WRAPPED, "isn't installed"),
+                          (_NOT_EXECUTABLE, "can't be executed")):
+        if pattern is _NOT_EXECUTABLE and code != 126:
+            continue  # a redirect that can't open its file prints the same line
+        for match in pattern.finditer(output):
+            name = match.group(1).strip()
+            if "/" not in name and name in words:
+                return f"`{name}` {said} where checks run"
+    for match in _NO_MODULE.finditer(output):
+        module = match.group(1).strip("'\"")
+        if module.split(".")[0] in RUNNERS and re.search(rf"-m\s+{re.escape(module)}(?![\w.])", command):
+            return f"Python has no `{module}` where checks run"
+    if code in (126, 127) and not output.strip():
+        return f"its command couldn't be started (exit status {code})"
+    return ""
 
 
 @dataclass

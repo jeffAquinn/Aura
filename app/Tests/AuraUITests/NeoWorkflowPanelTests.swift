@@ -22,6 +22,7 @@ struct NeoWorkflowPanelTests {
 
     @Test func failuresAndBlocksStandOut() {
         #expect(NeoWorkflowPanel.color("BLOCK") == .red && NeoWorkflowPanel.color("timed_out") == .red)
+        #expect(NeoWorkflowPanel.color("unrunnable") == .red)  // a check that couldn't run (N7)
         #expect(NeoWorkflowPanel.color("PASS") == MatrixTerminalTheme.brightGreen)
     }
 }

@@ -184,6 +184,67 @@ def test_neos_container_writes_no_python_cache_and_reviewers_are_told_caches_are
     assert "never reach the Vault" in prompt and "not a reason to BLOCK" in prompt
 
 
+@pytest.mark.parametrize("command, code, output, names", [
+    ("python -m pytest -q t.py", 127, "sh: 1: python: not found\n", "python"),             # live run h-88f2d0d5
+    ("jq . a.json", 127, "/bin/sh: line 3: jq: command not found\n", "jq"),
+    ("python -m pytest -q", 1, "/usr/bin/python3: No module named pytest\n", "pytest"),     # -m has no runner
+    ("pytest -q || exit 1", 1, "sh: 1: pytest: not found\n", "pytest"),                     # a wrapper hid the 127
+    ("timeout 10 pytest -q", 127, "timeout: failed to run command \u2018pytest\u2019: No such file or directory\n", "pytest"),
+    ("env pytest -q", 127, "env: 'pytest': No such file or directory\n", "pytest"),
+    ("make test", 126, "sh: 1: make: Permission denied\n", "make"),
+    ("anything", 127, "", "127"),                                                         # nothing printed at all
+    ("true", 125, "Aura could not copy the workspace for the check: cp: cannot stat\n", "copy"),
+])
+def test_a_check_whose_command_never_ran_is_told_from_one_that_failed(command, code, output, names):
+    """N7 (Aura's ruling, 2026-12-09): in live run h-88f2d0d5 `python: not found` was taken for the
+    failing check a ticket starts from. A tool the check calls, missing where checks run, is the
+    sandbox's failure."""
+    why = dc.could_not_run(code, output, command)
+    assert why and names in why
+
+
+@pytest.mark.parametrize("command, code, output", [
+    ("python -m pytest -q", 1, "E   ModuleNotFoundError: No module named 'tally'\n1 failed in 0.02s\n"),
+    ("python -m tally a.txt", 1, "/usr/bin/python3: No module named tally\n"),          # the ticket's own module
+    ("python3 -m build", 1, "/usr/bin/python3: No module named build\n"),               # ... whatever its name
+    ("./build/tally --json a", 127, "sh: 1: ./build/tally: not found\n"),               # the product, by its path
+    ("timeout 10 ./build/tally", 127, "timeout: failed to run command './build/tally': No such file or directory\n"),
+    ("./tally.sh", 126, "sh: 1: ./tally.sh: Permission denied\n"),
+    ("python3 test_wc.py", 2, "python3: can't open file '/work/test_wc.py': [Errno 2] No such file or directory\n"),
+    ("test -f missing.txt", 1, ""),
+    ("python -m pytest -q", 1, "AssertionError: expected 3 lines, got 2\n"),
+    # Code review, 2026-12-09: what the check's own programs print is the work's, not the sandbox's.
+    ("python -m pytest -q", 1, "----- Captured stderr -----\n/bin/sh: 1: tally: not found\n1 failed\n"),
+    ("python -m pytest -q", 1, "E   FileNotFoundError: [Errno 2] No such file or directory: 'jq'\n"),
+    ("bash run.sh", 1, "bash: line 1: out.txt: Permission denied\n"),                   # a redirect, not a tool
+    ("ruff --version || true; python -m pytest -q", 0, "sh: 1: ruff: not found\n7 passed in 0.06s\n"),  # tolerated
+    ("python -m pytest -q", 0, "7 passed in 0.06s\n"),
+    ("exit 125", 125, "the command chose 125 itself\n"),
+])
+def test_a_check_that_ran_is_never_called_unrunnable(command, code, output):
+    """The product the ticket builds may be what is missing: that is the failure Check first wants."""
+    assert dc.could_not_run(code, output, command) == ""
+
+
+def test_the_runner_reports_an_unrunnable_check_with_its_reason(monkeypatch):
+    class Proc:
+        stdout = iter(["sh: 1: python: not found\n"])
+
+        def poll(self):
+            return 127
+
+        def wait(self):
+            return 127
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(dc.subprocess, "Popen", lambda *args, **kwargs: Proc())
+    outcome = dc.execute_check(["docker", "run", "python -m pytest -q"], 10, threading.Event(), kill=lambda: None)
+    assert outcome.status == "unrunnable" and outcome.exit_code == 127
+    assert "python" in outcome.problem and "not found" in outcome.output
+
+
 def test_the_image_turns_bytecode_caches_off_for_every_python_run_and_has_its_own_tag():
     """`python3 -I`, which Neo and the checks use, ignores PYTHONDONTWRITEBYTECODE. The image sets it
     in a .pth file, which site reads under -I too, and the tag changes so the image is rebuilt."""

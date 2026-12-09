@@ -29,7 +29,8 @@ from aura.neo_agents import REVIEW_CHAIN, STAGE_BY_KEY, USER
 
 MAX_OUTPUT = 4_000  # characters of a command's output kept as evidence
 MAX_CHECK = 4_000  # a handoff's own limit (NeoHandoff.maximum): a check is never cut, which would change the command
-CHECK_STATUSES = frozenset({"passed", "failed", "timed_out", "interrupted", "missing"})
+# "unrunnable": the command never ran as written (developer/container.could_not_run; ticket N7).
+CHECK_STATUSES = frozenset({"passed", "failed", "unrunnable", "timed_out", "interrupted", "missing"})
 VERDICTS = frozenset({"PASS", "BLOCK"})
 CHECK_ACTOR = "Aura"  # only the server records checks: it ran them itself
 GOALS_ACTOR = "Goals review"  # The ONE's second model, on the revision Neo asked to allow

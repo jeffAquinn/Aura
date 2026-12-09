@@ -653,8 +653,10 @@ class HolAgent:
             was = head.stage if head is not None else ""
             opened += self._check_ticket(session, changed=False, before_turn=True)  # Neo reads it in its prompt
             if head is not None and was == "check_first" and head.stage == "blocked":
-                # The check passed before any change (finding 1): the user decides, Neo doesn't start.
-                session.neo.complete(neo_task, "not started: the agreed check passes before the change")
+                # The check passed before any change (finding 1), or couldn't run (N7): the user
+                # decides, Neo doesn't start. The reason is the ledger's own.
+                why = next((m.reason for m in reversed(session.ledger.moves) if m.subject == head.id), "")
+                session.neo.complete(neo_task, f"not started: {why or 'the ticket is blocked'}")
                 session.turn_edits = None  # Neo didn't run: the card has no "This turn" to describe
                 self.log.record(session.root.name, session.created, "neo_turn_skipped", message=message,
                                 reason=opened[-1])
@@ -935,7 +937,7 @@ class HolAgent:
         for ticket in gate.revision.passed:
             outcome = self.developer.container.run_check(work, ticket.check, CHECK_TIMEOUT, stop)
             ledger.recheck(ticket.id, outcome.status, command=ticket.check, cwd="/work", output=outcome.output)
-            if outcome.status == "failed":
+            if outcome.status in ("failed", "unrunnable"):  # it ran when the ticket passed: the change broke it
                 failed.append(ticket)
             elif outcome.status != "passed":
                 unrun.append(f"{ticket.id} ({outcome.status.replace('_', ' ')})")
@@ -1204,7 +1206,7 @@ class HolAgent:
             return False
         last = next((e for e in reversed(ledger.evidence) if e.ticket == ticket.id and e.kind == "check"
                      and e.stage == "verify"), None)
-        return last is not None and last.status == "failed"
+        return last is not None and last.status in ("failed", "unrunnable")
 
     def _check_ticket(self, session: AgentSession, changed: bool, before_turn: bool = False) -> list[str]:
         """Run the active ticket's agreed check in its own container and move the ticket by the result.
@@ -1239,6 +1241,9 @@ class HolAgent:
                 ledger.record(ticket.id, "check", outcome.status, command=ticket.check, cwd="/work",
                               output=outcome.output, actor="Aura")
                 said = f"{heading}: {ticket.id}'s check {outcome.status.replace('_', ' ')} (`{ticket.check}`)."
+                if outcome.status == "unrunnable":
+                    said = (f"{heading}: {ticket.id}'s check couldn't run (`{ticket.check}`): "
+                            f"{self.masker.mask(outcome.problem)}.")
                 if broke is not None:
                     # Recorded after the ticket's own pass, so the newest check on record is the one
                     # that failed, and the ticket can't reach Review on this revision.
@@ -1276,7 +1281,7 @@ class HolAgent:
                 continue  # its files were taken out of the workspace after it passed
             ran.add(earlier.check)
             outcome = self.developer.container.run_check(session.work, earlier.check, CHECK_TIMEOUT, session.stop)
-            if outcome.status == "failed":
+            if outcome.status in ("failed", "unrunnable"):  # it ran when that ticket passed: this change broke it
                 return (earlier, outcome), unrun
             if outcome.status != "passed":
                 unrun.append(earlier.id)
@@ -1547,6 +1552,15 @@ class HolAgent:
         if stage == "check_first" and status == "failed":
             ledger.move(ticket.id, "implement", "the check fails before the change", "Aura")
             return said + " The ticket moves to Implement."
+        if stage == "check_first" and status == "unrunnable":
+            # N7: only a check that ran and failed starts a ticket. This one says nothing about the work.
+            ledger.move(ticket.id, "blocked", "the check couldn't run before the change", "Aura")
+            return (said + " That is the sandbox's failure, not the failing check a ticket starts from. The ticket "
+                    "is blocked and Neo didn't start: forward a revised handoff whose check can run there.")
+        if stage == "verify" and status == "unrunnable":
+            # Never a pass, and not left in Verify, where Neo can't change files.
+            ledger.move(ticket.id, "implement", "the agreed check couldn't run", "Aura")
+            return said + " The ticket goes back to Implement."
         if stage == "check_first" and status == "passed":
             ledger.move(ticket.id, "blocked", "the check passes before the change", "Aura")
             return (said + " It passes before any change, so it can't prove the change. The ticket is blocked and "
@@ -1812,7 +1826,9 @@ class HolAgent:
             raise refused("its whole-goal check already passes, so it can't show that the goal was built. Ask "
                           "Trinity for a check that fails now.")
         if outcome.status != "failed":
-            raise refused(f"its whole-goal check couldn't run ({outcome.status.replace('_', ' ')}).", outcome.output)
+            why = self.masker.mask(outcome.problem) or outcome.status.replace("_", " ")
+            raise refused(f"its whole-goal check couldn't run ({why}). "
+                          "Ask Trinity for a check that runs in the sandbox.", outcome.output)
         if not expected_failure_seen(outcome.output, plan.expected_failure):
             raise refused(f"its whole-goal check failed for another reason than the plan expects "
                           f"(\"{plan.expected_failure}\"). Ask Trinity to correct the plan.", outcome.output)
