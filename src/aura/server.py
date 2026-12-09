@@ -1598,6 +1598,11 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                         log.info("moved %d stale temporary item(s) to the Trash", len(swept))
                 except Exception:  # noqa: BLE001 — try again tomorrow
                     log.exception("temporary folder sweep failed")
+                try:  # the Map's marked section: file counts and last-changed dates per part (F5)
+                    if vault_map.refresh(aura.toolbox.vault) == "refreshed":
+                        log.info("refreshed the state section of the Map of the Ascent")
+                except Exception:  # try again tomorrow
+                    log.exception("map refresh failed")
                 try:  # the change store's retention: 90 days or 2 GB (Trust Ledger B1)
                     if (store := aura.toolbox.vault.changes) is not None and (expired := store.sweep()):
                         log.info("expired %d kept earlier version(s) from the change store", len(expired))

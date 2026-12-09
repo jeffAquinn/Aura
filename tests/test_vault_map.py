@@ -80,3 +80,88 @@ def test_starting_aura_lays_out_the_vault(tmp_path, monkeypatch, capsys):
     main.main()  # starts, then leaves at once (Ctrl-D)
     root = tmp_path / "vault"  # conftest points AURA_VAULT_DIR here
     assert all((root / p).is_dir() for p in PARTS) and (root / "Map_of_the_Ascent.md").is_file()
+
+
+# ── F5 of sop-md-audit.md: the Map's state section is refreshed; the rest stays the user's ───────
+
+
+def _state(vault):
+    text = (vault.root / "Map_of_the_Ascent.md").read_text()
+    return text[text.index(vault_map.STATE_START):text.index(vault_map.STATE_END)]
+
+
+def test_refresh_adds_one_marked_section_with_file_counts_and_last_changed_dates(vault):
+    import os
+
+    vault_map.seed(vault, DAY)
+    note = vault.root / "Knowledge" / "tides.md"
+    note.write_text("# Tides\n")
+    (vault.root / "Knowledge" / "deep").mkdir()
+    (vault.root / "Knowledge" / "deep" / "moon.txt").write_text("moon")
+    (vault.root / "Knowledge" / ".DS_Store").write_text("finder")
+    for path in (note, vault.root / "Knowledge" / "deep" / "moon.txt"):
+        os.utime(path, (1_797_000_000, 1_797_000_000))  # 2026-12-11 UTC
+    before = (vault.root / "Map_of_the_Ascent.md").read_text()
+
+    assert vault_map.refresh(vault) == "refreshed"
+
+    after = (vault.root / "Map_of_the_Ascent.md").read_text()
+    assert after.startswith(before.rstrip("\n"))  # everything that was there is still there, in place
+    state = _state(vault)
+    assert "| [Knowledge](<Knowledge/>) | 2 | 2026-12-1" in state  # hidden files aren't counted
+    assert "| [Wisdom](<Wisdom/>) | 0 | |" in state
+    assert after.count(vault_map.STATE_START) == 1 and "vault_map_refreshed" in vault.audit.path.read_text()
+
+
+def test_refresh_changes_only_what_is_between_its_markers(vault):
+    vault_map.seed(vault, DAY)
+    vault_map.refresh(vault)
+    path = vault.root / "Map_of_the_Ascent.md"
+    mine = path.read_text().replace("# Map of the Ascent", "# Our Map, as I rewrote it") + "\nMy own closing words.\n"
+    path.write_text(mine)
+    (vault.root / "Wisdom" / "one.md").write_text("one")
+
+    assert vault_map.refresh(vault) == "refreshed"
+
+    text = path.read_text()
+    assert text.startswith("# Our Map, as I rewrote it") and text.endswith("\nMy own closing words.\n")
+    assert "| [Wisdom](<Wisdom/>) | 1 |" in _state(vault)
+    head, tail = mine.split(vault_map.STATE_START)[0], mine.split(vault_map.STATE_END)[1]
+    assert text.split(vault_map.STATE_START)[0] == head and text.split(vault_map.STATE_END)[1] == tail
+
+
+def test_refresh_writes_nothing_when_nothing_changed(vault):
+    vault_map.seed(vault, DAY)
+    vault_map.refresh(vault)
+    path = vault.root / "Map_of_the_Ascent.md"
+    stamp = path.stat().st_mtime_ns
+    assert vault_map.refresh(vault) == "unchanged" and path.stat().st_mtime_ns == stamp
+    assert vault.audit.path.read_text().count("vault_map_refreshed") == 1
+
+
+def test_refresh_leaves_a_removed_or_damaged_map_alone(vault):
+    assert vault_map.refresh(vault) == "no map"  # never created here: seeding does that, once
+    vault_map.seed(vault, DAY)
+    path = vault.root / "Map_of_the_Ascent.md"
+    for damaged in (path.read_text() + f"\n{vault_map.STATE_START}\nno end marker\n",
+                    f"{vault_map.STATE_END}\n{vault_map.STATE_START}\n",
+                    f"{vault_map.STATE_START}\n{vault_map.STATE_END}\n{vault_map.STATE_START}\n{vault_map.STATE_END}\n"):
+        path.write_text(damaged)
+        assert vault_map.refresh(vault) == "markers unreadable" and path.read_text() == damaged
+    path.unlink()
+    path.symlink_to(vault.root / "Manifesto_of_the_Lens.md")
+    assert vault_map.refresh(vault) == "no map"  # a link is never written through
+    assert vault_map.STATE_START not in (vault.root / "Manifesto_of_the_Lens.md").read_text()
+
+
+def test_refresh_skips_a_removed_part_and_links(vault, tmp_path):
+    vault_map.seed(vault, DAY)
+    (vault.root / "Wisdom").rmdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.md").write_text("x")
+    (vault.root / "Knowledge" / "linked").symlink_to(outside)
+    (vault.root / "Knowledge" / "link.md").symlink_to(outside / "secret.md")
+    vault_map.refresh(vault)
+    state = _state(vault)
+    assert "Wisdom" not in state and "| [Knowledge](<Knowledge/>) | 0 | |" in state

@@ -6,13 +6,15 @@ the Lens. The tools guide (persona.py) names every part, so Aura files new notes
 belong in every conversation.
 
 `seed` lays the structure out once, in a vault that has none of the three parts yet. It never
-overwrites anything, and a part the user removes later stays removed while any other part remains.
+overwrites anything (`refresh` rewrites one marked section of the Map and nothing else), and a part the user removes later stays removed while any other part remains.
 (Not to be confused with Codex, the OpenAI developer engine: this is a map of the vault.)
 """
 
 from __future__ import annotations
 
+import os
 from datetime import date
+from pathlib import Path
 
 from aura.tools.vault import Vault
 
@@ -161,3 +163,66 @@ def seed(vault: Vault, today: date | None = None) -> list[str]:
     if created:
         vault.audit.record("vault_map_laid_out", created=created)
     return created
+
+
+# ── The state of the parts (ticket F5 of sop-md-audit.md) ────────────────────────────────────────
+# The Map was written once at seeding and described the Vault as it was that day. The user may have
+# rewritten it since, so Aura refreshes one marked section only (the user's decision, 2026-12-09):
+# file counts and last-changed dates per part. Everything outside the markers is never touched.
+
+STATE_START = "<!-- aura:map-state start: Aura rewrites this section; the rest of the file is yours -->"
+STATE_END = "<!-- aura:map-state end -->"
+
+
+def _part_state(folder: Path) -> tuple[int, str]:
+    """(files, the date the newest one changed) for one part. Links are never followed or counted,
+    and hidden files and folders (`.DS_Store`, `.git`) aren't notes."""
+    count, newest = 0, 0.0
+    for current, dirs, files in os.walk(folder, followlinks=False):
+        here = Path(current)
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not (here / d).is_symlink()]
+        for name in files:
+            path = here / name
+            if name.startswith(".") or path.is_symlink() or not path.is_file():
+                continue
+            count += 1
+            newest = max(newest, path.stat().st_mtime)
+    return count, date.fromtimestamp(newest).isoformat() if count else ""
+
+
+def state_text(vault: Vault) -> str:
+    """The marked section: one row per part that exists. No "as of" date, so a refresh that finds
+    nothing new writes nothing."""
+    rows = []
+    for folder in [p[0] for p in PARTS] + [CONVERSATIONS, *(folder for folder, _ in LIBRARIES)]:
+        d = vault.root / folder
+        if d.is_dir() and not d.is_symlink():
+            count, changed = _part_state(d)
+            rows.append(f"| [{folder}]({_link(folder + '/')}) | {count:,} | {changed + ' ' if changed else ''}|")
+    return "\n".join([STATE_START, "## The state of the parts", "", "| Part | Files | Last changed |", "|---|---|---|",
+                      *rows, STATE_END])
+
+
+def refresh(vault: Vault) -> str:
+    """Bring the Map's marked section level with the Vault. Returns what happened: "refreshed",
+    "unchanged", "no map" (never created here: a Map the user removed stays removed) or "markers
+    unreadable" (the file is left exactly as it is)."""
+    path = vault.root / MAP
+    if path.is_symlink() or not path.is_file():
+        return "no map"
+    text = path.read_text(encoding="utf-8")
+    section = state_text(vault)
+    starts, ends = text.count(STATE_START), text.count(STATE_END)
+    if starts == 0 and ends == 0:
+        fresh = text.rstrip("\n") + "\n\n" + section + "\n"
+    elif starts == 1 and ends == 1 and text.index(STATE_START) < text.index(STATE_END):
+        fresh = text[:text.index(STATE_START)] + section + text[text.index(STATE_END) + len(STATE_END):]
+    else:
+        return "markers unreadable"
+    if fresh == text:
+        return "unchanged"
+    temporary = path.with_name(f".{MAP}.aura-new")
+    temporary.write_text(fresh, encoding="utf-8")
+    os.replace(temporary, path)
+    vault.audit.record("vault_map_refreshed", path=MAP)
+    return "refreshed"
