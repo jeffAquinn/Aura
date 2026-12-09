@@ -42,7 +42,9 @@ MAX_CHECK = 4_000
 MAX_EXPECTED = 300
 MIN_EXPECTED = 12
 SIZES = ("small", "medium", "large")
-HANDOFF_FIELDS = frozenset({"goal", "scope", "non-goals", "acceptance", "check", "crew"})  # Trinity's handoff lines
+# Trinity's handoff lines. `Expected failure` is optional (N11): the text the ticket's check must
+# print while the ticket isn't built. Being a field, it also ends the check, so it is never run.
+HANDOFF_FIELDS = frozenset({"goal", "scope", "non-goals", "acceptance", "check", "expected failure", "crew"})
 PLAN_FIELDS = frozenset({"goal check", "expected failure"})
 TICKET_FIELDS = frozenset({"size", "stages", "skills"})
 _BLOCK = re.compile(re.escape(NEO_HANDOFF_START) + r"(.*?)" + re.escape(NEO_HANDOFF_END), re.DOTALL)
@@ -75,6 +77,26 @@ def handoff_fields(handoff: str) -> dict[str, str]:
     if "check" in fields:
         fields["check"] = _command(fields["check"])
     return fields
+
+
+def ticket_expected(handoff: str) -> str:
+    """A ticket's own expected failure (N11), on one line, or "" when its handoff has none."""
+    text = " ".join(handoff_fields(handoff).get("expected failure", "").split())
+    # As Trinity may write it: in code backticks, or in one pair of quotes. The output has neither
+    # around it, so they'd never match (code review, 2026-12-09). Quotes inside the text are kept.
+    text = _INLINE.sub(lambda found: found.group(2), text)
+    if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'" and text.count(text[0]) == 2:
+        text = text[1:-1].strip()
+    return text
+
+
+def expected_problem(expected: str) -> str:
+    """Why an expected failure can't be used, or "". Too short and any failing output holds it
+    ("e", "error"), so the check would count for any reason."""
+    if not MIN_EXPECTED <= len(expected) <= MAX_EXPECTED:
+        return (f"must be {MIN_EXPECTED} to {MAX_EXPECTED} characters of the output the check prints while the "
+                "work isn't built")
+    return ""
 
 
 _INLINE = re.compile(r"(`+)([^`]+)\1")  # one run of backticks each side, none inside: inline code
@@ -241,6 +263,9 @@ def _validate(plan: Plan) -> None:
             raise PlanError(f"Ticket {number} has no `Check:` line, so it could never complete Verify.")
         if ticket.size not in SIZES:
             raise PlanError(f"Ticket {number}'s size must be small, medium or large.")
+        expected = ticket_expected(ticket.handoff)
+        if expected and (problem := expected_problem(expected)):
+            raise PlanError(f"Ticket {number}'s expected failure {problem}.")
 
 
 def digest(plan: Plan, session_id: str) -> str:

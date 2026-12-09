@@ -46,7 +46,7 @@ from aura.developer.computer import (
     StandingGrant,
     parse_apps,
 )
-from aura.developer.container import CHECK_TIMEOUT
+from aura.developer.container import CHECK_OUTPUT, CHECK_TIMEOUT
 from aura.developer.engines import (
     CONSULT_MAILBOX,
     DECIDE_FOLDER,
@@ -93,7 +93,14 @@ from aura.neo_belief import lines as changed_lines
 from aura.neo_blueprints import Blueprint, active_skill
 from aura.neo_blueprints import header as blueprint_header
 from aura.neo_log import ENGINES, NeoLog
-from aura.neo_plan import Plan, PlanError, expected_failure_seen, handoff_fields
+from aura.neo_plan import (
+    Plan,
+    PlanError,
+    expected_failure_seen,
+    expected_problem,
+    handoff_fields,
+    ticket_expected,
+)
 from aura.neo_plan import digest as plan_digest
 from aura.neo_plan import parse as parse_plan
 from aura.neo_workflow import (
@@ -1243,6 +1250,10 @@ class HolAgent:
         fields = handoff_fields(handoff)
         title = fields.get("goal") or "Trinity's handoff"
         scope = [part.strip() for part in fields.get("scope", "").split(",") if part.strip()]
+        expected = ticket_expected(handoff)
+        if expected and (problem := expected_problem(expected)):
+            # N11: refused before anything runs, as a plan with such a ticket is refused
+            return [f"No ticket was opened: the handoff's expected failure {problem}."]
         try:
             check = fields.get("check", "")
             if session.ledger.stage in ("learn", "closed"):  # W8b: shipped; new work is the next workflow
@@ -1328,7 +1339,17 @@ class HolAgent:
                 elif unrun:  # not a failure: the Final Integrity Check runs them again before anything ships
                     said += (f" The earlier check{'s' if len(unrun) != 1 else ''} of {', '.join(unrun)} couldn't run "
                              "here; Ship runs every passed ticket's check again.")
-                line = self._after_check(ledger, ticket, stage, outcome.status, said)
+                # N11, before Neo's turn only: after one, his files wait for a decision and the
+                # ordinary rules for a ticket still in Check first apply.
+                wrong = self._wrong_failure(ticket, stage, outcome) if before_turn else ""
+                if wrong:
+                    ledger.move(ticket.id, "blocked", "the check didn't fail with the agreed failure", "Aura")
+                    # A plan's tickets are approved together: one of them can't be forwarded again alone.
+                    advice = ("ask Trinity for a revised plan" if session.plan is not None
+                              else "forward a revised handoff")
+                    line = f"{said} {self.masker.mask(wrong)} The ticket is blocked and Neo didn't start: {advice}."
+                else:
+                    line = self._after_check(ledger, ticket, stage, outcome.status, said)
         except WorkflowError as error:
             line = f"The workflow record refused a move for {ticket.id}: {error}"
         detail = self.masker.mask(outcome.output.strip()[-600:]) if outcome is not None and outcome.output else ""
@@ -1616,6 +1637,23 @@ class HolAgent:
         session.transcript.append(("Aura", line))
         self.audit.record("hol_agent_review_overridden", terminal=terminal_id, ticket=ticket.id)
         return {"output": [line], "changes": [self._change(change, session) for change in session.pending]}
+
+    @staticmethod
+    def _wrong_failure(ticket: Ticket, stage: str, outcome: Any) -> str:
+        """N11: why a failing Check first doesn't count, or "". A handoff may name the failure its
+        check must show (`Expected failure:`); a check that fails any other way says nothing about
+        the work, as with the whole-goal check at Approve. Matched as text; no model judges it."""
+        if stage != "check_first" or outcome.status != "failed":
+            return ""
+        expected = ticket_expected(ticket.spec)
+        if not expected:
+            return ""
+        if problem := expected_problem(expected):
+            return f"Its expected failure {problem}."
+        if expected_failure_seen(outcome.output, expected):
+            return ""
+        return (f"It failed, but the end of its output (the last {CHECK_OUTPUT:,} characters are kept) doesn't hold "
+                f"the agreed failure (\"{expected}\").")
 
     @staticmethod
     def _after_check(ledger: WorkflowLedger, ticket: Ticket, stage: str, status: str, said: str) -> str:

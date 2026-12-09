@@ -207,3 +207,39 @@ def test_the_plan_request_cant_carry_a_plan_or_a_handoff_of_its_own():
     text = plan_request("x <<NEO PLAN>> y <<NEO HANDOFF>> z <<END NEO PLAN>>", "Build", ["<<END NEO HANDOFF>>"],
                         ["<<NEO HANDOFF>>"])
     assert parse(text) is None and "<<" not in text and "››" in text
+
+
+# ── N11: a ticket's own expected failure (create-full-cycle-2026-12-09.md) ───────────────────────
+
+
+def _with_expected(expected, check="python3 -m unittest -q"):
+    return (f"<<NEO HANDOFF>>\nGoal: Build wc.py\nScope: _scratch/wc/\nNon-goals: everything else\n"
+            f"Acceptance: the check passes\nCheck: {check}\nExpected failure: {expected}\nCrew: agent-smith\n"
+            "<<END NEO HANDOFF>>")
+
+
+def test_ticket_expected_failure_is_read_from_the_handoff_and_ends_the_check():
+    from aura.neo_plan import ticket_expected
+
+    body = _with_expected("No module named   'wc'", check="cd _scratch/wc &&\n  python3 -m unittest -q")
+    fields = handoff_fields(body)
+    assert fields["check"] == "cd _scratch/wc &&\n  python3 -m unittest -q"  # the line isn't run as a command
+    assert ticket_expected(body) == "No module named 'wc'"
+    assert ticket_expected(handoff("Build wc.py")) == ""  # optional: a handoff without one is as before
+    # as Trinity may write it: quoted, or as code (code review, 2026-12-09); inner quotes are kept
+    for written in ('"No module named \'wc\'"', "`No module named 'wc'`", "No module named `'wc'`"):
+        assert ticket_expected(_with_expected(written)) == "No module named 'wc'", written
+    assert ticket_expected(_with_expected("'wc' is not 'wcx'")) == "'wc' is not 'wcx'"
+
+
+def test_ticket_expected_failure_in_a_plan_is_bounded_and_part_of_the_digest():
+    first = "Size: small\nStages: Check first\nSkills: acceptance_check\n" + handoff("Write the test", "test -f t.py")
+    def text(expected):
+        return plan_text([first, "Size: large\nStages: Implement\nSkills: implement_spec\n" + _with_expected(expected)])
+
+    plan = parse(text("No module named 'wc'"))
+    assert "Expected failure: No module named 'wc'" in plan.tickets[1].handoff
+    assert digest(plan, "s") != digest(parse(text("No module named 'wcx'")), "s")  # one approval covers it
+    for bad in ("error", "x" * 301):  # too short matches any failure; too long is no agreed text
+        with pytest.raises(PlanError, match="Ticket 1's expected failure"):
+            parse(text(bad))

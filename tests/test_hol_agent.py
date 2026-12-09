@@ -2132,3 +2132,89 @@ def test_folders_of_sessions_that_never_ended_are_cleared_at_the_next_start(sett
     cleared = [e for e in audit.entries() if e["event"] == "hol_orphan_sessions_cleared"]
     assert len(cleared) == 1 and cleared[0]["removed"] == 1
     first.stop("live")
+
+
+# ── N11: a ticket's own expected failure (create-full-cycle-2026-12-09.md) ───────────────────────
+
+
+def test_ticket_expected_failure_missing_from_the_output_blocks_the_ticket_before_neo_starts(settings):
+    """A check that fails for another reason (a typo, a missing tool the detector doesn't know)
+    proves nothing about the work, as with the whole-goal check at Approve."""
+    agent, developer = _forwarding(settings, ["failed"])
+    session = agent.sessions["terminal"]
+
+    result = agent.send("terminal", _handoff("Check: python3 -m unittest tests.test_answer\n"
+                                             "Expected failure: AssertionError: 'original' != 'hello'\n"))
+
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.check == "python3 -m unittest tests.test_answer"  # the line is not part of the command
+    assert ticket.stage == "blocked" and developer.container.calls == 0
+    assert "agreed failure" in session.ledger.moves[-1].reason
+    assert any("AssertionError: 'original' != 'hello'" in line and "Neo didn't start" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_ticket_expected_failure_seen_in_the_output_starts_the_ticket(settings):
+    agent, developer = _forwarding(settings, ["failed", "passed"])
+    session = agent.sessions["terminal"]
+
+    agent.send("terminal", _handoff("Check: python3 -m unittest tests.test_answer\n"
+                                    "Expected failure: CHECK   said failed\n"))  # case and spacing don't matter
+
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.stage == "review" and developer.container.calls == 1
+    agent.stop("terminal")
+
+
+def test_ticket_expected_failure_too_short_to_mean_anything_opens_no_ticket_and_runs_nothing(settings):
+    agent, developer = _forwarding(settings, [])
+    session = agent.sessions["terminal"]
+
+    result = agent.send("terminal", _handoff("Check: python3 -m unittest tests.test_answer\nExpected failure: failed\n"))
+
+    assert not session.ledger.tickets and developer.container.checks == []  # nothing to check against
+    assert any("No ticket was opened" in line and "12 to 300 characters" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_ticket_expected_failure_is_judged_only_before_neo_starts(settings):
+    """Code review, 2026-12-09: after a turn Neo's files wait for a decision, and "Neo didn't start"
+    would be false. A before-turn check that was interrupted leaves the ticket in Check first."""
+    agent, developer = _forwarding(settings, ["interrupted", "failed", "passed"])
+    session = agent.sessions["terminal"]
+
+    result = agent.send("terminal", _handoff("Check: python3 -m unittest tests.test_answer\n"
+                                             "Expected failure: AssertionError: 'original' != 'hello'\n"))
+
+    (ticket,) = session.ledger.tickets.values()
+    assert developer.container.calls == 1 and ticket.stage != "blocked"
+    assert not any("Neo didn't start" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_ticket_expected_failure_counts_only_for_a_failed_check_first():
+    from aura.developer.container import CheckOutcome
+    from aura.neo_workflow import Ticket
+
+    ticket = Ticket("T-1", "Build", "true", spec="Goal: Build\nCheck: true\nExpected failure: No module named 'wc'")
+    wrong = HolAgent._wrong_failure(ticket, "check_first", CheckOutcome("failed", 1, "SyntaxError: invalid syntax"))
+    assert "No module named 'wc'" in wrong and "last 4,000 characters" in wrong
+    assert HolAgent._wrong_failure(ticket, "check_first", CheckOutcome("failed", 1, "no module NAMED 'wc'")) == ""
+    assert HolAgent._wrong_failure(ticket, "verify", CheckOutcome("failed", 1, "x")) == ""
+    assert HolAgent._wrong_failure(ticket, "check_first", CheckOutcome("passed", 0, "x")) == ""
+    assert HolAgent._wrong_failure(ticket, "check_first", CheckOutcome("unrunnable", 127, "x")) == ""
+
+
+def test_ticket_expected_failure_in_a_plan_says_to_ask_for_a_revised_plan(settings):
+    """Code review, 2026-12-09: a plan's tickets are approved together, so "forward a revised
+    handoff" can't be followed for one of them."""
+    agent, _developer = _forwarding(settings, ["failed"])
+    session = agent.sessions["terminal"]
+    session.ledger.accept_handoff("Build", "true", [], spec="Goal: Build\nCheck: true\nExpected failure: No module named 'wc'")
+    session.plan = object()  # the ticket came from an approved plan
+
+    lines = agent._check_ticket(session, False, before_turn=True)
+
+    assert any("ask Trinity for a revised plan" in line and "forward" not in line for line in lines)
+    session.plan = None
+    agent.stop("terminal")

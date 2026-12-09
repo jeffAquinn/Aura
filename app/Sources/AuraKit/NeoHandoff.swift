@@ -21,7 +21,8 @@ public enum NeoHandoff {
         return String(body.prefix(maximum))
     }
 
-    static let fields: Set<String> = ["goal", "scope", "non-goals", "acceptance", "check", "crew"]
+    /// `expected failure` is a ticket's own agreed failure (N11); as a field it ends the check, as on the server.
+    static let fields: Set<String> = ["goal", "scope", "non-goals", "acceptance", "check", "expected failure", "crew"]
 
     /// The handoff's `Check:` command, exactly as Aura's server will run it (W4): everything from
     /// the first `Check:` to the next field, without a code fence or code backticks. Nil when there

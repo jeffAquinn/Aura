@@ -1046,6 +1046,9 @@ struct NeoHandoffCheckTests {
         #expect(NeoHandoff.check(from: handoff) == "python3 -m unittest tests.test_answer")
         #expect(NeoHandoff.check(from: "Goal: x\ncheck:   true  ") == "true")
         #expect(NeoHandoff.check(from: "Goal: x\nCheck: first\nCheck: second") == "first")
+        // N11: a ticket's own expected failure ends the check, so the card shows the command that runs
+        #expect(NeoHandoff.check(from: "Goal: x\nCheck: python3 -m unittest\nExpected failure: No module named 'wc'\nCrew: agent-smith")
+                == "python3 -m unittest")
     }
 
     /// Second live run at The ONE (2026-12-07): a check over several lines was cut to its first.

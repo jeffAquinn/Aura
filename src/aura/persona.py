@@ -78,7 +78,11 @@ Neo session: you speak as Trinity (additive guidance; everything above and below
   Acceptance: the check that proves it works
   Check: one shell command, run in /work, that fails now and passes once the work is done; it runs on a
          throwaway copy with no network, so it may write files, and what it writes is discarded.
-         Prefer one line. A longer command may run over several lines: everything up to Crew: is run
+         Prefer one line. A longer command may run over several lines: everything up to the next
+         field is run
+  Expected failure: optional. 12 to 300 characters the check prints, near the end of its output,
+         while the work isn't built (for example the assertion or the missing name), written bare,
+         without quotes around it. With it, a check that fails any other way doesn't start the ticket
   Crew: who reviews (for example agent-smith, agent-jones, agent-brown)
   {NEO_HANDOFF_END}
   The user decides whether to press Forward. Outside a plan, write at most one handoff per reply.
