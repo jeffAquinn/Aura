@@ -189,7 +189,23 @@ def test_the_image_turns_bytecode_caches_off_for_every_python_run_and_has_its_ow
     in a .pth file, which site reads under -I too, and the tag changes so the image is rebuilt."""
     assert "sys.dont_write_bytecode = True" in dc.DOCKERFILE and ".pth" in dc.DOCKERFILE
     assert dc.DOCKERFILE.index("npm install") < dc.DOCKERFILE.index(".pth") < dc.DOCKERFILE.index("USER 1000")
-    assert dc.IMAGE.endswith("-nocache1")
+    assert dc.IMAGE.endswith("-tools1")
+
+
+def test_the_image_has_python_pytest_and_the_common_tools_pinned():
+    """Live run h-88f2d0d5 (2026-12-09): Trinity planned `python -m pytest` checks and the image had
+    neither name, so ticket 1 could never pass Verify. The user's decision: the image carries the
+    tools and libraries most work needs, each at a fixed version, installed before USER 1000."""
+    df = dc.DOCKERFILE
+    for package in ("python-is-python3", "python3-pip", "make", "jq", "unzip", "sqlite3"):
+        assert f" {package}" in df, package
+    assert dict(dc.PYTHON_PACKAGES)["pytest"] and len(dc.PYTHON_PACKAGES) >= 6
+    for name, version in dc.PYTHON_PACKAGES:
+        assert f"{name}=={version}" in df, name
+    assert "--only-binary=:all:" in df and "--no-deps" in df  # the listed set and nothing pip adds to it
+    assert df.index("apt-get install") < df.index("pip install") < df.index("USER 1000")
+    # No .pytest_cache or .ruff_cache in the workspace: a reviewer takes a cache for a new folder.
+    assert 'PYTEST_ADDOPTS="-p no:cacheprovider"' in df and "RUFF_NO_CACHE=true" in df
 
 
 def test_the_hooks_copy_leaves_out_generated_folders_too(tmp_path):

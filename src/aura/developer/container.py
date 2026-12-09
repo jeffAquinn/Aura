@@ -27,14 +27,32 @@ from aura.secrets import Secrets
 from aura.tools.vault import BUILD_OUTPUT
 from aura.tools.sandbox import DEFAULT_IMAGE, Sandbox, SandboxUnavailable, _daemon_down, container_limits, find_docker
 
-# "-nocache1": the image's own revision. Change it when DOCKERFILE changes, so the image is built again.
-IMAGE = f"aura-dev:codex-{CODEX_VERSION}-claude-{CLAUDE_VERSION}-nocache1"
+# "-tools1": the image's own revision. Change it when DOCKERFILE changes, so the image is built again.
+IMAGE = f"aura-dev:codex-{CODEX_VERSION}-claude-{CLAUDE_VERSION}-tools1"
+# The Python libraries every session has (the user's decision, 2026-12-09, after a plan's
+# `python -m pytest` check found neither name in the image). The whole set is listed, each at one
+# version, with what each needs: pip installs these wheels and resolves nothing itself. Resolved for
+# the image's Python 3.11 with `uv pip compile --python-version 3.11 --only-binary :all:`.
+PYTHON_PACKAGES = (
+    ("pytest", "9.2.0"), ("iniconfig", "2.3.1"), ("packaging", "26.4"), ("pluggy", "1.7.0"), ("pygments", "2.21.0"),
+    ("ruff", "0.17.6"),
+    ("pyyaml", "6.0.4"),
+    ("requests", "2.34.2"), ("certifi", "2026.11.20"), ("charset-normalizer", "3.5.3"), ("idna", "3.21"),
+    ("urllib3", "2.8.0"),
+    ("numpy", "2.4.6"),
+    ("pandas", "3.1.2"), ("python-dateutil", "4.0.0"), ("tzdata", "2026.6"),
+)
 DOCKERFILE = f"""\
 FROM node:22-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 \\
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 python-is-python3 \\
+    python3-pip make jq zip unzip sqlite3 \\
  && rm -rf /var/lib/apt/lists/*
 RUN npm install -g @openai/codex@{CODEX_VERSION} @anthropic-ai/claude-code@{CLAUDE_VERSION} \\
  && npm cache clean --force
+RUN pip install --no-cache-dir --break-system-packages --only-binary=:all: --no-deps \\
+    {" ".join(f"{name}=={version}" for name, version in PYTHON_PACKAGES)}
+# No .pytest_cache or .ruff_cache in the workspace: a reviewer reading /work takes a cache for a new folder.
+ENV PYTEST_ADDOPTS="-p no:cacheprovider" RUFF_NO_CACHE=true
 # No __pycache__ from any Python run in this image. `python3 -I` ignores PYTHONDONTWRITEBYTECODE, but site
 # still reads .pth files, so the switch lives there (fpb runs at The ONE, 2026-12-07).
 RUN python3 -c "import pathlib, site; d = pathlib.Path(site.getsitepackages()[0]); d.mkdir(parents=True, exist_ok=True); (d / 'aura-no-bytecode.pth').write_text('import sys; sys.dont_write_bytecode = True\\n')"
