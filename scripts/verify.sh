@@ -20,6 +20,15 @@ if (( count > baseline )); then
 fi
 echo "ruff: $count errors (baseline $baseline)"
 
+# The code packets Aura reviews from (F3; her ruling, 2026-12-09): every quote must be what the
+# repository held at the commit it names, and no packet may be behind the code it cites at HEAD. After a
+# commit that changes cited code, write the packets again (uv run python scripts/spec-packets.py).
+# Skipped where there is no Vault (another machine).
+if [[ -d "$HOME/Documents/Aura_Vault/Aura/docs/specs" ]]; then
+  echo "== code packets (docs/spec-packets.toml)"
+  uv run python scripts/spec-packets.py --check --strict
+fi
+
 echo "== swift test"
 (cd app && swift test)
 echo "verify: all checks passed"

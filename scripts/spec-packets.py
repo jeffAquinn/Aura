@@ -5,7 +5,9 @@
 
 A packet quotes committed code only: it is read with `git show <commit>:<path>`, never from the
 working tree. `--check` exits 1 when a quote differs from the repository at the commit it names, and
-only reports (exit 0) a packet that is behind HEAD.
+only reports a packet that is behind HEAD; with `--strict`, which `verify.sh` uses, being behind fails
+too. "Behind" compares with committed code, so a change still in the working tree doesn't fail it: the
+packet is written again after the commit, and the next verify checks that it was.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ def main() -> int:
     parser.add_argument("--specs", type=Path, default=VAULT / "Aura" / "docs" / "specs")
     parser.add_argument("--copy-to", type=Path, default=VAULT / "_scratch")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--strict", action="store_true", help="with --check: a packet behind HEAD fails too")
     args = parser.parse_args()
     head = git("rev-parse", "--short", "HEAD").strip()
     packets = spec_packets.load(git("show", f"{head}:docs/spec-packets.toml"))
@@ -50,8 +53,12 @@ def main() -> int:
                 print(f"WRONG {packet.file}: {problem}")
             failed = failed or bool(problems)
             behind = spec_packets.stale(packet, text, lambda path: git("show", f"{head}:{path}"))
-            print(f"{'ok' if not problems else 'WRONG'}: {packet.file}"
-                  + (f" (behind {head}: {', '.join(behind)})" if behind and not problems else ""))
+            if behind and not problems:
+                print(f"{'BEHIND' if args.strict else 'ok, but behind'} {head}: {packet.file} ({', '.join(behind)}). "
+                      "Write it again: uv run python scripts/spec-packets.py")
+                failed = failed or args.strict
+            else:
+                print(f"{'ok' if not problems else 'WRONG'}: {packet.file}")
             continue
         text = spec_packets.render(packet, lambda path: git("show", f"{head}:{path}"), head)
         for folder in (args.specs, args.copy_to):
