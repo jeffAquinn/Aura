@@ -584,8 +584,9 @@ public final class AuraClient: AuraTransport {
     }
 
     public func holdHOLChanges(_ id: String) async throws -> HOLMessageResult {
-        try Self.decoder.decode(HOLMessageResult.self, from: await send(request(
-            "/v1/hol/terminals/\(id)/decide", body: ["hold": true])))
+        var r = request("/v1/hol/terminals/\(id)/decide", body: ["hold": true])
+        r.timeoutInterval = 14_400  // the Hold starts Create's next turn: the same wait as a message (CLIENT_WAIT)
+        return try Self.decoder.decode(HOLMessageResult.self, from: await send(r))
     }
 
     public func sendBackHOLChanges(_ id: String) async throws -> HOLMessageResult {

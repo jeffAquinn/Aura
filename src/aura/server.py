@@ -2847,7 +2847,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             if is_neo(request.headers):  # The ONE: his rules, his name
                 result = hol_agent.decide_for_neo(terminal_id, body.allowed or [], body.hold, body.override)
             else:
-                result = (hol_agent.hold(terminal_id) if body.hold
+                # The user's Hold also starts Create's next turn, so the reply comes when the work stops.
+                result = (hol_agent.hold_and_continue(terminal_id) if body.hold
                           else hol_agent.decide(terminal_id, body.allowed or [], body.override))
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except ShipRefused as e:

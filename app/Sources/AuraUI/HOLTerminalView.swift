@@ -1604,7 +1604,7 @@ public struct HOLTerminalView: View {
                         Task { await store.holdChanges() }  // the same files stay listed: keep the toggles
                     }
                     .disabled(store.busy)
-                    .help("Keep Create's files in the workspace so the next turn builds on them, and make them yours to decide: Create can't allow files you held. Nothing is written to Aura_Vault.")
+                    .help("Keep Create's files in the workspace, make them yours to decide, and start Create's next turn on them: Create can't allow files you held. Nothing is written to Aura_Vault.")
                 }
             }
             shipRefusalBox(.live)

@@ -1318,6 +1318,128 @@ def test_held_files_cannot_be_decided_while_neo_works_on_them(settings):
     agent.stop("terminal")
 
 
+def _two_plan_tickets(settings, statuses, reports):
+    """Two tickets open at once, as a plan's approval opens them; the first has passed and its file waits."""
+    agent, developer = _reviewing(settings, statuses, reports)
+    session = agent.sessions["terminal"]
+    ledger = session.ledger
+    ledger.advance("explore", "outcome confirmed", "Trinity")
+    ledger.advance("plan", "files named", "Neo")
+    first = ledger.open_ticket("answer.txt says hello", "python3 -m unittest tests.a", ["Aura/answer.txt"])
+    second = ledger.open_ticket("notes.txt says more", "python3 -m unittest tests.b", ["Aura/notes.txt"])
+    ledger.advance("tickets", "user said go", "User")
+    agent.send("terminal", "Start.")
+    assert (first.stage, second.stage) == ("passed", "check_first") and session.pending and not session.held
+    run = developer.container.run
+
+    def neo_second(engine, workspace, *args, **kwargs):
+        from aura.developer.engines import ClaudeCodeReviewer
+
+        if isinstance(engine, ClaudeCodeReviewer):
+            return run(engine, workspace, *args, **kwargs)
+        developer.container.turns = getattr(developer.container, "turns", 0) + 1
+        (workspace / "Aura" / "notes.txt").write_text("more")
+        return RunOutcome(exit_code=0, ok=True, result="second done")
+
+    developer.container.run = neo_second
+    return agent, developer, session, first, second
+
+
+def test_the_users_hold_starts_creates_next_turn_on_the_ticket_that_stacks(settings):
+    """The user's decision, 2026-12-09, after two live runs at Low belief: "Hold for Create's next
+    turn" held the files and then nothing started until he wrote to Neo, once per ticket."""
+    agent, developer, session, first, second = _two_plan_tickets(
+        settings, ["failed", "passed", "failed", "passed", "passed"], [PASS] * 6)  # the last: the first ticket's check again
+
+    result = agent.hold_and_continue("terminal")
+
+    assert developer.container.turns == 1  # Create's turn ran, started by the Hold
+    assert (first.stage, second.stage) == ("passed", "passed")
+    assert any("held for the next turn" in line for line in result["output"])
+    assert any("Aura continues" in line and second.id in line and "you held" in line for line in result["output"])
+    assert sorted(change.path for change in session.pending) == ["Aura/answer.txt", "Aura/notes.txt"]
+    assert session.user_files  # the files are still the user's to decide: nothing shipped, Neo can't allow them
+    rows = [json.loads(line) for line in settings.audit_log.read_text().splitlines()]
+    started = [row for row in rows if row["event"] == "hol_agent_continued"]
+    assert started and started[-1]["reason"] == "user_hold" and started[-1]["ticket"] == second.id
+    assert not any(who == "User" and "pressed Hold" in text for who, text in session.transcript)  # never in his name
+    agent.stop("terminal")
+
+
+def test_a_hold_on_a_reviewers_block_starts_nothing(settings):
+    """A BLOCK is the user's to read: Return to Create is the button that sends it back."""
+    block = "VERDICT: BLOCK\nanswer.txt:1 doesn't match the spec."
+    agent, developer = _reviewing(settings, ["failed", "passed"], [PASS, block, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.stage == "review"
+    calls = developer.container.calls
+
+    result = agent.hold_and_continue("terminal")
+
+    assert developer.container.calls == calls and session.held and ticket.stage == "review"
+    assert not any("Aura continues" in line for line in result["output"])
+    agent.stop("terminal")
+
+
+def test_a_hold_stands_when_the_next_turn_cannot_start(settings, monkeypatch):
+    agent, _developer, session, _first, second = _two_plan_tickets(
+        settings, ["failed", "passed", "failed", "passed", "passed"], [PASS] * 6)  # the last: the first ticket's check again
+
+    def refuse(*_args, **_kwargs):
+        raise HolAgentError("Claude Code or Codex is busy with another Aura job; wait for it to finish.")
+
+    monkeypatch.setattr(agent, "send", refuse)
+    result = agent.hold_and_continue("terminal")
+
+    assert session.held and second.stage == "check_first"
+    assert any("didn't finish" in line and "busy" in line for line in result["output"])
+    assert [change["path"] for change in result["changes"]] == ["Aura/answer.txt"]
+    rows = [json.loads(line) for line in settings.audit_log.read_text().splitlines()]
+    assert [row["event"] for row in rows if row["event"].startswith("hol_agent_contin")] == ["hol_agent_continue_failed"]
+    agent.stop("terminal")
+
+
+def test_a_hold_whose_turn_fails_midway_reports_the_files_as_they_are_now(settings, monkeypatch):
+    """Code review, 2026-12-09: the turn may have changed the files before it failed."""
+    agent, _developer, session, _first, _second = _two_plan_tickets(
+        settings, ["failed", "passed", "failed", "passed", "passed"], [PASS] * 6)
+
+    def fail_after_changing_the_list(*_args, **_kwargs):
+        session.pending = []  # what the turn's own cleanup does when the workspace changed under the hold
+        raise RuntimeError("engine died")
+
+    monkeypatch.setattr(agent, "send", fail_after_changing_the_list)
+    result = agent.hold_and_continue("terminal")
+
+    assert any("didn't finish" in line and "RuntimeError" in line for line in result["output"])
+    assert result["changes"] == []  # the list as it is now, not as it was before the turn
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("case", ["blocker", "same failure twice"])
+def test_a_hold_starts_nothing_where_the_next_words_are_the_users(settings, case):
+    """Code review, 2026-12-09: after Neo's blocker report, or the same failure twice, the server
+    stopped for the user's words. Hold is then how he gets to write them, so it starts no turn."""
+    from types import SimpleNamespace
+
+    head = SimpleNamespace(id="T-2", stage="implement")
+    fail = SimpleNamespace(ticket="T-2", kind="check", stage="verify", status="failed", output="E assert 1 == 2 in 0.03s")
+    again = SimpleNamespace(ticket="T-2", kind="check", stage="verify", status="failed", output="E assert 1 == 2 in 0.07s")
+    other = SimpleNamespace(ticket="T-2", kind="check", stage="verify", status="failed", output="E assert 5 == 6")
+    session = SimpleNamespace(ledger=SimpleNamespace(evidence=[fail, again]))
+    if case == "blocker":
+        assert HolAgent._hold_starts(SimpleNamespace(ledger=SimpleNamespace(evidence=[fail])), head, "pytest is missing") == ""
+    else:
+        assert HolAgent._hold_starts(session, head, "") == ""
+    # and where it does start: one failure, or a different one, or the next ticket of the stack
+    assert "go on with T-2" in HolAgent._hold_starts(SimpleNamespace(ledger=SimpleNamespace(evidence=[fail])), head, "")
+    assert "go on with T-2" in HolAgent._hold_starts(SimpleNamespace(ledger=SimpleNamespace(evidence=[fail, other])), head, "")
+    assert "T-3 is next" in HolAgent._hold_starts(session, SimpleNamespace(id="T-3", stage="check_first"), "")
+    assert HolAgent._hold_starts(session, SimpleNamespace(id="T-2", stage="review"), "") == ""
+
+
 def test_hold_is_not_offered_in_check_first(settings):
     """Review finding: held edits must never reach a before-change check."""
     agent, _developer = _reviewing(settings, ["interrupted", "interrupted"], [])

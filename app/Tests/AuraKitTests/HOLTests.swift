@@ -100,8 +100,11 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         return HOLMessageResult(output: ["T-1 goes back to Implement on Agent Jones's BLOCK."], changes: nextChanges, neo: nextNeo)
     }
     var refuseHold = false
+    var loseHoldReply = false
     func holdHOLChanges(_ id: String) async throws -> HOLMessageResult {
-        if refuseHold { throw AuraClientError.badResponse }
+        // The server refuses a Hold with a 409 and its reason; a lost reply is any other error.
+        if refuseHold { throw AuraClientError.http(status: 409, message: "These files are already held for the next turn.") }
+        if loseHoldReply { holds.append(id); throw AuraClientError.badResponse }
         holds.append(id)
         return HOLMessageResult(output: ["Held 1 file for Neo's next turn."], changes: nextChanges, neo: nextNeo)
     }
@@ -467,6 +470,25 @@ struct HOLStoreTests {
         await store.sendMessage("change a")
         await store.holdChanges()
         #expect(store.lastError != nil && !store.holdAvailable && store.hasUndecidedChanges)
+    }
+
+    /// The Hold now starts Create's turn, so its reply can be lost on the way (the Mac sleeps). The
+    /// server recorded the Hold before the turn: the files are held, and Hold is not withdrawn.
+    @Test func aHoldWhoseReplyIsLostLeavesTheFilesHeld() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.nextChanges = [HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0)]
+        var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                          budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        state.holdAllowed = true
+        transport.nextNeo = state
+        transport.loseHoldReply = true
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("change a")
+        await store.holdChanges()
+        #expect(store.lastError != nil && store.changesHeld && !store.hasUndecidedChanges)
+        #expect(store.neo?.holdAllowed == true)  // not a refusal: the server's own state says what applies next
     }
 
     /// First live run at The ONE (2026-12-07): Hold was the only way to send a reviewer's BLOCK back,

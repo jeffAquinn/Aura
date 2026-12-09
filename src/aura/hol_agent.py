@@ -469,10 +469,10 @@ class HolAgent:
             key, why, halt = move
             if not halt and turns >= budget:
                 halt = (f"Aura stopped after {budget} automatic turn{'s' if budget != 1 else ''}, and the work isn't "
-                        f"done ({why}). It's your turn: send a message to go on.")
+                        f"done ({why}). It's your turn: send a message, or press Hold when files wait, to go on.")
             if not halt and time.monotonic() - began > seconds:
                 halt = (f"Aura stopped starting turns after {int(seconds // 60)} minutes ({why}). It's your turn: send "
-                        "a message to go on.")
+                        "a message, or press Hold when files wait, to go on.")
             if not halt and session.pending and not session.held and (problem := self._hold_problem(session)):
                 halt = f"Aura didn't start the next turn: {problem}"
             if halt:
@@ -582,7 +582,7 @@ class HolAgent:
                             "try by itself would likely fail too. It's your turn: say what to change, or Deny the files.")
                 elif session.belief == "low":  # Aura's ruling, 2026-12-08: at Low the retry is the user's
                     halt = (f"An earlier ticket's check failed after {head.id}'s change, and at Low belief the retry "
-                            "is yours to start. It's your turn: send a message to let Neo fix it, or Deny the files.")
+                            "is yours to start. It's your turn: press Hold to let Neo fix it, or Deny the files.")
                 return "verify_failed", f"{head.id}: an earlier ticket's check failed after the change.", halt
             return "verify_failed", f"{head.id}: its check failed after the change.", halt
         if head.stage == "check_first" and last.ticket != head.id and session.pending and session.held:
@@ -660,7 +660,8 @@ class HolAgent:
                 session.turn_edits = None  # Neo didn't run: the card has no "This turn" to describe
                 self.log.record(session.root.name, session.created, "neo_turn_skipped", message=message,
                                 reason=opened[-1])
-                return {"output": opened, "changes": []}
+                # Held files of earlier tickets still wait for the user: the card must keep them (code review).
+                return {"output": opened, "changes": [self._change(change, session) for change in session.pending]}
             session.stop.clear()
             status: list[str] = []
             spoken: list[str] = []
@@ -1029,6 +1030,63 @@ class HolAgent:
             raise HolAgentError(problem)
         session.user_files = True  # theirs until decided, whoever holds them next (Neo, or the server's loop)
         return self._hold(session)
+
+    def hold_and_continue(self, terminal_id: str) -> dict:
+        """The user's "Hold for Create's next turn" (his decision, 2026-12-09): the Hold, then the turn
+        it is named for, when the next move is plainly Create's. In two live runs at Low belief the
+        Hold held the files and nothing started until the user wrote to Neo, once per ticket of a plan.
+
+        It is the user's press that starts the turn, so it is also his retry at Low belief, where the
+        server starts none itself. The files stay his to decide and nothing reaches the Vault. Where
+        the server had stopped for his words, the Hold starts nothing and he writes to Neo: a
+        reviewer's BLOCK (Return to Create is the button for that), Neo's blocker report, the same
+        failure twice. If the turn can't start or doesn't finish, the Hold stands and the reason is said."""
+        session = self._session(terminal_id)
+        blocker = session.blocker  # read before anything else: only a turn clears it
+        result = self.hold(terminal_id)
+        head = self._active_ticket(session)
+        why = self._hold_starts(session, head, blocker)
+        if not why:
+            return result
+        line = self._say(session, f"Aura continues: {why}")
+        note = ("This is not a new message from the user. The user pressed Hold: the files in the workspace stay "
+                "there, undecided, and are his to allow or deny. Nothing reached the Vault. "
+                + (f"Start {head.id}: its Check first result is above, and the files of the tickets before it are "
+                   "still in the workspace." if head.stage == "check_first" else
+                   f"Go on with {head.id}: the record above says why it is back in Implement. Fix that cause within "
+                   "the ticket's scope, and stop when the check should pass.")
+                + " If you can't go on, report the blocker as your instructions describe.")
+        try:
+            turn = self.send(terminal_id, note, automatic=True)
+        except Exception as error:  # noqa: BLE001 - the Hold already stands: say what happened to its turn
+            # The turn may have run and changed the files before it failed: the list is read again.
+            self.audit.record("hol_agent_continue_failed", terminal=terminal_id, reason="user_hold", ticket=head.id,
+                              error=type(error).__name__)
+            said = str(error) if isinstance(error, HolAgentError) else f"the server failed ({type(error).__name__})"
+            stopped = self._say(session, f"Aura's turn after your Hold didn't finish: {self.masker.mask(said)}")
+            return {"output": [*result["output"], line, stopped],
+                    "changes": [self._change(change, session) for change in session.pending]}
+        self.audit.record("hol_agent_continued", terminal=terminal_id, reason="user_hold", turn=1, ticket=head.id)
+        return {**turn, "output": [*result["output"], line, *turn["output"]]}
+
+    @staticmethod
+    def _hold_starts(session: AgentSession, head: Ticket | None, blocker: str) -> str:
+        """Why the user's Hold starts Create's turn, or "" when the next words are the user's."""
+        if head is None or blocker or session.ledger is None:
+            return ""
+        if head.stage == "check_first":
+            return f"you held the files, and {head.id} is next."
+        if head.stage != "implement":
+            return ""  # Review: a BLOCK is his to read; Return to Create sends it back
+        failed = [item for item in session.ledger.evidence if item.ticket == head.id and item.kind == "check"
+                  and item.stage == "verify" and item.status in ("failed", "unrunnable")]
+
+        def reason(item) -> str:
+            return " ".join(TIMINGS.sub("", item.output).split())
+
+        if len(failed) >= 2 and reason(failed[-1]) == reason(failed[-2]):
+            return ""  # the same failure twice: another try by itself would likely fail too
+        return f"you held the files so Create can go on with {head.id}."
 
     def _return_problem(self, session: AgentSession) -> str | None:
         """Why "Return to Neo" can't apply now, or None: it is for a ticket a reviewer blocked."""

@@ -66,7 +66,7 @@ When a reviewer blocks a ticket, the review card offers two actions, and the aud
 The app says "Create" and the server says "Neo" for the same lead: the button is Return to Create, and its route (`/return`), method (`return_to_neo`) and audit rows (`hol_agent_returned_to_neo`, `action: "return"`) use Neo. Search the audit log for "neo".
 
 - **Return to Create** sends the ticket back to Implement with its files and starts Neo's turn. It takes nothing over: once the fix is verified and reviewed afresh, Neo may allow it at his belief level. Only the user can press it.
-- **Hold for Create's next turn** is the user's takeover. The files stay in the workspace and become the user's to decide, and a later Return to Create doesn't change that.
+- **Hold for Create's next turn** is the user's takeover, and it starts that turn. The files stay in the workspace and become the user's to decide, and a later Return to Create doesn't change that. When the open ticket is in Check first (it stacks on the held files) or back in Implement, the server then starts Create's turn with a note of its own. It starts nothing on a reviewer's BLOCK, after Neo's blocker report, or after the same failure twice: there the next words are the user's.
 
 **Notes.** Each turn is a new run of the engine, so Neo keeps a notes file at `/aura-notes/notes.md`. It lives in the session's run folder, outside the workspace: it is never collected as a change and never reaches Aura_Vault. Its newest 4,000 characters are in his next prompt, masked and labelled as data. It is removed with the session.
 

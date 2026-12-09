@@ -1647,8 +1647,9 @@ public final class HOLStore {
         neo?.holdAllowed == true && hasUndecidedChanges && terminal != nil
     }
 
-    /// H7: keeps Neo's files in the workspace for the next turn. Nothing reaches the Vault and no
-    /// file is allowed or denied; the server records the Hold in the workflow.
+    /// H7: keeps Neo's files in the workspace for the next turn, and starts that turn when the next
+    /// move is Create's (the user's decision, 2026-12-09), so it returns when that work stops. Nothing
+    /// reaches the Vault and no file is allowed or denied; the server records the Hold in the workflow.
     public func holdChanges() async {
         guard holdAvailable, let transport = transport(), let terminal else { return }
         busy = true
@@ -1658,14 +1659,21 @@ public final class HOLStore {
             publishNeo(result.neo ?? neo)
             appendOutput(result.output, mirrorToChat: true)
             pendingChanges = result.changes
-            changesHeld = true
+            // After a turn the files are a new set, undecided again: the server says whether they are held.
+            changesHeld = result.neo?.held ?? true
             shipRefusal = nil
             lastError = nil
         } catch {
-            lastError = FriendlyMessage.describe(error)
-            var state = neo  // the server refused: stop offering a Hold it won't accept
-            state?.holdAllowed = false
-            publishNeo(state)
+            lastError = FriendlyMessage.holTurn(error)
+            if case AuraClientError.http(let status, _) = error, status == 409 {
+                var state = neo  // the server refused: stop offering a Hold it won't accept
+                state?.holdAllowed = false
+                publishNeo(state)
+            } else {
+                // The reply was lost (the Mac slept, the connection dropped) while Create's turn ran. The
+                // server records the Hold before it starts that turn, so the files are held, not undecided.
+                changesHeld = true
+            }
         }
     }
 
