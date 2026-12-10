@@ -8,6 +8,7 @@ Card. The source checkout is read-only: Aura never writes its files, Git state, 
 from __future__ import annotations
 
 import difflib
+import json
 import os
 import re
 import shutil
@@ -26,7 +27,7 @@ from typing import Any
 from aura.audit import AuditLog
 from aura.agents import AgentError, AgentRegistry, load_manifest as load_agent_manifest
 from aura.config import Settings
-from aura.governor import AuditReport, Finding
+from aura.governor import AuditReport, Finding, field_notes
 from aura.governor.provenance import check_package, resolve
 from aura.governor.mechanics import compare as compare_mechanics
 from aura.governor.scan import FileUse, scan_skill
@@ -43,6 +44,11 @@ PROTECTED = [
 
 class WorkshopError(RuntimeError):
     pass
+
+
+class NoteWaiting(WorkshopError):
+    """A field note that can't be put on a card yet, and can later: another card for its port is
+    open, or an approved change to that port hasn't been applied."""
 
 
 class AuditCancelled(WorkshopError):
@@ -62,7 +68,7 @@ SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 class Task:
     id: str
     skill: str
-    kind: str = "skill"  # skill | skill_edit | agent; retained as `skill` for older clients' labels
+    kind: str = "skill"  # skill | skill_edit | agent | field_note; `skill` kept for older clients' labels
     stage: str = "staging"  # staging -> auditing -> awaiting -> deployed | rejected | failed
     message: str = ""
     created: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
@@ -79,6 +85,7 @@ class Task:
     phase: str = "Waiting to start"
     error: str = ""
     cancel_requested: threading.Event = field(default_factory=threading.Event, repr=False)
+    note: field_notes.Change | None = None  # kind "field_note": the port's exact text before and after
 
     def public(self) -> dict[str, Any]:
         r = self.report
@@ -192,6 +199,129 @@ class Workshop:
         else:
             threading.Thread(target=self._run, args=(task,), daemon=True).start()
         return task
+
+    # ── field notes in the Claude Code skill ports (F7; governor/field_notes.py) ────────────
+
+    _notes_lock = threading.Lock()  # one pass over the proposals at a time (two polls can overlap)
+
+    def propose_field_note(self, port: str, add: str = "", remove: list[int] | None = None,
+                           source: Path | None = None) -> Task:
+        """Audit one change to a port's Field notes and put it on an Audit Card. The server reads
+        the port from the checkout itself, so what is audited and shown is the file as it is, not
+        what a caller says it is. Nothing is written in the repository, now or on approval."""
+        try:
+            path = field_notes.port_file(self.settings.project_dir, port)
+            if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+                raise WorkshopError(f"there is no Claude Code skill port called '{port[:40]}'")
+            before = field_notes.read_port(path)
+            item = field_notes.change(port, before, add, remove)
+        except field_notes.FieldNoteError as error:
+            raise WorkshopError(str(error)) from error
+        except (OSError, UnicodeError) as error:
+            raise WorkshopError(f"the port '{port[:40]}' can't be read") from error
+        if any(t.kind == "field_note" and t.skill == port and t.stage == "awaiting" for t in self.tasks.values()):
+            raise NoteWaiting(f"a field note for '{port}' is already waiting on its card")
+        # The section a change starts from must be the approved one (code review, 2026-12-09): a
+        # hand-typed entry already in the file would otherwise ride into the approved section
+        # unjudged, and a second approval before the first is applied would silently replace it.
+        problem = field_notes.port_problem(port, before, field_notes.evidence(self.audit))
+        if problem:
+            raise (NoteWaiting if field_notes.WAITING_APPLY in problem else WorkshopError)(problem)
+        findings = field_notes.audit(item)
+        passed = not field_notes.blocked(findings)
+        report = AuditReport(skill=port, purpose="A field note for this Claude Code skill port", findings=findings,
+                             tests=[{"name": "field-note audit", "status": "passed" if passed else "failed"}])
+        task = Task(id=uuid.uuid4().hex[:8], skill=port, kind="field_note", stage="awaiting", report=report,
+                    digest=item.digest, note=item, source=source, progress=100, phase="Audit complete",
+                    message="Blocked: see the findings." if report.blocked else "Ready for your review.")
+        self.tasks[task.id] = task
+        self.audit.record(field_notes.AUDITED, port=port, task=task.id, digest=item.digest, blocked=report.blocked)
+        return task
+
+    def collect_field_notes(self) -> list[Task]:
+        """Proposals left by `scripts/field-notes.py propose` in the data folder: each becomes a card,
+        waits its turn, or is dropped with the reason audited. A proposal names a port and words;
+        the bytes are read here. Its file stays until its card is decided, so a server restart shows
+        the card again; one that must wait (another card for that port, or an approved change not
+        yet applied) stays queued. An approved note's card closes once its change is in the file."""
+        folder = self.settings.data_dir / "field-notes" / "proposals"
+        made = []
+        with self._notes_lock:
+            for task in list(self.tasks.values()):
+                if task.kind == "field_note" and task.stage == "approved" and task.note is not None:
+                    try:
+                        now = field_notes.read_port(field_notes.port_file(self.settings.project_dir, task.note.port))
+                    except (OSError, UnicodeError):
+                        continue
+                    if field_notes.section_hash(now) == field_notes.section_hash(task.note.after):
+                        task.stage, task.message = "deployed", "Approved and applied."
+            carded = {t.source for t in self.tasks.values() if t.kind == "field_note" and t.source is not None}
+            for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+                if path in carded:
+                    continue
+                keep = False
+                try:
+                    if path.is_symlink() or path.stat().st_size > 4_000:
+                        raise ValueError("not a proposal")
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    remove = raw.get("remove") or [] if isinstance(raw, dict) else None
+                    if not isinstance(raw, dict) or not isinstance(raw.get("port"), str) or not isinstance(
+                            raw.get("add", ""), str) or not (isinstance(remove, list) and all(type(n) is int for n in remove)):
+                        raise ValueError("not a proposal")
+                    made.append(self.propose_field_note(raw["port"], raw.get("add", ""), remove, source=path))
+                    keep = True
+                except NoteWaiting:
+                    keep = True  # its turn comes: after the open card, or after `apply`
+                except Exception as error:  # noqa: BLE001 — one bad file must never stop the task list
+                    self.audit.record("skill_note_refused", file=path.name[:80], reason=str(error)[:300])
+                finally:
+                    if not keep:
+                        path.unlink(missing_ok=True)
+        return made
+
+    def _decide_field_note(self, task: Task, approve: bool) -> Task:
+        """One decision per card: two requests at once (an Approve and a Deny) can't both record one."""
+        with self._notes_lock:
+            if task.stage != "awaiting":
+                raise WorkshopError(f"this task is {task.stage}, not awaiting a decision")
+            return self._decide_field_note_locked(task, approve)
+
+    def _decide_field_note_locked(self, task: Task, approve: bool) -> Task:
+        assert task.note is not None and task.report is not None
+        item = task.note
+        if not approve:
+            task.stage, task.message = "rejected", "Denied. Nothing was written."
+            self.audit.record(field_notes.DENIED, port=item.port, task=task.id, digest=item.digest)
+            self._drop_proposal(task)
+            return task
+        if task.report.blocked:
+            raise WorkshopError("a blocked field note can't be approved")
+        try:  # the approval covers these exact bytes: a port that changed since the audit isn't the one shown
+            now = field_notes.read_port(field_notes.port_file(self.settings.project_dir, item.port))
+        except (OSError, UnicodeError):
+            now = None
+        if now != item.before:
+            task.stage, task.message = "failed", "The port changed after the audit. Propose the note again."
+            self.audit.record("skill_note_refused", file=item.port, reason="the port changed after the audit")
+            self._drop_proposal(task)
+            raise WorkshopError(task.message)
+        self.audit.record(field_notes.APPROVED, port=item.port, task=task.id, digest=item.digest,
+                          section=field_notes.section_hash(item.after),
+                          section_before=field_notes.section_hash(item.before),
+                          add=item.add, remove=list(item.remove), dated=item.dated)
+        self._drop_proposal(task)
+        # Its own stage, not "deployed": nothing was installed, and the card stays in view with the
+        # command to run until the change is in the file (collect_field_notes closes it then).
+        task.stage = "approved"
+        task.message = (f"Approved. Aura wrote nothing: run `uv run python scripts/field-notes.py apply {item.port}` "
+                        "in the repository to write it.")
+        return task
+
+    def _drop_proposal(self, task: Task) -> None:
+        folder = self.settings.data_dir / "field-notes" / "proposals"
+        if task.source is not None and task.source.parent == folder:
+            task.source.unlink(missing_ok=True)
+        task.source = None
 
     def reconcile_changed_skills(self) -> None:
         """Move externally edited live skills into the governed audit queue.
@@ -612,6 +742,8 @@ class Workshop:
             raise WorkshopError("no such task")
         if task.stage != "awaiting":
             raise WorkshopError(f"this task is {task.stage}, not awaiting a decision")
+        if task.kind == "field_note":
+            return self._decide_field_note(task, approve)
         if not approve:
             self._cleanup(task)
             task.stage, task.message = "rejected", "Rejected. Nothing was installed."
@@ -801,6 +933,10 @@ class Workshop:
 
     def diff(self, task_id: str) -> list[dict[str, Any]]:
         task = self.tasks.get(task_id)
+        if task is not None and task.note is not None:
+            rel = f".claude/skills/{task.note.port}/SKILL.md"
+            return [{"file": rel, "status": "modified",
+                     "rows": self._rows(task.note.before.splitlines(), task.note.after.splitlines())}]
         if task is None or task.worktree is None or not task.worktree.exists():
             return []
         root = "agents" if task.kind == "agent" else "skills"
@@ -822,6 +958,11 @@ class Workshop:
         a, b = lines(old), lines(new)
         if a is None or b is None:
             return {"file": rel, "status": "binary", "rows": []}
+        status = "added" if not old.exists() else "removed" if not new.exists() else "modified"
+        return {"file": rel, "status": status, "rows": Workshop._rows(a, b)}
+
+    @staticmethod
+    def _rows(a: list[str], b: list[str]) -> list[dict[str, Any]]:
         rows = []
         for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
             if op == "equal":
@@ -835,5 +976,4 @@ class Workshop:
                 for k in range(max(len(left), len(right))):
                     rows.append({"left": left[k] if k < len(left) else None,
                                  "right": right[k] if k < len(right) else None, "kind": "changed"})  # fmt: skip
-        status = "added" if not old.exists() else "removed" if not new.exists() else "modified"
-        return {"file": rel, "status": status, "rows": rows}
+        return rows

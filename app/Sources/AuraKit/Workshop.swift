@@ -390,7 +390,8 @@ public final class WorkshopStore {
     /// The Audits list is an action queue, not history. Completed decisions are in the audit log;
     /// only work that is running, needs a decision, or needs a failure diagnosis stays visible.
     public var visibleTasks: [TaskInfo] {
-        tasks.filter { !$0.isDiscarded && ($0.isRunning || $0.awaitsDecision || $0.stage == "failed") }
+        // "approved": a field note the user approved, whose command to apply it is still to be run (F7)
+        tasks.filter { !$0.isDiscarded && ($0.isRunning || $0.awaitsDecision || $0.stage == "failed" || $0.stage == "approved") }
     }
     /// Called after anything that can change alerts (so the menu bar updates at once).
     @ObservationIgnored public var onAlertsChanged: () -> Void = {}
@@ -607,6 +608,8 @@ public final class WorkshopStore {
             let decided = try await t.decide(id, approve: approve)
             await refresh()
             if approve && decided.stage == "deployed" { onDeployed() }
+            // An approved field note stays open: its card now says which command writes it (F7).
+            if decided.stage == "approved" { selected = decided; return }
             // A completed deployment/rejection is deliberately removed from the action queue.
             selectedTaskID = nil
             selected = nil
@@ -675,6 +678,28 @@ public final class WorkshopStore {
                 if !self.isBusy { break }
             }
             self?.polling = nil
+        }
+    }
+}
+
+/// What the Audit Card says for each kind of task. A field note (F7) is approved, never deployed:
+/// Aura's server writes nothing in the repository, and the card must not suggest it does.
+public enum WorkshopWording {
+    public static func approve(kind: String?) -> String {
+        kind == "field_note" ? "Approve Note" : "Approve & Deploy"
+    }
+
+    public static func waiting(kind: String?) -> String {
+        kind == "field_note"
+            ? "Approving records your decision only. Aura writes nothing in the repository; scripts/field-notes.py apply does."
+            : "Nothing is installed until you approve."
+    }
+
+    public static func blocked(kind: String?) -> String {
+        switch kind {
+        case "agent": "This agent candidate is blocked and can't be recognized."
+        case "field_note": "This field note is blocked and can't be approved."
+        default: "This skill is blocked and can't be deployed."
         }
     }
 }

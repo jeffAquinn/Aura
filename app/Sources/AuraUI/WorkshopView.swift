@@ -110,7 +110,8 @@ struct WorkshopSidebar: View {
                 ForEach(store.visibleTasks) { task in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(task.kind == "skill_edit" ? "Edited: \(task.skill)" : task.skill)
+                            Text(task.kind == "skill_edit" ? "Edited: \(task.skill)"
+                                 : task.kind == "field_note" ? "Field note: \(task.skill)" : task.skill)
                                 .font(.body.weight(.medium))
                             Text(task.isRunning ? (task.phase ?? task.message) : stageLabel(task))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -232,6 +233,7 @@ struct WorkshopSidebar: View {
         case "auditing": "Running the Governor's checks…"
         case "awaiting": task.report?.blocked == true ? "Blocked" : "Awaiting your decision"
         case "deployed": "Deployed"
+        case "approved": "Approved: run the command on its card"
         case "rejected": "Rejected"
         default: "Couldn't finish"
         }
@@ -379,7 +381,8 @@ struct AuditCardView: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
-            Image(systemName: task.kind == "agent" ? "person.crop.circle.badge.checkmark" : "puzzlepiece.extension.fill")
+            Image(systemName: task.kind == "agent" ? "person.crop.circle.badge.checkmark"
+                  : task.kind == "field_note" ? "note.text.badge.plus" : "puzzlepiece.extension.fill")
                 .font(.title2).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(task.skill) \(task.report?.version ?? "")").font(.title3.weight(.semibold))
@@ -421,13 +424,12 @@ struct AuditCardView: View {
     private var decisionBar: some View {
         HStack {
             if task.report?.blocked == true {
-                Label(task.kind == "agent" ? "This agent candidate is blocked and can't be recognized."
-                      : "This skill is blocked and can't be deployed.", systemImage: "nosign").foregroundStyle(.red)
+                Label(WorkshopWording.blocked(kind: task.kind), systemImage: "nosign").foregroundStyle(.red)
             } else {
-                Text("Nothing is installed until you approve.").font(.callout).foregroundStyle(.secondary)
+                Text(WorkshopWording.waiting(kind: task.kind)).font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Approve & Deploy") { onDecide(true) }
+            Button(WorkshopWording.approve(kind: task.kind)) { onDecide(true) }
                 .disabled(task.report?.blocked != false)
             Button("Reject", role: .destructive) { onDecide(false) }
                 .keyboardShortcut(.defaultAction)  // Return rejects: deploying takes a deliberate click

@@ -63,6 +63,16 @@ final class FakeWorkshop: AuraTransport, @unchecked Sendable {
 
 @MainActor
 struct WorkshopStoreTests {
+    /// F7: a field note is approved, never deployed, and the card says Aura writes nothing in the repository.
+    @Test func theAuditCardWordsAFieldNoteAsAnApprovalNotADeploy() {
+        #expect(WorkshopWording.approve(kind: "field_note") == "Approve Note")
+        #expect(WorkshopWording.approve(kind: "skill") == "Approve & Deploy" && WorkshopWording.approve(kind: nil) == "Approve & Deploy")
+        #expect(WorkshopWording.waiting(kind: "field_note").contains("writes nothing in the repository"))
+        #expect(WorkshopWording.waiting(kind: "agent") == "Nothing is installed until you approve.")
+        #expect(WorkshopWording.blocked(kind: "field_note").contains("can't be approved"))
+        #expect(WorkshopWording.blocked(kind: "agent").contains("agent candidate") && WorkshopWording.blocked(kind: nil).contains("skill"))
+    }
+
     @Test func creatingAnImportUsesTheQuarantineEndpointShape() async {
         let fake = FakeWorkshop()
         let store = WorkshopStore { fake }

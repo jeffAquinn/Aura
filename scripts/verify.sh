@@ -21,6 +21,12 @@ if [[ -d "$HOME/Documents/Aura_Vault/Aura/docs/specs" ]]; then
   uv run python scripts/source-mirror.py --check
 fi
 
+# Field notes in the Claude Code skill ports (F7; Aura's ruling, 2026-12-09): each port's section must
+# be the one last approved on an Audit Card. Not skipped anywhere: a port with notes and no audit log to
+# show their approval fails.
+echo "== field notes (.claude/skills)"
+uv run python scripts/field-notes.py --check
+
 echo "== pytest (non-live)"
 uv run pytest -q tests -m "not live" --basetemp "$base" -p no:cacheprovider
 

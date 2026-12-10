@@ -3457,6 +3457,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     @app.get("/v1/tasks")
     def tasks() -> list[dict]:
+        workshop.collect_field_notes()  # proposals left by scripts/field-notes.py become cards here (F7)
         return [t.public() for t in sorted(workshop.tasks.values(), key=lambda t: t.created, reverse=True)]
 
     @app.get("/v1/tasks/{task_id}")
