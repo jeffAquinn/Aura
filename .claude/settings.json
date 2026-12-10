@@ -1,0 +1,6 @@
+{
+  "enabledPlugins": {
+    "superpowers@anthropic-plugin-directory": false,
+    "code-review-anthropics@anthropic-plugin-directory": false
+  }
+}

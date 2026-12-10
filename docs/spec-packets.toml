@@ -50,12 +50,12 @@ about = "The session's skills, published whole."
 [docker-sandboxes-s2-part1]
 title = "Docker Sandboxes S2, part 1 of 2: the code as built"
 spec = "docker-sandboxes-s2.md"
-note = "Ticket S2 as built at 7dfaf73: `src/aura/developer/microvm_call.py`, lines 1 to 353 (the runner, the journal, the namespace lock and preflight). Part 2 is `docker-sandboxes-s2-part2-code.md`. The three argv builders it adds to `microvm.py` are in `docker-sandboxes-code.md`. Tests: `tests/test_microvm_call.py`. Nothing calls this module yet."
+note = "Ticket S2 as built at 7dfaf73: `src/aura/developer/microvm_call.py`, lines 1 to 352 (the runner, the journal, the namespace lock and preflight). Part 2 is `docker-sandboxes-s2-part2-code.md`. The three argv builders it adds to `microvm.py` are in `docker-sandboxes-code.md`. Tests: `tests/test_microvm_call.py`. Nothing calls this module yet."
 
 [[docker-sandboxes-s2-part1.cite]]
 path = "src/aura/developer/microvm_call.py"
 start = "\"\"\"One sandbox per call (ticket S2 of docker-sandboxes-design.md"
-lines = 353
+lines = 352
 about = "Constants, the process runner, the clock, the journal and its checks, the namespace lock, preflight."
 
 [docker-sandboxes-s2-part2]
