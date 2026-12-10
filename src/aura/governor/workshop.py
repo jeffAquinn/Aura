@@ -89,6 +89,7 @@ class Task:
     error: str = ""
     cancel_requested: threading.Event = field(default_factory=threading.Event, repr=False)
     note: field_notes.Change | None = None  # kind "field_note": the port's exact text before and after
+    proposal: str = ""  # kind "field_note": its proposal file's name, on every record of what became of it
 
     def public(self) -> dict[str, Any]:
         r = self.report
@@ -232,18 +233,32 @@ class Workshop:
         report = AuditReport(skill=port, purpose="A field note for this Claude Code skill port", findings=findings,
                              tests=[{"name": "field-note audit", "status": "passed" if passed else "failed"}])
         task = Task(id=uuid.uuid4().hex[:8], skill=port, kind="field_note", stage="awaiting", report=report,
-                    digest=item.digest, note=item, source=source, progress=100, phase="Audit complete",
+                    digest=item.digest, note=item, source=source, proposal=source.stem if source is not None else "",
+                    progress=100, phase="Audit complete",
                     message="Blocked: see the findings." if report.blocked else "Ready for your review.")
+        # Recorded first, shown second: a card never exists without its audit on record (Aura's
+        # fourth review, 2026-12-09). If the record can't be written, nothing is published.
+        self.audit.record(field_notes.AUDITED, port=port, task=task.id, digest=item.digest, blocked=report.blocked,
+                          proposal=task.proposal)
         self.tasks[task.id] = task
-        self.audit.record(field_notes.AUDITED, port=port, task=task.id, digest=item.digest, blocked=report.blocked)
         return task
+
+    def _note_outcomes(self) -> dict[str, str]:
+        """Each proposal file's recorded end, by its name: approved, denied or refused. The file's
+        name is its identity, and it is on every such record, so a proposal whose file outlived its
+        decision is recognized after a restart too. Read only from a log that verifies."""
+        log_entries = field_notes.evidence(self.audit) or []
+        ends = (field_notes.APPROVED, field_notes.DENIED, "skill_note_refused")
+        return {e["proposal"]: e["event"] for e in log_entries
+                if e.get("event") in ends and isinstance(e.get("proposal"), str) and e["proposal"]}
 
     def collect_field_notes(self) -> list[Task]:
         """Proposals left by `scripts/field-notes.py propose` in the data folder: each becomes a card,
         waits its turn, or is dropped with the reason audited. A proposal names a port and words;
         the bytes are read here. Its file stays until its card is decided, so a server restart shows
         the card again; one that must wait (another card for that port, or an approved change not
-        yet applied) stays queued. An approved note's card closes once its change is in the file."""
+        yet applied) stays queued. An approved note's card closes once its change is in the file.
+        Never raises: this runs inside the task listing."""
         folder = self.settings.data_dir / "field-notes" / "proposals"
         made = []
         with self._notes_lock:
@@ -261,11 +276,18 @@ class Workshop:
             # A file is tied to its card for as long as the file exists, decided or not, so a proposal
             # that survived its cleanup is never read as a new one (Aura's third review, 2026-12-09).
             carded = {t.source for t in self.tasks.values() if t.kind == "field_note" and t.source is not None}
-            refused: set[Path] = self.__dict__.setdefault("_notes_refused", set())
-            for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
-                if path in carded or path in refused:
+            try:
+                fresh = [path for path in sorted(folder.glob("*.json")) if path not in carded] if folder.is_dir() else []
+                outcomes = self._note_outcomes() if fresh else {}
+            except Exception:  # noqa: BLE001 — the folder or the log can't be read now: nothing is lost, try next time
+                return made
+            for path in fresh:
+                if path.stem in outcomes:
+                    # Decided or refused already, on record; only the file is left (its removal failed,
+                    # perhaps before a restart). It is never carded again (Aura's fourth review).
+                    self._unlink_quietly(path)
                     continue
-                keep = False
+                keep = True  # unless it is refused for good, on record
                 try:
                     if path.is_symlink() or path.stat().st_size > 4_000:
                         raise ValueError("not a proposal")
@@ -275,18 +297,41 @@ class Workshop:
                             raw.get("add", ""), str) or not (isinstance(remove, list) and all(type(n) is int for n in remove)):
                         raise ValueError("not a proposal")
                     made.append(self.propose_field_note(raw["port"], raw.get("add", ""), remove, source=path))
-                    keep = True
                 except NoteWaiting:
-                    keep = True  # its turn comes: after the open card, or after `apply`
-                except Exception as error:  # noqa: BLE001 — one bad file must never stop the task list
-                    self.audit.record("skill_note_refused", file=path.name[:80], reason=str(error)[:300])
-                finally:
-                    if not keep:
-                        try:
-                            path.unlink(missing_ok=True)
-                        except OSError:  # it stays on disk: remembered, so it isn't read and refused at every poll
-                            refused.add(path)
+                    pass  # its turn comes: after the open card, or after `apply`
+                except (WorkshopError, ValueError, RecursionError) as error:
+                    try:  # refused for what it is; dropped only once that is on record
+                        self.audit.record("skill_note_refused", file=path.name[:80], proposal=path.stem,
+                                          reason=str(error)[:300])
+                        keep = False
+                    except Exception:  # noqa: BLE001 — not recorded: the proposal stays for the next pass
+                        log.warning("a refused field-note proposal couldn't be recorded: %s", path.name)
+                except Exception:  # noqa: BLE001 — a failing read or log write: the proposal stays and is tried again
+                    log.warning("a field-note proposal couldn't be read or recorded yet: %s", path.name)
+                if not keep:
+                    self._unlink_quietly(path)
         return made
+
+    @staticmethod
+    def _unlink_quietly(path: Path) -> None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.warning("a field-note proposal file couldn't be removed yet: %s", path.name)
+
+    def _after_failed_record(self, task: Task) -> tuple[str, str]:
+        """The card's stage after a decision's record raised. The write may still have landed, so
+        the log is asked before the card is opened again (Aura's fourth review): a decision on
+        record stands; none on record means none was made; a log that can't be read ends the card."""
+        entries_ = field_notes.evidence(self.audit)
+        if entries_ is None:
+            return "failed", "The decision's record couldn't be confirmed. Propose the note again."
+        for entry in entries_:
+            if entry.get("task") == task.id and entry.get("event") == field_notes.APPROVED:
+                return "approved", task.message
+            if entry.get("task") == task.id and entry.get("event") == field_notes.DENIED:
+                return "rejected", "Denied. Nothing was written."
+        return "awaiting", "The decision couldn't be recorded. Nothing changed; decide again."
 
     def _decide_field_note(self, task: Task, approve: bool) -> Task:
         """One decision per card: two requests at once (an Approve and a Deny) can't both record one."""
@@ -303,9 +348,10 @@ class Workshop:
             # awaiting, whatever fails afterwards (Aura's second review, 2026-12-09).
             task.stage, task.message = "rejected", "Denied. Nothing was written."
             try:
-                self.audit.record(field_notes.DENIED, port=item.port, task=task.id, digest=item.digest)
+                self.audit.record(field_notes.DENIED, port=item.port, task=task.id, digest=item.digest,
+                                  proposal=task.proposal)
             except Exception:  # as for an approval: a decision that isn't on record wasn't made
-                task.stage, task.message = "awaiting", "The denial couldn't be recorded. Nothing changed; decide again."
+                task.stage, task.message = self._after_failed_record(task)
                 raise
             self._drop_proposal(task)
             return task
@@ -317,7 +363,11 @@ class Workshop:
             now = None
         if now != item.before:
             task.stage, task.message = "failed", "The port changed after the audit. Propose the note again."
-            self.audit.record("skill_note_refused", file=item.port, reason="the port changed after the audit")
+            try:
+                self.audit.record("skill_note_refused", file=item.port, proposal=task.proposal,
+                                  reason="the port changed after the audit")
+            except Exception:  # noqa: BLE001 — the card is ended either way; its file goes at the next pass
+                log.warning("a field note ended because its port changed, and that couldn't be recorded")
             self._drop_proposal(task)
             raise WorkshopError(task.message)
         # Its own stage, not "deployed": nothing was installed, and the card stays in view with the
@@ -331,9 +381,9 @@ class Workshop:
             self.audit.record(field_notes.APPROVED, port=item.port, task=task.id, digest=item.digest,
                               section=field_notes.section_hash(item.after),
                               section_before=field_notes.section_hash(item.before),
-                              add=item.add, remove=list(item.remove), dated=item.dated)
+                              add=item.add, remove=list(item.remove), dated=item.dated, proposal=task.proposal)
         except Exception:
-            task.stage, task.message = "awaiting", "The approval couldn't be recorded. Nothing changed; decide again."
+            task.stage, task.message = self._after_failed_record(task)
             raise
         self._drop_proposal(task)
         return task

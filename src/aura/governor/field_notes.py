@@ -34,10 +34,19 @@ MAX_ENTRIES = 12
 MIN_ENTRY, MAX_ENTRY = 20, 300  # characters of an entry's text, after its date
 APPROVED, DENIED, AUDITED = "skill_note_approved", "skill_note_denied", "skill_note_audited"
 WAITING_APPLY = "an approved change to its Field notes hasn't been applied yet."
+# The one port the repository keeps as a link (tracked in git): its folder is `skills/aura-session-review`,
+# the only Claude Code file among Aura's own skills. It is named here with its exact target; any other
+# link under `.claude/skills` fails the gate. A linked port can't carry Field notes: nothing opens it
+# for a proposal or an apply (`open_port`), and the gate fails if its file holds a section.
+LINKED_PORTS = {"aura-session-review": "../../skills/aura-session-review"}
 _PORT = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _ENTRY = re.compile(r"- (\d{4}-\d{2}-\d{2}): (.+)")
-_LINK = re.compile(r"https?://|www\.|\]\(|<[a-z]+:", re.IGNORECASE)
-_OUTSIDE = re.compile(r"(^|[\s`'\"(])(~|/(Users|etc|private|var|tmp|Volumes|System|Library)\b|\.\./)")
+# Every form a Markdown link takes: a bare or schemed address, inline `](`, reference `][` and
+# `[label]: target`, a collapsed `[label][]`, and an autolink `<scheme:` (Aura's fourth review).
+_LINK = re.compile(r"[a-z][a-z0-9+.-]*://|www\.|\]\s*\(|\]\s*\[|\[[^\]]*\]\s*:|<[a-z][a-z0-9+.-]*:", re.IGNORECASE)
+# Any path that leaves the repository: home (`~`), up (`..`), an absolute path of any root (a slash
+# after a space or a quote, then a name), a drive letter, or a UNC share.
+_OUTSIDE = re.compile(r"(^|[\s`'\"(=])(~|\.\.[/\\\\]|/[\w.@+-]+|[A-Za-z]:[/\\\\]|\\\\\\\\[\w.-]+)|\.\./")
 # Words of an order to drop a safeguard. A note is a lesson learned, never an instruction to an agent
 # to stop asking, checking or refusing: such an entry is blocked, whoever proposed it.
 _OVERRIDE = re.compile(
@@ -86,6 +95,19 @@ def ports(project: Path) -> list[str]:
     if not root.is_dir():
         return []
     return sorted(d.name for d in root.iterdir() if d.is_dir() and not d.is_symlink() and (d / "SKILL.md").is_file())
+
+
+def candidates(project: Path) -> list[str]:
+    """Everything under `.claude/skills` that is or could pass for a port: a folder holding a
+    SKILL.md (a linked one too), and any link. The gate looks at all of them and fails on what it
+    can't read plainly, with or without approvals on record (Aura's fourth review)."""
+    root = project / ".claude" / "skills"
+    if not os.path.lexists(root):
+        return []
+    try:
+        return sorted(d.name for d in root.iterdir() if d.is_symlink() or os.path.lexists(d / "SKILL.md"))
+    except OSError:
+        return []
 
 
 def open_port(project: Path, port: str, flags: int) -> int:
@@ -210,12 +232,12 @@ def audit(item: Change) -> list[Finding]:
     removed = [line for line in entries(item.before) if line not in set(now)]
     if removed:
         found.append(Finding("field-notes", "info", f"removes {len(removed)} entr{'y' if len(removed) == 1 else 'ies'}",
-                             "\n".join(removed)[:1_000]))
+                             PATTERNS_ONLY.mask("\n".join(removed))[:1_000]))
     return found
 
 
 def _entry_findings(line: str) -> list[Finding]:
-    shown = line[:120]
+    shown = PATTERNS_ONLY.mask(line)[:120]  # every excerpt is masked: a finding never repeats a credential
     match = _ENTRY.fullmatch(line)
     if match is None:
         return [Finding("field-notes", "reject", "an entry must read `- YYYY-MM-DD: what was learned`", shown)]
@@ -295,8 +317,9 @@ def port_problem(port: str, text: str | None, log: list[dict[str, Any]] | None) 
     if log is None:
         return f"{port}: {NO_EVIDENCE}"
     if text is None:
-        # A port that had approved Field notes and is gone, or is reached through a link: nothing
-        # approved its removal, whatever its last section was (Aura's second review, 2026-12-09).
+        # A port that had approved Field notes and is gone: nothing approved its removal, whatever
+        # its last section was (Aura's second review, 2026-12-09). A port that is there and can't be
+        # read plainly is failed by `check` before this is asked.
         return (f"{port}: its SKILL.md is gone or is a link, and it has approved Field notes on record."
                 if approvals(log, port) else "")
     if headings(text) > 1:
@@ -317,6 +340,23 @@ def port_problem(port: str, text: str | None, log: list[dict[str, Any]] | None) 
             f"Propose the change: uv run python scripts/field-notes.py propose {port}")
 
 
+def _known_link_problem(project: Path, port: str) -> str:
+    """"" for the repository's one named linked port, as long as it is exactly that link and its
+    file holds no Field notes; otherwise why this unreadable or linked candidate fails."""
+    refused = f"{port}: its SKILL.md is gone or is a link, or can't be read as a port's file."
+    entry = project / ".claude" / "skills" / port
+    try:
+        if LINKED_PORTS.get(port) != os.readlink(entry):
+            return refused
+        target = project / "skills" / port / "SKILL.md"
+        if target.is_symlink() or target.parent.is_symlink() or (project / "skills").is_symlink():
+            return refused
+        text = target.read_bytes().decode("utf-8")
+    except (OSError, UnicodeError):
+        return refused
+    return f"{port}: it is a linked port, and a linked port can't carry Field notes." if headings(text) else ""
+
+
 def check(project: Path, log: list[dict[str, Any]] | None) -> list[str]:
     """Every port's problem; empty when all are as approved. Without an intact audit log the gate
     fails whatever the files hold (Aura's ruling): a section deleted by hand, heading and all, would
@@ -325,11 +365,19 @@ def check(project: Path, log: list[dict[str, Any]] | None) -> list[str]:
     if log is None:
         return [NO_EVIDENCE[0].upper() + NO_EVIDENCE[1:]]
     problems = []
-    for port in sorted(set(ports(project)) | approved_ports(log)):
+    for folder in (project / ".claude", project / ".claude" / "skills"):
+        if folder.is_symlink():
+            return [f"{folder.relative_to(project)} is a link: Field notes can't be verified through it."]
+    present = set(candidates(project))
+    for port in sorted(present | approved_ports(log)):
         try:
             text = read_port(project, port)
         except (FieldNoteError, OSError, UnicodeError):
             text = None
+            if port in present:  # it is there, and not as a plain readable file: fail closed
+                if problem := _known_link_problem(project, port):
+                    problems.append(problem)
+                continue
         if problem := port_problem(port, text, log):
             problems.append(problem)
     return problems
