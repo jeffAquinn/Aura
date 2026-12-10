@@ -24,6 +24,7 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
+import math
 import os
 import plistlib
 import re
@@ -67,6 +68,7 @@ RESTART_LIMIT = 30.0
 POLL = 0.05  # how often a running command's stop event is looked at
 DRAIN = 2.0  # how long output is still read once the command itself is gone
 _DISK = re.compile(r"/dev/disk\d+")
+_FRACTION = re.compile(r"\d{2}:\d{2}:\d{2}[.,](\d+)")  # the fraction of a second in an ISO time
 
 
 class SandboxRefused(MicroVMError):
@@ -163,19 +165,41 @@ class _Stop(Exception):
     """A step refused: the call ends, and cleanup decides what that leaves."""
 
 
-def _created_at(value: Any) -> float | None:
-    """A listing's `created_at` as seconds since the epoch, or None when it can't be read."""
+def _created_at(value: Any) -> tuple[float, int | None] | None:
+    """A listing's `created_at` as (seconds since the epoch, the decimal places of seconds it was
+    given in: 0 for whole seconds, 3 for milliseconds, None for a float), or None when it can't be read
+    or isn't finite."""
     if isinstance(value, bool):
         return None
-    if isinstance(value, int | float):
-        return value / 1000 if value > 1e12 else float(value)
-    if isinstance(value, str):
-        try:
+    try:
+        if isinstance(value, int):
+            made, places = (value / 1000, 3) if value > 1e12 else (float(value), 0)
+        elif isinstance(value, float):
+            made, places = (value / 1000 if value > 1e12 else value), None
+        elif isinstance(value, str):
             moment = datetime.fromisoformat(value)
-        except ValueError:
+            made = (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
+            fraction = _FRACTION.search(value)
+            places = len(fraction.group(1)) if fraction else 0
+        else:
             return None
-        return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
-    return None
+    except (ValueError, OverflowError):
+        return None
+    return (made, places) if math.isfinite(made) else None
+
+
+def _made_since(created: tuple[float, int | None] | None, before: float) -> bool:
+    """Whether a row's creation time is no earlier than `before`, compared in the time's own unit
+    as whole numbers, never truncated further (Aura's post-build review). A time in whole seconds can't
+    say more than its second: the name was absent from a listing taken after `before`, so a row of
+    that second is new."""
+    if created is None:
+        return False
+    made, places = created
+    if places is None:
+        return made >= before
+    scale = 10**places
+    return round(made * scale) >= math.floor(before * scale)
 
 
 def _device(entities: Any) -> str | None:
@@ -183,7 +207,8 @@ def _device(entities: Any) -> str | None:
     if not isinstance(entities, list):
         return None
     for entity in entities:
-        found = _DISK.match(entity.get("dev-entry", "")) if isinstance(entity, dict) else None
+        entry = entity.get("dev-entry") if isinstance(entity, dict) else None
+        found = _DISK.match(entry) if isinstance(entry, str) else None
         if found:
             return found.group(0)
     return None
@@ -209,9 +234,11 @@ class SandboxCalls:
     def _held(self) -> Iterator[bool]:
         """The namespace lock, waited for up to lock_wait (and the wait said); yields whether it is held."""
         deadline = time.monotonic() + self.lock_wait
+        waiting = f"Another sandbox call holds Aura's sandbox namespace; waiting up to {self.lock_wait:.0f} seconds."
         got = self._lock.acquire(blocking=False)
-        if not got:
-            self.notify(f"Another sandbox call holds Aura's sandbox namespace; waiting up to {self.lock_wait:.0f} seconds.")
+        told = not got  # the wait is said once, whichever lock it is for
+        if told:
+            self.notify(waiting)
             got = self._lock.acquire(timeout=self.lock_wait)
         handle, held = None, False
         try:
@@ -222,7 +249,10 @@ class SandboxCalls:
                     try:
                         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         held = True
-                    except BlockingIOError:
+                    except BlockingIOError:  # another server process holds it
+                        if not told:
+                            self.notify(waiting)
+                            told = True
                         if time.monotonic() >= deadline:
                             break
                         time.sleep(POLL)
@@ -351,10 +381,9 @@ class SandboxCalls:
 
     # ── one call ─────────────────────────────────────────────────────────────────────────────────
 
-    def call(self, session: str, workspace: Path, command: str, stop: threading.Event | None = None,
-             elevated: bool = False) -> CallResult:
-        """Create a sandbox, set it up, prove it, run one command in it and remove it. Returns only
-        when cleanup has ended. `elevated` keeps Docker inside (the user approves it by name, S5)."""
+    def call(self, session: str, workspace: Path, command: str, stop: threading.Event | None = None) -> CallResult:
+        """Create a sandbox, set it up, prove it, run one command in it as the plain user, and remove
+        it. Returns only when cleanup has ended. The Docker-group profile is S5's, not this ticket's."""
         name = microvm.name_for(session)
         with self._held() as held:
             if not held:
@@ -377,7 +406,7 @@ class SandboxCalls:
                                        "mount": str(self.scratch_root / session)}
             outcome, message = None, ""
             try:
-                outcome, message = self._steps(journal, workspace, command, stop, elevated)
+                outcome, message = self._steps(journal, workspace, command, stop)
             except Exception as error:  # noqa: BLE001 — every way out of the steps ends in cleanup
                 message = f"The sandbox call stopped before the command ran: {error}"
                 self._record("microvm_call_failed", session=session, reason=str(error)[:300])
@@ -390,8 +419,8 @@ class SandboxCalls:
                     log.warning("the outcome log couldn't take a microvm run")
             return CallResult(outcome, message, report)
 
-    def _steps(self, journal: dict[str, Any], workspace: Path, command: str, stop: threading.Event | None,
-               elevated: bool) -> tuple[Outcome | None, str]:
+    def _steps(self, journal: dict[str, Any], workspace: Path, command: str,
+               stop: threading.Event | None) -> tuple[Outcome | None, str]:
         name, image, mount = journal["name"], Path(journal["image"]), Path(journal["mount"])
 
         def halt() -> None:  # a Stop pressed before the run is seen between steps
@@ -414,11 +443,11 @@ class SandboxCalls:
         if device is None:
             raise _Stop("the scratch image's device couldn't be read")  # cleanup finds it by its path
         self._write(journal, "attached", device=device)
-        # 3. Create: a free name, then exactly one new row of it with an id.
-        if name in microvm.ours(self._out(microvm.list_argv(self.sbx))):
-            raise _Stop(f"a sandbox named {name} already exists, and it is never adopted")
+        # 3. Create: a free name, shown by a listing taken after `before`, then exactly one new row of it.
         halt()
         before = self.clock.now()
+        if name in microvm.ours(self._out(microvm.list_argv(self.sbx))):
+            raise _Stop(f"a sandbox named {name} already exists, and it is never adopted")
         self._write(journal, "creating", before=before)
         try:
             ran = self._run(microvm.create_argv(self.sbx, name, mount, workspace), CREATE_LIMIT)
@@ -431,7 +460,7 @@ class SandboxCalls:
         if row is None:
             raise _Stop("sbx create exited 0 but no sandbox of the name is listed")
         made = _created_at(next(r for r in json.loads(listing) if r.get("name") == name).get("created_at"))
-        if made is None or made < int(before):
+        if not _made_since(made, before):
             raise _Stop("the listed sandbox wasn't made by this call (its creation time is missing or earlier)")
         self._write(journal, "created", id=row["id"])
         self._record("microvm_created", session=journal["session"], name=name, id=row["id"])
@@ -453,7 +482,7 @@ class SandboxCalls:
         halt()
         self._write(journal, "running")
         mark = microvm.new_mark()
-        ran = self._run(microvm.exec_argv(self.sbx, name, workspace, command, elevated), RUN_LIMIT,
+        ran = self._run(microvm.exec_argv(self.sbx, name, workspace, command), RUN_LIMIT,
                         stdin=microvm.stdin_for(mark), stop=stop)
         result = microvm.outcome(ran.code, ran.stdout, ran.stderr, mark, ran.timed_out, ran.cancelled)
         # 6. After the run: both policies once more, or the result is withheld.
@@ -484,7 +513,9 @@ class SandboxCalls:
 
     def recover(self) -> dict[str, str]:
         """At server start, before any call: cleanup for every journal found. `uncertain` is left."""
-        with self._lock:
+        with self._held() as held:  # the file lock too: another server may be in a call (Aura's post-build review)
+            if not held:
+                return {journal["session"]: "not run: the namespace is busy" for journal in self.journals()}
             return {journal["session"]: self._cleanup_locked(journal["session"]) for journal in self.journals()}
 
     def check_again(self, session: str) -> str:
@@ -494,7 +525,7 @@ class SandboxCalls:
     def _cleanup_locked(self, session: str, by_user: bool = False) -> str:
         try:
             return self._cleanup_steps(session, by_user)
-        except OSError as error:
+        except Exception as error:  # noqa: BLE001 — cleanup reports, it never raises: the journal stays
             self._record("microvm_cleanup_retained", session=session, reason=str(error)[:300])
             return f"kept: cleanup couldn't go on ({error})"
 
@@ -506,7 +537,7 @@ class SandboxCalls:
             return "kept: the journal couldn't be read, so nothing is cleaned automatically"
         state, name = journal["state"], journal["name"]
         if state == "uncertain" and not by_user:
-            return f"kept: {journal.get('reason', 'uncertain')}. {self._rm_hint(name)}"
+            return self._kept(journal.get("reason", "uncertain"), name, owned=not journal.get("foreign"))
         if state == "creating" or (state == "uncertain" and not journal.get("id")):
             kept = self._resolve_create(journal)
         elif state in WITH_ID or state == "uncertain":
@@ -542,13 +573,17 @@ class SandboxCalls:
         second = self._listing()
         return second is not None and name not in second
 
-    def _uncertain(self, journal: dict[str, Any], reason: str) -> str:
-        self._write(journal, "uncertain", reason=reason)
+    def _uncertain(self, journal: dict[str, Any], reason: str, owned: bool = True) -> str:
+        """Keep the journal as `uncertain`. `owned` False: the listed sandbox may not be Aura's, so
+        nobody is told to remove it (Aura's post-build review)."""
+        self._write(journal, "uncertain", reason=reason, foreign=not owned)
         self._record("microvm_cleanup_retained", session=journal["session"], name=journal["name"], reason=reason)
-        return f"kept: {reason}. {self._rm_hint(journal['name'])}"
+        return self._kept(reason, journal["name"], owned)
 
-    def _rm_hint(self, name: str) -> str:
-        return f"Remove it with: HOME={self.home} sbx rm --force {name}"
+    def _kept(self, reason: str, name: str, owned: bool) -> str:
+        if not owned:
+            return f"kept: {reason}. Find out whose it is before anything removes it."
+        return f"kept: {reason}. Remove it with: HOME={self.home} sbx rm --force {name}"
 
     def _resolve_create(self, journal: dict[str, Any]) -> str | None:
         """An unresolved create: absence counts only after Aura's daemon was restarted. The journal
@@ -570,7 +605,7 @@ class SandboxCalls:
                 return f"kept: an unresolved create, and {which} couldn't be read"
             if name in listing:
                 return self._uncertain(journal, f"a sandbox named {name} appeared after an unresolved create; "
-                                                "it is not Aura's to adopt or remove")
+                                                "it is not Aura's to adopt or remove", owned=False)
         return None
 
     def _remove(self, journal: dict[str, Any]) -> str | None:
@@ -591,7 +626,8 @@ class SandboxCalls:
                 return None  # already gone: a valid end for a sandbox Aura owned
             return self._uncertain(journal, "the sandbox was missing from one listing and not the next")
         if row["id"] != sandbox_id:
-            return self._uncertain(journal, f"a sandbox named {name} is listed with another id than Aura recorded")
+            return self._uncertain(journal, f"a sandbox named {name} is listed with another id than Aura recorded",
+                                   owned=False)
         self._write(journal, "removing")
         try:
             self._run(microvm.remove_argv(self.sbx, name), REMOVE_LIMIT)
@@ -625,9 +661,13 @@ class SandboxCalls:
         row = after.get(name)
         if row is None or row["id"] != sandbox_id:
             return "unknown: one listing after the stop doesn't show the sandbox, which proves nothing"
-        if row["status"].casefold() == "running":
+        status = row["status"].casefold()
+        if status == "running":
             return "still listed as running"
-        return "stopped but not removed"
+        if status == "stopped":
+            return "stopped but not removed"
+        shown = "".join(c if c.isprintable() else "?" for c in row["status"][:40])
+        return f"unknown: the sandbox is listed with status '{shown}'"
 
     def _clean_scratch(self, journal: dict[str, Any]) -> str | None:
         """Detach the image if it is attached (looked up by its path), delete it, remove the mount
@@ -665,8 +705,10 @@ class SandboxCalls:
             return None
         wanted = os.path.realpath(image)
         devices = []
-        for entry in images:
-            if isinstance(entry, dict) and os.path.realpath(str(entry.get("image-path", ""))) == wanted:
+        for entry in images:  # an entry that can't be read might be this image: then nothing is known
+            if not isinstance(entry, dict) or not isinstance(entry.get("image-path"), str):
+                return None
+            if os.path.realpath(entry["image-path"]) == wanted:
                 devices.append(_device(entry.get("system-entities")) or "")
         if "" in devices:
             return None  # attached, but its device can't be read

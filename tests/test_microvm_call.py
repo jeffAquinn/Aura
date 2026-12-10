@@ -3,9 +3,14 @@
 
 from __future__ import annotations
 
+import fcntl
+import inspect
 import json
+import math
+import os
 import plistlib
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -317,12 +322,13 @@ def test_a_sandbox_rule_appearing_during_the_run_withholds_the_result(env):
 
 @pytest.mark.parametrize("read", [mc.Ran(1, "", "daemon gone"), mc.Ran(None, "", "", timed_out=True), mc.Ran(0, "??", "")])
 def test_a_sandbox_policy_read_after_the_run_that_fails_withholds_the_result(env, read):
-    calls, world, _audit, work = env
+    calls, world, audit, work = env
     ran = []
     world.hooks["exec"] = lambda a, s, t: ran.append(a[-1]) and None
     world.hooks["policy ls"] = lambda a, s, t: read if ran and ran[-1] == "true" else None
     result = calls.call(S1, work, "true")
     assert result.outcome is None and "withheld" in result.message
+    assert "microvm_run_void" in audit.events() and "microvm_run" not in audit.events()
 
 
 @pytest.mark.parametrize("ran, kind", [
@@ -739,3 +745,210 @@ def test_a_sandbox_runner_returns_when_a_detached_child_keeps_its_pipes():
     ran = mc.run_process(["/usr/bin/perl", "-e", "use POSIX; fork and exit; POSIX::setsid(); sleep 6"],
                          env={"PATH": microvm.PATH}, timeout=0.3)
     assert _time.monotonic() - started < 5 and ran.code in (0, None)
+
+
+# ── Aura's post-build review, round 1 (2026-12-10) ────────────────────────────────────────────────
+
+
+def _hold_file_lock(calls):
+    """The namespace's file lock, held as another server process would hold it."""
+    calls.home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    handle = os.open(calls.home / mc.LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return handle
+
+
+def test_a_sandbox_recovery_waits_for_another_servers_file_lock(env):
+    """Finding 1: startup recovery takes the file lock, so it never acts during another server's call."""
+    calls, world, _audit, work = env
+    world.hooks["create"] = lambda a, s, t: mc.Ran(1, "", "boom")
+    world.hooks["daemon restart"] = lambda a, s, t: mc.Ran(1, "", "no")
+    calls.call(S1, work, "true")  # leaves a retained create
+    world.hooks.clear()
+    seen = len(world.log)
+    handle = _hold_file_lock(calls)
+    try:
+        fresh = mc.SandboxCalls(calls.data_dir, sbx=SBX, audit=Audit(), runner=world, clock=world.clock,
+                                hdiutil=HDI, lock_wait=0.2)
+        report = fresh.recover()
+    finally:
+        os.close(handle)
+    assert report == {S1: "not run: the namespace is busy"}
+    assert world.log[seen:] == []  # no daemon restart, no removal, no detach
+    assert _journal(calls)["state"] == "creating" and world.attached
+    assert fresh.recover() == {S1: "removed"}  # once the other server lets go
+
+
+def test_a_sandbox_wait_for_another_servers_lock_is_said(env):
+    """Finding 1: a wait on the file lock is said as a wait on the thread lock is."""
+    calls, world, _audit, work = env
+    told = []
+    calls.notify = told.append
+    handle = _hold_file_lock(calls)
+    try:
+        refused = calls.call(S1, work, "true")
+    finally:
+        os.close(handle)
+    assert refused.outcome is None and world.count("create") == 0
+    assert len(told) == 1 and "waiting" in told[0]
+
+
+@pytest.mark.parametrize("entry", ["not a dict", {"system-entities": []}, {"image-path": 7}],
+                         ids=["not a dict", "no image-path", "image-path not text"])
+def test_a_sandbox_inventory_entry_that_cant_be_read_keeps_the_scratch(env, entry):
+    """Finding 2: an image entry that can't be read is no proof the scratch is detached."""
+    calls, world, _audit, work = env
+    world.hooks["hdiutil info"] = lambda a, s, t: mc.Ran(0, plistlib.dumps({"images": [entry]}).decode(), "")
+    result = calls.call(S1, work, "true")
+    assert result.cleanup.startswith("kept") and "couldn't be listed" in result.cleanup
+    assert (calls.scratch_root / f"{S1}.dmg").exists() and _journal(calls) is not None
+
+
+def test_a_sandbox_device_entry_that_isnt_text_is_kept_not_raised(env):
+    """Finding 2: a matching entry whose dev-entry isn't text keeps the journal; nothing is raised."""
+    calls, world, _audit, work = env
+    image = str(calls.scratch_root / f"{S1}.dmg")
+    odd = {"images": [{"image-path": image, "system-entities": [{"dev-entry": 5}]}]}
+    world.hooks["hdiutil info"] = lambda a, s, t: mc.Ran(0, plistlib.dumps(odd).decode(), "")
+    result = calls.call(S1, work, "true")
+    assert result.cleanup.startswith("kept") and _journal(calls) is not None
+    assert calls.recover()[S1].startswith("kept") and Path(image).exists()
+
+
+def test_a_sandbox_error_of_any_kind_in_recovery_is_reported(env, monkeypatch):
+    """Finding 2: an unexpected error in cleanup is reported as kept; recovery doesn't raise."""
+    calls, world, _audit, work = env
+    _removal_never_lands(world)
+    calls.call(S1, work, "true")  # a journal kept for recovery
+
+    def boom(self, journal):
+        raise TypeError("odd inventory")
+    monkeypatch.setattr(mc.SandboxCalls, "_remove", boom)
+    report = calls.recover()
+    assert report[S1].startswith("kept") and "odd inventory" in report[S1] and _journal(calls) is not None
+
+
+@pytest.mark.parametrize("status", ["paused", "", None, "x\nRemove it with: sbx rm --force other"],
+                         ids=["paused", "empty", "missing", "with a line break"])
+def test_a_sandbox_fallback_with_an_unknown_status_says_unknown(env, status):
+    """Finding 3: only a status Aura knows is named; any other is `unknown`."""
+    calls, world, _audit, work = env
+    _removal_never_lands(world)
+
+    def stop_hook(args, stdin, stop):
+        row = world.rows["aura-" + S1]
+        if status is None:
+            row.pop("status", None)
+        else:
+            row["status"] = status
+        return mc.Ran(0, "", "")
+    world.hooks["stop"] = stop_hook
+    result = calls.call(S1, work, "true")
+    assert "unknown" in result.cleanup and "stopped but not removed" not in result.cleanup
+    assert result.cleanup.isprintable()  # sbx's text can't start a line of its own in the report
+
+
+@pytest.mark.parametrize("case", ["another id", "row appears"])
+def test_a_sandbox_not_shown_to_be_aura_s_gets_no_removal_hint(env, case):
+    """Finding 3: when the listed sandbox may not be Aura's, nobody is told to force-remove it."""
+    calls, world, _audit, work = env
+    name = "aura-" + S1
+    if case == "another id":
+        def swap(args, stdin, stop):
+            if world.rows.get(name, {}).get("id") == "id-1" and world.count("exec") == 2:
+                world.rows[name]["id"] = "id-other"
+        world.hooks["ls"] = swap
+    else:
+        world.hooks["create"] = lambda a, s, t: mc.Ran(1, "", "boom")
+        world.hooks["daemon restart"] = lambda a, s, t: (world.rows.update(
+            {name: {"name": name, "id": "late", "status": "running", "created_at": 1}}), mc.Ran(0, "", ""))[1]
+    result = calls.call(S1, work, "true")
+    assert result.cleanup.startswith("kept") and "rm --force" not in result.cleanup
+    assert "rm --force" not in calls.cleanup(S1)  # the retained journal says the same later
+
+
+def test_a_sandbox_of_aura_s_own_that_is_kept_still_gets_the_hint(env):
+    """Finding 3, the other side: an owned sandbox whose removal is unproven keeps its hint."""
+    calls, world, _audit, work = env
+    world.hooks["ls"] = lambda a, s, t: (setattr(world, "listing_broken", 1) if world.count("rm") else None)
+    _removal_never_lands(world)
+    result = calls.call(S1, work, "true")
+    assert result.cleanup.startswith("kept")
+    assert "rm --force" in calls.cleanup(S1)
+
+
+@pytest.mark.parametrize("made", [
+    lambda before: before - 0.3,  # earlier in the same second, to the tenth
+    lambda before: int(before * 1000) - 300,  # the same, in milliseconds
+    lambda before: float("nan"),
+    lambda before: float("inf"),
+    lambda before: 10**400,  # no float holds it
+], ids=["same second in tenths", "same second in ms", "NaN", "infinity", "too large"])
+def test_a_sandbox_row_made_before_the_call_or_without_a_real_time_is_refused(env, made):
+    """Finding 4: created_at is compared at its own precision, never truncated, and must be finite."""
+    calls, world, audit, work = env
+    world.clock.t += 0.6  # `before` falls mid-second
+
+    def create(args, stdin, stop):
+        world.do_create(args, stdin, stop)
+        world.rows[args[args.index("--name") + 1]]["created_at"] = made(world.clock.t)
+        return mc.Ran(0, "", "")
+    world.hooks["create"] = create
+    result = calls.call(S1, work, "true")
+    assert result.outcome is None and world.count("exec") == 0 and "microvm_created" not in audit.events()
+    assert "wasn't made by this call" in result.message
+
+
+def test_a_sandbox_row_with_a_whole_second_time_in_the_call_s_second_is_ours(env):
+    """Finding 4, the other side: a time in whole seconds can't say more than its second; the name
+    was absent from a listing taken after `before`, so a row of that second is this call's."""
+    calls, world, _audit, work = env
+    world.clock.t += 0.6
+    second = datetime.fromtimestamp(math.floor(world.clock.t), UTC).replace(tzinfo=None).isoformat()
+
+    def create(args, stdin, stop):
+        world.do_create(args, stdin, stop)
+        world.rows[args[args.index("--name") + 1]]["created_at"] = second
+        return mc.Ran(0, "", "")
+    world.hooks["create"] = create
+    assert calls.call(S1, work, "true").outcome.ran
+
+
+@pytest.mark.parametrize("before, made", [
+    (1765360000.6004, 1765360000600),
+    (datetime(2026, 12, 10, 10, 0, 0, 600400, UTC).timestamp(), "2026-12-10T10:00:00.600+00:00"),
+], ids=["milliseconds", "ISO time to the millisecond"])
+def test_a_sandbox_row_made_in_the_call_s_own_unit_is_ours(env, before, made):
+    """Finding 4, code review: a time is compared in its own unit exactly, with no float error."""
+    calls, world, _audit, work = env
+    world.clock.t = before
+
+    def create(args, stdin, stop):
+        world.do_create(args, stdin, stop)
+        world.rows[args[args.index("--name") + 1]]["created_at"] = made
+        return mc.Ran(0, "", "")
+    world.hooks["create"] = create
+    assert calls.call(S1, work, "true").outcome.ran
+
+
+def test_a_sandbox_free_name_is_checked_after_before_is_taken(env):
+    """Finding 4: the listing that shows the name free comes after `before`, so a row made earlier
+    in the same second would have been listed and refused."""
+    calls, world, _audit, work = env
+    times = []
+    real = calls.clock.now
+    calls.clock.now = lambda: (times.append(len(world.log)), real())[1]
+    calls.call(S1, work, "true")
+    create = next(i for i, argv in enumerate(world.log) if argv[0] == SBX and "create" in argv)
+    taken = max(at for at in times if at <= create)  # the log's length when `before` was read
+    between = [argv for argv in world.log[taken:create] if argv[0] == SBX]
+    assert any(argv[1:3] == ["--no-input", "ls"] or argv[1] == "ls" for argv in between)
+
+
+def test_a_sandbox_call_has_no_elevated_profile(env):
+    """Finding 5: S2 runs on the plain profile only; Docker-group approval is S5's."""
+    calls, world, _audit, work = env
+    assert "elevated" not in inspect.signature(mc.SandboxCalls.call).parameters
+    calls.call(S1, work, "true")
+    run = [argv for argv in world.log if argv[0] == SBX and "exec" in argv][-1]
+    assert run[run.index("-u") + 1] == microvm.PLAIN_USER

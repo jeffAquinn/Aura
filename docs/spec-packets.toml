@@ -50,21 +50,38 @@ about = "The session's skills, published whole."
 [docker-sandboxes-s2-part1]
 title = "Docker Sandboxes S2, part 1 of 2: the code as built"
 spec = "docker-sandboxes-s2.md"
-note = "Ticket S2 as built at 7dfaf73: `src/aura/developer/microvm_call.py`, lines 1 to 352 (the runner, the journal, the namespace lock and preflight). Part 2 is `docker-sandboxes-s2-part2-code.md`. The three argv builders it adds to `microvm.py` are in `docker-sandboxes-code.md`. Tests: `tests/test_microvm_call.py`. Nothing calls this module yet."
+note = "Ticket S2 as built, with the round 2 fixes for Aura's post-build review: `src/aura/developer/microvm_call.py` up to `call` (the runner, the journal, the namespace lock and preflight). Part 2 is `docker-sandboxes-s2-part2-code.md`. The three argv builders it adds to `microvm.py` are in `docker-sandboxes-code.md`. Tests: `tests/test_microvm_call.py`. Nothing calls this module yet."
 
 [[docker-sandboxes-s2-part1.cite]]
 path = "src/aura/developer/microvm_call.py"
 start = "\"\"\"One sandbox per call (ticket S2 of docker-sandboxes-design.md"
-lines = 352
+lines = 380
 about = "Constants, the process runner, the clock, the journal and its checks, the namespace lock, preflight."
 
 [docker-sandboxes-s2-part2]
 title = "Docker Sandboxes S2, part 2 of 2: the code as built"
 spec = "docker-sandboxes-s2.md"
-note = "Ticket S2 as built at 7dfaf73: `src/aura/developer/microvm_call.py` from `call` to the end (one call, cleanup, recovery, the unresolved create, removal, the fallback stop, scratch). Part 1 is `docker-sandboxes-s2-part1-code.md`."
+note = "Ticket S2 as built, with the round 2 fixes: `src/aura/developer/microvm_call.py` from `call` to the end (one call, cleanup, recovery, the unresolved create, removal, the fallback stop, scratch). Part 1 is `docker-sandboxes-s2-part1-code.md`."
 
 [[docker-sandboxes-s2-part2.cite]]
 path = "src/aura/developer/microvm_call.py"
-start = "    def call(self, session: str, workspace: Path, command: str, stop: threading.Event | None = None,"
-lines = 330
+start = "    def call(self, session: str, workspace: Path, command: str, stop: threading.Event | None = None) -> CallResult:"
+lines = 332
 about = "One call start to finish, cleanup for every way out, recovery at server start, check again."
+
+[docker-sandboxes-s2-tests]
+title = "Docker Sandboxes S2: the test fakes and the round 2 tests"
+spec = "docker-sandboxes-s2.md"
+note = "From `tests/test_microvm_call.py`: the fake `sbx`, `hdiutil` and clock every S2 test uses, and the tests added for Aura's post-build review (round 1 findings). The names of all the file's tests, with a verbose run, are in `docker-sandboxes-s2-built-review-round2.md`."
+
+[[docker-sandboxes-s2-tests.cite]]
+path = "tests/test_microvm_call.py"
+start = "\"\"\"S2, a sandbox per call (docker-sandboxes-s2.md revision 19), offline: a fake `sbx`, a fake"
+lines = 181
+about = "The fakes: one machine answering `sbx` and `hdiutil`, with hooks a test sets to change a reply."
+
+[[docker-sandboxes-s2-tests.cite]]
+path = "tests/test_microvm_call.py"
+start = "# ── Aura's post-build review, round 1 (2026-12-10)"
+lines = 205
+about = "One or more tests per finding; each failed before its fix (the run is in the round 2 packet)."
