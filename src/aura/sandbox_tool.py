@@ -18,6 +18,7 @@ evidence: tickets' checks, Verify and the Ship rechecks run only in Aura's check
 from __future__ import annotations
 
 import logging
+import os
 import re
 import subprocess
 import threading
@@ -97,7 +98,7 @@ def envelope(request: Any) -> tuple[str, str]:
 
 
 def _fields(given: dict[str, Any], wanted: set[str]) -> str:
-    if extra := sorted(str(key)[:40] for key in set(given) - wanted):
+    if extra := sorted(str(key) for key in set(given) - wanted):  # Neo's text: the bridge masks, then cuts
         return f"an unknown field: {extra[0]}"
     if missing := sorted(wanted - set(given)):
         return f"a missing field: {missing[0]}"
@@ -118,7 +119,11 @@ def refusal(*, stopped: bool, in_flight: bool, calls: int,
 
 
 def memory_refusal(memory: Callable[[], int | None]) -> str | None:
-    available = memory()
+    try:
+        available = memory()
+    except Exception:  # unreadable, whatever the reason: refused, never admitted on a guess
+        log.exception("available memory couldn't be read")
+        available = None
     if available is None:
         return "available memory couldn't be read, so no sandbox is started"
     if available < MIN_MEMORY:
@@ -235,8 +240,10 @@ class SandboxBridge(neo_consult.ConsultBridge):
     file handling: regular files only, no links followed, each request answered on its own thread.
 
     Ownership (Aura's finding 3): the thread that runs a call owns it to the end of S2's cleanup. At
-    turn end `stop()` sets every call's stop event and returns without waiting for them; a call that
-    ends after that is reported (`finished` with current=False) but writes no answer."""
+    turn end `stop()` sets every call's stop event and returns without waiting for the calls. Whether
+    a result reached Neo is decided once, under `_turn`, which `stop()` also takes: the answer is
+    written and reported (`finished` with current=True) before the turn ends, or the call is reported
+    as having ended after it (current=False) and writes no answer."""
 
     REQUEST_LIMIT, THREAD = MAX_REQUEST, "aura-sandbox-call"
 
@@ -247,36 +254,68 @@ class SandboxBridge(neo_consult.ConsultBridge):
         super().__init__(mailbox, consult=lambda question, findings: {}, on_refused=refused)
         self.slot, self.session_stop, self.call, self.memory = slot, session_stop, call, memory
         self.mask, self.finished = mask, finished
+        self._turn = threading.Lock()  # the end of the turn, against a call deciding it was answered
+
+    def stop(self) -> None:
+        with self._turn:
+            self._stop.set()
+        super().stop()
 
     def _answer(self, request_id: str, request: Any) -> None:
         try:
-            answer = self.handle(request)
+            self.handle(request, request_id)
         except Exception as error:
             log.exception("sandbox request failed in Aura's server")
-            answer = {"ok": False, "error": f"The sandbox call failed inside Aura's server ({type(error).__name__})."}
-        if answer is not None and not self._stop.is_set():  # the turn that asked is still running
-            try:
-                self._write_response(request_id, answer)
-            except OSError:
-                pass  # the session ended and its mailbox went with it
+            with self._turn:
+                self._deliver(request_id, {"ok": False, "error": "The sandbox call failed inside Aura's server "
+                                                                  f"({type(error).__name__})."})
 
-    def handle(self, request: Any) -> dict[str, Any] | None:
-        """Neo's answer, or None for a call whose turn ended before it did."""
+    def _deliver(self, request_id: str | None, answer: dict[str, Any]) -> bool:
+        """Write Neo's answer while his turn is running; the caller holds `_turn`. Whether it reached
+        his mailbox: never when the turn has ended or the folder is gone, and an answer already there
+        is never replaced."""
+        if self._stop.is_set():
+            return False
+        if request_id is None:
+            return True  # called directly (tests): nothing to write
+        folder = self.mailbox / "responses"
+        path = folder / f"{request_id}.json"
+        if folder.is_symlink() or not folder.is_dir() or os.path.lexists(path):
+            return False
+        try:
+            self._write_response(request_id, answer)
+        except OSError:
+            return False  # the session ended and its mailbox went with it
+        return path.is_file()
+
+    def _refuse(self, why: str, request_id: str | None = None) -> dict[str, Any]:
+        """A refusal's text holds Neo's own (a field name): masked before it is cut, then defused. It is
+        written and shown only inside the turn that asked."""
+        why = _defused(self.mask(why))[:300]
+        answer = {"ok": False, "error": why}
+        with self._turn:
+            if self._deliver(request_id, answer):
+                self.on_refused(why)
+        return answer
+
+    def handle(self, request: Any, request_id: str | None = None) -> dict[str, Any] | None:
+        """Neo's answer, written to the mailbox when `request_id` names it; None for a call whose turn
+        ended before it did."""
         command, why = envelope(request)
         if why:
-            return self._refuse(why)
+            return self._refuse(why, request_id)
         with self.slot.lock:  # the slot and the turn's count, taken together
             why = refusal(stopped=self.session_stop.is_set(), in_flight=self.slot.in_flight, calls=self.slot.calls)
             if not why:
                 self.slot.in_flight, self.slot.calls, turn = True, self.slot.calls + 1, self.slot.turn
         if why:
-            return self._refuse(why)
+            return self._refuse(why, request_id)
         if why := memory_refusal(self.memory):  # read outside the lock: vm_stat may take a while
             with self.slot.lock:  # a call refused for memory doesn't count against its turn
                 self.slot.in_flight = False
                 if self.slot.turn == turn:
                     self.slot.calls -= 1
-            return self._refuse(why)
+            return self._refuse(why, request_id)
         started = time.monotonic()
         try:
             result = self.call(command, _Either(self.session_stop, self._stop))
@@ -288,6 +327,15 @@ class SandboxBridge(neo_consult.ConsultBridge):
             with self.slot.lock:
                 self.slot.in_flight = False
         seconds = time.monotonic() - started
-        current = not self._stop.is_set()
-        self.finished(command, result, seconds, current)
-        return framed(result, seconds, self.mask) if current else None
+        with self._turn:  # answered and reported inside the turn, or after it and not answered
+            try:
+                answer = framed(result, seconds, self.mask)
+            except Exception as error:  # the run happened: it is still answered, and reported below
+                log.exception("sandbox result couldn't be framed")
+                answer = {"ok": False, "error": f"The sandbox call failed inside Aura's server ({type(error).__name__})."}
+            current = self._deliver(request_id, answer)
+            try:
+                self.finished(command, result, seconds, current)
+            except Exception:  # a report that fails never takes back the answer Neo has
+                log.exception("sandbox run couldn't be reported")
+        return answer if current else None

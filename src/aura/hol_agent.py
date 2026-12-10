@@ -18,6 +18,7 @@ import difflib
 import hashlib
 import itertools
 import json
+import logging
 import os
 import re
 import shutil
@@ -184,6 +185,7 @@ TIMINGS = re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds|m|min)\b")  # 
 EDIT_STAGES = frozenset(stage.key for stage in WORKFLOW_STAGES if stage.edits)  # Check first, Implement (W5)
 # A handoff block in Trinity's ChatView conversation (unfinished blocks too, to the end of her reply).
 HANDOFF_BLOCK = re.compile(re.escape(NEO_HANDOFF_START) + r".*?(?:" + re.escape(NEO_HANDOFF_END) + r"|\Z)", re.DOTALL)
+log = logging.getLogger(__name__)
 SESSIONS_FOLDER = "hol-sessions"  # under Aura's data folder; one folder per Neo session
 EARLIER_CHAT = "trinity-earlier.json"  # the last session's ChatView turns, for the next session's Trinity
 EARLIER_TURNS, EARLIER_CHARS, EARLIER_DAYS = 16, 1_500, 7
@@ -815,6 +817,7 @@ class HolAgent:
                 # Taken and replaced in one step: a call's thread may add a line at any moment.
                 lines, session.sandbox_lines = session.sandbox_lines, []
                 used += lines  # with any line a call of an earlier turn left after it ended
+                said, session.sandbox_said = session.sandbox_said, []  # this turn's, or none: never the next's
             if outcome.stopped or session.stop.is_set():
                 session.neo.stop_active("the human stopped the Developer turn")
                 raise HolAgentError("The HOL assistant was stopped.")
@@ -832,7 +835,6 @@ class HolAgent:
             session.transcript.extend([(AUTO if automatic else "User", message), ("Neo", answer)])
             # After his reply, where they belong: the consults happened inside this turn.
             session.transcript.extend(("Aura", line) for line in session.consult_lines)
-            said, session.sandbox_said = session.sandbox_said, []
             session.transcript.extend(("Aura", line) for line in said)
             session.pending = vt.collect(self.vault, session.copy, session.work)
             session.held = False  # held files and this turn's changes wait for one decision together
@@ -2180,7 +2182,7 @@ class HolAgent:
             for session_id in mine.keys() | reports.keys():
                 report = reports.get(session_id, "")
                 if session_id in reports:
-                    self.audit.record("hol_sandbox_recovery", session=session_id, report=self.masker.mask(report)[:300])
+                    self._sandbox_audit("hol_sandbox_recovery", session_id, report)
                 with self._lock:
                     job = self._sandbox_jobs.get(session_id)
                     if job is mine.get(session_id) or job is None:  # never a later Check again's job
@@ -2191,19 +2193,32 @@ class HolAgent:
         thread.start()
         return thread
 
+    def _sandbox_audit(self, event: str, session_id: str, report: str) -> None:
+        """A job's audit row. A row that can't be written never leaves the job running (Aura, round 2)."""
+        try:
+            self.audit.record(event, session=session_id, report=self.masker.mask(report)[:300])
+        except Exception:
+            log.exception("sandbox audit row not written: %s", event)
+
     def sandbox_state(self) -> dict[str, Any]:
-        """Every journal S2 holds, with its last recovery or Check again report. No command: S2's journal
-        holds none."""
+        """Every journal S2 holds, with its last recovery or Check again report, and every job of this
+        server's run: a job whose cleanup succeeded stays visible after S2 deleted its journal. No
+        command: S2's journal holds none."""
         if self.sandbox is None:
-            return {"installed": False, "journals": [], "error": "Docker Sandboxes isn't installed"}
+            return {"installed": False, "journals": [], "jobs": [], "error": "Docker Sandboxes isn't installed"}
+        with self._lock:  # one copy for both lists; masked outside the agent's lock
+            known = {session_id: dict(job) for session_id, job in self._sandbox_jobs.items()}
+        jobs = [{"session": session_id, "job": job.get("job", ""), "job_state": job.get("state", ""),
+                 "report": self.masker.mask(str(job.get("report") or "")), "at": job.get("at", "")}
+                for session_id, job in sorted(known.items())]
         rows = []
         for journal in self.sandbox.journals():
-            job = self._sandbox_jobs.get(journal["session"], {})
+            job = known.get(journal["session"], {})
             rows.append({"session": journal["session"], "state": journal.get("state", ""),
                          "reason": self.masker.mask(str(journal.get("reason") or "")), "name": journal.get("name", ""),
                          "report": self.masker.mask(str(job.get("report") or "")), "at": job.get("at", ""),
                          "job": job.get("job", ""), "job_state": job.get("state", "")})
-        return {"installed": True, "journals": rows}
+        return {"installed": True, "journals": rows, "jobs": jobs}
 
     def sandbox_check_again(self, session_id: str) -> tuple[int, dict[str, Any]]:
         """Start Check again for one session's journal and answer at once: 202 with the job. A job still
@@ -2226,7 +2241,7 @@ class HolAgent:
                 report = self.sandbox.check_again(session_id)
             except Exception as error:  # noqa: BLE001 - the job reports; it never takes the server down
                 report = f"not run: {type(error).__name__}"
-            self.audit.record("hol_sandbox_check_again", session=session_id, report=self.masker.mask(report)[:300])
+            self._sandbox_audit("hol_sandbox_check_again", session_id, report)
             job.update(state="done", report=report, at=state_now())
 
         threading.Thread(target=check, name="aura-sandbox-check-again", daemon=True).start()
