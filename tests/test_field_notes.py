@@ -658,3 +658,40 @@ def _check_repo():
     for sections: there are none)."""
     return [name for name in fn.candidates(REPO)
             if (REPO / ".claude" / "skills" / name).is_symlink() and fn._known_link_problem(REPO, name)]
+
+
+def test_a_proposal_is_held_while_the_audit_log_exists_but_does_not_verify(shop, monkeypatch):
+    """Round 5, finding 1: an unreadable log read as 'nothing decided', so a decided proposal
+    whose file outlived a restart came back as a new card."""
+    folder = shop.settings.data_dir / "field-notes" / "proposals"
+    folder.mkdir(parents=True)
+    (folder / "a.json").write_text(json.dumps({"port": "retro", "add": LESSON}))
+    real = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False: (_ for _ in ()).throw(OSError("busy")))
+    (task,) = shop.collect_field_notes()
+    shop.decide(task.id, False)
+    monkeypatch.setattr(Path, "unlink", real)
+
+    shop.tasks = {}  # the server restarted
+    monkeypatch.setattr(fn, "evidence", lambda log: None)  # the log is there but doesn't verify
+    assert shop.collect_field_notes() == [] and shop.tasks == {}
+    assert [p.name for p in folder.iterdir()] == ["a.json"]  # held, not carded and not dropped
+    monkeypatch.undo()
+    assert shop.collect_field_notes() == [] and list(folder.iterdir()) == []  # the log speaks: denied
+
+
+def test_verify_fails_when_the_skills_folder_cannot_be_listed(shop, monkeypatch):
+    """Round 5, finding 3: a listing that raised gave no candidates, and the gate passed."""
+    skills = shop.settings.project_dir / ".claude" / "skills"
+    real = Path.iterdir
+
+    def refuses(self):
+        if self == skills:
+            raise PermissionError("denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", refuses)
+    with pytest.raises(OSError):
+        fn.candidates(shop.settings.project_dir)
+    problems = _check(shop)
+    assert problems and "can't be listed" in problems[0]

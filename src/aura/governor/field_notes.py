@@ -100,14 +100,13 @@ def ports(project: Path) -> list[str]:
 def candidates(project: Path) -> list[str]:
     """Everything under `.claude/skills` that is or could pass for a port: a folder holding a
     SKILL.md (a linked one too), and any link. The gate looks at all of them and fails on what it
-    can't read plainly, with or without approvals on record (Aura's fourth review)."""
+    can't read plainly, with or without approvals on record (Aura's fourth review). Raises OSError
+    when the folder is there but can't be listed: an empty answer would let the gate pass (Aura's
+    fifth review)."""
     root = project / ".claude" / "skills"
     if not os.path.lexists(root):
         return []
-    try:
-        return sorted(d.name for d in root.iterdir() if d.is_symlink() or os.path.lexists(d / "SKILL.md"))
-    except OSError:
-        return []
+    return sorted(d.name for d in root.iterdir() if d.is_symlink() or os.path.lexists(d / "SKILL.md"))
 
 
 def open_port(project: Path, port: str, flags: int) -> int:
@@ -368,7 +367,10 @@ def check(project: Path, log: list[dict[str, Any]] | None) -> list[str]:
     for folder in (project / ".claude", project / ".claude" / "skills"):
         if folder.is_symlink():
             return [f"{folder.relative_to(project)} is a link: Field notes can't be verified through it."]
-    present = set(candidates(project))
+    try:
+        present = set(candidates(project))
+    except OSError as error:
+        return [f".claude/skills can't be listed ({type(error).__name__}): Field notes can't be verified."]
     for port in sorted(present | approved_ports(log)):
         try:
             text = read_port(project, port)

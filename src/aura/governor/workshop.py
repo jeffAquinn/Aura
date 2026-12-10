@@ -243,11 +243,17 @@ class Workshop:
         self.tasks[task.id] = task
         return task
 
-    def _note_outcomes(self) -> dict[str, str]:
+    def _note_outcomes(self) -> dict[str, str] | None:
         """Each proposal file's recorded end, by its name: approved, denied or refused. The file's
         name is its identity, and it is on every such record, so a proposal whose file outlived its
-        decision is recognized after a restart too. Read only from a log that verifies."""
-        log_entries = field_notes.evidence(self.audit) or []
+        decision is recognized after a restart too. Read only from a log that verifies. None when a
+        log exists but doesn't verify: what was decided can't be known, so nothing is read as new
+        (Aura's fifth review). With no log at all, nothing was ever decided."""
+        log_entries = field_notes.evidence(self.audit)
+        if log_entries is None:
+            if os.path.lexists(self.audit.path):
+                return None
+            log_entries = []
         ends = (field_notes.APPROVED, field_notes.DENIED, "skill_note_refused")
         return {e["proposal"]: e["event"] for e in log_entries
                 if e.get("event") in ends and isinstance(e.get("proposal"), str) and e["proposal"]}
@@ -280,6 +286,9 @@ class Workshop:
                 fresh = [path for path in sorted(folder.glob("*.json")) if path not in carded] if folder.is_dir() else []
                 outcomes = self._note_outcomes() if fresh else {}
             except Exception:  # noqa: BLE001 — the folder or the log can't be read now: nothing is lost, try next time
+                return made
+            if outcomes is None:  # a log that doesn't verify: every proposal waits, none is carded or dropped
+                log.warning("field-note proposals wait: the audit log doesn't verify")
                 return made
             for path in fresh:
                 if path.stem in outcomes:
