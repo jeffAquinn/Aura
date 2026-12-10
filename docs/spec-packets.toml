@@ -90,3 +90,30 @@ path = "tests/test_microvm_call.py"
 start = "# ── Aura's post-build review, round 1 (2026-12-10)"
 lines = 312
 about = "One or more tests per finding; each failed before its fix (the run is in the round 2 packet)."
+
+[docker-sandboxes-s3]
+title = "Docker Sandboxes S3: the code the sandbox tool copies and joins"
+spec = "docker-sandboxes-s3.md"
+note = "S3 builds no new pattern: its mailbox, wrapper and turn wiring copy the consult tool's. These are the parts the spec names, at the commit in the header. S2's `SandboxCalls` is in `docker-sandboxes-s2-part1-code.md` and `docker-sandboxes-s2-part2-code.md`."
+
+[[docker-sandboxes-s3.cite]]
+path = "src/aura/neo_consult.py"
+start = "FENCE = re.compile(r\"<(/?)(neo-question|neo-findings|trinity-advice)>\", re.IGNORECASE)"
+lines = 126
+about = "The fence and marker defusing, `quoted`, the advice framing, and `ConsultBridge`: one request at a time, each answered on its own thread."
+
+[[docker-sandboxes-s3.cite]]
+path = "src/aura/developer/consult_mcp.py"
+about = "The consult tool's stdio MCP script, whole: request and response folders, the wait, the error mapping."
+
+[[docker-sandboxes-s3.cite]]
+path = "src/aura/developer/engines.py"
+start = "class WithWebTools:"
+lines = 105
+about = "The two wrappers `WithSandboxTool` follows. Note `WithWebTools` sets `MCP_TOOL_TIMEOUT` unconditionally and `WithConsultTool` only when it is unset."
+
+[[docker-sandboxes-s3.cite]]
+path = "src/aura/hol_agent.py"
+start = "            web = bridge = consult = None"
+lines = 32
+about = "Neo's turn: where the bridges start and stop around the engine run, and where the turn's consult lines join his output. The run's timeout is `self.developer.timeout` (600 seconds by default)."
