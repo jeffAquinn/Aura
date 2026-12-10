@@ -117,7 +117,16 @@ def candidates(project: Path) -> list[str]:
     root = project / ".claude" / "skills"
     if not present(root):
         return []
-    return sorted(d.name for d in root.iterdir() if d.is_symlink() or os.path.lexists(d / "SKILL.md"))
+    return sorted(d.name for d in root.iterdir() if d.is_symlink() or _may_hold_a_port(d))
+
+
+def _may_hold_a_port(folder: Path) -> bool:
+    """A folder whose SKILL.md is there, or can't be looked for: one that can't be searched counts,
+    so the gate fails on it rather than not seeing it (Aura's seventh review)."""
+    try:
+        return present(folder / "SKILL.md")
+    except OSError:
+        return True
 
 
 def open_port(project: Path, port: str, flags: int) -> int:

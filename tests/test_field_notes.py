@@ -741,3 +741,14 @@ def test_the_named_link_fails_when_its_port_has_approved_notes_on_record(shop):
     on_record = log + [{"event": fn.APPROVED, "port": "aura-session-review", "task": "t1", "digest": "d"}]
     (problem,) = fn.check(project, on_record)
     assert problem.startswith("aura-session-review: ") and "approved" in problem
+
+
+def test_verify_fails_when_a_port_folder_cannot_be_searched(shop, monkeypatch):
+    """Round 7: each folder's SKILL.md was checked with `lexists`, so a port folder that can't be
+    searched dropped out of discovery and, with no approvals on record, Verify passed."""
+    skills = shop.settings.project_dir / ".claude" / "skills"
+    (skills / "hidden").mkdir()
+    assert _check(shop) == []  # an empty folder that can be searched is no port
+    _refuse_lstat(monkeypatch, skills / "hidden" / "SKILL.md")
+    assert "hidden" in fn.candidates(shop.settings.project_dir)
+    assert any(problem.startswith("hidden: ") for problem in _check(shop))
