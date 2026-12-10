@@ -28,10 +28,14 @@ NO_SECRETS = {"secrets": [], "custom_secrets": [], "shadowed_services": [], "env
 class FakeClock:
     def __init__(self):
         self.t = 1_800_000_000.0
+        self.ns = None  # when set, the exact reading now_ns gives
         self.slept = []
 
     def now(self):
         return self.t
+
+    def now_ns(self):
+        return self.ns if self.ns is not None else round(self.t * 1_000_000_000)
 
     def sleep(self, seconds):
         self.slept.append(seconds)
@@ -846,6 +850,7 @@ def test_a_sandbox_fallback_with_an_unknown_status_says_unknown(env, status):
     result = calls.call(S1, work, "true")
     assert "unknown" in result.cleanup and "stopped but not removed" not in result.cleanup
     assert result.cleanup.isprintable()  # sbx's text can't start a line of its own in the report
+    assert "remove it with" not in result.cleanup  # a state Aura can't name may be mid-change: no force-remove
 
 
 @pytest.mark.parametrize("case", ["another id", "row appears"])
@@ -867,14 +872,46 @@ def test_a_sandbox_not_shown_to_be_aura_s_gets_no_removal_hint(env, case):
     assert "rm --force" not in calls.cleanup(S1)  # the retained journal says the same later
 
 
-def test_a_sandbox_of_aura_s_own_that_is_kept_still_gets_the_hint(env):
-    """Finding 3, the other side: an owned sandbox whose removal is unproven keeps its hint."""
+@pytest.mark.parametrize("case", ["listing unreadable", "missing, then listed again"])
+def test_a_sandbox_whose_ownership_is_unknown_now_gets_no_removal_hint(env, case):
+    """Round 2: no hint unless a listing has just shown the recorded id; ambiguity is not ownership."""
     calls, world, _audit, work = env
-    world.hooks["ls"] = lambda a, s, t: (setattr(world, "listing_broken", 1) if world.count("rm") else None)
+    hidden = []
+
+    def ls_hook(args, stdin, stop):
+        if world.count("exec") < 3:  # setup, probe, run: the removal's listings come after
+            return None
+        if case == "listing unreadable":
+            return mc.Ran(0, "not json", "")
+        if not hidden:
+            hidden.append(1)
+            return mc.Ran(0, "[]", "")  # missing from the first listing only
+        return None
+    world.hooks["ls"] = ls_hook
+    result = calls.call(S1, work, "true")
+    assert result.cleanup.startswith("kept") and "rm --force" not in result.cleanup
+    assert "rm --force" not in calls.cleanup(S1)
+
+
+@pytest.mark.parametrize("foreign", [None, True, False], ids=["no foreign field", "foreign", "not foreign"])
+def test_a_sandbox_journal_never_carries_a_removal_hint(env, foreign):
+    """Round 2: a kept journal, from any build and with or without `foreign`, gives no hint by itself."""
+    calls, _world, _audit, _work = env
+    image, mount = calls.scratch_root / f"{S1}.dmg", calls.scratch_root / S1
+    journal = {"session": S1, "name": "aura-" + S1, "image": str(image), "mount": str(mount), "id": "id-9"}
+    extra = {} if foreign is None else {"foreign": foreign}
+    calls._write(journal, "uncertain", reason="a sandbox named aura-x is listed with another id than Aura recorded",
+                 **extra)
+    assert "rm --force" not in calls.cleanup(S1)
+
+
+def test_a_sandbox_listed_with_its_recorded_id_after_the_stop_gets_the_hint(env):
+    """Round 2: the one place a force-remove is suggested: the listing just showed Aura's own id."""
+    calls, world, _audit, work = env
     _removal_never_lands(world)
     result = calls.call(S1, work, "true")
-    assert result.cleanup.startswith("kept")
-    assert "rm --force" in calls.cleanup(S1)
+    assert "stopped but not removed" in result.cleanup and "rm --force aura-" + S1 in result.cleanup
+    assert "id-1" in result.cleanup  # the id to check in `sbx ls` first: the name alone proves nothing later
 
 
 @pytest.mark.parametrize("made", [
@@ -931,13 +968,48 @@ def test_a_sandbox_row_made_in_the_call_s_own_unit_is_ours(env, before, made):
     assert calls.call(S1, work, "true").outcome.ran
 
 
+@pytest.mark.parametrize("fraction, ours", [
+    ("6000000", False),  # 0.5 microseconds before `before`
+    ("6000004", False),  # 0.1 microseconds before it: a float `before` (.60000038) would let it pass
+    ("6000005", True),  # `before` itself
+    ("600000900", True),  # nanoseconds
+], ids=["7 digits, earlier", "7 digits, just earlier", "7 digits, equal", "9 digits, later"])
+def test_a_sandbox_iso_time_finer_than_microseconds_keeps_its_precision(env, fraction, ours):
+    """Round 2: an ISO fraction is read exactly, not through a datetime's microseconds."""
+    calls, world, _audit, work = env
+    whole = datetime(2026, 12, 10, 10, 0, 0, tzinfo=UTC)
+    world.clock.ns = int(whole.timestamp()) * 1_000_000_000 + 600_000_500
+    world.clock.t = world.clock.ns / 1e9
+
+    def create(args, stdin, stop):
+        world.do_create(args, stdin, stop)
+        world.rows[args[args.index("--name") + 1]]["created_at"] = f"2026-12-10T10:00:00.{fraction}+00:00"
+        return mc.Ran(0, "", "")
+    world.hooks["create"] = create
+    result = calls.call(S1, work, "true")
+    assert (result.outcome is not None) == ours
+
+
+def test_a_sandbox_iso_time_in_basic_format_is_not_rounded_up(env):
+    """Round 3 review: a fraction the reader can't place is refused, never rounded to the next second."""
+    calls, world, _audit, work = env
+    world.clock.t = datetime(2026, 12, 10, 10, 0, 0, tzinfo=UTC).timestamp() + 0.7
+
+    def create(args, stdin, stop):
+        world.do_create(args, stdin, stop)
+        world.rows[args[args.index("--name") + 1]]["created_at"] = "20261210T100000.6"  # 0.1 s before `before`
+        return mc.Ran(0, "", "")
+    world.hooks["create"] = create
+    assert calls.call(S1, work, "true").outcome is None
+
+
 def test_a_sandbox_free_name_is_checked_after_before_is_taken(env):
     """Finding 4: the listing that shows the name free comes after `before`, so a row made earlier
     in the same second would have been listed and refused."""
     calls, world, _audit, work = env
     times = []
-    real = calls.clock.now
-    calls.clock.now = lambda: (times.append(len(world.log)), real())[1]
+    real = calls.clock.now_ns
+    calls.clock.now_ns = lambda: (times.append(len(world.log)), real())[1]
     calls.call(S1, work, "true")
     create = next(i for i, argv in enumerate(world.log) if argv[0] == SBX and "create" in argv)
     taken = max(at for at in times if at <= create)  # the log's length when `before` was read

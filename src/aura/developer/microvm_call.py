@@ -36,6 +36,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -68,7 +69,8 @@ RESTART_LIMIT = 30.0
 POLL = 0.05  # how often a running command's stop event is looked at
 DRAIN = 2.0  # how long output is still read once the command itself is gone
 _DISK = re.compile(r"/dev/disk\d+")
-_FRACTION = re.compile(r"\d{2}:\d{2}:\d{2}[.,](\d+)")  # the fraction of a second in an ISO time
+_FRACTION = re.compile(r"(\d{2}:\d{2}:\d{2})[.,](\d+)")  # the fraction of a second in an ISO time
+LATEST = 253402300799  # 9999-12-31T23:59:59Z: a creation time past it can't be real
 
 
 class SandboxRefused(MicroVMError):
@@ -147,6 +149,10 @@ class Clock:
     def now(self) -> float:
         return time.time()
 
+    def now_ns(self) -> int:
+        """The time exactly, in nanoseconds: a float's seconds resolve only about 238 ns today."""
+        return time.time_ns()
+
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
 
@@ -165,41 +171,46 @@ class _Stop(Exception):
     """A step refused: the call ends, and cleanup decides what that leaves."""
 
 
-def _created_at(value: Any) -> tuple[float, int | None] | None:
-    """A listing's `created_at` as (seconds since the epoch, the decimal places of seconds it was
-    given in: 0 for whole seconds, 3 for milliseconds, None for a float), or None when it can't be read
-    or isn't finite."""
+def _created_at(value: Any) -> tuple[Fraction, int | None] | None:
+    """A listing's `created_at` as (exact seconds since the epoch, the decimal places of seconds it
+    was given in: 0 for whole seconds, 3 for milliseconds, an ISO time's own fraction digits, None for
+    a float), or None when it can't be read or lies outside the years a datetime can hold. An ISO
+    fraction is read from its digits, never through a datetime's microseconds (Aura's round 2)."""
     if isinstance(value, bool):
         return None
     try:
         if isinstance(value, int):
-            made, places = (value / 1000, 3) if value > 1e12 else (float(value), 0)
+            made, places = (Fraction(value, 1000), 3) if value > 1e12 else (Fraction(value), 0)
         elif isinstance(value, float):
-            made, places = (value / 1000 if value > 1e12 else value), None
+            made, places = Fraction(value) / (1000 if value > 1e12 else 1), None
         elif isinstance(value, str):
-            moment = datetime.fromisoformat(value)
-            made = (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
             fraction = _FRACTION.search(value)
-            places = len(fraction.group(1)) if fraction else 0
+            digits = fraction.group(2) if fraction else ""
+            whole = _FRACTION.sub(r"\1", value, count=1) if fraction else value
+            moment = datetime.fromisoformat(whole)
+            if moment.microsecond:  # a fraction the reader didn't find (a basic-format time): refused
+                return None
+            seconds = round((moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp())
+            made, places = Fraction(seconds) + Fraction(int(digits or 0), 10 ** len(digits)), len(digits)
         else:
             return None
-    except (ValueError, OverflowError):
+    except (ValueError, OverflowError):  # unreadable; NaN and infinity among them
         return None
-    return (made, places) if math.isfinite(made) else None
+    return (made, places) if 0 <= made <= LATEST else None
 
 
-def _made_since(created: tuple[float, int | None] | None, before: float) -> bool:
-    """Whether a row's creation time is no earlier than `before`, compared in the time's own unit
-    as whole numbers, never truncated further (Aura's post-build review). A time in whole seconds can't
-    say more than its second: the name was absent from a listing taken after `before`, so a row of
-    that second is new."""
+def _made_since(created: tuple[Fraction, int | None] | None, before: Fraction) -> bool:
+    """Whether a row's creation time is no earlier than `before`, compared exactly in the time's own
+    unit, never truncated further (Aura's post-build review). A time in whole seconds can't say more
+    than its second: the name was absent from a listing taken after `before`, so a row of that second
+    is new."""
     if created is None:
         return False
     made, places = created
     if places is None:
         return made >= before
     scale = 10**places
-    return round(made * scale) >= math.floor(before * scale)
+    return made >= Fraction(math.floor(before * scale), scale)
 
 
 def _device(entities: Any) -> str | None:
@@ -445,7 +456,8 @@ class SandboxCalls:
         self._write(journal, "attached", device=device)
         # 3. Create: a free name, shown by a listing taken after `before`, then exactly one new row of it.
         halt()
-        before = self.clock.now()
+        before_ns = self.clock.now_ns()  # exact: compared with times given to the nanosecond
+        before = before_ns / 1_000_000_000
         if name in microvm.ours(self._out(microvm.list_argv(self.sbx))):
             raise _Stop(f"a sandbox named {name} already exists, and it is never adopted")
         self._write(journal, "creating", before=before)
@@ -460,7 +472,7 @@ class SandboxCalls:
         if row is None:
             raise _Stop("sbx create exited 0 but no sandbox of the name is listed")
         made = _created_at(next(r for r in json.loads(listing) if r.get("name") == name).get("created_at"))
-        if not _made_since(made, before):
+        if not _made_since(made, Fraction(before_ns, 1_000_000_000)):
             raise _Stop("the listed sandbox wasn't made by this call (its creation time is missing or earlier)")
         self._write(journal, "created", id=row["id"])
         self._record("microvm_created", session=journal["session"], name=name, id=row["id"])
@@ -537,7 +549,7 @@ class SandboxCalls:
             return "kept: the journal couldn't be read, so nothing is cleaned automatically"
         state, name = journal["state"], journal["name"]
         if state == "uncertain" and not by_user:
-            return self._kept(journal.get("reason", "uncertain"), name, owned=not journal.get("foreign"))
+            return f"kept: {journal.get('reason', 'uncertain')}"
         if state == "creating" or (state == "uncertain" and not journal.get("id")):
             kept = self._resolve_create(journal)
         elif state in WITH_ID or state == "uncertain":
@@ -573,17 +585,17 @@ class SandboxCalls:
         second = self._listing()
         return second is not None and name not in second
 
-    def _uncertain(self, journal: dict[str, Any], reason: str, owned: bool = True) -> str:
-        """Keep the journal as `uncertain`. `owned` False: the listed sandbox may not be Aura's, so
-        nobody is told to remove it (Aura's post-build review)."""
-        self._write(journal, "uncertain", reason=reason, foreign=not owned)
+    def _uncertain(self, journal: dict[str, Any], reason: str) -> str:
+        """Keep the journal as `uncertain`. No removal is suggested: only a listing that has just
+        shown the recorded id makes a sandbox Aura's to remove (Aura's round 2)."""
+        self._write(journal, "uncertain", reason=reason)
         self._record("microvm_cleanup_retained", session=journal["session"], name=journal["name"], reason=reason)
-        return self._kept(reason, journal["name"], owned)
+        return f"kept: {reason}"
 
-    def _kept(self, reason: str, name: str, owned: bool) -> str:
-        if not owned:
-            return f"kept: {reason}. Find out whose it is before anything removes it."
-        return f"kept: {reason}. Remove it with: HOME={self.home} sbx rm --force {name}"
+    def _rm_hint(self, name: str, sandbox_id: str) -> str:
+        """Removal by hand, tied to the id: by the time it is read, the name may be someone else's."""
+        return (f"; it was Aura's (id {sandbox_id} was listed). If `HOME={self.home} sbx ls` still shows {name} "
+                f"with id {sandbox_id}, remove it with: HOME={self.home} sbx rm --force {name}")
 
     def _resolve_create(self, journal: dict[str, Any]) -> str | None:
         """An unresolved create: absence counts only after Aura's daemon was restarted. The journal
@@ -605,7 +617,7 @@ class SandboxCalls:
                 return f"kept: an unresolved create, and {which} couldn't be read"
             if name in listing:
                 return self._uncertain(journal, f"a sandbox named {name} appeared after an unresolved create; "
-                                                "it is not Aura's to adopt or remove", owned=False)
+                                                "it is not Aura's to adopt or remove")
         return None
 
     def _remove(self, journal: dict[str, Any]) -> str | None:
@@ -626,8 +638,7 @@ class SandboxCalls:
                 return None  # already gone: a valid end for a sandbox Aura owned
             return self._uncertain(journal, "the sandbox was missing from one listing and not the next")
         if row["id"] != sandbox_id:
-            return self._uncertain(journal, f"a sandbox named {name} is listed with another id than Aura recorded",
-                                   owned=False)
+            return self._uncertain(journal, f"a sandbox named {name} is listed with another id than Aura recorded")
         self._write(journal, "removing")
         try:
             self._run(microvm.remove_argv(self.sbx, name), REMOVE_LIMIT)
@@ -663,11 +674,11 @@ class SandboxCalls:
             return "unknown: one listing after the stop doesn't show the sandbox, which proves nothing"
         status = row["status"].casefold()
         if status == "running":
-            return "still listed as running"
+            return "still listed as running" + self._rm_hint(name, sandbox_id)
         if status == "stopped":
-            return "stopped but not removed"
+            return "stopped but not removed" + self._rm_hint(name, sandbox_id)
         shown = "".join(c if c.isprintable() else "?" for c in row["status"][:40])
-        return f"unknown: the sandbox is listed with status '{shown}'"
+        return f"unknown: the sandbox is listed with status '{shown}'"  # it may be mid-change: no force-remove
 
     def _clean_scratch(self, journal: dict[str, Any]) -> str | None:
         """Detach the image if it is attached (looked up by its path), delete it, remove the mount
