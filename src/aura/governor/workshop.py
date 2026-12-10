@@ -255,9 +255,15 @@ class Workshop:
                         continue
                     if field_notes.section_hash(now) == field_notes.section_hash(task.note.after):
                         task.stage, task.message = "deployed", "Approved and applied."
+            for task in list(self.tasks.values()):  # a decided card whose file wouldn't go: try again
+                if task.kind == "field_note" and task.stage != "awaiting" and task.source is not None:
+                    self._drop_proposal(task)
+            # A file is tied to its card for as long as the file exists, decided or not, so a proposal
+            # that survived its cleanup is never read as a new one (Aura's third review, 2026-12-09).
             carded = {t.source for t in self.tasks.values() if t.kind == "field_note" and t.source is not None}
+            refused: set[Path] = self.__dict__.setdefault("_notes_refused", set())
             for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
-                if path in carded:
+                if path in carded or path in refused:
                     continue
                 keep = False
                 try:
@@ -276,7 +282,10 @@ class Workshop:
                     self.audit.record("skill_note_refused", file=path.name[:80], reason=str(error)[:300])
                 finally:
                     if not keep:
-                        path.unlink(missing_ok=True)
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError:  # it stays on disk: remembered, so it isn't read and refused at every poll
+                            refused.add(path)
         return made
 
     def _decide_field_note(self, task: Task, approve: bool) -> Task:
@@ -293,7 +302,11 @@ class Workshop:
             # The stage first, in every branch: once a decision is on record the card can't be
             # awaiting, whatever fails afterwards (Aura's second review, 2026-12-09).
             task.stage, task.message = "rejected", "Denied. Nothing was written."
-            self.audit.record(field_notes.DENIED, port=item.port, task=task.id, digest=item.digest)
+            try:
+                self.audit.record(field_notes.DENIED, port=item.port, task=task.id, digest=item.digest)
+            except Exception:  # as for an approval: a decision that isn't on record wasn't made
+                task.stage, task.message = "awaiting", "The denial couldn't be recorded. Nothing changed; decide again."
+                raise
             self._drop_proposal(task)
             return task
         if task.report.blocked:
@@ -329,12 +342,17 @@ class Workshop:
         """Remove a decided card's proposal file. Never raises: a file that won't go is dropped by
         the next pass, and must not undo or repeat the decision just made."""
         folder = self.settings.data_dir / "field-notes" / "proposals"
-        source, task.source = task.source, None
+        if task.source is None:
+            return
         try:
-            if source is not None and source.parent == folder:
-                source.unlink(missing_ok=True)
+            if task.source.parent == folder:
+                task.source.unlink(missing_ok=True)
         except OSError:
-            log.warning("a decided field note's proposal file couldn't be removed: %s", source)
+            # The card keeps its file's name, so the next pass ties the file to this decided card
+            # and tries again, and never makes a new card from it.
+            log.warning("a decided field note's proposal file couldn't be removed yet: %s", task.source)
+            return
+        task.source = None
 
     def reconcile_changed_skills(self) -> None:
         """Move externally edited live skills into the governed audit queue.

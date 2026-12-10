@@ -495,3 +495,37 @@ def test_apply_checks_and_writes_the_same_open_file_never_through_a_link(shop):
     assert _apply(shop).returncode != 0 and elsewhere.read_text() == PORT
     script = (REPO / "scripts" / "field-notes.py").read_text()
     assert "open_port" in script and "LOCK_EX" in script and "write_text(item.after" not in script
+
+
+# ── from Aura's third review (HOLD, 2026-12-09) ──────────────────────────────────────────────────
+
+
+def test_a_proposal_file_that_will_not_go_never_becomes_a_second_card(shop, monkeypatch):
+    """A decided card's file that couldn't be removed was forgotten, and the next poll carded it again."""
+    folder = shop.settings.data_dir / "field-notes" / "proposals"
+    folder.mkdir(parents=True)
+    (folder / "a.json").write_text(json.dumps({"port": "retro", "add": LESSON}))
+    (folder / "bad.json").write_text("not json")
+    real = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False: (_ for _ in ()).throw(OSError("busy")))
+    (task,) = shop.collect_field_notes()  # the refused file can't be removed either: the listing still works
+    shop.decide(task.id, False)
+    assert task.stage == "rejected" and (folder / "a.json").exists()
+    for _ in range(3):
+        assert shop.collect_field_notes() == []  # denied stays denied: no fresh card from the surviving file
+    assert len(shop.tasks) == 1
+    assert [e["event"] for e in shop.audit.entries()].count("skill_note_refused") == 1  # refused once, not per poll
+    monkeypatch.setattr(Path, "unlink", real)
+    assert shop.collect_field_notes() == [] and not (folder / "a.json").exists()  # removed at the next pass
+
+
+def test_a_denial_that_cannot_be_recorded_leaves_the_card_awaiting(shop, monkeypatch):
+    task = shop.propose_field_note("retro", LESSON)
+    real = shop.audit.record
+    monkeypatch.setattr(shop.audit, "record", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        shop.decide(task.id, False)
+    monkeypatch.setattr(shop.audit, "record", real)
+    assert task.stage == "awaiting"
+    shop.decide(task.id, False)  # and it can be decided once the log can be written
+    assert task.stage == "rejected" and [e["event"] for e in shop.audit.entries()].count(fn.DENIED) == 1
