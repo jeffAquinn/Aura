@@ -95,6 +95,10 @@ class Settings:
     create_auto_seconds: float = 1200.0
     # Creative Process path planning is on by default; T8 will expose the app toggle.
     creative_process: bool = True
+    # Neo's run_in_sandbox tool (docker-sandboxes-s3.md). Off until all three hold: S2's live release gate
+    # has passed and its evidence (docker-sandboxes-s2-live.md) is reviewed by Aura; S6's Check again
+    # button works; and the user agrees. The switch is the user's: code doesn't enforce the three.
+    sandbox_tool: bool = False
 
     # The only folder Aura's file tools can touch. Created on startup if missing.
     vault_dir: Path = Path("~/Documents/Aura_Vault").expanduser()
@@ -149,6 +153,7 @@ class Settings:
             guided_path=env("AURA_GUIDED_PATH", "on").strip().lower() not in {"0", "false", "no", "off"},
             creative_process=env("AURA_CREATIVE_PROCESS", str(d.creative_process)).strip().lower()
             not in {"0", "false", "no", "off"},
+            sandbox_tool=env("AURA_SANDBOX_TOOL", "off").strip().lower() in {"1", "true", "yes", "on"},
             vault_dir=Path(env("AURA_VAULT_DIR", str(d.vault_dir))).expanduser(),
             tavily_api_key=env("TAVILY_API_KEY") or None,
             sandbox_image=env("AURA_SANDBOX_IMAGE", d.sandbox_image),

@@ -156,6 +156,8 @@ class ConsultBridge(ComputerBridge):
     container can only read. One request at a time (Aura's ruling 6): a second one while the first
     waits is refused, and said so."""
 
+    REQUEST_LIMIT, THREAD = MAX_REQUEST, "aura-consult-bridge"  # bytes of one request; each answer's thread
+
     def __init__(self, mailbox: Path, consult: Callable[[str, str], dict[str, Any]],
                  on_refused: Callable[[str], None] = lambda why: None):
         self.mailbox, self.consult, self.on_refused = mailbox, consult, on_refused
@@ -165,21 +167,22 @@ class ConsultBridge(ComputerBridge):
 
     def poll_once(self) -> bool:
         """As the base class reads requests, but each is answered on its own thread: a consult
-        waits for a model, and a second request must be refused meanwhile, not queued behind it."""
+        waits for a model, and a second request must be refused meanwhile, not queued behind it.
+        Returns whether one was taken: a file left alone must not keep the serve loop from sleeping."""
         folder = self.mailbox / "requests"
         if folder.is_symlink() or not folder.is_dir():
             return False
-        names = sorted(name for name in os.listdir(folder) if name.endswith(".json"))
-        for name in names:
+        taken = False
+        for name in sorted(name for name in os.listdir(folder) if name.endswith(".json")):
             request_id = name[:-5]
             if not REQUEST_ID.match(request_id):
                 continue
             request = self._read_request(folder / name)
             if request is None:
                 continue
-            threading.Thread(target=self._answer, args=(request_id, request), name="aura-consult-bridge",
-                             daemon=True).start()
-        return bool(names)
+            threading.Thread(target=self._answer, args=(request_id, request), name=self.THREAD, daemon=True).start()
+            taken = True
+        return taken
 
     def _answer(self, request_id: str, request: dict[str, Any]) -> None:
         try:
@@ -191,13 +194,12 @@ class ConsultBridge(ComputerBridge):
         self.on_refused(why)
         return {"ok": False, "error": why}
 
-    @staticmethod
-    def _read_request(path: Path) -> dict[str, Any] | None:
-        """As the base class reads it (a regular file, no links followed), with room for the findings."""
-        request = read_json_nofollow(path, MAX_REQUEST)
-        if request is None and path.is_symlink():
-            path.unlink(missing_ok=True)  # removes the link itself, never its target
-            return None
+    def _read_request(self, path: Path) -> dict[str, Any] | None:
+        """As the base class reads it (a regular file, no links followed), with room for the findings.
+        Anything else named like a request is removed (a link itself, never its target), never read."""
+        request = read_json_nofollow(path, self.REQUEST_LIMIT)
+        if path.is_dir() and not path.is_symlink():
+            return None  # not a file: left alone
         path.unlink(missing_ok=True)
         return request
 

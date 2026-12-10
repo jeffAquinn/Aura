@@ -32,7 +32,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from aura import change_review, neo_consult, personal_data
+from aura import change_review, neo_consult, personal_data, sandbox_tool
 from aura.audit import AuditLog, acting_as, attributed_to
 from aura.corrections import held_in_review
 from aura.corrections import section as correction_section
@@ -52,17 +52,19 @@ from aura.developer.engines import (
     DECIDE_FOLDER,
     NOTES_FOLDER,
     NOTES_INSIDE,
+    SANDBOX_MAILBOX,
     WEB_MAILBOX,
     ClaudeCodeReviewer,
     ClaudeCodeWithCrew,
-    Engine,
     EngineEvent,
     WithConsultTool,
     WithDecideTool,
     WithNotes,
+    WithSandboxTool,
     WithWebTools,
 )
-from aura.developer.workflow import Developer, DeveloperError
+from aura.developer.microvm_call import JOURNAL as SANDBOX_JOURNAL
+from aura.developer.workflow import Developer
 from aura.integrity import ANCHOR, check
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.model_replies import text_of
@@ -118,6 +120,7 @@ from aura.outcomes import OutcomeLog, miss_from
 from aura.persona import NEO_HANDOFF_END, NEO_HANDOFF_START
 from aura.ship_records import ShipRecords
 from aura.skills import SkillError, SkillNotInstalled
+from aura.state import now as state_now
 from aura.tools.vault import Vault, VaultError
 from aura.vault_git import VaultRepo
 
@@ -316,6 +319,12 @@ class AgentSession:
     consult_turn: int = 0  # counts turns: an answer that arrives after its turn ended is dropped
     consult_refusals: int = 0  # refused this turn; only the first few are shown and audited
     consult_gave_up: int = -1  # the turn in which the adviser timed out: not asked again in it
+    # run_in_sandbox (docker-sandboxes-s3.md): the reservation, the terminal's lines (with S2's removal
+    # hint) and the transcript's (without), and this turn's refusals shown
+    sandbox_slot: sandbox_tool.SandboxSlot = field(default_factory=sandbox_tool.SandboxSlot, repr=False)
+    sandbox_lines: list[str] = field(default_factory=list)
+    sandbox_said: list[str] = field(default_factory=list)
+    sandbox_refusals: int = 0
     stop: threading.Event = field(default_factory=threading.Event, repr=False)
 
 
@@ -344,6 +353,12 @@ class HolAgent:
         # through it, for hosts the user approves. None: no web tools in their runs.
         self.reading = None
         self.savepoint: Callable[[str], object] | None = None  # The ONE begins with a save point (server.py)
+        # S2's per-call sandboxes (microvm_call.SandboxCalls), set by the server when `sbx` is found, and
+        # the memory estimate a call is admitted on (docker-sandboxes-s3.md). None: no sandbox tool.
+        self.sandbox: Any = None
+        self.sandbox_memory: Callable[[], int | None] = sandbox_tool.read_memory
+        self._asking = threading.local()  # the session whose call is waiting for S2, for its lock-wait line
+        self._sandbox_jobs: dict[str, dict[str, Any]] = {}  # recovery and Check again, by session
 
     def engines(self) -> list[dict]:
         # ``problem`` already includes Docker readiness and account sign-in state.  It is public
@@ -732,6 +747,8 @@ class HolAgent:
                     + self._ending(session))
             session.consult_lines, session.consult_refusals, session.consulting = [], 0, False
             session.consult_turn += 1
+            session.sandbox_slot.new_turn()
+            session.sandbox_refusals = 0
             self._clear_decision(session)  # only a decision made in this turn is applied at its end
             self._note_file(session, "blocked.md", 0, remove=True)  # and only a blocker reported in it
             # H3: with held files the workspace already differs from the Vault, so "Neo changed files"
@@ -757,7 +774,7 @@ class HolAgent:
             runner = WithNotes(runner)  # his notes file and blocker report (C2, C7)
             if session.belief != "low":
                 runner = WithDecideTool(runner, session.belief)  # the decide_changes tool (belief levels, T3)
-            web = bridge = consult = None
+            web = bridge = consult = sandbox = None
             try:  # the bridges start inside, so a failure to start one still stops the other
                 web = self.web_bridge(session, "Neo", used.append)
                 if web is not None:
@@ -769,6 +786,10 @@ class HolAgent:
                         lambda question, findings: self._consult(session, question, findings),
                         lambda why: self._consult_refused(session, why))
                     consult.start()
+                if self._sandbox_for(session, engine, plan_only):  # S3: Claude Code, a build turn, switched on
+                    runner = WithSandboxTool(runner)
+                    sandbox = self._sandbox_bridge(session)
+                    sandbox.start()
                 if getattr(runner, "computer", False):
                     bridge = ComputerBridge(session.computer, self.computer_actions, self._run_dir(session) / MAILBOX,
                                             lambda row: self._computer_action(session, row, used),
@@ -786,9 +807,14 @@ class HolAgent:
                     web.stop()
                 if consult is not None:
                     consult.stop()
+                if sandbox is not None:
+                    sandbox.stop()  # sets each call's stop; a call's thread still owns its cleanup
                 session.consult_turn += 1  # the turn is over: an answer still on its way is dropped
                 session.consulting = False
                 used += session.consult_lines  # what he asked and what came back, shown with his turn
+                # Taken and replaced in one step: a call's thread may add a line at any moment.
+                lines, session.sandbox_lines = session.sandbox_lines, []
+                used += lines  # with any line a call of an earlier turn left after it ended
             if outcome.stopped or session.stop.is_set():
                 session.neo.stop_active("the human stopped the Developer turn")
                 raise HolAgentError("The HOL assistant was stopped.")
@@ -806,6 +832,8 @@ class HolAgent:
             session.transcript.extend([(AUTO if automatic else "User", message), ("Neo", answer)])
             # After his reply, where they belong: the consults happened inside this turn.
             session.transcript.extend(("Aura", line) for line in session.consult_lines)
+            said, session.sandbox_said = session.sandbox_said, []
+            session.transcript.extend(("Aura", line) for line in said)
             session.pending = vt.collect(self.vault, session.copy, session.work)
             session.held = False  # held files and this turn's changes wait for one decision together
             session.user_files = session.user_files and bool(session.pending)
@@ -2075,6 +2103,135 @@ class HolAgent:
                 listed.append(f"Plan ticket {place} (not opened yet):\n{planned.handoff}")
         return listed
 
+    # ── run_in_sandbox (docker-sandboxes-s3.md) ───────────────────────────────────────────────────
+
+    def _sandbox_for(self, session: AgentSession, engine: Any, plan_only: bool) -> bool:
+        """Neo gets the tool on Claude Code in a build turn, with the switch on and `sbx` found."""
+        return (self.sandbox is not None and self.developer.settings.sandbox_tool
+                and getattr(engine, "name", "") == "claude" and not plan_only)
+
+    def _sandbox_bridge(self, session: AgentSession) -> sandbox_tool.SandboxBridge:
+        def call(command: str, stop: Any) -> Any:
+            self._asking.session = session
+            try:  # the workspace is always the session's own: nothing from the request but the command
+                return self.sandbox.call(session.root.name, session.work, command, stop)
+            finally:
+                self._asking.session = None
+
+        return sandbox_tool.SandboxBridge(
+            self._run_dir(session) / SANDBOX_MAILBOX, session.sandbox_slot, session_stop=session.stop, call=call,
+            memory=lambda: self.sandbox_memory(), mask=self.masker.mask,
+            finished=lambda command, result, seconds, current: self._sandbox_finished(session, command, result,
+                                                                                     seconds, current),
+            refused=lambda why: self._sandbox_refused(session, why))
+
+    def sandbox_notify(self, message: str) -> None:
+        """S2's lock-wait line, to the terminal of the session whose call is waiting."""
+        if (session := getattr(self._asking, "session", None)) is not None:
+            session.sandbox_lines.append(f"Aura: {message}")
+
+    def _sandbox_finished(self, session: AgentSession, command: str, result: Any, seconds: float,
+                          current: bool) -> None:
+        mask = self.masker.mask
+        outcome = result.outcome
+        self.audit.record("hol_sandbox_run", terminal=session.terminal_id, session=session.root.name, actor="neo",
+                          command=mask(command)[:sandbox_tool.COMMAND_AUDITED],
+                          outcome=outcome.kind if outcome is not None else "none",
+                          exit=outcome.exit_code if outcome is not None else None, seconds=round(seconds, 1),
+                          cleanup=mask(result.cleanup)[:300], answered=current)
+        line = sandbox_tool.run_line(command, result, seconds, mask, terminal=True)
+        if current:  # a late result reaches the terminal and the audit log, never Neo's next turn
+            session.sandbox_lines.append(line)
+            session.sandbox_said.append(sandbox_tool.run_line(command, result, seconds, mask, terminal=False))
+        else:
+            session.sandbox_lines.append("After the turn ended: " + line)
+        if result.cleanup.startswith(("kept", "unknown")):  # until S6's button: the route that runs Check again
+            session.sandbox_lines.append(f"The sandbox tool is closed until cleanup is confirmed. Check again: "
+                                         f"POST /v1/hol/sandbox/{session.root.name}/check-again")
+        with self._lock:
+            ended = self.sessions.get(session.terminal_id) is not session
+        if ended and not vt.collect(self.vault, session.copy, session.work):
+            self._remove(session.root)  # Stop left the folder to this call; nothing in it awaits review
+
+    def _sandbox_refused(self, session: AgentSession, why: str) -> None:
+        session.sandbox_refusals += 1
+        if session.sandbox_refusals <= sandbox_tool.MAX_REFUSALS_SHOWN:
+            self.audit.record("hol_sandbox_refused", terminal=session.terminal_id, session=session.root.name,
+                              actor="neo", reason=why[:200])
+            session.sandbox_lines.append(f"Refused: Neo → sandbox: {why}.")
+
+    # Recovery at server start and Check again: each a job on its own thread, so neither server start
+    # nor a request ever waits for S2's namespace lock (Aura's S3 condition and finding 2).
+
+    def start_sandbox_recovery(self) -> threading.Thread | None:
+        """S2's recovery, on a thread, when a journal exists, whatever the switch says. None otherwise."""
+        if self.sandbox is None or not (journals := self.sandbox.journals()):
+            return None
+        with self._lock:  # recovery is each journal's running job: Check again returns it meanwhile
+            mine = {journal["session"]: {"job": "recovery", "state": "running", "report": "", "at": state_now()}
+                    for journal in journals}
+            self._sandbox_jobs.update(mine)
+
+        def recover() -> None:
+            try:
+                reports = self.sandbox.recover()
+            except Exception as error:  # noqa: BLE001 - recovery reports; the server goes on
+                reports = {session_id: f"not run: {type(error).__name__}" for session_id in mine}
+            for session_id in mine.keys() | reports.keys():
+                report = reports.get(session_id, "")
+                if session_id in reports:
+                    self.audit.record("hol_sandbox_recovery", session=session_id, report=self.masker.mask(report)[:300])
+                with self._lock:
+                    job = self._sandbox_jobs.get(session_id)
+                    if job is mine.get(session_id) or job is None:  # never a later Check again's job
+                        self._sandbox_jobs[session_id] = {"job": "recovery", "state": "done", "report": report,
+                                                          "at": state_now()}
+
+        thread = threading.Thread(target=recover, name="aura-sandbox-recovery", daemon=True)
+        thread.start()
+        return thread
+
+    def sandbox_state(self) -> dict[str, Any]:
+        """Every journal S2 holds, with its last recovery or Check again report. No command: S2's journal
+        holds none."""
+        if self.sandbox is None:
+            return {"installed": False, "journals": [], "error": "Docker Sandboxes isn't installed"}
+        rows = []
+        for journal in self.sandbox.journals():
+            job = self._sandbox_jobs.get(journal["session"], {})
+            rows.append({"session": journal["session"], "state": journal.get("state", ""),
+                         "reason": self.masker.mask(str(journal.get("reason") or "")), "name": journal.get("name", ""),
+                         "report": self.masker.mask(str(job.get("report") or "")), "at": job.get("at", ""),
+                         "job": job.get("job", ""), "job_state": job.get("state", "")})
+        return {"installed": True, "journals": rows}
+
+    def sandbox_check_again(self, session_id: str) -> tuple[int, dict[str, Any]]:
+        """Start Check again for one session's journal and answer at once: 202 with the job. A job still
+        running is returned as it is; a finished one, busy or not, can always be started again."""
+        from aura.developer.microvm import SESSION
+
+        if self.sandbox is None:
+            return 409, {"error": "Docker Sandboxes isn't installed"}
+        if not SESSION.fullmatch(session_id or ""):
+            return 400, {"error": "Check again takes a session id, such as h-0123abcd"}
+        with self._lock:
+            job = self._sandbox_jobs.get(session_id)
+            if job is not None and job.get("state") == "running":
+                return 202, {"session": session_id, "job": job["job"], "state": "running"}
+            job = {"job": uuid.uuid4().hex[:12], "state": "running", "report": "", "at": state_now()}
+            self._sandbox_jobs[session_id] = job
+
+        def check() -> None:
+            try:
+                report = self.sandbox.check_again(session_id)
+            except Exception as error:  # noqa: BLE001 - the job reports; it never takes the server down
+                report = f"not run: {type(error).__name__}"
+            self.audit.record("hol_sandbox_check_again", session=session_id, report=self.masker.mask(report)[:300])
+            job.update(state="done", report=report, at=state_now())
+
+        threading.Thread(target=check, name="aura-sandbox-check-again", daemon=True).start()
+        return 202, {"session": session_id, "job": job["job"], "state": "running"}
+
     def _consult_refused(self, session: AgentSession, why: str) -> None:
         """A request the mailbox itself refused (not a consult, unreadable, or a second one at once)."""
         session.consult_refusals += 1
@@ -2487,7 +2644,7 @@ class HolAgent:
         shutil.rmtree(self._run_dir(session), ignore_errors=True)
         shutil.rmtree(session.work / ".claude" / "skills", ignore_errors=True)
         kept = bool(vt.collect(self.vault, session.copy, session.work))
-        if not kept:
+        if not kept and not session.sandbox_slot.in_flight:  # a call's thread still needs the folder
             self._remove(session.root)
         self.log.record(session.root.name, session.created, "session_stopped", kept=kept)
         self.log.summarize(session.root.name, session.created)
@@ -2720,7 +2877,18 @@ class HolAgent:
                     shutil.copyfile(path, kept / path.name)
         except OSError as error:  # best effort: Neo_Logs still has every move; the session still ends
             self.audit.record("hol_workflow_record_not_kept", session=root.name, error_type=type(error).__name__)
-        shutil.rmtree(root, ignore_errors=True)
+        if not os.path.lexists(root / SANDBOX_JOURNAL):
+            shutil.rmtree(root, ignore_errors=True)
+            return
+        # S2's journal is evidence of a sandbox that may still exist: it stays, alone, until recovery or
+        # Check again clears it, and pruning then removes the empty folder (docker-sandboxes-s3.md).
+        for child in root.iterdir():
+            if child.name == SANDBOX_JOURNAL:
+                continue
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
 
     def prune_orphans(self) -> int:
         """Clear what sessions that never ended left behind (the server stopped under them): the
@@ -2734,6 +2902,12 @@ class HolAgent:
             if not root.is_dir() or root.is_symlink() or root.name in self._live_ids() or root.name in self._deciding:
                 continue
             shutil.rmtree(root / "run", ignore_errors=True)
+            if os.path.lexists(root / SANDBOX_JOURNAL):  # S2's evidence: recovery or Check again decides
+                continue
+            if not any(root.iterdir()):  # left empty when its journal was cleared
+                root.rmdir()
+                removed += 1
+                continue
             try:
                 _, copy, work = self._load_kept(root.name)
                 shutil.rmtree(work / ".claude" / "skills", ignore_errors=True)

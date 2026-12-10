@@ -2594,6 +2594,19 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     except Exception as error:  # noqa: BLE001 - tidying never keeps the server from starting
         aura.toolbox.audit.record("hol_orphan_sessions_not_cleared", error_type=type(error).__name__)
     hol_agent.reading = aura.toolbox.reading  # Neo and Trinity read pages through it (spec T5/T6)
+    # S2's per-call sandboxes, when Docker Sandboxes is installed (docker-sandboxes-s3.md). Neo's tool stays
+    # off unless settings.sandbox_tool is on; a journal left by an earlier run is recovered either way, on
+    # its own thread, after the folders above were pruned (a folder holding a journal is never pruned).
+    from aura.developer import microvm, microvm_call
+
+    if (sbx := microvm.find_sbx()) is not None:
+        try:
+            hol_agent.sandbox = microvm_call.SandboxCalls(aura.settings.data_dir, sbx=sbx, audit=aura.toolbox.audit,
+                                                          outcomes=hol_agent.outcomes,
+                                                          notify=hol_agent.sandbox_notify)
+            hol_agent.start_sandbox_recovery()
+        except Exception as error:  # noqa: BLE001 - the sandbox tool never keeps the server from starting
+            aura.toolbox.audit.record("hol_sandbox_not_started", error_type=type(error).__name__)
 
     def adviser_model(choice: ModelChoice) -> Any:
         """The bare model for one consult: no tools, no conversation, none of Aura's context
@@ -2798,6 +2811,17 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return JSONResponse(hol_terminal.status(terminal_id, after))
         except HolTerminalError as e:
             return _error(404, str(e))
+
+    @app.get("/v1/hol/sandbox")
+    def hol_sandbox() -> Response:
+        """Every journal of S2's sandboxes and its last recovery or Check again report: answered at once."""
+        return JSONResponse(hol_agent.sandbox_state())
+
+    @app.post("/v1/hol/sandbox/{session_id}/check-again")
+    def hol_sandbox_check_again(session_id: str) -> Response:
+        """Start Check again for one journal: 202 with the job at once; GET reports how it went."""
+        status, body = hol_agent.sandbox_check_again(session_id)
+        return JSONResponse(body, status_code=status)
 
     @app.post("/v1/hol/terminals/{terminal_id}/command")
     def hol_terminal_command(terminal_id: str, body: HolCommandIn) -> Response:

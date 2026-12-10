@@ -29,6 +29,8 @@ WEB_MCP = Path(__file__).with_name("web_mcp.py")  # read_page and map_site over 
 WEB_MAILBOX, WEB_INSIDE, WEB_TOOL_DIR = "web", "/aura-web", "/opt/aura-web"
 CONSULT_MCP = Path(__file__).with_name("consult_mcp.py")  # consult_trinity over a mailbox (neo_consult.py)
 CONSULT_MAILBOX, CONSULT_INSIDE, CONSULT_TOOL_DIR = "consult", "/aura-consult", "/opt/aura-consult"
+SANDBOX_MCP = Path(__file__).with_name("sandbox_mcp.py")  # run_in_sandbox over a mailbox (sandbox_tool.py)
+SANDBOX_MAILBOX, SANDBOX_INSIDE, SANDBOX_TOOL_DIR = "sandbox", "/aura-sandbox", "/opt/aura-sandbox"
 DECIDE_MCP = Path(__file__).with_name("decide_mcp.py")  # Neo's decide_changes (belief levels, T3)
 DECIDE_FOLDER, DECIDE_INSIDE, DECIDE_TOOL_DIR = "decide", "/aura-decide", "/opt/aura-decide"
 # Neo's own notes and his blocker report (create-process-review.md, C2 and C7): a folder in the run
@@ -426,16 +428,30 @@ class WithWebTools:
         return argv
 
     def env_names(self) -> list[str]:
-        return [*self.inner.env_names(), "MCP_TOOL_TIMEOUT"]
+        return _adding(self.inner.env_names(), "MCP_TOOL_TIMEOUT")
 
     def env_values(self, secrets: Secrets) -> dict[str, str]:
-        return {**self.inner.env_values(secrets), "MCP_TOOL_TIMEOUT": "300000"}  # ms: a new site's card waits
+        return _at_least(self.inner.env_values(secrets), 300000)  # ms: a new site's card waits
 
 
-class WithConsultTool:
-    """An engine whose run gets the `aura-consult` MCP server (consult_mcp.py): Neo's consult_trinity,
-    answered by Aura's server through the adviser the user picked at launch (neo_consult.py). The
-    engine's network is unchanged. Everything else is the wrapped engine's."""
+def _at_least(values: dict[str, str], ms: int) -> dict[str, str]:
+    """MCP_TOOL_TIMEOUT raised to `ms`: a longer limit set by another wrapper stands, whichever is outside."""
+    return {**values, "MCP_TOOL_TIMEOUT": str(max(ms, int(values.get("MCP_TOOL_TIMEOUT") or 0)))}
+
+
+def _adding(names: list[str], *more: str) -> list[str]:
+    return [*names, *(name for name in more if name not in names)]
+
+
+class _MailboxTool:
+    """An engine whose run gets one of Aura's stdio MCP servers, which talks to Aura's server through a
+    mailbox: two mount points, and answers the container can only read. A subclass names its script,
+    folders and server, and whether Codex gets it. The engine's network is unchanged; everything else
+    is the wrapped engine's."""
+
+    SCRIPT: Path
+    FOLDER = MAILBOX_NAME = INSIDE = TOOL_DIR = SERVER = ""
+    CODEX_TIMEOUT = 0  # seconds Codex waits for a call; 0: Claude Code only
 
     def __init__(self, inner: Engine):
         self.inner = inner
@@ -444,50 +460,73 @@ class WithConsultTool:
         return getattr(self.inner, name)
 
     def mounts(self, run_dir: Path) -> list[tuple[Path, str]]:
-        # As for the web mailbox: two mount points, and answers the container can only read.
-        return [*self.inner.mounts(run_dir), (run_dir / "consult-tool", f"{CONSULT_TOOL_DIR}:ro"),
-                (run_dir / CONSULT_MAILBOX / "requests", f"{CONSULT_INSIDE}/requests"),
-                (run_dir / CONSULT_MAILBOX / "responses", f"{CONSULT_INSIDE}/responses:ro")]
+        return [*self.inner.mounts(run_dir), (run_dir / self.FOLDER, f"{self.TOOL_DIR}:ro"),
+                (run_dir / self.MAILBOX_NAME / "requests", f"{self.INSIDE}/requests"),
+                (run_dir / self.MAILBOX_NAME / "responses", f"{self.INSIDE}/responses:ro")]
 
     def prepare(self, run_dir: Path) -> None:
         self.inner.prepare(run_dir)
-        folder = run_dir / "consult-tool"
+        folder = run_dir / self.FOLDER
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
-        shutil.copyfile(CONSULT_MCP, folder / "consult_mcp.py")
+        shutil.copyfile(self.SCRIPT, folder / self.SCRIPT.name)
         for name in ("requests", "responses"):  # the bridge makes them fresh; they must exist to mount
-            (run_dir / CONSULT_MAILBOX / name).mkdir(parents=True, exist_ok=True)
+            (run_dir / self.MAILBOX_NAME / name).mkdir(parents=True, exist_ok=True)
 
     def finish(self, run_dir: Path) -> None:
-        shutil.rmtree(run_dir / "consult-tool", ignore_errors=True)
+        shutil.rmtree(run_dir / self.FOLDER, ignore_errors=True)
         self.inner.finish(run_dir)
 
     def command(self, prompt: str, budget_usd: float) -> list[str]:
         argv = self.inner.command(prompt, budget_usd)
-        tool = f"{CONSULT_TOOL_DIR}/consult_mcp.py"
+        tool, server = f"{self.TOOL_DIR}/{self.SCRIPT.name}", self.SERVER
         if argv[0] == "claude":
             at = argv.index("--mcp-config") + 1
             config = json.loads(argv[at])
-            config.setdefault("mcpServers", {})["aura-consult"] = {"command": "python3", "args": [tool]}
+            config.setdefault("mcpServers", {})[server] = {"command": "python3", "args": [tool]}
             argv[at] = json.dumps(config)
-            argv.insert(argv.index("--allowedTools") + 1, "mcp__aura-consult")
-        elif argv[0] == "codex":
-            argv[-1:-1] = ["-c", 'mcp_servers.aura-consult.command="python3"',
-                           "-c", f'mcp_servers.aura-consult.args=["{tool}"]',
-                           "-c", "mcp_servers.aura-consult.tool_timeout_sec=180"]
+            argv.insert(argv.index("--allowedTools") + 1, f"mcp__{server}")
+        elif argv[0] == "codex" and self.CODEX_TIMEOUT:
+            argv[-1:-1] = ["-c", f'mcp_servers.{server}.command="python3"',
+                           "-c", f'mcp_servers.{server}.args=["{tool}"]',
+                           "-c", f"mcp_servers.{server}.tool_timeout_sec={self.CODEX_TIMEOUT}"]
         return argv
 
+
+class WithConsultTool(_MailboxTool):
+    """Neo's consult_trinity (consult_mcp.py), answered by Aura's server through the adviser the user
+    picked at launch (neo_consult.py)."""
+
+    SCRIPT, FOLDER, SERVER, CODEX_TIMEOUT = CONSULT_MCP, "consult-tool", "aura-consult", 180
+    MAILBOX_NAME, INSIDE, TOOL_DIR = CONSULT_MAILBOX, CONSULT_INSIDE, CONSULT_TOOL_DIR
+
     def env_names(self) -> list[str]:
-        names = self.inner.env_names()
-        return names if "MCP_TOOL_TIMEOUT" in names else [*names, "MCP_TOOL_TIMEOUT"]
+        return _adding(self.inner.env_names(), "MCP_TOOL_TIMEOUT")
 
     def env_values(self, secrets: Secrets) -> dict[str, str]:
-        values = self.inner.env_values(secrets)
-        return {**values, "MCP_TOOL_TIMEOUT": values.get("MCP_TOOL_TIMEOUT", "180000")}  # ms: the adviser gets 120 s
+        return _at_least(self.inner.env_values(secrets), 180000)  # ms: the adviser gets 120 s
+
+
+class WithSandboxTool(_MailboxTool):
+    """Neo's run_in_sandbox (sandbox_mcp.py), answered by Aura's server through S2's per-call microVM
+    (sandbox_tool.py, docker-sandboxes-s3.md). Claude Code only in S3; Codex gets it in S4."""
+
+    SCRIPT, FOLDER, SERVER = SANDBOX_MCP, "sandbox-tool", "aura-sandbox"
+    MAILBOX_NAME, INSIDE, TOOL_DIR = SANDBOX_MAILBOX, SANDBOX_INSIDE, SANDBOX_TOOL_DIR
+
+    def env_names(self) -> list[str]:
+        return _adding(self.inner.env_names(), "MCP_TOOL_TIMEOUT", "AURA_SANDBOX_WAIT")
+
+    def env_values(self, secrets: Secrets) -> dict[str, str]:
+        # Imported here: sandbox_tool imports this module.
+        from aura.sandbox_tool import CLIENT_TIMEOUT, MAILBOX_WAIT
+
+        values = _at_least(self.inner.env_values(secrets), int(CLIENT_TIMEOUT * 1000))
+        return {**values, "AURA_SANDBOX_WAIT": str(int(MAILBOX_WAIT))}
 
 
 def base_engine(engine):
-    """The engine under any wrappers (WithNotes, WithDecideTool, WithWebTools, WithConsultTool)."""
+    """The engine under any wrappers (WithNotes, WithDecideTool, WithWebTools, WithConsultTool, WithSandboxTool)."""
     while (inner := getattr(engine, "inner", None)) is not None:
         engine = inner
     return engine
