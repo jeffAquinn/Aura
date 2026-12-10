@@ -2218,3 +2218,42 @@ def test_ticket_expected_failure_in_a_plan_says_to_ask_for_a_revised_plan(settin
     assert any("ask Trinity for a revised plan" in line and "forward" not in line for line in lines)
     session.plan = None
     agent.stop("terminal")
+
+
+# ── F6: a check that can't run is one line in the outcome log (sop-md-audit.md) ──────────────────
+
+
+def test_a_check_that_cannot_run_for_want_of_a_tool_is_recorded_once_in_the_outcome_log(settings):
+    from aura.developer.container import CheckOutcome
+    from aura.outcomes import counts
+    from aura.tools.vault import OUTCOME_LOG
+
+    class MissingTool(CheckingContainer):
+        def run_check(self, workspace, command, timeout, stop):
+            self.checks.append((workspace, command))
+            return CheckOutcome("unrunnable", 127, "sh: 1: pytest: not found", problem="`pytest` isn't installed where checks run")
+
+    agent, developer = _forwarding(settings, [])
+    developer.container = MissingTool([])
+    agent.send("terminal", _handoff("Check: pytest -q\n"))
+
+    assert (settings.vault_dir / OUTCOME_LOG).read_text().count("\n") == 1  # one event, one line
+    assert counts(settings.vault_dir) == {("sandbox-miss", "pytest"): 1}
+    ledger = agent.sessions["terminal"].ledger
+    for _ in range(3):  # the same check missing the same tool again: retries aren't new gaps
+        agent._note_miss(CheckOutcome("unrunnable", 127, "", problem="`pytest` isn't installed where checks run"),
+                         f"{ledger.id}:pytest -q")
+    agent._note_miss(CheckOutcome("unrunnable", 127, "", problem="`jq` isn't installed where checks run"),
+                     f"{ledger.id}:pytest -q")
+    assert counts(settings.vault_dir) == {("sandbox-miss", "pytest"): 1, ("sandbox-miss", "jq"): 1}
+
+    # Aura's review, 2026-12-09: a miss whose append failed isn't marked seen; the next run records it
+    real, tries = agent.outcomes.record, []
+    agent.outcomes.record = lambda *args, **kwargs: tries.append(args) or False
+    yq = CheckOutcome("unrunnable", 127, "", problem="`yq` isn't installed where checks run")
+    agent._note_miss(yq, f"{ledger.id}:pytest -q")
+    agent.outcomes.record = real
+    agent._note_miss(yq, f"{ledger.id}:pytest -q")
+    agent._note_miss(yq, f"{ledger.id}:pytest -q")
+    assert len(tries) == 1 and counts(settings.vault_dir)[("sandbox-miss", "yq")] == 1
+    agent.stop("terminal")

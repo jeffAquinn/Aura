@@ -114,6 +114,7 @@ from aura.neo_workflow import (
     stage_labels,
     workspace_snapshot,
 )
+from aura.outcomes import OutcomeLog, miss_from
 from aura.persona import NEO_HANDOFF_END, NEO_HANDOFF_START
 from aura.ship_records import ShipRecords
 from aura.skills import SkillError, SkillNotInstalled
@@ -327,6 +328,9 @@ class HolAgent:
         # Aura_Vault/Neo_Logs: the session history, each file a hash chain whose heads stay in the
         # data folder, out of every agent's reach (Trust Ledger T4).
         self.log = NeoLog(vault.root, self.masker, heads=developer.settings.data_dir / NEO_LOG_HEADS)
+        # Neo_Logs/outcomes.log (F6): one line per event worth counting. Only this server appends.
+        self.outcomes = OutcomeLog(vault.root, audit, self.masker)
+        self._misses: set[tuple[str, str]] = set()  # (workflow and check, what was missing) already recorded
         self.sessions: dict[str, AgentSession] = {}
         # Builds the adviser's model for a consult (the server sets it; None: no consults anywhere).
         self.adviser_factory: Callable[[Any], Any] | None = None
@@ -946,6 +950,7 @@ class HolAgent:
         unrun: list[str] = []
         for ticket in gate.revision.passed:
             outcome = self.developer.container.run_check(work, ticket.check, CHECK_TIMEOUT, stop)
+            self._note_miss(outcome, f"{ledger.id}:{ticket.check}")
             ledger.recheck(ticket.id, outcome.status, command=ticket.check, cwd="/work", output=outcome.output)
             if outcome.status in ("failed", "unrunnable"):  # it ran when the ticket passed: the change broke it
                 failed.append(ticket)
@@ -1325,6 +1330,7 @@ class HolAgent:
                 if outcome.status == "unrunnable":
                     said = (f"{heading}: {ticket.id}'s check couldn't run (`{ticket.check}`): "
                             f"{self.masker.mask(outcome.problem)}.")
+                    self._note_miss(outcome, f"{ledger.id}:{ticket.check}")
                 if broke is not None:
                     # Recorded after the ticket's own pass, so the newest check on record is the one
                     # that failed, and the ticket can't reach Review on this revision.
@@ -1372,6 +1378,7 @@ class HolAgent:
                 continue  # its files were taken out of the workspace after it passed
             ran.add(earlier.check)
             outcome = self.developer.container.run_check(session.work, earlier.check, CHECK_TIMEOUT, session.stop)
+            self._note_miss(outcome, f"{ledger.id}:{earlier.check}")
             if outcome.status in ("failed", "unrunnable"):  # it ran when that ticket passed: this change broke it
                 return (earlier, outcome), unrun
             if outcome.status != "passed":
@@ -1637,6 +1644,20 @@ class HolAgent:
         session.transcript.append(("Aura", line))
         self.audit.record("hol_agent_review_overridden", terminal=terminal_id, ticket=ticket.id)
         return {"output": [line], "changes": [self._change(change, session) for change in session.pending]}
+
+    def _note_miss(self, outcome: Any, where: str) -> None:
+        """F6: a check that couldn't run because the sandbox lacks something is one line in the
+        outcome log. One line per miss, not per run: the same check missing the same thing in the
+        same workflow (`where`) is run again after each of Neo's turns, and five retries aren't five
+        gaps (code review, 2026-12-09)."""
+        if outcome.status != "unrunnable" or not (miss := miss_from(outcome.problem)):
+            return
+        key = (where, miss[0])
+        with self._lock:
+            # Seen only once it is in the log (Aura's review, 2026-12-09): an append that failed is
+            # tried again at the next run, never lost.
+            if key not in self._misses and self.outcomes.record("sandbox-miss", *miss):
+                self._misses.add(key)
 
     @staticmethod
     def _wrong_failure(ticket: Ticket, stage: str, outcome: Any) -> str:
@@ -1942,6 +1963,7 @@ class HolAgent:
             raise refused("its whole-goal check already passes, so it can't show that the goal was built. Ask "
                           "Trinity for a check that fails now.")
         if outcome.status != "failed":
+            self._note_miss(outcome, f"{session.root.name}:{plan.goal_check}")
             why = self.masker.mask(outcome.problem) or outcome.status.replace("_", " ")
             raise refused(f"its whole-goal check couldn't run ({why}). "
                           "Ask Trinity for a check that runs in the sandbox.", outcome.output)
