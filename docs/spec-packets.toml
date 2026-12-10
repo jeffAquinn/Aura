@@ -88,5 +88,5 @@ note = "From `tests/test_microvm_call.py`: the tests added for Aura's post-build
 [[docker-sandboxes-s2-tests.cite]]
 path = "tests/test_microvm_call.py"
 start = "# ── Aura's post-build review, round 1 (2026-12-10)"
-lines = 311
+lines = 312
 about = "One or more tests per finding; each failed before its fix (the run is in the round 2 packet)."

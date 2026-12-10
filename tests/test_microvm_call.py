@@ -1024,7 +1024,8 @@ def test_a_sandbox_fraction_on_the_utc_offset_is_not_read_as_the_time_s(env):
     world.clock.ns = int(datetime(2026, 12, 10, 4, 30, 0, tzinfo=UTC).timestamp()) * 1_000_000_000 + 200_000_000
     world.clock.t = world.clock.ns / 1e9
     _create_with(world, "2026-12-10T10:00:00+05:30:00.5")  # 04:29:59.5Z, before `before`
-    assert calls.call(S1, work, "true").outcome is None
+    result = calls.call(S1, work, "true")
+    assert result.outcome is None and "couldn't be read" in result.message
 
 
 @pytest.mark.parametrize("created", [
