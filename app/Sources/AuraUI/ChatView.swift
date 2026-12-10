@@ -47,9 +47,7 @@ public struct ChatView: View {
     /// changes the persona. This prevents a static Aura image from becoming stuck after launch or
     /// stop, while keeping custom Aura artwork untouched outside Neo.
     private var displayedAvatar: Image? {
-        guard store.holSessionActive,
-              let url = Bundle.main.url(forResource: "Trinity", withExtension: "jpeg"),
-              let image = NSImage(contentsOf: url) else { return avatar }
+        guard store.holSessionActive, let image = AgentPortrait.image(named: "Trinity") else { return avatar }
         return Image(nsImage: image)
     }
 
@@ -1274,9 +1272,7 @@ struct NeoAgentBubble: View {
     @State private var decisionSubmitted = false
 
     private var icon: Image? {
-        guard let url = Bundle.main.url(forResource: message.agentID.assetName, withExtension: "jpeg"),
-              let image = NSImage(contentsOf: url) else { return nil }
-        return Image(nsImage: image)
+        AgentPortrait.image(named: message.agentID.assetName).map { Image(nsImage: $0) }
     }
 
     private var agentBubble: Color {

@@ -1062,8 +1062,7 @@ public struct HOLTerminalView: View {
     }
 
     private func neoAgentImage(_ agentID: NeoAgentID) -> NSImage? {
-        guard let url = Bundle.main.url(forResource: agentID.assetName, withExtension: "jpeg") else { return nil }
-        return NSImage(contentsOf: url)
+        AgentPortrait.image(named: agentID.assetName)
     }
 
     @ViewBuilder

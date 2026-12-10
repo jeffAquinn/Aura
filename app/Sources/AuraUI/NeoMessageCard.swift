@@ -18,9 +18,7 @@ struct NeoMessageCard: View {
     @State private var copied = false
 
     static let portrait: Image? = {
-        guard let url = Bundle.main.url(forResource: "Neo", withExtension: "jpeg"),
-              let image = NSImage(contentsOf: url) else { return nil }
-        return Image(nsImage: image)
+        AgentPortrait.image(named: "Neo").map { Image(nsImage: $0) }
     }()
 
     private var base: Color { ChatAppearance.color(hex: bubbleHex) ?? .green }

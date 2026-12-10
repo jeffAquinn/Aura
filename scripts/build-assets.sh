@@ -28,8 +28,11 @@ sips -s format png -Z 480 "$ROOT/assets/Header.png" --out "$OUT/Header.png" >/de
 
 # Neo Protocol role portraits. Keep the user-provided source images intact; the HOL Terminal
 # clips them into compact circles at runtime. Missing roles intentionally fall back to a glyph.
+# Neo and Trinity are transparent, pre-centered PNG icons; the app prefers a PNG over a JPEG.
 if [ -d "$ROOT/assets/agents" ]; then
-  cp "$ROOT/assets/agents"/*.jpeg "$OUT/"
+  for f in "$ROOT/assets/agents"/*.jpeg "$ROOT/assets/agents"/*.png; do
+    [ -e "$f" ] && cp "$f" "$OUT/"
+  done
 fi
 
 # App icon (Finder, permission prompts, Activity Monitor).
