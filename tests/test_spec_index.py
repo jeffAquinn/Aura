@@ -148,3 +148,14 @@ def test_a_file_over_one_read_that_cannot_be_given_section_rows_fails_the_index(
 def test_files_over_one_read_are_reported_for_splitting(tmp_path):
     over = spec_index.over_one_read(_specs(tmp_path))
     assert [name for name, _ in over] == ["create-full-cycle-design.md"] and over[0][1] > READ_LIMIT * 2
+
+
+def test_an_archive_folder_is_named_but_its_files_are_not_listed(tmp_path):
+    folder = _specs(tmp_path)
+    plain = spec_index.render(folder, today=date(2026, 12, 10), commit="a5d6d29")
+    assert "archive/" not in plain  # nothing said when there is no archive
+    (folder / "archive").mkdir()
+    (folder / "archive" / "f7-field-notes-round8.md").write_text("# F7 round 8\n\nStatus: HOLD, answered in round 9.\n")
+    text = spec_index.render(folder, today=date(2026, 12, 10), commit="a5d6d29")
+    assert "f7-field-notes-round8.md" not in text
+    assert "`archive/`" in text and "read_file" in text.split("`archive/`", 1)[1].split("\n", 1)[0]

@@ -20,6 +20,7 @@ from pathlib import Path
 from aura.tools.vault import READ_LIMIT
 
 INDEX = "INDEX.md"
+ARCHIVE = "archive"  # superseded review rounds: named in the index, never listed
 ONE_READ = READ_LIMIT - 500  # room for read_file's own note
 KINDS = (("-code", "code packet"), ("-design", "design"), ("-review", "review"), ("-audit", "audit"),
          ("-after-build", "after build"))
@@ -212,6 +213,9 @@ def render(folder: Path, today: date, commit: str, other: Path | None = None) ->
              "that line, shortened.")
     inventory = ("- This folder is the whole inventory of specs. The Vault's `_scratch` folder holds review copies of "
                  "some of them under the same names.")
+    if (folder / ARCHIVE).is_dir():
+        inventory += (f" Review rounds a later round has answered are kept in `{ARCHIVE}/` and are not listed here; "
+                      f"read one with `read_file` at `{ARCHIVE}/<name>` when a current file cites it.")
     out = [
         "# Index of the specs in this folder",
         "",
