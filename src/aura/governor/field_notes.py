@@ -122,9 +122,12 @@ def candidates(project: Path) -> list[str]:
 
 def _may_hold_a_port(folder: Path) -> bool:
     """A folder whose SKILL.md is there, or can't be looked for: one that can't be searched counts,
-    so the gate fails on it rather than not seeing it (Aura's seventh review)."""
+    so the gate fails on it rather than not seeing it (Aura's seventh review). An ordinary file
+    (a `.DS_Store`) is no folder and holds no port (Aura's eighth review)."""
     try:
         return present(folder / "SKILL.md")
+    except NotADirectoryError:
+        return False
     except OSError:
         return True
 

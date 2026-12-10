@@ -752,3 +752,13 @@ def test_verify_fails_when_a_port_folder_cannot_be_searched(shop, monkeypatch):
     _refuse_lstat(monkeypatch, skills / "hidden" / "SKILL.md")
     assert "hidden" in fn.candidates(shop.settings.project_dir)
     assert any(problem.startswith("hidden: ") for problem in _check(shop))
+
+
+def test_an_ordinary_file_among_the_ports_is_no_port(shop):
+    """Round 8: looking for SKILL.md inside a file raises NotADirectoryError, which was taken for a
+    folder that can't be searched, so a `.DS_Store` beside the ports failed the gate."""
+    skills = shop.settings.project_dir / ".claude" / "skills"
+    (skills / ".DS_Store").write_bytes(b"\x00\x01")
+    (skills / "README.md").write_text("Ports live in the folders here.\n")
+    assert fn.candidates(shop.settings.project_dir) == ["handoff", "retro"]
+    assert _check(shop) == []
