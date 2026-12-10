@@ -15,7 +15,7 @@ about = "The adapter, whole: tickets S1, S1b, S1c and S1d."
 [[docker-sandboxes.cite]]
 path = "src/aura/developer/engines.py"
 start = "class _MailboxTool:"
-lines = 80
+lines = 48
 about = "The wrapper the consult tool and the sandbox tool (ticket S3, built in a6ef70f) share: a script mounted read-only, a request folder the container writes and a response folder it can only read."
 
 [create-full-cycle-2026-12-09]
