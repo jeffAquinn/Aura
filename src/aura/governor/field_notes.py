@@ -97,6 +97,17 @@ def ports(project: Path) -> list[str]:
     return sorted(d.name for d in root.iterdir() if d.is_dir() and not d.is_symlink() and (d / "SKILL.md").is_file())
 
 
+def present(path: Path) -> bool:
+    """Whether anything (a link too) is at `path`. Only "not found" is absence: any other error,
+    such as a folder on the way that can't be searched, raises, where `os.path.lexists` would answer
+    False and an unreadable thing would pass for a missing one (Aura's sixth review)."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def candidates(project: Path) -> list[str]:
     """Everything under `.claude/skills` that is or could pass for a port: a folder holding a
     SKILL.md (a linked one too), and any link. The gate looks at all of them and fails on what it
@@ -104,7 +115,7 @@ def candidates(project: Path) -> list[str]:
     when the folder is there but can't be listed: an empty answer would let the gate pass (Aura's
     fifth review)."""
     root = project / ".claude" / "skills"
-    if not os.path.lexists(root):
+    if not present(root):
         return []
     return sorted(d.name for d in root.iterdir() if d.is_symlink() or os.path.lexists(d / "SKILL.md"))
 
@@ -368,17 +379,21 @@ def check(project: Path, log: list[dict[str, Any]] | None) -> list[str]:
         if folder.is_symlink():
             return [f"{folder.relative_to(project)} is a link: Field notes can't be verified through it."]
     try:
-        present = set(candidates(project))
+        found = set(candidates(project))
     except OSError as error:
         return [f".claude/skills can't be listed ({type(error).__name__}): Field notes can't be verified."]
-    for port in sorted(present | approved_ports(log)):
+    approved = approved_ports(log)
+    for port in sorted(found | approved):
         try:
             text = read_port(project, port)
         except (FieldNoteError, OSError, UnicodeError):
             text = None
-            if port in present:  # it is there, and not as a plain readable file: fail closed
+            if port in found:  # it is there, and not as a plain readable file: fail closed
                 if problem := _known_link_problem(project, port):
                     problems.append(problem)
+                elif port in approved:  # the named link, but notes were approved here: they can't be shown
+                    problems.append(f"{port}: it has approved Field notes on record, and a linked port "
+                                    "can't carry them.")
                 continue
         if problem := port_problem(port, text, log):
             problems.append(problem)

@@ -248,10 +248,11 @@ class Workshop:
         name is its identity, and it is on every such record, so a proposal whose file outlived its
         decision is recognized after a restart too. Read only from a log that verifies. None when a
         log exists but doesn't verify: what was decided can't be known, so nothing is read as new
-        (Aura's fifth review). With no log at all, nothing was ever decided."""
+        (Aura's fifth review). With no log at all, nothing was ever decided; a log that can't be
+        looked at raises (Aura's sixth review)."""
         log_entries = field_notes.evidence(self.audit)
         if log_entries is None:
-            if os.path.lexists(self.audit.path):
+            if field_notes.present(self.audit.path):  # raises when it can't be looked at: the poll waits
                 return None
             log_entries = []
         ends = (field_notes.APPROVED, field_notes.DENIED, "skill_note_refused")

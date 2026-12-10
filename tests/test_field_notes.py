@@ -2,6 +2,7 @@
 user's approval on an Audit Card and the Workshop's audit of the exact diff, before anything lands."""
 
 import json
+import os
 import subprocess
 import sys
 from datetime import date
@@ -695,3 +696,48 @@ def test_verify_fails_when_the_skills_folder_cannot_be_listed(shop, monkeypatch)
         fn.candidates(shop.settings.project_dir)
     problems = _check(shop)
     assert problems and "can't be listed" in problems[0]
+
+
+def _refuse_lstat(monkeypatch, path):
+    """A folder on the way to `path` can't be searched: lstat raises, and `lexists` would say False."""
+    real = os.lstat
+
+    def lstat(p, *a, **k):
+        if Path(p) == path:
+            raise PermissionError("denied")
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+
+
+def test_a_log_that_cannot_be_looked_at_holds_proposals_like_one_that_does_not_verify(shop, monkeypatch):
+    """Round 6, finding 1: `lexists` read a log behind an unsearchable folder as no log at all."""
+    folder = shop.settings.data_dir / "field-notes" / "proposals"
+    folder.mkdir(parents=True)
+    (folder / "a.json").write_text(json.dumps({"port": "retro", "add": LESSON}))
+    monkeypatch.setattr(fn, "evidence", lambda log: None)
+    _refuse_lstat(monkeypatch, shop.audit.path)
+    assert shop.collect_field_notes() == [] and shop.tasks == {}
+    assert [p.name for p in folder.iterdir()] == ["a.json"]  # held
+
+
+def test_verify_fails_when_the_skills_folder_cannot_be_looked_at(shop, monkeypatch):
+    """Round 6, finding 2: an unsearchable `.claude` made `.claude/skills` look absent."""
+    _refuse_lstat(monkeypatch, shop.settings.project_dir / ".claude" / "skills")
+    problems = _check(shop)
+    assert problems and "can't be listed" in problems[0]
+
+
+def test_the_named_link_fails_when_its_port_has_approved_notes_on_record(shop):
+    """Round 6, finding 3: the named link skipped the approval history, so a port that had approved
+    notes could become the link, lose its section, and pass."""
+    project = shop.settings.project_dir
+    real = project / "skills" / "aura-session-review"
+    real.mkdir(parents=True)
+    (real / "SKILL.md").write_text(PORT)
+    (project / ".claude" / "skills" / "aura-session-review").symlink_to("../../skills/aura-session-review")
+    log = fn.evidence(shop.audit)
+    assert fn.check(project, log) == []
+    on_record = log + [{"event": fn.APPROVED, "port": "aura-session-review", "task": "t1", "digest": "d"}]
+    (problem,) = fn.check(project, on_record)
+    assert problem.startswith("aura-session-review: ") and "approved" in problem
