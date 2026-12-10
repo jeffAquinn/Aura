@@ -424,6 +424,65 @@ def test_verify_sees_a_second_section_and_a_deleted_port(shop):
     assert "retro: " in _check(shop)[0]  # its approved notes are gone with it
 
 
+def test_a_port_deleted_after_its_last_note_was_removed_by_approval_still_fails(shop):
+    """Aura's second review: a missing file was read as an empty section, which the last approval matched."""
+    for kwargs in ({"add": LESSON}, {"remove": [1]}):
+        task = shop.propose_field_note("retro", **kwargs)
+        shop.decide(task.id, True)
+        assert _apply(shop).returncode == 0
+    assert _port(shop).read_text() == PORT and _check(shop) == []  # the removal was approved: fine
+    _port(shop).unlink()
+    assert "gone or is a link" in _check(shop)[0]
+    assert _check(shop) and "handoff" not in _check(shop)[0]  # a port with no approvals on record may go
+
+
+def test_a_decision_is_on_record_once_even_when_its_cleanup_fails(shop, monkeypatch):
+    """Aura's second review: the approval was recorded before the stage changed, so a failing
+    cleanup left the card awaiting a second decision."""
+    folder = shop.settings.data_dir / "field-notes" / "proposals"
+    folder.mkdir(parents=True)
+    (folder / "a.json").write_text(json.dumps({"port": "retro", "add": LESSON}))
+    (task,) = shop.collect_field_notes()
+    monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False: (_ for _ in ()).throw(OSError("busy")))
+    shop.decide(task.id, True)
+    assert task.stage == "approved"
+    with pytest.raises(WorkshopError, match="not awaiting"):
+        shop.decide(task.id, False)
+    monkeypatch.undo()
+    decisions = [e["event"] for e in shop.audit.entries() if e["event"] in (fn.APPROVED, fn.DENIED)]
+    assert decisions == [fn.APPROVED]
+
+    # and when the approval itself can't be recorded, the card is put back: nothing was decided
+    other = shop.propose_field_note("handoff", LESSON)
+    real = shop.audit.record
+    monkeypatch.setattr(shop.audit, "record", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        shop.decide(other.id, True)
+    monkeypatch.setattr(shop.audit, "record", real)
+    assert other.stage == "awaiting" and fn.approvals(fn.evidence(shop.audit), "handoff") == []
+
+
+@pytest.mark.parametrize("linked", [".claude", ".claude/skills", ".claude/skills/retro", ".claude/skills/retro/SKILL.md"])
+def test_no_link_is_followed_at_any_folder_on_the_way_to_a_port(shop, tmp_path, linked):
+    """Aura's second review: O_NOFOLLOW protected only SKILL.md; a linked folder above it was followed."""
+    task = shop.propose_field_note("retro", LESSON)
+    shop.decide(task.id, True)
+    project = shop.settings.project_dir
+    real = project / linked
+    moved = tmp_path / "moved-aside"
+    real.rename(moved)
+    real.symlink_to(moved)
+    target = moved / Path(".claude/skills/retro/SKILL.md").relative_to(linked) if linked != ".claude/skills/retro/SKILL.md" else moved
+    before = target.read_bytes()
+
+    assert _apply(shop).returncode != 0 and target.read_bytes() == before
+    with pytest.raises(OSError):
+        fn.read_port(project, "retro")
+    with pytest.raises(WorkshopError):
+        shop.propose_field_note("retro", "A second lesson proposed through a linked folder.")
+    assert "gone or is a link" in "".join(_check(shop))
+
+
 def test_apply_checks_and_writes_the_same_open_file_never_through_a_link(shop):
     """Finding 4: the check and the write were two steps on a path."""
     task = shop.propose_field_note("retro", LESSON)
@@ -435,4 +494,4 @@ def test_apply_checks_and_writes_the_same_open_file_never_through_a_link(shop):
     real.symlink_to(elsewhere)
     assert _apply(shop).returncode != 0 and elsewhere.read_text() == PORT
     script = (REPO / "scripts" / "field-notes.py").read_text()
-    assert "O_NOFOLLOW" in script and "LOCK_EX" in script and "write_text(item.after" not in script
+    assert "open_port" in script and "LOCK_EX" in script and "write_text(item.after" not in script

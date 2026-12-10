@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -87,10 +88,28 @@ def ports(project: Path) -> list[str]:
     return sorted(d.name for d in root.iterdir() if d.is_dir() and not d.is_symlink() and (d / "SKILL.md").is_file())
 
 
-def read_port(path: Path) -> str:
+def open_port(project: Path, port: str, flags: int) -> int:
+    """Open a port's SKILL.md with no link followed anywhere under the project: each folder on the
+    way (`.claude`, `skills`, the port) is opened by its own name with O_NOFOLLOW, and the file is
+    opened inside the last one. A check of the path beforehand could be overtaken; this can't
+    (Aura's second review, 2026-12-09). Raises OSError when any part is a link or missing."""
+    port_file(project, port)  # the name's shape
+    folder = os.open(project, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in (".claude", "skills", port):
+            deeper = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+            os.close(folder)
+            folder = deeper
+        return os.open("SKILL.md", flags | os.O_NOFOLLOW, dir_fd=folder)
+    finally:
+        os.close(folder)
+
+
+def read_port(project: Path, port: str) -> str:
     """A port's text, byte for byte: no line ending is translated, so the digest binds the exact
     bytes on disk (Aura's review, 2026-12-09: `read_text` hid an LF-to-CRLF change)."""
-    return path.read_bytes().decode("utf-8")
+    with os.fdopen(open_port(project, port, os.O_RDONLY), "rb") as handle:
+        return handle.read().decode("utf-8")
 
 
 def headings(text: str) -> int:
@@ -273,9 +292,13 @@ NO_EVIDENCE = ("there is no intact audit log here, so nothing can show which Fie
 def port_problem(port: str, text: str | None, log: list[dict[str, Any]] | None) -> str:
     """Why this port's Field notes aren't the approved ones, or "". `text` None: the port's file is
     gone. `log` None: no audit log that verifies."""
-    text = text or ""
     if log is None:
         return f"{port}: {NO_EVIDENCE}"
+    if text is None:
+        # A port that had approved Field notes and is gone, or is reached through a link: nothing
+        # approved its removal, whatever its last section was (Aura's second review, 2026-12-09).
+        return (f"{port}: its SKILL.md is gone or is a link, and it has approved Field notes on record."
+                if approvals(log, port) else "")
     if headings(text) > 1:
         return f"{port}: it holds more than one Field notes section."
     current, empty = section_hash(text), section_hash("")
@@ -304,8 +327,7 @@ def check(project: Path, log: list[dict[str, Any]] | None) -> list[str]:
     problems = []
     for port in sorted(set(ports(project)) | approved_ports(log)):
         try:
-            path = port_file(project, port)
-            text = read_port(path) if path.is_file() and not path.is_symlink() else None
+            text = read_port(project, port)
         except (FieldNoteError, OSError, UnicodeError):
             text = None
         if problem := port_problem(port, text, log):

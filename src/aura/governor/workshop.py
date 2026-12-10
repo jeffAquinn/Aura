@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import logging
 import os
 import re
 import shutil
@@ -33,6 +34,8 @@ from aura.governor.mechanics import compare as compare_mechanics
 from aura.governor.scan import FileUse, scan_skill
 from aura.skills import SkillError, SkillManager, content_hash, dependency_image_for, dockerfile, load_manifest
 from aura.tools.sandbox import Sandbox, SandboxUnavailable
+
+log = logging.getLogger(__name__)
 
 # Aura's core (the Integrity Rule): a staged change touching any of these is rejected outright.
 PROTECTED = [
@@ -210,15 +213,12 @@ class Workshop:
         the port from the checkout itself, so what is audited and shown is the file as it is, not
         what a caller says it is. Nothing is written in the repository, now or on approval."""
         try:
-            path = field_notes.port_file(self.settings.project_dir, port)
-            if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
-                raise WorkshopError(f"there is no Claude Code skill port called '{port[:40]}'")
-            before = field_notes.read_port(path)
+            before = field_notes.read_port(self.settings.project_dir, port)  # no link followed on the way
             item = field_notes.change(port, before, add, remove)
         except field_notes.FieldNoteError as error:
             raise WorkshopError(str(error)) from error
         except (OSError, UnicodeError) as error:
-            raise WorkshopError(f"the port '{port[:40]}' can't be read") from error
+            raise WorkshopError(f"there is no Claude Code skill port called '{port[:40]}' that can be read") from error
         if any(t.kind == "field_note" and t.skill == port and t.stage == "awaiting" for t in self.tasks.values()):
             raise NoteWaiting(f"a field note for '{port}' is already waiting on its card")
         # The section a change starts from must be the approved one (code review, 2026-12-09): a
@@ -250,7 +250,7 @@ class Workshop:
             for task in list(self.tasks.values()):
                 if task.kind == "field_note" and task.stage == "approved" and task.note is not None:
                     try:
-                        now = field_notes.read_port(field_notes.port_file(self.settings.project_dir, task.note.port))
+                        now = field_notes.read_port(self.settings.project_dir, task.note.port)
                     except (OSError, UnicodeError):
                         continue
                     if field_notes.section_hash(now) == field_notes.section_hash(task.note.after):
@@ -290,6 +290,8 @@ class Workshop:
         assert task.note is not None and task.report is not None
         item = task.note
         if not approve:
+            # The stage first, in every branch: once a decision is on record the card can't be
+            # awaiting, whatever fails afterwards (Aura's second review, 2026-12-09).
             task.stage, task.message = "rejected", "Denied. Nothing was written."
             self.audit.record(field_notes.DENIED, port=item.port, task=task.id, digest=item.digest)
             self._drop_proposal(task)
@@ -297,7 +299,7 @@ class Workshop:
         if task.report.blocked:
             raise WorkshopError("a blocked field note can't be approved")
         try:  # the approval covers these exact bytes: a port that changed since the audit isn't the one shown
-            now = field_notes.read_port(field_notes.port_file(self.settings.project_dir, item.port))
+            now = field_notes.read_port(self.settings.project_dir, item.port)
         except (OSError, UnicodeError):
             now = None
         if now != item.before:
@@ -305,23 +307,34 @@ class Workshop:
             self.audit.record("skill_note_refused", file=item.port, reason="the port changed after the audit")
             self._drop_proposal(task)
             raise WorkshopError(task.message)
-        self.audit.record(field_notes.APPROVED, port=item.port, task=task.id, digest=item.digest,
-                          section=field_notes.section_hash(item.after),
-                          section_before=field_notes.section_hash(item.before),
-                          add=item.add, remove=list(item.remove), dated=item.dated)
-        self._drop_proposal(task)
         # Its own stage, not "deployed": nothing was installed, and the card stays in view with the
-        # command to run until the change is in the file (collect_field_notes closes it then).
+        # command to run until the change is in the file (collect_field_notes closes it then). Set
+        # before the approval is recorded: if the record fails the card is put back, and once it
+        # is written nothing after it can leave the card awaiting a second decision.
         task.stage = "approved"
         task.message = (f"Approved. Aura wrote nothing: run `uv run python scripts/field-notes.py apply {item.port}` "
                         "in the repository to write it.")
+        try:
+            self.audit.record(field_notes.APPROVED, port=item.port, task=task.id, digest=item.digest,
+                              section=field_notes.section_hash(item.after),
+                              section_before=field_notes.section_hash(item.before),
+                              add=item.add, remove=list(item.remove), dated=item.dated)
+        except Exception:
+            task.stage, task.message = "awaiting", "The approval couldn't be recorded. Nothing changed; decide again."
+            raise
+        self._drop_proposal(task)
         return task
 
     def _drop_proposal(self, task: Task) -> None:
+        """Remove a decided card's proposal file. Never raises: a file that won't go is dropped by
+        the next pass, and must not undo or repeat the decision just made."""
         folder = self.settings.data_dir / "field-notes" / "proposals"
-        if task.source is not None and task.source.parent == folder:
-            task.source.unlink(missing_ok=True)
-        task.source = None
+        source, task.source = task.source, None
+        try:
+            if source is not None and source.parent == folder:
+                source.unlink(missing_ok=True)
+        except OSError:
+            log.warning("a decided field note's proposal file couldn't be removed: %s", source)
 
     def reconcile_changed_skills(self) -> None:
         """Move externally edited live skills into the governed audit queue.

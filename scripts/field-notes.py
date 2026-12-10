@@ -47,11 +47,15 @@ def main() -> int:
     if not args.command or not args.port:
         parser.error("give a command and a port, or --check")
     path = field_notes.port_file(REPO, args.port)
-    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
-        print(f"There is no port called {args.port}.", file=sys.stderr)
+    try:  # opened with no link followed at any folder on the way (field_notes.open_port)
+        descriptor = field_notes.open_port(REPO, args.port, os.O_RDWR if args.command == "apply" else os.O_RDONLY)
+    except OSError:
+        print(f"There is no port called {args.port} (or it is reached through a link).", file=sys.stderr)
         return 2
     if args.command == "propose":
-        item = field_notes.change(args.port, field_notes.read_port(path), args.entry, args.remove)  # refuses a malformed request
+        with os.fdopen(descriptor, "rb") as handle:
+            text = handle.read().decode("utf-8")
+        item = field_notes.change(args.port, text, args.entry, args.remove)  # refuses a malformed request
         findings = field_notes.audit(item)
         for finding in findings:
             if finding.severity not in ("pass", "info"):
@@ -63,10 +67,9 @@ def main() -> int:
         print("Left for Aura's server. Open the Workshop in Aura.app: the Audit Card shows the change"
               + (" (it will be blocked: see above)." if field_notes.blocked(findings) else ". Approve or Deny it there."))
         return 0
-    # apply. The file is opened once, never through a link, and locked: what is checked against the
-    # approval and what is written are the same open file, so nothing can change it, or swap the path,
-    # between the check and the write (Aura's review, 2026-12-09).
-    descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    # apply. The file is opened once, never through a link at any level, and locked: what is checked
+    # against the approval and what is written are the same open file, so nothing can change it, or swap
+    # the path, between the check and the write (Aura's reviews, 2026-12-09).
     with os.fdopen(descriptor, "r+b") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         before = handle.read().decode("utf-8")
