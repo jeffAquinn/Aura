@@ -115,7 +115,7 @@ about = "The wrappers as built (a6ef70f): the shared `_MailboxTool` base, `WithC
 [[docker-sandboxes-s3.cite]]
 path = "src/aura/hol_agent.py"
 start = "            web = bridge = consult = sandbox = None"
-lines = 41
+lines = 42
 about = "Neo's turn: where the bridges start and stop around the engine run, and where the turn's consult lines join his output. The run's timeout is `self.developer.timeout` (600 seconds by default)."
 
 [docker-sandboxes-s3-built]
@@ -139,7 +139,7 @@ about = "Whole: the request and response folders, the wait read from AURA_SANDBO
 [[docker-sandboxes-s3-wiring.cite]]
 path = "src/aura/hol_agent.py"
 start = "    # ── run_in_sandbox (docker-sandboxes-s3.md) ───────────────────────────────────────────────────"
-lines = 128
+lines = 141
 about = "Gating, the bridge, the per-call lines and audit rows, recovery at start, the state for GET, and Check again as a job."
 
 [[docker-sandboxes-s3-wiring.cite]]
@@ -163,16 +163,22 @@ about = "The two routes. The Guard middleware's token check covers them, as ever
 [docker-sandboxes-s3-tests]
 title = "Docker Sandboxes S3 as built: the tests of Neo's turn and of the review fixes"
 spec = "docker-sandboxes-s3-built-review.md"
-note = "From `tests/test_sandbox_tool.py` (93 tests). The S3a framing tests, the S3b budget tests and the S3d route tests are named in the review packet and not quoted here."
+note = "From `tests/test_sandbox_tool.py` (104 tests). The S3a framing tests, the S3b budget tests, the S3d route tests and round 1's code-review tests (quoted at a3b358a, unchanged but one) are named in the review packets and not quoted here."
 
 [[docker-sandboxes-s3-tests.cite]]
 path = "tests/test_sandbox_tool.py"
 start = "def test_s3c_a_request_outside_the_envelope_is_refused_and_builds_no_sbx_line(settings):"
-lines = 239
+lines = 240
 about = "S3c: Neo's turn on S2's fakes. Envelope, workspace, the race, the quota, memory, Stop in two places, turn end, a kept journal, check evidence, audit rows."
 
 [[docker-sandboxes-s3-tests.cite]]
 path = "tests/test_sandbox_tool.py"
-start = "def test_review_neo_never_sees_the_users_home_folder_in_s2s_messages():"
-lines = 134
-about = "Each finding of code review (high), with a test that failed before its fix."
+start = "def test_review_a_server_fault_in_handling_still_answers_neo(tmp_path):"
+lines = 20
+about = "Round 1's fault test as changed in round 2: the framing fails before any answer is written, and the run is still reported."
+
+[[docker-sandboxes-s3-tests.cite]]
+path = "tests/test_sandbox_tool.py"
+start = "# ── Aura's post-build HOLD (2026-12-10, round 1): each gap with a test that failed first ─────────"
+lines = 172
+about = "Round 2: a test for each gap in Aura's HOLD, then for each finding of code review (high) on those fixes. Each failed before its fix."
