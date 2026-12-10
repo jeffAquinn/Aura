@@ -69,7 +69,8 @@ RESTART_LIMIT = 30.0
 POLL = 0.05  # how often a running command's stop event is looked at
 DRAIN = 2.0  # how long output is still read once the command itself is gone
 _DISK = re.compile(r"/dev/disk\d+")
-_FRACTION = re.compile(r"(\d{2}:\d{2}:\d{2})[.,](\d+)")  # the fraction of a second in an ISO time
+_FRACTION = re.compile(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})[.,](\d+)")  # the time's own fraction, never the offset's
+_ANY_FRACTION = re.compile(r"\d[.,]\d")  # any fraction of a second left once _FRACTION has taken its own
 LATEST = 253402300799  # 9999-12-31T23:59:59Z: a creation time past it can't be real
 
 
@@ -175,7 +176,8 @@ def _created_at(value: Any) -> tuple[Fraction, int | None] | None:
     """A listing's `created_at` as (exact seconds since the epoch, the decimal places of seconds it
     was given in: 0 for whole seconds, 3 for milliseconds, an ISO time's own fraction digits, None for
     a float), or None when it can't be read or lies outside the years a datetime can hold. An ISO
-    fraction is read from its digits, never through a datetime's microseconds (Aura's round 2)."""
+    fraction is read from its digits, never through a datetime's microseconds (Aura's round 2). Any
+    other fraction (a basic-format time's, an offset's) is refused, never rounded (Aura's round 3)."""
     if isinstance(value, bool):
         return None
     try:
@@ -184,11 +186,14 @@ def _created_at(value: Any) -> tuple[Fraction, int | None] | None:
         elif isinstance(value, float):
             made, places = Fraction(value) / (1000 if value > 1e12 else 1), None
         elif isinstance(value, str):
-            fraction = _FRACTION.search(value)
+            fraction = _FRACTION.match(value)
             digits = fraction.group(2) if fraction else ""
             whole = _FRACTION.sub(r"\1", value, count=1) if fraction else value
+            if _ANY_FRACTION.search(whole):  # a fraction the reader didn't take (a basic-format time):
+                return None  # refused before datetime can round or truncate it (Aura's round 3)
             moment = datetime.fromisoformat(whole)
-            if moment.microsecond:  # a fraction the reader didn't find (a basic-format time): refused
+            offset = moment.utcoffset()
+            if moment.microsecond or (offset is not None and offset.microseconds):  # a backstop: nothing rounds
                 return None
             seconds = round((moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp())
             made, places = Fraction(seconds) + Fraction(int(digits or 0), 10 ** len(digits)), len(digits)
@@ -472,8 +477,10 @@ class SandboxCalls:
         if row is None:
             raise _Stop("sbx create exited 0 but no sandbox of the name is listed")
         made = _created_at(next(r for r in json.loads(listing) if r.get("name") == name).get("created_at"))
+        if made is None:
+            raise _Stop("the listed sandbox's creation time couldn't be read, so it isn't taken as this call's")
         if not _made_since(made, Fraction(before_ns, 1_000_000_000)):
-            raise _Stop("the listed sandbox wasn't made by this call (its creation time is missing or earlier)")
+            raise _Stop("the listed sandbox wasn't made by this call (its creation time is earlier)")
         self._write(journal, "created", id=row["id"])
         self._record("microvm_created", session=journal["session"], name=name, id=row["id"])
         # 4. Ready: ownership and both policies; setup; the sudo probe.

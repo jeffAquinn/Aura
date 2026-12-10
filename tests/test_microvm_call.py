@@ -933,7 +933,8 @@ def test_a_sandbox_row_made_before_the_call_or_without_a_real_time_is_refused(en
     world.hooks["create"] = create
     result = calls.call(S1, work, "true")
     assert result.outcome is None and world.count("exec") == 0 and "microvm_created" not in audit.events()
-    assert "wasn't made by this call" in result.message
+    readable = mc._created_at(made(world.clock.t)) is not None  # an unreadable time is said as such
+    assert ("wasn't made by this call" if readable else "couldn't be read") in result.message
 
 
 def test_a_sandbox_row_with_a_whole_second_time_in_the_call_s_second_is_ours(env):
@@ -990,17 +991,54 @@ def test_a_sandbox_iso_time_finer_than_microseconds_keeps_its_precision(env, fra
     assert (result.outcome is not None) == ours
 
 
-def test_a_sandbox_iso_time_in_basic_format_is_not_rounded_up(env):
-    """Round 3 review: a fraction the reader can't place is refused, never rounded to the next second."""
+@pytest.mark.parametrize("created, after_ns", [
+    ("20261210T100000.6", 700_000_000),  # 0.1 s before `before`: refused (fcfe9cb rounded it up to 10:00:01)
+    ("20261210T100000.0000001", 700),  # 600 ns before it: truncated to the whole second (Aura's round 3)
+], ids=["tenths", "below a microsecond"])
+def test_a_sandbox_iso_time_in_basic_format_is_not_rounded_up(env, created, after_ns):
+    """Round 3 review: a fraction the reader can't place is refused, never rounded or truncated."""
     calls, world, _audit, work = env
-    world.clock.t = datetime(2026, 12, 10, 10, 0, 0, tzinfo=UTC).timestamp() + 0.7
+    world.clock.ns = int(datetime(2026, 12, 10, 10, 0, 0, tzinfo=UTC).timestamp()) * 1_000_000_000 + after_ns
+    world.clock.t = world.clock.ns / 1e9
 
     def create(args, stdin, stop):
         world.do_create(args, stdin, stop)
-        world.rows[args[args.index("--name") + 1]]["created_at"] = "20261210T100000.6"  # 0.1 s before `before`
+        world.rows[args[args.index("--name") + 1]]["created_at"] = created
         return mc.Ran(0, "", "")
     world.hooks["create"] = create
+    result = calls.call(S1, work, "true")
+    assert result.outcome is None and "couldn't be read" in result.message  # unreadable, not "earlier"
+
+
+def _create_with(world, created):
+    def create(args, stdin, stop):
+        world.do_create(args, stdin, stop)
+        world.rows[args[args.index("--name") + 1]]["created_at"] = created
+        return mc.Ran(0, "", "")
+    world.hooks["create"] = create
+
+
+def test_a_sandbox_fraction_on_the_utc_offset_is_not_read_as_the_time_s(env):
+    """Round 4 review: `+05:30:00.5` is the offset's fraction; taken as the time's, the row reads 1 s late."""
+    calls, world, _audit, work = env
+    world.clock.ns = int(datetime(2026, 12, 10, 4, 30, 0, tzinfo=UTC).timestamp()) * 1_000_000_000 + 200_000_000
+    world.clock.t = world.clock.ns / 1e9
+    _create_with(world, "2026-12-10T10:00:00+05:30:00.5")  # 04:29:59.5Z, before `before`
     assert calls.call(S1, work, "true").outcome is None
+
+
+@pytest.mark.parametrize("created", [
+    "20261210T100001",  # basic format, no fraction
+    "2026-12-10T10:00:00,9+00:00",  # a comma fraction
+    "2026-12-10T15:30:00+05:30:00",  # an offset with seconds, no fraction
+], ids=["basic, no fraction", "comma fraction", "offset with seconds"])
+def test_a_sandbox_iso_time_the_reader_can_place_is_still_ours(env, created):
+    """Round 4 review: the refusal of unplaceable fractions leaves readable times alone."""
+    calls, world, _audit, work = env
+    world.clock.ns = int(datetime(2026, 12, 10, 10, 0, 0, tzinfo=UTC).timestamp()) * 1_000_000_000
+    world.clock.t = world.clock.ns / 1e9
+    _create_with(world, created)
+    assert calls.call(S1, work, "true").outcome.ran
 
 
 def test_a_sandbox_free_name_is_checked_after_before_is_taken(env):
