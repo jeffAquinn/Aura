@@ -108,12 +108,12 @@ about = "The consult tool's stdio MCP script, whole: request and response folder
 
 [[docker-sandboxes-s3.cite]]
 path = "src/aura/developer/engines.py"
-start = "class WithWebTools:"
-lines = 142
-about = "The wrappers as built (a6ef70f): `WithWebTools`, the shared `_MailboxTool` base, `WithConsultTool` and `WithSandboxTool`. Each now raises `MCP_TOOL_TIMEOUT` through `_at_least`, so the larger limit stands whichever wrapper is outside (Aura's finding 1). Before S3, `WithWebTools` set it unconditionally."
+start = "def _at_least("
+lines = 89
+about = "The wrappers as built (a6ef70f): the shared `_MailboxTool` base, `WithConsultTool` and `WithSandboxTool`. Each, and `WithWebTools` above them, raises `MCP_TOOL_TIMEOUT` through `_at_least`, so the larger limit stands whichever wrapper is outside (Aura's finding 1). Before S3, `WithWebTools` set it unconditionally."
 
 [[docker-sandboxes-s3.cite]]
 path = "src/aura/hol_agent.py"
-start = "            web = bridge = consult = None"
-lines = 32
+start = "            web = bridge = consult = sandbox = None"
+lines = 41
 about = "Neo's turn: where the bridges start and stop around the engine run, and where the turn's consult lines join his output. The run's timeout is `self.developer.timeout` (600 seconds by default)."
