@@ -117,3 +117,62 @@ path = "src/aura/hol_agent.py"
 start = "            web = bridge = consult = sandbox = None"
 lines = 41
 about = "Neo's turn: where the bridges start and stop around the engine run, and where the turn's consult lines join his output. The run's timeout is `self.developer.timeout` (600 seconds by default)."
+
+[docker-sandboxes-s3-built]
+title = "Docker Sandboxes S3 as built: sandbox_tool.py"
+spec = "docker-sandboxes-s3-built-review.md"
+note = "The server side of Neo's run_in_sandbox, whole: the strict envelope, admission, the call budget from S2's limits, the framing, and SandboxBridge. The wiring is in `docker-sandboxes-s3-wiring-code.md`, the tests in `docker-sandboxes-s3-tests-code.md`."
+
+[[docker-sandboxes-s3-built.cite]]
+path = "src/aura/sandbox_tool.py"
+about = "Whole. `LONGEST_PATH` is finding 1; `envelope` and `SandboxSlot` are finding 3; `framed`, `_tail` and `_defused` are finding 4; `refusal` and `memory_refusal` are finding 5."
+
+[docker-sandboxes-s3-wiring]
+title = "Docker Sandboxes S3 as built: the MCP script and the wiring"
+spec = "docker-sandboxes-s3-built-review.md"
+note = "The script in Neo's container, the HolAgent methods, the journal rule in `_remove`, and the server's wiring and routes. Where the bridge starts and stops in Neo's turn is in `docker-sandboxes-s3-code.md`."
+
+[[docker-sandboxes-s3-wiring.cite]]
+path = "src/aura/developer/sandbox_mcp.py"
+about = "Whole: the request and response folders, the wait read from AURA_SANDBOX_WAIT, and the error mapping."
+
+[[docker-sandboxes-s3-wiring.cite]]
+path = "src/aura/hol_agent.py"
+start = "    # ── run_in_sandbox (docker-sandboxes-s3.md) ───────────────────────────────────────────────────"
+lines = 128
+about = "Gating, the bridge, the per-call lines and audit rows, recovery at start, the state for GET, and Check again as a job."
+
+[[docker-sandboxes-s3-wiring.cite]]
+path = "src/aura/hol_agent.py"
+start = "    def _remove(self, root: Path) -> None:"
+lines = 24
+about = "Removing a session's folder keeps S2's journal, alone, so Discard and Stop never delete a sandbox's evidence."
+
+[[docker-sandboxes-s3-wiring.cite]]
+path = "src/aura/server.py"
+start = "    # S2's per-call sandboxes, when Docker Sandboxes is installed (docker-sandboxes-s3.md). Neo's tool stays"
+lines = 13
+about = "The instance and recovery at server start, after the orphan folders are pruned."
+
+[[docker-sandboxes-s3-wiring.cite]]
+path = "src/aura/server.py"
+start = "    @app.get(\"/v1/hol/sandbox\")"
+lines = 10
+about = "The two routes. The Guard middleware's token check covers them, as every /v1 route."
+
+[docker-sandboxes-s3-tests]
+title = "Docker Sandboxes S3 as built: the tests of Neo's turn and of the review fixes"
+spec = "docker-sandboxes-s3-built-review.md"
+note = "From `tests/test_sandbox_tool.py` (93 tests). The S3a framing tests, the S3b budget tests and the S3d route tests are named in the review packet and not quoted here."
+
+[[docker-sandboxes-s3-tests.cite]]
+path = "tests/test_sandbox_tool.py"
+start = "def test_s3c_a_request_outside_the_envelope_is_refused_and_builds_no_sbx_line(settings):"
+lines = 239
+about = "S3c: Neo's turn on S2's fakes. Envelope, workspace, the race, the quota, memory, Stop in two places, turn end, a kept journal, check evidence, audit rows."
+
+[[docker-sandboxes-s3-tests.cite]]
+path = "tests/test_sandbox_tool.py"
+start = "def test_review_neo_never_sees_the_users_home_folder_in_s2s_messages():"
+lines = 134
+about = "Each finding of code review (high), with a test that failed before its fix."
