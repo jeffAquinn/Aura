@@ -14,9 +14,9 @@ about = "The adapter, whole: tickets S1, S1b, S1c and S1d."
 
 [[docker-sandboxes.cite]]
 path = "src/aura/developer/engines.py"
-start = "class WithConsultTool:"
-lines = 31
-about = "What the sandbox tool (ticket S3) copies: the consult tool's wrapper, with a script mounted read-only, a request folder the container writes and a response folder it can only read."
+start = "class _MailboxTool:"
+lines = 80
+about = "The wrapper the consult tool and the sandbox tool (ticket S3, built in a6ef70f) share: a script mounted read-only, a request folder the container writes and a response folder it can only read."
 
 [create-full-cycle-2026-12-09]
 title = "The full Create cycle, 2026-12-09: the code that part cites"
@@ -109,8 +109,8 @@ about = "The consult tool's stdio MCP script, whole: request and response folder
 [[docker-sandboxes-s3.cite]]
 path = "src/aura/developer/engines.py"
 start = "class WithWebTools:"
-lines = 105
-about = "The two wrappers `WithSandboxTool` follows. Note `WithWebTools` sets `MCP_TOOL_TIMEOUT` unconditionally and `WithConsultTool` only when it is unset."
+lines = 142
+about = "The wrappers as built (a6ef70f): `WithWebTools`, the shared `_MailboxTool` base, `WithConsultTool` and `WithSandboxTool`. Each now raises `MCP_TOOL_TIMEOUT` through `_at_least`, so the larger limit stands whichever wrapper is outside (Aura's finding 1). Before S3, `WithWebTools` set it unconditionally."
 
 [[docker-sandboxes-s3.cite]]
 path = "src/aura/hol_agent.py"
