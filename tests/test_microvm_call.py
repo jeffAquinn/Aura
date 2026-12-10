@@ -1,0 +1,741 @@
+"""S2, a sandbox per call (docker-sandboxes-s2.md revision 19), offline: a fake `sbx`, a fake
+`hdiutil` and a fake clock. Every test name holds "sandbox", so `-k sandbox` selects them all."""
+
+from __future__ import annotations
+
+import json
+import plistlib
+import threading
+from pathlib import Path
+
+import pytest
+
+from aura.developer import microvm
+from aura.developer import microvm_call as mc
+
+SBX, HDI = "/fake/sbx", "/fake/hdiutil"
+S1, S2 = "h-0000000a", "h-0000000b"
+OFFLINE = {"rules": [{"resource_type": kind, "decision": decision, "resources": list(res), "status": "active",
+                      "scope": "global"} for kind, decision, res in sorted(microvm.OFFLINE_RULES)]}
+NO_SECRETS = {"secrets": [], "custom_secrets": [], "shadowed_services": [], "env_only_count": 0}
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 1_800_000_000.0
+        self.slept = []
+
+    def now(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.t += seconds
+
+
+class Audit:
+    def __init__(self):
+        self.rows = []
+
+    def record(self, event, **fields):
+        self.rows.append((event, fields))
+
+    def events(self):
+        return [event for event, _ in self.rows]
+
+
+class World:
+    """sbx and hdiutil as one fake machine. `hooks[verb]` may change a reply; `log` keeps every argv."""
+
+    def __init__(self, clock):
+        self.clock, self.log = clock, []
+        self.signed_in, self.secrets, self.extra_rule, self.preset = True, dict(NO_SECRETS), None, False
+        self.rows: dict[str, dict] = {}  # name -> row
+        self.attached: dict[str, str] = {}  # image path -> device
+        self.next_disk = 4
+        self.hooks: dict[str, object] = {}
+        self.listing_broken = 0  # this many next listings are unreadable
+        self.ids = 0
+
+    # ── replies ──
+    def __call__(self, argv, *, env, timeout, stdin=None, stop=None):
+        self.log.append(list(argv))
+        if argv[0] == HDI:
+            return self.hdiutil(argv[1:])
+        assert argv[0] == SBX and env["HOME"].endswith("sbx-home") and "PATH" in env
+        args = [a for a in argv[1:] if a != "--no-input"]
+        verb = " ".join(args[:2]) if args[0] in ("policy", "secret", "daemon") else args[0]
+        if hook := self.hooks.get(verb):
+            reply = hook(args, stdin, stop)
+            if reply is not None:
+                return reply
+        if not self.signed_in:
+            return mc.Ran(1, "", "Error: not signed in. Run sbx login.")
+        return getattr(self, "do_" + verb.replace(" ", "_"))(args, stdin, stop)
+
+    def do_secret_ls(self, args, stdin, stop):
+        return mc.Ran(0, json.dumps(self.secrets), "")
+
+    def do_policy_init(self, args, stdin, stop):
+        self.preset = True
+        return mc.Ran(0, "", "")
+
+    def do_policy_ls(self, args, stdin, stop):
+        if not self.preset:
+            return mc.Ran(1, "", "global network policy has not been initialized")
+        rules = json.loads(json.dumps(OFFLINE))
+        if self.extra_rule:
+            rules["rules"].append(self.extra_rule)
+        return mc.Ran(0, json.dumps(rules), "")
+
+    def do_ls(self, args, stdin, stop):
+        if self.listing_broken:
+            self.listing_broken -= 1
+            return mc.Ran(0, "not json", "")
+        return mc.Ran(0, json.dumps(list(self.rows.values())), "")
+
+    def do_create(self, args, stdin, stop):
+        name = args[args.index("--name") + 1]
+        self.ids += 1
+        self.rows[name] = {"name": name, "id": f"id-{self.ids}", "status": "running",
+                           "created_at": self.clock.t + 0.5}
+        return mc.Ran(0, "", "")
+
+    def do_exec(self, args, stdin, stop):
+        if "sudo" in args and "-i" not in args:
+            return mc.Ran(0, "", "")  # setup
+        mark = stdin.strip()
+        command = args[-1]
+        if command == microvm.SUDO_PROBE:
+            return mc.Ran(0, "aura-sudo:1:sudo: a password is required\n", f"{mark}:started\n{mark}:exit:0\n")
+        if stop is not None and stop.is_set():
+            return mc.Ran(None, "", f"{mark}:started\n", cancelled=True)
+        return mc.Ran(0, f"ran {command}\n", f"{mark}:started\n{mark}:exit:0\n")
+
+    def do_rm(self, args, stdin, stop):
+        self.rows.pop(args[-1], None)
+        return mc.Ran(0, "", "")
+
+    def do_stop(self, args, stdin, stop):
+        if args[-1] in self.rows:
+            self.rows[args[-1]]["status"] = "stopped"
+        return mc.Ran(0, "", "")
+
+    def do_daemon_restart(self, args, stdin, stop):
+        return mc.Ran(0, "", "")
+
+    def hdiutil(self, args):
+        if hook := self.hooks.get("hdiutil " + args[0]):
+            reply = hook(args, None, None)
+            if reply is not None:
+                return reply
+        if args[0] == "create":
+            Path(args[-1]).write_bytes(b"image")
+            return mc.Ran(0, "", "")
+        if args[0] == "attach":
+            device = f"/dev/disk{self.next_disk}"
+            self.next_disk += 1
+            self.attached[args[-1]] = device
+            entities = [{"dev-entry": device}, {"dev-entry": device + "s1", "mount-point": args[args.index("-mountpoint") + 1]}]
+            return mc.Ran(0, plistlib.dumps({"system-entities": entities}).decode(), "")
+        if args[0] == "info":
+            images = [{"image-path": path, "system-entities": [{"dev-entry": dev}]} for path, dev in self.attached.items()]
+            return mc.Ran(0, plistlib.dumps({"images": images}).decode(), "")
+        if args[0] == "detach":
+            self.attached = {p: d for p, d in self.attached.items() if d != args[-1]}
+            return mc.Ran(0, "", "")
+        raise AssertionError(args)
+
+    def verbs(self):
+        return [" ".join([a for a in argv[1:] if a != "--no-input"][:2]) for argv in self.log]
+
+    def count(self, verb):
+        return sum(1 for argv in self.log if argv[0] == SBX and verb in argv)
+
+
+@pytest.fixture
+def env(tmp_path):
+    clock = FakeClock()
+    world = World(clock)
+    audit = Audit()
+    calls = mc.SandboxCalls(tmp_path / "data", sbx=SBX, audit=audit, runner=world, clock=clock, hdiutil=HDI,
+                            lock_wait=0.2)
+    work = tmp_path / "work"
+    work.mkdir()
+    return calls, world, audit, work
+
+
+def _journal(calls, session=S1):
+    path = calls.sessions / session / mc.JOURNAL
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def _clean(calls, world, session=S1):
+    """Nothing left: no sandbox, no attached image, no image file, no mount folder, no journal."""
+    return (not world.rows and not world.attached and _journal(calls, session) is None
+            and not (calls.scratch_root / f"{session}.dmg").exists() and not (calls.scratch_root / session).exists())
+
+
+# ── a whole call ──────────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_sandbox_call_runs_one_command_and_leaves_nothing(env):
+    calls, world, audit, work = env
+    result = calls.call(S1, work, "pytest -q")
+    assert result.outcome.ran and result.outcome.stdout == "ran pytest -q\n" and result.cleanup == "removed"
+    assert _clean(calls, world)
+    assert (calls.home.stat().st_mode & 0o777) == 0o700 and world.preset
+    order = [e for e in audit.events() if e.startswith("microvm_")]
+    assert order == ["microvm_preset_initialised", "microvm_created", "microvm_run", "microvm_removed", "microvm_cleaned"]
+    # nothing of the agent's ran before the probe, and the run is the last exec
+    execs = [argv for argv in world.log if argv[0] == SBX and "exec" in argv]
+    assert len(execs) == 3 and execs[-1][-1] == "pytest -q" and execs[1][-1] == microvm.SUDO_PROBE
+
+
+def test_a_sandbox_call_records_its_outcome(env, tmp_path):
+    calls, _world, _audit, work = env
+    seen = []
+    calls.outcomes = type("O", (), {"record": lambda self, *a: seen.append(a) or True})()
+    calls.call(S1, work, "true")
+    assert seen == [("microvm-run", "aura-" + S1, "completed, exit 0; cleanup: removed")]
+
+
+# ── preflight: nothing is made ────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("breaks, words", [
+    (lambda w: setattr(w, "signed_in", False), "sbx login"),
+    (lambda w: w.secrets.update(secrets=["github"]), "stored secret"),
+    (lambda w: setattr(w, "extra_rule", {"resource_type": "network", "decision": "allow", "resources": ["x.com"],
+                                         "status": "active", "scope": "global"}), "beyond the three"),
+    (lambda w: w.hooks.update({"policy ls": lambda *a: mc.Ran(0, "{", "")}), "couldn't be read"),
+    (lambda w: w.hooks.update({"secret ls": lambda *a: mc.Ran(0, "[]", "")}), "couldn't be listed"),
+])
+def test_a_sandbox_preflight_refusal_makes_nothing(env, breaks, words):
+    calls, world, _audit, work = env
+    breaks(world)
+    result = calls.call(S1, work, "true")
+    assert result.outcome is None and words in result.message and result.cleanup == "nothing was made"
+    assert not world.attached and not any(argv[0] == HDI for argv in world.log) and world.count("create") == 0
+    assert _journal(calls) is None
+
+
+# ── create and ownership ──────────────────────────────────────────────────────────────────────────
+
+
+def test_a_sandbox_name_already_listed_is_never_adopted(env):
+    calls, world, _audit, work = env
+    world.rows["aura-" + S1] = {"name": "aura-" + S1, "id": "someone-else", "status": "running", "created_at": 1}
+    result = calls.call(S1, work, "true")
+    assert result.outcome is None and "already exists" in result.message and result.cleanup == "removed"
+    assert world.rows["aura-" + S1]["id"] == "someone-else"  # untouched
+    assert world.count("create") == 0 and world.count("rm") == 0 and world.count("daemon") == 0
+    assert not world.attached and _journal(calls) is None  # the scratch it made is gone
+
+
+@pytest.mark.parametrize("create", [
+    lambda w: (lambda a, s, t: (w.do_create(a, s, t), mc.Ran(1, "", "boom"))[1]),  # fails, leaves a row
+    lambda w: (lambda a, s, t: mc.Ran(1, "", "boom")),  # fails, no row
+    lambda w: (lambda a, s, t: mc.Ran(None, "", "", timed_out=True)),  # killed
+    lambda w: (lambda a, s, t: mc.Ran(0, "", "")),  # exit 0, no row
+    lambda w: (lambda a, s, t: (w.do_create(a, s, t), w.rows["aura-" + S1].update(created_at=1.0), mc.Ran(0, "", ""))[2]),
+    lambda w: (lambda a, s, t: (w.do_create(a, s, t), setattr(w, "listing_broken", 1), mc.Ran(0, "", ""))[2]),
+])
+def test_a_sandbox_create_without_a_recorded_id_takes_the_unresolved_path(env, create):
+    """Every create that ends without a recorded id: restart Aura's daemon before absence counts."""
+    calls, world, audit, work = env
+    world.hooks["create"] = create(world)
+    result = calls.call(S1, work, "true")
+    assert result.outcome is None and world.count("exec") == 0
+    assert "microvm_created" not in audit.events() and world.count("rm") == 0  # never the id path
+    assert world.count("daemon") == 1
+    if world.rows:  # a row of the name after a failed create: not adopted, not removed, reported
+        assert "kept" in result.cleanup and _journal(calls)["state"] == "uncertain" and _journal(calls).get("id") is None
+        assert world.attached  # its scratch stays with it
+    else:
+        assert result.cleanup == "removed" and _clean(calls, world)
+
+
+def test_a_sandbox_listing_with_two_rows_or_another_id_is_not_ours(env):
+    calls, world, _audit, work = env
+    name = "aura-" + S1
+
+    def swap(args, stdin, stop):  # between the two checks of step 5 the id changes
+        if world.rows.get(name, {}).get("id") == "id-1" and world.count("exec") == 2:
+            world.rows[name]["id"] = "id-other"
+    world.hooks["ls"] = swap
+    result = calls.call(S1, work, "true")
+    assert result.outcome is None and world.count("exec") == 2  # setup and probe only, no command
+    assert "kept" in result.cleanup and _journal(calls)["state"] == "uncertain"
+    assert world.rows[name]["id"] == "id-other" and world.count("rm") == 0 and world.count("stop") == 0
+
+
+# ── ready ─────────────────────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("probe", [
+    mc.Ran(0, "aura-sudo:0:\n", "{m}:started\n{m}:exit:0\n"),  # sudo still works
+    mc.Ran(1, "", "sbx: no such sandbox"),  # never launched
+    mc.Ran(0, "aura-sudo:127:sh: sudo: not found\n", "{m}:started\n{m}:exit:0\n"),  # sudo can't be invoked
+])
+def test_a_sandbox_that_fails_its_probe_is_removed_and_runs_nothing(env, probe):
+    calls, world, _audit, work = env
+
+    def exec_(args, stdin, stop):
+        if args[-1] == microvm.SUDO_PROBE:
+            mark = stdin.strip()
+            return mc.Ran(probe.code, probe.stdout, probe.stderr.replace("{m}", mark))
+        return None
+    world.hooks["exec"] = exec_
+    result = calls.call(S1, work, "true")
+    assert result.outcome is None and "sudo" in result.message and result.cleanup == "removed"
+    assert world.count("exec") == 2 and _clean(calls, world)
+
+
+def test_a_sandbox_whose_setup_fails_is_removed(env):
+    calls, world, _audit, work = env
+    world.hooks["exec"] = lambda a, s, t: mc.Ran(1, "", "no") if "-i" not in a else None
+    result = calls.call(S1, work, "true")
+    assert result.outcome is None and "setup" in result.message and _clean(calls, world)
+
+
+# ── run ───────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_sandbox_rule_appearing_during_the_run_withholds_the_result(env):
+    calls, world, audit, work = env
+
+    def exec_(args, stdin, stop):
+        if args[-1] == "curl x.com":
+            world.extra_rule = {"resource_type": "network", "decision": "allow", "resources": ["x.com"],
+                                "status": "active", "scope": "aura-" + S1}
+    world.hooks["exec"] = exec_
+    result = calls.call(S1, work, "curl x.com")
+    assert result.outcome is None and "void" in result.message and "microvm_run_void" in audit.events()
+    assert result.cleanup == "removed" and _clean(calls, world)
+
+
+@pytest.mark.parametrize("read", [mc.Ran(1, "", "daemon gone"), mc.Ran(None, "", "", timed_out=True), mc.Ran(0, "??", "")])
+def test_a_sandbox_policy_read_after_the_run_that_fails_withholds_the_result(env, read):
+    calls, world, _audit, work = env
+    ran = []
+    world.hooks["exec"] = lambda a, s, t: ran.append(a[-1]) and None
+    world.hooks["policy ls"] = lambda a, s, t: read if ran and ran[-1] == "true" else None
+    result = calls.call(S1, work, "true")
+    assert result.outcome is None and "withheld" in result.message
+
+
+@pytest.mark.parametrize("ran, kind", [
+    (lambda m: mc.Ran(143, "", f"{m}:started\n"), "interrupted"),
+    (lambda m: mc.Ran(None, "", f"{m}:started\n", timed_out=True), "timed_out"),
+])
+def test_a_sandbox_run_that_never_ends_cleanly_is_not_completed(env, ran, kind):
+    calls, world, _audit, work = env
+    world.hooks["exec"] = lambda a, s, t: ran(s.strip()) if a[-1] == "long" else None
+    result = calls.call(S1, work, "long")
+    assert result.outcome.kind == kind and result.outcome.exit_code is None and _clean(calls, world)
+
+
+def test_a_sandbox_stop_during_the_run_cancels_it_and_cleans_up(env):
+    calls, world, _audit, work = env
+    stop = threading.Event()
+    world.hooks["exec"] = lambda a, s, t: stop.set() if a[-1] == "sleep 100" else None
+    result = calls.call(S1, work, "sleep 100", stop=stop)
+    assert result.outcome.kind == "cancelled" and result.cleanup == "removed" and _clean(calls, world)
+
+
+def test_a_second_sandbox_call_waits_and_is_refused_after_the_limit(env):
+    calls, world, _audit, work = env
+    told = []
+    calls.notify = told.append
+    inside, release = threading.Event(), threading.Event()
+
+    def slow(args, stdin, stop):
+        if args[-1] == "slow":
+            inside.set()
+            release.wait(5)
+    world.hooks["exec"] = slow
+    first = []
+    thread = threading.Thread(target=lambda: first.append(calls.call(S1, work, "slow")))
+    thread.start()
+    assert inside.wait(5)
+    second = calls.call(S2, work, "true")  # waits lock_wait (0.2 s), then refused
+    release.set()
+    thread.join(5)
+    assert second.outcome is None and "refused" in second.message and told
+    assert first[0].outcome.ran and _clean(calls, world) and _journal(calls, S2) is None
+    assert world.count("create") == 1
+
+
+# ── cleanup that is retained ──────────────────────────────────────────────────────────────────────
+
+
+def _removal_never_lands(world):
+    world.hooks["rm"] = lambda a, s, t: mc.Ran(0, "", "")
+
+
+@pytest.mark.parametrize("stop_effect, report", [
+    ("stopped", "stopped but not removed"),
+    ("running", "still listed as running"),
+])
+def test_a_sandbox_whose_removal_is_unconfirmed_is_stopped_and_kept(env, stop_effect, report):
+    calls, world, audit, work = env
+    _removal_never_lands(world)
+    world.hooks["stop"] = lambda a, s, t: (world.rows["aura-" + S1].update(status=stop_effect), mc.Ran(0, "", ""))[1]
+    result = calls.call(S1, work, "true")
+    assert result.outcome.ran and report in result.cleanup and "removed" not in result.cleanup.replace("not removed", "")
+    assert _journal(calls)["state"] == "removing" and world.attached  # journal and scratch kept
+    assert "microvm_removal_unconfirmed" in audit.events()
+    refused = calls.call(S2, work, "true")  # the namespace is closed, A named
+    assert refused.outcome is None and S1 in refused.message and world.count("create") == 1
+
+
+@pytest.mark.parametrize("trouble", ["another id", "two rows", "unreadable"])
+def test_a_sandbox_fallback_stop_needs_the_recorded_id(env, trouble):
+    calls, world, _audit, work = env
+    name = "aura-" + S1
+    removed = []
+
+    def rm(args, stdin, stop):
+        removed.append(1)
+        return mc.Ran(0, "", "")
+
+    def ls(args, stdin, stop):
+        if not removed:
+            return None
+        if trouble == "another id":
+            world.rows[name]["id"] = "id-x"
+        elif trouble == "two rows":
+            return mc.Ran(0, json.dumps([world.rows[name], world.rows[name]]), "")
+        else:
+            return mc.Ran(0, "nope", "")
+        return None
+    world.hooks.update(rm=rm, ls=ls)
+    result = calls.call(S1, work, "true")
+    assert "unknown" in result.cleanup and world.count("stop") == 0
+    assert _journal(calls) is not None and world.attached
+
+
+def test_a_sandbox_fallback_stop_never_says_removed_from_one_listing(env):
+    calls, world, _audit, work = env
+    _removal_never_lands(world)
+    world.hooks["stop"] = lambda a, s, t: (world.rows.pop("aura-" + S1), mc.Ran(0, "", ""))[1]
+    result = calls.call(S1, work, "true")
+    assert result.cleanup.startswith("kept") and "unknown" in result.cleanup and _journal(calls) is not None
+
+
+# ── an unresolved create ──────────────────────────────────────────────────────────────────────────
+
+
+def test_a_sandbox_unresolved_create_restarts_the_daemon_before_anything_is_cleaned(env):
+    calls, world, _audit, work = env
+    world.hooks["create"] = lambda a, s, t: mc.Ran(None, "", "", timed_out=True)
+    calls.call(S1, work, "true")
+    sbx = [v for v in world.verbs() if not v.startswith(("create", "attach", "info", "detach"))]
+    restart = sbx.index("daemon restart")
+    assert sbx[restart + 1:restart + 3] == ["ls --json", "ls --json"]  # listed only after the restart, twice
+    assert world.count("rm") == 0 and _clean(calls, world)
+
+
+@pytest.mark.parametrize("failure", ["restart", "listing", "row appears"])
+def test_a_sandbox_unresolved_create_is_retained_when_it_cant_be_proven(env, failure):
+    calls, world, _audit, work = env
+    name = "aura-" + S1
+    world.hooks["create"] = lambda a, s, t: mc.Ran(1, "", "boom")
+    if failure == "restart":
+        world.hooks["daemon restart"] = lambda a, s, t: mc.Ran(1, "", "no")
+    elif failure == "listing":
+        world.hooks["daemon restart"] = lambda a, s, t: (setattr(world, "listing_broken", 1), mc.Ran(0, "", ""))[1]
+    else:
+        world.hooks["daemon restart"] = lambda a, s, t: (world.rows.update(
+            {name: {"name": name, "id": "late", "status": "running", "created_at": 1}}), mc.Ran(0, "", ""))[1]
+    result = calls.call(S1, work, "true")
+    journal = _journal(calls)
+    assert result.cleanup.startswith("kept") and world.attached and journal.get("id") is None
+    assert journal["state"] == ("uncertain" if failure == "row appears" else "creating")
+    assert world.count("rm") == 0 and world.count("stop") == 0
+    assert calls.call(S2, work, "true").outcome is None and world.count("create") == 1  # closed for B
+
+
+def test_a_sandbox_retained_create_needs_a_restart_even_after_the_user_removed_it(env):
+    """Round 19: absence counts only after a successful daemon restart, also after a server restart
+    and after the user removed the sandbox by hand."""
+    calls, world, _audit, work = env
+    name = "aura-" + S1
+    world.hooks["create"] = lambda a, s, t: mc.Ran(1, "", "boom")
+    world.hooks["daemon restart"] = lambda a, s, t: (world.rows.update(
+        {name: {"name": name, "id": "late", "status": "running", "created_at": 1}}), mc.Ran(0, "", ""))[1]
+    calls.call(S1, work, "true")
+    assert _journal(calls)["state"] == "uncertain"
+    assert set(calls.recover()) == {S1} and _journal(calls)["state"] == "uncertain"  # nothing automatic
+    world.rows.clear()  # the user removed it
+    world.hooks["daemon restart"] = lambda a, s, t: mc.Ran(1, "", "no")
+    assert calls.check_again(S1).startswith("kept") and _journal(calls) is not None  # no restart, no absence
+    del world.hooks["daemon restart"]
+    restarts = world.count("daemon")
+    assert calls.check_again(S1) == "removed" and world.count("daemon") == restarts + 1 and _clean(calls, world)
+    del world.hooks["create"]
+    assert calls.call(S2, work, "true").outcome.ran  # B admitted only now
+
+
+def test_a_sandbox_journal_keeps_creating_when_the_listing_fails_validation_and_the_server_dies(env):
+    """Evidence kept: create exits 0, the listing fails validation, the server dies as cleanup begins."""
+    calls, world, audit, work = env
+    world.hooks["create"] = lambda a, s, t: (world.do_create(a, s, t), setattr(world, "listing_broken", 1), mc.Ran(0, "", ""))[2]
+    world.hooks["daemon restart"] = lambda a, s, t: (_ for _ in ()).throw(SystemExit("server died"))
+    with pytest.raises(SystemExit):
+        calls.call(S1, work, "true")
+    journal = _journal(calls)
+    assert journal["state"] == "creating" and "id" not in journal
+    del world.hooks["daemon restart"]
+    world.rows.clear()  # the restart ended the pending create
+    fresh = mc.SandboxCalls(calls.data_dir, sbx=SBX, audit=audit, runner=world, clock=world.clock, hdiutil=HDI)
+    assert fresh.recover() == {S1: "removed"} and _clean(fresh, world)
+
+
+# ── across sessions and admission ─────────────────────────────────────────────────────────────────
+
+
+def test_a_sandbox_session_b_issues_no_create_while_a_journal_survives(env):
+    calls, world, audit, work = env
+    world.hooks["create"] = lambda a, s, t: mc.Ran(1, "", "boom")
+    world.hooks["daemon restart"] = lambda a, s, t: mc.Ran(1, "", "no")
+    calls.call(S1, work, "true")
+    creates = world.count("create")
+    for attempt in (lambda: calls.call(S2, work, "true"),
+                    lambda: mc.SandboxCalls(calls.data_dir, sbx=SBX, audit=audit, runner=world, clock=world.clock,
+                                            hdiutil=HDI).call(S2, work, "true")):  # also after a server restart
+        refused = attempt()
+        assert refused.outcome is None and S1 in refused.message
+    calls.check_again(S1)  # fails again: the restart still fails
+    assert calls.call(S2, work, "true").outcome is None and world.count("create") == creates
+
+
+def test_a_sandbox_recovery_holds_the_namespace_before_any_call(env):
+    calls, world, audit, work = env
+    world.hooks["create"] = lambda a, s, t: mc.Ran(1, "", "boom")
+    world.hooks["daemon restart"] = lambda a, s, t: mc.Ran(1, "", "no")
+    calls.call(S1, work, "true")
+    del world.hooks["create"], world.hooks["daemon restart"]
+    order = []
+    world.hooks["daemon restart"] = lambda a, s, t: order.append("restart") and None
+    world.hooks["create"] = lambda a, s, t: order.append("create") and None
+    fresh = mc.SandboxCalls(calls.data_dir, sbx=SBX, audit=audit, runner=world, clock=world.clock, hdiutil=HDI)
+    thread = threading.Thread(target=fresh.recover)
+    with fresh._lock:  # a call arriving during recovery waits for it
+        thread.start()
+    thread.join(5)
+    assert fresh.call(S2, work, "true").outcome.ran and order == ["restart", "create"]
+
+
+def test_a_sandbox_check_again_with_the_sandbox_still_listed_stays_closed(env):
+    calls, world, _audit, work = env
+    name = "aura-" + S1
+    world.hooks["ls"] = lambda a, s, t: (world.rows[name].update(id="id-other") if world.count("exec") >= 3 else None)
+    calls.call(S1, work, "true")
+    assert _journal(calls)["state"] == "uncertain"
+    del world.hooks["ls"]
+    assert calls.check_again(S1).startswith("kept") and world.count("rm") == 0
+    world.rows.clear()  # the user removed it
+    assert calls.check_again(S1) == "removed" and _clean(calls, world)
+    assert calls.call(S2, work, "true").outcome.ran
+
+
+# ── cleanup's own steps ───────────────────────────────────────────────────────────────────────────
+
+
+def test_a_sandbox_cleanup_run_twice_does_nothing_the_second_time(env):
+    calls, world, _audit, work = env
+    calls.call(S1, work, "true")
+    before = len(world.log)
+    assert calls.cleanup(S1) == "nothing was made" and len(world.log) == before
+
+
+def test_a_sandbox_failed_detach_or_delete_keeps_the_journal_and_blocks_admission(env, monkeypatch):
+    calls, world, _audit, work = env
+    world.hooks["hdiutil detach"] = lambda a, s, t: mc.Ran(1, "", "busy")
+    result = calls.call(S1, work, "true")
+    assert result.cleanup.startswith("kept") and not world.rows and _journal(calls) is not None
+    assert calls.call(S2, work, "true").outcome is None
+    del world.hooks["hdiutil detach"]
+    real = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False: (_ for _ in ()).throw(OSError("busy"))
+                        if self.suffix == ".dmg" else real(self, missing_ok))
+    assert calls.check_again(S1).startswith("kept") and _journal(calls) is not None
+    monkeypatch.undo()
+    assert calls.check_again(S1) == "removed" and _clean(calls, world)
+
+
+@pytest.mark.parametrize("state", ["preparing", "attached"])
+def test_a_sandbox_journal_before_create_takes_scratch_only_recovery(env, state):
+    """A crash right after the attach, before its device was recorded, included."""
+    calls, world, _audit, _work = env
+    image, mount = calls.scratch_root / f"{S1}.dmg", calls.scratch_root / S1
+    mount.mkdir(parents=True)
+    image.write_bytes(b"x")
+    world.attached[str(image)] = "/dev/disk9"
+    journal = {"session": S1, "name": "aura-" + S1, "image": str(image), "mount": str(mount)}
+    calls._write(journal, state)
+    assert calls.recover() == {S1: "removed"} and _clean(calls, world)
+    assert world.count("daemon") == 0 and world.count("rm") == 0 and world.count("ls") == 0
+
+
+@pytest.mark.parametrize("state", ["created", "ready", "running", "removing"])
+def test_a_sandbox_journal_with_an_id_is_removed_at_server_start_without_running_anything(env, state):
+    calls, world, _audit, _work = env
+    name = "aura-" + S1
+    world.rows[name] = {"name": name, "id": "id-7", "status": "running", "created_at": 1}
+    image, mount = calls.scratch_root / f"{S1}.dmg", calls.scratch_root / S1
+    mount.mkdir(parents=True)
+    image.write_bytes(b"x")
+    world.attached[str(image)] = "/dev/disk9"
+    calls._write({"session": S1, "name": name, "image": str(image), "mount": str(mount), "id": "id-7"}, state)
+    assert calls.recover() == {S1: "removed"} and _clean(calls, world) and world.count("exec") == 0
+
+
+def test_a_sandbox_already_gone_at_recovery_is_a_valid_end(env):
+    """A crash after the removal and before the scratch: two listings without the name suffice."""
+    calls, world, _audit, _work = env
+    image, mount = calls.scratch_root / f"{S1}.dmg", calls.scratch_root / S1
+    mount.mkdir(parents=True)
+    calls._write({"session": S1, "name": "aura-" + S1, "image": str(image), "mount": str(mount), "id": "id-7"},
+                 "removing")
+    assert calls.recover() == {S1: "removed"} and world.clock.slept == [mc.GONE_GAP] and _clean(calls, world)
+
+
+def test_a_sandbox_journal_that_cant_be_read_closes_the_namespace(env):
+    calls, world, _audit, work = env
+    path = calls.sessions / S1 / mc.JOURNAL
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json")
+    assert calls.recover()[S1].startswith("kept") and path.exists()
+    refused = calls.call(S2, work, "true")
+    assert refused.outcome is None and S1 in refused.message and world.count("create") == 0
+
+
+def test_a_sandbox_removed_report_needs_two_listings_two_seconds_apart(env):
+    calls, world, _audit, work = env
+    calls.call(S1, work, "true")
+    after_rm = world.verbs()[world.verbs().index("rm --force"):]
+    assert after_rm[1:3] == ["ls --json", "ls --json"] and mc.GONE_GAP in world.clock.slept
+
+
+# ── the real runner ───────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_sandbox_runner_passes_stdin_and_kills_on_its_limit_or_a_stop():
+    """run_process with real processes: stdin arrives, a limit or a Stop kills, output is kept."""
+    env = {"PATH": microvm.PATH}
+    done = mc.run_process(["/bin/sh", "-c", "read x; echo got $x; echo err >&2"], env=env, timeout=5, stdin="hi\n")
+    assert (done.code, done.stdout, done.stderr) == (0, "got hi\n", "err\n")
+    slow = mc.run_process(["/bin/sh", "-c", "echo before; sleep 5"], env=env, timeout=0.3)
+    assert slow.timed_out and slow.code is None and slow.stdout == "before\n"
+    stop = threading.Event()
+    threading.Timer(0.2, stop.set).start()
+    stopped = mc.run_process(["/bin/sh", "-c", "sleep 5"], env=env, timeout=5, stop=stop)
+    assert stopped.cancelled and not stopped.timed_out and stopped.code is None
+
+
+# ── code review, 2026-12-10 ───────────────────────────────────────────────────────────────────────
+
+
+def test_a_sandbox_call_cleans_up_after_any_error(env):
+    """An error no step expects (here: a guest exit line int() can't read) still ends in cleanup."""
+    calls, world, _audit, work = env
+    world.hooks["exec"] = lambda a, s, t: mc.Ran(0, "", f"{s.strip()}:started\n{s.strip()}:exit:²\n") \
+        if a[-1] == "odd" else None
+    result = calls.call(S1, work, "odd")
+    assert result.outcome is None and result.cleanup == "removed" and _clean(calls, world)
+
+
+def test_a_sandbox_namespace_lock_holds_across_instances(env):
+    calls, world, audit, work = env
+    other = mc.SandboxCalls(calls.data_dir, sbx=SBX, audit=audit, runner=world, clock=world.clock, hdiutil=HDI,
+                            lock_wait=0.2)
+    with calls._held() as held:
+        assert held
+        refused = other.call(S2, work, "true")
+    assert refused.outcome is None and "refused" in refused.message and world.count("create") == 0
+    assert other.call(S2, work, "true").outcome.ran
+
+
+@pytest.mark.parametrize("journal", [
+    {"state": "created", "name": "aura-" + S1, "image": "x", "mount": "y"},  # an id state without an id
+    {"state": "attached", "name": "aura-" + S1},  # no image or mount
+    {"state": "attached", "name": "aura-h-0000000c", "image": "x", "mount": "y"},  # another session's name
+    {"state": "attached", "name": "aura-" + S1, "image": "OUTSIDE", "mount": "OUTSIDE_DIR"},  # paths not its own
+])
+def test_a_sandbox_journal_missing_or_foreign_fields_is_unreadable_and_recovery_goes_on(env, journal, tmp_path):
+    calls, _world, _audit, _work = env
+    outside = tmp_path / "keep.dmg"
+    outside.write_bytes(b"mine")
+    (tmp_path / "keep-dir").mkdir()
+    journal = {k: {"OUTSIDE": str(outside), "OUTSIDE_DIR": str(tmp_path / "keep-dir")}.get(v, v) for k, v in journal.items()}
+    path = calls.sessions / S1 / mc.JOURNAL
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"session": S1, **journal}))
+    image, mount = calls.scratch_root / f"{S2}.dmg", calls.scratch_root / S2
+    mount.mkdir(parents=True)
+    calls._write({"session": S2, "name": "aura-" + S2, "image": str(image), "mount": str(mount)}, "preparing")
+    report = calls.recover()
+    assert report[S1].startswith("kept") and report[S2] == "removed" and path.exists()
+    assert outside.exists() and (tmp_path / "keep-dir").exists()
+
+
+def test_a_sandbox_created_at_without_an_offset_is_utc(env, monkeypatch):
+    import time as _time
+    from datetime import UTC, datetime
+    calls, world, _audit, work = env
+    monkeypatch.setenv("TZ", "Europe/Paris")  # east of UTC: a naive UTC time read as local is an hour early
+    _time.tzset()
+    monkeypatch.setattr(_time, "tzset", _time.tzset)
+    stamp = datetime.fromtimestamp(world.clock.t + 1, UTC).replace(tzinfo=None).isoformat()
+
+    def create(args, stdin, stop):
+        world.do_create(args, stdin, stop)
+        world.rows["aura-" + S1]["created_at"] = stamp
+        return mc.Ran(0, "", "")
+    world.hooks["create"] = create
+    try:
+        assert calls.call(S1, work, "true").outcome.ran and world.count("daemon") == 0
+    finally:
+        monkeypatch.undo()
+        _time.tzset()
+
+
+def test_a_sandbox_journal_write_failing_in_cleanup_is_reported_not_raised(env, monkeypatch):
+    calls, world, _audit, work = env
+    world.hooks["create"] = lambda a, s, t: (world.do_create(a, s, t), mc.Ran(1, "", "boom"))[1]
+    real = mc.SandboxCalls._write
+
+    def write(self, journal, state, **fields):
+        if state == "uncertain":
+            raise OSError("disk full")
+        return real(self, journal, state, **fields)
+    monkeypatch.setattr(mc.SandboxCalls, "_write", write)
+    result = calls.call(S1, work, "true")
+    assert result.cleanup.startswith("kept") and "disk full" in result.cleanup
+
+
+def test_a_sandbox_detach_that_works_on_its_second_try_is_confirmed(env):
+    calls, world, _audit, work = env
+    tries = []
+    world.hooks["hdiutil detach"] = lambda a, s, t: (tries.append(1), mc.Ran(1, "", "busy"))[1] if not tries else None
+    assert calls.call(S1, work, "true").cleanup == "removed" and _clean(calls, world) and len(tries) == 1
+
+
+def test_a_sandbox_stop_before_create_makes_no_sandbox(env):
+    calls, world, _audit, work = env
+    stop = threading.Event()
+    stop.set()
+    result = calls.call(S1, work, "true", stop=stop)
+    assert result.outcome is None and "Stop" in result.message and world.count("create") == 0 and _clean(calls, world)
+
+
+def test_a_sandbox_runner_returns_when_a_detached_child_keeps_its_pipes():
+    """A child that left the process group and holds stdout open can't hang the call."""
+    import time as _time
+    started = _time.monotonic()
+    ran = mc.run_process(["/usr/bin/perl", "-e", "use POSIX; fork and exit; POSIX::setsid(); sleep 6"],
+                         env={"PATH": microvm.PATH}, timeout=0.3)
+    assert _time.monotonic() - started < 5 and ran.code in (0, None)

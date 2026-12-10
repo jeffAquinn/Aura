@@ -228,6 +228,24 @@ def secrets_argv(sbx: str) -> list[str]:
     return [sbx, "--no-input", "secret", "ls", "--json"]
 
 
+def not_signed_in(stdout: str, stderr: str) -> bool:
+    """Whether `sbx` refused because its home isn't signed in (measured: another HOME says "not
+    signed in" until `HOME=... sbx login` was run in it)."""
+    return "not signed in" in (stdout + stderr).casefold()
+
+
+def init_policy_argv(sbx: str) -> list[str]:
+    """Set the namespace's preset to deny-all. Run once in Aura's own home (ticket S2): `sbx create`
+    refuses until a preset is chosen (measured), and the user's own home is never touched."""
+    return [sbx, "--no-input", "policy", "init", "deny-all"]
+
+
+def daemon_restart_argv(sbx: str) -> list[str]:
+    """Restart the daemon of the home it runs in. In Aura's home it serves nothing else, and it ends a
+    create the daemon may still be working on (ticket S2; to be shown by the live release gate)."""
+    return [sbx, "--no-input", "daemon", "restart"]
+
+
 def _rows(listing: str) -> list[dict[str, str]]:
     try:
         rows = json.loads(listing)
