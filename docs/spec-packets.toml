@@ -225,6 +225,12 @@ lines = 29
 about = "Stop: the session popped and its stop event set in one step, under the agent's lock and the session's gate; then, once pending changes are collected, `close()` decides whether Stop or the last call's thread removes the folder."
 
 [[docker-sandboxes-s4.cite]]
+path = "src/aura/developer/engines.py"
+start = "class ClaudeCodeReviewer(ClaudeCode):"
+lines = 27
+about = "The reviewer's engine, with the fix the live boundary check led to: `--tools` names the only built-in tools the client makes available. `WithSandboxTool` adds the one MCP server and its tool to this command."
+
+[[docker-sandboxes-s4.cite]]
 path = "src/aura/trinity_agent.py"
 start = "        def said_in_both(line: str, said: str | None) -> None:"
 lines = 32

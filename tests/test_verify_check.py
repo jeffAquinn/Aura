@@ -316,6 +316,10 @@ def test_a_reviewer_can_only_read_and_can_neither_delegate_nor_run_hooks(tmp_pat
     assert "--agents" not in argv  # a delegated write: there is no one to delegate to
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"  # anything not allowed is refused
     assert argv[argv.index("--mcp-config") + 1] == '{"mcpServers": {}}'
+    # Found in the live boundary check (2026-12-11, Claude Code 2.1.330): dontAsk and the allow list left
+    # other built-in tools callable (ToolSearch, ListAgents, CronList, …). `--tools` names the only built-in
+    # tools the client makes available at all.
+    assert argv[argv.index("--tools") + 1:argv.index("--allowedTools")] == ["Read,Glob,Grep"]
 
     engine.prepare(tmp_path)
     settings = json.loads((tmp_path / "claude-managed" / "managed-settings.json").read_text())

@@ -1674,6 +1674,7 @@ def test_s4c_reviewer_with_the_switch_on_has_one_server_and_keeps_every_refusal(
         assert sorted(allowed) == ["Glob", "Grep", "Read", "mcp__aura-sandbox"]
         refused = argv[argv.index("--disallowedTools") + 1:argv.index("--strict-mcp-config")]
         assert tuple(refused) == ClaudeCodeReviewer.REFUSED_TOOLS and "--strict-mcp-config" in argv
+        assert argv[argv.index("--tools") + 1] == "Read,Glob,Grep"  # the built-in tools; the sandbox tool is MCP's
     agent.stop("terminal")
 
 

@@ -244,8 +244,11 @@ class ClaudeCodeReviewer(ClaudeCode):
     """Claude Code for one reviewer in Aura's review pass (workflow-loop W6, A3): read-only by
     construction, not by request.
 
-    Only Read, Glob and Grep are allowed, and in dontAsk mode every other tool is refused: no edit
-    or write, no shell, no delegation (no Agent tool and no --agents), no web and no MCP server. The
+    Read, Glob and Grep are the only built-in tools the client is given (`--tools`), the only ones
+    allowed, and in dontAsk mode nothing else is: no edit or write, no shell, no delegation (no Agent
+    tool and no --agents), no web and no MCP server (with the sandbox tool on, exactly one: S4). The
+    allow list alone wasn't enough: on Claude Code 2.1.330 other built-in tools (ToolSearch, ListAgents,
+    CronList and more) stayed callable under it, as the live boundary check of 2026-12-11 found. The
     workspace is also mounted read-only for the run. Managed settings with allowManagedHooksOnly and
     no hooks mean a hook planted in /work can't run either. Each reviewer is a fresh process, so it
     starts with no context of Neo's."""
@@ -259,6 +262,7 @@ class ClaudeCodeReviewer(ClaudeCode):
             "claude", "-p", prompt, "--no-session-persistence",
             "--output-format", "stream-json", "--verbose",
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
+            "--tools", ",".join(self.READ_ONLY_TOOLS),
             "--allowedTools", *self.READ_ONLY_TOOLS,
             "--disallowedTools", *self.REFUSED_TOOLS,
             "--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}',
