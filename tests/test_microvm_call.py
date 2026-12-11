@@ -239,7 +239,8 @@ def test_a_signed_out_home_is_told_the_step_that_is_missing(env):
     home, link = calls.home, calls.home / mc.KEYCHAIN_LINK
     assert result.outcome is None and result.cleanup == "nothing was made"
     for verb in ("list-keychains", "default-keychain"):  # pasted as it stands: quoted, and no home path in it
-        assert f'HOME="{home}" security {verb} -d user -s "$HOME/Library/Keychains/login.keychain-db"' in result.message
+        assert (f'HOME={mc._pasted(home)} security {verb} -d user -s "$HOME"/Library/Keychains/login.keychain-db'
+                in result.message)
     assert "sbx login" not in result.message  # it would fail there: Keychain error -60008
     assert str(Path.home()) not in result.message.replace(str(home), "")
 
@@ -258,17 +259,46 @@ def test_a_signed_out_home_is_told_the_step_that_is_missing(env):
     assert calls.call(S1, work, "true").outcome.ran  # signed in: the link changes nothing else
 
 
-def test_a_command_for_the_user_to_paste_quotes_its_paths_and_names_no_home_folder():
-    """Aura's sbx home is under "Application Support": unquoted, `HOME=… sbx rm` broke at the space."""
-    under = Path.home() / "Library/Application Support/Aura/sbx-home"
-    assert mc._pasted(under) == '"$HOME/Library/Application Support/Aura/sbx-home"'
-    assert mc._pasted(Path("/Volumes/Data Disk/aura/sbx-home")) == '"/Volumes/Data Disk/aura/sbx-home"'
+@pytest.mark.parametrize("folder", ["Library/Application Support/Aura/sbx-home", "a $(touch pwned) `id` $X 'q' \"d\" dir/sbx-home"],
+                         ids=["a space", "shell metacharacters"])
+@pytest.mark.parametrize("under_home", [True, False], ids=["under the home", "elsewhere"])
+def test_a_command_for_the_user_to_paste_gives_the_shell_the_exact_path(tmp_path, monkeypatch, folder, under_home):
+    """Aura's condition on 51608b4: the path is quoted literally, so a `$`, a backtick or a quote in a
+    configured data folder is never read by the shell, and "$HOME" still expands. Checked with a real
+    shell, in both forms the text is pasted in: an argument, and the command's own HOME."""
+    import subprocess
+
+    home = tmp_path / "the user's home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    path = (home if under_home else tmp_path / "other disk") / folder
+    pasted = mc._pasted(path)
+    assert pasted.startswith('"$HOME"/') is under_home and (str(home) not in pasted or not under_home)
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "X": "expanded"}
+    as_argument = subprocess.run(["/bin/sh", "-c", f"printf %s {pasted}"], env=env, cwd=tmp_path, capture_output=True,
+                                 text=True, check=True)
+    as_home = subprocess.run(["/bin/sh", "-c", f"HOME={pasted} /usr/bin/printenv HOME"], env=env, cwd=tmp_path,
+                             capture_output=True, text=True, check=True)
+    assert as_argument.stdout == str(path) and as_home.stdout == str(path) + "\n"
+    assert not (tmp_path / "pwned").exists() and not (home / "pwned").exists()
+
+
+def test_a_home_signed_out_after_its_preset_was_set_is_told_the_same(env):
+    """Aura's review: with the preset already set, it is the policy read, not `policy init`, that says it."""
+    calls, world, _audit, work = env
+    assert calls.call(S1, work, "true").outcome.ran  # the first call sets the preset
+    assert (calls.home / mc.PRESET_DONE).exists()
+    world.signed_in = False
+    result = calls.call(S1, work, "true")
+    assert "no keychain to read your Docker sign-in from" in result.message and result.cleanup == "nothing was made"
+    assert world.count("init") == 1 and world.count("create") == 1  # nothing more was asked of sbx's daemon
 
 
 def test_the_removal_hint_is_a_command_that_survives_a_space_in_the_path(env):
     calls, _world, _audit, _work = env
     hint = calls._rm_hint("aura-" + S1, "id-1")
-    assert f'`HOME="{calls.home}" sbx ls`' in hint and f'HOME="{calls.home}" sbx rm --force aura-{S1}' in hint
+    home = mc._pasted(calls.home)
+    assert f"`HOME={home} sbx ls`" in hint and f"HOME={home} sbx rm --force aura-{S1}" in hint
 
 
 # ── create and ownership ──────────────────────────────────────────────────────────────────────────

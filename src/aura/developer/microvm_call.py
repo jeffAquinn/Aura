@@ -28,6 +28,7 @@ import math
 import os
 import plistlib
 import re
+import shlex
 import signal
 import subprocess
 import threading
@@ -235,13 +236,15 @@ def _device(entities: Any) -> str | None:
 
 
 def _pasted(path: Path) -> str:
-    """A path inside a command the user will paste, in double quotes: Aura's home has a space in it.
-    Under the user's home it is written from "$HOME", which the shell expands before the command's own
-    HOME is set, so the text names no home folder and works unchanged in every copy of it."""
+    """A path inside a command the user will paste, quoted literally: Aura's home has a space in it,
+    and a `$`, a backtick or a quote in a configured data folder must reach the command as it is
+    (Aura's condition, 2026-12-11). Under the user's home it is written from "$HOME", the one thing
+    the shell expands, and it does so before the command's own HOME is set: the text names no home
+    folder and works unchanged in every copy of it."""
     try:
-        return f'"$HOME/{path.relative_to(Path.home())}"'
+        return '"$HOME"/' + shlex.quote(str(path.relative_to(Path.home())))
     except ValueError:
-        return f'"{path}"'
+        return shlex.quote(str(path))
 
 
 class SandboxCalls:
