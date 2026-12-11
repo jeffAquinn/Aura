@@ -29,7 +29,6 @@ struct HOLSandboxNoticeView: View {
                             Text(status).font(.caption).foregroundStyle(.orange)
                         }
                     }
-                    .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     control(row.control)
                 }
