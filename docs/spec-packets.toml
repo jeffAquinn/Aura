@@ -120,7 +120,7 @@ about = "Neo's turn: where the bridges start and stop around the engine run, and
 
 [docker-sandboxes-s3-built]
 title = "Docker Sandboxes S3 as built: sandbox_tool.py"
-spec = "docker-sandboxes-s3-built-review-round3.md"
+spec = "docker-sandboxes-s3-built-review-round4.md"
 note = "The server side of Neo's run_in_sandbox, whole: the strict envelope, admission, the call budget from S2's limits, the framing, and SandboxBridge. The wiring is in `docker-sandboxes-s3-wiring-code.md`, the tests in `docker-sandboxes-s3-tests-code.md`."
 
 [[docker-sandboxes-s3-built.cite]]
@@ -129,7 +129,7 @@ about = "Whole. `LONGEST_PATH` is finding 1; `envelope` and `SandboxSlot` are fi
 
 [docker-sandboxes-s3-wiring]
 title = "Docker Sandboxes S3 as built: the MCP script and the wiring"
-spec = "docker-sandboxes-s3-built-review-round3.md"
+spec = "docker-sandboxes-s3-built-review-round4.md"
 note = "The script in Neo's container, the HolAgent methods, the journal rule in `_remove`, and the server's wiring and routes. Where the bridge starts and stops in Neo's turn is in `docker-sandboxes-s3-code.md`."
 
 [[docker-sandboxes-s3-wiring.cite]]
@@ -138,8 +138,14 @@ about = "Whole: the request and response folders, the wait read from AURA_SANDBO
 
 [[docker-sandboxes-s3-wiring.cite]]
 path = "src/aura/hol_agent.py"
+start = "SANDBOX_JOB_KEEP = 3600.0  # seconds a finished job stays in GET once a later one replaced it (Aura, round 2)"
+lines = 6
+about = "How long a replaced job stays in GET, and the clock it is kept by (round 4: tests replace it)."
+
+[[docker-sandboxes-s3-wiring.cite]]
+path = "src/aura/hol_agent.py"
 start = "    # ── run_in_sandbox (docker-sandboxes-s3.md) ───────────────────────────────────────────────────"
-lines = 166
+lines = 177
 about = "Gating, the bridge, the per-call lines and audit rows, recovery at start, the state for GET, and Check again as a job."
 
 [[docker-sandboxes-s3-wiring.cite]]
@@ -162,8 +168,8 @@ about = "The two routes. The Guard middleware's token check covers them, as ever
 
 [docker-sandboxes-s3-tests]
 title = "Docker Sandboxes S3 as built: the tests of Neo's turn and of the review fixes"
-spec = "docker-sandboxes-s3-built-review-round3.md"
-note = "From `tests/test_sandbox_tool.py` (109 tests). The S3a framing tests, the S3b budget tests and the S3d route tests are named in the review packets. Round 1's code-review tests (quoted at a3b358a, unchanged but one) and round 2's tests (quoted at 03f4ced, unchanged) are not quoted again here."
+spec = "docker-sandboxes-s3-built-review-round4.md"
+note = "From `tests/test_sandbox_tool.py` (112 tests). The S3a framing tests, the S3b budget tests and the S3d route tests are named in the review packets. Round 1's code-review tests (quoted at a3b358a, unchanged but one) and round 2's tests (quoted at 03f4ced, unchanged) are not quoted again here."
 
 [[docker-sandboxes-s3-tests.cite]]
 path = "tests/test_sandbox_tool.py"
@@ -180,5 +186,11 @@ about = "Round 1's fault test as changed in round 2: the framing fails before an
 [[docker-sandboxes-s3-tests.cite]]
 path = "tests/test_sandbox_tool.py"
 start = "# ── Aura's round-2 conditions (2026-12-10): jobs kept by id, finished under the agent's lock ──────"
-lines = 103
-about = "Round 3: Aura's two round-2 conditions (jobs kept by id for a window; a job finished under the agent's lock), then code review (high) on those fixes. Each failed before its fix."
+lines = 153
+about = "Round 3: Aura's two round-2 conditions (jobs kept by id for a window; a job finished under the agent's lock), then code review (high) on those fixes. Round 4: her round-3 condition (the hour starts when a later job replaces a finished one), tested on a controlled clock, then code review (high) on that fix. Each failed before its fix, except the late-recovery test, which a mutation of its branch fails."
+
+[[docker-sandboxes-s3-tests.cite]]
+path = "tests/test_sandbox_tool.py"
+start = "def namespace_held():"
+lines = 19
+about = "The fixture the round-3 and round-4 tests hold the namespace lock with: any hold left is let go at teardown, even after a failed assertion."
