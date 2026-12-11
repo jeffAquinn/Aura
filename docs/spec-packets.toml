@@ -256,7 +256,7 @@ about = "`HOLSandboxState`, `HOLSandboxCheck`, `HOLSandboxNotice`, the clock."
 [[docker-sandboxes-s6-app.cite]]
 path = "app/Sources/AuraKit/AuraClient.swift"
 start = "    /// Answered at once by the server. `timeout` is the whole request's limit on the wall clock:"
-lines = 27
+lines = 26
 about = "The read, ended at its limit on the wall clock (Aura's post-build point), and the POST."
 
 [[docker-sandboxes-s6-app.cite]]
@@ -270,7 +270,7 @@ path = "app/Sources/AuraUI/HOLSandboxNoticeView.swift"
 about = "The notice's view, whole, without the fixed vertical size that blanked the terminal (finding 1)."
 
 [docker-sandboxes-s6-store]
-title = "S6 as built: Check again in the store, and the view tests"
+title = "S6 as built: the store and the view tests"
 spec = "docker-sandboxes-s6-built.md"
 note = "The store's section of `HOL.swift`, and the two view test files of `AuraUITests`."
 
