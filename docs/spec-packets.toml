@@ -139,7 +139,7 @@ about = "Whole: the request and response folders, the wait read from AURA_SANDBO
 [[docker-sandboxes-s3-wiring.cite]]
 path = "src/aura/hol_agent.py"
 start = "    # ── run_in_sandbox (docker-sandboxes-s3.md) ───────────────────────────────────────────────────"
-lines = 141
+lines = 166
 about = "Gating, the bridge, the per-call lines and audit rows, recovery at start, the state for GET, and Check again as a job."
 
 [[docker-sandboxes-s3-wiring.cite]]
@@ -163,7 +163,7 @@ about = "The two routes. The Guard middleware's token check covers them, as ever
 [docker-sandboxes-s3-tests]
 title = "Docker Sandboxes S3 as built: the tests of Neo's turn and of the review fixes"
 spec = "docker-sandboxes-s3-built-review-round2.md"
-note = "From `tests/test_sandbox_tool.py` (104 tests). The S3a framing tests, the S3b budget tests, the S3d route tests and round 1's code-review tests (quoted at a3b358a, unchanged but one) are named in the review packets and not quoted here."
+note = "From `tests/test_sandbox_tool.py` (109 tests). The S3a framing tests, the S3b budget tests and the S3d route tests are named in the review packets. Round 1's code-review tests (quoted at a3b358a, unchanged but one) and round 2's tests (quoted at 03f4ced, unchanged) are not quoted again here."
 
 [[docker-sandboxes-s3-tests.cite]]
 path = "tests/test_sandbox_tool.py"
@@ -179,6 +179,6 @@ about = "Round 1's fault test as changed in round 2: the framing fails before an
 
 [[docker-sandboxes-s3-tests.cite]]
 path = "tests/test_sandbox_tool.py"
-start = "# ── Aura's post-build HOLD (2026-12-10, round 1): each gap with a test that failed first ─────────"
-lines = 172
-about = "Round 2: a test for each gap in Aura's HOLD, then for each finding of code review (high) on those fixes. Each failed before its fix."
+start = "# ── Aura's round-2 conditions (2026-12-10): jobs kept by id, finished under the agent's lock ──────"
+lines = 103
+about = "Round 3: Aura's two round-2 conditions (jobs kept by id for a window; a job finished under the agent's lock), then code review (high) on those fixes. Each failed before its fix."
