@@ -187,6 +187,7 @@ EDIT_STAGES = frozenset(stage.key for stage in WORKFLOW_STAGES if stage.edits)  
 HANDOFF_BLOCK = re.compile(re.escape(NEO_HANDOFF_START) + r".*?(?:" + re.escape(NEO_HANDOFF_END) + r"|\Z)", re.DOTALL)
 log = logging.getLogger(__name__)
 SESSIONS_FOLDER = "hol-sessions"  # under Aura's data folder; one folder per Neo session
+SANDBOX_JOB_KEEP = 3600.0  # seconds a finished job stays in GET once a later one replaced it (Aura, round 2)
 EARLIER_CHAT = "trinity-earlier.json"  # the last session's ChatView turns, for the next session's Trinity
 EARLIER_TURNS, EARLIER_CHARS, EARLIER_DAYS = 16, 1_500, 7
 NEO_LOG_HEADS = "neo-log-heads"  # each Neo_Logs session's newest hash (Trust Ledger T4)
@@ -360,7 +361,8 @@ class HolAgent:
         self.sandbox: Any = None
         self.sandbox_memory: Callable[[], int | None] = sandbox_tool.read_memory
         self._asking = threading.local()  # the session whose call is waiting for S2, for its lock-wait line
-        self._sandbox_jobs: dict[str, dict[str, Any]] = {}  # recovery and Check again, by session
+        self._sandbox_jobs: dict[str, dict[str, Any]] = {}  # recovery and Check again jobs, by job id
+        self._sandbox_latest: dict[str, str] = {}  # each session's latest job id
 
     def engines(self) -> list[dict]:
         # ``problem`` already includes Docker readiness and account sign-in state.  It is public
@@ -2170,9 +2172,7 @@ class HolAgent:
         if self.sandbox is None or not (journals := self.sandbox.journals()):
             return None
         with self._lock:  # recovery is each journal's running job: Check again returns it meanwhile
-            mine = {journal["session"]: {"job": "recovery", "state": "running", "report": "", "at": state_now()}
-                    for journal in journals}
-            self._sandbox_jobs.update(mine)
+            mine = {journal["session"]: self._sandbox_job(journal["session"], "recovery-") for journal in journals}
 
         def recover() -> None:
             try:
@@ -2183,15 +2183,41 @@ class HolAgent:
                 report = reports.get(session_id, "")
                 if session_id in reports:
                     self._sandbox_audit("hol_sandbox_recovery", session_id, report)
-                with self._lock:
-                    job = self._sandbox_jobs.get(session_id)
-                    if job is mine.get(session_id) or job is None:  # never a later Check again's job
-                        self._sandbox_jobs[session_id] = {"job": "recovery", "state": "done", "report": report,
-                                                          "at": state_now()}
+                job = mine.get(session_id)
+                if job is None:  # a journal recovery found that wasn't listed when it started
+                    with self._lock:  # its report is newer than any finished Check again's
+                        newest = self._sandbox_jobs.get(self._sandbox_latest.get(session_id, ""))
+                        job = self._sandbox_job(session_id, "recovery-",
+                                                latest=newest is None or newest["state"] != "running")
+                self._sandbox_done(job, report)
 
         thread = threading.Thread(target=recover, name="aura-sandbox-recovery", daemon=True)
         thread.start()
         return thread
+
+    def _sandbox_job(self, session_id: str, prefix: str, latest: bool = True) -> dict[str, Any]:
+        """A new running job, kept by its id so S6 can poll it (Aura, round 2). The caller holds `_lock`."""
+        self._prune_sandbox_jobs()
+        job = {"job": prefix + uuid.uuid4().hex[:12], "session": session_id, "state": "running", "report": "",
+               "at": state_now(), "ended": None}
+        self._sandbox_jobs[job["job"]] = job
+        if latest:
+            self._sandbox_latest[session_id] = job["job"]
+        return job
+
+    def _sandbox_done(self, job: dict[str, Any], report: str) -> None:
+        """A job ends under the agent's lock, so GET's copy never sees it half written."""
+        with self._lock:
+            job.update(state="done", report=report, at=state_now(), ended=time.monotonic())
+
+    def _prune_sandbox_jobs(self) -> None:
+        """Drop the jobs that finished over SANDBOX_JOB_KEEP seconds ago, except each session's latest:
+        it says why S2 still holds a journal. The caller holds `_lock`."""
+        now = time.monotonic()
+        latest = set(self._sandbox_latest.values())
+        for job_id, job in list(self._sandbox_jobs.items()):
+            if job_id not in latest and job["ended"] is not None and now - job["ended"] >= SANDBOX_JOB_KEEP:
+                del self._sandbox_jobs[job_id]
 
     def _sandbox_audit(self, event: str, session_id: str, report: str) -> None:
         """A job's audit row. A row that can't be written never leaves the job running (Aura, round 2)."""
@@ -2201,19 +2227,21 @@ class HolAgent:
             log.exception("sandbox audit row not written: %s", event)
 
     def sandbox_state(self) -> dict[str, Any]:
-        """Every journal S2 holds, with its last recovery or Check again report, and every job of this
-        server's run: a job whose cleanup succeeded stays visible after S2 deleted its journal. No
-        command: S2's journal holds none."""
+        """Every journal S2 holds, with its latest recovery or Check again job, and every job of this
+        server's run that is running or finished within SANDBOX_JOB_KEEP seconds: a job whose cleanup
+        succeeded stays visible by its id after S2 deleted its journal. No command: S2's journal holds none."""
         if self.sandbox is None:
             return {"installed": False, "journals": [], "jobs": [], "error": "Docker Sandboxes isn't installed"}
         with self._lock:  # one copy for both lists; masked outside the agent's lock
-            known = {session_id: dict(job) for session_id, job in self._sandbox_jobs.items()}
-        jobs = [{"session": session_id, "job": job.get("job", ""), "job_state": job.get("state", ""),
-                 "report": self.masker.mask(str(job.get("report") or "")), "at": job.get("at", "")}
-                for session_id, job in sorted(known.items())]
+            self._prune_sandbox_jobs()
+            known = {job_id: dict(job) for job_id, job in self._sandbox_jobs.items()}
+            latest = dict(self._sandbox_latest)
+        jobs = [{"session": job["session"], "job": job["job"], "job_state": job["state"],
+                 "report": self.masker.mask(str(job["report"] or "")), "at": job["at"]}
+                for job in sorted(known.values(), key=lambda job: job["session"])]  # each session's in order
         rows = []
         for journal in self.sandbox.journals():
-            job = known.get(journal["session"], {})
+            job = known.get(latest.get(journal["session"], ""), {})
             rows.append({"session": journal["session"], "state": journal.get("state", ""),
                          "reason": self.masker.mask(str(journal.get("reason") or "")), "name": journal.get("name", ""),
                          "report": self.masker.mask(str(job.get("report") or "")), "at": job.get("at", ""),
@@ -2230,11 +2258,10 @@ class HolAgent:
         if not SESSION.fullmatch(session_id or ""):
             return 400, {"error": "Check again takes a session id, such as h-0123abcd"}
         with self._lock:
-            job = self._sandbox_jobs.get(session_id)
-            if job is not None and job.get("state") == "running":
+            job = self._sandbox_jobs.get(self._sandbox_latest.get(session_id, ""))
+            if job is not None and job["state"] == "running":
                 return 202, {"session": session_id, "job": job["job"], "state": "running"}
-            job = {"job": uuid.uuid4().hex[:12], "state": "running", "report": "", "at": state_now()}
-            self._sandbox_jobs[session_id] = job
+            job = self._sandbox_job(session_id, "")
 
         def check() -> None:
             try:
@@ -2242,7 +2269,7 @@ class HolAgent:
             except Exception as error:  # noqa: BLE001 - the job reports; it never takes the server down
                 report = f"not run: {type(error).__name__}"
             self._sandbox_audit("hol_sandbox_check_again", session_id, report)
-            job.update(state="done", report=report, at=state_now())
+            self._sandbox_done(job, report)
 
         threading.Thread(target=check, name="aura-sandbox-check-again", daemon=True).start()
         return 202, {"session": session_id, "job": job["job"], "state": "running"}

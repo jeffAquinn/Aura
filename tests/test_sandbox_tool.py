@@ -1077,9 +1077,9 @@ def test_review_check_again_during_recovery_returns_the_recovery_job(settings, t
     held = _hold(agent)
     thread = agent.start_sandbox_recovery()
     (row,) = agent.sandbox_state()["journals"]
-    assert row["job"] == "recovery" and row["job_state"] == "running"
+    assert row["job"].startswith("recovery-") and row["job_state"] == "running"
     status, body = agent.sandbox_check_again(S_KEPT)
-    assert status == 202 and body["job"] == "recovery"
+    assert status == 202 and body["job"] == row["job"]
     os.close(held)
     thread.join(5)
     assert agent.sandbox_state()["journals"] == []
@@ -1257,3 +1257,108 @@ def test_round2_review_a_failed_turn_leaves_no_sandbox_line_for_the_next_one(set
         agent.send("terminal", "Make it pass.")
     assert answers[0]["ok"] is True and session.sandbox_said == []
     agent.stop("terminal")
+
+
+# ── Aura's round-2 conditions (2026-12-10): jobs kept by id, finished under the agent's lock ──────
+
+
+def _job(agent, job_id):
+    return next((job for job in agent.sandbox_state()["jobs"] if job["job"] == job_id), None)
+
+
+def test_round3_two_check_agains_on_one_session_are_each_pollable_by_id(settings, tmp_path):
+    """S6 polls the id its POST returned: a later job on the same session never replaces an earlier one."""
+    import os
+
+    agent, _, _, world, _ = _neo(settings, switch=False, lock_wait=0.1)
+    _kept(agent, world, tmp_path)
+    held = _hold(agent)
+    _, first = agent.sandbox_check_again(S_KEPT)
+    assert _wait_for(lambda: (_job(agent, first["job"]) or {}).get("job_state") == "done")
+    _, second = agent.sandbox_check_again(S_KEPT)
+    assert second["job"] != first["job"]
+    assert _wait_for(lambda: (_job(agent, second["job"]) or {}).get("job_state") == "done")
+    earlier = _job(agent, first["job"])
+    assert earlier is not None and earlier["session"] == S_KEPT and earlier["report"] == "not run: the namespace is busy"
+    (journal,) = agent.sandbox_state()["journals"]
+    assert journal["job"] == second["job"]  # the journal row shows its latest job
+    os.close(held)
+
+
+def test_round3_a_finished_job_is_kept_for_its_window_then_dropped(settings, tmp_path, monkeypatch):
+    import os
+
+    from aura import hol_agent
+
+    monkeypatch.setattr(hol_agent, "SANDBOX_JOB_KEEP", 0.0)
+    agent, _, _, world, _ = _neo(settings, switch=False, lock_wait=0.1)
+    _kept(agent, world, tmp_path)
+    held = _hold(agent)
+    _, first = agent.sandbox_check_again(S_KEPT)
+    assert _wait_for(lambda: agent._sandbox_jobs[first["job"]]["state"] == "done")  # a GET would drop it now
+    _, second = agent.sandbox_check_again(S_KEPT)
+    assert _job(agent, first["job"]) is None  # past its window and no longer the latest: dropped
+    assert second["job"] in agent._sandbox_jobs
+    assert _wait_for(lambda: agent._sandbox_jobs[second["job"]]["state"] == "done")
+    os.close(held)
+
+
+def test_round3_review_a_kept_journal_keeps_its_latest_report_past_the_window(settings, tmp_path, monkeypatch):
+    """The window drops old jobs, never the report that says why S2 still holds a journal."""
+    import os
+
+    from aura import hol_agent
+
+    monkeypatch.setattr(hol_agent, "SANDBOX_JOB_KEEP", 0.0)
+    agent, _, _, world, _ = _neo(settings, switch=False, lock_wait=0.1)
+    _kept(agent, world, tmp_path)
+    held = _hold(agent)
+    _, body = agent.sandbox_check_again(S_KEPT)
+    assert _wait_for(lambda: agent._sandbox_jobs[body["job"]]["state"] == "done")
+    (journal,) = agent.sandbox_state()["journals"]
+    assert journal["job"] == body["job"] and journal["report"] == "not run: the namespace is busy"
+    os.close(held)
+
+
+def test_round3_review_a_recovery_report_after_a_check_again_is_the_journals_latest(settings, tmp_path, monkeypatch):
+    """A journal recovery didn't list at its start: its later report is the one the row shows."""
+    import os
+
+    agent, _, _, world, _ = _neo(settings, switch=False, lock_wait=0.1)
+    _kept(agent, world, tmp_path)
+    held = _hold(agent)
+    _, body = agent.sandbox_check_again(S_KEPT)
+    assert _wait_for(lambda: agent._sandbox_jobs[body["job"]]["state"] == "done")
+    real = agent.sandbox.journals
+    monkeypatch.setattr(agent.sandbox, "journals", lambda: [{"session": "h-0000000e", "state": "kept"}])
+    monkeypatch.setattr(agent.sandbox, "recover", lambda: {"h-0000000e": "removed", S_KEPT: "kept: uncertain"})
+    agent.start_sandbox_recovery().join(5)
+    monkeypatch.setattr(agent.sandbox, "journals", real)
+    (journal,) = agent.sandbox_state()["journals"]
+    assert journal["job"].startswith("recovery-") and journal["report"] == "kept: uncertain"
+    os.close(held)
+
+
+def test_round3_check_again_marks_its_job_done_under_the_agents_lock(settings, tmp_path):
+    import threading
+    import time
+
+    agent, _, _, world, _ = _neo(settings, switch=False, lock_wait=1.0)
+    _kept(agent, world, tmp_path)
+    audited = threading.Event()
+    real = agent.audit.record
+
+    def record(name, **fields):
+        result = real(name, **fields)
+        if name == "hol_sandbox_check_again":
+            audited.set()
+        return result
+
+    agent.audit.record = record
+    with agent._lock:
+        _, body = agent.sandbox_check_again(S_KEPT)
+        assert audited.wait(5)
+        time.sleep(0.3)  # the worker is past its audit row and waits for the lock
+        (job,) = [job for job in agent._sandbox_jobs.values() if job.get("job") == body["job"]]
+        assert job["state"] == "running"
+    assert _wait_for(lambda: (_job(agent, body["job"]) or {}).get("job_state") == "done")
