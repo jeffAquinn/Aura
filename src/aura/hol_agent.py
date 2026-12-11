@@ -700,11 +700,14 @@ class HolAgent:
                                 reason=opened[-1])
                 # Held files of earlier tickets still wait for the user: the card must keep them (code review).
                 return {"output": opened, "changes": [self._change(change, session) for change in session.pending]}
-            with self._lock:  # Stop during the check or the review above ended the session: no engine starts
+            # Under the lock Stop pops the session and sets the event under (Aura's S4 blocker): a Stop
+            # during the check or the review above ended the session, and no engine starts; a Stop after
+            # this sets the event again. It is never cleared once Stop has set it.
+            with self._lock:
                 if self.sessions.get(terminal_id) is not session:
                     session.neo.stop_active("the human stopped the Developer turn")
                     raise HolAgentError("The HOL assistant was stopped.")
-            session.stop.clear()
+                session.stop.clear()
             status: list[str] = []
             spoken: list[str] = []
             crew: list[str] = []  # Neo → crew delegations and their reports, for the terminal
@@ -2741,9 +2744,12 @@ class HolAgent:
             if session is not None and session.computer.state == "approved":
                 session.computer.move("revoked")
                 self.computer_actions.cancel_all(terminal_id)
+            if session is not None:
+                # Still under the agent's lock, so a turn that is starting can't clear it (see `_turn`), and
+                # under the gate: a sandbox call is admitted before this or refused after it (S4).
+                session.sandbox_gate.stop(session.stop)
         if session is None:
             return
-        session.sandbox_gate.stop(session.stop)  # a sandbox call is admitted before this or refused after it (S4)
         self._end_plan(session, "the session ended")
         session.belief = "low"  # the level ends with the session
         self._keep_chat(session)

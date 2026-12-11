@@ -1821,36 +1821,45 @@ def test_s4d_stop_with_trinity_call_in_flight_keeps_the_folder_until_its_cleanup
 
 
 def test_s4d_stop_at_admission_admits_a_reviewer_call_or_refuses_it_never_both(tmp_path):
+    """Both orders, each forced (Aura's post-build review: a race that accepts either proves neither)."""
     import threading
 
-    def race(n):
-        stop, gate, called, decided, answers = threading.Event(), st.SandboxGate(), [], [], []
-        bridge = _bridge(tmp_path / str(n), session_stop=stop, gate=gate,
-                         call=lambda c, s: (called.append(gate.ended), _result())[1])
-        request = {"tool": "run_in_sandbox", "args": {"command": "ls"}}
+    request = {"tool": "run_in_sandbox", "args": {"command": "ls"}}
 
-        def user_stop():
-            with gate.lock:
-                stop.set()
-            decided.append(gate.close())  # True: nothing outstanding, Stop removes the folder itself
+    # The call first: it is inside S2 when Stop decides, so Stop leaves the folder to it.
+    stop, gate, idle = threading.Event(), st.SandboxGate(), []
+    inside, go, decided, answers = threading.Event(), threading.Event(), [], []
 
-        gate.lock.acquire()  # both wait on the session's lock and are let go together
-        threads = [threading.Thread(target=lambda: answers.append(bridge.handle(request))),
-                   threading.Thread(target=user_stop)]
-        for thread in (threads if n % 2 else threads[::-1]):
-            thread.start()
-        gate.lock.release()
-        for thread in threads:
-            thread.join(5)
-        (answer,), (idle,) = answers, decided
-        if called:  # admitted: Stop left the folder to it, or it had been released before Stop decided
-            assert answer["ok"] is True and (not idle or called == [False])
-        else:
-            assert answer == {"ok": False, "error": "the session was stopped"}
-        assert gate.calls == 0
-        return bool(called)
+    def call(command, stopping):
+        inside.set()
+        go.wait(5)
+        return _result("cancelled" if stopping.is_set() else "completed")
 
-    assert {race(n) for n in range(40)} <= {True, False}
+    bridge = _bridge(tmp_path / "first", session_stop=stop, gate=gate, call=call, idle=lambda: idle.append(1))
+    asking = threading.Thread(target=lambda: answers.append(bridge.handle(request)))
+    asking.start()
+    assert inside.wait(5) and gate.calls == 1
+    gate.stop(stop)
+    decided.append(gate.close())
+    assert decided == [False] and idle == []  # one call outstanding: Stop doesn't touch the folder
+    go.set()
+    asking.join(5)
+    assert answers[0]["text"].startswith("cancelled") and idle == [1] and gate.calls == 0  # its thread does, once
+
+    # Stop first, held at the gate's lock while the request waits for the same lock: refused, never run.
+    stop, gate, called = threading.Event(), st.SandboxGate(), []
+    bridge = _bridge(tmp_path / "second", session_stop=stop, gate=gate,
+                     call=lambda c, s: (called.append(c), _result())[1])
+    answers = []
+    gate.lock.acquire()  # as Stop holds it while it sets the event
+    asking = threading.Thread(target=lambda: answers.append(bridge.handle(request)))
+    asking.start()
+    assert _wait_for(bridge.slot.lock.locked)  # the request has its slot and waits for the gate
+    stop.set()
+    gate.lock.release()
+    asking.join(5)
+    assert answers == [{"ok": False, "error": "the session was stopped"}] and called == []
+    assert gate.close() is True and gate.calls == 0  # nothing outstanding: Stop removes the folder itself
 
 
 def test_s4d_stop_with_neos_call_running_and_trinitys_waiting_ends_both_then_removes_the_folder(settings):
@@ -2012,3 +2021,67 @@ def test_s4_review_stop_during_the_check_before_a_turn_starts_no_engine_for_neo_
     with pytest.raises(HolAgentError, match="stopped"):
         agent.send("terminal", "Make it pass.")
     assert developer.container.engines == [] and world.log == [] and session.stop.is_set()
+
+
+# ── Aura's post-build HOLD on S4 (2026-12-11): Stop is never lost to a turn that is starting ──────
+
+
+def test_s4_hold_stop_between_a_turns_check_and_its_clear_is_not_lost_for_neo_on_codex_or_the_sandbox(settings):
+    """Aura's blocker: `_turn` checked the session was live, released the lock, and cleared the stop
+    event; Stop could pop the session and set the event in between, and lose it before the gate closed.
+    The turn is paused at its clear and Stop before its close: the event must still be set afterwards,
+    and a sandbox request made after Stop is refused."""
+    import threading
+
+    from aura.hol_agent import HolAgentError
+
+    at_clear, stop_set, turn_done = threading.Event(), threading.Event(), threading.Event()
+    answers: list = []
+
+    def during(run_dir):  # Neo's engine, if the turn got that far: Stop has been pressed by now
+        _wait_for(session.stop.is_set, 2.0)
+        try:
+            answers.append(_ask(run_dir, RUN, wait=3.0))
+        except OSError:  # Stop removed the run folder under the request: no answer either
+            answers.append(None)
+
+    agent, _, session, world, _ = _neo(settings, engine="codex", during=during)
+    (session.work / "Aura" / "answer.txt").write_text("a change awaiting a decision")  # Stop keeps the folder
+    real_clear, real_set, real_close = session.stop.clear, session.stop.set, session.sandbox_gate.close
+
+    def clear():  # the turn, paused where it clears the event
+        at_clear.set()
+        stop_set.wait(0.5)  # with the fix Stop can't get in here: it waits for the agent's lock
+        real_clear()
+
+    def set_():
+        real_set()
+        stop_set.set()
+
+    def close():  # Stop, paused before it closes the gate
+        turn_done.wait(10)
+        return real_close()
+
+    session.stop.clear, session.stop.set, session.sandbox_gate.close = clear, set_, close
+    failed: list = []
+
+    def turn():
+        try:
+            agent.send("terminal", "Make it pass.")
+        except HolAgentError as error:
+            failed.append(str(error))
+        finally:
+            turn_done.set()
+
+    turning = threading.Thread(target=turn)
+    turning.start()
+    assert at_clear.wait(5)
+    stopping = threading.Thread(target=lambda: agent.stop("terminal"))
+    stopping.start()
+    turning.join(15)
+    stopping.join(15)
+    assert session.stop.is_set() and failed and "stopped" in failed[0]  # the user's Stop held
+    assert world.count("create") == 0  # and no sandbox was made for the stopped session
+    assert all(answer is None or (answer["ok"] is False and "stopped" in (answer.get("error") or answer.get("text")))
+               for answer in answers)
+    assert session.sandbox_gate.ended and session.sandbox_gate.calls == 0
