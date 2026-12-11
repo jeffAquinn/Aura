@@ -120,7 +120,7 @@ about = "Neo's turn: where the bridges start and stop around the engine run, and
 
 [docker-sandboxes-s3-built]
 title = "Docker Sandboxes S3 as built: sandbox_tool.py"
-spec = "docker-sandboxes-s3-built-review-round2.md"
+spec = "docker-sandboxes-s3-built-review-round3.md"
 note = "The server side of Neo's run_in_sandbox, whole: the strict envelope, admission, the call budget from S2's limits, the framing, and SandboxBridge. The wiring is in `docker-sandboxes-s3-wiring-code.md`, the tests in `docker-sandboxes-s3-tests-code.md`."
 
 [[docker-sandboxes-s3-built.cite]]
@@ -129,7 +129,7 @@ about = "Whole. `LONGEST_PATH` is finding 1; `envelope` and `SandboxSlot` are fi
 
 [docker-sandboxes-s3-wiring]
 title = "Docker Sandboxes S3 as built: the MCP script and the wiring"
-spec = "docker-sandboxes-s3-built-review-round2.md"
+spec = "docker-sandboxes-s3-built-review-round3.md"
 note = "The script in Neo's container, the HolAgent methods, the journal rule in `_remove`, and the server's wiring and routes. Where the bridge starts and stops in Neo's turn is in `docker-sandboxes-s3-code.md`."
 
 [[docker-sandboxes-s3-wiring.cite]]
@@ -162,7 +162,7 @@ about = "The two routes. The Guard middleware's token check covers them, as ever
 
 [docker-sandboxes-s3-tests]
 title = "Docker Sandboxes S3 as built: the tests of Neo's turn and of the review fixes"
-spec = "docker-sandboxes-s3-built-review-round2.md"
+spec = "docker-sandboxes-s3-built-review-round3.md"
 note = "From `tests/test_sandbox_tool.py` (109 tests). The S3a framing tests, the S3b budget tests and the S3d route tests are named in the review packets. Round 1's code-review tests (quoted at a3b358a, unchanged but one) and round 2's tests (quoted at 03f4ced, unchanged) are not quoted again here."
 
 [[docker-sandboxes-s3-tests.cite]]
