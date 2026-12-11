@@ -22,6 +22,7 @@ from aura.tools.vault import READ_LIMIT
 INDEX = "INDEX.md"
 ARCHIVE = "archive"  # superseded review rounds: named in the index, never listed
 ONE_READ = READ_LIMIT - 500  # room for read_file's own note
+STATUS_SHOWN = 50  # characters of a Status line in a row: the Stage column already gives the stage
 KINDS = (("-code", "code packet"), ("-design", "design"), ("-review", "review"), ("-audit", "audit"),
          ("-after-build", "after build"))
 HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
@@ -234,7 +235,7 @@ def render(folder: Path, today: date, commit: str, other: Path | None = None) ->
     for entry in rows:
         asks = ", ".join(f"{who} {count}" for who, count in entry.asks)
         out.append(f"| `{entry.name}` | {_cell(entry.title, 80) or '(no title)'} | {entry.kind} | {entry.stage} | "
-                   f"{_cell(entry.status, 70)} | {entry.changed.isoformat()} | {entry.reads} | "
+                   f"{_cell(entry.status, STATUS_SHOWN)} | {entry.changed.isoformat()} | {entry.reads} | "
                    f"{f'`{entry.packet}`' if entry.packet else ''} | {asks} | {_cell(', '.join(entry.words), 80)} |")
     big = [(name, characters) for name, characters in over_one_read(folder) if name not in unindexable(folder)]
     if big:

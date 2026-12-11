@@ -114,6 +114,10 @@ def test_a_title_or_status_cannot_break_the_table_or_run_long(tmp_path):
     text = spec_index.render(folder, today=date(2026, 12, 9), commit="abc1234")
     odd = next(line for line in text.splitlines() if "odd-design.md" in line)
     assert "A \\| B" in odd and len(odd) < 420
+    # The Stage column already gives the stage, so Status keeps only its first words: with 74 files the
+    # index itself reached one read (2026-12-11), and a longer status cell cost four rows.
+    status = [cell.strip() for cell in odd.split(" | ")][4]
+    assert status.startswith("very long") and status.endswith("…") and len(status) <= spec_index.STATUS_SHOWN == 50
     assert "(no title)" in next(line for line in text.splitlines() if "untitled.md" in line)
 
 
