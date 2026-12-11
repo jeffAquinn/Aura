@@ -188,6 +188,11 @@ HANDOFF_BLOCK = re.compile(re.escape(NEO_HANDOFF_START) + r".*?(?:" + re.escape(
 log = logging.getLogger(__name__)
 SESSIONS_FOLDER = "hol-sessions"  # under Aura's data folder; one folder per Neo session
 SANDBOX_JOB_KEEP = 3600.0  # seconds a finished job stays in GET once a later one replaced it (Aura, round 2)
+
+
+def _sandbox_clock() -> float:
+    """The clock sandbox jobs are kept by; tests replace it."""
+    return time.monotonic()
 EARLIER_CHAT = "trinity-earlier.json"  # the last session's ChatView turns, for the next session's Trinity
 EARLIER_TURNS, EARLIER_CHARS, EARLIER_DAYS = 16, 1_500, 7
 NEO_LOG_HEADS = "neo-log-heads"  # each Neo_Logs session's newest hash (Trust Ledger T4)
@@ -2172,7 +2177,8 @@ class HolAgent:
         if self.sandbox is None or not (journals := self.sandbox.journals()):
             return None
         with self._lock:  # recovery is each journal's running job: Check again returns it meanwhile
-            mine = {journal["session"]: self._sandbox_job(journal["session"], "recovery-") for journal in journals}
+            sessions = dict.fromkeys(journal["session"] for journal in journals)  # one job per session
+            mine = {session_id: self._sandbox_job(session_id, "recovery-") for session_id in sessions}
 
         def recover() -> None:
             try:
@@ -2199,24 +2205,32 @@ class HolAgent:
         """A new running job, kept by its id so S6 can poll it (Aura, round 2). The caller holds `_lock`."""
         self._prune_sandbox_jobs()
         job = {"job": prefix + uuid.uuid4().hex[:12], "session": session_id, "state": "running", "report": "",
-               "at": state_now(), "ended": None}
+               "at": state_now(), "ended": None, "replaced": None}
         self._sandbox_jobs[job["job"]] = job
         if latest:
+            earlier = self._sandbox_jobs.get(self._sandbox_latest.get(session_id, ""))
+            if earlier is not None:
+                earlier["replaced"] = _sandbox_clock()  # its hour starts now, or when it finishes if later
             self._sandbox_latest[session_id] = job["job"]
+        else:
+            job["replaced"] = _sandbox_clock()  # a Check again still running is the latest
         return job
 
     def _sandbox_done(self, job: dict[str, Any], report: str) -> None:
         """A job ends under the agent's lock, so GET's copy never sees it half written."""
         with self._lock:
-            job.update(state="done", report=report, at=state_now(), ended=time.monotonic())
+            job.update(state="done", report=report, at=state_now(), ended=_sandbox_clock())
 
     def _prune_sandbox_jobs(self) -> None:
-        """Drop the jobs that finished over SANDBOX_JOB_KEEP seconds ago, except each session's latest:
-        it says why S2 still holds a journal. The caller holds `_lock`."""
-        now = time.monotonic()
+        """Drop a finished job SANDBOX_JOB_KEEP seconds after a later job replaced it (or after it finished,
+        if that came later). Each session's latest job stays: it says why S2 still holds a journal. The
+        caller holds `_lock`."""
+        now = _sandbox_clock()
         latest = set(self._sandbox_latest.values())
         for job_id, job in list(self._sandbox_jobs.items()):
-            if job_id not in latest and job["ended"] is not None and now - job["ended"] >= SANDBOX_JOB_KEEP:
+            if job_id in latest or job["ended"] is None or job["replaced"] is None:
+                continue
+            if now - max(job["ended"], job["replaced"]) >= SANDBOX_JOB_KEEP:
                 del self._sandbox_jobs[job_id]
 
     def _sandbox_audit(self, event: str, session_id: str, report: str) -> None:
@@ -2227,9 +2241,11 @@ class HolAgent:
             log.exception("sandbox audit row not written: %s", event)
 
     def sandbox_state(self) -> dict[str, Any]:
-        """Every journal S2 holds, with its latest recovery or Check again job, and every job of this
-        server's run that is running or finished within SANDBOX_JOB_KEEP seconds: a job whose cleanup
-        succeeded stays visible by its id after S2 deleted its journal. No command: S2's journal holds none."""
+        """Every journal S2 holds, with its latest recovery or Check again job, and the jobs of this
+        server's run: each session's latest job, every job still running, and a finished job until
+        SANDBOX_JOB_KEEP seconds after a later job replaced it (or after it finished, if that came later).
+        A job whose cleanup succeeded stays visible by its id after S2 deleted its journal. No command:
+        S2's journal holds none."""
         if self.sandbox is None:
             return {"installed": False, "journals": [], "jobs": [], "error": "Docker Sandboxes isn't installed"}
         with self._lock:  # one copy for both lists; masked outside the agent's lock
