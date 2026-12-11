@@ -997,8 +997,9 @@ def test_s3c_discarding_kept_changes_keeps_the_journal_and_pruning_clears_the_fo
 def test_review_neo_never_sees_the_users_home_folder_in_s2s_messages():
     """S2's sign-in refusal and cleanup reports name Aura's sbx home; only the terminal keeps it."""
     home = str(Path.home())
-    result = _result(None, message=f"Aura's sandbox namespace isn't signed in. Run once in Terminal: HOME={home}"
-                                   "/Library/Application Support/Aura/sbx-home sbx login",
+    result = _result(None, message="Aura's sbx home has no keychain to read your Docker sign-in from. Run once in "
+                                   f"Terminal: HOME='{home}/Library/Application Support/Aura/sbx-home' security "
+                                   f"default-keychain -d user -s '{home}/Library/Keychains/login.keychain-db'",
                      cleanup=f"kept: the scratch couldn't be removed ('{home}/Library/x.dmg')")
     assert home not in st.framed(result, 1.0, MASK)["text"]
     assert home not in st.run_line("ls", result, 1.0, MASK, terminal=False)

@@ -99,9 +99,10 @@ def environment(home: Path) -> dict[str, str]:
     off (the user's decision, 2026-12-09). Never the server's own, which holds its tokens and
     whatever the user's shell had.
 
-    `home` decides the namespace. `sbx` keeps its daemon socket, sandboxes, policy, secrets and
-    sign-in under HOME (measured: another HOME gives a stopped daemon of its own and "not signed
-    in"). The server passes a folder of Aura's own, so no other `sbx` client lists, replaces or
+    `home` decides the namespace. `sbx` keeps its daemon socket, sandboxes and policy under HOME
+    (measured: another HOME gives a stopped daemon of its own). Its Docker sign-in is in the macOS
+    Keychain, which macOS also finds through HOME (measured 2026-12-11: see `microvm_call.KEYCHAIN_LINK`).
+    The server passes a folder of Aura's own, so no other `sbx` client lists, replaces or
     re-policies Aura's sandboxes (ticket S2)."""
     return {"HOME": str(home), "PATH": PATH, "SBX_NO_TELEMETRY": "1"}
 
@@ -229,8 +230,9 @@ def secrets_argv(sbx: str) -> list[str]:
 
 
 def not_signed_in(stdout: str, stderr: str) -> bool:
-    """Whether `sbx` refused because its home isn't signed in (measured: another HOME says "not
-    signed in" until `HOME=... sbx login` was run in it)."""
+    """Whether `sbx` refused because its home isn't signed in. Measured 2026-12-11 on v0.55.0: `ls` and
+    the policy commands say "not signed in to Docker" under a home whose keychain holds no sign-in;
+    `secret ls` answers all the same."""
     return "not signed in" in (stdout + stderr).casefold()
 
 

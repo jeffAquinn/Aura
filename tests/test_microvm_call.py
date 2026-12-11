@@ -78,8 +78,8 @@ class World:
             reply = hook(args, stdin, stop)
             if reply is not None:
                 return reply
-        if not self.signed_in:
-            return mc.Ran(1, "", "Error: not signed in. Run sbx login.")
+        if not self.signed_in and verb != "secret ls":  # measured 2026-12-11: `secret ls` answers signed out too
+            return mc.Ran(1, "", "error: not signed in to Docker\n   try: sbx login\n")
         return getattr(self, "do_" + verb.replace(" ", "_"))(args, stdin, stop)
 
     def do_secret_ls(self, args, stdin, stop):
@@ -213,7 +213,7 @@ def test_a_sandbox_call_records_its_outcome(env, tmp_path):
 
 
 @pytest.mark.parametrize("breaks, words", [
-    (lambda w: setattr(w, "signed_in", False), "sbx login"),
+    (lambda w: setattr(w, "signed_in", False), "no keychain to read your Docker sign-in from"),
     (lambda w: w.secrets.update(secrets=["github"]), "stored secret"),
     (lambda w: setattr(w, "extra_rule", {"resource_type": "network", "decision": "allow", "resources": ["x.com"],
                                          "status": "active", "scope": "global"}), "beyond the three"),
@@ -227,6 +227,48 @@ def test_a_sandbox_preflight_refusal_makes_nothing(env, breaks, words):
     assert result.outcome is None and words in result.message and result.cleanup == "nothing was made"
     assert not world.attached and not any(argv[0] == HDI for argv in world.log) and world.count("create") == 0
     assert _journal(calls) is None
+
+
+def test_a_signed_out_home_is_told_the_step_that_is_missing(env):
+    """Measured at the live gate (2026-12-11): sbx keeps the Docker sign-in in the macOS Keychain, which
+    macOS finds through HOME, and it is the policy read that says "not signed in", never `secret ls`.
+    A home with no keychain link needs the link; a home that has one needs a plain `sbx login`."""
+    calls, world, _audit, work = env
+    world.signed_in = False
+    result = calls.call(S1, work, "true")
+    home, link = calls.home, calls.home / mc.KEYCHAIN_LINK
+    assert result.outcome is None and result.cleanup == "nothing was made"
+    for verb in ("list-keychains", "default-keychain"):  # pasted as it stands: quoted, and no home path in it
+        assert f'HOME="{home}" security {verb} -d user -s "$HOME/Library/Keychains/login.keychain-db"' in result.message
+    assert "sbx login" not in result.message  # it would fail there: Keychain error -60008
+    assert str(Path.home()) not in result.message.replace(str(home), "")
+
+    # Half a link (the first command alone writes the file) is still no link.
+    link.parent.mkdir(parents=True)
+    link.write_bytes(plistlib.dumps({"DLDBSearchList": [{"DbName": "~/Library/Keychains/login.keychain"}]}))
+    assert "security default-keychain" in calls.call(S1, work, "true").message
+
+    link.write_bytes(plistlib.dumps({key: [{"DbName": "~/Library/Keychains/login.keychain"}]
+                                     for key in ("DLDBSearchList", "DefaultKeychain")}))
+    result = calls.call(S1, work, "true")
+    assert result.message == "Docker Sandboxes isn't signed in. Run once in Terminal: sbx login"
+    assert result.cleanup == "nothing was made" and world.count("create") == 0 and _journal(calls) is None
+
+    world.signed_in = True
+    assert calls.call(S1, work, "true").outcome.ran  # signed in: the link changes nothing else
+
+
+def test_a_command_for_the_user_to_paste_quotes_its_paths_and_names_no_home_folder():
+    """Aura's sbx home is under "Application Support": unquoted, `HOME=… sbx rm` broke at the space."""
+    under = Path.home() / "Library/Application Support/Aura/sbx-home"
+    assert mc._pasted(under) == '"$HOME/Library/Application Support/Aura/sbx-home"'
+    assert mc._pasted(Path("/Volumes/Data Disk/aura/sbx-home")) == '"/Volumes/Data Disk/aura/sbx-home"'
+
+
+def test_the_removal_hint_is_a_command_that_survives_a_space_in_the_path(env):
+    calls, _world, _audit, _work = env
+    hint = calls._rm_hint("aura-" + S1, "id-1")
+    assert f'`HOME="{calls.home}" sbx ls`' in hint and f'HOME="{calls.home}" sbx rm --force aura-{S1}' in hint
 
 
 # ── create and ownership ──────────────────────────────────────────────────────────────────────────

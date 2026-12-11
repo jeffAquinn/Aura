@@ -55,7 +55,7 @@ note = "Ticket S2 as built, with the round 2 fixes for Aura's post-build review:
 [[docker-sandboxes-s2-part1.cite]]
 path = "src/aura/developer/microvm_call.py"
 start = "\"\"\"One sandbox per call (ticket S2 of docker-sandboxes-design.md"
-lines = 396
+lines = 431
 about = "Constants, the process runner, the clock, the journal and its checks, the namespace lock, preflight."
 
 [docker-sandboxes-s2-part2]

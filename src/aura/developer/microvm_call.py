@@ -50,6 +50,10 @@ SESSIONS = "hol-sessions"  # hol_agent.SESSIONS_FOLDER: one folder per session, 
 HOME = "sbx-home"
 LOCK_FILE = ".aura-namespace.lock"  # in Aura's home: the namespace lock every server process shares
 SCRATCH = "microvm-scratch"
+# In Aura's home: the macOS file that names the keychain `sbx` reads the Docker sign-in from. `sbx` keeps
+# that sign-in in the Keychain, which macOS finds through HOME (measured 2026-12-11: `sbx login` under a
+# home without it fails with Keychain error -60008). The user links it once, to his login keychain.
+KEYCHAIN_LINK = Path("Library/Preferences/com.apple.security.plist")
 PRESET_DONE = ".aura-preset-deny-all"  # in Aura's home, once `sbx policy init deny-all` succeeded
 HDIUTIL = "/usr/bin/hdiutil"
 SCRATCH_SIZE = "64m"  # a hard bound on the one writable mount (measured: a 200 MB write stopped at 64 MB)
@@ -230,6 +234,16 @@ def _device(entities: Any) -> str | None:
     return None
 
 
+def _pasted(path: Path) -> str:
+    """A path inside a command the user will paste, in double quotes: Aura's home has a space in it.
+    Under the user's home it is written from "$HOME", which the shell expands before the command's own
+    HOME is set, so the text names no home folder and works unchanged in every copy of it."""
+    try:
+        return f'"$HOME/{path.relative_to(Path.home())}"'
+    except ValueError:
+        return f'"{path}"'
+
+
 class SandboxCalls:
     """The per-call sandbox of every session, in one namespace. Not wired to anything yet (S3)."""
 
@@ -381,8 +395,7 @@ class SandboxCalls:
         except OSError as error:
             raise SandboxRefused(f"sbx couldn't be started: {error}") from error
         if microvm.not_signed_in(ran.stdout, ran.stderr):
-            raise SandboxRefused(f"Aura's sandbox namespace isn't signed in. Run once in Terminal: "
-                                 f"HOME={self.home} sbx login")
+            raise self._signed_out()
         if ran.code != 0:
             raise SandboxRefused("sbx's stored secrets couldn't be listed, so no sandbox is started.")
         try:
@@ -393,7 +406,29 @@ class SandboxCalls:
                 self._record("microvm_preset_initialised", preset="deny-all")
             microvm.require_offline(self._out(microvm.policy_argv(self.sbx)))
         except (MicroVMError, OSError) as error:
+            if microvm.not_signed_in(str(error), ""):  # measured: the policy commands say it, `secret ls` doesn't
+                raise self._signed_out() from error
             raise SandboxRefused(str(error)) from error
+
+    def _signed_out(self) -> SandboxRefused:
+        """What to do about a home `sbx` calls not signed in: link the keychain, or sign in. The link
+        comes first: without it `sbx login` can't save what it gets. A plain `sbx login` is enough
+        after it, since Aura's home then reads the user's own login keychain."""
+        if self._linked():
+            return SandboxRefused("Docker Sandboxes isn't signed in. Run once in Terminal: sbx login")
+        home, keychain = _pasted(self.home), _pasted(Path.home() / "Library/Keychains/login.keychain-db")
+        link = " && ".join(f"HOME={home} security {verb} -d user -s {keychain}"
+                           for verb in ("list-keychains", "default-keychain"))
+        return SandboxRefused("Aura's sbx home has no keychain to read your Docker sign-in from. Run once in "
+                              f"Terminal: {link}")
+
+    def _linked(self) -> bool:
+        """Whether Aura's home names a default keychain and a search list: both commands ran, not one."""
+        try:
+            link = plistlib.loads((self.home / KEYCHAIN_LINK).read_bytes())
+        except (OSError, plistlib.InvalidFileException, ValueError):
+            return False
+        return isinstance(link, dict) and bool(link.get("DefaultKeychain")) and bool(link.get("DLDBSearchList"))
 
     # ── one call ─────────────────────────────────────────────────────────────────────────────────
 
@@ -601,8 +636,9 @@ class SandboxCalls:
 
     def _rm_hint(self, name: str, sandbox_id: str) -> str:
         """Removal by hand, tied to the id: by the time it is read, the name may be someone else's."""
-        return (f"; it was Aura's (id {sandbox_id} was listed). If `HOME={self.home} sbx ls` still shows {name} "
-                f"with id {sandbox_id}, remove it with: HOME={self.home} sbx rm --force {name}")
+        home = _pasted(self.home)
+        return (f"; it was Aura's (id {sandbox_id} was listed). If `HOME={home} sbx ls` still shows {name} "
+                f"with id {sandbox_id}, remove it with: HOME={home} sbx rm --force {name}")
 
     def _resolve_create(self, journal: dict[str, Any]) -> str | None:
         """An unresolved create: absence counts only after Aura's daemon was restarted. The journal
