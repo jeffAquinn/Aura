@@ -116,3 +116,20 @@ def test_a_port_that_isnt_text_is_named_and_a_two_part_version_is_read(tmp_path)
     assert sa.port_drift(tmp_path, team={"to_tickets"}, unported=set()) == []
     (tmp_path / ".claude" / "skills" / "to-tickets" / "SKILL.md").write_bytes(b"\xff\xfe not text")
     assert sa.port_drift(tmp_path, team=set(), unported=set()) == ["to-tickets: its SKILL.md isn't UTF-8 text."]
+
+
+def test_the_vault_integrity_ports_example_records_what_its_procedure_says():
+    """Aura's condition (2026-12-11): the sample command gives each file's SHA-256 and size, and
+    stops at the skill's 500 files, as step 2 of the port says."""
+    text = (REPO / ".claude" / "skills" / "vault-integrity" / "SKILL.md").read_text(encoding="utf-8")
+    command = text.split("```")[1]
+    limit = (REPO / "skills" / "vault_integrity" / "skill.py").read_text(encoding="utf-8")
+    assert "MAX_FILES = 500" in limit
+    assert "shasum -a 256" in command and "wc -c" in command and "head -n 500" in command
+    assert "! -name '.*'" in command and "-type f" in command  # no hidden files, links or folders
+    # Code review, 2026-12-11: nothing that only macOS has, each file hashed from standard input (a
+    # backslash in a name puts a marker before the digest otherwise), and a name with a line break is
+    # looked for first, since the lines are one file each only without one.
+    assert "stat " not in command and "sha256sum" in command
+    assert '< "$f"' in command and '-a 256 "$f"' not in command
+    assert command.strip().splitlines()[0].endswith("-name $'*\\n*'")

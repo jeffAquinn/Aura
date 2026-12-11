@@ -288,3 +288,34 @@ start = "# ── Aura's post-build HOLD on S4 (2026-12-11): Stop is never lost 
 lines = 62
 about = "The regression for Aura's blocker: the turn paused at its clear, Stop paused before it closes the gate."
 
+
+[skill-alignment]
+title = "Skill alignment: the checker, two ports and one skill source"
+spec = "skill-alignment.md"
+note = "For Aura's HOLD of 2026-12-11. The checker reads manifests and ports as text and runs no skill code. The other four new ports are in the source mirror (`Aura_Source/.claude/skills/<slug>/SKILL.md`). The checker's own output, level and failing, is in `skill-alignment.md`."
+
+[[skill-alignment.cite]]
+path = "src/aura/skill_alignment.py"
+about = "The two comparisons, whole: sources against the live registry, ports against the sources. The docstring holds the version-bump rule."
+
+[[skill-alignment.cite]]
+path = "scripts/check-skill-alignment.py"
+about = "The command `verify.sh` runs. It exits 1 on any difference."
+
+[[skill-alignment.cite]]
+path = "tests/test_skill_alignment.py"
+start = "def test_each_way_the_source_and_the_live_registry_can_differ_is_named(tmp_path):"
+lines = 27
+about = "A source and live mismatch fails, each way it can happen; a port pinned to an older version fails."
+
+[[skill-alignment.cite]]
+path = ".claude/skills/release-notes/SKILL.md"
+about = "The `release-notes` port, whole."
+
+[[skill-alignment.cite]]
+path = ".claude/skills/vault-integrity/SKILL.md"
+about = "The `vault-integrity` port with the corrected example: SHA-256, size and name for the first 500 files."
+
+[[skill-alignment.cite]]
+path = "skills/release_notes/skill.py"
+about = "The source of `release_notes`, to read its port against: the same bytes as the live registry's copy, which the checker proves on each run."

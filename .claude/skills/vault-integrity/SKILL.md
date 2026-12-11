@@ -14,10 +14,14 @@ Claude Code version of Aura's `vault_integrity` skill (v1.1.0): loop stage 5, Ve
 3. **Keep that record** as the baseline, with the folder it is for.
 
 ```
-find "<folder>" -maxdepth 1 -type f ! -name '.*' -exec shasum -a 256 {} +
+find "<folder>" -maxdepth 1 -name $'*\n*'
+find "<folder>" -maxdepth 1 -type f ! -name '.*' | LC_ALL=C sort | head -n 500 | while IFS= read -r f; do
+  printf '%s  %s  %s\n' "$({ shasum -a 256 || sha256sum; } 2>/dev/null < "$f" | cut -d' ' -f1)" "$(wc -c < "$f" | tr -d ' ')" "${f##*/}"
+done
+find "<folder>" -maxdepth 1 -type f ! -name '.*' | wc -l
 ```
 
-`-type f` leaves out links and folders, as Aura's skill does.
+The first command must print nothing: a name that holds a line break can't be recorded one file to a line, so stop and say so. Each line of the second is a file's SHA-256, its size in bytes and its name: the first 500 in name order. It reads each file from standard input, so the hash is the file's own whatever its name, and it runs on macOS and Linux. The last command counts the files; over 500, say that only the first 500 were checked. `-type f` leaves out links and folders, as Aura's skill does.
 
 ## After the write: compare
 

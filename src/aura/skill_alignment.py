@@ -5,6 +5,12 @@
 - Its Claude Code port: `.claude/skills/<slug>/SKILL.md`, which Claude Code reads and which Neo's
   crew is given in place of a description generated from the manifest (neo_agents.crew_skill_files).
 
+A port is pinned to its skill's version, so the pin sees a change only when the version moves. The
+rule that makes it enough (Aura's condition, 2026-12-11): a change to a skill's source that affects
+the method its port describes (a step, a list, a limit, a verdict) comes with a version bump. The
+check can't tell such a change from any other, so the Workshop's audit and the user's approval of
+the deploy are where it is held to.
+
 Read-only: it reads manifests and ports as text. Skill code is never imported or run.
 `scripts/check-skill-alignment.py` prints what these find, and `scripts/verify.sh` runs it.
 """
