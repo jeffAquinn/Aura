@@ -15,7 +15,7 @@ about = "The adapter, whole: tickets S1, S1b, S1c and S1d."
 [[docker-sandboxes.cite]]
 path = "src/aura/developer/engines.py"
 start = "class _MailboxTool:"
-lines = 48
+lines = 54
 about = "The wrapper the consult tool and the sandbox tool (ticket S3, built in a6ef70f) share: a script mounted read-only, a request folder the container writes and a response folder it can only read."
 
 [create-full-cycle-2026-12-09]
@@ -109,18 +109,18 @@ about = "The consult tool's stdio MCP script, whole: request and response folder
 [[docker-sandboxes-s3.cite]]
 path = "src/aura/developer/engines.py"
 start = "def _at_least("
-lines = 89
+lines = 112
 about = "The wrappers as built (a6ef70f): the shared `_MailboxTool` base, `WithConsultTool` and `WithSandboxTool`. Each, and `WithWebTools` above them, raises `MCP_TOOL_TIMEOUT` through `_at_least`, so the larger limit stands whichever wrapper is outside (Aura's finding 1). Before S3, `WithWebTools` set it unconditionally."
 
 [[docker-sandboxes-s3.cite]]
 path = "src/aura/hol_agent.py"
 start = "            web = bridge = consult = sandbox = None"
-lines = 42
+lines = 40
 about = "Neo's turn: where the bridges start and stop around the engine run, and where the turn's consult lines join his output. The run's timeout is `self.developer.timeout` (600 seconds by default)."
 
 [docker-sandboxes-s3-built]
 title = "Docker Sandboxes S3 as built: sandbox_tool.py"
-spec = "docker-sandboxes-s3-built-review-round4.md"
+spec = "docker-sandboxes-s3.md"
 note = "The server side of Neo's run_in_sandbox, whole: the strict envelope, admission, the call budget from S2's limits, the framing, and SandboxBridge. The wiring is in `docker-sandboxes-s3-wiring-code.md`, the tests in `docker-sandboxes-s3-tests-code.md`."
 
 [[docker-sandboxes-s3-built.cite]]
@@ -129,7 +129,7 @@ about = "Whole. `LONGEST_PATH` is finding 1; `envelope` and `SandboxSlot` are fi
 
 [docker-sandboxes-s3-wiring]
 title = "Docker Sandboxes S3 as built: the MCP script and the wiring"
-spec = "docker-sandboxes-s3-built-review-round4.md"
+spec = "docker-sandboxes-s3.md"
 note = "The script in Neo's container, the HolAgent methods, the journal rule in `_remove`, and the server's wiring and routes. Where the bridge starts and stops in Neo's turn is in `docker-sandboxes-s3-code.md`."
 
 [[docker-sandboxes-s3-wiring.cite]]
@@ -144,9 +144,9 @@ about = "How long a replaced job stays in GET, and the clock it is kept by (roun
 
 [[docker-sandboxes-s3-wiring.cite]]
 path = "src/aura/hol_agent.py"
-start = "    # ── run_in_sandbox (docker-sandboxes-s3.md) ───────────────────────────────────────────────────"
-lines = 177
-about = "Gating, the bridge, the per-call lines and audit rows, recovery at start, the state for GET, and Check again as a job."
+start = "    # Recovery at server start and Check again: each a job on its own thread, so neither server start"
+lines = 120
+about = "Recovery at start, the job table, the state for GET, and Check again as a job. The gating, the bridge and the per-call lines above it are in `docker-sandboxes-s4-code.md`, as S4 left them."
 
 [[docker-sandboxes-s3-wiring.cite]]
 path = "src/aura/hol_agent.py"
@@ -168,13 +168,13 @@ about = "The two routes. The Guard middleware's token check covers them, as ever
 
 [docker-sandboxes-s3-tests]
 title = "Docker Sandboxes S3 as built: the tests of Neo's turn and of the review fixes"
-spec = "docker-sandboxes-s3-built-review-round4.md"
-note = "From `tests/test_sandbox_tool.py` (112 tests). The S3a framing tests, the S3b budget tests and the S3d route tests are named in the review packets. Round 1's code-review tests (quoted at a3b358a, unchanged but one) and round 2's tests (quoted at 03f4ced, unchanged) are not quoted again here."
+spec = "docker-sandboxes-s3.md"
+note = "From `tests/test_sandbox_tool.py` (112 tests when S3 was accepted; S4's are in `docker-sandboxes-s4-tests-1-code.md` and `-2-code.md`). The S3a framing tests, the S3b budget tests and the S3d route tests are named in the review packets. Round 1's code-review tests (quoted at a3b358a, unchanged but one) and round 2's tests (quoted at 03f4ced, unchanged) are not quoted again here."
 
 [[docker-sandboxes-s3-tests.cite]]
 path = "tests/test_sandbox_tool.py"
 start = "def test_s3c_a_request_outside_the_envelope_is_refused_and_builds_no_sbx_line(settings):"
-lines = 240
+lines = 247
 about = "S3c: Neo's turn on S2's fakes. Envelope, workspace, the race, the quota, memory, Stop in two places, turn end, a kept journal, check evidence, audit rows."
 
 [[docker-sandboxes-s3-tests.cite]]
@@ -194,3 +194,79 @@ path = "tests/test_sandbox_tool.py"
 start = "def namespace_held():"
 lines = 19
 about = "The fixture the round-3 and round-4 tests hold the namespace lock with: any hold left is let go at teardown, even after a failed assertion."
+
+[docker-sandboxes-s4]
+title = "Docker Sandboxes S4 as built: the wiring for Neo on Codex, Trinity and the reviewers"
+spec = "docker-sandboxes-s4-built-review.md"
+note = "What S4 changed outside `sandbox_tool.py`, which is whole in `docker-sandboxes-s3-built-code.md` (`SandboxGate`, `Either`, the single release in `handle`). The wrapper's Codex branch (`_codex_env`, `_MailboxTool.codex`, `WithSandboxTool`) is in `docker-sandboxes-s3-code.md`. The tests are in `docker-sandboxes-s4-tests-1-code.md` and `docker-sandboxes-s4-tests-2-code.md`."
+
+[[docker-sandboxes-s4.cite]]
+path = "src/aura/hol_agent.py"
+start = "    # ── run_in_sandbox (docker-sandboxes-s3.md) ───────────────────────────────────────────────────"
+lines = 83
+about = "`sandbox_on`, `sandbox_bridge` (one bridge per run, started, or None with the tool off), the per-call lines and audit rows with the actor, and `_sandbox_idle`, the one place a stopped session's folder is dealt with after its last call."
+
+[[docker-sandboxes-s4.cite]]
+path = "src/aura/hol_agent.py"
+start = "        quiet: dict[str, str] = {}  # a sandbox line as the terminal has it → as the transcript has it (no removal hint)"
+lines = 27
+about = "The reviewers: each run wrapped in `WithSandboxTool` with a fresh slot and a bridge stopped before the next reviewer. The verdict is still read from the first line of the reviewer's own reply, below this excerpt."
+
+[[docker-sandboxes-s4.cite]]
+path = "src/aura/hol_agent.py"
+start = "            with self._lock:  # Stop during the check or the review above ended the session: no engine starts"
+lines = 5
+about = "Code review, finding 4: a turn whose session was stopped during its check or review starts no engine and never clears the stop event."
+
+[[docker-sandboxes-s4.cite]]
+path = "src/aura/hol_agent.py"
+start = "    def stop(self, terminal_id: str) -> None:"
+lines = 26
+about = "Stop: the stop event set under the session's gate, then, once pending changes are collected, `close()` decides whether Stop or the last call's thread removes the folder."
+
+[[docker-sandboxes-s4.cite]]
+path = "src/aura/trinity_agent.py"
+start = "        def said_in_both(line: str, said: str | None) -> None:"
+lines = 32
+about = "Trinity: the tool in a reply to the user only (`asked_by != AUTO`), her own slot, her run's own mailbox, her reply's cancel as a second stop."
+
+[docker-sandboxes-s4-tests-1]
+title = "Docker Sandboxes S4 as built: the tests for Codex and Trinity"
+spec = "docker-sandboxes-s4-built-review.md"
+note = "From `tests/test_sandbox_tool.py`: S4's helpers, S4a (the actor and Codex) and S4b (Trinity). `_neo`, `_ask` and S2's fakes are in `docker-sandboxes-s3-tests-code.md` and `docker-sandboxes-s2-fakes-code.md`. S4c, S4d and the code-review tests are in `docker-sandboxes-s4-tests-2-code.md`."
+
+[[docker-sandboxes-s4-tests-1.cite]]
+path = "tests/test_sandbox_tool.py"
+start = "def _wrapped(engine):"
+lines = 25
+about = "Helpers S4 added beside S3's: whether an engine has the wrapper, a spy on S2's calls, a second vault."
+
+[[docker-sandboxes-s4-tests-1.cite]]
+path = "tests/test_sandbox_tool.py"
+start = "# ── S4: the tool for Neo on Codex, Trinity and the reviewers (docker-sandboxes-s4.md revision 2) ──"
+lines = 180
+about = "The Trinity harness, S4a (cases 1 to 4) and S4b (cases 5 to 10)."
+
+[docker-sandboxes-s4-tests-2]
+title = "Docker Sandboxes S4 as built: the tests for the reviewers, Stop and the code review"
+spec = "docker-sandboxes-s4-built-review.md"
+note = "From `tests/test_sandbox_tool.py`: S4c (the reviewers), S4d (Stop, admission and the session's folder) and the four tests the code review added."
+
+[[docker-sandboxes-s4-tests-2.cite]]
+path = "tests/test_sandbox_tool.py"
+start = "# S4c: the reviewers"
+lines = 146
+about = "S4c, cases 11 to 18."
+
+[[docker-sandboxes-s4-tests-2.cite]]
+path = "tests/test_sandbox_tool.py"
+start = "# S4d: Stop, admission and the session's folder"
+lines = 153
+about = "S4d, cases 19 to 23."
+
+[[docker-sandboxes-s4-tests-2.cite]]
+path = "tests/test_sandbox_tool.py"
+start = "# ── code review (high) of S4 ─────────────────────────────────────────────────────────────────────"
+lines = 66
+about = "One test for each finding the code review confirmed in code."
+

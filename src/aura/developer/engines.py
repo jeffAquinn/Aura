@@ -439,6 +439,13 @@ def _at_least(values: dict[str, str], ms: int) -> dict[str, str]:
     return {**values, "MCP_TOOL_TIMEOUT": str(max(ms, int(values.get("MCP_TOOL_TIMEOUT") or 0)))}
 
 
+def _codex_env(server: str, env: dict[str, str]) -> list[str]:
+    """Codex passes an MCP server none of the container's environment: its own table, as `-c` settings.
+    Only fixed names and the server's own values go in; nothing of a request or a prompt."""
+    table = ", ".join(f'{key}="{value}"' for key, value in env.items())
+    return ["-c", f"mcp_servers.{server}.env={{{table}}}"]
+
+
 def _adding(names: list[str], *more: str) -> list[str]:
     return [*names, *(name for name in more if name not in names)]
 
@@ -486,11 +493,17 @@ class _MailboxTool:
             config.setdefault("mcpServers", {})[server] = {"command": "python3", "args": [tool]}
             argv[at] = json.dumps(config)
             argv.insert(argv.index("--allowedTools") + 1, f"mcp__{server}")
-        elif argv[0] == "codex" and self.CODEX_TIMEOUT:
+        elif argv[0] == "codex" and (codex := self.codex())[0]:
+            timeout, env = codex
             argv[-1:-1] = ["-c", f'mcp_servers.{server}.command="python3"',
                            "-c", f'mcp_servers.{server}.args=["{tool}"]',
-                           "-c", f"mcp_servers.{server}.tool_timeout_sec={self.CODEX_TIMEOUT}"]
+                           "-c", f"mcp_servers.{server}.tool_timeout_sec={timeout}",
+                           *(_codex_env(server, env) if env else [])]
         return argv
+
+    def codex(self) -> tuple[int, dict[str, str]]:
+        """Codex's wait for one call in seconds, and the server's own environment there."""
+        return self.CODEX_TIMEOUT, {}
 
 
 class WithConsultTool(_MailboxTool):
@@ -508,21 +521,31 @@ class WithConsultTool(_MailboxTool):
 
 
 class WithSandboxTool(_MailboxTool):
-    """Neo's run_in_sandbox (sandbox_mcp.py), answered by Aura's server through S2's per-call microVM
-    (sandbox_tool.py, docker-sandboxes-s3.md). Claude Code only in S3; Codex gets it in S4."""
+    """run_in_sandbox (sandbox_mcp.py) for Neo, Trinity or a reviewer, on Claude Code or Codex, answered
+    by Aura's server through S2's per-call microVM (sandbox_tool.py, docker-sandboxes-s3.md and -s4.md).
+    Both clients wait CLIENT_TIMEOUT, and the script waits MAILBOX_WAIT, each from S2's call budget."""
 
     SCRIPT, FOLDER, SERVER = SANDBOX_MCP, "sandbox-tool", "aura-sandbox"
     MAILBOX_NAME, INSIDE, TOOL_DIR = SANDBOX_MAILBOX, SANDBOX_INSIDE, SANDBOX_TOOL_DIR
+
+    @staticmethod
+    def _waits() -> tuple[int, int]:
+        """(the client's limit, the script's wait) in seconds, each from S2's call budget."""
+        # Imported here: sandbox_tool imports this module.
+        from aura.sandbox_tool import CLIENT_TIMEOUT, MAILBOX_WAIT
+
+        return int(CLIENT_TIMEOUT), int(MAILBOX_WAIT)
+
+    def codex(self) -> tuple[int, dict[str, str]]:
+        client, wait = self._waits()
+        return client, {"AURA_SANDBOX_WAIT": str(wait)}
 
     def env_names(self) -> list[str]:
         return _adding(self.inner.env_names(), "MCP_TOOL_TIMEOUT", "AURA_SANDBOX_WAIT")
 
     def env_values(self, secrets: Secrets) -> dict[str, str]:
-        # Imported here: sandbox_tool imports this module.
-        from aura.sandbox_tool import CLIENT_TIMEOUT, MAILBOX_WAIT
-
-        values = _at_least(self.inner.env_values(secrets), int(CLIENT_TIMEOUT * 1000))
-        return {**values, "AURA_SANDBOX_WAIT": str(int(MAILBOX_WAIT))}
+        client, wait = self._waits()
+        return {**_at_least(self.inner.env_values(secrets), client * 1000), "AURA_SANDBOX_WAIT": str(wait)}
 
 
 def base_engine(engine):
@@ -592,8 +615,7 @@ class WithDecideTool:
             argv[at] = json.dumps(config)
             argv.insert(argv.index("--allowedTools") + 1, "mcp__aura-neo")
         elif argv[0] == "codex":
-            table = ", ".join(f'{key}="{value}"' for key, value in env.items())  # fixed names and levels only
             argv[-1:-1] = ["-c", 'mcp_servers.aura-neo.command="python3"',
                            "-c", f'mcp_servers.aura-neo.args=["{tool}"]',
-                           "-c", f"mcp_servers.aura-neo.env={{{table}}}"]
+                           *_codex_env("aura-neo", env)]  # fixed names and levels only
         return argv

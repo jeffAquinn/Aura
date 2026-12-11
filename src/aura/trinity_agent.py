@@ -20,13 +20,14 @@ from pathlib import Path
 from aura.audit import AuditLog
 from aura.brain import Event, Status, Text
 from aura.corrections import section
-from aura.developer.engines import EngineEvent, WithWebTools
+from aura.developer.engines import EngineEvent, WithSandboxTool, WithWebTools
 from aura.developer.workflow import Developer
 from aura.hol_agent import AUTO, WEB_TOOLS_NOTE, AgentSession, HolAgent, reads_web
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.neo_blueprints import header as blueprint_header
 from aura.neo_plan import plan_request
 from aura.persona import TRINITY_GUIDANCE, UNSLOP_CHAT_GUIDANCE
+from aura.sandbox_tool import SandboxSlot
 
 MAX_HISTORY = 8_000  # characters of each transcript carried into a turn
 MAX_TURNS = 40  # ChatView exchanges kept per Neo session
@@ -93,21 +94,37 @@ class TrinityAgent:
             elif event.kind == "message" and event.text:
                 spoken.append(event.text)
 
+        def said_in_both(line: str, said: str | None) -> None:
+            """A sandbox line: the terminal's copy has S2's removal hint, the ChatView's doesn't."""
+            session.sandbox_lines.append(line)
+            events.put(Status(f"[Trinity] {said or line}"))
+
         def work() -> None:
             # Trinity reads web pages through Aura, for sites the user allows (spec T6); read-only.
-            web = None
+            web = sandbox = None
+            runner = engine
             try:  # inside, so a bridge that fails to start still ends the turn (events.put(None))
                 if reads_web(self.hol_agent):
                     web = self.hol_agent.web_bridge(session, "Trinity", lambda line: events.put(Status(f"[Trinity] {line}")),
                                                     run_dir=run_dir, stop=cancel)
+                    runner = WithWebTools(runner)
+                # S4: run_in_sandbox in a reply to the user, with its own count; never for the plan request
+                # the server sends her, which reads the workspace (Aura's answer 4).
+                if asked_by != AUTO:
+                    sandbox = self.hol_agent.sandbox_bridge(session, "Trinity", slot=SandboxSlot(), run_dir=run_dir,
+                                                            stop=cancel, shown=said_in_both, late="reply")
+                if sandbox is not None:
+                    runner = WithSandboxTool(runner)
                 outcome_box.append(self.developer.container.run(
-                    WithWebTools(engine) if web is not None else engine, session.work, run_dir, prompt, 0.0,
+                    runner, session.work, run_dir, prompt, 0.0,
                     self.developer.timeout, on_event, cancel, workspace_read_only=True))
             except Exception as error:  # noqa: BLE001 - reported to the user as a failed turn
                 outcome_box.append(error)
             finally:
                 if web is not None:
                     web.stop()
+                if sandbox is not None:
+                    sandbox.stop()  # a call still running is cancelled; its thread finishes S2's cleanup
                 events.put(None)
 
         worker = threading.Thread(target=work, name="trinity-turn", daemon=True)

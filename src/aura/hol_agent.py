@@ -330,9 +330,10 @@ class AgentSession:
     # run_in_sandbox (docker-sandboxes-s3.md): the reservation, the terminal's lines (with S2's removal
     # hint) and the transcript's (without), and this turn's refusals shown
     sandbox_slot: sandbox_tool.SandboxSlot = field(default_factory=sandbox_tool.SandboxSlot, repr=False)
+    # Every sandbox call of the session, Trinity's and the reviewers' too, against its Stop (S4).
+    sandbox_gate: sandbox_tool.SandboxGate = field(default_factory=sandbox_tool.SandboxGate, repr=False)
     sandbox_lines: list[str] = field(default_factory=list)
     sandbox_said: list[str] = field(default_factory=list)
-    sandbox_refusals: int = 0
     stop: threading.Event = field(default_factory=threading.Event, repr=False)
 
 
@@ -699,6 +700,10 @@ class HolAgent:
                                 reason=opened[-1])
                 # Held files of earlier tickets still wait for the user: the card must keep them (code review).
                 return {"output": opened, "changes": [self._change(change, session) for change in session.pending]}
+            with self._lock:  # Stop during the check or the review above ended the session: no engine starts
+                if self.sessions.get(terminal_id) is not session:
+                    session.neo.stop_active("the human stopped the Developer turn")
+                    raise HolAgentError("The HOL assistant was stopped.")
             session.stop.clear()
             status: list[str] = []
             spoken: list[str] = []
@@ -757,7 +762,6 @@ class HolAgent:
             session.consult_lines, session.consult_refusals, session.consulting = [], 0, False
             session.consult_turn += 1
             session.sandbox_slot.new_turn()
-            session.sandbox_refusals = 0
             self._clear_decision(session)  # only a decision made in this turn is applied at its end
             self._note_file(session, "blocked.md", 0, remove=True)  # and only a blocker reported in it
             # H3: with held files the workspace already differs from the Vault, so "Neo changed files"
@@ -795,10 +799,10 @@ class HolAgent:
                         lambda question, findings: self._consult(session, question, findings),
                         lambda why: self._consult_refused(session, why))
                     consult.start()
-                if self._sandbox_for(session, engine, plan_only):  # S3: Claude Code, a build turn, switched on
+                if not plan_only:  # S3, S4: a build turn on either engine, with the switch on
+                    sandbox = self.sandbox_bridge(session)
+                if sandbox is not None:
                     runner = WithSandboxTool(runner)
-                    sandbox = self._sandbox_bridge(session)
-                    sandbox.start()
                 if getattr(runner, "computer", False):
                     bridge = ComputerBridge(session.computer, self.computer_actions, self._run_dir(session) / MAILBOX,
                                             lambda row: self._computer_action(session, row, used),
@@ -822,8 +826,6 @@ class HolAgent:
                 session.consulting = False
                 used += session.consult_lines  # what he asked and what came back, shown with his turn
                 # Taken and replaced in one step: a call's thread may add a line at any moment.
-                lines, session.sandbox_lines = session.sandbox_lines, []
-                used += lines  # with any line a call of an earlier turn left after it ended
                 said, session.sandbox_said = session.sandbox_said, []  # this turn's, or none: never the next's
             if outcome.stopped or session.stop.is_set():
                 session.neo.stop_active("the human stopped the Developer turn")
@@ -864,7 +866,11 @@ class HolAgent:
                             changes=[change.headline() for change in session.pending])
             # His last step follows his reply directly, so the terminal shows it under the reply.
             last_step = [f"Neo · {status[-1]}"] if status and not session.pending else []
-            output = [*opened, *crew, *used, f"Neo: {answer}", *last_step, *checked]
+            # The sandbox's terminal lines, Trinity's and any a call left after its run ended: taken only
+            # here, where the turn has output to carry them, so a turn that fails keeps them for the next
+            # (S2's removal hint is among them). Replaced in one step: a call's thread may add one any moment.
+            ran, session.sandbox_lines = session.sandbox_lines, []
+            output = [*opened, *crew, *used, *ran, f"Neo: {answer}", *last_step, *checked]
             # Shown once, then only when the reason changes (Neo still gets it in every prompt).
             if plan_only and why != session.plan_notice:
                 output.insert(len(opened), f"Plan-only turn: {why} The workspace was read-only.")
@@ -1453,16 +1459,33 @@ class HolAgent:
         done = ledger.verdicts(ticket)
         earlier = {name: verdict.status for name, verdict in done.items()}
         lines: list[str] = []
+        quiet: dict[str, str] = {}  # a sandbox line as the terminal has it → as the transcript has it (no removal hint)
+
+        def ran(line: str, said: str | None) -> None:  # a reviewer's sandbox call, while his run is on
+            lines.append(line)
+            quiet[line] = said or line
+
         try:
             for name in REVIEW_CHAIN:
                 if name in done:
                     continue  # passed already in this round (a retry after a failed run)
                 prompt = review_prompt(name, ticket.spec, session.review_diff, evidence, earlier,
                                        self.developer.settings.project_dir, *self._stacked_context(session, ticket))
-                with acting_as(name):  # B5: the crew member's run is recorded as theirs
-                    outcome = self.developer.container.run(ClaudeCodeReviewer(), session.work, self._run_dir(session),
-                                                           prompt, 0.0, self.developer.timeout, lambda _event: None,
-                                                           session.stop, workspace_read_only=True)
+                # S4: with the switch on, the reviewer's one MCP server is aura-sandbox. His run has its own
+                # count and a fresh mailbox; a sandbox run is never evidence, and nothing of it is recorded.
+                runner, sandbox = ClaudeCodeReviewer(), None
+                try:
+                    sandbox = self.sandbox_bridge(session, name, slot=sandbox_tool.SandboxSlot(), shown=ran,
+                                                  late="review run")
+                    if sandbox is not None:
+                        runner = WithSandboxTool(runner)
+                    with acting_as(name):  # B5: the crew member's run is recorded as theirs
+                        outcome = self.developer.container.run(runner, session.work, self._run_dir(session),
+                                                               prompt, 0.0, self.developer.timeout, lambda _event: None,
+                                                               session.stop, workspace_read_only=True)
+                finally:
+                    if sandbox is not None:
+                        sandbox.stop()  # before the next reviewer: a late result reaches no one's run
                 if not outcome.ok:
                     why = outcome.error or ("stopped" if outcome.stopped else "timed out" if outcome.timed_out
                                             else f"exit code {outcome.exit_code}")
@@ -1491,7 +1514,7 @@ class HolAgent:
                 lines.append(f"Review: {ticket.id} passed all three reviewers.")
         except WorkflowError as error:
             lines.append(f"The workflow record refused a move for {ticket.id}: {error}")
-        session.transcript.append(("Aura", "\n".join(lines)))
+        session.transcript.append(("Aura", "\n".join(quiet.get(line, line) for line in lines)))
         return lines
 
     # ── stacked tickets (H4): each ticket's own diff, from the revision it started on ──────────────
@@ -2114,12 +2137,29 @@ class HolAgent:
 
     # ── run_in_sandbox (docker-sandboxes-s3.md) ───────────────────────────────────────────────────
 
-    def _sandbox_for(self, session: AgentSession, engine: Any, plan_only: bool) -> bool:
-        """Neo gets the tool on Claude Code in a build turn, with the switch on and `sbx` found."""
-        return (self.sandbox is not None and self.developer.settings.sandbox_tool
-                and getattr(engine, "name", "") == "claude" and not plan_only)
+    def sandbox_on(self) -> bool:
+        """The switch is on and `sbx` was found. Then Neo's build turns, Trinity's replies to the user and
+        each reviewer's run get the tool, on either engine (docker-sandboxes-s4.md)."""
+        return self.sandbox is not None and bool(self.developer.settings.sandbox_tool)
 
-    def _sandbox_bridge(self, session: AgentSession) -> sandbox_tool.SandboxBridge:
+    def sandbox_bridge(self, session: AgentSession, actor: str = "Neo", *, slot: sandbox_tool.SandboxSlot | None = None,
+                       run_dir: Path | None = None, stop: threading.Event | None = None,
+                       shown: Callable[[str, str | None], None] | None = None,
+                       late: str = "turn") -> sandbox_tool.SandboxBridge | None:
+        """A started bridge for one run, as `web_bridge` gives, or None with the tool off: Neo's turn by
+        default, a Trinity reply or a reviewer's run with their own `slot` (and `stop`, a reply's own).
+        `actor` is the server's name for the caller. `shown(line, said)` takes each line of a call
+        answered inside the run: the terminal's, and the same without S2's removal hint (None for a line
+        with no second form). A call that ends after its run goes to the terminal: "After the `late` ended"."""
+        if not self.sandbox_on():
+            return None
+        slot = slot or session.sandbox_slot
+        if shown is None:  # Neo's: the turn's output, and his transcript
+            def shown(line: str, said: str | None) -> None:
+                session.sandbox_lines.append(line)
+                if said is not None:
+                    session.sandbox_said.append(said)
+
         def call(command: str, stop: Any) -> Any:
             self._asking.session = session
             try:  # the workspace is always the session's own: nothing from the request but the command
@@ -2127,47 +2167,57 @@ class HolAgent:
             finally:
                 self._asking.session = None
 
-        return sandbox_tool.SandboxBridge(
-            self._run_dir(session) / SANDBOX_MAILBOX, session.sandbox_slot, session_stop=session.stop, call=call,
-            memory=lambda: self.sandbox_memory(), mask=self.masker.mask,
-            finished=lambda command, result, seconds, current: self._sandbox_finished(session, command, result,
-                                                                                     seconds, current),
-            refused=lambda why: self._sandbox_refused(session, why))
+        bridge = sandbox_tool.SandboxBridge(
+            (run_dir or self._run_dir(session)) / SANDBOX_MAILBOX, slot, call=call,
+            session_stop=session.stop if stop is None else sandbox_tool.Either(session.stop, stop),
+            memory=lambda: self.sandbox_memory(), mask=self.masker.mask, gate=session.sandbox_gate,
+            idle=lambda: self._sandbox_idle(session),
+            finished=lambda command, result, seconds, current: self._sandbox_finished(
+                session, actor, shown, late, command, result, seconds, current),
+            refused=lambda why: self._sandbox_refused(session, actor, slot, shown, why))
+        bridge.start()
+        return bridge
 
     def sandbox_notify(self, message: str) -> None:
         """S2's lock-wait line, to the terminal of the session whose call is waiting."""
         if (session := getattr(self._asking, "session", None)) is not None:
             session.sandbox_lines.append(f"Aura: {message}")
 
-    def _sandbox_finished(self, session: AgentSession, command: str, result: Any, seconds: float,
-                          current: bool) -> None:
+    def _sandbox_finished(self, session: AgentSession, actor: str, shown: Callable[[str, str | None], None],
+                          late: str, command: str, result: Any, seconds: float, current: bool) -> None:
         mask = self.masker.mask
         outcome = result.outcome
-        self.audit.record("hol_sandbox_run", terminal=session.terminal_id, session=session.root.name, actor="neo",
+        self.audit.record("hol_sandbox_run", terminal=session.terminal_id, session=session.root.name,
+                          actor=crew_slug(actor),  # neo, trinity, agent-smith
                           command=mask(command)[:sandbox_tool.COMMAND_AUDITED],
                           outcome=outcome.kind if outcome is not None else "none",
                           exit=outcome.exit_code if outcome is not None else None, seconds=round(seconds, 1),
                           cleanup=mask(result.cleanup)[:300], answered=current)
-        line = sandbox_tool.run_line(command, result, seconds, mask, terminal=True)
-        if current:  # a late result reaches the terminal and the audit log, never Neo's next turn
-            session.sandbox_lines.append(line)
-            session.sandbox_said.append(sandbox_tool.run_line(command, result, seconds, mask, terminal=False))
-        else:
-            session.sandbox_lines.append("After the turn ended: " + line)
-        if result.cleanup.startswith(("kept", "unknown")):  # until S6's button: the route that runs Check again
-            session.sandbox_lines.append(f"The sandbox tool is closed until cleanup is confirmed. Check again: "
-                                         f"POST /v1/hol/sandbox/{session.root.name}/check-again")
-        with self._lock:
-            ended = self.sessions.get(session.terminal_id) is not session
-        if ended and not vt.collect(self.vault, session.copy, session.work):
-            self._remove(session.root)  # Stop left the folder to this call; nothing in it awaits review
+        line = sandbox_tool.run_line(command, result, seconds, mask, terminal=True, actor=actor)
+        closed = (f"The sandbox tool is closed until cleanup is confirmed. Check again: "  # until S6's button
+                  f"POST /v1/hol/sandbox/{session.root.name}/check-again"
+                  if result.cleanup.startswith(("kept", "unknown")) else None)
+        if current:
+            shown(line, sandbox_tool.run_line(command, result, seconds, mask, terminal=False, actor=actor))
+            if closed:
+                shown(closed, None)
+        else:  # a late result reaches the terminal and the audit log, never a later run or turn
+            # extend, never `+=`: that would store back a list the turn has just taken and replaced
+            session.sandbox_lines.extend([f"After the {late} ended: {line}", *([closed] if closed else [])])
 
-    def _sandbox_refused(self, session: AgentSession, why: str) -> None:
-        session.sandbox_refusals += 1
-        if session.sandbox_refusals <= sandbox_tool.MAX_REFUSALS_SHOWN:
+    def _sandbox_idle(self, session: AgentSession) -> None:
+        """The last sandbox call of a stopped session has ended: Stop left the folder to its thread. Changes
+        awaiting the user's decision keep it; `_remove` keeps S2's journal, alone."""
+        if not vt.collect(self.vault, session.copy, session.work):
+            self._remove(session.root)
+
+    def _sandbox_refused(self, session: AgentSession, actor: str, slot: sandbox_tool.SandboxSlot,
+                         shown: Callable[[str, str | None], None], why: str) -> None:
+        slot.refusals += 1
+        if slot.refusals <= sandbox_tool.MAX_REFUSALS_SHOWN:
             self.audit.record("hol_sandbox_refused", terminal=session.terminal_id, session=session.root.name,
-                              actor="neo", reason=why[:200])
-            session.sandbox_lines.append(f"Refused: Neo → sandbox: {why}.")
+                              actor=crew_slug(actor), reason=why[:200])
+            shown(f"Refused: {actor} → sandbox: {why}.", None)
 
     # Recovery at server start and Check again: each a job on its own thread, so neither server start
     # nor a request ever waits for S2's namespace lock (Aura's S3 condition and finding 2).
@@ -2693,7 +2743,7 @@ class HolAgent:
                 self.computer_actions.cancel_all(terminal_id)
         if session is None:
             return
-        session.stop.set()
+        session.sandbox_gate.stop(session.stop)  # a sandbox call is admitted before this or refused after it (S4)
         self._end_plan(session, "the session ended")
         session.belief = "low"  # the level ends with the session
         self._keep_chat(session)
@@ -2702,7 +2752,8 @@ class HolAgent:
         shutil.rmtree(self._run_dir(session), ignore_errors=True)
         shutil.rmtree(session.work / ".claude" / "skills", ignore_errors=True)
         kept = bool(vt.collect(self.vault, session.copy, session.work))
-        if not kept and not session.sandbox_slot.in_flight:  # a call's thread still needs the folder
+        idle = session.sandbox_gate.close()  # False: a sandbox call's thread still needs the folder, and removes it
+        if not kept and idle:
             self._remove(session.root)
         self.log.record(session.root.name, session.created, "session_stopped", kept=kept)
         self.log.summarize(session.root.name, session.created)

@@ -1,7 +1,8 @@
-"""The sandbox tool for Neo (ticket S3 of docker-sandboxes-design.md, specified in docker-sandboxes-s3.md
-revision 2).
+"""The sandbox tool (tickets S3 and S4 of docker-sandboxes-design.md, specified in docker-sandboxes-s3.md
+revision 2 and docker-sandboxes-s4.md revision 2).
 
-Neo, on Claude Code, gets one tool, `run_in_sandbox(command)`. The server runs the command through S2's
+Neo in a build turn, Trinity in a reply to the user, and each reviewer in his run get one tool,
+`run_in_sandbox(command)`. The server runs the command through S2's
 `SandboxCalls.call` (microvm_call.py): a fresh microVM, a read-only copy of the session's workspace, no
 network, removed before the call returns. This module holds what that needs besides S2:
 
@@ -9,7 +10,8 @@ network, removed before the call returns. This module holds what that needs besi
 - `available_memory`: the admission estimate from `vm_stat` (Aura's answer 3);
 - `framed` and `run_line`: what Neo, the terminal and the transcript are told, masked before cut;
 - `CALL_BUDGET`: the longest call S2 can make, from S2's own limits (Aura's finding 1);
-- `SandboxBridge`: the mailbox, one reservation per session, and who owns a call at turn end.
+- `SandboxBridge`: one run's mailbox and reservation, and who owns a call when the run ends;
+- `SandboxGate`: all of a session's calls, against its Stop (S4).
 
 The tool is off unless the `sandbox_tool` setting is on (config.py). A sandbox run is never check
 evidence: tickets' checks, Verify and the Ship rechecks run only in Aura's check container.
@@ -201,9 +203,10 @@ def framed(result: mc.CallResult, seconds: float, mask: Callable[[str], str]) ->
 
 
 def run_line(command: str, result: mc.CallResult, seconds: float, mask: Callable[[str], str], *,
-             terminal: bool) -> str:
-    """One line per call: the terminal's (with S2's removal hint) or the transcript's (without)."""
-    return (f"Neo ran in the sandbox: {neo_consult.quoted(mask(command), COMMAND_SHOWN)}: "
+             terminal: bool, actor: str = "Neo") -> str:
+    """One line per call: the terminal's (with S2's removal hint) or the transcript's (without).
+    `actor` is the server's name for the caller, never the request's."""
+    return (f"{actor} ran in the sandbox: {neo_consult.quoted(mask(command), COMMAND_SHOWN)}: "
             f"{_defused(_head(result, seconds, mask, terminal))}")
 
 
@@ -212,21 +215,53 @@ def run_line(command: str, result: mc.CallResult, seconds: float, mask: Callable
 
 @dataclass
 class SandboxSlot:
-    """A session's reservation: one call in flight, and the calls of the current turn. Both are taken
+    """One run's reservation (Neo's turns share the session's; a Trinity reply and a reviewer's run
+    each get a fresh one): one call in flight, and the calls of the current turn. Both are taken
     under `lock` together, so of two requests that arrive at once exactly one is admitted."""
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     in_flight: bool = False
     calls: int = 0
     turn: int = 0  # which turn `calls` counts: a reservation is given back only to its own turn
+    refusals: int = 0  # this turn's refusals: only the first few are shown and audited
 
     def new_turn(self) -> None:
-        """The count starts again; a call still in flight from the last turn stays so."""
+        """The counts start again; a call still in flight from the last turn stays so."""
         with self.lock:
-            self.calls, self.turn = 0, self.turn + 1
+            self.calls, self.refusals, self.turn = 0, 0, self.turn + 1
 
 
-class _Either:
-    """A stop event for S2 that is set when either the session's Stop or the turn's end is."""
+@dataclass
+class SandboxGate:
+    """Every sandbox call of one session, whoever made it, against the session's Stop (S4, Aura's
+    condition). A call is admitted under `lock`, where the session's stop event is read and `calls`
+    is counted, and Stop sets that event under the same lock: a call is admitted or the session is
+    stopped, never both. Whoever brings `calls` to zero once the session has ended removes its folder:
+    Stop itself (`close`), or the last call's thread (`release`). Taken after a slot's lock."""
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    calls: int = 0  # admitted and not yet released
+    ended: bool = False  # Stop has decided the folder's fate
+
+    def stop(self, event: threading.Event) -> None:
+        """The session's Stop: from here on no call is admitted, and `calls` only falls."""
+        with self.lock:
+            event.set()
+
+    def close(self) -> bool:
+        """Stop's decision. True: no call is outstanding, so Stop deals with the folder itself."""
+        with self.lock:
+            self.ended = True
+            return self.calls == 0
+
+    def release(self) -> bool:
+        """One admitted call's end. True: it was the last after Stop, so its thread deals with the folder."""
+        with self.lock:
+            self.calls -= 1
+            return self.ended and self.calls == 0
+
+
+class Either:
+    """A stop event that is set when any of its events is: the session's Stop or a reply's, and for
+    S2 the end of the run too."""
 
     def __init__(self, *events: threading.Event):
         self.events = events
@@ -236,24 +271,30 @@ class _Either:
 
 
 class SandboxBridge(neo_consult.ConsultBridge):
-    """Serves one turn's sandbox mailbox (sandbox_mcp.py in Neo's container) with the consult bridge's
-    file handling: regular files only, no links followed, each request answered on its own thread.
+    """Serves one run's sandbox mailbox (sandbox_mcp.py in the caller's container: Neo's turn, a Trinity
+    reply or a reviewer's run) with the consult bridge's file handling: regular files only, no links
+    followed, each request answered on its own thread.
 
     Ownership (Aura's finding 3): the thread that runs a call owns it to the end of S2's cleanup. At
     turn end `stop()` sets every call's stop event and returns without waiting for the calls. Whether
     a result reached Neo is decided once, under `_turn`, which `stop()` also takes: the answer is
     written and reported (`finished` with current=True) before the turn ends, or the call is reported
-    as having ended after it (current=False) and writes no answer."""
+    as having ended after it (current=False) and writes no answer.
+
+    Every admitted call is counted in the session's `gate` and released exactly once, whatever path it
+    takes; `idle` is called when that release was the last after the session's Stop."""
 
     REQUEST_LIMIT, THREAD = MAX_REQUEST, "aura-sandbox-call"
 
-    def __init__(self, mailbox: Path, slot: SandboxSlot, *, session_stop: threading.Event,
+    def __init__(self, mailbox: Path, slot: SandboxSlot, *, session_stop: threading.Event | Either,
                  call: Callable[[str, Any], mc.CallResult], memory: Callable[[], int | None],
                  mask: Callable[[str], str], finished: Callable[[str, mc.CallResult, float, bool], None],
-                 refused: Callable[[str], None]):
+                 refused: Callable[[str], None], gate: SandboxGate | None = None,
+                 idle: Callable[[], None] = lambda: None):
         super().__init__(mailbox, consult=lambda question, findings: {}, on_refused=refused)
         self.slot, self.session_stop, self.call, self.memory = slot, session_stop, call, memory
-        self.mask, self.finished = mask, finished
+        self.mask, self.finished, self.idle = mask, finished, idle
+        self.gate = gate or SandboxGate()
         self._turn = threading.Lock()  # the end of the turn, against a call deciding it was answered
 
     def stop(self) -> None:
@@ -299,17 +340,30 @@ class SandboxBridge(neo_consult.ConsultBridge):
         return answer
 
     def handle(self, request: Any, request_id: str | None = None) -> dict[str, Any] | None:
-        """Neo's answer, written to the mailbox when `request_id` names it; None for a call whose turn
-        ended before it did."""
+        """The caller's answer, written to the mailbox when `request_id` names it; None for a call whose
+        run ended before it did."""
         command, why = envelope(request)
         if why:
             return self._refuse(why, request_id)
-        with self.slot.lock:  # the slot and the turn's count, taken together
-            why = refusal(stopped=self.session_stop.is_set(), in_flight=self.slot.in_flight, calls=self.slot.calls)
+        with self.slot.lock, self.gate.lock:  # the slot, the turn's count and the session's, taken together
+            # `ended` too: a turn that began before Stop clears the stop event when its engine starts.
+            why = refusal(stopped=self.gate.ended or self.session_stop.is_set(), in_flight=self.slot.in_flight,
+                          calls=self.slot.calls)
             if not why:
                 self.slot.in_flight, self.slot.calls, turn = True, self.slot.calls + 1, self.slot.turn
+                self.gate.calls += 1
         if why:
             return self._refuse(why, request_id)
+        try:
+            return self._admitted(command, turn, request_id)
+        finally:  # exactly once for an admitted call, whichever way it ended; its slot is free by now
+            if self.gate.release():
+                try:
+                    self.idle()
+                except Exception:
+                    log.exception("the stopped session's folder couldn't be dealt with")
+
+    def _admitted(self, command: str, turn: int, request_id: str | None) -> dict[str, Any] | None:
         if why := memory_refusal(self.memory):  # read outside the lock: vm_stat may take a while
             with self.slot.lock:  # a call refused for memory doesn't count against its turn
                 self.slot.in_flight = False
@@ -318,7 +372,7 @@ class SandboxBridge(neo_consult.ConsultBridge):
             return self._refuse(why, request_id)
         started = time.monotonic()
         try:
-            result = self.call(command, _Either(self.session_stop, self._stop))
+            result = self.call(command, Either(self.session_stop, self._stop))
         except Exception as error:
             log.exception("sandbox call failed")
             result = mc.CallResult(None, f"The sandbox call failed inside Aura's server ({type(error).__name__}).",
