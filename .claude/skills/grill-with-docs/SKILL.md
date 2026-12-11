@@ -5,7 +5,7 @@ description: Document-grounded intake interview before planning or coding an Aur
 
 # Grill with docs
 
-Claude Code version of Aura's `grill_with_docs` skill: loop stage 0, Intake (`docs/workflow-loop.md`). Don't edit code or hand off implementation during this skill. The output is an agreed specification.
+Claude Code version of Aura's `grill_with_docs` skill (v1.1.0): loop stage 0, Intake (`docs/workflow-loop.md`). Don't edit code or hand off implementation during this skill. The output is an agreed specification.
 
 ## 1. Read the durable context (silently)
 

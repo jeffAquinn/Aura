@@ -5,7 +5,7 @@ description: Review the terminology and concept boundaries of an Aura area (glos
 
 # Domain modeling
 
-Claude Code version of Aura's `domain_modeling` skill: loop stage 1, Explore (`docs/workflow-loop.md`). This is a read-only review. Propose glossary, doc, or ADR edits for the user to approve; don't write them automatically.
+Claude Code version of Aura's `domain_modeling` skill (v1.1.0): loop stage 1, Explore (`docs/workflow-loop.md`). This is a read-only review. Propose glossary, doc, or ADR edits for the user to approve; don't write them automatically.
 
 ## Steps
 

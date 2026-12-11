@@ -5,7 +5,7 @@ description: Review prose for concrete AI-writing patterns and optionally revise
 
 # Unslop
 
-Claude Code version of Aura's `unslop` skill, used at Learn (stage 8) and on any prose before it ships (`docs/workflow-loop.md`). Aura's rule IDs are kept so findings can be cross-referenced. (Aura's version adapts concepts from Cursor's public `unslop` skill.) Findings are suggestions, not errors.
+Claude Code version of Aura's `unslop` skill (v1.2.0), used at Learn (stage 8) and on any prose before it ships (`docs/workflow-loop.md`). Aura's rule IDs are kept so findings can be cross-referenced. (Aura's version adapts concepts from Cursor's public `unslop` skill.) Findings are suggestions, not errors.
 
 ## Patterns (with Aura's rule IDs)
 

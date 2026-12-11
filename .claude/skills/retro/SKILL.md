@@ -5,7 +5,7 @@ description: Bounded retrospective on a Claude Code session in the Aura repo: ra
 
 # Retro
 
-Claude Code version of Aura's `retro` skill: loop stage 8, Learn (`docs/workflow-loop.md`). It suggests candidates. It doesn't change instructions, memories, tests, or checks until the user approves.
+Claude Code version of Aura's `retro` skill (v1.2.0): loop stage 8, Learn (`docs/workflow-loop.md`). It suggests candidates. It doesn't change instructions, memories, tests, or checks until the user approves.
 
 ## 1. Collect evidence
 

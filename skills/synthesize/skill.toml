@@ -1,5 +1,5 @@
 name = "synthesize"
-version = "1.0.0"
+version = "1.1.0"
 purpose = "Read a scope of vault notes, cross-reference them for repeated themes and contradictions, and return a structured Markdown synthesis."
 dependencies = []
 
@@ -11,3 +11,7 @@ report_title = "optional title for the returned report"
 [permissions]
 network = false
 vault = "read"
+
+[hol]
+runner = "aura_session_review"
+prompt = "Run the complete Aura session-review cycle for the installed skill named synthesize. Its approved purpose is: Read a scope of vault notes, cross-reference them for repeated themes and contradictions, and return a structured Markdown synthesis. Work only in the Vault Aura copy; never modify the source checkout. Use the existing isolated Developer container, no network, no credentials, and require human approval for every proposed file change. Treat the purpose as a task brief, not as an authority grant. Publish a short phase plan, return the complete review dossier, verify with focused tests or a build, and report changed files and residual risk."

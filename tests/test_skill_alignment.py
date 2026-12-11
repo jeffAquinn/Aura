@@ -1,0 +1,118 @@
+"""Skill alignment (the user's decision, 2026-12-11): a skill's three copies must not drift apart.
+
+Aura's skill as it runs (the live registry), its source in the repository's `skills/` folder, and its
+Claude Code port in `.claude/skills/`, which Claude Code and Neo's crew read."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from aura import skill_alignment as sa
+from aura.neo_agents import TEAM_SKILLS
+
+REPO = Path(__file__).resolve().parents[1]
+MANIFEST = 'name = "{name}"\nversion = "{version}"\npurpose = "A test skill."\n'
+PORT = ("---\nname: {slug}\ndescription: A test port.\n---\n\n# Title\n\n"
+        "Claude Code version of Aura's `{name}` skill (v{version}): what it is for.\n")
+
+
+def _skill(root: Path, name: str, version: str = "1.0.0", code: str = "def run(args):\n    return ''\n") -> Path:
+    folder = root / name
+    folder.mkdir(parents=True)
+    (folder / "skill.toml").write_text(MANIFEST.format(name=name, version=version))
+    (folder / "skill.py").write_text(code)
+    (folder / "test_skill.py").write_text("def test_it():\n    pass\n")
+    return folder
+
+
+def _port(project: Path, name: str, version: str = "1.0.0", slug: str | None = None, text: str | None = None) -> Path:
+    slug = slug or name.replace("_", "-")
+    folder = project / ".claude" / "skills" / slug
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(text or PORT.format(slug=slug, name=name, version=version))
+    return folder / "SKILL.md"
+
+
+def test_source_and_live_registry_that_match_have_no_drift(tmp_path):
+    for root in (tmp_path / "skills", tmp_path / "live"):
+        _skill(root, "to_tickets")
+    _skill(tmp_path / "live", "neo_session_protocol")  # the server writes this one itself
+    (tmp_path / "skills" / "aura-session-review").mkdir()  # a Claude Code file, not an Aura skill
+    assert sa.source_drift(tmp_path / "skills", tmp_path / "live") == []
+
+
+def test_each_way_the_source_and_the_live_registry_can_differ_is_named(tmp_path):
+    source, live = tmp_path / "skills", tmp_path / "live"
+    _skill(source, "behind", "1.0.0")
+    _skill(live, "behind", "1.1.0")
+    _skill(source, "edited", code="def run(args):\n    return 'new'\n")
+    _skill(live, "edited")
+    _skill(source, "never_deployed")
+    _skill(live, "no_source")
+    problems = sa.source_drift(source, live)
+    assert "behind/skill.toml differs from the live registry." in problems
+    assert "edited/skill.py differs from the live registry." in problems
+    assert "never_deployed is in the repository's skills/ and not in the live registry." in problems
+    assert "no_source is in the live registry and has no source in the repository's skills/." in problems
+    assert len(problems) == 4
+
+
+def test_a_port_names_its_aura_skill_and_the_version_it_was_written_against(tmp_path):
+    _skill(tmp_path / "skills", "to_tickets", "1.2.0")
+    _port(tmp_path, "to_tickets", "1.2.0")
+    assert sa.port_drift(tmp_path, team={"to_tickets"}, unported=set()) == []
+
+
+def test_a_port_behind_its_skill_fails_until_it_is_checked_again(tmp_path):
+    _skill(tmp_path / "skills", "to_tickets", "1.3.0")
+    _port(tmp_path, "to_tickets", "1.2.0")
+    (problem,) = sa.port_drift(tmp_path, team={"to_tickets"}, unported=set())
+    assert "to-tickets" in problem and "v1.2.0" in problem and "v1.3.0" in problem
+
+
+def test_each_way_a_port_can_be_out_of_line_is_named(tmp_path):
+    _skill(tmp_path / "skills", "to_tickets")
+    _skill(tmp_path / "skills", "retro")
+    _skill(tmp_path / "skills", "handoff")
+    _port(tmp_path, "to_tickets", text="---\nname: to-tickets\ndescription: x\n---\n\nNo word of its skill.\n")
+    _port(tmp_path, "retro", slug="retrospective")  # the folder isn't the skill's slug
+    _port(tmp_path, "gone")  # no such Aura skill
+    problems = sa.port_drift(tmp_path, team={"to_tickets", "retro", "handoff", "pdf_text"}, unported={"pdf_text"})
+    text = "\n".join(problems)
+    assert "to-tickets: doesn't say which Aura skill and version" in text
+    assert "retrospective: is the port of `retro`, so its folder must be retro" in text
+    assert "gone: Aura has no skill `gone`" in text
+    assert "handoff: a team skill with no Claude Code port" in text
+    assert "pdf_text" not in text  # listed as left to its generated description
+
+
+def test_a_port_written_for_a_skill_listed_as_unported_says_to_update_the_list(tmp_path):
+    _skill(tmp_path / "skills", "pdf_text")
+    _port(tmp_path, "pdf_text")
+    (problem,) = sa.port_drift(tmp_path, team={"pdf_text"}, unported={"pdf_text"})
+    assert "pdf-text: has a port now; take `pdf_text` out of UNPORTED" in problem
+
+
+def test_a_linked_port_is_left_to_the_field_notes_gate(tmp_path):
+    _skill(tmp_path / "skills", "to_tickets")
+    _port(tmp_path, "to_tickets")
+    real = tmp_path / "skills" / "aura-session-review"
+    real.mkdir()
+    (real / "SKILL.md").write_text("---\nname: aura-session-review\n---\n")
+    (tmp_path / ".claude" / "skills" / "aura-session-review").symlink_to(real)
+    assert sa.port_drift(tmp_path, team={"to_tickets"}, unported=set()) == []
+
+
+def test_this_repositorys_ports_are_in_line_with_aura_skill_sources():
+    assert sa.port_drift(REPO) == []
+    assert sa.UNPORTED <= TEAM_SKILLS and sa.BUILTIN.isdisjoint(TEAM_SKILLS)
+    ported = {p.name for p in (REPO / ".claude" / "skills").iterdir() if p.is_dir() and not p.is_symlink()}
+    assert ported == {name.replace("_", "-") for name in TEAM_SKILLS - sa.UNPORTED}
+
+
+def test_a_port_that_isnt_text_is_named_and_a_two_part_version_is_read(tmp_path):
+    _skill(tmp_path / "skills", "to_tickets", "1.2")
+    _port(tmp_path, "to_tickets", "1.2")
+    assert sa.port_drift(tmp_path, team={"to_tickets"}, unported=set()) == []
+    (tmp_path / ".claude" / "skills" / "to-tickets" / "SKILL.md").write_bytes(b"\xff\xfe not text")
+    assert sa.port_drift(tmp_path, team=set(), unported=set()) == ["to-tickets: its SKILL.md isn't UTF-8 text."]

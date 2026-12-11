@@ -16,7 +16,7 @@ DIFF = """--- a/skills/to_tickets/skill.py
 @@ -8,2 +8,3 @@ import re
  MAX_TICKETS = 10
 +MARKER = re.compile(r"^(?:[-*]\\s*|\\d{1,3}[.)]\\s+)")
- # end of constants
+ 
 @@ -20 +21 @@ def items(plan):
 -    raw = old
 +    raw = [MARKER.sub("", p) for p in plan]

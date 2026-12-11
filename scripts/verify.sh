@@ -27,6 +27,12 @@ fi
 echo "== field notes (.claude/skills)"
 uv run python scripts/field-notes.py --check
 
+# Skill alignment (the user's decision, 2026-12-11): Aura's skill sources in skills/ are what the live
+# registry runs, and each Claude Code port names the version of Aura's skill it was checked against.
+# Read-only; the live registry is compared only where there is one.
+echo "== skill alignment (skills/, the live registry, .claude/skills)"
+uv run python scripts/check-skill-alignment.py
+
 echo "== pytest (non-live)"
 uv run pytest -q tests -m "not live" --basetemp "$base" -p no:cacheprovider
 

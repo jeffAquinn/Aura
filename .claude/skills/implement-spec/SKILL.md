@@ -5,7 +5,7 @@ description: Implement an approved Aura spec or ticket set in small vertical sli
 
 # Implement spec
 
-Claude Code version of Aura's `implement_spec` skill: loop stages 3 to 5, Check first, Implement and Verify, for each ticket (`docs/workflow-loop.md`). In Aura, this skill only drafts a hand-off for `ask_developer`. Here, Claude Code is the developer, so it implements, but only within the approved scope.
+Claude Code version of Aura's `implement_spec` skill (v1.1.0): loop stages 3 to 5, Check first, Implement and Verify, for each ticket (`docs/workflow-loop.md`). In Aura, this skill only drafts a hand-off for `ask_developer`. Here, Claude Code is the developer, so it implements, but only within the approved scope.
 
 ## Before editing
 
