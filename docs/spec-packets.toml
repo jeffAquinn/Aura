@@ -91,6 +91,12 @@ start = "# ── Aura's post-build review, round 1 (2026-12-10)"
 lines = 312
 about = "One or more tests per finding; each failed before its fix (the run is in the round 2 packet)."
 
+[[docker-sandboxes-s2-tests.cite]]
+path = "tests/test_microvm_call.py"
+start = "def test_a_signed_out_home_is_told_the_step_that_is_missing(env):"
+lines = 40
+about = "Added at the live gate (51608b4): a signed-out home is told the step that is missing, pasted commands are quoted and written from $HOME, and the removal hint survives a space in the path."
+
 [docker-sandboxes-s3]
 title = "Docker Sandboxes S3: the code the sandbox tool copies and joins"
 spec = "docker-sandboxes-s3.md"
