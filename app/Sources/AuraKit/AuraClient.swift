@@ -626,12 +626,24 @@ public final class AuraClient: AuraTransport {
         try Self.decoder.decode(HOLHistory.self, from: await send(request("/v1/hol/history")))
     }
 
-    /// Answered at once by the server. `timeout` is URLSession's limit on the wait for bytes, which for
-    /// an answer this small is the whole request (S6, the wait's step 1).
+    /// Answered at once by the server. `timeout` is the whole request's limit on the wall clock:
+    /// URLSession's own timeout only counts the wait between bytes, and each byte that arrives starts
+    /// it again (Aura's post-build review of S6). At the limit the request is cancelled and this throws.
     public func holSandbox(timeout: TimeInterval) async throws -> HOLSandboxState {
         var r = request("/v1/hol/sandbox")
         r.timeoutInterval = timeout
-        return try Self.decoder.decode(HOLSandboxState.self, from: await send(r))
+        let request = r
+        let data = try await withThrowingTaskGroup(of: Data.self) { group in
+            group.addTask { try await self.send(request) }
+            group.addTask {
+                try await Task.sleep(for: .seconds(timeout))
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }  // the loser: the request at the limit, or the timer
+            guard let first = try await group.next() else { throw URLError(.timedOut) }
+            return first
+        }
+        return try Self.decoder.decode(HOLSandboxState.self, from: data)
     }
 
     public func checkHOLSandboxAgain(_ session: String) async throws -> String {

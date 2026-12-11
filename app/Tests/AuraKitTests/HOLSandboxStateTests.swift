@@ -10,15 +10,36 @@ private final class SandboxHTTP: URLProtocol, @unchecked Sendable {
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    /// Seconds between the response's first bytes and its end: nil answers at once. While it trickles,
+    /// URLSession's inactivity timeout never fires.
+    nonisolated(unsafe) static var trickle: TimeInterval?
+    private var stopped = false
+
     override func startLoading() {
         Self.seen.append(request)
+        if let trickle = Self.trickle {
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                           headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            let end = Date().addingTimeInterval(trickle)
+            Thread.detachNewThread { [self] in
+                while Date() < end, !stopped {  // a byte every 20 ms: the wait between bytes stays short
+                    client?.urlProtocol(self, didLoad: Data(" ".utf8))
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                guard !stopped else { return }
+                client?.urlProtocol(self, didLoad: Data(Self.answer.body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            return
+        }
         let response = HTTPURLResponse(url: request.url!, statusCode: Self.answer.status, httpVersion: nil,
                                        headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(Self.answer.body.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() {}
+    override func stopLoading() { stopped = true }
 
     static func client() -> AuraClient {
         let configuration = URLSessionConfiguration.ephemeral
@@ -84,6 +105,26 @@ private final class SandboxHTTP: URLProtocol, @unchecked Sendable {
         #expect(job == "0123456789ab")
         #expect(SandboxHTTP.seen.last?.url?.path == "/v1/hol/sandbox/h-0000000c/check-again")
         #expect(SandboxHTTP.seen.last?.httpMethod == "POST")
+    }
+
+    /// Aura's post-build review: a request's `timeoutInterval` counts the wait between bytes, so an
+    /// answer that keeps trickling never reaches it. The read's limit is on the wall clock.
+    @Test func aReadThatKeepsTricklingIsStillEndedAtItsLimit() async {
+        SandboxHTTP.answer = (200, #"{"installed": true, "tool": true, "keychain_link": true, "journals": [], "jobs": []}"#)
+        SandboxHTTP.trickle = 3
+        defer { SandboxHTTP.trickle = nil }
+        let started = Date()
+        do {
+            _ = try await SandboxHTTP.client().holSandbox(timeout: 0.3)
+            Issue.record("the read must end at its limit")
+        } catch {
+            #expect((error as? URLError)?.code == .timedOut)
+        }
+        let took = Date().timeIntervalSince(started)
+        #expect(took >= 0.3 && took < 1.5)  // not the 3 seconds the answer took
+        SandboxHTTP.trickle = 0.1  // an answer inside the limit still arrives whole
+        let state = try? await SandboxHTTP.client().holSandbox(timeout: 2)
+        #expect(state?.tool == true)
     }
 
     @Test func aRefusedCheckAgainIsAnErrorWithTheServersText() async {

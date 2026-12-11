@@ -1066,8 +1066,8 @@ def test_review_a_call_that_ends_after_its_turn_never_reaches_neos_transcript(se
     agent, _, session, world, _ = _neo(settings, during=during)
     started = _blocking_run(world)
     agent.send("terminal", "Make it pass.")
-    assert _wait_for(lambda: _rows(settings, "hol_sandbox_run"))
-    assert any(line.startswith("After the turn ended:") for line in session.sandbox_lines)
+    assert _wait_for(lambda: _rows(settings, "hol_sandbox_run"))  # the row is written just before the line
+    assert _wait_for(lambda: any(line.startswith("After the turn ended:") for line in session.sandbox_lines))
     assert session.sandbox_said == []
     agent.stop("terminal")
 
