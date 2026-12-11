@@ -197,7 +197,7 @@ about = "The fixture the round-3 and round-4 tests hold the namespace lock with:
 
 [docker-sandboxes-s4]
 title = "Docker Sandboxes S4 as built: the wiring for Neo on Codex, Trinity and the reviewers"
-spec = "docker-sandboxes-s4-built-review-round2.md"
+spec = "docker-sandboxes-s4.md"
 note = "What S4 changed outside `sandbox_tool.py`, which is whole in `docker-sandboxes-s3-built-code.md` (`SandboxGate`, `Either`, the single release in `handle`). The wrapper's Codex branch (`_codex_env`, `_MailboxTool.codex`, `WithSandboxTool`) is in `docker-sandboxes-s3-code.md`. The tests are in `docker-sandboxes-s4-tests-1-code.md` and `docker-sandboxes-s4-tests-2-code.md`."
 
 [[docker-sandboxes-s4.cite]]
@@ -238,7 +238,7 @@ about = "Trinity: the tool in a reply to the user only (`asked_by != AUTO`), her
 
 [docker-sandboxes-s4-tests-1]
 title = "Docker Sandboxes S4 as built: the tests for Codex and Trinity"
-spec = "docker-sandboxes-s4-built-review-round2.md"
+spec = "docker-sandboxes-s4.md"
 note = "From `tests/test_sandbox_tool.py`: S4's helpers, S4a (the actor and Codex) and S4b (Trinity). `_neo`, `_ask` and S2's fakes are in `docker-sandboxes-s3-tests-code.md` and `docker-sandboxes-s2-fakes-code.md`. S4c, S4d and the code-review tests are in `docker-sandboxes-s4-tests-2-code.md`."
 
 [[docker-sandboxes-s4-tests-1.cite]]
@@ -255,7 +255,7 @@ about = "The Trinity harness, S4a (cases 1 to 4) and S4b (cases 5 to 10)."
 
 [docker-sandboxes-s4-tests-2]
 title = "Docker Sandboxes S4 as built: the tests for the reviewers, Stop and the code review"
-spec = "docker-sandboxes-s4-built-review-round2.md"
+spec = "docker-sandboxes-s4.md"
 note = "From `tests/test_sandbox_tool.py`: S4c (the reviewers), S4d (Stop, admission and the session's folder), the four tests the code review added, and the regression for Aura's post-build blocker."
 
 [[docker-sandboxes-s4-tests-2.cite]]
