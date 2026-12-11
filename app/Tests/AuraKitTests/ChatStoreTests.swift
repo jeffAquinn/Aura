@@ -357,6 +357,8 @@ struct ChatStoreTests {
         #expect(s.send("Fix the login test"))
         await s.turnTask?.value
         #expect(s.pendingBlueprint?.blueprint == proposal && launched.isEmpty && fake.sent.isEmpty)
+        #expect(s.pendingBlueprint?.sandboxTool == false)  // S6: the tool is off unless the app says otherwise
+        s.onSandboxTool = { true }
         // The wait is said in the transcript, not only shown on the card (the user, 2026-12-09).
         #expect(s.items.last?.speaker == "notice" && s.items.last?.text == ChatStore.blueprintWaitingNotice(kind: "Fix"))
         #expect(ChatStore.blueprintWaitingNotice(kind: "Fix").contains("Nothing has started"))
@@ -364,6 +366,7 @@ struct ChatStoreTests {
         #expect(opened == [proposal] && s.pendingBlueprint == nil && launched.isEmpty)
         #expect(s.send("Fix the login test"))
         await s.turnTask?.value
+        #expect(s.pendingBlueprint?.sandboxTool == true)  // read again for each card
         s.dismissPendingBlueprint()
         #expect(s.pendingBlueprint == nil && launched.isEmpty)
         #expect(s.send("Fix the login test"))
@@ -373,6 +376,25 @@ struct ChatStoreTests {
         #expect(fake.planRequests.isEmpty)  // launched from this card: the user's message goes, not a second request
         #expect(launched.count == 1 && launched.first??.kind == "Fix")
         #expect(fake.sent == ["Fix the login test"] && s.items.last?.text == "Trinity here.")
+    }
+
+    /// Code review of S6: the card's sandbox read is awaited before the card is made. A Stop pressed
+    /// during that read still drops the proposal, as it does while Aura is proposing.
+    @Test func aStopDuringTheCardsSandboxReadDropsTheProposal() async {
+        let s = store(FakeTransport(chat: []))
+        s.onProposeBlueprint = { _ in
+            NeoBlueprint(kind: "Fix", goal: "Fix the login test", tasks: ["Reproduce"], skills: [], proposedBy: "model")
+        }
+        let gate = SandboxGate()
+        s.onSandboxTool = { await gate.pass(); return true }
+        s.developer = "codex"
+        #expect(s.send("Fix the login test"))
+        for _ in 0..<50 { await Task.yield() }  // the proposal is back; the read is in flight
+        #expect(s.pendingBlueprint == nil)
+        s.stop()
+        gate.release()
+        await s.turnTask?.value
+        #expect(s.pendingBlueprint == nil && s.items.allSatisfy { $0.speaker != "notice" })
     }
 
     /// P3/P4: the plan card shows the server's plan while a session runs, and only it approves one.

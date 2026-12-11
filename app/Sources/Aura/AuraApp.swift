@@ -39,6 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.store.setHOLSessionActive(active, plan: active && hol?.blueprintConfirmed == true)
         }
         hol.adviserModel = { [weak self] in self?.store.chatModel }
+        store.onSandboxTool = { [weak hol] in  // S6: the blueprint card's sentence, from a fresh read
+            await hol?.refreshSandbox()
+            return hol?.sandbox?.tool == true
+        }
         hol.plannerEngine = { [weak self] in
             guard let store = self?.store else { return nil }
             return store.developer ?? ChatStore.trinityEngine(among: store.developerInfo?.engines)

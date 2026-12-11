@@ -11,19 +11,30 @@ public enum NeoSessionLaunchPrompt {
     public static let message = "Docker is required to start Create. It provides the Vault-only execution boundary, disabled network, and isolated Developer path."
     /// The Launch card's message with the R2 disclosure of what leaves this Mac.
     /// `belief`: the level chosen in Choice 5, named here so the card never contradicts it.
+    /// `sandbox`: the sandbox tool is on (GET /v1/hol/sandbox `tool`), so its sentence is shown (S6).
     public static func message(vault: HOLVaultSnapshot?, belief: String = "low", planner: String? = nil,
-                               adviser: ModelChoice? = nil, engine: Bool = false) -> String {
+                               adviser: ModelChoice? = nil, engine: Bool = false, sandbox: Bool = false) -> String {
         let size = vault.map { "\($0.files) files, \(ByteCountFormatter.string(fromByteCount: Int64($0.bytes), countStyle: .file))" }
         let who = belief == "low" ? "after you allow each one"
             : "after you allow each one, or Create allows it within the \(NeoBelief.label(belief)) belief level you chose"
         return message + " Create works on a copy of your Aura_Vault" + (size.map { " (\($0))" } ?? "")
             + ", without Aura's own folders or the live skill registry. Claude Code or Codex may send what it reads"
             + " to Anthropic or OpenAI."
+            + (sandbox ? " " + sandboxSentence : "")
             + (planner.map { " " + planDisclosure($0) } ?? "")
             + (engine ? " " + adviserDisclosure(adviser) : "")
             + (belief == "the_one" ? " " + theOneDisclosure : "")
             + " Changes reach the Vault only \(who), and changes nobody"
             + " has decided are kept after the session ends."
+    }
+    /// S6: where a command sent to the sandbox runs. One text for the Launch card and the blueprint card,
+    /// shown only while the sandbox tool is on.
+    public static let sandboxSentence = "Commands the agents send to the sandbox run in a Docker microVM on this Mac,"
+        + " with no network and a read-only copy of the session's files."
+    /// The blueprint card's last line in ChatView.
+    public static func blueprintStart(sandbox: Bool) -> String {
+        "Neo starts on Claude Code at Low belief, in a no-network Docker container on a copy of your Vault. "
+            + (sandbox ? sandboxSentence + " " : "") + "Does this capture your intent?"
     }
     /// R2: when Create starts, the server asks Trinity for the plan by itself (create-full-cycle-design.md,
     /// P2). `planner` is Trinity's engine: the one chosen in ChatView's "Send to", or Codex when it is ready.

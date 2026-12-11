@@ -162,6 +162,10 @@ public protocol AuraTransport: ComputerChannel {
     func holPlan(_ id: String) async throws -> HOLPlanAnswer
     func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult
     func holHistory() async throws -> HOLHistory
+    /// S6: the sandbox's state, and Check again for one session's journal (returns the job's id, to poll).
+    /// `timeout`: the most this read may take, in seconds (10 at most while a wait is on).
+    func holSandbox(timeout: TimeInterval) async throws -> HOLSandboxState
+    func checkHOLSandboxAgain(_ session: String) async throws -> String
     func setHOLRemote(_ url: String) async throws -> HOLHistory
     /// Dozer's pre-push checks (W8b): what the user sees before pressing Push.
     func holHistoryCheck() async throws -> HOLPushCheck
@@ -312,6 +316,9 @@ extension AuraTransport {
     public func holPlan(_ id: String) async throws -> HOLPlanAnswer { HOLPlanAnswer(plan: nil) }
     public func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func holHistory() async throws -> HOLHistory { throw AuraClientError.badResponse }
+    public func holSandbox(timeout: TimeInterval) async throws -> HOLSandboxState { throw AuraClientError.badResponse }
+    public func holSandbox() async throws -> HOLSandboxState { try await holSandbox(timeout: HOLSandboxCheck.readSeconds) }
+    public func checkHOLSandboxAgain(_ session: String) async throws -> String { throw AuraClientError.badResponse }
     public func setHOLRemote(_ url: String) async throws -> HOLHistory { throw AuraClientError.badResponse }
     public func holHistoryCheck() async throws -> HOLPushCheck { throw AuraClientError.badResponse }
     public func pushHOLHistory(confirm: [String]) async throws -> HOLHistory { throw AuraClientError.badResponse }
@@ -617,6 +624,21 @@ public final class AuraClient: AuraTransport {
 
     public func holHistory() async throws -> HOLHistory {
         try Self.decoder.decode(HOLHistory.self, from: await send(request("/v1/hol/history")))
+    }
+
+    /// Answered at once by the server. `timeout` is URLSession's limit on the wait for bytes, which for
+    /// an answer this small is the whole request (S6, the wait's step 1).
+    public func holSandbox(timeout: TimeInterval) async throws -> HOLSandboxState {
+        var r = request("/v1/hol/sandbox")
+        r.timeoutInterval = timeout
+        return try Self.decoder.decode(HOLSandboxState.self, from: await send(r))
+    }
+
+    public func checkHOLSandboxAgain(_ session: String) async throws -> String {
+        struct Started: Decodable { let job: String }
+        var r = request("/v1/hol/sandbox/\(session)/check-again", body: [String: String]())
+        r.timeoutInterval = 10  // 202 at once: the job runs on the server's own thread
+        return try Self.decoder.decode(Started.self, from: await send(r)).job
     }
 
     public func setHOLRemote(_ url: String) async throws -> HOLHistory {

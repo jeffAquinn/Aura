@@ -722,7 +722,7 @@ def test_s3c_a_kept_journal_closes_the_tool_and_the_line_names_check_again(setti
     assert "kept: the removal couldn't be confirmed" in first["text"]
     assert second["ok"] is False and "The sandbox tool is closed" in second["text"]
     text = "\n".join(result["output"])
-    assert f"/v1/hol/sandbox/{session.root.name}/check-again" in text
+    assert "Press Check again in the HOL Terminal." in text
     assert "sbx rm --force" in text  # the terminal has S2's hint; Neo's copy doesn't
     assert "sbx rm --force" not in first["text"] and "the command is in the HOL Terminal" in first["text"]
     said = [text for who, text in session.transcript if "Neo ran in the sandbox" in text]
@@ -953,7 +953,7 @@ def test_s3d_without_sbx_both_routes_say_it_isnt_installed(settings, monkeypatch
     aura, _ = make_aura(settings)
     client = TestClient(create_app(aura, token, None), base_url="http://127.0.0.1")
     got = client.get("/v1/hol/sandbox", headers=auth)
-    assert got.status_code == 200 and got.json() == {"installed": False, "journals": [], "jobs": [],
+    assert got.status_code == 200 and got.json() == {"installed": False, "tool": False, "keychain_link": False, "journals": [], "jobs": [],
                                                       "error": "Docker Sandboxes isn't installed"}
     posted = client.post("/v1/hol/sandbox/h-0000000a/check-again", headers=auth, json={})
     assert posted.status_code == 409 and posted.json()["error"] == "Docker Sandboxes isn't installed"
@@ -1102,7 +1102,7 @@ def test_review_a_session_stopped_during_a_call_is_removed_when_the_call_ends(se
 def test_review_a_fault_inside_the_call_shows_check_again_and_is_logged(settings, caplog):
     import logging
 
-    agent, _, session, _, answers = _neo(settings, asks=[RUN])
+    agent, _, _, _, answers = _neo(settings, asks=[RUN])
 
     def broken(*args):
         raise RuntimeError("lock file")
@@ -1111,7 +1111,7 @@ def test_review_a_fault_inside_the_call_shows_check_again_and_is_logged(settings
     with caplog.at_level(logging.ERROR, logger="aura.sandbox_tool"):
         result = agent.send("terminal", "Make it pass.")
     assert answers[0]["ok"] is False
-    assert f"/v1/hol/sandbox/{session.root.name}/check-again" in "\n".join(result["output"])
+    assert "Press Check again in the HOL Terminal." in "\n".join(result["output"])
     assert any("sandbox call failed" in record.getMessage() for record in caplog.records)
     agent.stop("terminal")
 
@@ -1586,7 +1586,7 @@ def test_s4b_trinity_line_is_a_status_and_a_terminal_line_and_the_audit_names_he
     assert "sbx rm --force" not in hers[0] and "sbx rm --force" not in answers[0]["text"]
     terminal = [line for line in session.sandbox_lines if line.startswith("Trinity ran in the sandbox")]
     assert len(terminal) == 1 and "sbx rm --force" in terminal[0]
-    assert any("check-again" in line for line in session.sandbox_lines)
+    assert any("Check again" in line for line in session.sandbox_lines)
     assert any(isinstance(e, Status) and "Refused: Trinity → sandbox: a missing field: command" in e.text for e in events)
     (row,) = _rows(settings, "hol_sandbox_run")
     assert row["actor"] == "trinity"
@@ -1786,7 +1786,7 @@ def test_s4c_a_journal_kept_in_one_reviewer_run_closes_the_tool_and_the_review_g
     assert "kept: the removal couldn't be confirmed" in smith["text"]
     assert jones["ok"] is False and "The sandbox tool is closed" in jones["text"]
     text = "\n".join(result["output"])
-    assert f"/v1/hol/sandbox/{session.root.name}/check-again" in text and "sbx rm --force" in text
+    assert "Press Check again in the HOL Terminal." in text and "sbx rm --force" in text
     assert not any("sbx rm --force" in said for _, said in session.transcript)
     ticket = next(iter(session.ledger.tickets.values()))
     assert {name: v.status for name, v in session.ledger.verdicts(ticket).items()} == {
@@ -1978,7 +1978,7 @@ def test_s4_review_a_failed_turn_keeps_the_terminals_sandbox_lines_for_the_next_
         agent.send("terminal", "Make it pass.")
     kept = session.sandbox_lines
     assert any(line.startswith("Neo ran in the sandbox") and "sbx rm --force" in line for line in kept)
-    assert any("check-again" in line for line in kept) and session.sandbox_said == []
+    assert any("Check again" in line for line in kept) and session.sandbox_said == []
 
 
 def test_s4_review_a_late_line_never_brings_back_lines_a_turn_took_for_trinity_or_neo(settings):
@@ -2087,3 +2087,153 @@ def test_s4_hold_stop_between_a_turns_check_and_its_clear_is_not_lost_for_neo_on
     assert all(answer is None or (answer["ok"] is False and "stopped" in (answer.get("error") or answer.get("text")))
                for answer in answers)
     assert session.sandbox_gate.ended and session.sandbox_gate.calls == 0
+
+
+# ── S6a: what GET says for the app, and the kept-journal line (docker-sandboxes-s6.md revision 3) ──
+
+S6_TERMINAL = "The sandbox tool is closed until cleanup is confirmed. Press Check again in the HOL Terminal."
+S6_SAID = ("The sandbox tool is closed until cleanup is confirmed with Check again in the HOL Terminal, "
+           "which only the user can press.")
+
+
+def _no_route(*texts):
+    return not any("/v1/hol" in text or "POST" in text for text in texts)
+
+
+def test_s6a_get_says_whether_the_tool_is_on(settings):
+    import dataclasses
+
+    agent, developer, *_ = _neo(settings, switch=False)
+    state = agent.sandbox_state()
+    assert state["installed"] is True and state["tool"] is False
+    assert {"journals", "jobs", "keychain_link"} <= state.keys()  # case 4: the S3 fields stay
+    developer.settings = dataclasses.replace(developer.settings, sandbox_tool=True)
+    assert agent.sandbox_state()["tool"] is True  # read for each answer
+    agent.sandbox = None  # `sbx` wasn't found
+    state = agent.sandbox_state()
+    assert (state["installed"], state["tool"], state["keychain_link"]) == (False, False, False)
+    assert state["journals"] == [] and state["jobs"] == []
+    agent.stop("terminal")
+
+
+def test_s6a_get_reads_the_keychain_link_each_time(settings):
+    import plistlib
+
+    agent, *_ = _neo(settings)
+    link = agent.sandbox.home / mc.KEYCHAIN_LINK
+    assert agent.sandbox_state()["keychain_link"] is False  # no file
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.write_bytes(plistlib.dumps({"DefaultKeychain": "/k"}))
+    assert agent.sandbox_state()["keychain_link"] is False  # half a link
+    link.write_bytes(plistlib.dumps({"DefaultKeychain": "/k", "DLDBSearchList": ["/k"]}))
+    assert agent.sandbox_state()["keychain_link"] is True  # no restart between
+    assert agent.sandbox.linked() is True
+    agent.stop("terminal")
+
+
+def test_s6a_a_journal_kept_in_neos_turn_names_the_button_and_his_transcript_gets_the_other_text(settings):
+    agent, _, session, world, _ = _neo(settings, asks=[RUN])
+    world.hooks["rm"] = lambda args, stdin, stop: mc.Ran(1, "", "busy")
+    output = agent.send("terminal", "Make it pass.")["output"]
+    ran = next(i for i, line in enumerate(output) if line.startswith("Neo ran in the sandbox"))
+    assert output[ran + 1] == S6_TERMINAL and "sbx rm --force" in output[ran]
+    said = [text for who, text in session.transcript if who == "Aura"]
+    at = next(i for i, text in enumerate(said) if text.startswith("Neo ran in the sandbox"))
+    assert said[at + 1] == S6_SAID and "sbx rm --force" not in said[at]
+    assert S6_TERMINAL not in said and S6_SAID not in output and _no_route(*output, *said)
+    agent.stop("terminal")
+
+
+def test_s6a_a_journal_kept_in_a_trinity_reply_goes_to_the_terminal_and_the_chatview(settings):
+    from aura.brain import Status
+
+    agent, session, world, ask, _, _, _ = _trinity(settings, asks=[RUN])
+    world.hooks["rm"] = lambda args, stdin, stop: mc.Ran(1, "", "busy")
+    statuses = [e.text for e in ask() if isinstance(e, Status)]
+    assert session.sandbox_lines[-1] == S6_TERMINAL and "sbx rm --force" in session.sandbox_lines[-2]
+    assert f"[Trinity] {S6_SAID}" in statuses and not any(S6_TERMINAL in text for text in statuses)
+    assert not any("sbx rm --force" in text for text in statuses) and _no_route(*session.sandbox_lines, *statuses)
+    agent.stop("terminal")
+
+
+def test_s6a_a_journal_kept_in_a_reviewers_run_goes_to_the_review_lines_and_the_transcript(settings):
+    def review(n, run_dir):
+        if n == 0:
+            _ask(run_dir, RUN)
+        return PASS
+
+    agent, _, session, world, _ = _neo(settings, review=review)
+    world.hooks["rm"] = lambda args, stdin, stop: mc.Ran(1, "", "busy")
+    output = agent.send("terminal", "Make it pass.")["output"]
+    assert S6_TERMINAL in "\n".join(output) and S6_SAID not in "\n".join(output)
+    entries = [text for who, text in session.transcript if who == "Aura"]
+    assert any(S6_SAID in text for text in entries) and not any(S6_TERMINAL in text for text in entries)
+    assert not any("sbx rm --force" in text for text in entries) and _no_route(*output, *entries)
+    agent.stop("terminal")
+
+
+def test_s6a_a_journal_kept_by_a_late_result_reaches_the_terminal_only(settings):
+    import threading
+
+    def during(run_dir):
+        threading.Thread(target=lambda: _ask(run_dir, "sleep 600", wait=1.0), daemon=True).start()
+        started.wait(5)
+
+    agent, _, session, world, _ = _neo(settings, during=during)
+    world.hooks["rm"] = lambda args, stdin, stop: mc.Ran(1, "", "busy")
+    started = _blocking_run(world)
+    agent.send("terminal", "Make it pass.")
+    assert _wait_for(lambda: S6_TERMINAL in session.sandbox_lines)
+    late = session.sandbox_lines.index(S6_TERMINAL)
+    assert session.sandbox_lines[late - 1].startswith("After the turn ended: Neo ran in the sandbox")
+    assert session.sandbox_said == [] and not any(S6_SAID in text for _, text in session.transcript)
+    assert _no_route(*session.sandbox_lines)
+    agent.stop("terminal")
+
+
+def test_s6a_check_again_is_the_users_and_refused_to_neo_at_any_level():
+    """The transcript's line says only the user can press Check again. The server holds to it: a request
+    Neo makes through the Aura app (The ONE) is refused before the route, and reading the state is not."""
+    from aura.neo_belief import neo_refusal
+
+    assert neo_refusal("POST", "/v1/hol/sandbox/h-0000000c/check-again")
+    assert neo_refusal("POST", "/v1/hol/sandbox/h-0000000c/check-again/")
+    assert neo_refusal("GET", "/v1/hol/sandbox") is None
+
+
+# ── code review (high) of S6 ─────────────────────────────────────────────────────────────────────
+
+
+def test_s6_review_a_keychain_plist_cut_short_reads_as_no_link_and_get_still_answers(settings):
+    """A cut-short XML plist raises ExpatError, which is no OSError or ValueError: GET answered 500."""
+    agent, *_ = _neo(settings)
+    link = agent.sandbox.home / mc.KEYCHAIN_LINK
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.write_bytes(b'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>DefaultKeychain')
+    assert agent.sandbox.linked() is False
+    state = agent.sandbox_state()
+    assert state["installed"] is True and state["keychain_link"] is False
+    agent.stop("terminal")
+
+
+def test_s6_review_the_journal_of_a_call_still_running_is_marked_active_and_a_kept_one_is_not(settings):
+    """A call writes its journal before it runs: GET listed it, and the app offered Check again for a
+    sandbox that was only busy. `active` says a call of this server still owns the journal."""
+    import threading
+
+    seen: list = []
+
+    def during(run_dir):
+        threading.Thread(target=lambda: _ask(run_dir, "sleep 600", wait=1.0), daemon=True).start()
+        started.wait(5)
+        seen.extend(agent.sandbox_state()["journals"])  # read while the command runs
+
+    agent, _, session, world, _ = _neo(settings, during=during)
+    world.hooks["rm"] = lambda args, stdin, stop: mc.Ran(1, "", "busy")  # the call then ends with its journal kept
+    started = _blocking_run(world)
+    agent.send("terminal", "Make it pass.")
+    (running,) = seen
+    assert running["session"] == session.root.name and running["active"] is True
+    assert _wait_for(lambda: S6_TERMINAL in session.sandbox_lines)  # the call ended; cleanup kept the journal
+    assert _wait_for(lambda: [row["active"] for row in agent.sandbox_state()["journals"]] == [False])
+    agent.stop("terminal")

@@ -133,6 +133,12 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
     var historyState = HOLHistory(initialized: true, commits: [.init(sha: "abc1234", subject: "neo: say hello", date: "")],
                                   count: 2, remote: nil, unpushed: 2)
     func holHistory() async throws -> HOLHistory { historyState }
+    // S6 (HOLSandboxStateTests): nil fails the read.
+    var sandboxState: HOLSandboxState?
+    func holSandbox(timeout: TimeInterval) async throws -> HOLSandboxState {
+        guard let sandboxState else { throw URLError(.cannotConnectToHost) }
+        return sandboxState
+    }
     func setHOLRemote(_ url: String) async throws -> HOLHistory {
         remotes.append(url)
         historyState = HOLHistory(initialized: true, commits: historyState.commits, count: 2, remote: url, unpushed: 2)

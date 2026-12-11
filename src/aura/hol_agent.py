@@ -188,6 +188,11 @@ HANDOFF_BLOCK = re.compile(re.escape(NEO_HANDOFF_START) + r".*?(?:" + re.escape(
 log = logging.getLogger(__name__)
 SESSIONS_FOLDER = "hol-sessions"  # under Aura's data folder; one folder per Neo session
 SANDBOX_JOB_KEEP = 3600.0  # seconds a finished job stays in GET once a later one replaced it (Aura, round 2)
+# A kept journal closes the tool. The terminal's line is for the user, beside the button; the other is
+# for a transcript or the ChatView, where an agent may read it and none may press (S6, revision 3).
+SANDBOX_CLOSED = "The sandbox tool is closed until cleanup is confirmed. Press Check again in the HOL Terminal."
+SANDBOX_CLOSED_SAID = ("The sandbox tool is closed until cleanup is confirmed with Check again in the HOL Terminal, "
+                       "which only the user can press.")
 
 
 def _sandbox_clock() -> float:
@@ -369,6 +374,10 @@ class HolAgent:
         self._asking = threading.local()  # the session whose call is waiting for S2, for its lock-wait line
         self._sandbox_jobs: dict[str, dict[str, Any]] = {}  # recovery and Check again jobs, by job id
         self._sandbox_latest: dict[str, str] = {}  # each session's latest job id
+        # Sessions with a sandbox call of this server in flight: such a call's journal is its own working
+        # record, not one that was kept (S6's notice must not offer Check again for it).
+        self._sandbox_active: dict[str, int] = {}
+        self._sandbox_active_lock = threading.Lock()
 
     def engines(self) -> list[dict]:
         # ``problem`` already includes Docker readiness and account sign-in state.  It is public
@@ -2165,10 +2174,18 @@ class HolAgent:
 
         def call(command: str, stop: Any) -> Any:
             self._asking.session = session
+            name = session.root.name
+            with self._sandbox_active_lock:
+                self._sandbox_active[name] = self._sandbox_active.get(name, 0) + 1
             try:  # the workspace is always the session's own: nothing from the request but the command
-                return self.sandbox.call(session.root.name, session.work, command, stop)
-            finally:
+                return self.sandbox.call(name, session.work, command, stop)
+            finally:  # S2 returns only when cleanup has ended: a journal still there was kept
                 self._asking.session = None
+                with self._sandbox_active_lock:
+                    if (left := self._sandbox_active[name] - 1) > 0:
+                        self._sandbox_active[name] = left
+                    else:
+                        del self._sandbox_active[name]
 
         bridge = sandbox_tool.SandboxBridge(
             (run_dir or self._run_dir(session)) / SANDBOX_MAILBOX, slot, call=call,
@@ -2197,13 +2214,11 @@ class HolAgent:
                           exit=outcome.exit_code if outcome is not None else None, seconds=round(seconds, 1),
                           cleanup=mask(result.cleanup)[:300], answered=current)
         line = sandbox_tool.run_line(command, result, seconds, mask, terminal=True, actor=actor)
-        closed = (f"The sandbox tool is closed until cleanup is confirmed. Check again: "  # until S6's button
-                  f"POST /v1/hol/sandbox/{session.root.name}/check-again"
-                  if result.cleanup.startswith(("kept", "unknown")) else None)
+        closed = SANDBOX_CLOSED if result.cleanup.startswith(("kept", "unknown")) else None
         if current:
             shown(line, sandbox_tool.run_line(command, result, seconds, mask, terminal=False, actor=actor))
             if closed:
-                shown(closed, None)
+                shown(closed, SANDBOX_CLOSED_SAID)
         else:  # a late result reaches the terminal and the audit log, never a later run or turn
             # extend, never `+=`: that would store back a list the turn has just taken and replaced
             session.sandbox_lines.extend([f"After the {late} ended: {line}", *([closed] if closed else [])])
@@ -2298,9 +2313,13 @@ class HolAgent:
         server's run: each session's latest job, every job still running, and a finished job until
         SANDBOX_JOB_KEEP seconds after a later job replaced it (or after it finished, if that came later).
         A job whose cleanup succeeded stays visible by its id after S2 deleted its journal. No command:
-        S2's journal holds none."""
+        S2's journal holds none. `tool` (the switch is on and `sbx` was found) and `keychain_link` (Aura's
+        sbx home names a keychain: configured, no more) are read for each answer, so a fix shows at once (S6).
+        A journal's `active` says a call of this server is still running in that session: its journal is
+        the call's own record, and nothing was kept."""
         if self.sandbox is None:
-            return {"installed": False, "journals": [], "jobs": [], "error": "Docker Sandboxes isn't installed"}
+            return {"installed": False, "tool": False, "keychain_link": False, "journals": [], "jobs": [],
+                    "error": "Docker Sandboxes isn't installed"}
         with self._lock:  # one copy for both lists; masked outside the agent's lock
             self._prune_sandbox_jobs()
             known = {job_id: dict(job) for job_id, job in self._sandbox_jobs.items()}
@@ -2309,13 +2328,18 @@ class HolAgent:
                  "report": self.masker.mask(str(job["report"] or "")), "at": job["at"]}
                 for job in sorted(known.values(), key=lambda job: job["session"])]  # each session's in order
         rows = []
-        for journal in self.sandbox.journals():
+        journals = self.sandbox.journals()
+        with self._sandbox_active_lock:  # after the listing: a call that ended meanwhile reads as kept or is gone
+            active = set(self._sandbox_active)
+        for journal in journals:
             job = known.get(latest.get(journal["session"], ""), {})
             rows.append({"session": journal["session"], "state": journal.get("state", ""),
+                         "active": journal["session"] in active,
                          "reason": self.masker.mask(str(journal.get("reason") or "")), "name": journal.get("name", ""),
                          "report": self.masker.mask(str(job.get("report") or "")), "at": job.get("at", ""),
                          "job": job.get("job", ""), "job_state": job.get("state", "")})
-        return {"installed": True, "journals": rows, "jobs": jobs}
+        return {"installed": True, "tool": self.sandbox_on(), "keychain_link": self.sandbox.linked(),
+                "journals": rows, "jobs": jobs}
 
     def sandbox_check_again(self, session_id: str) -> tuple[int, dict[str, Any]]:
         """Start Check again for one session's journal and answer at once: 202 with the job. A job still

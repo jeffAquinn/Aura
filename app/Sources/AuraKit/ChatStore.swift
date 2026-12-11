@@ -196,7 +196,11 @@ public final class ChatStore {
         public let blueprint: NeoBlueprint
         public let message: String
         public let developer: String
+        /// Whether the sandbox tool was on when the card was made: the card then says where its commands run (S6).
+        public var sandboxTool = false
     }
+    /// Whether the sandbox tool is on now, read from the server by the app's HOL store (S6).
+    @ObservationIgnored public var onSandboxTool: @MainActor () async -> Bool = { false }
     /// Nothing launches while this is set, until the user confirms it.
     public private(set) var pendingBlueprint: PendingBlueprint?
     /// The message whose blueprint the user took to the HOL Terminal ("Change in the HOL Terminal").
@@ -1267,11 +1271,16 @@ public final class ChatStore {
             let outcome: Result<NeoBlueprint, Error>
             do { outcome = .success(try await propose(text)) } catch { outcome = .failure(error) }
             guard let self else { return }
+            // S6: read for this card while the proposal still counts as in flight, so a Stop or a session
+            // started meanwhile is seen by the checks below (code review, 2026-12-11).
+            var sandboxTool = false
+            if case .success = outcome { sandboxTool = await self.onSandboxTool() }
             self.proposingBlueprint = false
             let stopped = self.phase == .stopping || Task.isCancelled
             switch outcome {
             case let .success(blueprint) where !stopped && !self.holSessionActive:
-                self.pendingBlueprint = PendingBlueprint(blueprint: blueprint, message: text, developer: developer)
+                self.pendingBlueprint = PendingBlueprint(blueprint: blueprint, message: text, developer: developer,
+                                                         sandboxTool: sandboxTool)
                 // Said in the transcript too (the user, 2026-12-09): the card sits under the chat box, and
                 // whoever follows the conversation instead of the window missed that it was waiting.
                 var notice = Item(role: .aura, text: Self.blueprintWaitingNotice(kind: blueprint.kind))

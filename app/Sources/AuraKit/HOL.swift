@@ -105,6 +105,197 @@ public struct HOLHistory: Codable, Sendable, Equatable {
     }
 }
 
+/// GET /v1/hol/sandbox (ticket S6): whether the sandbox tool is on, whether Aura's sbx home names a
+/// keychain, every journal S2 still holds, and this server run's recovery and Check again jobs. A
+/// journal closes the tool for every session until its cleanup is confirmed. A server from before
+/// S6 sends neither flag: both read as false.
+public struct HOLSandboxState: Codable, Sendable, Equatable {
+    public struct Journal: Codable, Sendable, Equatable {
+        public let session: String
+        public let state: String
+        public let reason: String
+        public let name: String
+        /// The latest recovery or Check again job for this session: its report, time, id and state.
+        public let report: String
+        public let at: String
+        public let job: String
+        public let jobState: String
+        /// A sandbox call is still running in this session: the journal is that call's own record, and
+        /// nothing was kept. A server from before this field sends none.
+        public let active: Bool?
+
+        /// Whether cleanup is owed: the journal outlived its call.
+        public var kept: Bool { active != true }
+
+        public init(session: String, state: String = "", reason: String = "", name: String = "", report: String = "",
+                    at: String = "", job: String = "", jobState: String = "", active: Bool? = nil) {
+            self.session = session; self.state = state; self.reason = reason; self.name = name
+            self.report = report; self.at = at; self.job = job; self.jobState = jobState; self.active = active
+        }
+    }
+
+    public struct Job: Codable, Sendable, Equatable {
+        public let session: String
+        public let job: String
+        /// "running" or "done": the server has no other.
+        public let jobState: String
+        public let report: String
+        public let at: String
+
+        public init(session: String, job: String, jobState: String, report: String = "", at: String = "") {
+            self.session = session; self.job = job; self.jobState = jobState; self.report = report; self.at = at
+        }
+    }
+
+    public let installed: Bool
+    public let tool: Bool
+    public let keychainLink: Bool
+    public let journals: [Journal]
+    public let jobs: [Job]
+
+    public init(installed: Bool = true, tool: Bool = false, keychainLink: Bool = false, journals: [Journal] = [], jobs: [Job] = []) {
+        self.installed = installed; self.tool = tool; self.keychainLink = keychainLink
+        self.journals = journals; self.jobs = jobs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        installed = try c.decodeIfPresent(Bool.self, forKey: .installed) ?? false
+        tool = try c.decodeIfPresent(Bool.self, forKey: .tool) ?? false
+        keychainLink = try c.decodeIfPresent(Bool.self, forKey: .keychainLink) ?? false
+        journals = try c.decodeIfPresent([Journal].self, forKey: .journals) ?? []
+        jobs = try c.decodeIfPresent([Job].self, forKey: .jobs) ?? []
+    }
+
+    /// The job with this id, while the server still lists it.
+    public func job(_ id: String) -> Job? { jobs.first { $0.job == id } }
+
+    /// Whether a journal of this session is listed, kept or not.
+    public func holdsJournal(_ session: String) -> Bool { journals.contains { $0.session == session } }
+}
+
+/// What the app itself is doing about one session's journal (S6). The server only knows whether a
+/// job is running or done; the Check again button and the notice's status line read this alone.
+public enum HOLSandboxCheck: Sendable, Equatable {
+    /// A press was taken and its POST hasn't answered: the session is reserved.
+    case starting
+    /// One loop is following this job id.
+    case waiting(job: String)
+    /// The app stopped after `waitSeconds`. The server's job may still run.
+    case timedOut(job: String)
+    /// A request failed: the POST (no job), or `failuresAllowed` reads in a row for this job.
+    case failed(job: String?, message: String)
+    /// The job the app followed reached `done`, and the session's journal was still listed with it:
+    /// the row's own report says how it went.
+    case finished(job: String, report: String)
+    /// The job reached `done` and the same answer listed no journal for the session: cleanup succeeded.
+    case cleaned(job: String, report: String)
+
+    /// Seconds between two reads, the most one read may take, and the whole wait (Aura, S6 revisions 1 and 2).
+    public static let pollSeconds: TimeInterval = 2
+    public static let readSeconds: TimeInterval = 10
+    public static let waitSeconds: TimeInterval = 300
+    public static let failuresAllowed = 3
+
+    /// The button is off while a press or a wait is on, and at no other time.
+    public var busy: Bool {
+        switch self {
+        case .starting, .waiting: true
+        case .timedOut, .failed, .finished, .cleaned: false
+        }
+    }
+
+    /// How a job that reached `done` reads, by whether its session's journal is gone in the same answer.
+    static func ended(_ session: String, _ job: HOLSandboxState.Job, in state: HOLSandboxState) -> HOLSandboxCheck {
+        state.holdsJournal(session) ? .finished(job: job.job, report: job.report) : .cleaned(job: job.job, report: job.report)
+    }
+
+    /// The job this state is about, when it stands for one the app has stopped following.
+    var stoppedOn: String? {
+        switch self {
+        case let .timedOut(job): job
+        case let .failed(job, _): job
+        case .starting, .waiting, .finished, .cleaned: nil
+        }
+    }
+}
+
+/// The notice above the HOL Terminal's output (S6): a pure reading of the server's state and the app's
+/// own Check again states. It is part of the terminal, so a report is shown as GET gives it; nothing
+/// here goes to a transcript, the ChatView or an agent.
+public struct HOLSandboxNotice: Sendable, Equatable {
+    public enum Control: Sendable, Equatable {
+        case checkAgain(session: String, enabled: Bool)
+        case close(session: String)
+        case none
+    }
+
+    public struct Row: Sendable, Equatable, Identifiable {
+        public let id: String
+        public let text: String
+        /// How the session's last recovery or Check again went, as the server reports it.
+        public let report: String?
+        /// What the app itself is doing or last did about it.
+        public let status: String?
+        public let control: Control
+    }
+
+    public let rows: [Row]
+
+    public static let linkMissing = "The sandbox tool can't read your Docker sign-in: Aura's sandbox home has no keychain"
+        + " link. A refused call prints the two commands that add it."
+
+    public static func make(state: HOLSandboxState?, checks: [String: HOLSandboxCheck]) -> HOLSandboxNotice {
+        guard let state else { return HOLSandboxNotice(rows: []) }
+        var rows: [Row] = []
+        var kept: Set<String> = []
+        // A kept journal shows whatever the switch says; one a running call still owns is not kept.
+        for journal in state.journals where journal.kept && kept.insert(journal.session).inserted {
+            let why = journal.reason.isEmpty ? (journal.state.isEmpty ? "no reason was recorded" : journal.state) : journal.reason
+            let check = checks[journal.session]
+            rows.append(Row(id: "journal-" + journal.session,
+                            text: "A sandbox of session \(journal.session) wasn't cleaned up: \(why). "
+                                + "The sandbox tool is closed until it is.",
+                            report: journal.report.isEmpty ? nil : journal.report, status: status(check),
+                            control: .checkAgain(session: journal.session, enabled: check?.busy != true)))
+        }
+        for (session, check) in checks.sorted(by: { $0.key < $1.key }) where !kept.contains(session) {
+            guard case let .cleaned(_, report) = check else { continue }
+            rows.append(Row(id: "cleaned-" + session, text: "The sandbox of session \(session) is cleaned up: \(report).",
+                            report: nil, status: nil, control: .close(session: session)))
+        }
+        if state.tool, state.installed, !state.keychainLink {
+            rows.append(Row(id: "keychain-link", text: linkMissing, report: nil, status: nil, control: .none))
+        }
+        return HOLSandboxNotice(rows: rows)
+    }
+
+    static func status(_ check: HOLSandboxCheck?) -> String? {
+        switch check {
+        case .starting, .waiting: "Checking…"
+        case .timedOut: "Still checking. Press Check again to look once more."
+        case let .failed(job, message):
+            job == nil ? "Check again didn't run: \(message)"
+                : "Aura's server didn't answer: \(message.hasSuffix(".") ? String(message.dropLast()) : message). "
+                    + "The check may still be running. Press Check again to look once more."
+        case .finished, .cleaned, nil: nil
+        }
+    }
+}
+
+/// The time Check again counts in. The app's is the system's; a test's moves only when told to.
+public protocol HOLSandboxClock: Sendable {
+    /// Seconds, from any fixed point.
+    func now() -> TimeInterval
+    func sleep(_ seconds: TimeInterval) async
+}
+
+public struct HOLSystemClock: HOLSandboxClock {
+    public init() {}
+    public func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+    public func sleep(_ seconds: TimeInterval) async { try? await Task.sleep(for: .seconds(seconds)) }
+}
+
 /// Dozer's pre-push checks (W8b): each commit GitHub doesn't have yet, and which of them need the
 /// user's confirmation (no Ship record, shipped unreviewed, flagged for Aura's architect review, or
 /// not checked by security_controls).
@@ -834,6 +1025,15 @@ public final class HOLStore {
     public private(set) var overview: HOLOverview?
     /// Aura_Vault/Aura's Neo Protocol history (refreshed with the overview).
     public private(set) var history: HOLHistory?
+    /// What GET /v1/hol/sandbox last said (S6). A failed read keeps the last answer.
+    public private(set) var sandbox: HOLSandboxState?
+    /// The app's own Check again state for each session that has one (S6). Not stored: after a restart
+    /// the server's state and the join rule rebuild what matters.
+    public private(set) var sandboxChecks: [String: HOLSandboxCheck] = [:]
+    /// The one loop following a session's job.
+    @ObservationIgnored private(set) var sandboxWaits: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private let sandboxClock: any HOLSandboxClock
+    @ObservationIgnored private var sandboxPolling = false
     public private(set) var catalog: ModelCatalog?
     public var selectedModel = ModelChoice(provider: "ollama", model: "")
     /// The currently selected approved declarative HOL session. Empty means no eligible session
@@ -1065,9 +1265,11 @@ public final class HOLStore {
     public private(set) var siteRequests: [SiteRequest] = []
 
     public init(transport: @escaping () -> (any AuraTransport)?,
-                securityGovernor: any HOLSecurityGovernor = HOLReadOnlySecurityGovernor()) {
+                securityGovernor: any HOLSecurityGovernor = HOLReadOnlySecurityGovernor(),
+                sandboxClock: any HOLSandboxClock = HOLSystemClock()) {
         self.transport = transport
         self.securityGovernor = securityGovernor
+        self.sandboxClock = sandboxClock
     }
 
     /// Phase 5 applies only to a running session with Neo on Claude Code or Codex: the server
@@ -1181,6 +1383,7 @@ public final class HOLStore {
             }
             coherence = .complete
             lastError = nil
+            await refreshSandbox()  // S6: after the overview is shown; a failed read keeps the last state
         } catch {
             guard generation == refreshGeneration else { return }
             // Do not present model choices from an older snapshot as if they supported a new one.
@@ -1188,6 +1391,136 @@ public final class HOLStore {
             coherence = .unavailable
             lastError = FriendlyMessage.describe(error)
         }
+    }
+
+    // ── The sandbox's state and Check again (S6, docker-sandboxes-s6.md revision 3) ──────────────────
+
+    /// The sandbox's state. A failed read leaves the last one and blocks nothing.
+    public func refreshSandbox() async {
+        guard let transport = transport(), let state = try? await transport.holSandbox() else { return }
+        absorbSandbox(state)
+    }
+
+    /// While a session runs the state is read on every 15th tick of the terminal's poll (350 ms), about
+    /// every 5 seconds: a journal kept by a Trinity reply or a late result shows without a turn.
+    static func sandboxReadDue(tick: Int) -> Bool { tick % 15 == 14 }
+
+    /// The poll's read, on its own task so a slow answer never holds the terminal's output. Skipped
+    /// while one is in flight or a wait is on: the wait reads the same state every 2 seconds.
+    private func pollSandbox() {
+        guard sandboxWaits.isEmpty, !sandboxPolling else { return }
+        sandboxPolling = true
+        Task { [weak self] in
+            await self?.refreshSandbox()
+            self?.sandboxPolling = false
+        }
+    }
+
+    /// The notice above the terminal's output.
+    public var sandboxNotice: HOLSandboxNotice { .make(state: sandbox, checks: sandboxChecks) }
+
+    /// Close the line that says a session's sandbox is cleaned up.
+    public func closeSandboxCheck(_ session: String) {
+        if case .cleaned = sandboxChecks[session] { sandboxChecks[session] = nil }
+    }
+
+    /// Every read ends here. A job the app stopped following (a timeout, three failed reads) that has
+    /// since ended shows its report. A journal whose latest job is running, and which the app isn't
+    /// already following or has stopped following, is joined with no POST: recovery at server start,
+    /// or a check that was running when the app started.
+    func absorbSandbox(_ state: HOLSandboxState) {
+        if sandbox != state { sandbox = state }  // an unchanged answer redraws nothing
+        for (session, check) in sandboxChecks {
+            if let job = check.stoppedOn, let ended = state.job(job), ended.jobState == "done" {
+                sandboxChecks[session] = .ended(session, ended, in: state)
+            }
+        }
+        for journal in state.journals where journal.kept && journal.jobState == "running" && !journal.job.isEmpty {
+            let check = sandboxChecks[journal.session]
+            if check?.busy == true || check?.stoppedOn == journal.job { continue }
+            followSandboxJob(journal.session, journal.job)
+        }
+    }
+
+    /// Check again for one session's journal. The session is reserved before the POST is awaited, so a
+    /// second press, or a read that arrives meanwhile, starts nothing (Aura, S6 revision 2).
+    public func checkSandboxAgain(_ session: String) async {
+        if sandboxChecks[session]?.busy == true { return }
+        sandboxChecks[session] = .starting
+        guard let transport = transport() else {
+            sandboxChecks[session] = .failed(job: nil, message: FriendlyMessage.offline)
+            return
+        }
+        do {
+            let job = try await transport.checkHOLSandboxAgain(session)
+            guard sandboxChecks[session] == .starting else { return }
+            followSandboxJob(session, job)
+        } catch {
+            guard sandboxChecks[session] == .starting else { return }
+            sandboxChecks[session] = .failed(job: nil, message: Self.sandboxFailure(error))
+        }
+    }
+
+    /// The server's own words for Check again's two refusals (400, 409), which are one short line
+    /// each; FriendlyMessage reads a 409 as "still working". Anything else gets its usual text, so an
+    /// error page or a traceback never reaches the notice.
+    static func sandboxFailure(_ error: Error) -> String {
+        if case let AuraClientError.http(status, message) = error, status == 400 || status == 409,
+           !message.isEmpty, message.count <= 200, !message.contains("\n") {
+            return message
+        }
+        return FriendlyMessage.describe(error)
+    }
+
+    /// Only reached when no loop follows this session (the callers check `busy`).
+    private func followSandboxJob(_ session: String, _ job: String) {
+        sandboxChecks[session] = .waiting(job: job)
+        sandboxWaits[session] = Task { [weak self] in await self?.waitForSandboxJob(session, job) }
+    }
+
+    /// One loop for one job id. The deadline holds whatever the requests do: it is checked before each
+    /// read and when each returns or fails, and no read is given longer than the time left.
+    private func waitForSandboxJob(_ session: String, _ job: String) async {
+        let clock = sandboxClock
+        let deadline = clock.now() + HOLSandboxCheck.waitSeconds
+        var failures = 0
+        var mine: Bool { !Task.isCancelled && sandboxChecks[session] == .waiting(job: job) }
+        while mine {
+            let left = deadline - clock.now()
+            guard left > 0 else { break }
+            do {
+                guard let transport = transport() else { throw URLError(.notConnectedToInternet) }
+                let state = try await transport.holSandbox(timeout: min(HOLSandboxCheck.readSeconds, left))
+                guard mine else { return }
+                failures = 0
+                let found = state.job(job)
+                if found?.jobState != "running" {
+                    // Done, or the server restarted and no longer knows the job (jobs live for one server
+                    // run): then no state is left, and the join rule reads this same answer.
+                    endSandboxWait(session, as: found.map { .ended(session, $0, in: state) })
+                    absorbSandbox(state)
+                    return
+                }
+                absorbSandbox(state)
+            } catch {
+                guard mine else { return }
+                failures += 1
+                if failures >= HOLSandboxCheck.failuresAllowed, clock.now() < deadline {
+                    endSandboxWait(session, as: .failed(job: job, message: Self.sandboxFailure(error)))
+                    return
+                }
+            }
+            let rest = deadline - clock.now()
+            guard rest > 0 else { break }
+            await clock.sleep(min(HOLSandboxCheck.pollSeconds, rest))
+        }
+        guard mine else { return }
+        endSandboxWait(session, as: .timedOut(job: job))
+    }
+
+    private func endSandboxWait(_ session: String, as check: HOLSandboxCheck?) {
+        sandboxChecks[session] = check
+        sandboxWaits[session] = nil
     }
 
     @discardableResult
@@ -1759,6 +2092,7 @@ public final class HOLStore {
                 tick += 1
                 if tick % 3 == 0 { await self.refreshSiteRequests() }  // about once a second
                 if tick % 3 == 1 { await self.refreshPlan() }  // a plan appears when Trinity's turn ends
+                if Self.sandboxReadDue(tick: tick) { self.pollSandbox() }  // S6: about every 5 seconds
             }
             await self?.publishSiteRequests([])  // the session ended: nothing of it waits
         }

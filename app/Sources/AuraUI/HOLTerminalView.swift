@@ -111,7 +111,8 @@ public struct HOLTerminalView: View {
         } message: {
             Text(NeoSessionLaunchPrompt.message(vault: store.overview?.vaultSnapshot, belief: store.belief,
                                                 planner: store.blueprintConfirmed ? store.plannerEngine() : nil,
-                                                adviser: store.adviserModel(), engine: store.selectedEngine != nil))
+                                                adviser: store.adviserModel(), engine: store.selectedEngine != nil,
+                                                sandbox: store.sandbox?.tool == true))
         }
         }
     }
@@ -780,6 +781,7 @@ public struct HOLTerminalView: View {
             MatrixScanlines()
             VStack(spacing: 0) {
                 terminalChrome
+                if let notice = Self.sandboxNotice(for: store) { notice }  // S6: a kept journal, with Check again
                 if store.terminal?.running == true, let blueprint = store.neo?.blueprint {
                     blueprintHeader(blueprint)
                 }

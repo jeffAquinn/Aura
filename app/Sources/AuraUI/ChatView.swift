@@ -1388,6 +1388,11 @@ struct BlueprintCard: View {
     let pending: ChatStore.PendingBlueprint
     @Environment(\.chatText) private var chat
 
+    /// The card's last line: how Neo starts and, with the sandbox tool on, where its commands run (S6).
+    static func startText(_ pending: ChatStore.PendingBlueprint) -> String {
+        NeoSessionLaunchPrompt.blueprintStart(sandbox: pending.sandboxTool)
+    }
+
     var body: some View {
         let blueprint = pending.blueprint
         VStack(alignment: .leading, spacing: 8) {
@@ -1410,8 +1415,7 @@ struct BlueprintCard: View {
                      + ". Change it in the HOL Terminal to request them in the Workshop.")
                     .font(chat.font(0.76)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            Text("Neo starts on Claude Code at Low belief, in a no-network Docker container on a copy of your Vault. "
-                 + "Does this capture your intent?")
+            Text(Self.startText(pending))
                 .font(chat.font(0.76)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Cancel") { store.dismissPendingBlueprint() }

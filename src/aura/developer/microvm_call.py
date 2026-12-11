@@ -40,6 +40,7 @@ from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Protocol
+from xml.parsers.expat import ExpatError
 
 from aura.developer import microvm
 from aura.developer.microvm import MicroVMError, Outcome
@@ -417,7 +418,7 @@ class SandboxCalls:
         """What to do about a home `sbx` calls not signed in: link the keychain, or sign in. The link
         comes first: without it `sbx login` can't save what it gets. A plain `sbx login` is enough
         after it, since Aura's home then reads the user's own login keychain."""
-        if self._linked():
+        if self.linked():
             return SandboxRefused("Docker Sandboxes isn't signed in. Run once in Terminal: sbx login")
         home, keychain = _pasted(self.home), _pasted(Path.home() / "Library/Keychains/login.keychain-db")
         link = " && ".join(f"HOME={home} security {verb} -d user -s {keychain}"
@@ -425,11 +426,11 @@ class SandboxCalls:
         return SandboxRefused("Aura's sbx home has no keychain to read your Docker sign-in from. Run once in "
                               f"Terminal: {link}")
 
-    def _linked(self) -> bool:
+    def linked(self) -> bool:
         """Whether Aura's home names a default keychain and a search list: both commands ran, not one."""
         try:
             link = plistlib.loads((self.home / KEYCHAIN_LINK).read_bytes())
-        except (OSError, plistlib.InvalidFileException, ValueError):
+        except (OSError, plistlib.InvalidFileException, ValueError, ExpatError):  # XML cut short is an ExpatError
             return False
         return isinstance(link, dict) and bool(link.get("DefaultKeychain")) and bool(link.get("DLDBSearchList"))
 

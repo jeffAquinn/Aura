@@ -55,7 +55,7 @@ note = "Ticket S2 as built, with the round 2 fixes for Aura's post-build review:
 [[docker-sandboxes-s2-part1.cite]]
 path = "src/aura/developer/microvm_call.py"
 start = "\"\"\"One sandbox per call (ticket S2 of docker-sandboxes-design.md"
-lines = 434
+lines = 435
 about = "Constants, the process runner, the clock, the journal and its checks, the namespace lock, preflight."
 
 [docker-sandboxes-s2-part2]
@@ -145,13 +145,13 @@ about = "Whole: the request and response folders, the wait read from AURA_SANDBO
 [[docker-sandboxes-s3-wiring.cite]]
 path = "src/aura/hol_agent.py"
 start = "SANDBOX_JOB_KEEP = 3600.0  # seconds a finished job stays in GET once a later one replaced it (Aura, round 2)"
-lines = 6
+lines = 11
 about = "How long a replaced job stays in GET, and the clock it is kept by (round 4: tests replace it)."
 
 [[docker-sandboxes-s3-wiring.cite]]
 path = "src/aura/hol_agent.py"
 start = "    # Recovery at server start and Check again: each a job on its own thread, so neither server start"
-lines = 120
+lines = 129
 about = "Recovery at start, the job table, the state for GET, and Check again as a job. The gating, the bridge and the per-call lines above it are in `docker-sandboxes-s4-code.md`, as S4 left them."
 
 [[docker-sandboxes-s3-wiring.cite]]
@@ -209,7 +209,7 @@ note = "What S4 changed outside `sandbox_tool.py`, which is whole in `docker-san
 [[docker-sandboxes-s4.cite]]
 path = "src/aura/hol_agent.py"
 start = "    # ── run_in_sandbox (docker-sandboxes-s3.md) ───────────────────────────────────────────────────"
-lines = 83
+lines = 89
 about = "`sandbox_on`, `sandbox_bridge` (one bridge per run, started, or None with the tool off), the per-call lines and audit rows with the actor, and `_sandbox_idle`, the one place a stopped session's folder is dealt with after its last call."
 
 [[docker-sandboxes-s4.cite]]
