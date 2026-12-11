@@ -290,7 +290,7 @@ about = "The regression for Aura's blocker: the turn paused at its clear, Stop p
 
 
 [skill-alignment]
-title = "Skill alignment: the checker, two ports and one skill source"
+title = "Skill alignment: the checker, the release-notes port and its source"
 spec = "skill-alignment.md"
 note = "For Aura's HOLD of 2026-12-11. The checker reads manifests and ports as text and runs no skill code. The other four new ports are in the source mirror (`Aura_Source/.claude/skills/<slug>/SKILL.md`). The checker's own output, level and failing, is in `skill-alignment.md`."
 
@@ -311,10 +311,6 @@ about = "A source and live mismatch fails, each way it can happen; a port pinned
 [[skill-alignment.cite]]
 path = ".claude/skills/release-notes/SKILL.md"
 about = "The `release-notes` port, whole."
-
-[[skill-alignment.cite]]
-path = ".claude/skills/vault-integrity/SKILL.md"
-about = "The `vault-integrity` port with the corrected example: SHA-256, size and name for the first 500 files."
 
 [[skill-alignment.cite]]
 path = "skills/release_notes/skill.py"

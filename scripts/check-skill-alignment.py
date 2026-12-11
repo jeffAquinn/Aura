@@ -22,14 +22,17 @@ REPO = Path(__file__).resolve().parent.parent
 def main() -> int:
     problems = [f"port: {problem}" for problem in skill_alignment.port_drift(REPO)]
     live = Settings.from_env().skills_dir
-    if live.is_dir():
+    compared = live.is_dir()
+    if compared:
         problems += [f"source: {problem}" for problem in skill_alignment.source_drift(REPO / "skills", live)]
     else:
         print(f"No live registry at {live}: the sources were not compared with it.")
     for problem in problems:
         print(problem)
-    print("Skill sources, the live registry and the Claude Code ports are level." if not problems
-          else f"{len(problems)} difference(s) found.")
+    # The success line names only what was compared (Aura's condition, 2026-12-11).
+    level = ("Skill sources, the live registry and the Claude Code ports are level." if compared
+             else "Skill sources and the Claude Code ports are level.")
+    print(level if not problems else f"{len(problems)} difference(s) found.")
     return 1 if problems else 0
 
 

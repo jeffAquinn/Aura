@@ -5,7 +5,9 @@ Claude Code port in `.claude/skills/`, which Claude Code and Neo's crew read."""
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 from aura import skill_alignment as sa
 from aura.neo_agents import TEAM_SKILLS
@@ -133,3 +135,35 @@ def test_the_vault_integrity_ports_example_records_what_its_procedure_says():
     assert "stat " not in command and "sha256sum" in command
     assert '< "$f"' in command and '-a 256 "$f"' not in command
     assert command.strip().splitlines()[0].endswith("-name $'*\\n*'")
+
+
+def test_the_checker_claims_only_the_copies_it_compared(tmp_path, monkeypatch, capsys):
+    """Aura's condition (2026-12-11): with no live registry the success line must not name it."""
+    spec = importlib.util.spec_from_file_location("check_skill_alignment", REPO / "scripts" / "check-skill-alignment.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(script.Settings, "from_env", classmethod(lambda cls: SimpleNamespace(skills_dir=tmp_path / "none")))
+    assert script.main() == 0
+    out = capsys.readouterr().out
+    assert "were not compared" in out and "Skill sources and the Claude Code ports are level." in out
+    assert "the live registry and" not in out
+    live = tmp_path / "live"
+    for folder in (REPO / "skills").iterdir():  # a registry that holds exactly the sources
+        if (folder / "skill.toml").is_file():
+            (live / folder.name).mkdir(parents=True)
+            for file in sa.FILES:
+                (live / folder.name / file).write_bytes((folder / file).read_bytes())
+    monkeypatch.setattr(script.Settings, "from_env", classmethod(lambda cls: SimpleNamespace(skills_dir=live)))
+    assert script.main() == 0
+    assert "Skill sources, the live registry and the Claude Code ports are level." in capsys.readouterr().out
+
+
+def test_the_release_notes_port_carries_the_rules_its_drafts_depend_on():
+    """Aura's condition (2026-12-11): the path refusal, every test-file form and the 200-character
+    cap, each read from the skill's source so the two can't part unseen."""
+    source = (REPO / "skills" / "release_notes" / "skill.py").read_text(encoding="utf-8")
+    port = (REPO / ".claude" / "skills" / "release-notes" / "SKILL.md").read_text(encoding="utf-8")
+    assert "unsafe or non-canonical file path" in source and "unsafe or non-canonical path" in port
+    assert '(?:tests?|Tests)/' in source and "`test/`, `tests/` or `Tests/`" in port
+    assert r"Tests?\.swift$" in source and "`…Test.swift`, `…Tests.swift`" in port
+    assert "splitlines()[0][:200]" in source and "200 characters at most" in port
