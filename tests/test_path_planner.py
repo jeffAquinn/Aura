@@ -168,3 +168,10 @@ def test_a_reply_in_content_blocks_is_read():
             answer = super().invoke(messages)
             return SimpleNamespace(content=[{"type": "text", "text": answer.content}])
     assert propose("Summarise", TOOLS, Blocks(GOOD)).source == "model"
+
+
+def test_intent_prompt_and_coverage_survive_parsing():
+    model = Model({**GOOD, "steps": [{**s, "covers": ["C1"]} for s in GOOD["steps"]]})
+    path = propose("Make notes", TOOLS, model, intent="C1: Record the tides")
+    assert "C1: Record the tides" in model.prompts[0]
+    assert all(s["covers"] == ["C1"] for s in path.steps)

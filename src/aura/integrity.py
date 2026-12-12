@@ -27,6 +27,22 @@ from aura.neo_log import NeoLog
 ANCHOR = "ledger_anchor"
 
 
+def intent_anchors(audit: AuditLog, project: str, trace: str) -> list[str]:
+    """Read a trace's ordered anchors only from an intact chain."""
+    hashes = []
+
+    def collect(entry):
+        if (entry.get("event") == "plan_intent_anchor" and entry.get("project") == project
+                and entry.get("trace") == trace):
+            if entry.get("revision") != len(hashes) + 1:
+                raise ValueError("Out-of-order intent revision")
+            hashes.append(entry["digest"])
+
+    if not audit.verify(seen=collect)["intact"]:
+        raise ValueError("Audit chain broken")
+    return hashes
+
+
 def check(audit: AuditLog, neo_log: NeoLog | None, ledgers: Iterable[Path],
           changes: ChangeStore | None = None) -> dict[str, Any]:
     """The audit log's own report (its keys at the top level), plus `neo_logs`, `ledgers` and

@@ -55,11 +55,16 @@ public struct PlanProposal: Codable, Sendable, Equatable {
     public let goal: String
     public let steps: [Step]
     public let replaces: Replaced?
+    public struct Intent: Codable, Sendable, Equatable {
+        public let summary: String
+    }
+    public let intent: Intent?
 
     public init(goal: String, steps: [Step], replaces: Replaced? = nil) {
         self.goal = goal
         self.steps = steps
         self.replaces = replaces
+        self.intent = nil
     }
 }
 

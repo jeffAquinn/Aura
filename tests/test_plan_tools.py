@@ -644,3 +644,11 @@ def test_a_guessed_tool_name_gets_the_closest_real_one_and_the_list():
         make("Note", [{"does": "List the notes", "tool": "list_files", "done_when": "listed"}],
              {"list_vault", "list_voices", "web_search"})
     assert "(did you mean list_vault or list_voices?)" in e.value.reasons[0]  # the same verb, not the nearest spelling
+
+
+def test_enforced_direct_make_plan_cannot_bypass_resolver(settings):
+    aura, _ = make_aura(settings, tool_turn(plan_call()), AIMessage("Stopped."), intent_mode="enforce")
+    events = list(aura.stream("Hello"))
+    assert not any(isinstance(e, ApprovalNeeded) for e in events)
+    assert not aura.toolbox.plans.active()
+    assert "intent" in results(aura, "make_plan")[0].lower()

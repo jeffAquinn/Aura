@@ -1,0 +1,187 @@
+"""Bridge between the isolated resolver and ordinary Aura Plans. No Developer or Neo dispatch."""
+
+import json
+
+from aura import cfo, intent
+from aura.intent_store import IntentStore, digest
+from aura.plans import PlanError, make
+
+
+def shape(plan):
+    """Fields a user approved. Execution status and evidence change independently."""
+    return digest(
+        [
+            plan.goal,
+            plan.criteria,
+            plan.gaps,
+            [[s.id, s.does, s.tool, s.done_when, s.after, s.check] for s in plan.steps.values()],
+        ]
+    )
+
+
+class IntentPolicy:
+    def __init__(self, settings, manager, audit, state, vault):
+        self.mode = settings.intent_mode
+        if self.mode not in {"off", "advisory", "enforce"}:
+            raise ValueError("AURA_INTENT_MODE must be off, advisory or enforce")
+        self.manager = manager
+        self.vault = vault
+        self.state = state
+        self.records = IntentStore(settings.data_dir, digest(str(settings.vault_dir.resolve()))[:24], audit)
+
+    def intake(self, text, prior=None, answer=""):
+        """A clarification must target the latest revision of the original question."""
+        if prior:
+            base = self.records.current(prior)
+            if text != base["sources"]["target"] or not answer.strip():
+                raise ValueError("Clarify the existing objective or start a new trace")
+        record = intent.resolve(
+            self.manager,
+            text,
+            trace=prior["trace"] if prior else None,
+            revision=prior["revision"] + 1 if prior else 1,
+            previous=prior["digest"] if prior else "",
+            context=answer,
+            masker=self.records.audit.masker,
+        )
+        return self.records.save(record, prior["digest"] if prior else ""), record
+
+    def question(self, thread, ref, result):
+        """Only an absent purpose can be settled by appending context."""
+        issue = next((i for i in result["Conflict_Report"] if i["blocking"]), None)
+        if not issue or issue["evidence"] != "Purpose unconfirmed.":
+            question = issue["question"] if issue else "Which constraint should change?"
+            return question + " Restate the plan with its purpose and constraints."
+        if any(r["exclusion"] and not r["predicate"] for r in result["Resolution_Matrix"]):
+            return "This exclusion needs a specific guard. Restate the permitted operation and exact file."
+        self.state.set_meta("why:" + thread, json.dumps(ref))
+        return f"{issue['question']} Reply with “Purpose {ref['digest'][:10]}: …” to clarify this plan."
+
+    def clarify(self, thread, text):
+        prefix, _, answer = text.partition(":")
+        ref = json.loads(self.state.get_meta("why:" + thread) or "{}")
+        if not ref or prefix.lower() != "purpose " + ref["digest"][:10] or not answer.strip():
+            raise ValueError("Stale question")
+        target = self.records.current(ref)["sources"]["target"]
+        return target, self.intake(target, ref, answer.strip())
+
+    @staticmethod
+    def brief(record):
+        result = record["resolution"]
+        nodes = {n["id"]: n["text"] for n in result["Nested_Whys"]}
+        return json.dumps(
+            {
+                "goals": [nodes[r["id"]] for r in result["Root_Intent_Map"]],
+                "requirements": {r["constraint"]: r["proof"] for r in result["Resolution_Matrix"]},
+            },
+            ensure_ascii=False,
+        )
+
+    def _snapshot(self, path):
+        """Detect changed input files without reading their contents before approval."""
+        target = self.vault.resolve(path)
+        if target != self.vault.root / path:
+            raise ValueError("A linked path falls outside the literal plan scope")
+        try:
+            stat = target.stat()
+        except FileNotFoundError:
+            return "absent"
+        return digest([stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns])
+
+    def stale(self, plan):
+        changed = {
+            path for path, stamp in plan.intent["inputs"].items() if self._snapshot(path) != stamp
+        }
+        return cfo.affected(plan.intent, changed) if changed else set()
+
+    def prepare(self, path, ref, record, available):
+        result = record["resolution"]
+        plan = make(path.goal, path.steps, available, criteria=path.criteria, gaps=path.gaps)
+        if " ".join(record["sources"]["target"].split()) != plan.goal:
+            raise PlanError(["The planner changed the objective."])
+        coverage = {f"s{i}": s.get("covers", []) for i, s in enumerate(path.steps, 1)}
+        decision = cfo.evaluate(result, plan, coverage, available, cfo.paths(record["sources"]["target"]))
+        if not decision["allowed"]:
+            raise PlanError(decision["reasons"])
+        if self.mode != "enforce":
+            return None
+        binding = {
+            "mode": self.mode,
+            "reference": ref,
+            "matrix": digest(result["Resolution_Matrix"]),
+            "shape": shape(plan),
+            "coverage": coverage,
+            "files": decision["files"],
+            "dependencies": decision["dependencies"],
+            "inputs": {
+                name: self._snapshot(name)
+                for step in plan.steps.values()
+                if step.tool in {"read_file", "list_vault"}
+                for name in decision["files"][step.id]
+            },
+        }
+        # Model arguments hold only a locator. The server keeps the reviewed mapping.
+        token = digest(binding)
+        self.state.set_meta("intent:" + token, json.dumps(binding))
+        return token
+
+    def lookup(self, ticket):
+        if not isinstance(ticket, str) or len(ticket) != 64:
+            raise ValueError("Missing intent ticket")
+        binding = json.loads(self.state.get_meta("intent:" + ticket) or "{}")
+        if digest(binding) != ticket:
+            raise ValueError("Changed intent ticket")
+        return binding
+
+    def preview(self, ticket):
+        binding = self.lookup(ticket)
+        record = self.records.current(binding["reference"])
+        info = json.loads(self.brief(record))
+        lines = ["Purpose — " + ", ".join(info["goals"])]
+        for key, requirement in info["requirements"].items():
+            steps = ", ".join(s for s, ids in binding["coverage"].items() if key in ids)
+            lines.append(f"{key} · {steps} — {requirement}")
+        return {**binding, "summary": "\n".join(lines)}
+
+    def bind(self, plan, ticket):
+        if not ticket and self.mode != "enforce":
+            return
+        try:
+            binding = self.lookup(ticket)
+            if binding["mode"] != self.mode:
+                raise ValueError()
+            plan.intent = {**binding, "ticket": ticket}
+            self.verify(plan)
+            if self.stale(plan):
+                raise ValueError("Input changed before approval")
+        except Exception as exc:
+            raise PlanError(["A current intent approval is required. Start a new Plan request."]) from exc
+
+    def verify(self, plan):
+        binding = plan.intent
+        if not binding:
+            return
+        try:
+            token = binding["ticket"]
+            if (
+                self.mode != binding["mode"]
+                or binding != {**self.lookup(token), "ticket": token}
+                or shape(plan) != binding["shape"]
+            ):
+                raise ValueError()
+            result = self.records.current(binding["reference"])["resolution"]
+            if result["status"] != "resolved" or digest(result["Resolution_Matrix"]) != binding["matrix"]:
+                raise ValueError()
+            if not any(s.name == "resolve_why" for s in self.manager.loaded()):
+                raise ValueError()
+        except Exception as exc:
+            raise PlanError(["Intent or plan changed. Stop and request a new approval."]) from exc
+
+    def check_active(self, plan):
+        """Losing the binding on reload must not turn a protected plan into a legacy one."""
+        expected = self.state.get_meta("bound-plan:" + plan.id)
+        if expected != (plan.intent or {}).get("ticket"):
+            raise PlanError(["Missing or changed plan binding."])
+        self.verify(plan)
+        if plan.intent and plan.complete and self.stale(plan):
+            raise PlanError(["Input evidence changed. Request a new plan."])

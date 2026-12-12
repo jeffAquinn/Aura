@@ -322,7 +322,8 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
 
     @tool
     def make_plan(goal: str, steps: list[StepIn], state: Annotated[dict, InjectedState],
-                  criteria: list[dict] | None = None, gaps: list[dict] | None = None) -> str:
+                  criteria: list[dict] | None = None, gaps: list[dict] | None = None,
+                  intent_ticket: str | None = None) -> str:
         """Plan a large job as steps, when it needs several tool calls that depend on each other (a research
         note from vault notes and web sources; reorganising a folder). Every step needs does, tool and
         done_when. At most 20 steps. The user sees the plan and approves it; each step's tool still asks
@@ -340,6 +341,10 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
                       for m in turn)
         try:
             plan = checked(goal, steps, available(), criteria, gaps)
+            if store.intent_policy:
+                store.intent_policy.bind(plan, intent_ticket)
+            if (old := running()) and old.intent and not plan.intent:
+                raise PlanError(["Stop the intent-bound plan before replacing it."])
         except PlanError as e:
             if invalid >= MAX_INVALID:  # only invalid plans are counted: a valid one always goes ahead
                 return (f"{INVALID}: {invalid} plans were refused this turn, so no more are checked. Tell the "
@@ -364,6 +369,14 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
     def plan_status() -> str:
         """The running plan: each step, its status and result, and what to do next."""
         plan = running()
+        if plan and plan.intent:
+            try:
+                store.intent_policy.check_active(plan)
+                stale = store.intent_policy.stale(plan)
+            except Exception:  # noqa: BLE001 - keep status readable even if the trace or Vault is unavailable
+                return "Could not verify this plan. Stop and request a new approval."
+            if stale:
+                return f"Input changed. Stale steps: {', '.join(sorted(stale))}. Request a new plan.\n" + progress(plan)
         return progress(plan) if plan is not None else none_running()
 
     @tool
@@ -582,6 +595,40 @@ class PlanSteps:
             log.warning("couldn't read the running plan", exc_info=True)
             return None
         return active[-1] if active else None
+
+    def intent_problem(self, name: str, args: dict) -> str | None:
+        """Last check after HITL, including resumes when Guided Path is disabled."""
+        if name in {"plan_status", "make_plan"}:
+            return None
+        try:
+            plan = self._running(strict=True)
+            if not plan:
+                return None
+            if self.store.intent_policy:
+                self.store.intent_policy.check_active(plan)
+            if not plan.intent:
+                return None
+            if not self.store.intent_policy:
+                return "The intent validator is unavailable."
+            if name in {"finish_step", REVIEW_TOOL}:
+                step = plan.step(args.get("step"))
+            else:
+                step = step_for(plan, name)
+            if not step or name == "replan":
+                return "This action is outside the approved intent. Request a new plan."
+            stale = self.store.intent_policy.stale(plan)
+            if step.id in stale:
+                return f"Input changed. Stale steps: {', '.join(sorted(stale))}. Request a new plan."
+            if name not in {"finish_step", REVIEW_TOOL} and plan.intent["files"][step.id] != [args.get("path")]:
+                return "The file differs from the approved plan."
+            for key in step.after:
+                parent = plan.steps[key]
+                if parent.status != DONE or (parent.uses_tool and (
+                        not parent.evidence or parent.check_status != path_checks.PASSED)):
+                    return "A prerequisite still needs evidence."
+        except Exception:  # noqa: BLE001 - refuse dispatch on verification or storage failure
+            return "Could not verify the approved intent. Stop and request a new plan."
+        return None
 
     def line(self, tool_name: str, args: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """What a card raised for `tool_name` says about the plan, or None outside a plan."""

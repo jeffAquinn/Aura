@@ -521,3 +521,17 @@ def test_criteria_plan_ended_records_its_state(store):
     plans.change(plan.id, finish)
     ended = [json.loads(line) for line in log.read_text().splitlines() if '"plan_ended"' in line]
     assert ended[-1]["state"] == "goal_unmet" and ended[-1]["criteria_passed"] == 0
+
+
+def test_bound_plan_roundtrip_and_material_changes():
+    p = five_tasks()
+    p.intent = {"mode": "enforce", "coverage": {"s1": ["C1"]}}
+    assert Plan.from_dict(p.to_dict()).intent == p.intent
+    assert Plan.from_dict({k:v for k,v in p.to_dict().items() if k!="intent"}).intent is None
+    with pytest.raises(PlanError, match="approval"):
+        p.skip("s1", Ruling("s1","skip","reason","cost"))
+    with pytest.raises(PlanError, match="approval"):
+        p.resolve_gap("unknown", "skip", [])
+    with pytest.raises(PlanError, match="approval"):
+        p.replan(five_tasks(), Ruling("s1","change","reason","cost"))
+    assert p.stop()

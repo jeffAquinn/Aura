@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "Trace_ID": "2ff48ffd-9eda-4f8a-b4e1-fd844c3b857d",
+  "revision": 1,
+  "status": "resolved",
+  "Nested_Whys": [
+    {
+      "id": "C1",
+      "text": "Read notes.md",
+      "source": "target",
+      "serves": [
+        "Why1"
+      ],
+      "basis": "stated"
+    },
+    {
+      "id": "Why1",
+      "text": "edits are traceable",
+      "source": "target",
+      "serves": [],
+      "basis": "stated",
+      "stop": "explicit_goal"
+    }
+  ],
+  "Root_Intent_Map": [
+    {
+      "id": "Why1",
+      "source": "target",
+      "basis": "stated"
+    }
+  ],
+  "Conflict_Report": [],
+  "Resolution_Matrix": [
+    {
+      "constraint": "C1",
+      "roots": [
+        "Why1"
+      ],
+      "strength": "hard",
+      "scope": "request",
+      "predicate": {},
+      "exclusion": false,
+      "action": "Verify",
+      "proof": "Read notes.md",
+      "state": "mapped"
+    }
+  ]
+}

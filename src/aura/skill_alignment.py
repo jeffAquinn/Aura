@@ -30,6 +30,8 @@ BUILTIN = frozenset({"neo_session_protocol", "aura_session_review"})
 # Team skills left to the description generated from their manifest (the user's choice, 2026-12-11):
 # no development stage's gate rests on them. A port written for one comes off this list.
 UNPORTED = frozenset({"fullstack_implementer", "model_context_guard", "pdf_text", "synthesize"})
+# Ordinary Aura Plans use this skill independently of the Neo role roster.
+STANDALONE = frozenset({"resolve_why"})
 # A port says which skill it is the Claude Code version of, and the version it was checked against.
 PORT_OF = re.compile(r"Claude Code version of Aura's `(\w+)` skill \(v(\d+(?:\.\d+)+)\)")
 
@@ -58,7 +60,8 @@ def source_drift(source: Path, live: Path) -> list[str]:
     return problems
 
 
-def port_drift(project: Path, team: Iterable[str] = TEAM_SKILLS, unported: Iterable[str] = UNPORTED) -> list[str]:
+def port_drift(project: Path, team: Iterable[str] = TEAM_SKILLS | STANDALONE,
+               unported: Iterable[str] = UNPORTED) -> list[str]:
     """Where the Claude Code ports are out of line with Aura's skill sources: a port that doesn't
     name its skill and version, one in the wrong folder, one whose skill has moved to another
     version since it was checked, and a team skill with no port. A linked port is the field-notes
@@ -97,6 +100,7 @@ def port_drift(project: Path, team: Iterable[str] = TEAM_SKILLS, unported: Itera
                             "Check the port against the skill, then update the version it names.")
         if name in unported:
             problems.append(f"{slug}: has a port now; take `{name}` out of UNPORTED (skill_alignment.py).")
-    problems += [f"{name}: a team skill with no Claude Code port ({skill_slug(name)}), and not listed as UNPORTED."
+    problems += [f"{name}: a {'standalone' if name in STANDALONE else 'team'} skill with no Claude Code port "
+                 f"({skill_slug(name)}), and not listed as UNPORTED."
                  for name in sorted(team - ported - unported)]
     return problems

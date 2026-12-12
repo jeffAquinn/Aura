@@ -109,7 +109,10 @@ def test_this_repositorys_ports_are_in_line_with_aura_skill_sources():
     assert sa.port_drift(REPO) == []
     assert sa.UNPORTED <= TEAM_SKILLS and sa.BUILTIN.isdisjoint(TEAM_SKILLS)
     ported = {p.name for p in (REPO / ".claude" / "skills").iterdir() if p.is_dir() and not p.is_symlink()}
-    assert ported == {name.replace("_", "-") for name in TEAM_SKILLS - sa.UNPORTED}
+    assert sa.STANDALONE.isdisjoint(TEAM_SKILLS)
+    sources = {p.parent.name for p in (REPO / "skills").glob("*/skill.toml")}
+    assert sources == TEAM_SKILLS | sa.STANDALONE
+    assert ported == {name.replace("_", "-") for name in sources - sa.UNPORTED}
 
 
 def test_a_port_that_isnt_text_is_named_and_a_two_part_version_is_read(tmp_path):

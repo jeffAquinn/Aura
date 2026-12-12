@@ -213,9 +213,11 @@ class Toolbox:
 
         # What llama-server has loaded: the server sets local_server after the toolbox is built.
         box.tools += model_tools(settings, lambda: getattr(box.local_server, "model", None), vault.root)
+        from aura.intent_plans import IntentPolicy
         from aura.plans import PlanStore, copy_folder
         from aura.tools.plans import plan_tools
 
         box.plans = PlanStore(state, audit, copy_dir=copy_folder(vault.root), mask=masker.mask)
+        box.plans.intent_policy = IntentPolicy(settings, skills, audit, state, box.vault)
         box.tools += plan_tools(box.plans, lambda: set(box.registered), box.vault)
         return box

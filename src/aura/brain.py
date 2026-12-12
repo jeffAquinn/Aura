@@ -87,7 +87,7 @@ from aura.persona import MEMORY_PROMPT, MEMORY_PROMPT_SHORT, system_prompt
 from aura.transcripts import TranscriptStore
 from aura import path_planner
 from aura.path_triage import has_explicit_plan_intent, needs_path_plan
-from aura.plans import PLAN_TOOLS
+from aura.plans import MAX_GOAL, PLAN_TOOLS, PlanError
 from aura.tools.plans import guard_reminders, off_path
 from aura.tools.plans import card as plan_card
 from aura.tools.plans import is_valid as plan_is_valid
@@ -927,7 +927,9 @@ class Aura:
         # only on the call's arguments and the registered tools, and make_plan runs the same check: a
         # plan that has become invalid is refused by the tool, so a Deny can never start a plan.
         plan = InterruptOnConfig(allowed_decisions=["approve", "reject"], description=describe,
-                                 when=sticky(lambda request: plan_is_valid(request.tool_call["args"].get("goal"),
+                                 when=sticky(lambda request: (self.settings.intent_mode != "enforce"
+                                                              or bool(request.tool_call["args"].get("intent_ticket")))
+                                             and plan_is_valid(request.tool_call["args"].get("goal"),
                                                                            request.tool_call["args"].get("steps"),
                                                                            self.toolbox.registered,
                                                                            request.tool_call["args"].get("criteria"))))  # fmt: skip
@@ -1029,6 +1031,7 @@ class Aura:
                     # Innermost: only calls that run. A private read taints the running plan (R2, T8).
                     PlanStepMiddleware(self._plan_steps.started, frozenset(PRIVATE_READS),
                                        self._private_read,
+                                       intent_problem=self._plan_steps.intent_problem,
                                        advance=self._plan_steps.advance if self.settings.guided_path else None,
                                        guard=guard_reminders),
                 ],
@@ -1731,8 +1734,14 @@ class Aura:
             return None
         active = self.toolbox.plans.active()
         args = request["args"]
-        return plan_preview(args.get("goal"), args.get("steps"), self.toolbox.registered, active[-1] if active else None,
+        view = plan_preview(args.get("goal"), args.get("steps"), self.toolbox.registered, active[-1] if active else None,
                             criteria=args.get("criteria"), gaps=args.get("gaps"))
+        if view and args.get("intent_ticket"):
+            try:
+                view["intent"] = self.toolbox.plans.intent_policy.preview(args["intent_ticket"])
+            except (ValueError, KeyError, OSError):
+                view["intent"] = {"summary": "Intent unavailable. Request a new plan."}
+        return view
 
     def _register(self, interrupt: Interrupt, actions: tuple[Action, ...]) -> str:
         """Bind a new approval to its turn, conversation, tools and argument digest."""
@@ -1919,19 +1928,23 @@ class Aura:
         # lists them, but the model doesn't read them.
         if fresh and self._private_read("new_messages"):
             messages += inbox_exchange(fresh)
+        enforce = self.settings.intent_mode == "enforce"
+        clarification = enforce and re.match(r"^purpose [a-f0-9]{10}:", text, re.IGNORECASE)
         path_candidate = (
-            self.settings.creative_process
+            (self.settings.creative_process or enforce)
             and self.primary
             and self.origin == "mac"
             and developer is None
             and not self._plan_running()
-            and needs_path_plan(text)
-            and any(tool.name not in PLAN_TOOLS for tool in selected)
+            and (clarification or needs_path_plan(text))
+            and (enforce or any(tool.name not in PLAN_TOOLS for tool in selected))
         )
         if path_candidate and (planner := self._local_planner_model()) is not None:
             return self._creative_path_stream(
                 text, messages, planner, explicit=has_explicit_plan_intent(text), cancel=cancel,
             )
+        if path_candidate and self.settings.intent_mode == "enforce":
+            return iter([Text("This plan needs the local planner. No actions started.")])
         return self._run({"messages": messages}, cancel=cancel)
 
     def _said(self, text: str) -> HumanMessage:
@@ -1970,7 +1983,39 @@ class Aura:
                               explicit: bool = False,
                               cancel: threading.Event | None = None) -> Iterator[Event]:
         """Plan once, then seed the existing plan card or run the ordinary agent turn."""
+        enforce = self.settings.intent_mode == "enforce"
+        policy = self.toolbox.plans.intent_policy if self.settings.intent_mode != "off" else None
+        brief, record, ref = "", None, None
+        if policy:
+            try:
+                if len(text.strip()) > MAX_GOAL:
+                    raise ValueError("Goal exceeds the plan limit")
+                if enforce and re.match(r"^purpose [a-f0-9]{10}:", text, re.IGNORECASE):
+                    text, (ref, record) = policy.clarify(self.thread_id, text)
+                    messages.insert(0, self._said(text))
+                else:
+                    ref, record = policy.intake(text)
+                if enforce:
+                    self.toolbox.state.set_meta("why:" + self.thread_id, None)
+                result = record["resolution"]
+                if result["status"] != "resolved":
+                    question = next((i["question"] for i in result["Conflict_Report"] if i["blocking"]),
+                                    "What should this accomplish?")
+                    if enforce:
+                        yield Text(policy.question(self.thread_id, ref, result))
+                        return
+                    yield Status("Intent advisory: " + question)
+                else:
+                    brief = policy.brief(record)
+            except Exception:  # noqa: BLE001 - catch resolver and storage failures before any action
+                if enforce:
+                    yield Text("Aura couldn't verify this intent. Check the resolve_why skill and plan length. No actions started.")
+                    return
+                yield Status("Intent advice unavailable.")
         if not self._planner_lock.acquire(blocking=False):
+            if enforce:
+                yield Text("The planner is busy. No actions started.")
+                return
             yield from self._run({"messages": messages}, cancel=cancel)
             return
         started = time.monotonic()
@@ -1982,6 +2027,7 @@ class Aura:
                 self._planner_tools(),
                 bounded,
                 self.toolbox.skill_rows,
+                **({"intent": brief} if brief else {}),
             )
         except Exception:  # T5's public contract is never-raise; keep the turn fail-open if a seam breaks.
             log.exception("T6 path planning failed; continuing with the ordinary turn")
@@ -2014,14 +2060,25 @@ class Aura:
             # is one "Use <tool>" step for every tool a cue matched (once: 11 steps, delete_path among
             # them, on the card of a request to summarise notes); it is too thin to show, so the turn
             # runs as an ordinary one (T6 design, behaviour 5).
-            if path.source == "model" and (len(path.steps) >= 2 or (explicit and path.steps)):
+            if path.source == "model" and (len(path.steps) >= 2 or ((explicit or enforce) and path.steps)):
+                ticket = None
+                if brief:
+                    try:
+                        ticket = policy.prepare(path, ref, record, self.toolbox.registered)
+                    except Exception as error:  # noqa: BLE001 - invalid path or unavailable storage
+                        reason = str(error) if isinstance(error, PlanError) else "Could not bind the approved scope."
+                        if enforce:
+                            yield Text("Plan held. " + reason)
+                            return
+                        yield Status("Intent advisory: " + reason)
                 # The plan card remains the first approval floor. Each tool still passes through
                 # the existing Governor/HITL middleware when the approved plan runs.
                 self._selection.visible = self._selection.visible | {"make_plan"}
                 call_id = "creative-path-" + uuid.uuid4().hex
                 direct = AIMessage(content="", tool_calls=[{
                     "name": "make_plan",
-                    "args": {"goal": path.goal, "steps": path.steps, "criteria": path.criteria, "gaps": path.gaps},
+                    "args": {"goal": path.goal, "steps": path.steps, "criteria": path.criteria, "gaps": path.gaps,
+                             **({"intent_ticket": ticket} if ticket and enforce else {})},
                     "id": call_id,
                 }])
                 self._agent.update_state(self._config, {"messages": [*messages, direct]}, as_node="model")
@@ -2030,6 +2087,9 @@ class Aura:
 
         # A one-step automatic path is inline; explicit plan intent was handled above. Tool approval
         # remains in force either way.
+        if enforce:
+            yield Text("No verified path was available. No actions started.")
+            return
         yield from self._run({"messages": messages}, cancel=cancel)
 
     def resume(self, approvals: Sequence[bool | dict[str, Any]], approval_id: str | None = None,

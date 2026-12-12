@@ -89,6 +89,7 @@ class Settings:
     # its check passes, and only the current step's tools are shown while a plan runs. Off only for
     # tests of the older, model-driven steps.
     guided_path: bool = True
+    intent_mode: str = "off"
     # Create (create-process-review.md, C1): after the user's message, how many more turns the server may
     # start itself when its own evidence says the next move is Neo's, and for how long. 0 turns it off.
     create_auto_turns: int = 3
@@ -151,6 +152,7 @@ class Settings:
             create_auto_turns=int(_number(env("AURA_CREATE_AUTO_TURNS", ""), d.create_auto_turns, 0)),
             create_auto_seconds=_number(env("AURA_CREATE_AUTO_SECONDS", ""), d.create_auto_seconds, 60),
             guided_path=env("AURA_GUIDED_PATH", "on").strip().lower() not in {"0", "false", "no", "off"},
+            intent_mode=env("AURA_INTENT_MODE", "off").strip().lower(),
             creative_process=env("AURA_CREATIVE_PROCESS", str(d.creative_process)).strip().lower()
             not in {"0", "false", "no", "off"},
             sandbox_tool=env("AURA_SANDBOX_TOOL", "off").strip().lower() in {"1", "true", "yes", "on"},

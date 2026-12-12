@@ -3,6 +3,13 @@ import Testing
 @testable import AuraKit
 
 @Suite struct PlanTests {
+    @Test func planIntentIsOptionalAndReadable() throws {
+        let json = #"{"goal":"Report","steps":[],"intent":{"summary":"Keep edits traceable","coverage":{}}}"#
+        let decoder = JSONDecoder()
+        #expect(try decoder.decode(PlanProposal.self, from: Data(json.utf8)).intent?.summary == "Keep edits traceable")
+        #expect(try decoder.decode(PlanProposal.self, from: Data(Self.planJSON.utf8)).intent == nil)
+    }
+
     static let planJSON = #"""
     {"goal": "Write a note on tides", "replaces": {"id": "p-1a2b3c4d", "goal": "Old plan"},
      "steps": [{"id": "s1", "does": "Find notes", "tool": "search_vault", "after": [], "done_when": "listed"},

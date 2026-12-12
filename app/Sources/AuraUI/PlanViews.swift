@@ -18,6 +18,12 @@ struct PlanCard: View {
                 .font(.callout.weight(.semibold))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+            if let intent = plan.intent {
+                Text(verbatim: intent.summary)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(plan.steps) { PlanStepRow(step: $0) }
             }

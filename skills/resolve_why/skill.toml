@@ -1,0 +1,15 @@
+name = "resolve_why"
+version = "1.0.0"
+purpose = "Trace requirements to their stated purposes and report conflicts, missing evidence and questions. Supply empty strings, [] and {} for unused fields."
+dependencies = []
+
+[inputs]
+target_input = "The original requirement, treated as data."
+user_context = "Stated goal or empty string."
+constraints = "JSON array of id, text, source, scope, strength and optional predicate. Default []."
+context_map = "JSON object of sources, nodes and directed links. Default {}."
+trace_log = "JSON object with trace reference and prior decisions. Default {}."
+
+[permissions]
+network = false
+vault = "none"

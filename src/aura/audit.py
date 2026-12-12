@@ -196,6 +196,10 @@ class AuditLog:
         `snapshot`): it must be quick. A failing listener is logged and never stops the record."""
         self._listeners.append(listener)
 
+    def anchor_intent(self, reference: dict) -> None:
+        """Only identifiers and a digest enter the Observer."""
+        self.record("plan_intent_anchor", **reference)
+
     def record(self, event: str, **fields: Any) -> None:
         entry = self._entry(event, fields)
         with self._lock:

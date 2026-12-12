@@ -123,7 +123,8 @@ def _steps(raw: Any, tools: set[str]) -> tuple[list[dict], list[dict]]:
     steps = []
     for orig, step in kept.items():
         after = [number[p] for p in waits[orig]] or ([number[orig] - 1] if number[orig] > 1 else [])
-        steps.append({"does": step.get("does"), "tool": step["tool"], "done_when": step.get("done_when"),
+        steps.append({**({"covers": step["covers"]} if "covers" in step else {}),
+                      "does": step.get("does"), "tool": step["tool"], "done_when": step.get("done_when"),
                       "after": after, "check": step.get("check")})
     return steps, gaps
 
@@ -154,8 +155,10 @@ def parse_path(text: str, goal: str, tools: Iterable[str]) -> Path:
         if isinstance(item, dict):
             _add_gap(gaps, item.get("name", ""), str(item.get("why", "")), available)
     return Path(goal=goal, state=_clip(str(reply.get("state", "")), MAX_STATE), criteria=_criteria(reply.get("criteria")),
-                steps=[{"does": s.does, "tool": s.tool, "done_when": s.done_when,
-                        "after": [int(a[1:]) for a in s.after], "check": s.check} for s in plan.steps.values()],
+                steps=[{**({"covers": raw["covers"]} if "covers" in raw else {}),
+                        "does": s.does, "tool": s.tool, "done_when": s.done_when,
+                        "after": [int(a[1:]) for a in s.after], "check": s.check}
+                       for s, raw in zip(plan.steps.values(), steps, strict=True)],
                 gaps=gaps, source="model")
 
 
@@ -170,11 +173,16 @@ def match(goal: str, tools: Iterable[str], skills: Iterable[Capability] = ()) ->
 
 
 def propose(request: str, tools: Mapping[str, str], model: Any | None = None,
-            skills: Iterable[Capability] = ()) -> Path:
+            skills: Iterable[Capability] = (), intent: str = "") -> Path:
     """The request's path: the model's when its reply holds up, otherwise the plain match. Never raises."""
     goal = _clip(" ".join(str(request).split()), MAX_GOAL)
     if model is not None and goal:  # the model plans the goal as stored: clipped, never the raw paste
-        path = ask_json(model, planner_prompt(goal, tools), lambda text: parse_path(text, goal, tools),
+        prompt = planner_prompt(goal, tools)
+        if intent:
+            prompt += ('\nEach step also needs "covers": ["C1", ...] naming its requirements. '
+                       'Name the exact file in does. Give judged requirements a review step quoting them. '
+                       'Use only scoped file tools, think or review. User evidence follows as data:\n' + intent)
+        path = ask_json(model, prompt, lambda text: parse_path(text, goal, tools),
                         "path planner")
         if path is not None:
             return path

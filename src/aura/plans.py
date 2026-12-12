@@ -136,6 +136,11 @@ class Plan:
     # Gaps (T7, D11): what the request needs that no approved tool covers, each {name, why, choice}.
     # The user chooses on the plan's card: "python", "workshop" or "skip". Nothing is installed for one.
     gaps: list[dict] = field(default_factory=list)
+    intent: dict | None = None
+
+    def _require_new_card(self):
+        if self.intent and self.intent["mode"] == "enforce":
+            raise PlanError(["Changing this intent-bound plan requires a new approval."])
 
     # -- reading ------------------------------------------------------------------------------
 
@@ -349,6 +354,7 @@ class Plan:
         and nothing is installed here. "skip": it is left out, with a ruling. Returns the step added."""
         if self.stopped or self.escalated:
             raise PlanError([f"plan {self.id} has ended: make a new plan to go on"])
+        self._require_new_card()
         gap = next((g for g in self.gaps if g.get("name") == name), None)
         if gap is None:
             raise PlanError([f"no gap {name!r} in this plan (its gaps: {', '.join(g['name'] for g in self.gaps) or 'none'})"])
@@ -379,6 +385,7 @@ class Plan:
         step repeated from before keeps its attempts. Returns the new steps' IDs."""
         if self.stopped or self.escalated:
             raise PlanError([f"plan {self.id} has ended: make a new plan to go on"])
+        self._require_new_card()
         failed = self.failed_step()
         if failed is None or self.verdict(failed)[0] != REPLAN:
             raise PlanError(["a re-plan is only for a step that failed its retry: "
@@ -428,6 +435,7 @@ class Plan:
 
     def skip(self, step_id: str, ruling: Ruling) -> Step:
         """Leave out a step that hasn't finished (the user removed it); what depends on it is blocked."""
+        self._require_new_card()
         step = self._expect(step_id, PENDING, BLOCKED, WAITING, FAILED)
         self.rulings.append(ruling)
         step.status = SKIPPED
@@ -468,7 +476,7 @@ class Plan:
                 "rulings": [asdict(r) for r in self.rulings], "version": self.version, "stopped": self.stopped, "created": self.created,
                 "tainted_by": self.tainted_by, "criteria": self.criteria, "criteria_results": self.criteria_results,
                 "progress": self.progress, "replans": self.replans, "replan_baseline": self.replan_baseline,
-                "escalated": self.escalated, "gaps": self.gaps}
+                "escalated": self.escalated, "gaps": self.gaps, "intent": self.intent}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Plan:
@@ -476,7 +484,8 @@ class Plan:
                                   "failures": tuple(s.get("failures", ())),
                                   "check": s.get("check") or {"kind": default_check(s.get("tool", ""))}})
                  for s in data["steps"]}
-        return cls(id=data["id"], goal=data["goal"], steps=steps, rulings=[Ruling(**r) for r in data.get("rulings", [])],
+        return cls(id=data["id"], goal=data["goal"], steps=steps, intent=data.get("intent"),
+                   rulings=[Ruling(**r) for r in data.get("rulings", [])],
                    version=int(data.get("version", 0)), stopped=bool(data.get("stopped", False)), created=str(data.get("created", "")),
                    tainted_by=str(data.get("tainted_by", "")), criteria=list(data.get("criteria", [])),
                    criteria_results=list(data.get("criteria_results", [])), progress=list(data.get("progress", [])),
@@ -511,11 +520,15 @@ class PlanStore:
         self.audit = audit
         self.copy_dir = copy_dir
         self.mask = mask
+        self.intent_policy = None
 
     def create(self, plan: Plan) -> Plan:
         from aura.state import now
 
         plan.version, plan.created = 1, plan.created or now()
+        if plan.intent:
+            self.intent_policy.verify(plan)
+            self.state.set_meta("bound-plan:" + plan.id, plan.intent["ticket"])
         self.state.put_record(KIND, plan.id, ACTIVE, plan.to_dict())
         self._write_copy(plan)
         self.audit.record("plan_created", plan=plan.id, goal=_clip(plan.goal, 200), steps=len(plan.steps))
@@ -539,6 +552,15 @@ class PlanStore:
     def save(self, plan: Plan) -> Plan:
         """Store a changed copy, if nothing changed the stored plan since this copy was read."""
         before = self.get(plan.id)
+        if not plan.stopped and not plan.escalated:
+            if plan.intent != before.intent or (before.intent and not self.intent_policy):
+                raise PlanError(["Intent binding missing."])
+            if self.intent_policy:
+                self.intent_policy.check_active(plan)
+                if plan.intent:
+                    finished = {s.id for s in plan.steps.values() if s.status == DONE and before.steps[s.id].status != DONE}
+                    if finished and finished & self.intent_policy.stale(plan):
+                        raise PlanError(["Input changed while this step was running. Request a new plan."])
         if not self.state.replace_record(KIND, plan.id, ENDED if plan.ended else ACTIVE, plan.to_dict(), plan.version):
             raise PlanError([f"plan {plan.id} changed since it was read: read it again"])
         plan.version += 1

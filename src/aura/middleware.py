@@ -431,9 +431,11 @@ class PlanStepMiddleware(AgentMiddleware):
     def __init__(self, started: Callable[[str], None], private_reads: frozenset[str] = frozenset(),
                  read_private: Callable[[str], bool] = lambda name: True,
                  advance: Callable[[str, str, str, bool], str | None] | None = None,
-                 guard: Callable[[str], str] = lambda text: text) -> None:  # fmt: skip
+                 guard: Callable[[str], str] = lambda text: text,
+                 intent_problem: Callable[[str, dict], str | None] | None = None) -> None:
         super().__init__()
         self.started = started
+        self.intent_problem = intent_problem
         self.advance = advance  # code moves the plan on when a step's tool returns (guided-path-design.md)
         self.guard = guard  # defuses a reminder marker inside the tool's own output (R5)
         self.private_reads = private_reads
@@ -441,6 +443,8 @@ class PlanStepMiddleware(AgentMiddleware):
 
     def wrap_tool_call(self, request: ToolCallRequest, handler: Callable) -> Any:
         name = request.tool_call["name"]
+        if self.intent_problem and (why := self.intent_problem(name, request.tool_call.get("args", {}))):
+            return ToolMessage(f"Error: {why}", tool_call_id=request.tool_call["id"], name=name, status="error")
         # R2 across a plan (T8): during a plan, a private read first taints the conversation. If that
         # can't be recorded, the read doesn't run: Aura must never hold private data it doesn't know of.
         if name in self.private_reads and not self.read_private(name):

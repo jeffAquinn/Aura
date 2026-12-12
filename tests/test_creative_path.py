@@ -782,3 +782,172 @@ def test_t6_the_word_match_fallback_never_reaches_a_plan_card(settings, monkeypa
     assert len(model.agent_calls()) == 1
     planned = [json.loads(line) for line in settings.audit_log.read_text().splitlines() if '"path_planned"' in line]
     assert planned[-1]["source"] == "match"  # still recorded, so the Observer shows the planner fell back
+
+def _enforced(settings, monkeypatch, *script, covers=None):
+    from pathlib import Path as File
+    from types import SimpleNamespace
+
+    goal = "Plan: Read notes.md so that edits are traceable"
+    aura, _ = make_aura(settings, *script, creative_process=True, intent_mode="enforce", guided_path=False)
+    manager = aura.toolbox.skills
+    original = manager.loaded
+
+    def resolve(name, args):
+        result = json.loads((File(__file__).parent/"fixtures/intent/read.json").read_text())
+        result["Trace_ID"] = json.loads(args["trace_log"])["Trace_ID"]
+        result["Nested_Whys"][0]["text"] = result["Resolution_Matrix"][0]["proof"] = "Plan: Read notes.md"
+        return result
+
+    def plan(text, *args, intent):
+        assert "edits are traceable" in intent
+        return _path([{"does":"Read notes.md", "tool":"read_file", "done_when":"Notes read",
+                       "check":{"kind":"tool_ok"}, "covers": ["C1"] if covers is None else covers}], goal)
+
+    monkeypatch.setattr(manager, "run_json", resolve)
+    # Only the policy's skill check needs the synthetic loaded entry.
+    policy = aura.toolbox.plans.intent_policy
+    policy.manager = SimpleNamespace(run_json=resolve, loaded=lambda: [*original(), SimpleNamespace(name="resolve_why")])
+    monkeypatch.setattr("aura.brain.path_planner.propose", plan)
+    return aura, goal
+
+
+def test_enforced_intent_approval_and_wrong_file(settings, monkeypatch):
+    aura, goal = _enforced(settings, monkeypatch, tool_turn(call("read_file", path="other.md")), AIMessage("Stopped"))
+    events = list(aura.stream(goal))
+    card = events[-1]
+    assert isinstance(card, ApprovalNeeded), events
+    assert card.actions[0].plan["intent"]["coverage"] == {"s1":["C1"]}
+    list(aura.resume([True]))
+    plan = aura.toolbox.plans.active()[-1]
+    assert plan.intent["reference"] == card.actions[0].plan["intent"]["reference"]
+    msgs = aura._agent.get_state(aura._config).values["messages"]
+    assert any(isinstance(m, ToolMessage) and "file differs" in m.text for m in msgs)
+    assert plan.steps["s1"].status == "pending"
+
+
+def test_intent_busy_missing_coverage_and_fallback_do_not_act(settings, monkeypatch):
+    aura, goal = _enforced(settings, monkeypatch, covers=[])
+    assert "held" in list(aura.stream(goal))[-1].text.lower()
+    with aura._planner_lock:
+        assert "busy" in list(aura.stream(goal))[-1].text
+    monkeypatch.setattr("aura.brain.path_planner.propose", lambda *a, **kw: None)
+    assert "No actions started" in list(aura.stream(goal))[-1].text
+    assert not aura.toolbox.plans.active()
+
+
+def test_intent_positive_read_and_preview_survive_reload(settings, monkeypatch):
+    aura, goal = _enforced(settings, monkeypatch, tool_turn(call("read_file", path="notes.md")), AIMessage("Read."))
+    (settings.vault_dir / "notes.md").write_text("approved contents")
+    card = list(aura.stream(goal))[-1]
+    summary = card.actions[0].plan["intent"]["summary"]
+    assert "edits are traceable" in summary and "s1" in summary
+    assert aura.pending()["actions"][0]["plan"]["intent"]["summary"] == summary
+    list(aura.resume([True]))
+    assert aura.toolbox.plans.active()[-1].steps["s1"].status == "running"
+    messages = aura._agent.get_state(aura._config).values["messages"]
+    assert any(isinstance(m, ToolMessage) and "approved contents" in m.text for m in messages)
+
+
+def test_changed_input_before_approval_opens_nothing(settings, monkeypatch):
+    aura, goal = _enforced(settings, monkeypatch, AIMessage("Waiting"))
+    source = settings.vault_dir / "notes.md"
+    source.write_text("first")
+    assert isinstance(list(aura.stream(goal))[-1], ApprovalNeeded)
+    source.write_text("replaced")
+    list(aura.resume([True]))
+    assert not aura.toolbox.plans.active()
+
+
+def test_changed_input_holds_the_affected_step_after_approval(settings, monkeypatch):
+    aura, goal = _enforced(settings, monkeypatch, AIMessage("Waiting"))
+    source = settings.vault_dir / "notes.md"
+    source.write_text("first")
+    assert isinstance(list(aura.stream(goal))[-1], ApprovalNeeded)
+    list(aura.resume([True]))
+    check = aura._plan_steps.intent_problem
+    (settings.vault_dir / "unrelated.md").write_text("change")
+    assert check("read_file", {"path": "notes.md"}) is None
+    source.unlink()
+    assert "s1" in check("read_file", {"path": "notes.md"})
+    assert check("plan_status", {}) is None
+
+
+def test_stale_intent_before_approval_opens_nothing(settings, monkeypatch):
+    aura, goal = _enforced(settings, monkeypatch, AIMessage("Stopped"))
+    card = list(aura.stream(goal))[-1]
+    ref = card.actions[0].plan["intent"]["reference"]
+    records = aura.toolbox.plans.intent_policy.records
+    revised = records.current(ref)
+    revised["resolution"]["revision"] += 1
+    records.save(revised, ref["digest"])
+    list(aura.resume([True]))
+    assert not aura.toolbox.plans.active()
+
+
+def test_explicit_purpose_reply_is_bound_to_this_question(settings, monkeypatch):
+    import re
+    from pathlib import Path as File
+
+    aura, _ = _enforced(settings, monkeypatch)
+    goal = "Plan: Read notes.md"
+
+    def resolver(name, args):
+        r = json.loads((File(__file__).parent / "fixtures/intent/read.json").read_text())
+        r.update(json.loads(args["trace_log"]))
+        r.pop("previous")
+        node = r["Nested_Whys"][0]
+        row = r["Resolution_Matrix"][0]
+        node["text"] = row["proof"] = goal
+        if args["user_context"]:
+            assert args["user_context"] == "edits are traceable"
+            r["Nested_Whys"][1].update(id="Outcome", source="context")
+            r["Root_Intent_Map"][0].update(id="Outcome", source="context")
+            node["serves"] = row["roots"] = ["Outcome"]
+        else:
+            r["status"] = "needs_clarification"
+            node.update(serves=[], stop="missing_evidence")
+            r["Nested_Whys"].pop()
+            r["Root_Intent_Map"] = []
+            row.update(roots=[], state="open")
+            r["Conflict_Report"] = [{"kind":"ambiguous", "ids":["C1"], "evidence":"Purpose unconfirmed.",
+                                     "blocking":True, "proposal":"Explain.", "question":"Why?"}]
+        return r
+
+    def propose(text, *args, **kwargs):
+        return _path([{"does":"Read notes.md", "tool":"read_file", "done_when":"Read", "covers":["C1"]}], text)
+
+    monkeypatch.setattr(aura.toolbox.plans.intent_policy.manager, "run_json", resolver)
+    monkeypatch.setattr("aura.brain.path_planner.propose", propose)
+    question = list(aura.stream(goal))[-1].text
+    prefix = re.search(r"Purpose [a-f0-9]{10}:", question).group()
+    assert "No actions started" in list(aura.stream("Purpose 0000000000: guessed"))[-1].text
+    card = list(aura.stream(prefix + " edits are traceable"))[-1]
+    assert card.actions[0].plan["intent"]["reference"]["revision"] == 2
+
+
+def test_missing_binding_cannot_silently_restore_legacy_behavior(settings, monkeypatch):
+    aura, goal = _enforced(settings, monkeypatch, AIMessage("Waiting"))
+    list(aura.stream(goal))
+    list(aura.resume([True]))
+    store = aura.toolbox.plans
+    plan = store.active()[-1]
+    data = plan.to_dict()
+    data.pop("intent")
+    store.state.put_record("plan", plan.id, "active", data)
+    assert aura._plan_steps.intent_problem("read_file", {"path":"notes.md"})
+    assert store.change(plan.id, lambda p: p.stop()).stopped
+
+
+def test_ordinary_summary_does_not_call_the_skill(settings, monkeypatch):
+    aura, _ = make_aura(settings, AIMessage("Summary."), creative_process=True, intent_mode="enforce")
+    monkeypatch.setattr(aura.toolbox.plans.intent_policy, "intake", lambda text: 1/0)
+    assert aura.chat("Summarize notes.md") == "Summary."
+
+
+def test_intent_advisory_failure_keeps_existing_planner(settings, monkeypatch):
+    aura, _ = make_aura(settings, creative_process=True, intent_mode="advisory")
+    monkeypatch.setattr("aura.brain.path_planner.propose",
+                        lambda *args: _path([{"does":"Read notes.md","tool":"read_file","done_when":"Notes read"}]))
+    events = list(aura.stream("Plan: Read notes.md"))
+    assert "unavailable" in events[0].text
+    assert isinstance(events[-1], ApprovalNeeded) and "intent" not in events[-1].actions[0].plan
