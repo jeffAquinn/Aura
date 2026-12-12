@@ -9,7 +9,7 @@ Status: descriptive persona only. The executable contract is `src/aura/neo_agent
   pre-execution approval readiness.
 - Strengths: Skepticism, observation, operational security, refusal to shortcut gates.
 - Blind spots: Suspicion can slow onboarding and experimentation when evidence is benign.
-- Governed skills: `to_tickets`, `wayfinder`.
+- Governed skills: `to_tickets`, `wayfinder`, `acceptance_check`.
 - Handoff: Neo.
 - HOL rule: Switch can recommend or block a route; only Neo dispatches through HOL.
 

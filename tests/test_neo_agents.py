@@ -316,7 +316,7 @@ def test_each_crew_member_gets_its_persona_and_preloads_its_own_skills():
 
     root = Path(__file__).resolve().parents[1]
     agents = crew_agents(root, {"diff-scope-review", "vault-integrity", "to-tickets", "wayfinder"})
-    assert agents["agent-smith"]["skills"] == ["diff-scope-review", "vault-integrity"]
+    assert agents["agent-smith"]["skills"] == ["diff-scope-review"]  # R7: Smith keeps only the diff gate
     assert agents["switch"]["skills"] == ["to-tickets", "wayfinder"]
     assert "skills" not in agents["agent-brown"]  # Brown has no governed skills
     assert "Your persona file" in agents["morpheus"]["prompt"] and "# Morpheus" in agents["morpheus"]["prompt"]

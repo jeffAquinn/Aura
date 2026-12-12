@@ -60,3 +60,43 @@ def test_the_doc_table_is_generated_from_the_code():
     end = text.index("<!-- workflow:end -->")
     assert text[start:end] == workflow_markdown(), (
         "docs/workflow-loop.md is out of date: paste aura.neo_agents.workflow_markdown() between its markers.")
+
+
+def test_r6_r7_stage_and_role_skills():
+    """skills-audit-plan.md Step 3 (R6 + R7): the stage and role maps exactly; model_context_guard
+    serves Aura's chat only, and Implement stays without a skill on purpose."""
+    from aura.neo_agents import ROLE_BY_NAME, STAGE_BY_KEY, TEAM_SKILLS
+    from aura.neo_blueprints import KINDS
+
+    assert STAGE_BY_KEY["verify"].skills == ("vault_integrity",)
+    assert STAGE_BY_KEY["implement"].skills == ()
+    assert set(ROLE_BY_NAME["Agent Brown"].skills) == {"security_controls"}
+    assert set(ROLE_BY_NAME["Agent Jones"].skills) == {"vault_integrity", "acceptance_check", "spec_review"}
+    assert ROLE_BY_NAME["Agent Smith"].skills == ("diff_scope_review",)
+    assert ROLE_BY_NAME["Tank"].skills == ("vault_integrity",)
+    assert "model_context_guard" not in ROLE_BY_NAME["Morpheus"].skills
+    named = [*(s for stage in STAGE_BY_KEY.values() for s in stage.skills),
+             *(s for role in ROLE_BY_NAME.values() for s in role.skills), *(s for kind in KINDS for s in kind.skills)]
+    assert "model_context_guard" not in named
+    assert {"model_context_guard", "fullstack_implementer"} <= TEAM_SKILLS  # both still load from the registry
+
+
+def test_r7_the_generated_crew_gives_brown_security_controls(tmp_path):
+    from aura.neo_agents import crew_agents
+
+    agents = crew_agents(tmp_path, {"security-controls", "spec-review", "acceptance-check", "vault-integrity"})
+    assert agents["agent-brown"]["skills"] == ["security-controls"]
+    assert "security-controls" not in agents["agent-smith"].get("skills", [])
+
+
+def test_each_persona_file_lists_its_roles_skills():
+    """The persona file joins the crew member's prompt, so its skills line must match ROLES."""
+    import re as _re
+
+    from aura.config import PROJECT_DIR
+    from aura.neo_agents import ROLES, crew_slug
+
+    for role in ROLES:
+        path = PROJECT_DIR / "docs" / "neo-agents" / f"{crew_slug(role.name)}.md"
+        line = next(line for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("- Governed skills:"))
+        assert _re.findall(r"`([a-z_]+)`", line) == list(role.skills), (role.name, line)

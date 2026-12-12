@@ -8,7 +8,7 @@ Status: descriptive persona only. The executable contract is `src/aura/neo_agent
   lint/type/test evidence once governed verification capabilities exist.
 - Strengths: Procedure, repeatability, compliance, continuous pressure on incomplete paths.
 - Blind spots: Rigid procedures can be predictable when the environment changes.
-- Governed skills: None currently; future verification skills require separate audit and approval.
+- Governed skills: `security_controls`.
 - Handoff: Morpheus and Neo.
 - Review duty: Third member of the Smith → Jones → Brown chain, after security and provenance pass.
 - HOL rule: Brown verifies isolation metadata; it cannot actuate or authorize a write.

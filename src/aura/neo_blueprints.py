@@ -84,7 +84,7 @@ KINDS: tuple[Kind, ...] = (
     Kind("Discovery & Analysis", "understanding existing code, a library or a system",
          _words("reverse engineer understand analyze analyse analysis discover investigate decompose explore "
                 "map how inspect study"),
-         ("domain_modeling", "synthesize", "security_controls", "model_context_guard"),
+         ("domain_modeling", "synthesize", "security_controls"),
          ("Survey the source", "Map its structure and terms", "Note the risks", "Write the analysis")),
     Kind("Build", "a new feature from an agreed spec",
          _words("implement build feature add create develop new make support"),

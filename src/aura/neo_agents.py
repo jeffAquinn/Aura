@@ -231,7 +231,7 @@ ROLES: tuple[NeoRole, ...] = (
             ("Trinity", "Agent Smith", DEVELOPER_BOUNDARY), "implementation_evidence", "neo_orchestration",
             False, True),
     NeoRole("Morpheus", "review facilitation", "The Guide", "Frames review context only; never actuates.",
-            "verify", ("product", "architecture"), ("grill_with_docs", "synthesize", "model_context_guard"),
+            "verify", ("product", "architecture"), ("grill_with_docs", "synthesize"),
             ("Trinity", "Neo"), "review_envelope", "chatview_projection"),
     NeoRole("Trinity", "planning, organization, review and revision; routes tasks to the crew", "The Operator",
             "Plans, reviews and routes; cannot dispatch the Developer, approve changes, or reach Neo "
@@ -256,14 +256,14 @@ ROLES: tuple[NeoRole, ...] = (
             "session_record", "neo_orchestration"),
     NeoRole("Agent Smith", "adversarial review of the diff and its boundaries", "The Adversary",
             "Rejects prompt injection, scope creep and self-escalation.",
-            "verify", ("security", "platform"), ("diff_scope_review", "security_controls", "spec_review", "model_context_guard",
-                                            "vault_integrity"),
+            "verify", ("security", "platform"), ("diff_scope_review",),
             ("Agent Jones",), "security_findings", "hol_preflight"),
     NeoRole("Agent Jones", "approval and provenance audit", "The Auditor", "Blocks incomplete approval or evidence chains.",
-            "gate", ("governance", "security", "release"), ("implement_spec", "vault_integrity", "acceptance_check"),
+            "gate", ("governance", "security", "release"), ("spec_review", "vault_integrity", "acceptance_check"),
             ("Agent Brown", "Trinity"), "approval_record", "file_review"),
     NeoRole("Agent Brown", "ChatView isolation", "The Boundary Keeper", "Blocks Reviewer-to-actuation conflation.",
-            "gate", ("frontend", "chat"), (), ("Trinity", "Neo"), "projection_state", "chatview_projection"),
+            "gate", ("frontend", "chat"), ("security_controls",), ("Trinity", "Neo"), "projection_state",
+            "chatview_projection"),
 )
 ROLE_BY_NAME = {role.name: role for role in ROLES}
 META_ROLES: tuple[NeoMetaRole, ...] = (
@@ -366,10 +366,10 @@ WORKFLOW_STAGES: tuple[WorkflowStage, ...] = (
                   "Neo", (), ("acceptance_check", "diagnosing_bugs"), "diagnose", edits=True, per_slice=True),
     WorkflowStage(4, "implement", "Implement", "One vertical slice.",
                   "Only files in the slice's scope changed.",
-                  "Neo", (), ("fullstack_implementer",), "implement", edits=True, per_slice=True),
+                  "Neo", (), (), "implement", edits=True, per_slice=True),  # no skill, on purpose (R6)
     WorkflowStage(5, "verify", "Verify", "Prove the slice works.",
                   "The check passes; the command and its output are recorded.",
-                  "Neo", ("Tank", "Dozer"), ("vault_integrity", "model_context_guard"), "verify", per_slice=True),
+                  "Neo", ("Tank", "Dozer"), ("vault_integrity",), "verify", per_slice=True),
     WorkflowStage(6, "review", "Review", "Fresh eyes on the diff against the spec.",
                   "Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review.",
                   "Trinity", REVIEW_CHAIN, ("diff_scope_review", "spec_review", "security_controls"), "verify", per_slice=True),

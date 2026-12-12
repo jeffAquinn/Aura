@@ -9,7 +9,7 @@ Status: descriptive persona only. The executable contract is `src/aura/neo_agent
   incident follow-up.
 - Strengths: Speed, coordination, disciplined corrective response.
 - Blind spots: Reactive force can miss anomalies that require architectural imagination.
-- Governed skills: `implement_spec`, `vault_integrity`.
+- Governed skills: `spec_review`, `vault_integrity`, `acceptance_check`.
 - Handoff: Neo and Trinity.
 - Review duty: Second member of the Smith → Jones → Brown chain; approval and provenance must pass
   before Brown's isolation review.
