@@ -2328,9 +2328,13 @@ class HolAgent:
                  "report": self.masker.mask(str(job["report"] or "")), "at": job["at"]}
                 for job in sorted(known.values(), key=lambda job: job["session"])]  # each session's in order
         rows = []
-        journals = self.sandbox.journals()
-        with self._sandbox_active_lock:  # after the listing: a call that ended meanwhile reads as kept or is gone
+        # Sampled on both sides of the listing (Aura's post-build review): a call that ends or starts while
+        # the folders are read is still `active` in this answer, so its journal never reads as kept for one.
+        with self._sandbox_active_lock:
             active = set(self._sandbox_active)
+        journals = self.sandbox.journals()
+        with self._sandbox_active_lock:
+            active |= set(self._sandbox_active)
         for journal in journals:
             job = known.get(latest.get(journal["session"], ""), {})
             rows.append({"session": journal["session"], "state": journal.get("state", ""),

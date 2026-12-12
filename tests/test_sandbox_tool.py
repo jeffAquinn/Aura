@@ -2237,3 +2237,31 @@ def test_s6_review_the_journal_of_a_call_still_running_is_marked_active_and_a_ke
     assert _wait_for(lambda: S6_TERMINAL in session.sandbox_lines)  # the call ended; cleanup kept the journal
     assert _wait_for(lambda: [row["active"] for row in agent.sandbox_state()["journals"]] == [False])
     agent.stop("terminal")
+
+
+def test_s6_review_a_call_that_ends_or_starts_while_get_lists_journals_is_still_active(settings):
+    """Aura's post-build review: GET listed the journals and only then asked which sessions had a call.
+    A call that ended in between left its (already deleted) journal reading as kept for one answer."""
+    agent, _, session, _, _ = _neo(settings)
+    name = session.root.name
+    row = {"session": name, "state": "removing", "name": f"aura-{name}"}
+
+    def ends_meanwhile():  # listed, then the call's `finally` runs before GET asks who is active
+        agent._sandbox_active.pop(name, None)
+        return [row]
+
+    agent._sandbox_active[name] = 1
+    agent.sandbox.journals = ends_meanwhile
+    assert [r["active"] for r in agent.sandbox_state()["journals"]] == [True]
+
+    def starts_meanwhile():  # GET asked first; the call began and wrote its journal during the listing
+        agent._sandbox_active[name] = 1
+        return [row]
+
+    agent._sandbox_active.clear()
+    agent.sandbox.journals = starts_meanwhile
+    assert [r["active"] for r in agent.sandbox_state()["journals"]] == [True]
+    agent._sandbox_active.clear()
+    agent.sandbox.journals = lambda: [row]  # no call on either side: the journal is kept
+    assert [r["active"] for r in agent.sandbox_state()["journals"]] == [False]
+    agent.stop("terminal")

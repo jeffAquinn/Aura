@@ -1407,7 +1407,7 @@ public final class HOLStore {
 
     /// The poll's read, on its own task so a slow answer never holds the terminal's output. Skipped
     /// while one is in flight or a wait is on: the wait reads the same state every 2 seconds.
-    private func pollSandbox() {
+    func pollSandbox() {
         guard sandboxWaits.isEmpty, !sandboxPolling else { return }
         sandboxPolling = true
         Task { [weak self] in

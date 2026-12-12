@@ -227,7 +227,7 @@ about = "Where each copy of the kept-journal line goes: in the run, both texts; 
 [[docker-sandboxes-s6-server.cite]]
 path = "src/aura/hol_agent.py"
 start = "    def sandbox_state(self) -> dict[str, Any]:"
-lines = 32
+lines = 36
 about = "GET: `tool`, `keychain_link`, and `active` on a journal row."
 
 [[docker-sandboxes-s6-server.cite]]
@@ -239,7 +239,7 @@ about = "The rename, and a cut-short plist read as no link (finding 5)."
 [[docker-sandboxes-s6-server.cite]]
 path = "tests/test_sandbox_tool.py"
 start = "# ── S6a: what GET says for the app, and the kept-journal line (docker-sandboxes-s6.md revision 3) ──"
-lines = 148
+lines = 176
 about = "S6a's cases, the test that Check again is refused to Neo, and the code review's two server regressions."
 
 [docker-sandboxes-s6-app]
@@ -268,6 +268,18 @@ about = "The launch sentence and the blueprint card's line."
 [[docker-sandboxes-s6-app.cite]]
 path = "app/Sources/AuraUI/HOLSandboxNoticeView.swift"
 about = "The notice's view, whole, without the fixed vertical size that blanked the terminal (finding 1)."
+
+[[docker-sandboxes-s6-app.cite]]
+path = "app/Sources/AuraKit/ChatStore.swift"
+start = "            // S6: read for this card while the proposal still counts as in flight, so a Stop or a session"
+lines = 10
+about = "Finding 4: the card's sandbox read happens while the proposal counts as in flight."
+
+[[docker-sandboxes-s6-app.cite]]
+path = "app/Tests/AuraKitTests/ChatStoreTests.swift"
+start = "    /// Code review of S6: the card's sandbox read is awaited before the card is made. A Stop pressed"
+lines = 18
+about = "Finding 4's test."
 
 [docker-sandboxes-s6-store]
 title = "S6 as built: the store and the view tests"

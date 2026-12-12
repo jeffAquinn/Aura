@@ -340,6 +340,37 @@ private func cleaned(_ job: String, report: String = "removed") -> HOLSandboxSta
         #expect(store.sandboxChecks[S] == nil)
     }
 
+    /// Aura's post-build review: the poll's read must never hold the terminal's poll. `pollSandbox`
+    /// returns at once with its read still suspended, starts no second read meanwhile, and stands
+    /// aside while a wait is on.
+    @Test func thePollsReadNeverHoldsItsCaller() async {
+        let (store, transport, _) = make()
+        let gate = SandboxGate()
+        transport.readGate = gate
+        transport.rest = { _ in .state(kept("j1", "done", report: "kept: busy")) }
+        store.pollSandbox()  // not awaited: the terminal's poll goes on to its next tick
+        store.pollSandbox()
+        await settle()
+        #expect(transport.reads == 1 && store.sandbox == nil)  // one read, still suspended
+        gate.release()
+        await settle()
+        #expect(store.sandbox?.journals.count == 1)
+        store.pollSandbox()  // the first has ended: the next tick reads again
+        await settle()
+        #expect(transport.reads == 2)
+        // While a wait follows a job it reads the state itself every 2 seconds: the poll adds none.
+        transport.readGate = SandboxGate()
+        await store.checkSandboxAgain(S)
+        await settle()
+        let during = transport.reads
+        store.pollSandbox()
+        await settle()
+        #expect(transport.reads == during && store.sandboxChecks[S]?.busy == true)
+        transport.rest = { _ in .state(cleaned("j1")) }
+        transport.readGate?.release()
+        await store.sandboxWaits[S]?.value
+    }
+
     @Test func theStateIsReadAboutEveryFiveSecondsWhileASessionRuns() {
         let due = (0..<60).filter { HOLStore.sandboxReadDue(tick: $0) }
         #expect(due == [14, 29, 44, 59])  // every 15th tick of 350 ms
