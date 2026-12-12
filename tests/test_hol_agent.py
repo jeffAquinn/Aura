@@ -1065,7 +1065,7 @@ class ReviewingContainer(CheckingContainer):
         if not isinstance(engine, ClaudeCodeReviewer):
             return super().run(engine, workspace, run_dir, prompt, budget, timeout, on_event, stop,
                                workspace_read_only, extra_read_only_mount)
-        self.reviews.append({"argv": engine.command("p", 0.0), "read_only": workspace_read_only, "prompt": prompt})
+        self.reviews.append({"argv": engine.command(0.0), "read_only": workspace_read_only, "prompt": prompt})
         report = self.reports.pop(0)
         if report is None:
             return RunOutcome(exit_code=1, ok=False, error="Claude Code couldn't sign in")

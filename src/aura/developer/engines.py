@@ -72,7 +72,10 @@ class Engine:
         """Why this engine can't run right now (None: ready)."""
         raise NotImplementedError
 
-    def command(self, prompt: str, budget_usd: float) -> list[str]:
+    def command(self, budget_usd: float) -> list[str]:
+        """The engine's command in the container. The prompt is never in it: the container gets the
+        prompt on stdin (`docker run -i`). Linux refuses any one argument of 128 KiB or more, which a
+        review of a large diff passed (2026-12-11), and a command line shows in `ps`."""
         raise NotImplementedError
 
     def env_names(self) -> list[str]:
@@ -115,9 +118,9 @@ class ClaudeCode(Engine):
             return "Sign in with your Claude plan in Settings → Keys (run `claude setup-token` in Terminal)."
         return None
 
-    def command(self, prompt: str, budget_usd: float) -> list[str]:
+    def command(self, budget_usd: float) -> list[str]:
         return [
-            "claude", "-p", prompt, "--model", self.MODEL, "--no-session-persistence",
+            "claude", "-p", "--model", self.MODEL, "--no-session-persistence",
             "--output-format", "stream-json", "--verbose",
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--allowedTools", "Read", "Glob", "Grep", "Edit", "Write", "Bash",
@@ -225,8 +228,8 @@ class ClaudeCodeWithCrew(ClaudeCode):
         shutil.rmtree(run_dir / self.MANAGED, ignore_errors=True)
         super().finish(run_dir)
 
-    def command(self, prompt: str, budget_usd: float) -> list[str]:
-        argv = super().command(prompt, budget_usd)
+    def command(self, budget_usd: float) -> list[str]:
+        argv = super().command(budget_usd)
         disallowed = argv.index("--disallowedTools")
         argv.remove("Agent")  # from the disallowed list (its only occurrence)
         argv.insert(disallowed, "Agent")  # ... to the end of --allowedTools, just before --disallowedTools
@@ -260,9 +263,9 @@ class ClaudeCodeReviewer(ClaudeCode):
     REFUSED_TOOLS = ("Edit", "Write", "NotebookEdit", "Bash", "Agent", "WebFetch", "WebSearch")
     MANAGED = ClaudeCodeWithCrew.MANAGED
 
-    def command(self, prompt: str, budget_usd: float) -> list[str]:
+    def command(self, budget_usd: float) -> list[str]:
         return [
-            "claude", "-p", prompt, "--model", self.MODEL, "--no-session-persistence",
+            "claude", "-p", "--model", self.MODEL, "--no-session-persistence",
             "--output-format", "stream-json", "--verbose",
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--tools", ",".join(self.READ_ONLY_TOOLS),
@@ -320,10 +323,10 @@ class Codex(Engine):
             return "Sign in to Codex first (run `codex login` in Terminal)."
         return None
 
-    def command(self, prompt: str, budget_usd: float) -> list[str]:
+    def command(self, budget_usd: float) -> list[str]:
         disable = [arg for feature in self.OFF for arg in ("--disable", feature)]
         return ["codex", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
-                "--json", "-C", "/work", "--sandbox", "danger-full-access", *disable, prompt]  # fmt: skip
+                "--json", "-C", "/work", "--sandbox", "danger-full-access", *disable, "-"]  # fmt: skip
         # danger-full-access applies *inside* the container, which is the sandbox: Codex's own Linux
         # sandbox can't start there, and the container already confines files and network.
 
@@ -419,8 +422,8 @@ class WithWebTools:
         shutil.rmtree(run_dir / "web-tool", ignore_errors=True)
         self.inner.finish(run_dir)
 
-    def command(self, prompt: str, budget_usd: float) -> list[str]:
-        argv = self.inner.command(prompt, budget_usd)
+    def command(self, budget_usd: float) -> list[str]:
+        argv = self.inner.command(budget_usd)
         tool = f"{WEB_TOOL_DIR}/web_mcp.py"
         if argv[0] == "claude":
             at = argv.index("--mcp-config") + 1
@@ -491,8 +494,8 @@ class _MailboxTool:
         shutil.rmtree(run_dir / self.FOLDER, ignore_errors=True)
         self.inner.finish(run_dir)
 
-    def command(self, prompt: str, budget_usd: float) -> list[str]:
-        argv = self.inner.command(prompt, budget_usd)
+    def command(self, budget_usd: float) -> list[str]:
+        argv = self.inner.command(budget_usd)
         tool, server = f"{self.TOOL_DIR}/{self.SCRIPT.name}", self.SERVER
         if argv[0] == "claude":
             at = argv.index("--mcp-config") + 1
@@ -611,8 +614,8 @@ class WithDecideTool:
         shutil.rmtree(run_dir / "decide-tool", ignore_errors=True)  # the decision stays for the server
         self.inner.finish(run_dir)
 
-    def command(self, prompt: str, budget_usd: float) -> list[str]:
-        argv = self.inner.command(prompt, budget_usd)
+    def command(self, budget_usd: float) -> list[str]:
+        argv = self.inner.command(budget_usd)
         tool = f"{DECIDE_TOOL_DIR}/decide_mcp.py"
         env = {"AURA_NEO_BELIEF": self.level, "AURA_DECIDE_DIR": DECIDE_INSIDE}
         if argv[0] == "claude":

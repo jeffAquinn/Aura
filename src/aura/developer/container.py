@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -21,6 +22,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import IO
 
 from aura.audit import AuditLog
 from aura.developer.engines import CLAUDE_VERSION, CODEX_VERSION, Engine, EngineEvent
@@ -216,6 +218,16 @@ class RunOutcome:
     stopped: bool = False
     error: str | None = None  # couldn't run at all (Docker down, image build failed, ...)
     egress: list[str] = field(default_factory=list)  # the proxy's ALLOW/DENY lines
+
+
+def _feed(pipe: IO[str], text: str) -> None:
+    """Write a prompt to a container's stdin and close it, so the engine sees its end. A container
+    that exits or is killed before reading it all just ends the write. The caller has already
+    checked that the prompt encodes, so a closed pipe is the only error left here."""
+    with contextlib.suppress(OSError):
+        pipe.write(text)
+    with contextlib.suppress(OSError):
+        pipe.close()
 
 
 class DevContainer:
@@ -426,15 +438,17 @@ class DevContainer:
 
     def argv(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path,
              command: list[str], workspace_read_only: bool = False,
-             extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "") -> list[str]:  # fmt: skip
+             extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "",
+             stdin: bool = False) -> list[str]:  # fmt: skip
         """The isolated `docker run` for an engine (the leak test runs plain commands in it too).
-        `proxy_ip` is this run's own allowlist; without one the vendor hosts reach nothing."""
+        `proxy_ip` is this run's own allowlist; without one the vendor hosts reach nothing. `stdin`
+        adds `-i`, for the prompt (Engine.command)."""
         if engine.hosts and not proxy_ip:
             raise SandboxUnavailable("a Developer run needs its own egress allowlist")
         intake_mount = [] if extra_read_only_mount is None else [
             "-v", f"{extra_read_only_mount[0]}:{extra_read_only_mount[1]}:ro"
         ]
-        return [docker, "run", "--rm", "--name", name, "--network", NETWORK,
+        return [docker, "run", *(["-i"] if stdin else []), "--rm", "--name", name, "--network", NETWORK,
                 *[a for h in engine.hosts for a in ("--add-host", f"{h}:{proxy_ip}")],
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--memory", "4g", "--cpus", "4", "--pids-limit", "512",
@@ -453,14 +467,21 @@ class DevContainer:
                     stop: threading.Event, workspace_read_only: bool = False,
                     extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "") -> RunOutcome:  # fmt: skip
         outcome = RunOutcome()
-        argv = self.argv(docker, name, engine, workspace, run_dir, engine.command(prompt, budget_usd),
-                         workspace_read_only, extra_read_only_mount, proxy_ip=proxy_ip)
+        argv = self.argv(docker, name, engine, workspace, run_dir, engine.command(budget_usd),
+                         workspace_read_only, extra_read_only_mount, proxy_ip=proxy_ip, stdin=True)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", ""),
                **engine.env_values(self.secrets)}  # fmt: skip
-        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        # UTF-8 whatever the server's locale, as a prompt in argv always was. A prompt that can't be
+        # encoded fails here, in the caller, as it did in argv, not unseen in the feeding thread.
+        prompt.encode("utf-8")
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, encoding="utf-8", env=env)  # fmt: skip
         stderr: list[str] = []
         drain = threading.Thread(target=lambda: stderr.extend(proc.stderr), daemon=True)  # type: ignore[arg-type]
         drain.start()
+        # From its own thread: a prompt larger than the pipe's buffer would block until the engine
+        # reads it, while nothing reads the engine's output.
+        threading.Thread(target=_feed, args=(proc.stdin, prompt), daemon=True).start()
         deadline = time.monotonic() + timeout
 
         def watchdog() -> None:

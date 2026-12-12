@@ -130,7 +130,7 @@ def test_neo_and_trinity_engines_get_the_web_tools_and_nothing_else(tmp_path):
         mounts = {inside: host for host, inside in engine.mounts(tmp_path)}
         assert mounts["/aura-web/responses:ro"] == tmp_path / "web" / "responses"
         assert mounts["/opt/aura-web:ro"] == tmp_path / "web-tool"
-        argv = engine.command("hi", 0.0)
+        argv = engine.command(0.0)
         if argv[0] == "claude":
             config = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
             assert config["aura-web"] == {"command": "python3", "args": ["/opt/aura-web/web_mcp.py"]}
@@ -139,7 +139,7 @@ def test_neo_and_trinity_engines_get_the_web_tools_and_nothing_else(tmp_path):
             assert ("aura-computer" in config) == bool(getattr(inner, "computer", False))
             assert "WebFetch" in argv[argv.index("--disallowedTools"):]  # still no direct web
         else:
-            assert argv[-1] == "hi"
+            assert argv[-1] == "-"  # the prompt comes on stdin
             assert 'mcp_servers.aura-web.command="python3"' in argv
     engine = WithWebTools(ClaudeCode())
     engine.prepare(tmp_path)

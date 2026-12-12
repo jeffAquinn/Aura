@@ -248,7 +248,7 @@ def test_the_tool_is_mounted_for_both_engines_and_answers_come_from_a_folder_neo
         engine.prepare(tmp_path)
         mounts = {inside: host for host, inside in engine.mounts(tmp_path)}
         assert f"{CONSULT_INSIDE}/responses:ro" in mounts and f"{CONSULT_INSIDE}/requests" in mounts
-        argv = " ".join(engine.command("do it", 0.0))
+        argv = " ".join(engine.command(0.0))
         assert "aura-consult" in argv and "consult_mcp.py" in argv
         assert base_engine(engine) is inner
 

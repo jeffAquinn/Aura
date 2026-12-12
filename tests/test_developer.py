@@ -397,7 +397,7 @@ def test_the_card_names_codex_and_the_chatgpt_plan():
 
 
 def test_claude_code_runs_on_the_users_plan_without_web_tools():
-    argv = ClaudeCode().command("Build it.", 1.25)
+    argv = ClaudeCode().command(1.25)
     assert "--bare" not in argv and "--max-budget-usd" not in argv  # a plan, not an API bill (the user's choice)
     disallowed = argv[argv.index("--disallowedTools") + 1 : argv.index("--strict-mcp-config")]
     assert {"WebFetch", "WebSearch", "Agent"} <= set(disallowed)
@@ -428,10 +428,10 @@ def test_claude_code_runs_on_the_users_plan_without_web_tools():
 
 
 def test_codex_runs_without_chatgpt_extras_and_parses_its_events():
-    argv = Codex().command("Build it.", 0)
+    argv = Codex().command(0)
     for feature in ("apps", "plugins", "browser_use", "computer_use", "hooks"):
         assert argv[argv.index(feature) - 1] == "--disable"
-    assert "--ephemeral" in argv and "--ignore-user-config" in argv and argv[-1] == "Build it."
+    assert "--ephemeral" in argv and "--ignore-user-config" in argv and argv[-1] == "-"  # prompt on stdin
     line = {"type": "item.completed", "item": {"type": "command_execution", "command": "python3 run_tests.py", "exit_code": 0}}
     assert Codex().parse(json.dumps(line)) == [EngineEvent("status", "Ran: python3 run_tests.py (exit 0)")]
     [failed] = Codex().parse(json.dumps({"type": "turn.failed", "error": {"message": "quota"}}))
@@ -780,7 +780,7 @@ def test_only_a_neo_turn_lets_claude_code_delegate_to_its_crew():
     from aura.developer.engines import ClaudeCodeWithCrew
 
     agents = {"agent-smith": {"description": "Review", "prompt": "Review.", "tools": ["Read"]}}
-    argv = ClaudeCodeWithCrew(agents).command("Build it.", 0)
+    argv = ClaudeCodeWithCrew(agents).command(0)
     allowed = argv[argv.index("--allowedTools") + 1: argv.index("--disallowedTools")]
     disallowed = argv[argv.index("--disallowedTools") + 1: argv.index("--strict-mcp-config")]
     assert "Agent" in allowed and "Agent" not in disallowed
@@ -788,7 +788,7 @@ def test_only_a_neo_turn_lets_claude_code_delegate_to_its_crew():
     assert json.loads(argv[argv.index("--agents") + 1]) == agents
     assert ClaudeCodeWithCrew(agents).env_values(Secrets())["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"] == "1"
     # Vault tasks keep the plain engine: no subagents there.
-    assert "Agent" in ClaudeCode().command("Build it.", 0)[ClaudeCode().command("Build it.", 0).index("--disallowedTools"):]
+    assert "Agent" in ClaudeCode().command(0)[ClaudeCode().command(0).index("--disallowedTools"):]
 
 
 def test_claude_code_stream_separates_delegations_reports_and_subagent_steps():
@@ -913,6 +913,49 @@ def test_every_claude_code_run_names_opus_and_never_falls_to_the_plans_default()
 
     assert ClaudeCode.MODEL == "claude-opus-5-5"
     for engine in (ClaudeCode(), ClaudeCodeWithCrew({}), ClaudeCodeReviewer()):
-        argv = engine.command("Build it.", 0)
+        argv = engine.command(0)
         assert argv[argv.index("--model") + 1] == "claude-opus-5-5", type(engine).__name__
         assert argv.count("--model") == 1
+
+
+def test_a_prompt_goes_to_the_container_on_stdin_never_in_its_command_line(tmp_path):
+    """2026-12-11: a 158,309-character review prompt never reached Agent Smith: "exec
+    /usr/local/bin/docker-entrypoint.sh: argument list too long" (see Engine.command)."""
+    from aura.audit import AuditLog
+    from aura.developer.container import DevContainer
+    from aura.developer.engines import ClaudeCodeReviewer
+    from aura.tools.sandbox import Sandbox
+
+    docker = tmp_path / "docker"  # a fake that records its arguments and the bytes that reached its stdin
+    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$0.argv"\ncat > "$0.stdin"\n')
+    docker.chmod(0o755)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    box = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
+    (tmp_path / "work").mkdir()
+    prompt = "Review this → café. " + "x" * 200_000  # past the Linux limit for one argument; UTF-8 whatever the locale
+    for engine in (ClaudeCodeReviewer(), Codex()):
+        box._run_engine(str(docker), "aura-dev-test", engine, tmp_path / "work", tmp_path, prompt, 0.0, 30,
+                        lambda _e: None, threading.Event(), proxy_ip="172.30.99.2")
+        argv = (tmp_path / "docker.argv").read_text()
+        assert argv.startswith("run\n-i\n") and len(argv) < 16_000, type(engine).__name__  # no prompt in it
+        assert (tmp_path / "docker.stdin").read_bytes() == prompt.encode("utf-8"), type(engine).__name__
+        if isinstance(engine, ClaudeCodeReviewer):
+            assert "\n-p\n--model\n" in argv  # -p takes no prompt argument: it reads stdin
+    (tmp_path / "docker.argv").unlink()
+    with pytest.raises(UnicodeEncodeError):  # raised to the caller, not lost in the feeding thread
+        box._run_engine(str(docker), "aura-dev-test", Codex(), tmp_path / "work", tmp_path, "half \ud83d", 0.0, 30,
+                        lambda _e: None, threading.Event(), proxy_ip="172.30.99.2")
+    assert not (tmp_path / "docker.argv").exists()  # nothing started
+
+
+def test_the_crews_agent_definitions_stay_well_under_the_one_argument_limit():
+    """`claude --agents <json>` is still one argument of `docker run`, and Linux refuses one of
+    131,072 bytes or more. On 2026-12-11 the crew's definitions, with every persona and skill, were
+    about 33.6 KB. Past half the limit, move them into a file in the read-only mount instead."""
+    from aura.developer.engines import ClaudeCodeWithCrew
+    from aura.neo_agents import crew_agents
+
+    root = Path(__file__).resolve().parents[1]
+    skills = {p.name for p in (root / ".claude" / "skills").iterdir() if p.is_dir()}
+    argv = ClaudeCodeWithCrew(crew_agents(root, skills)).command(0.0)
+    assert len(argv[argv.index("--agents") + 1].encode()) < 65_536

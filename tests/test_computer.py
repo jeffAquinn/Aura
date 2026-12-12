@@ -184,11 +184,11 @@ def test_the_mcp_tool_speaks_json_rpc_over_stdio_through_the_mailbox(tmp_path):
 
 def test_only_an_approved_session_gets_the_tool_and_its_mailbox(tmp_path):
     plain, granted = ClaudeCodeWithCrew({}), ClaudeCodeWithCrew({}, computer=True)
-    assert "mcp__aura-computer" not in plain.command("x", 0.0)
-    assert plain.command("x", 0.0)[plain.command("x", 0.0).index("--mcp-config") + 1] == '{"mcpServers": {}}'
+    assert "mcp__aura-computer" not in plain.command(0.0)
+    assert plain.command(0.0)[plain.command(0.0).index("--mcp-config") + 1] == '{"mcpServers": {}}'
     assert not any(inside == "/aura-computer" for _host, inside in plain.mounts(tmp_path))
 
-    argv = granted.command("x", 0.0)
+    argv = granted.command(0.0)
     assert "mcp__aura-computer" in argv[argv.index("--allowedTools"):argv.index("--disallowedTools")]
     assert json.loads(argv[argv.index("--mcp-config") + 1]) == {"mcpServers": {"aura-computer": {
         "command": "python3", "args": ["/etc/claude-code/computer_mcp.py"]}}}

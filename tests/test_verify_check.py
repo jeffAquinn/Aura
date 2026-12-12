@@ -308,7 +308,7 @@ def test_a_reviewer_can_only_read_and_can_neither_delegate_nor_run_hooks(tmp_pat
     from aura.developer.engines import ClaudeCodeReviewer
 
     engine = ClaudeCodeReviewer()
-    argv = engine.command("Review it.", 0.0)
+    argv = engine.command(0.0)
     allowed = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
     refused = argv[argv.index("--disallowedTools") + 1:argv.index("--strict-mcp-config")]
     assert allowed == ["Read", "Glob", "Grep"]  # a denied write: Edit and Write aren't allowed
@@ -334,7 +334,7 @@ def test_outside_review_neo_and_the_crew_keep_their_full_tools():
     from aura.neo_agents import crew_agents
 
     agents = crew_agents()
-    argv = ClaudeCodeWithCrew(agents).command("Work.", 0.0)
+    argv = ClaudeCodeWithCrew(agents).command(0.0)
     allowed = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
     assert {"Edit", "Write", "Bash", "Agent"} <= set(allowed)
     assert all("tools" not in agent for agent in agents.values())  # the crew inherit all of Neo's tools

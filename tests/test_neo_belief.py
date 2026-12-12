@@ -189,12 +189,12 @@ def test_session_belief_endpoint_takes_only_the_four_levels(settings, monkeypatc
 
 
 def test_tool_reaches_neo_only_above_low_and_records_his_decision(settings, tmp_path):
-    claude = WithDecideTool(ClaudeCode(), "high").command("Work.", 0.0)
+    claude = WithDecideTool(ClaudeCode(), "high").command(0.0)
     config = json.loads(claude[claude.index("--mcp-config") + 1])["mcpServers"]["aura-neo"]
     assert config["env"]["AURA_NEO_BELIEF"] == "high" and "mcp__aura-neo" in claude
-    codex = WithDecideTool(Codex(), "medium").command("Work.", 0.0)
+    codex = WithDecideTool(Codex(), "medium").command(0.0)
     assert 'mcp_servers.aura-neo.env={AURA_NEO_BELIEF="medium", AURA_DECIDE_DIR="/aura-decide"}' in codex
-    assert codex[-1] == "Work." or "Work." in codex[-1]  # the prompt stays last
+    assert codex[-1] == "-"  # stdin, where the prompt comes, stays last
     mounts = {inside: host for host, inside in WithDecideTool(Codex(), "high").mounts(tmp_path)}
     assert mounts["/opt/aura-decide:ro"] == tmp_path / "decide-tool" and mounts["/aura-decide"] == tmp_path / "decide"
 

@@ -199,10 +199,10 @@ def test_s3b_the_wrapper_gives_claude_the_tool_and_an_answer_folder_it_can_only_
     mounts = {inside: host for host, inside in engine.mounts(tmp_path)}
     assert f"{SANDBOX_INSIDE}/responses:ro" in mounts and f"{SANDBOX_INSIDE}/requests" in mounts
     assert (tmp_path / "sandbox-tool" / "sandbox_mcp.py").is_file()
-    argv = engine.command("do it", 0.0)
+    argv = engine.command(0.0)
     assert "aura-sandbox" in argv[argv.index("--mcp-config") + 1] and "mcp__aura-sandbox" in argv
     assert base_engine(engine).name == "claude"
-    assert "aura-sandbox" in " ".join(WithSandboxTool(Codex()).command("do it", 0.0))  # S4: Codex has it too
+    assert "aura-sandbox" in " ".join(WithSandboxTool(Codex()).command(0.0))  # S4: Codex has it too
 
 
 @pytest.mark.parametrize("outside", [True, False], ids=["web tools outside", "web tools inside"])
@@ -1507,13 +1507,13 @@ def test_s4a_codex_or_any_caller_is_named_in_its_line_and_neos_reads_as_before()
     assert st.run_line("ls", _result(), 2.0, MASK, terminal=True).startswith("Neo ran in the sandbox:")
 
 
-def test_s4a_codex_gets_the_server_with_the_budgets_timeout_and_wait_before_the_prompt():
+def test_s4a_codex_gets_the_server_with_the_budgets_timeout_and_wait_before_the_stdin_marker():
     from aura.developer.engines import Codex, WithSandboxTool
 
-    prompt = 'do it -c mcp_servers.evil.command="sh"'
-    plain, argv = Codex().command(prompt, 0.0), WithSandboxTool(Codex()).command(prompt, 0.0)
+    plain, argv = Codex().command(0.0), WithSandboxTool(Codex()).command(0.0)
     added = argv[len(plain) - 1:-1]
-    assert argv[:len(plain) - 1] == plain[:-1] and argv[-1] == prompt  # the prompt is still one, last argument
+    # "-" stays last: Codex reads the prompt from stdin, so no prompt text can be taken for a flag.
+    assert argv[:len(plain) - 1] == plain[:-1] and argv[-1] == "-"
     assert added == ["-c", 'mcp_servers.aura-sandbox.command="python3"',
                      "-c", 'mcp_servers.aura-sandbox.args=["/opt/aura-sandbox/sandbox_mcp.py"]',
                      "-c", "mcp_servers.aura-sandbox.tool_timeout_sec=1034",
@@ -1654,7 +1654,7 @@ def test_s4c_reviewer_with_the_switch_off_runs_todays_command(settings):
     agent.send("terminal", "Make it pass.")
     reviewers = developer.container.engines[1:]
     assert len(reviewers) == 3 and all(type(engine) is ClaudeCodeReviewer for engine in reviewers)
-    assert reviewers[0].command("p", 0.0) == ClaudeCodeReviewer().command("p", 0.0)
+    assert reviewers[0].command(0.0) == ClaudeCodeReviewer().command(0.0)
     agent.stop("terminal")
 
 
@@ -1669,7 +1669,7 @@ def test_s4c_reviewer_with_the_switch_on_has_one_server_and_keeps_every_refusal(
     assert len(reviewers) == 3 and developer.container.reviews == [True] * 3  # each workspace mounted read-only
     for engine in reviewers:
         assert _wrapped(engine) and type(base_engine(engine)) is ClaudeCodeReviewer
-        argv = engine.command("p", 0.0)
+        argv = engine.command(0.0)
         assert list(json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]) == ["aura-sandbox"]
         allowed = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
         assert sorted(allowed) == ["Glob", "Grep", "Read", "mcp__aura-sandbox"]
