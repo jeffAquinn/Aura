@@ -2394,6 +2394,26 @@ def test_a_deploy_mid_session_shows_in_the_next_use(settings):
 
 
 @pytest.mark.usefixtures("editing_turns")
+def test_a_deploy_between_a_call_and_its_result_keeps_the_revision_the_call_used(settings):
+    """Aura's condition on R12 (2026-12-12): the entry names the registry revision at the call, not
+    at its result, so a deploy that lands in between can't be credited with the call."""
+    from aura.developer.engines import EngineEvent
+
+    first = _registry_skill(settings, "spec_review", "1.2.0")
+
+    def turn(on_event):
+        on_event(EngineEvent("skill", "spec-review", tool_id="t1", call="s1"))
+        _registry_skill(settings, "spec_review", "1.3.0")  # deployed while the call runs
+        on_event(EngineEvent("tool_result", ok=True, call="s1", tool_id="t1"))
+
+    agent = _skill_session(settings, turn)
+    agent.send("terminal", "Check the spec.")
+    used = _uses(agent)
+    agent.stop("terminal")
+    assert [(e["version"], e["digest"]) for e in used] == [("1.2.0", first)]
+
+
+@pytest.mark.usefixtures("editing_turns")
 @pytest.mark.parametrize("delegation_ok", [True, False])
 def test_a_delegation_records_the_skills_its_crew_member_preloads(settings, delegation_ok):
     """crew_agents preloads each role's own installed skills, which makes no Skill call: each one is
