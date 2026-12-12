@@ -52,9 +52,9 @@ def test_coverage_points_at_new_file_lines_and_never_says_met():
     assert "met" not in json.dumps(out["coverage"])
 
 
-def test_files_outside_scope_and_files_no_requirement_names_are_listed():
-    out = result(spec=SPEC, diff=DIFF, scope='["skills/to_tickets/skill.py"]')
-    assert out["files_outside_scope"] == ["README.md"]
+def test_files_no_requirement_names_are_listed_and_scope_is_left_to_diff_scope_review():
+    out = result(spec=SPEC, diff=DIFF, scope='["skills/to_tickets/skill.py"]')  # 1.2.0: scope is ignored
+    assert "files_outside_scope" not in out and "Outside the scope" not in out["summary"]
     assert out["changed_files_no_requirement_names"] == ["README.md"]
 
 

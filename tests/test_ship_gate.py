@@ -309,21 +309,26 @@ def _with_skills(settings, answers, reports=(PASS, PASS, PASS)):
 
 SPEC = {"valid": True, "summary": "R1 touched at Aura/answer.txt:1"}
 CONTROLS = {"valid": True, "summary": "No controls triggered.", "architect_review_required": False}
+SCOPE = {"valid": True, "errors": [], "warnings": [], "secrets_found": []}
 
 
 def test_review_runs_both_skills_records_them_and_gives_the_reviewers_their_summaries(settings):
-    agent, developer, skills = _with_skills(settings, {"spec_review": SPEC, "security_controls": CONTROLS})
+    agent, developer, skills = _with_skills(settings, {"spec_review": SPEC, "security_controls": CONTROLS,
+                                                       "diff_scope_review": SCOPE})
     ledger = agent.sessions["terminal"].ledger
     (ticket,) = ledger.tickets.values()
 
     assert ticket.stage == "passed"
     runs = {name: inputs for name, inputs in skills.calls}
-    assert set(runs) == {"spec_review", "security_controls"}
+    assert set(runs) == {"spec_review", "diff_scope_review", "security_controls"}
+    assert json.loads(runs["diff_scope_review"]["approved_scope"]) == ["Aura/answer.txt"]  # the changed files in scope
+    assert runs["diff_scope_review"]["diff"] == runs["spec_review"]["diff"] and runs["diff_scope_review"]["evidence"]
     assert runs["spec_review"]["diff"].startswith("--- a/Aura/answer.txt\n+++ b/Aura/answer.txt")
     assert "Goal: answer.txt says hello" in runs["spec_review"]["spec"]
-    assert json.loads(runs["spec_review"]["scope"]) == ["Aura/answer.txt", "Aura/tests"]
+    assert set(runs["spec_review"]) == {"spec", "diff"}  # spec_review 1.2.0 has no scope; diff_scope_review is the gate
     recorded = {(e.command, e.status, e.stage) for e in ledger.evidence if e.kind == "skill"}
-    assert recorded == {("spec_review", "ok", "review"), ("security_controls", "ok", "review")}
+    assert recorded == {("spec_review", "ok", "review"), ("diff_scope_review", "ok", "review"),
+                        ("security_controls", "ok", "review")}
     for review in developer.container.reviews:
         assert "Advisory: offline skills" in review["prompt"]
         assert "R1 touched at Aura/answer.txt:1" in review["prompt"]
@@ -331,9 +336,11 @@ def test_review_runs_both_skills_records_them_and_gives_the_reviewers_their_summ
 
 @pytest.mark.parametrize("answers, status", [
     ({}, "not_installed"),
-    ({"spec_review": RuntimeError("boom"), "security_controls": RuntimeError("boom")}, "failed"),
+    ({"spec_review": RuntimeError("boom"), "security_controls": RuntimeError("boom"),
+      "diff_scope_review": RuntimeError("boom")}, "failed"),
     ({"spec_review": {"valid": False, "errors": ["diff too large"]},
-      "security_controls": {"valid": False, "errors": ["diff too large"]}}, "invalid"),
+      "security_controls": {"valid": False, "errors": ["diff too large"]},
+      "diff_scope_review": {"valid": False, "errors": ["diff too large"]}}, "invalid"),
 ])
 def test_a_missing_or_failing_skill_is_recorded_and_never_blocks_review(settings, answers, status):
     agent, _developer, _skills = _with_skills(settings, answers)
@@ -345,7 +352,8 @@ def test_a_missing_or_failing_skill_is_recorded_and_never_blocks_review(settings
 
 
 def test_a_retried_review_doesnt_run_the_skills_again(settings):
-    agent, developer, skills = _with_skills(settings, {"spec_review": SPEC, "security_controls": CONTROLS},
+    agent, developer, skills = _with_skills(settings, {"spec_review": SPEC, "security_controls": CONTROLS,
+                                                       "diff_scope_review": SCOPE},
                                             reports=(PASS, None))  # Jones's run fails: Review runs again
     developer.container.reports += [PASS, PASS]
     agent.decide("terminal", [True], override="test: allowed before Review finished")
@@ -353,7 +361,7 @@ def test_a_retried_review_doesnt_run_the_skills_again(settings):
 
     (ticket,) = agent.sessions["terminal"].ledger.tickets.values()
     assert ticket.stage == "passed"
-    assert [name for name, _ in skills.calls] == ["spec_review", "security_controls"]
+    assert [name for name, _ in skills.calls] == ["spec_review", "diff_scope_review", "security_controls"]
 
 
 def test_an_architect_flag_from_review_goes_into_the_ship_record(settings):
@@ -380,6 +388,41 @@ def test_a_reviewed_ship_commits_with_release_notes_subject_and_body(settings):
     (_, inputs) = next(call for call in skills.calls if call[0] == "release_notes")
     assert json.loads(inputs["verdicts"]) == {"Smith": "PASS", "Jones": "PASS", "Brown": "PASS"}
     assert inputs["check_evidence"] == "`python3 -m unittest` passed"
+
+
+def test_a_file_outside_the_tickets_scope_reaches_the_reviewers_evidence(settings):
+    """spec_review 1.2.0 dropped its scope list: diff_scope_review is the scope check Review runs."""
+    outside = {"valid": False, "errors": ["diff changes files outside approved_scope: Aura/config.py"],
+               "warnings": [], "secrets_found": []}
+    agent, developer, _skills = _with_skills(settings, {"spec_review": SPEC, "security_controls": CONTROLS,
+                                                        "diff_scope_review": outside})
+    ledger = agent.sessions["terminal"].ledger
+    assert ("diff_scope_review", "invalid") in {(e.command, e.status) for e in ledger.evidence if e.kind == "skill"}
+    for review in developer.container.reviews:
+        assert "diff_scope_review (invalid): diff changes files outside approved_scope: Aura/config.py" in review["prompt"]
+
+
+def test_the_scope_check_gets_the_changed_files_the_servers_scope_rule_accepts(settings):
+    """A ticket's scope may name a folder; the skill takes exact paths. A file outside the scope stays
+    in the diff and out of approved_scope, so the skill reports it."""
+    from types import SimpleNamespace
+
+    agent, developer = _reviewing(settings, ["failed", "passed", "passed"], [PASS, PASS, PASS])
+    run = developer.container.run
+
+    def with_extra(engine, workspace, *args, **kwargs):
+        result = run(engine, workspace, *args, **kwargs)
+        (workspace / "Aura" / "zz_extra.py").write_text("X = 1\n")
+        return result
+
+    developer.container.run = with_extra
+    skills = FakeSkills({"spec_review": SPEC, "security_controls": CONTROLS, "diff_scope_review": SCOPE})
+    developer.workshop = SimpleNamespace(manager=skills)
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+
+    given = dict(skills.calls)["diff_scope_review"]
+    assert json.loads(given["approved_scope"]) == ["Aura/answer.txt"]
+    assert "+++ b/Aura/zz_extra.py" in given["diff"]
 
 
 def test_without_release_notes_the_ship_keeps_todays_message(settings):
@@ -429,7 +472,7 @@ def test_a_security_check_that_didnt_answer_is_listed_at_push(settings):
 
 
 def test_a_failed_skill_run_is_tried_again_on_the_retried_review(settings):
-    agent, developer, skills = _with_skills(settings, {"spec_review": SPEC,
+    agent, developer, skills = _with_skills(settings, {"spec_review": SPEC, "diff_scope_review": SCOPE,
                                                        "security_controls": RuntimeError("docker down")},
                                             reports=(PASS, None))  # Jones's run fails: Review runs again
     skills.answers["security_controls"] = CONTROLS
@@ -437,7 +480,8 @@ def test_a_failed_skill_run_is_tried_again_on_the_retried_review(settings):
     agent.decide("terminal", [True], override="test: allowed before Review finished")
     agent.send("terminal", "Carry on.")
 
-    assert [name for name, _ in skills.calls] == ["spec_review", "security_controls", "security_controls"]
+    assert [name for name, _ in skills.calls] == ["spec_review", "diff_scope_review", "security_controls",
+                                                  "security_controls"]
     ledger = agent.sessions["terminal"].ledger
     assert ledger.security_checked(list(ledger.tickets))
 

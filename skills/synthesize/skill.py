@@ -37,8 +37,13 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[a-z']+", text.lower().replace("’", "'"))
 
 
+def _negation(word: str) -> bool:
+    """Matched on the apostrophe-free form, so "don't" counts as well as "dont" (1.2.0)."""
+    return word.replace("'", "") in NEGATIONS
+
+
 def _content(text: str) -> set[str]:
-    return {w for w in _words(text) if w not in STOPWORDS and w not in NEGATIONS and len(w) > 3}
+    return {w for w in _words(text) if w not in STOPWORDS and not _negation(w) and len(w) > 3}
 
 
 def _sentences(text: str) -> list[str]:
@@ -132,7 +137,7 @@ def find_themes(notes: dict[str, list[str]], focus: str = "") -> list[tuple[str,
 
 
 def _polarity(s: str) -> bool:
-    return any(w in NEGATIONS for w in _words(s))
+    return any(_negation(w) for w in _words(s))
 
 
 def find_tensions(notes: dict[str, list[str]], focus: str = "") -> list[tuple[str, str, str, str]]:

@@ -5,7 +5,7 @@ description: Turns a large or long-running Aura objective (a sprint, a multi-ses
 
 # Wayfinder
 
-Claude Code version of Aura's `wayfinder` skill (v1.1.0): loop stage 0, Intake, for objectives too large for one spec (`docs/workflow-loop.md`). It produces a decision map, not an implementation plan that pretends the uncertainty is resolved.
+Claude Code version of Aura's `wayfinder` skill (v1.1.1): loop stage 0, Intake, for objectives too large for one spec (`docs/workflow-loop.md`). It produces a decision map, not an implementation plan that pretends the uncertainty is resolved.
 
 ## Decision tickets
 

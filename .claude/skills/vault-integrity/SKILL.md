@@ -5,7 +5,7 @@ description: Checks, read-only, that a change to one Vault file did exactly what
 
 # Vault integrity
 
-Claude Code version of Aura's `vault_integrity` skill (v1.1.0): loop stage 5, Verify (`docs/workflow-loop.md`; `docs/specs/vault-integrity.md` in the Vault). It runs twice around one approved write and writes nothing itself.
+Claude Code version of Aura's `vault_integrity` skill (v1.1.1): loop stage 5, Verify (`docs/workflow-loop.md`; `docs/specs/vault-integrity.md` in the Vault). It runs twice around one approved write and writes nothing itself.
 
 ## Before the write: fingerprint
 

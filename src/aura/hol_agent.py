@@ -1780,18 +1780,31 @@ class HolAgent:
         return "ok", answer, str(answer.get("summary") or "")
 
     def _review_skills(self, session: AgentSession, ticket: Ticket, snapshot: str) -> str:
-        """Run spec_review and security_controls once on the revision that passed Verify, record
-        their answers as evidence, and return their summaries for the reviewers' Evidence section."""
+        """Run spec_review, diff_scope_review and security_controls once on the revision that passed
+        Verify, record their answers as evidence, and return their summaries for the reviewers'
+        Evidence section. diff_scope_review is the scope check (spec_review 1.2.0 has none)."""
         ledger = session.ledger
         done = {e.command: e for e in ledger.evidence  # a run that failed or wasn't installed runs again
                 if e.ticket == ticket.id and e.kind == "skill" and e.snapshot == snapshot
                 and e.status not in ("failed", "not_installed")}
-        if not {"spec_review", "security_controls"} <= set(done):
+        if not {"spec_review", "diff_scope_review", "security_controls"} <= set(done):
             diff = vt.unified(self.vault, session.copy, session.work, session.pending)
-            inputs = {"spec_review": {"spec": ticket.spec, "diff": diff, "scope": json.dumps(ticket.scope)},
+            # The skill takes exact file paths; a ticket's scope may name folders. So it is given the
+            # changed files the server's own scope rule accepts (the one approvals use), and what it
+            # reports outside them is what the server would refuse.
+            files = [c.path for c in session.pending if not c.binary and not c.kind.endswith("folder")]
+            approved = sorted(p for p in files if in_scope(p, self._review_scope(session, p)))
+            inputs = {"spec_review": {"spec": ticket.spec, "diff": diff},
+                      "diff_scope_review": {"approved_scope": json.dumps(approved), "diff": diff,
+                                            "evidence": f"Verify passed on revision {snapshot}"},
                       "security_controls": {"diff": diff}}
             for name, given in inputs.items():
                 if name not in done:
+                    if name == "diff_scope_review" and not approved:
+                        outside = ", ".join(sorted(files))[:800] or "(no text files)"
+                        done[name] = ledger.record(ticket.id, "skill", "invalid", command=name, actor="Aura",
+                                                   output=f"no changed file is inside the ticket's scope: {outside}")
+                        continue
                     status, answer, summary = self._skill(name, given)
                     if name == "security_controls" and answer and answer.get("architect_review_required") is True:
                         status = ARCHITECT_FLAG  # the one place the architect flag is set (read at Ship)

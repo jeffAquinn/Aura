@@ -24,7 +24,15 @@ from pathlib import Path
 
 from aura.neo_agents import TEAM_SKILLS, skill_slug
 
-FILES = ("skill.toml", "skill.py", "test_skill.py")
+FILES = ("skill.toml", "skill.py", "test_skill.py")  # every skill has these; any other file is compared too
+
+
+def _files(folder: Path) -> set[str]:
+    """A skill folder's files, relative: a shared module's copy counts. Left out, as the Workshop's
+    copies leave them out: caches, compiled files and dotfiles (.DS_Store)."""
+    return {p.relative_to(folder).as_posix() for p in folder.rglob("*")
+            if p.is_file() and p.suffix != ".pyc" and "__pycache__" not in p.parts
+            and not any(part.startswith(".") for part in p.relative_to(folder).parts)} if folder.is_dir() else set()
 # Live skills the server writes itself (hol.py's built-in session and the name it had before): no source.
 BUILTIN = frozenset({"neo_session_protocol", "aura_session_review"})
 # Team skills left to the description generated from their manifest (the user's choice, 2026-12-11):
@@ -49,7 +57,7 @@ def source_drift(source: Path, live: Path) -> list[str]:
     ours, theirs = _skills(source), _skills(live)
     problems = []
     for name in sorted(ours & theirs):
-        for file in FILES:
+        for file in sorted(set(FILES) | _files(source / name) | _files(live / name)):
             mine, running = source / name / file, live / name / file
             if not mine.is_file() or not running.is_file() or mine.read_bytes() != running.read_bytes():
                 problems.append(f"{name}/{file} differs from the live registry.")

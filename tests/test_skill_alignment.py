@@ -59,6 +59,25 @@ def test_each_way_the_source_and_the_live_registry_can_differ_is_named(tmp_path)
     assert len(problems) == 4
 
 
+def test_every_file_in_a_skills_folder_is_compared(tmp_path):
+    """A shared module's copy (skills-audit-plan.md Step 4a) is part of the skill: drift in it, or a
+    file on one side only, is named. Cache folders are left out."""
+    source, live = tmp_path / "skills", tmp_path / "live"
+    for root in (source, live):
+        _skill(root, "spec_review")
+        _skill(root, "handoff")
+        (root / "spec_review" / "__pycache__").mkdir()
+        (root / "spec_review" / "__pycache__" / "skill.pyc").write_bytes(b"x" if root == source else b"y")
+    (live / "spec_review" / ".DS_Store").write_bytes(b"finder")  # junk the Workshop's copies skip too
+    (source / "handoff" / "stray.pyc").write_bytes(b"x")
+    (source / "spec_review" / "difftools.py").write_text("NEW = 1\n")
+    (live / "spec_review" / "difftools.py").write_text("OLD = 1\n")
+    (source / "handoff" / "difftools.py").write_text("ONLY_HERE = 1\n")
+    problems = sa.source_drift(source, live)
+    assert problems == ["handoff/difftools.py differs from the live registry.",
+                        "spec_review/difftools.py differs from the live registry."]
+
+
 def test_a_port_names_its_aura_skill_and_the_version_it_was_written_against(tmp_path):
     _skill(tmp_path / "skills", "to_tickets", "1.2.0")
     _port(tmp_path, "to_tickets", "1.2.0")
@@ -153,8 +172,8 @@ def test_the_checker_claims_only_the_copies_it_compared(tmp_path, monkeypatch, c
     live = tmp_path / "live"
     for folder in (REPO / "skills").iterdir():  # a registry that holds exactly the sources
         if (folder / "skill.toml").is_file():
-            (live / folder.name).mkdir(parents=True)
-            for file in sa.FILES:
+            for file in sa._files(folder):  # every file, a shared module's copy included
+                (live / folder.name / file).parent.mkdir(parents=True, exist_ok=True)
                 (live / folder.name / file).write_bytes((folder / file).read_bytes())
     monkeypatch.setattr(script.Settings, "from_env", classmethod(lambda cls: SimpleNamespace(skills_dir=live)))
     assert script.main() == 0
@@ -164,7 +183,8 @@ def test_the_checker_claims_only_the_copies_it_compared(tmp_path, monkeypatch, c
 def test_the_release_notes_port_carries_the_rules_its_drafts_depend_on():
     """Aura's condition (2026-12-11): the path refusal, every test-file form and the 200-character
     cap, each read from the skill's source so the two can't part unseen."""
-    source = (REPO / "skills" / "release_notes" / "skill.py").read_text(encoding="utf-8")
+    folder = REPO / "skills" / "release_notes"  # the path refusal lives in the shared difftools.py (Step 4a)
+    source = "\n".join((folder / f).read_text(encoding="utf-8") for f in ("skill.py", "difftools.py"))
     port = (REPO / ".claude" / "skills" / "release-notes" / "SKILL.md").read_text(encoding="utf-8")
     assert "unsafe or non-canonical file path" in source and "unsafe or non-canonical path" in port
     assert '(?:tests?|Tests)/' in source and "`test/`, `tests/` or `Tests/`" in port

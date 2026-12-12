@@ -4,6 +4,21 @@ import json
 
 from skill import run
 
+# The token set shared by security_controls, diff_scope_review and handoff (skills-audit-plan.md
+# Step 4): all three must flag or redact every one. Split so no whole token sits in the source.
+SHARED_TOKENS = (
+    "ghp_" + "a1B2c3D4e5F6g7H8i9J0kLmN",
+    "xoxb-" + "1234567890-abcdefghij",
+    "tvly-" + "abcdefghijklmnop",
+    "AKIA" + "QWERTYUIOPASDFGH",
+    "glpat-" + "abcdefghijklmnopqrstu",
+    "sk-" + "abcdefghijkl",
+    "Bearer " + "abcdefghijklmnopqrstuvwx",
+    "-----BEGIN RSA " + "PRIVATE KEY-----",
+    "password = " + "Zq8vLm3Np7Rt",
+    "SLACK_BOT_TOKEN=" + "Zq8vLm3Np7Rt4x",
+)
+
 
 def patch(path, *added, start=1):
     body = "".join(f"+{line}\n" for line in added)
@@ -70,3 +85,16 @@ def test_bad_input_is_reported_not_raised():
     assert result("")["valid"] is False
     assert result("not a diff")["valid"] is False
     assert result("x" * 64_001)["valid"] is False
+
+
+def test_every_shared_token_is_a_possible_secret():
+    for token in SHARED_TOKENS:
+        out = result(patch("src/aura/config.py", f"value = {token!r}"))
+        assert any("possible secret value" in gap for gap in out["gaps"]), token
+        assert token not in json.dumps(out)
+
+
+def test_code_that_names_a_token_is_not_a_possible_secret():
+    out = result(patch("src/aura/omlx_server.py", "per_token = kv_bytes_per_token(config, bits)",
+                       'token = os.environ.get("AURA_SERVER_TOKEN")'))
+    assert not any("possible secret value" in gap for gap in out["gaps"])

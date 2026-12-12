@@ -5,7 +5,7 @@ description: Drafts a commit subject, body and changelog line from the reviewed 
 
 # Release notes
 
-Claude Code version of Aura's `release_notes` skill (v1.1.0): loop stage 7, Ship (`docs/workflow-loop.md`). It drafts text only. It never commits or pushes, and it adds no attribution lines.
+Claude Code version of Aura's `release_notes` skill (v1.1.1): loop stage 7, Ship (`docs/workflow-loop.md`). It drafts text only. It never commits or pushes, and it adds no attribution lines.
 
 ## Inputs
 

@@ -1,5 +1,5 @@
 name = "diff_scope_review"
-version = "1.1.0"
+version = "1.2.0"
 purpose = "Check a supplied unified diff against an explicit approved file scope and detect obvious secrets without reading files or executing code."
 dependencies = []
 

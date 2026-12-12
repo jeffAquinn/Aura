@@ -5,7 +5,7 @@ description: Lists the Aura security controls a diff touches, with file and line
 
 # Security controls
 
-Claude Code version of Aura's `security_controls` skill (v1.1.0): loop stage 6, Review (`docs/workflow-loop.md`). A fixed catalog is matched against the diff's added lines and paths. It lists what applies and what evidence is missing; the reviewer and the user judge. Test files are left out of the matching: a test may mock anything. A diff over 64,000 characters isn't reviewed: ask for it in parts. Up to ten places are listed per control.
+Claude Code version of Aura's `security_controls` skill (v1.2.0): loop stage 6, Review (`docs/workflow-loop.md`). A fixed catalog is matched against the diff's added lines and paths. It lists what applies and what evidence is missing; the reviewer and the user judge. Test files are left out of the matching: a test may mock anything. A diff over 64,000 characters isn't reviewed: ask for it in parts. Up to ten places are listed per control.
 
 ## The catalog
 
@@ -26,7 +26,7 @@ Claude Code version of Aura's `security_controls` skill (v1.1.0): loop stage 6, 
 
 - A control is touched and the diff changes no test file.
 - A dangerous call in any added line: `eval(`, `exec(`, `pickle.load(s)`, `yaml.load(`, `marshal.load(s)`, `shell=True`.
-- A possible secret value in any added line: a GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), a Slack token (`xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`, `xoxs-`), a Tavily key (`tvly-`), an AWS access key (`AKIA…`), a GitLab token (`glpat-`), or a private key block. Give its file and line. Never quote it.
+- A possible secret value in any added line, from the list `diff-scope-review` uses: a private key block, a GitHub, Slack or GitLab token, a Tavily key, an AWS access key, an `sk-…` API key, a `Bearer` token, or a labelled value of 12 or more characters that isn't a placeholder. Give its kind, file and line. Never quote it.
 
 ## Output
 

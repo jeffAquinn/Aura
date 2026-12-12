@@ -5,7 +5,7 @@ description: Breaks an approved Aura plan or spec into small, reviewable impleme
 
 # To tickets
 
-Claude Code version of Aura's `to_tickets` skill (v1.2.0): loop stage 2, Plan (`docs/workflow-loop.md`). The tickets are drafts for the user to confirm, not an authoritative work graph.
+Claude Code version of Aura's `to_tickets` skill (v1.2.1): loop stage 2, Plan (`docs/workflow-loop.md`). The tickets are drafts for the user to confirm, not an authoritative work graph.
 
 ## Steps
 

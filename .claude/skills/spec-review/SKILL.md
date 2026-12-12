@@ -5,7 +5,7 @@ description: Numbers a spec's requirements and maps each one to the places in th
 
 # Spec review
 
-Claude Code version of Aura's `spec_review` skill (v1.1.0): loop stage 6, Review (`docs/workflow-loop.md`). It finds where the spec's own names appear in the diff. Whether a requirement is met is the reviewer's call, made by reading those places.
+Claude Code version of Aura's `spec_review` skill (v1.2.0): loop stage 6, Review (`docs/workflow-loop.md`). It finds where the spec's own names appear in the diff. Whether a requirement is met is the reviewer's call, made by reading those places.
 
 ## Steps
 
@@ -16,9 +16,7 @@ Claude Code version of Aura's `spec_review` skill (v1.1.0): loop stage 6, Review
    - `touched`: a name of its appears in the added lines;
    - `untouched`: it has names, and none appears;
    - `no_names`: it names nothing traceable. Ask for a file, function or term in backticks.
-5. **List two more things:**
-   - changed files outside the approved scope, when a scope was given;
-   - changed files that no requirement names.
+5. **List the changed files that no requirement names.** Whether a file is inside the approved scope is `diff-scope-review`'s question, not this one's.
 
 ## Output
 
@@ -27,7 +25,6 @@ Claude Code version of Aura's `spec_review` skill (v1.1.0): loop stage 6, Review
 <n> requirements, <m> changed files.
 - R1 touched: path:line, path:line
 - R2 untouched: —
-Outside the scope: …
 Changed but named by no requirement: …
 ```
 

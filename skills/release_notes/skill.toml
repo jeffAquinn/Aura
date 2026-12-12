@@ -1,5 +1,5 @@
 name = "release_notes"
-version = "1.1.0"
+version = "1.1.1"
 purpose = "Draft a commit subject, body and changelog entry from the reviewed diff, with each file's added and removed lines. Without reviewer verdicts and check evidence it is marked a draft and claims nothing about verification."
 dependencies = []
 

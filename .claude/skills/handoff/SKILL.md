@@ -5,7 +5,7 @@ description: Writes a concise, redacted handoff of a session for the next sessio
 
 # Handoff
 
-Claude Code version of Aura's `handoff` skill (v1.2.0): loop stage 8, Learn (`docs/workflow-loop.md`). Build the handoff only from facts established in this session, and verify each one (git, test output, files) rather than recalling it.
+Claude Code version of Aura's `handoff` skill (v1.3.0): loop stage 8, Learn (`docs/workflow-loop.md`). Build the handoff only from facts established in this session, and verify each one (git, test output, files) rather than recalling it.
 
 ## Gather
 

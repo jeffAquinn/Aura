@@ -120,3 +120,15 @@ def test_max_files_reported():
     integrity = run({"scope": "many"}, vault=v).split("## Data Integrity")[1]
     assert f"Files successfully ingested: {MAX_FILES}" in integrity and "file limit" in integrity
 
+
+
+def test_apostrophe_negations_count():
+    """1.2.0: "don't", "doesn't" and the rest are negations, with a straight or a curly apostrophe."""
+    for word in ("don't", "don’t"):
+        root = Path(tempfile.mkdtemp())
+        (root / "cache").mkdir()
+        (root / "cache/a.md").write_text(f"We {word} need a cache.\n")
+        (root / "cache/b.md").write_text("We need a cache.\n")
+        out = run({"scope": "cache"}, vault=root)
+        tension = out.split("## Dialectic Tension")[1].split("## Emergent Insight")[0]
+        assert "a.md" in tension and "b.md" in tension, (word, tension)
