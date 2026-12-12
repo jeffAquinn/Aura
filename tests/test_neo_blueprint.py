@@ -579,8 +579,16 @@ def test_r11_review_a_log_that_cant_be_read_counts_nothing_and_the_proposal_stil
     assert proposed.status_code == 200, proposed.text
 
 
-def test_r11_review_a_registry_that_cant_be_read_still_leaves_the_inbox_names_known(settings, monkeypatch):
+def test_r11_review_known_names_and_an_unreadable_registry_on_the_real_path(settings, monkeypatch):
+    """Aura's round-2 HOLD: the test runs the route's real `available`, not the helper's stub. An Inbox
+    that can't be read still leaves the registry's names known; a registry that can't be read is a clear
+    409 on the proposal, which the app shows as written (it was a 500), and nothing else changes for running sessions or Add to session."""
     import aura.neo_blueprints as nb
+    from aura.governor.workshop import Workshop
+    from aura.skills import SkillManager
+
+    class Installed:  # an installed team-registry skill that isn't approved and enabled
+        name, loaded, manifest = "installed_but_off", False, {}
 
     seen = {}
 
@@ -588,13 +596,17 @@ def test_r11_review_a_registry_that_cant_be_read_still_leaves_the_inbox_names_kn
         seen["known"] = set(known)
         return Blueprint("Build", goal, ["x"], [])
 
-    (settings.skills_inbox / "drafted_in_inbox").mkdir(parents=True)
-    client, auth = _client(settings, monkeypatch)
-    monkeypatch.setattr(nb, "propose", propose)
-    from aura.skills import SkillManager
-
     def broken(self):
-        raise RuntimeError("bad manifest")
-    monkeypatch.setattr(SkillManager, "scan", broken)
+        raise RuntimeError("unreadable")
+
+    real_available = nb.available
+    client, auth = _client(settings, monkeypatch)
+    monkeypatch.setattr(nb, "available", real_available)
+    monkeypatch.setattr(nb, "propose", propose)
+    monkeypatch.setattr(SkillManager, "scan", lambda self: [Installed()])
+    monkeypatch.setattr(Workshop, "inbox", broken)
     assert client.post("/v1/hol/blueprint", json={"goal": "Build it"}, headers=auth).status_code == 200
-    assert "drafted_in_inbox" in seen["known"]
+    assert "installed_but_off" in seen["known"]  # the Inbox failed on its own; the registry's names stay known
+    monkeypatch.setattr(SkillManager, "scan", broken)
+    refused = client.post("/v1/hol/blueprint", json={"goal": "Build it"}, headers=auth)
+    assert refused.status_code == 409 and "skill registry couldn't be read" in refused.text

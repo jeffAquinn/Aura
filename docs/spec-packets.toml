@@ -250,8 +250,8 @@ about = "Known names: the registry and the Skills Inbox, each read on its own (r
 [[skills-audit-r11-wiring.cite]]
 path = "src/aura/server.py"
 start = '@app.post("/v1/hol/blueprint")'
-lines = 36
-about = "The proposal (known names, counts, the audit row) and the confirm (re-check, then `record_needs`)."
+lines = 40
+about = "The proposal (a registry that can't be read is a 409 the app shows as written, round-2 fix; known names, counts, the audit row) and the confirm (re-check, then `record_needs`)."
 
 [[skills-audit-r11-wiring.cite]]
 path = "src/aura/server.py"
@@ -297,7 +297,7 @@ note = "The offline checks for Amendment 1's conditions and the review fixes. Th
 [[skills-audit-r11-tests.cite]]
 path = "tests/test_neo_blueprint.py"
 start = "# ── R11 (skills-audit-plan.md, Amendment 1): an unknown skill name is a suggested need"
-lines = 141
+lines = 153
 about = "Both name classes, Neo's header, the retry counted once, no Inbox or registry write, the counts, and the review fixes."
 
 [[skills-audit-r11-tests.cite]]
@@ -309,5 +309,5 @@ about = "Trinity's prompt carries the needs."
 [[skills-audit-r11-tests.cite]]
 path = "app/Tests/AuraKitTests/HOLBlueprintTests.swift"
 start = "// ── R11 T2 (skills-audit-plan.md, Amendment 1)"
-lines = 84
+lines = 95
 about = "Decoding (and an older reply), the confirm body, when Add appears, and Request's Workshop wording."

@@ -194,8 +194,11 @@ struct HOLBlueprintTests {
                 + "exists. No close skill. Not suggested before.")
         let older = try decoder.decode(NeoBlueprint.self, from: Self.proposal)
         #expect(older.needs.isEmpty && older.id == "")
-        #expect(blueprint.suggestedNeedsLine == "Suggested needs (no skill has them): plan_writing (closest: "
-                + "to_tickets), architect_review_verification. Request one in the HOL Terminal.")
+        // Aura's round-2 HOLD: the card shows each need's reason, closest skill and exact-name count too.
+        #expect(blueprint.suggestedNeedsLine == "Suggested needs (no skill has them): plan_writing: Write a plan "
+                + "that breaks the work into tickets. Closest skill: to_tickets. Suggested 2 times before. "
+                + "architect_review_verification: named as a skill, but no such skill exists. No close skill. "
+                + "Not suggested before. Request one in the HOL Terminal.")
         #expect(older.suggestedNeedsLine == nil)  // the card shows nothing when there are none
     }
 
@@ -251,5 +254,13 @@ struct HOLBlueprintTests {
             Issue.record("no Request"); return
         }
         #expect(placeholder == "do what its name, architect_review_verification, describes")
+    }
+
+    /// Aura's R11 review, round 2: a proposal refused because the skill registry can't be read says so in
+    /// the app (server.py REGISTRY_UNREADABLE, sent as a 409), never the generic "ran into a problem".
+    @Test func anUnreadableRegistryIsShownAsTheServerWroteIt() {
+        let reason = "The skill registry couldn't be read, so Aura can't say which skills are approved. "
+            + "Check the Workshop, then try again."
+        #expect(FriendlyMessage.describe(AuraClientError.http(status: 409, message: reason)) == reason)
     }
 }

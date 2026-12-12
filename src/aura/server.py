@@ -1204,6 +1204,11 @@ class BuildIn(BaseModel):
 SKILL_NAME = r"^[a-z][a-z0-9_]{1,39}$"
 
 
+# Aura's R11 review, round 2: what a blueprint proposal says when the skill registry can't be read.
+REGISTRY_UNREADABLE = ("The skill registry couldn't be read, so Aura can't say which skills are approved. "
+                       "Check the Workshop, then try again.")
+
+
 class HolNeedIn(BaseModel):
     """A blueprint's suggested need (R11): a name no skill has, its reason, and an optional hint."""
     name: str = Field(min_length=1, max_length=neo_blueprints.MAX_GAP_NAME)
@@ -2774,8 +2779,12 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             source = ""
             if body.staged_path:
                 source = neo_blueprints.describe_source(hol_agent._resolve_staged_source(body.staged_path))
-            proposal = neo_blueprints.propose(body.goal, neo_blueprints.available(skills), source, proposal_model(),
-                                              known_skills())
+            try:  # Aura's R11 review, round 2: a registry that can't be read is named, not a 500
+                approved = neo_blueprints.available(skills)
+            except Exception:  # whatever broke the scan, the proposal can't say what is approved
+                log.warning("the skill registry couldn't be read for a blueprint proposal", exc_info=True)
+                return _error(409, REGISTRY_UNREADABLE)  # 409: the app shows a plain reason as written
+            proposal = neo_blueprints.propose(body.goal, approved, source, proposal_model(), known_skills())
             neo_blueprints.with_counts(proposal, outcome_counts(hol_agent.outcomes.root))
         except neo_blueprints.BlueprintError as e:
             return _error(422, str(e))

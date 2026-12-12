@@ -50,12 +50,12 @@ public struct NeoBlueprint: Codable, Sendable, Equatable {
         id = try values.decodeIfPresent(String.self, forKey: .id) ?? ""
     }
 
-    /// The blueprint card's line for the suggested needs, or nil when there are none.
+    /// The blueprint card's line for the suggested needs, or nil when there are none: each need's reason,
+    /// closest skill and exact-name count, as in the HOL Terminal (Aura's R11 review, round 2).
     public var suggestedNeedsLine: String? {
         guard !needs.isEmpty else { return nil }
-        let names = needs.map { $0.match.isEmpty ? $0.name : "\($0.name) (closest: \($0.match))" }
-        return "Suggested needs (no skill has them): " + names.joined(separator: ", ")
-            + ". Request one in the HOL Terminal."
+        return "Suggested needs (no skill has them): " + needs.map(\.summary).joined(separator: " ")
+            + " Request one in the HOL Terminal."
     }
 
     /// One line for Choice 1's row and the terminal header.
