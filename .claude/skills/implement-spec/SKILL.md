@@ -1,6 +1,6 @@
 ---
 name: implement-spec
-description: Implement an approved Aura spec or ticket set in small vertical slices, verifying after each slice and ending with an evidence report. Use proactively whenever starting non-trivial implementation work in the Aura repo after the scope is agreed.
+description: Implements an approved Aura spec or ticket in small vertical slices, with each slice's check failing first and passing after, and ends with an evidence report. Use when non-trivial implementation work starts after the scope is agreed.
 ---
 
 # Implement spec
@@ -17,10 +17,10 @@ Claude Code version of Aura's `implement_spec` skill (v1.1.0): loop stages 3 to 
 
 1. **Check first.** Write or name the slice's check (the ticket's `Check:` line): usually a focused test. Run it and see it fail for the expected reason. A check that passes before the change proves nothing. For a bug, the reproduction from `diagnosing-bugs` is this check.
 2. **Implement** the slice at a declared seam with Edit/Write. Change only files in the ticket's scope.
-3. **Verify.** Run the check again and see it pass: a focused `uv run pytest -q <test>` with `--basetemp` in a named `/private/tmp/aura-pytest-*` directory (remove it afterwards); `swift build`/`swift test` for app changes; `uv run ruff check` for Python. Keep each command and its result for the evidence report.
+3. **Verify.** Run the check again and see it pass, then the focused tests, build and lint the change touches, with the project's own commands. Keep each command and its result for the evidence report.
 4. Compare the result with the spec. Report any mismatch instead of expanding the scope.
 
-When every slice passes, `scripts/verify.sh` must exit 0 before the commit. Gate on its own exit status: never pipe it through `grep` or `tail` on the line that decides.
+When every slice passes, the project's full gate must pass before anything ships (`scripts/verify.sh` in the repository; Aura's agreed check in a Neo session). Gate on its own exit status: never pipe it through `grep` or `tail` on the line that decides.
 
 Circuit breaker: after three attempts that end in the same failure, stop and report.
 
@@ -29,7 +29,7 @@ Circuit breaker: after three attempts that end in the same failure, stop and rep
 - Keep the Integrity Rule, the Security Governor, approval-card defaults (Deny), and R1/R2/R5 framing intact. Changes to them need Aura's architect review.
 - Fake tokens in tests must be split (`"xoxb-" + "…"`) so GitHub push protection doesn't block the push.
 - Don't run `live`-marked tests without asking.
-- After Review (`simplify`, `code-review`, and `security-review` where it applies), commit and push without asking, as CLAUDE.md's Ship rule says. Commits use the repo's noreply address, which is already configured. Tags wait for Aura's review and the user's OK.
+- Ship follows the project's own rule (CLAUDE.md's Ship rule in the repository; the user's Allow and Push in a Neo session). Tags wait for Aura's review and the user's OK.
 
 ## Evidence report
 

@@ -1,6 +1,6 @@
 ---
 name: wayfinder
-description: Turn a large or long-running Aura objective (a sprint, a multi-session feature) into a small decision map that keeps uncertainty and blocking relationships visible across sessions. Use proactively when a goal is too big or too vague for one spec, before grill-with-docs or to-tickets.
+description: Turns a large or long-running Aura objective (a sprint, a multi-session feature) into a small decision map that keeps uncertainty and blocking relationships visible across sessions. Use when a goal is too big or too vague for one spec, before grill-with-docs or to-tickets.
 ---
 
 # Wayfinder
@@ -9,7 +9,7 @@ Claude Code version of Aura's `wayfinder` skill (v1.1.0): loop stage 0, Intake, 
 
 ## Decision tickets
 
-Fill these in from the user's objective and the repo's docs (`README.md`, the latest `docs/sprint-*-design.md`, memory). Where the docs already settle a decision, mark it resolved and cite the source.
+Fill these in from the user's objective and the repo's docs (`README.md`, the latest `docs/sprint-*-design.md`, earlier save points). Where the docs already settle a decision, mark it resolved and cite the source.
 
 | ID | Decision | Question | Blocked by |
 |---|---|---|---|
@@ -26,5 +26,5 @@ Add decisions specific to the objective (D6, D7…) with their real blocking edg
 - Resolve one decision at a time with the user. Record the answer and its reason. Status is `open`, `resolved (<reason>)`, or `deferred`.
 - Unresolved decisions are not permission to guess.
 - Architecture or security decisions go to Aura, the project architect. Sprint order is the user's call.
-- When the map spans sessions, offer to save it as a project memory, or as a design doc in `docs/` if the user wants it versioned.
+- When the map spans sessions, offer to keep it in the save point (the `handoff` skill), or as a design doc in `docs/` if the user wants it versioned.
 - Once D1–D5 are resolved, continue with `grill-with-docs` or `to-tickets`.

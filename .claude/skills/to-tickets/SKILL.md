@@ -1,6 +1,6 @@
 ---
 name: to-tickets
-description: Break an approved Aura plan or spec into small, reviewable implementation tickets with acceptance checks and explicit (not guessed) blocking edges. Use proactively once a spec is approved and the work spans more than about three files or several steps, before implementing.
+description: Breaks an approved Aura plan or spec into small, reviewable implementation tickets with acceptance checks and explicit (not guessed) blocking edges. Use once a spec is approved and the work spans more than about three files or several steps, before implementing.
 ---
 
 # To tickets

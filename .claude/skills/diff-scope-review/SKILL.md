@@ -1,6 +1,6 @@
 ---
 name: diff-scope-review
-description: Check a diff against the exact list of files a ticket approved, and look for obvious secrets in its added lines. Use at Review, on the diff that passed Verify, before judging what the change does.
+description: Checks a diff against the exact list of files a ticket approved and looks for obvious secrets in its added lines. Use at Review, on the diff that passed Verify, before judging what the change does.
 ---
 
 # Diff scope review

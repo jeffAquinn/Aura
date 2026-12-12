@@ -1,6 +1,6 @@
 ---
 name: domain-modeling
-description: Review the terminology and concept boundaries of an Aura area (glossaries, READMEs, design docs, code names) and produce stress-test questions before naming new code or artifacts. Use when introducing a new concept, renaming something, or when two terms seem to overlap.
+description: Reviews the terms and concept boundaries of an Aura area (glossaries, READMEs, design docs, code names) and raises stress-test questions before new code or artifacts are named. Use when a new concept is introduced, something is renamed, or two terms seem to overlap.
 ---
 
 # Domain modeling

@@ -1,6 +1,6 @@
 ---
 name: resolve-why
-description: Trace stated requirements to purposes, separate hypotheses and check for incompatible constraints before planning.
+description: Traces each stated requirement to its purpose, keeps hypotheses apart from what was stated, and finds incompatible constraints before planning. Use at Intake, when a goal's reasons are unstated, requirements may conflict, or a plan must show which purpose each step serves.
 ---
 
 # Resolve Why

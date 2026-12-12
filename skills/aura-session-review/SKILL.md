@@ -1,6 +1,6 @@
 ---
 name: aura-session-review
-description: Start Aura and run a bounded plan-review-implementation loop for one Aura-root-project improvement. Use at the start of a coding session when Aura should plan and review while Claude Code implements.
+description: Starts Aura on the Mac and runs a bounded plan-review-implementation loop for one improvement to the Aura project, with Aura planning and reviewing while Claude Code implements. Use at the start of a coding session that Aura should plan and review.
 ---
 
 # Aura session review

@@ -16,9 +16,9 @@ Work follows the same loop as Aura's agents (`docs/workflow-loop.md`). A stage e
 | 3 | Check first | Each ticket; for a bug, the reproduction | `diagnosing-bugs` for bugs | The check runs and fails for the expected reason |
 | 4 | Implement | Writing the code for agreed work | `implement-spec` | Only files in the ticket's scope changed |
 | 5 | Verify | Each ticket, then before every commit | `scripts/verify.sh` | The check passes and `verify.sh` exits 0; the commands and their output are reported |
-| 6 | Review | Code complete, before reporting done | New code: `simplify`, then `code-review` (medium; high for the areas below) on the diff. A fix round answering a review (a small diff to code already reviewed): `code-review` only. `security-review` as well for the Security Governor, approvals, sandbox, Keychain, connections or tool permissions. Each runs once per diff; don't rerun a review on a diff it has already seen | Confirmed findings fixed, each with a test |
+| 6 | Review | Code complete, before reporting done | `code-review` on the diff (medium; high for the areas below). `simplify` first only for a new module or a large refactor, never for docs, tests or a small change. `security-review` as well for the Security Governor, approvals, sandbox, Keychain, connections or tool permissions. A fix round answering a review: `code-review` only. Each runs once per diff; don't rerun a review on a diff it has already seen | Confirmed findings fixed, each with a test |
 | 7 | Ship | The cycle's work is verified and reviewed | commit and push (see below) | Committed and pushed; the hash is reported |
-| 8 | Learn | End of a long or unfinished session; a save point; repeated failures, corrections or a hard-won fix | `handoff`; offer `retro` | A handoff or save point exists, and a retro if the session struggled |
+| 8 | Learn | End of a long or unfinished session; a save point; a milestone's packet; repeated failures, corrections or a hard-won fix | `handoff`; offer `retro` | A handoff or save point exists, and a retro if the session struggled |
 
 Whenever it applies:
 
@@ -31,6 +31,8 @@ Whenever it applies:
 | A session with an Aura plan and review | `aura-session-review` |
 | Charts or dashboards | `dataviz` |
 | Driving a native Mac app | `computer-use` only (`anthropic-skills:computer-use` is the same guide; load one, not both) |
+
+**Save points.** `handoff` is the one route for a save point, a review packet and a spec's Status line, so the three never disagree. On this Mac its save point is the `project` memory `save-point-YYYY-MM-DD.md` and its line in `MEMORY.md`: update the existing one, don't add another. Packets for Aura go where the Ship paragraph says.
 
 **Ship.** The user authorized this on 2026-11-27: at the end of each development cycle, once `verify.sh` exits 0, commit and push to the branch in use without asking. That includes other agents' uncommitted work on that branch, after reading its diff, in a separate commit with its own message. Leave build output (`.build/`) and the Workshop's `aura/skill-*` staging branches alone. Tags wait for Aura's review and the user's OK; they are annotated and named for the work, like `w8b-ship-gate`. Specs and review packets for Aura go in `~/Documents/Aura_Vault/Aura/docs/specs/`, with a copy in `~/Documents/Aura_Vault/_scratch/`.
 

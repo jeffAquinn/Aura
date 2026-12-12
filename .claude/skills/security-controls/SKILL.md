@@ -1,6 +1,6 @@
 ---
 name: security-controls
-description: List the Aura security controls a diff touches, with file and line, the gaps (no test changed, a dangerous call, a possible secret), and whether Aura's architect review is required. Use at Review on any diff, and before tagging.
+description: Lists the Aura security controls a diff touches, with file and line, the gaps (no test changed, a dangerous call, a possible secret), and whether Aura's architect review is required. Use at Review on any diff, and before tagging.
 ---
 
 # Security controls

@@ -1,6 +1,6 @@
 ---
 name: spec-review
-description: Number a spec's requirements and map each one to the places in the diff that name it, so a reviewer can check the diff against the spec. It reports touched or untouched, never met. Use at Review, with the approved spec or ticket and the diff that passed Verify.
+description: Numbers a spec's requirements and maps each one to the places in the diff that name it, reporting touched or untouched (never met), so a reviewer can check the diff against the spec. Use at Review, with the approved spec or ticket and the diff that passed Verify.
 ---
 
 # Spec review

@@ -1,6 +1,6 @@
 ---
 name: release-notes
-description: Draft a commit subject, body and changelog line from the reviewed diff, with each file's added and removed lines. Without reviewer verdicts and check evidence the draft is marked as one and claims nothing about verification. Use at Ship, once Verify and Review have passed.
+description: Drafts a commit subject, body and changelog line from the reviewed diff, with each file's added and removed lines; without reviewer verdicts and check evidence it is marked a draft and claims nothing about verification. Use at Ship, once Verify and Review have passed.
 ---
 
 # Release notes
@@ -36,5 +36,3 @@ Verified: …
 ## Changelog
 - <subject> (<n> files, +<a> −<r>)
 ```
-
-In this repository the commit itself follows CLAUDE.md's Ship rule: `scripts/verify.sh` exits 0 first, and the commit is made by path.

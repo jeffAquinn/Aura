@@ -1,6 +1,6 @@
 ---
 name: vault-integrity
-description: Check that a change to one Vault file did exactly what was intended and touched nothing beside it, by fingerprinting the file and its folder before the write and comparing after. Read-only. Use at Verify, around a write to the Vault the user approved.
+description: Checks, read-only, that a change to one Vault file did exactly what was intended and touched nothing beside it, by fingerprinting the file and its folder before the write and comparing after. Use at Verify, around a write to the Vault the user approved.
 ---
 
 # Vault integrity

@@ -1,6 +1,6 @@
 ---
 name: acceptance-check
-description: Turn a ticket's agreed check into a defined record before work starts on it. It says whether the check is a runnable command or an observable scenario, what Verify must record, and what makes the check unusable. Use at Plan and Check first, when a ticket's `Check:` line is written or doubted.
+description: Turns a ticket's agreed check into a defined record before work starts on it: whether the check is a runnable command or an observable scenario, what Verify must record, and what makes the check unusable. Use at Plan and Check first, when a ticket's `Check:` line is written or doubted.
 ---
 
 # Acceptance check

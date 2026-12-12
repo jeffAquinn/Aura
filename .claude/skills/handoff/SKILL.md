@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Write a concise, redacted handoff of the current Claude Code session for the next session, Codex, or Aura (including Aura's architect review), and optionally save it as a project memory save point. Use when the user asks for a handoff, save point or review packet, and offer it proactively at the end of a long session or when work stops unfinished.
+description: Writes a concise, redacted handoff of a session for the next session, another agent, or Aura's architect review, and keeps the session's save point current. Use when a handoff, save point or review packet is asked for, and offer it at the end of a long session or when work stops unfinished.
 ---
 
 # Handoff
@@ -31,6 +31,8 @@ Never include credentials. Replace anything shaped like a key or token with `[re
 
 ## Deliver
 
-- If the handoff is for Aura's architect review, write it as a review packet mapped to Aura's checkpoints. Save it in `~/Documents/Aura_Vault/Aura/docs/specs/` with a copy in `~/Documents/Aura_Vault/_scratch/` (whole-Vault review copies leave out `Aura/`), and offer to copy it with `pbcopy`. Aura sees only what the user pastes or what is in those folders.
-- If the user wants a save point, write or update a `project` memory (`save-point-YYYY-MM-DD.md`) and its line in `MEMORY.md`. Update an existing save point rather than duplicating one.
-- Otherwise, print it in the terminal.
+This skill is the one route for a handoff, a save point and a packet's Status line, so they say the same thing.
+
+- **For Aura's architect review:** a review packet mapped to her checkpoints, in Aura's specs folder (`Aura/docs/specs/` in the Vault) with a copy in `_scratch/` (whole-Vault review copies leave out `Aura/`). Aura sees only what is pasted to her or in those folders. Update the spec's Status line in the same step.
+- **For the next session:** the save point the session's own instructions name. Update the existing one rather than adding another.
+- **Otherwise:** give it in the reply.
