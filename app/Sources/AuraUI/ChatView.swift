@@ -1575,9 +1575,9 @@ struct ReviewerFeedbackCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Forward to Neo", systemImage: "arrowshape.turn.up.right.fill")
+            Label("Forward to Create", systemImage: "arrowshape.turn.up.right.fill")
                 .font(chat.font(0.86, weight: .semibold))
-            Text("Sends Trinity's latest reply and your note to Neo for review. To give him work, press Forward handoff to Neo under Trinity's handoff.")
+            Text("Sends Trinity's latest reply and your note to Create for review. To give Create work, press Forward handoff to Create under Trinity's handoff.")
                 .font(chat.font(0.78))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1592,7 +1592,7 @@ struct ReviewerFeedbackCard: View {
                     .background(bubbles.auraBackground.opacity(0.5), in: .rect(cornerRadius: 9))
                     .auraDepthBorder(RoundedRectangle(cornerRadius: 9), color: bubbles.auraBorder, intensity: 0.75)
             }
-            TextField("Note for Neo (optional)", text: $annotation, axis: .vertical)
+            TextField("Note for Create (optional)", text: $annotation, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...5)
             HStack {
@@ -1607,7 +1607,7 @@ struct ReviewerFeedbackCard: View {
                         if sent { annotation = "" }  // kept if it didn't go, so it needn't be retyped
                     }
                 } label: {
-                    Label(store.forwardingHOLFeedback ? "Forwarding…" : "Forward to Neo", systemImage: "paperplane.fill")
+                    Label(store.forwardingHOLFeedback ? "Forwarding…" : "Forward to Create", systemImage: "paperplane.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!store.canForwardHOLFeedback || store.forwardingHOLFeedback)
@@ -1619,7 +1619,7 @@ struct ReviewerFeedbackCard: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Forward to Neo card. Sends Trinity's latest reply and your note to Neo only when you press Forward.")
+        .accessibilityLabel("Forward to Create card. Sends Trinity's latest reply and your note to Create only when you press Forward.")
     }
 }
 
@@ -1662,7 +1662,7 @@ struct NeoHandoffCard: View {
                 Button {
                     store.forwardNeoHandoff(from: item)
                 } label: {
-                    Label(sent ? "Handoff forwarded to Neo" : (store.forwardingHOLFeedback ? "Forwarding…" : "Forward handoff to Neo"),
+                    Label(sent ? "Handoff forwarded to Create" : (store.forwardingHOLFeedback ? "Forwarding…" : "Forward handoff to Create"),
                           systemImage: sent ? "checkmark.circle.fill" : "paperplane.fill")
                 }
                 .buttonStyle(.borderedProminent)
@@ -1673,7 +1673,7 @@ struct NeoHandoffCard: View {
         .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 14))
         .padding(.leading, 32)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Trinity's handoff for Neo. It is sent only if you press Forward to Neo.")
+        .accessibilityLabel("Trinity's handoff for Create. It is sent only if you press Forward handoff to Create.")
     }
 }
 
