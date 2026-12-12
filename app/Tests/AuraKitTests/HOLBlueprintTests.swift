@@ -168,4 +168,88 @@ struct HOLBlueprintTests {
         #expect(workshop.draft?.spec.contains("map the schema") == true)
         #expect(Specification.problems(workshop.draft!.spec).allSatisfy { !$0.contains("section") })
     }
+
+    // ── R11 T2 (skills-audit-plan.md, Amendment 1): suggested needs on the card and in the HOL Terminal ──
+
+    static let withNeeds = Data("""
+    {"kind": "Research & Design", "goal": "Write the plan", "tasks": ["Read"], "skills": ["wayfinder"],
+     "gaps": [{"name": "release_notes", "why": "not approved and enabled"}], "proposed_by": "model",
+     "id": "0a1b2c3d4e5f",
+     "needs": [{"name": "plan_writing", "why": "Write a plan that breaks the work into tickets",
+                "match": "to_tickets", "count": 2},
+               {"name": "architect_review_verification", "why": "named as a skill, but no such skill exists",
+                "match": "", "count": 0}]}
+    """.utf8)
+
+    @Test func suggestedNeedsDecodeApartFromGapsAndAnOlderReplyHasNone() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let blueprint = try decoder.decode(NeoBlueprint.self, from: Self.withNeeds)
+        #expect(blueprint.id == "0a1b2c3d4e5f" && blueprint.gaps.map(\.name) == ["release_notes"])
+        #expect(blueprint.needs.map(\.name) == ["plan_writing", "architect_review_verification"])
+        let plan = blueprint.needs[0]
+        #expect(plan.summary == "plan_writing: Write a plan that breaks the work into tickets. "
+                + "Closest skill: to_tickets. Suggested 2 times before.")
+        #expect(blueprint.needs[1].summary == "architect_review_verification: named as a skill, but no such skill "
+                + "exists. No close skill. Not suggested before.")
+        let older = try decoder.decode(NeoBlueprint.self, from: Self.proposal)
+        #expect(older.needs.isEmpty && older.id == "")
+        #expect(blueprint.suggestedNeedsLine == "Suggested needs (no skill has them): plan_writing (closest: "
+                + "to_tickets), architect_review_verification. Request one in the HOL Terminal.")
+        #expect(older.suggestedNeedsLine == nil)  // the card shows nothing when there are none
+    }
+
+    @Test func theStartRequestSendsTheNeedsAndTheProposalIdBack() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let blueprint = try decoder.decode(NeoBlueprint.self, from: Self.withNeeds)
+        let launch = try NeoSessionLaunch(engine: "claude", decision: .launched)
+        let model = ModelChoice(provider: "ollama", model: "qwen")
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
+            HOLStart(snapshot: "s", model: model, effort: nil, launch: launch, blueprint: blueprint))) as? [String: Any]
+        let body = try #require(sent?["blueprint"] as? [String: Any])
+        #expect(body["id"] as? String == "0a1b2c3d4e5f")
+        let needs = try #require(body["needs"] as? [[String: Any]])
+        let names: [String] = needs.compactMap { $0["name"] as? String }
+        #expect(names == ["plan_writing", "architect_review_verification"])
+        let first = try #require(needs.first)
+        #expect(first["why"] as? String == "Write a plan that breaks the work into tickets")
+        #expect(first["match"] as? String == "to_tickets")
+        #expect(first["count"] == nil)  // the count is the server's, never sent back
+    }
+
+    @Test func aNeedOffersRequestAlwaysAndAddToSessionOnlyWhenEligible() {
+        let need = NeoBlueprintNeed(name: "plan_writing", why: "Write the plan", match: "to_tickets", count: 1)
+        let request = NeoBlueprintNeed.Action.request(name: "plan_writing",
+                                                      why: "meet a need Aura's blueprint named: write the plan")
+        // Before launch (no running session): Request only, through D8 with the reason prefilled.
+        #expect(need.actions(approved: ["to_tickets"], sessionSkills: nil) == [request])
+        // Running, the closest skill approved and enabled and not in the session: Add to session too.
+        #expect(need.actions(approved: ["to_tickets"], sessionSkills: ["wayfinder"])
+                == [request, .addToSession("to_tickets")])
+        #expect(need.actions(approved: ["to_tickets"], sessionSkills: ["to_tickets"]) == [request])  // already in
+        #expect(need.actions(approved: [], sessionSkills: ["wayfinder"]) == [request])  // not approved and enabled
+        let none = NeoBlueprintNeed(name: "x_y", why: "why", match: "", count: 0)
+        #expect(none.actions(approved: ["to_tickets"], sessionSkills: [])
+                == [.request(name: "x_y", why: "meet a need Aura's blueprint named: why")])
+    }
+
+    /// Code review of T2: Request reaches the Workshop's "A skill that can …" goal, so a need's reason
+    /// must read as a capability there, and the server's placeholder reason must not be pasted in.
+    @Test func aNeedsRequestReadsAsAWorkshopGoal() {
+        let workshop = WorkshopStore { HOLMutableTransport(nextOverview: holTestOverview()) }
+        let plan = NeoBlueprintNeed(name: "plan_writing", why: "Write a plan that breaks the work into tickets.")
+        guard case let .request(name, why) = plan.actions(approved: [], sessionSkills: nil)[0] else {
+            Issue.record("no Request"); return
+        }
+        workshop.request(skill: name, why: why)
+        #expect(workshop.draft?.spec.contains("A skill that can meet a need Aura's blueprint named: write a plan "
+                                              + "that breaks the work into tickets, requested") == true)
+        let unnamed = NeoBlueprintNeed(name: "architect_review_verification",
+                                       why: "named as a skill, but no such skill exists")
+        guard case let .request(_, placeholder) = unnamed.actions(approved: [], sessionSkills: nil)[0] else {
+            Issue.record("no Request"); return
+        }
+        #expect(placeholder == "do what its name, architect_review_verification, describes")
+    }
 }

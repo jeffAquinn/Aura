@@ -1415,6 +1415,10 @@ struct BlueprintCard: View {
                      + ". Change it in the HOL Terminal to request them in the Workshop.")
                     .font(chat.font(0.76)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
+            if let needs = blueprint.suggestedNeedsLine {  // R11: names no skill has, apart from the gaps
+                Text(needs)
+                    .font(chat.font(0.76)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             Text(Self.startText(pending))
                 .font(chat.font(0.76)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {

@@ -550,6 +550,7 @@ public struct HOLTerminalView: View {
                     }
                 }
             }
+            suggestedNeeds(blueprint.needs, sessionSkills: nil)
             Button(store.blueprintConfirmed ? "Blueprint confirmed" : "Confirm blueprint") { store.confirmBlueprint() }
                 .buttonStyle(MatrixTerminalButtonStyle())
                 .disabled(store.blueprintConfirmed)
@@ -557,6 +558,36 @@ public struct HOLTerminalView: View {
         }
         .padding(8)
         .background(Color.primary.opacity(0.04), in: .rect(cornerRadius: 8))
+    }
+
+    /// R11: the proposal's suggested needs (names no skill has), each with its reason, closest skill and
+    /// count. Request goes through D8 with the reason prefilled; Add to session appears only in a running
+    /// session (`sessionSkills` non-nil) for a closest skill that is approved and enabled and not in it yet.
+    @ViewBuilder private func suggestedNeeds(_ needs: [NeoBlueprintNeed], sessionSkills: [String]?) -> some View {
+        if !needs.isEmpty {
+            Text("Suggested needs: no skill has them").font(.caption.weight(.semibold))
+                .help("Names Aura's proposal gave that no skill has. Create and Trinity are told about them; nothing is installed or sent to the Workshop unless you ask.")
+            ForEach(needs) { need in
+                HStack(alignment: .firstTextBaseline) {
+                    Text(need.summary).font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    ForEach(need.actions(approved: store.availableSkills.map(\.name), sessionSkills: sessionSkills),
+                            id: \.self) { action in
+                        switch action {
+                        case let .request(name, why):
+                            Button("Request") { requestSkill(name, why) }
+                                .font(.caption)
+                                .help("Opens the Workshop with this need's reason filled in. A drafted skill goes through its audit and your approval first.")
+                        case let .addToSession(skill):
+                            Button("Add \(skill)") { Task { await store.addSkill(skill) } }
+                                .font(.caption).disabled(store.busy)
+                                .help("Installs \(skill) for Create and its crew from the next turn. Recorded in the audit log.")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Stage B in Choice 1: the running blueprint, and Add to session for any other approved skill.
@@ -569,6 +600,7 @@ public struct HOLTerminalView: View {
                 }
                 Text("Skills: " + (blueprint.skills.isEmpty ? "none" : blueprint.skills.joined(separator: ", ")))
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
+                suggestedNeeds(blueprint.needs, sessionSkills: blueprint.skills)
                 let others = store.availableSkills.filter { !blueprint.skills.contains($0.name) }
                 if !others.isEmpty {
                     Text("Add to session").font(.caption.weight(.semibold))
