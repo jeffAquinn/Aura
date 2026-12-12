@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -2272,3 +2273,144 @@ def test_intent_rejects_a_forged_or_extracted_forward(settings):
         with pytest.raises(HolAgentError):
             agent._open_handoff_ticket(s, body)
     assert not s.ledger.tickets
+
+
+# ── R12 (skills-audit-plan.md Step 2): a per-skill use record in the Neo log ────────────────────
+
+def _skill_call(skill: str, parent: str = "") -> str:
+    return json.dumps({"type": "assistant", "parent_tool_use_id": parent or None, "message": {"content": [
+        {"type": "tool_use", "id": "s1", "name": "Skill", "input": {"skill": skill}}]}})
+
+
+def test_claude_codes_stream_reports_each_skill_call_with_who_made_it():
+    from aura.developer.engines import ClaudeCode
+
+    crew = [e for e in ClaudeCode().parse(_skill_call("spec-review", parent="t1")) if e.kind == "skill"]
+    lead = [e for e in ClaudeCode().parse(_skill_call("handoff")) if e.kind == "skill"]
+    assert [(e.text, e.tool_id, e.call) for e in crew] == [("spec-review", "t1", "s1")]  # a crew member's
+    assert [(e.text, e.tool_id) for e in lead] == [("handoff", "")]  # the lead's own
+    plain = json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "r1", "name": "Read", "input": {"file_path": "/work/a.txt"}}]}})
+    assert not [e for e in ClaudeCode().parse(plain) if e.kind == "skill"]
+    # a subagent's tool result pairs with its call, and is never a report to the lead
+    refused = json.dumps({"type": "user", "parent_tool_use_id": "t1", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "s1", "is_error": True, "content": "denied"}]}})
+    events = ClaudeCode().parse(refused)
+    assert [(e.kind, e.call, e.ok) for e in events] == [("tool_result", "s1", False)]
+
+
+def _registry_skill(settings, name: str, version: str) -> str:
+    from aura.skills import content_hash
+
+    folder = settings.skills_dir / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "skill.toml").write_text(f'name = "{name}"\nversion = "{version}"\npurpose = "p"\n')
+    (folder / "skill.py").write_text('"""doc"""\n')
+    return content_hash(folder)
+
+
+def _skill_session(settings, turn):
+    """A Claude Code session whose engine runs `turn(session, on_event)` for each message."""
+    from aura.developer.engines import EngineEvent
+
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True, exist_ok=True)  # the registry lives inside it
+    (project / "answer.txt").write_text("original")
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    developer.engines["claude"] = ClaudeStub()
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+
+    def run(engine, workspace, run_dir, prompt, budget, timeout, on_event, stop, **kwargs):
+        session = agent.sessions["terminal"]
+        skills = workspace / ".claude" / "skills" / "spec-review"
+        skills.mkdir(parents=True, exist_ok=True)
+        (skills / "SKILL.md").write_text("---\nname: spec-review\n---\n")
+        session.skills = ("spec-review",)  # as _install_skills publishes it
+        on_event(EngineEvent("delegate", "Check the spec", agent="agent-jones", tool_id="t1"))
+        turn(on_event)
+        on_event(EngineEvent("report", "VERDICT: PASS", tool_id="t1"))
+        return RunOutcome(exit_code=0, ok=True, result="Checked.")
+
+    developer.container.run = run
+    agent.start("terminal", "neo_session_protocol", "Work.", "claude", project)
+    return agent
+
+
+def _uses(agent):
+    session = agent.sessions["terminal"]
+    return [e for e in agent.log.events(session.root.name, session.created) if e["event"] == "skill_used"]
+
+
+@pytest.mark.usefixtures("editing_turns")
+@pytest.mark.parametrize("case", ["used", "refused", "none", "not_installed"])
+def test_each_crew_skill_use_adds_one_entry_to_the_neo_log(settings, case):
+    from aura.developer.engines import EngineEvent
+
+    digest = _registry_skill(settings, "spec_review", "1.2.0")
+    slug = "acceptance-check" if case == "not_installed" else "spec-review"
+
+    def turn(on_event):
+        if case != "none":
+            on_event(EngineEvent("skill", slug, tool_id="t1", call="s1"))
+            on_event(EngineEvent("tool_result", ok=case != "refused", call="s1", tool_id="t1"))
+
+    agent = _skill_session(settings, turn)
+    agent.send("terminal", "Check the spec.")
+    used = _uses(agent)
+    agent.stop("terminal")
+
+    if case in ("refused", "none"):
+        assert used == []  # a refused call isn't a use
+        return
+    assert len(used) == 1
+    entry = used[0]
+    if case == "not_installed":
+        assert (entry["skill"], entry["version"], entry["digest"], entry["port"]) == ("acceptance_check", "", "", "")
+        return
+    port = hashlib.sha256(b"---\nname: spec-review\n---\n").hexdigest()
+    assert {k: entry[k] for k in ("skill", "version", "digest", "port", "actor")} == {
+        "skill": "spec_review", "version": "1.2.0", "digest": digest, "port": port, "actor": "Agent Jones"}
+    assert "ticket" in entry and "stage" in entry and entry["at"]  # the time is the entry's own `at`
+
+
+@pytest.mark.usefixtures("editing_turns")
+def test_a_deploy_mid_session_shows_in_the_next_use(settings):
+    from aura.developer.engines import EngineEvent
+
+    first = _registry_skill(settings, "spec_review", "1.2.0")
+
+    def turn(on_event):
+        on_event(EngineEvent("skill", "spec-review", tool_id="t1", call="s1"))
+        on_event(EngineEvent("tool_result", ok=True, call="s1", tool_id="t1"))
+
+    agent = _skill_session(settings, turn)
+    agent.send("terminal", "Check the spec.")
+    second = _registry_skill(settings, "spec_review", "1.3.0")
+    agent.send("terminal", "Check it again.")
+    used = _uses(agent)
+    agent.stop("terminal")
+    assert [(e["version"], e["digest"]) for e in used] == [("1.2.0", first), ("1.3.0", second)]
+
+
+@pytest.mark.usefixtures("editing_turns")
+@pytest.mark.parametrize("delegation_ok", [True, False])
+def test_a_delegation_records_the_skills_its_crew_member_preloads(settings, delegation_ok):
+    """crew_agents preloads each role's own installed skills, which makes no Skill call: each one is
+    logged as `skill_preloaded` once the delegation's Agent call succeeds, apart from `skill_used`."""
+    from aura.developer.engines import EngineEvent
+
+    digest = _registry_skill(settings, "spec_review", "1.2.0")
+    agent = _skill_session(settings, lambda on_event: on_event(
+        EngineEvent("tool_result", ok=delegation_ok, call="t1")))  # the lead's Agent call's result
+    agent.send("terminal", "Check the spec.")
+    session = agent.sessions["terminal"]
+    events = agent.log.events(session.root.name, session.created)
+    agent.stop("terminal")
+    preloaded = [e for e in events if e["event"] == "skill_preloaded"]
+    if not delegation_ok:
+        assert preloaded == []  # a refused delegation preloaded nothing
+        return
+    assert [(e["skill"], e["version"], e["digest"], e["actor"]) for e in preloaded] == [
+        ("spec_review", "1.2.0", digest, "Agent Jones")]  # Jones' installed own skill; acceptance_check isn't installed
+    assert not [e for e in events if e["event"] == "skill_used"]

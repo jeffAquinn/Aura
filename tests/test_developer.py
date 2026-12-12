@@ -804,7 +804,8 @@ def test_claude_code_stream_separates_delegations_reports_and_subagent_steps():
 
     assert [(e.kind, e.agent, e.tool_id, e.text) for e in delegate] == [("delegate", "agent-smith", "toolu_1", "Review the diff")]
     assert [(e.kind, e.tool_id) for e in inner] == [("status", "toolu_1"), ("message", "toolu_1")]
-    assert [(e.kind, e.tool_id, e.text) for e in report] == [("report", "toolu_1", "VERDICT: PASS")]
+    assert [(e.kind, e.tool_id, e.text) for e in report if e.kind != "tool_result"] == [("report", "toolu_1", "VERDICT: PASS")]
+    assert [(e.kind, e.call, e.ok) for e in report if e.kind == "tool_result"] == [("tool_result", "toolu_1", True)]  # R12
 
 
 def test_concurrent_developer_runs_each_get_their_own_egress_allowlist(tmp_path, monkeypatch):

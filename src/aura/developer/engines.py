@@ -48,12 +48,15 @@ RESULT_CAP = 32_000
 class EngineEvent:
     kind: str  # "status" (an action), "message" (the engine's own words), "result", "error",
     #            "delegate" (Neo handed work to a crew subagent), "report" (a tool result for the lead),
-    #            "model" (the model the engine runs on, when it says)
+    #            "model" (the model the engine runs on, when it says), "skill" (a Skill tool call:
+    #            the skill's slug; tool_id is the crew member's Agent call, or "" for the lead's own;
+    #            `call` is its own id), "tool_result" (a tool call's result: `call` and `ok`)
     text: str = ""
     cost_usd: float | None = None  # on "result" (Claude Code)
     ok: bool = True
     agent: str = ""  # on "delegate": the subagent's name
     tool_id: str = ""  # "delegate"/"report": the tool call; on status/message: the subagent it came from
+    call: str = ""  # "skill"/"tool_result": the tool call's own id, to pair a Skill call with its result
 
 
 def _short(path: str) -> str:
@@ -155,15 +158,23 @@ class ClaudeCode(Engine):
                         out.append(EngineEvent("delegate", str(args.get("description") or args.get("prompt") or "")[:300],
                                                agent=str(args.get("subagent_type") or ""), tool_id=str(part.get("id") or "")))
                     else:
+                        if part.get("name") == "Skill":  # R12: who used which skill (Codex has no Skill tool)
+                            slug = str(args.get("skill") or args.get("command") or "").strip()
+                            if slug:
+                                out.append(EngineEvent("skill", slug[:80], tool_id=parent, call=str(part.get("id") or "")))
                         out.append(EngineEvent("status", _describe_tool(part.get("name", ""), args), tool_id=parent))
                 elif part.get("type") == "text" and part.get("text", "").strip():
                     out.append(EngineEvent("message", part["text"].strip(), tool_id=parent))
             return out
-        if e.get("type") == "user" and not parent:
+        if e.get("type") == "user":
             out = []
             for part in (e.get("message") or {}).get("content", []) or []:
                 if not isinstance(part, dict) or part.get("type") != "tool_result":
                     continue
+                call = str(part.get("tool_use_id") or "")
+                out.append(EngineEvent("tool_result", ok=not part.get("is_error"), call=call, tool_id=parent))
+                if parent:
+                    continue  # a subagent's own tool results aren't reports to the lead
                 content = part.get("content")
                 text = content if isinstance(content, str) else "\n".join(
                     str(item.get("text", "")) for item in content or [] if isinstance(item, dict))

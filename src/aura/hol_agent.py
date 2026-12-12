@@ -25,6 +25,7 @@ import shutil
 import stat
 import threading
 import time
+import tomllib
 import uuid
 from collections import Counter
 from collections.abc import Callable
@@ -77,6 +78,7 @@ from aura.neo_agents import (
     REVIEW_CHAIN,
     ROLE_BY_NAME,
     SHARED_MANDATE,
+    TEAM_SKILLS,
     USER,
     VERDICT,
     WORKFLOW_STAGES,
@@ -87,6 +89,7 @@ from aura.neo_agents import (
     crew_skill_files,
     crew_slug,
     review_prompt,
+    skill_slug,
     stage_names,
     workflow_brief,
 )
@@ -737,14 +740,32 @@ class HolAgent:
             delegated: dict[str, NeoTask] = {}  # Agent tool call id -> the crew role's task
             verdicts: dict[str, str] = {}  # this turn's review-chain verdicts, for the log
             used: list[str] = []  # Phase 5: this turn's computer actions, allowed or refused
+            skill_calls: dict[str, tuple[str, str]] = {}  # R12: Skill call id -> (slug, who), until its result
+            preloads: dict[str, tuple[str, list[str]]] = {}  # R12: Agent call id -> (role, its preloaded slugs)
 
             def on_event(event: EngineEvent) -> None:
                 if event.kind == "model" and not event.tool_id:
                     session.model = event.text
+                elif event.kind == "skill":  # R12: recorded once the call succeeds (a refused one isn't a use)
+                    crew_task = delegated.get(event.tool_id) if event.tool_id else None
+                    actor = (crew_task.assigned_agent if crew_task is not None
+                             else HOL_DIVER_LEAD if not event.tool_id else "crew")
+                    skill_calls[event.call] = (event.text, actor)
+                elif event.kind == "tool_result":
+                    called = skill_calls.pop(event.call, None) if event.call else None
+                    if called is not None and event.ok:
+                        self._record_skill_use(session, *called)
+                    loaded = preloads.pop(event.call, None) if event.call and not event.tool_id else None
+                    for slug in loaded[1] if loaded is not None and event.ok else ():
+                        self._record_skill_use(session, slug, loaded[0], "skill_preloaded")
                 elif event.kind == "delegate":
                     crew_task = session.neo.record_delegation(event.agent, event.text)
                     if crew_task is not None:
                         delegated[event.tool_id] = crew_task
+                        role = ROLE_BY_NAME.get(crew_task.assigned_agent)
+                        if role is not None:  # preloaded (crew_agents), no Skill call: logged once the call succeeds
+                            preloads[event.tool_id] = (role.name, [skill_slug(skill) for skill in role.skills
+                                                                   if skill_slug(skill) in session.skills])
                         crew.append(f"Neo → {crew_task.assigned_agent}: {event.text}")
                 elif event.kind == "report":
                     crew_task = delegated.pop(event.tool_id, None)
@@ -3516,6 +3537,33 @@ class HolAgent:
                 + ("Aura's note for this turn (the server's, not the user's)" if automatic else "User's new terminal message")
                 + f":\n{message}\n\n"
                 "Make only the workspace changes the work needs.")
+
+    def _record_skill_use(self, session: AgentSession, slug: str, actor: str, event: str = "skill_used") -> None:
+        """R12 (skills-audit-plan.md Step 2): one `skill_used` entry in the Neo log for a Skill call
+        that succeeded: the skill, who used it, the active ticket and its stage, and what was used.
+        `version` and `digest` are the approved skill's in the registry, read at the use (a deploy
+        mid-session shows); `port` is the sha256 of the SKILL.md the crew loaded from the workspace.
+        A skill the session didn't install is logged with all three empty. The time is the entry's
+        own `at`. Codex has no Skill tool, so its sessions record no uses. `skill_preloaded`: a crew
+        member's own skill given to it at a delegation (crew_agents), which makes no Skill call."""
+        from aura.skills import content_hash
+
+        name = next((known for known in TEAM_SKILLS if skill_slug(known) == slug), slug)
+        version = digest = port = ""
+        if slug in session.skills:  # installed for this session (_install_skills)
+            folder = self.developer.settings.skills_dir / name
+            try:
+                port = hashlib.sha256((session.work / ".claude" / "skills" / slug / "SKILL.md").read_bytes()).hexdigest()
+                if folder.is_dir() and not folder.is_symlink():
+                    manifest = tomllib.loads((folder / "skill.toml").read_text(encoding="utf-8"))
+                    version, digest = str(manifest.get("version") or ""), content_hash(folder)
+            except (OSError, ValueError):
+                pass
+        ticket = self._active_ticket(session)
+        stage = ticket.stage if ticket is not None else (session.ledger.stage if session.ledger is not None else "")
+        self.log.record(session.root.name, session.created, event, skill=name, version=version,
+                        digest=digest, port=port, actor=actor, ticket=ticket.id if ticket is not None else "",
+                        stage=stage)
 
     def _install_skills(self, session: AgentSession) -> list[str]:
         """Write the crew's Aura skills as Claude Code skills in the workspace (/work/.claude/skills).
