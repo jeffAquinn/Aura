@@ -39,7 +39,13 @@ def test_hol_workflow_has_a_sandbox_tool_section_led_by_when_to_use_it():
     for limit in ("offline", "no root", "no Docker"):
         assert limit in part, limit
     assert not re.search(r"\bjq\b|\bmake\b", part), "the package inventory stays out (Aura, plan review)"
-    assert "never evidence on its own" in text.split("## The sandbox tool")[0]  # the reviewers' row
+    assert "a PASS rests on the diff, the spec and Aura's agreed check" in part  # Aura's S8 review
+    rows = [line for line in (ROOT / "docs/HOL_WORKFLOW.md").read_text(encoding="utf-8").splitlines()
+            if line.startswith("| **Aura's server**")]
+    assert len(rows) == 1
+    for clause in ("use the sandbox only to test a claim", "never evidence on its own",
+                   "a PASS rests on the diff, the spec and Aura's agreed check"):
+        assert clause in rows[0], clause  # S7's full rule, in the row itself (Aura's S8 review)
 
 
 def test_readme_keeps_the_sandbox_tool_out_of_auras_own_tools():

@@ -29,7 +29,7 @@ Every HOL session follows the loop in [workflow-loop.md](workflow-loop.md): Neo 
 | **Trinity** | ChatView | Plans and reviews. She leads Intake, Plan, Review and Learn: she turns the goal into a plan with a check, writes the handoff the user forwards to Neo, and reviews his results. | Change a file, run the engine, integrate, ship or push. She can't reach Neo except through the user's Forward. |
 | **Neo** | HOL Terminal | Builds. He leads Explore, Check first, Implement and Verify: he is the only role that runs Claude Code or Codex, and every changed file comes from his workspace. Integrating the change with the rest of the project is his work. | Approve his own output beyond what the session's Belief level allows, or Push. |
 | **The user** | HOL Terminal | Ships. Ship is the user's stage: Allow sends the reviewed files to Aura_Vault, and Push sends them to the remote after Dozer's pre-push checks. | |
-| **Aura's server** | neither pane | Runs each ticket's agreed check before and after Neo's change, and runs the three read-only reviewers (Agent Smith, Agent Jones, Agent Brown). With the sandbox tool on, a reviewer may also test a claim he can't settle by reading in the sandbox; its result is never evidence on its own. Only these runs count as evidence. | |
+| **Aura's server** | neither pane | Runs each ticket's agreed check before and after Neo's change, and runs the three read-only reviewers (Agent Smith, Agent Jones, Agent Brown). With the sandbox tool on, a reviewer may use the sandbox only to test a claim he can't settle by reading; its result is never evidence on its own, and a PASS rests on the diff, the spec and Aura's agreed check. Only the agreed check's runs and the reviewers' verdicts count as evidence; a sandbox run never does. | |
 | **Aura** | ChatView | The Oracle for the user's intent. While a session runs she speaks as Trinity, and returns when it ends. | |
 
 So design and planning are Trinity's, in ChatView. Building, integration and deployment happen in the HOL Terminal: Neo builds and integrates, and the change is deployed there by Allow and Push. Nothing ships from ChatView.
@@ -218,8 +218,9 @@ becomes a request file, and Aura's server reads the page with the Web Reader
   result in the sandbox doesn't show that a ticket's check will pass. A ticket's check always runs in
   the check container.
 - **Who gets it.** Neo in a build turn (never a plan-only turn), Trinity in a reply, and each reviewer
-  in his run, only while the tool is on. A reviewer uses it only for a claim he can't settle by
-  reading, and its result is never evidence on its own.
+  in his run, only while the tool is on. A reviewer uses it only to test a claim he can't settle by
+  reading. Its result is never evidence on its own, and a PASS rests on the diff, the spec and
+  Aura's agreed check.
 - **What it is.** Each call gets its own microVM with a read-only copy of the session's workspace,
   removed before the call returns. It is offline, and the command runs as an ordinary user: no root,
   no sudo and no Docker.
