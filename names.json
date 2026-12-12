@@ -1,0 +1,25 @@
+{
+  "agents": {
+    "neo": {"name": "Create", "image": "Neo"},
+    "trinity": {"name": "Trinity", "image": "Trinity"},
+    "morpheus": {"name": "Guide", "symbol": "signpost.right"},
+    "tank": {"name": "Guardian", "symbol": "lock.shield"},
+    "apoc": {"name": "Filter", "symbol": "line.3.horizontal.decrease.circle"},
+    "mouse": {"name": "Analyst", "symbol": "point.3.connected.trianglepath.dotted"},
+    "switch": {"name": "Dispatcher", "symbol": "arrow.triangle.branch"},
+    "dozer": {"name": "Chronicler", "symbol": "book.closed"},
+    "agent_smith": {"name": "Adversary", "symbol": "scope"},
+    "agent_jones": {"name": "Auditor", "symbol": "checkmark.seal"},
+    "agent_brown": {"name": "Boundary Keeper", "symbol": "hand.raised"}
+  },
+  "belief": {
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "the_one": "Full Approval"
+  },
+  "terms": {
+    "oracle": "architect",
+    "workflow": "Create"
+  }
+}

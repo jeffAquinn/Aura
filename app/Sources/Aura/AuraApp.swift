@@ -258,6 +258,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch state {
         case .starting:
             store.connection = .starting
+            // names.json, read as the server reads it: at every start, the menu's Restart and a crash restart
+            if let projectDir { DisplayNames.load(projectDir: projectDir) }
         case let .running(port):
             guard let server else { return }
             let client = AuraClient(port: port, token: server.token)
