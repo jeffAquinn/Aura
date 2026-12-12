@@ -183,6 +183,36 @@ struct WorkshopStoreTests {
         #expect(skill.enabled && skill.loaded == false && skill.flag?.findings.first?.detail == "GHSA-1")
     }
 
+    /// The user, 2026-12-12: any installed skill can be uninstalled from the Workshop, not only a
+    /// flagged one. The built-in session every HOL launch runs on can't be.
+    @Test func everyInstalledSkillButTheBuiltInSessionCanBeUninstalled() throws {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        func skill(_ name: String) throws -> SkillInfo {
+            try d.decode(SkillInfo.self, from: Data("""
+            {"name": "\(name)", "status": "approved", "enabled": true, "loaded": true, "error": null,
+             "version": "1.3.0", "purpose": "A skill.", "hol": true}
+            """.utf8))
+        }
+        #expect(try skill("aura_session_review").canUninstall)
+        #expect(try skill("pdf_text").canUninstall)
+        #expect(try !skill("neo_session_protocol").canUninstall)
+        #expect(SkillInfo.builtinSession == HOLStore.defaultWorkflow)
+    }
+
+    @Test func uninstallingRefreshesHOLAndNeverSendsTheBuiltInSession() async {
+        let fake = FakeWorkshop()
+        let store = WorkshopStore { fake }
+        var holRefreshes = 0
+        store.onDeployed = { holRefreshes += 1 }
+        await store.uninstall("neo_session_protocol")
+        #expect(fake.actions.isEmpty && holRefreshes == 0)
+        #expect(store.lastError?.contains("can't be uninstalled") == true)
+        await store.uninstall("aura_session_review")
+        #expect(fake.actions == ["uninstall aura_session_review"])
+        #expect(holRefreshes == 1 && store.lastError == nil && store.lastNotice == "aura_session_review is uninstalled.")
+    }
+
     @Test func answeringAnAlertCallsTheServerAndUpdatesTheMenuBar() async {
         let fake = FakeWorkshop()
         let store = WorkshopStore { fake }

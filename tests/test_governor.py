@@ -1302,6 +1302,19 @@ def test_uninstall_removes_the_skill_records_it_and_forgets_the_approval(env):
         workshop.uninstall("../src")
 
 
+def test_the_built_in_session_is_never_uninstalled(env):
+    """The Workshop's Uninstall reaches every installed skill (2026-12-12); HOL launches run on this one."""
+    from aura.skills import HOL_RUNNER
+
+    settings, workshop, _manager, _sandbox = env
+    live = settings.skills_dir / HOL_RUNNER
+    live.mkdir(parents=True)
+    (live / "skill.toml").write_text("name = 'neo_session_protocol'\n")
+    with pytest.raises(WorkshopError, match="built-in session"):
+        workshop.uninstall(HOL_RUNNER)
+    assert (live / "skill.toml").is_file()
+
+
 def test_shared_dependency_bundle_is_kept_until_its_last_skill_is_uninstalled(env):
     settings, workshop, manager, sandbox = env
     first = workshop.propose("pdf_text", wait=True)

@@ -22,6 +22,12 @@ public struct SkillInfo: Codable, Sendable, Equatable, Identifiable {
     public let dependencies: [String]?
     /// Whether the installed manifest declares a governed HOL session.
     public let hol: Bool?
+
+    /// The built-in session every HOL launch runs on (`HOLStore.defaultWorkflow`).
+    public static let builtinSession = "neo_session_protocol"
+    /// Whether the Workshop offers Uninstall (the user, 2026-12-12): any installed skill, flagged or
+    /// not, except the built-in session.
+    public var canUninstall: Bool { name != Self.builtinSession }
 }
 
 /// The Continuous Audit found a red problem in an installed skill; it is unloaded until cleared.
@@ -633,9 +639,26 @@ public final class WorkshopStore {
         }
     }
 
-    /// Gemma's alert, answered: remove the skill (a local commit) ...
+    /// Remove an installed skill (the Continuous Audit's alert, or the Workshop's Uninstall, after the
+    /// user's yes). The built-in session is never removed; the server refuses it too. HOL refreshes,
+    /// so a removed session leaves its picker.
     public func uninstall(_ skill: String) async {
-        await act { try await $0.uninstall(skill) }
+        guard skill != SkillInfo.builtinSession else {
+            lastError = "\(skill) is the built-in session every HOL launch runs on, so it can't be uninstalled."
+            return
+        }
+        guard let t = transport() else { return }
+        do {
+            try await t.uninstall(skill)
+            lastError = nil
+            lastNotice = "\(skill) is uninstalled."
+            await refresh()
+            onAlertsChanged()
+            onDeployed()
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            lastNotice = nil
+        }
     }
 
     /// ... or keep it, switched off, and stop the alert.

@@ -36,7 +36,15 @@ from aura.governor import AuditReport, Finding, field_notes
 from aura.governor.provenance import check_package, resolve
 from aura.governor.mechanics import compare as compare_mechanics
 from aura.governor.scan import FileUse, scan_skill
-from aura.skills import SkillError, SkillManager, content_hash, dependency_image_for, dockerfile, load_manifest
+from aura.skills import (
+    HOL_RUNNER,
+    SkillError,
+    SkillManager,
+    content_hash,
+    dependency_image_for,
+    dockerfile,
+    load_manifest,
+)
 from aura.tools.sandbox import BUILD_TIMEOUT, INSPECT_TIMEOUT, Sandbox, SandboxUnavailable
 
 log = logging.getLogger(__name__)
@@ -1018,7 +1026,10 @@ class Workshop:
         self.audit.record("agent_deployed", agent=name, task=task.id, verified=True)
 
     def uninstall(self, name: str) -> None:
-        """Remove a Vault-local skill, forget its approval, and reload Aura's tools."""
+        """Remove a Vault-local skill, forget its approval, and reload Aura's tools. Never the built-in
+        session: every HOL launch runs on it (the Workshop's Uninstall reaches any skill, 2026-12-12)."""
+        if name == HOL_RUNNER:
+            raise WorkshopError(f"'{name}' is the built-in session every HOL launch runs on; it can't be uninstalled")
         live = self.settings.skills_dir / name
         if not live.is_dir() or name.startswith((".", "_")) or live.parent != self.settings.skills_dir:
             raise WorkshopError(f"'{name}' is not an installed skill")

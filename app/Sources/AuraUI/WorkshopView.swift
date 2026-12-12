@@ -6,6 +6,7 @@ public struct WorkshopView: View {
     let store: WorkshopStore
     let openWorkstation: () -> Void
     @State private var sheet: BuildSheetRequest?
+    @State private var uninstalling: UninstallRequest?  // waits for the user's yes
 
     public init(store: WorkshopStore, openWorkstation: @escaping () -> Void = {}) {
         self.store = store
@@ -15,7 +16,8 @@ public struct WorkshopView: View {
     public var body: some View {
         AuraThemedPage {
         NavigationSplitView {
-            WorkshopSidebar(store: store, onBuild: { sheet = BuildSheetRequest(improve: $0) })
+            WorkshopSidebar(store: store, onBuild: { sheet = BuildSheetRequest(improve: $0) },
+                            onUninstall: { uninstalling = UninstallRequest(skill: $0) })
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280)
         } detail: {
             Group {
@@ -51,7 +53,8 @@ public struct WorkshopView: View {
                         ForEach(pending) { alert in
                             AlertBanner(alert: alert,
                                         onKeep: { Task { await store.keep(alert.skill) } },
-                                        onUninstall: { Task { await store.uninstall(alert.skill) } })
+                                        onUninstall: alert.skill == SkillInfo.builtinSession ? nil
+                                            : { uninstalling = UninstallRequest(skill: alert.skill) })
                         }
                     }
                     .padding(12)
@@ -60,6 +63,9 @@ public struct WorkshopView: View {
             }
         }
         .sheet(item: $sheet) { request in NewBuildSheet(store: store, improve: request.improve, draft: request.draft) }
+        .sheet(item: $uninstalling) { request in
+            UninstallSheet(skill: request.skill) { Task { await store.uninstall(request.skill) } }
+        }
         .onChange(of: store.draft) { _, draft in  // a HOL blueprint's gap asked for this skill
             guard let draft else { return }
             sheet = BuildSheetRequest(improve: nil, draft: draft)
@@ -76,6 +82,7 @@ public struct WorkshopView: View {
 struct WorkshopSidebar: View {
     let store: WorkshopStore
     let onBuild: (String?) -> Void  // nil: a new skill; a name: improve that installed skill
+    let onUninstall: (String) -> Void  // asks the user first (UninstallSheet)
 
     private var selection: Binding<String?> {
         Binding(get: { store.selectedBuildID ?? store.selectedTaskID },
@@ -166,8 +173,10 @@ struct WorkshopSidebar: View {
                                     .font(.caption).foregroundStyle(.red).lineLimit(2)
                             }
                             Spacer()
-                            Button("Uninstall", role: .destructive) { Task { await store.uninstall(skill.name) } }
-                                .controlSize(.small)
+                            if skill.canUninstall {
+                                Button("Uninstall…", role: .destructive) { onUninstall(skill.name) }
+                                    .controlSize(.small)
+                            }
                         }
                     } else {
                         VStack(alignment: .leading, spacing: 5) {
@@ -188,6 +197,11 @@ struct WorkshopSidebar: View {
                                         .controlSize(.small)
                                         .disabled(skill.status != "approved" || skill.loaded != true)
                                         .help("Stage this installed skill in Skills Inbox for the normal audit and human approval flow")
+                                }
+                                if skill.canUninstall {
+                                    Button("Uninstall…", role: .destructive) { onUninstall(skill.name) }
+                                        .controlSize(.small)
+                                        .help("Remove this skill from Aura's live skills")
                                 }
                             }
                             if skill.hol == true {
@@ -268,10 +282,40 @@ struct RecoveryRow: View {
     }
 }
 
+struct UninstallRequest: Identifiable {
+    let skill: String
+    var id: String { skill }
+}
+
+/// The user's yes before a skill is removed. Cancel is the default button, like an approval card's
+/// Deny: Return and Escape both keep the skill.
+struct UninstallSheet: View {
+    let skill: String
+    let onUninstall: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Uninstall \(skill)?").font(.headline)
+            Text("This deletes \(skill) from Aura's live skills and forgets its approval. Aura can't use it afterwards. "
+                 + "It can't be undone here: to have it back, it goes through the Skills Inbox and an audit again.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Uninstall", role: .destructive) { onUninstall(); dismiss() }
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+}
+
 struct AlertBanner: View {
     let alert: SkillAlert
     let onKeep: () -> Void
-    let onUninstall: () -> Void
+    let onUninstall: (() -> Void)?  // nil for the built-in session, which is never uninstalled
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -286,7 +330,7 @@ struct AlertBanner: View {
             }
             Spacer(minLength: 12)
             Button("Keep Disabled", action: onKeep)
-            Button("Uninstall", role: .destructive, action: onUninstall)
+            if let onUninstall { Button("Uninstall…", role: .destructive, action: onUninstall) }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
