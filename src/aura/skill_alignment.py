@@ -33,8 +33,8 @@ def _files(folder: Path) -> set[str]:
     return {p.relative_to(folder).as_posix() for p in folder.rglob("*")
             if p.is_file() and p.suffix != ".pyc" and "__pycache__" not in p.parts
             and not any(part.startswith(".") for part in p.relative_to(folder).parts)} if folder.is_dir() else set()
-# Live skills the server writes itself (hol.py's built-in session and the name it had before): no source.
-BUILTIN = frozenset({"neo_session_protocol", "aura_session_review"})
+# The live skill the server writes itself (hol.py's built-in session): no source.
+BUILTIN = frozenset({"neo_session_protocol"})
 # Team skills left to the description generated from their manifest (the user's choice, 2026-12-11):
 # no development stage's gate rests on them. A port written for one comes off this list.
 UNPORTED = frozenset({"fullstack_implementer", "model_context_guard", "pdf_text"})

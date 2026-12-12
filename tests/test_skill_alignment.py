@@ -51,7 +51,10 @@ def test_each_way_the_source_and_the_live_registry_can_differ_is_named(tmp_path)
     _skill(live, "edited")
     _skill(source, "never_deployed")
     _skill(live, "no_source")
+    _skill(live, "aura_session_review")  # retired in Step 4e: no longer a built-in without a source
     problems = sa.source_drift(source, live)
+    assert "aura_session_review is in the live registry and has no source in the repository's skills/." in problems
+    problems.remove("aura_session_review is in the live registry and has no source in the repository's skills/.")
     assert "behind/skill.toml differs from the live registry." in problems
     assert "edited/skill.py differs from the live registry." in problems
     assert "never_deployed is in the repository's skills/ and not in the live registry." in problems

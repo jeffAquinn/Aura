@@ -73,6 +73,9 @@ class SkillFlagged(SkillError):
 # The one fixed, declarative HOL runner, by every name it has had. "aura_session_review" is its
 # name before da389e4 (2026-12-01); skills offered as HOL sessions then still carry it, and their
 # approvals are bound to those exact bytes, so the old name stays valid instead of forcing an edit.
+# Step 4e of the skills audit (2026-12-12) moved every manifest off it and retired the live skill of
+# that name, but kept this alias: manifest rules never reject a shape Aura has written (built-in
+# sessions 1.0.0-1.3.0, restore points, older Inbox copies; tests/test_manifest_compat.py).
 HOL_RUNNER = "neo_session_protocol"
 HOL_RUNNERS = {HOL_RUNNER: HOL_RUNNER, "aura_session_review": HOL_RUNNER}
 
