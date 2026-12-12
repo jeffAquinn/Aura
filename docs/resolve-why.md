@@ -1,4 +1,4 @@
-# Resolve Why in ordinary Aura Plans
+# Resolve Why in Aura Plans and Create
 
 The offline skill returns source-linked purposes and one proof obligation per constraint. A resolved record qualifies for planning. Each action still goes through Aura's usual approvals.
 
@@ -12,9 +12,9 @@ Set `AURA_INTENT_MODE` before starting the server.
 
 For example, try “Plan: Read notes.md so that edits are traceable” in a test Vault. The card lists the purpose, C1 and the step that covers it. If the request lacks a purpose, use the exact Purpose prefix in Aura's question to attach an answer to the same local trace. A conflicting request requires a revised plan. Stop stays available even if a record is damaged.
 
-## Scope at Phase 3
+## Ordinary Aura Plans
 
-- Direct conversational answers remain available. Create, Trinity, Neo, public sharing and route scoring are outside this integration.
+- Direct conversational answers remain available. Public sharing and route scoring are outside this integration.
 - Enforcement is conservative. Name exact relative files and operations. The automatic path accepts file actions with a recognized operation and one explicit path per step, plus thinking and human review. Other tools, Python checks and unguarded exclusions need a different plan. A review must quote the obligation it covers.
 - The skill recognizes explicit English purpose clauses and selected conflicts. It cannot establish arbitrary motives or factual feasibility. Structured constraints can specify a shared scope and a predicate with `op` of `require` or `forbid` plus `tool`, or `gt`, `ge`, `lt`, `le` or `eq` plus `unit` and `value`. Use distinct scopes for different audiences, metrics or time windows. Suggested links remain unconfirmed.
 - Standalone tool output can be shortened for display. The server reads the sandbox's JSON directly and validates it independently. Skill code and tests run inside Workshop only.
@@ -22,3 +22,13 @@ For example, try “Plan: Read notes.md so that edits are traceable” in a test
 - The server keeps masked source excerpts and immutable revisions in `<data_dir>/intent/<vault-id>/<trace-id>/<revision>.json`. The project key derives from the configured Vault root. The audit chain anchors each digest. A new revision invalidates older approvals. Missing or changed files require a new plan. Turning enforcement off pauses old bound work until it is stopped or enforcement is restored.
 
 The implementation lives in `src/aura/intent.py`, `intent_store.py`, `cfo.py` and `intent_plans.py`. Run the host checks with `uv run pytest -q tests/test_intent*.py tests/test_cfo.py tests/test_creative_path.py tests/test_plan_tools.py tests/test_plans.py tests/test_path_planner.py --basetemp /private/tmp/aura-pytest-intent` and the release gate with `scripts/verify.sh`.
+
+## Create sessions in Phase 4
+
+New sessions use the server's intent mode. In advisory mode Trinity gets a masked summary when available. In enforce mode keep `resolve_why` selected on the blueprint. Without a blueprint, provide the objective directly to Trinity. An incomplete goal prompts a question on the plan card. **Update intent** saves the answer. Ask Trinity to plan again and review the new card. A replacement objective starts a linked trace. A clarification advances the existing revision.
+
+Trinity should quote each requirement in the Goal or Acceptance of an implementation ticket. Include Non-goals, one Check and exact Vault-relative files or directories ending in a slash. Fence multiline commands. The acceptance ticket covers the whole goal. Each ticket inherits the exclusions. Forwarding a single handoff also requires an Expected failure of 12–300 characters and opens a one-ticket card. Only the latest unchanged handoff is eligible. Older app versions can deny a bound proposal. Approval requires the new card.
+
+The mapping checks quoted requirements and literal paths. Reviewers still judge whether the work and tests meet the stated purpose. An updated skill selection, damaged trace, changed ticket or expanded scope can stop execution. Use a fresh plan for revised work. Denying files stays available. Review overrides are recorded as unreviewed. The ordinary file and Push decisions still apply.
+
+The server keeps the approved plan in `hol-sessions/<session>/plan.json` and its linked workflow in `workflow.json` under the data directory. Session cleanup retains workflow files in `hol-workflows/<session>/`. Follow the reference from a workflow or `ships.json` to the separate masked intent record. The planner receives a summary and the reviewers receive the relevant ticket obligations. The private record stays outside the Developer workspace.

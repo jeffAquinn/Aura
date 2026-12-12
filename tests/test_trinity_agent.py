@@ -369,3 +369,20 @@ def test_s7_trinity_is_told_a_check_never_needs_the_sandbox():
             "  The sandbox has no network, Docker or root either, so a test that needs a container or a service\n"
             "  can't be planned yet: tell the user rather than planning around it.") in TRINITY_GUIDANCE
     assert "Neo's own work in the sandbox" not in TRINITY_GUIDANCE
+
+
+def test_intent_prompt_contains_only_the_masked_summary(settings):
+    from test_neo_plan_approval import bound_proposal
+
+    agent, dev, s, _ = bound_proposal(settings)
+    seen = []
+
+    def run(engine, workspace, run_dir, prompt, *args, **kwargs):
+        seen.append(prompt)
+        return RunOutcome(exit_code=0, ok=True, result="Ready.")
+
+    dev.container.run = run
+    trinity = TrinityAgent(dev, agent, agent.audit)
+    list(trinity.turn(trinity.plan_request(), "codex", threading.Event(), automatic=True))
+    assert "edits are traceable" in seen[0] and "C1" in seen[0]
+    assert all(token not in seen[0] for token in [s.intent_ref["trace"], s.intent_ref["digest"], "Nested_Whys"])

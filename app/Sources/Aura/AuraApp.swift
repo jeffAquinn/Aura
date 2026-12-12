@@ -68,6 +68,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let hol else { return false }
             return await hol.sendReviewFeedback(transcriptSnippet: "", annotation: handoff, handoff: true)
         }
+        store.onBoundPlan = { [weak hol] plan, approve in
+            guard let hol else { return "Create isn't running." }
+            return await hol.decidePlan(approve: approve, shown: plan) ? nil : (hol.planError ?? "Review the current plan.")
+        }
+        store.onClarifyPlan = { [weak hol] intent, answer in
+            guard let hol else { return "Create isn't running." }
+            return await hol.clarifyIntent(intent, answer: answer)
+        }
         store.onDecideHOLPlan = { [weak hol] approve in
             guard let hol else { return "Create isn't running." }
             return await hol.decidePlan(approve: approve) ? nil : (hol.planError ?? "The plan wasn't decided.")

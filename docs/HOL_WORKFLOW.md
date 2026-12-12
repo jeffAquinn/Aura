@@ -9,7 +9,7 @@ Every HOL session follows the loop in [workflow-loop.md](workflow-loop.md): Neo 
 <!-- hol-workflow:start (generated from WORKFLOW_STAGES by aura.neo_agents.hol_workflow_markdown; do not edit by hand) -->
 | Stage | Lead | Crew | Skills | Evidence before the next stage |
 | --- | --- | --- | --- | --- |
-| 0 Intake | Trinity | Apoc | `grill_with_docs`, `wayfinder` | The user has confirmed the outcome, scope and non-goals. |
+| 0 Intake | Trinity | Apoc | `grill_with_docs`, `wayfinder`, `resolve_why` | The user has confirmed the outcome, scope and non-goals. |
 | 1 Explore | Neo | Mouse, Morpheus | `domain_modeling`, `synthesize`, `pdf_text` | The relevant files, terms and risks are named. No file has changed. |
 | 2 Plan | Trinity | Switch | `to_tickets`, `implement_spec`, `acceptance_check` | A spec with an acceptance check and tickets exists, and the user said go. |
 | 3 Check first (per slice) | Neo | — | `acceptance_check`, `diagnosing_bugs` | The plan's check runs and fails for the expected reason. |

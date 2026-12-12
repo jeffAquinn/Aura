@@ -474,3 +474,75 @@ def test_with_nothing_unpushed_push_sends_nothing(pushing, settings):
 
     assert response.status_code == 200 and response.json()["unpushed"] == 0
     assert '"hol_git_pushed"' not in settings.audit_log.read_text()
+
+
+def intent_forward(settings):
+    from test_hol_agent import EngineStub, ReviewingContainer
+    from test_neo_plan_approval import bound_proposal
+
+    from aura.neo_agents import ReviewEnvelope
+
+    agent, dev, s, cfg = bound_proposal(settings)
+    agent.decide_plan("terminal", s.proposed_digest, False)
+    dev.engines["claude"] = EngineStub()
+    dev.container = ReviewingContainer(["failed", "failed", "passed", "passed"], [PASS]*3)
+    forward = _handoff("Check: python3 -m unittest\nExpected failure: check said failed\n").replace(
+        "answer.txt says hello", "Build wc")
+    handoff = ReviewEnvelope.from_forwarded_message(forward).feedback_summary
+    s.chatview = [("Trinity", f"<<NEO HANDOFF>>\n{handoff}\n<<END NEO HANDOFF>>")]
+    agent.send("terminal", forward)
+    assert not s.ledger.tickets
+    card = agent.plan_view("terminal")
+    assert card["intent"]["enforced"]
+    agent.decide_plan("terminal", card["digest"], True, card["intent"]["ack"])
+    return agent, dev, s, cfg
+
+
+def test_intent_forward_to_review_and_ship_keeps_the_reference(settings):
+    agent, dev, s, cfg = intent_forward(settings)
+    assert len(dev.container.reviews) == 3
+    assert all(r["read_only"] and "Required evidence" in r["prompt"] for r in dev.container.reviews)
+    assert all(s.intent_ref["trace"] not in r["prompt"] for r in dev.container.reviews)
+    agent.decide("terminal", [True])
+    row, = _records(cfg).values()
+    assert row["reviewed"] and row["intent"]["reference"] == s.intent_ref
+    agent.stop("terminal")
+    kept = cfg.data_dir / "hol-workflows" / s.root.name
+    assert {p.name for p in kept.iterdir()} == {"workflow.json"}
+    assert agent.intent.store.current(row["intent"]["reference"])["resolution"]["status"] == "resolved"
+
+
+def test_intent_outside_scope_and_tampered_ticket_never_ship(settings):
+    agent, _, s, cfg = intent_forward(settings)
+    (s.work / "Aura" / "other.txt").write_text("outside")
+    s.pending = vt.collect(agent.vault, s.copy, s.work)
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True]*len(s.pending), override="ship despite no review")
+    assert not (cfg.vault_dir / "Aura" / "other.txt").exists()
+    agent.decide("terminal", [False]*len(s.pending))
+
+
+def test_bound_ship_refuses_changed_snapshot_during_final_check(settings):
+    agent, dev, s, cfg = intent_forward(settings)
+    run = dev.container.run_check
+
+    def mutate(*args):
+        outcome = run(*args)
+        (s.work / "Aura" / "answer.txt").write_text("swapped during check")
+        return outcome
+
+    dev.container.run_check = mutate
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True])
+    assert (cfg.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+
+
+def test_bound_ship_after_restart_requires_the_same_record(settings):
+    from aura.hol_agent import HolAgent
+
+    agent, dev, s, cfg = intent_forward(settings)
+    agent.stop("terminal")
+    new = HolAgent(dev, agent.vault, agent.audit)
+    new.decide_kept(s.root.name, [True])
+    row, = _records(cfg).values()
+    assert row["intent"]["plan"] == s.plan_digest

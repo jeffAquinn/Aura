@@ -160,6 +160,8 @@ public protocol AuraTransport: ComputerChannel {
     func returnHOLTicket(_ id: String) async throws -> HOLMessageResult
     /// The plan card's content for a running session, and the user's answer to it (P3/P4).
     func holPlan(_ id: String) async throws -> HOLPlanAnswer
+    func clarifyHOLPlan(_ id: String, intent: CreateIntent, answer: String) async throws -> HOLPlanAnswer
+    func decideBoundPlan(_ id: String, digest: String, approve: Bool, ack: String) async throws -> HOLMessageResult
     func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult
     func holHistory() async throws -> HOLHistory
     /// S6: the sandbox's state, and Check again for one session's journal (returns the job's id, to poll).
@@ -314,6 +316,12 @@ extension AuraTransport {
     public func sendBackHOLChanges(_ id: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func returnHOLTicket(_ id: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func holPlan(_ id: String) async throws -> HOLPlanAnswer { HOLPlanAnswer(plan: nil) }
+    public func clarifyHOLPlan(_ id: String, intent: CreateIntent, answer: String) async throws -> HOLPlanAnswer {
+        throw AuraClientError.badResponse
+    }
+    public func decideBoundPlan(_ id: String, digest: String, approve: Bool, ack: String) async throws -> HOLMessageResult {
+        throw AuraClientError.badResponse
+    }
     public func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func holHistory() async throws -> HOLHistory { throw AuraClientError.badResponse }
     public func holSandbox(timeout: TimeInterval) async throws -> HOLSandboxState { throw AuraClientError.badResponse }
@@ -612,8 +620,19 @@ public final class AuraClient: AuraTransport {
     }
 
     public func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult {
-        struct Body: Encodable { let digest: String; let approve: Bool }
-        var r = request("/v1/hol/terminals/\(id)/plan", body: Body(digest: digest, approve: approve))
+        try await decideBoundPlan(id, digest: digest, approve: approve, ack: "")
+    }
+
+    public func clarifyHOLPlan(_ id: String, intent: CreateIntent, answer: String) async throws -> HOLPlanAnswer {
+        struct Body: Encodable { let session: String; let revision: Int; let ack: String; let answer: String }
+        let body = Body(session: intent.session, revision: intent.revision, ack: intent.ack, answer: answer)
+        return try Self.decoder.decode(HOLPlanAnswer.self, from: await send(request("/v1/hol/terminals/\(id)/plan/clarify", body: body)))
+    }
+
+    public func decideBoundPlan(_ id: String, digest: String, approve: Bool, ack: String) async throws -> HOLMessageResult {
+        struct Body: Encodable { let digest: String; let approve: Bool; let intent_ack: String? }
+        let body = Body(digest: digest, approve: approve, intent_ack: ack.isEmpty ? nil : ack)
+        var r = request("/v1/hol/terminals/\(id)/plan", body: body)
         r.timeoutInterval = 14_400  // Approve starts Create's turn: the same wait as a message (CLIENT_WAIT)
         return try Self.decoder.decode(HOLMessageResult.self, from: await send(r))
     }

@@ -103,6 +103,7 @@ class Evidence:
     actor: str = ""
     at: str = ""
     key: str = ""  # identical results share a key and are recorded once
+    intent: dict | None = None
 
 
 @dataclass
@@ -115,6 +116,7 @@ class Move:
     evidence: list[str] = field(default_factory=list)
     at: str = ""
     after: int = 0  # how many evidence items existed when the move was made (orders moves and evidence)
+    intent: dict | None = None
 
 
 @dataclass
@@ -126,6 +128,7 @@ class Ticket:
     stage: str = "check_first"
     override: str = ""  # a recorded user override of a BLOCK
     spec: str = ""  # the forwarded handoff the reviewers judge the change against (W6, A3)
+    intent: dict | None = None
 
 
 ARCHITECT_FLAG = "flagged"  # a skill's evidence status: security_controls asks for Aura's architect review
@@ -162,6 +165,7 @@ class WorkflowLedger:
         # With a workspace, the ledger computes every snapshot itself, so a caller can't hand it a
         # stale or invented one (Aura's W4 review, finding 4). Without one (tests), callers pass them.
         self.snapshot = snapshot
+        self.intent: dict | None = None
         self.stage = "intake"
         self.tickets: dict[str, Ticket] = {}
         self.moves: list[Move] = []
@@ -178,10 +182,22 @@ class WorkflowLedger:
             return
         if raw.get("id") != self.id:
             raise WorkflowError("That record belongs to another workflow.")
+        self.intent = raw.get("intent")
         self.stage = raw["stage"]
         self.tickets = {row["id"]: Ticket(**row) for row in raw.get("tickets", [])}
         self.moves = [Move(**row) for row in raw.get("moves", [])]
         self.evidence = [Evidence(**row) for row in raw.get("evidence", [])]
+
+    def event_link(self, subject: str = "") -> dict | None:
+        if not self.intent:
+            return None
+        ticket = self.tickets.get(subject)
+        if ticket and ticket.intent:
+            return ticket.intent
+        return {k: self.intent[k] for k in ("version", "plan", "reference", "resolution", "mapping")}
+
+    def ticket_link(self, assignment: dict) -> dict:
+        return {**self.event_link(), **assignment}
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -202,7 +218,8 @@ class WorkflowLedger:
     def state(self) -> dict[str, Any]:
         """What the HOL Terminal and the logs read: this is the same record that is saved."""
         with self._lock:
-            return {"id": self.id, "stage": self.stage, "tickets": [asdict(t) for t in self.tickets.values()],
+            return {**({"intent": self.intent} if self.intent else {}),
+                    "id": self.id, "stage": self.stage, "tickets": [asdict(t) for t in self.tickets.values()],
                     "moves": [asdict(m) for m in self.moves], "evidence": [asdict(e) for e in self.evidence]}
 
     # ── the workflow ──────────────────────────────────────────────────────────────────────────
@@ -221,6 +238,7 @@ class WorkflowLedger:
             if to_stage == "learn" and actor != USER and not delegated:
                 raise WorkflowError("Only the user's Ship decision moves the workflow on to Learn.")
             move = Move(self.id, self.stage, to_stage, reason, actor, at=_now())
+            move.intent = self.event_link(move.subject)
             self.moves.append(move)
             self.stage = to_stage
             self._save()
@@ -238,8 +256,18 @@ class WorkflowLedger:
             # then recorded as "missing", and Verify can never complete (A1).
             ticket = Ticket(f"T-{uuid.uuid4().hex[:6]}", title.strip()[:200], check.strip()[:MAX_CHECK], list(scope or []),
                             spec=spec.strip()[:8_000])
+            if self.intent:
+                number = len(self.tickets)
+                if number >= len(self.intent["tickets"]):
+                    raise WorkflowError("Request a new approval for another ticket.")
+                row = self.intent["tickets"][number]
+                from aura.intent_store import digest
+                if ticket.scope != row["scope"] or ticket.check != row["check"] or digest(ticket.spec) != row["handoff"]:
+                    raise WorkflowError("The handoff changed after approval.")
+                ticket.intent = self.ticket_link(row)
             self.tickets[ticket.id] = ticket
             move = Move(ticket.id, "", "check_first", "ticket planned", "Trinity", at=_now())
+            move.intent = self.event_link(move.subject)
             self.moves.append(move)
             self._save()
             self._announce(("workflow_ticket", ticket), ("workflow_move", move))
@@ -294,7 +322,7 @@ class WorkflowLedger:
             if latest is not None and latest.key == key:
                 return latest  # the same result again (a duplicate delivery): recorded once
             return self._append(Evidence(f"E-{len(self.evidence) + 1:04d}", ticket.id, ticket.stage, kind, status,
-                                         snapshot, ticket.check, command[:1_000], cwd[:500], output, actor, _now(),
+                                         snapshot, ticket.check, command[:MAX_CHECK if self.intent else 1_000], cwd[:500], output, actor, _now(),
                                          key))  # a retry with a different result appends
 
     def recheck(self, ticket_id: str, status: str, snapshot: str | None = None, *, command: str = "",
@@ -308,7 +336,7 @@ class WorkflowLedger:
             if ticket.stage != "passed":
                 raise WorkflowError("Only a passed ticket is re-checked at Ship.")
             return self._append(Evidence(f"E-{len(self.evidence) + 1:04d}", ticket.id, "ship", "check", status,
-                                         self._current(snapshot), ticket.check, command[:1_000], cwd[:500],
+                                         self._current(snapshot), ticket.check, command[:MAX_CHECK if self.intent else 1_000], cwd[:500],
                                          self.masker.mask(output)[:MAX_OUTPUT], CHECK_ACTOR, _now()))
 
     def goals(self, ticket_id: str, status: str, snapshot: str | None = None, *, output: str = "") -> Evidence:
@@ -335,6 +363,7 @@ class WorkflowLedger:
             used = self._gate(ticket, to_stage, current, actor)
             move = Move(ticket.id, ticket.stage, to_stage, reason.strip()[:500] or to_stage, actor, used, _now(),
                         len(self.evidence))
+            move.intent = self.event_link(move.subject)
             self.moves.append(move)
             ticket.stage = to_stage
             self._save()
@@ -355,6 +384,7 @@ class WorkflowLedger:
             ticket.override = reason.strip()[:500]
             move = Move(ticket.id, "review", "passed", f"user override: {ticket.override}", USER, at=_now(),
                         after=len(self.evidence))
+            move.intent = self.event_link(move.subject)
             self.moves.append(move)
             ticket.stage = "passed"
             self._save()
@@ -421,6 +451,7 @@ class WorkflowLedger:
                                   output=self.masker.mask(output)[:MAX_OUTPUT], actor=actor, at=_now()))
 
     def _append(self, item: Evidence) -> Evidence:
+        item.intent = self.event_link(item.ticket)
         self.evidence.append(item)
         self._save()
         self._announce(("workflow_evidence", item))

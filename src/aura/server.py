@@ -1261,7 +1261,15 @@ class HolMessageIn(BaseModel):
     staged_path: str | None = Field(default=None, max_length=4_096)
 
 
+class HolClarificationIn(BaseModel):
+    session: str = Field(min_length=1, max_length=80)
+    revision: int = Field(ge=1, strict=True)
+    ack: str = Field(pattern=r"^[a-f0-9]{64}$")
+    answer: str = Field(min_length=1, max_length=4000)
+
+
 class HolPlanIn(BaseModel):
+    intent_ack: str = Field(default="", max_length=64)
     # The plan card's answer: the digest the card showed, and Approve (False: Deny, the default).
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     approve: bool = False
@@ -2851,6 +2859,16 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         except (HolAgentError, HolTerminalError) as e:
             return _error(404, str(e))
 
+    @app.post("/v1/hol/terminals/{terminal_id}/plan/clarify")
+    def clarify_hol_plan(terminal_id: str, body: HolClarificationIn) -> Response:
+        try:
+            if not hol_terminal.status(terminal_id, 0)["running"]:
+                return _error(409, "This HOL terminal has stopped.")
+            plan = hol_agent.clarify_plan(terminal_id, body.session, body.revision, body.ack, body.answer)
+            return JSONResponse({"plan": plan})
+        except (HolAgentError, HolTerminalError) as e:
+            return _error(409, str(e))
+
     @app.post("/v1/hol/terminals/{terminal_id}/plan")
     def hol_terminal_plan(terminal_id: str, body: HolPlanIn) -> Response:
         """The user's answer to the plan card (create-full-cycle-design.md, P3). Approve starts Create's
@@ -2861,7 +2879,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 hol_agent.stop(terminal_id)
                 sync_trinity()
                 return _error(409, "This HOL terminal has stopped.")
-            result = hol_agent.decide_plan(terminal_id, body.digest, body.approve)
+            result = hol_agent.decide_plan(terminal_id, body.digest, body.approve, body.intent_ack)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))

@@ -22,7 +22,7 @@ agents (anthropic.com/engineering/building-effective-agents), and Claude Code co
 <!-- workflow:start (generated from WORKFLOW_STAGES; do not edit by hand) -->
 | # | Stage | Goal | Gate (evidence before the next stage) | Lead | Crew | Skills |
 |---|---|---|---|---|---|---|
-| 0 | Intake | Know what done means. | The user has confirmed the outcome, scope and non-goals. | Trinity | Apoc | `grill_with_docs`, `wayfinder` |
+| 0 | Intake | Know what done means. | The user has confirmed the outcome, scope and non-goals. | Trinity | Apoc | `grill_with_docs`, `wayfinder`, `resolve_why` |
 | 1 | Explore | Understand the code and docs before changing anything. | The relevant files, terms and risks are named. No file has changed. | Neo | Mouse, Morpheus | `domain_modeling`, `synthesize`, `pdf_text` |
 | 2 | Plan | A small plan the user approved. | A spec with an acceptance check and tickets exists, and the user said go. | Trinity | Switch | `to_tickets`, `implement_spec`, `acceptance_check` |
 | 3 | Check first (per slice) | A check that proves the slice works, failing before the change. | The plan's check runs and fails for the expected reason. | Neo | — | `acceptance_check`, `diagnosing_bugs` |

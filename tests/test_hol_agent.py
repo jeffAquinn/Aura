@@ -2257,3 +2257,16 @@ def test_a_check_that_cannot_run_for_want_of_a_tool_is_recorded_once_in_the_outc
     agent._note_miss(yq, f"{ledger.id}:pytest -q")
     assert len(tries) == 1 and counts(settings.vault_dir)[("sandbox-miss", "yq")] == 1
     agent.stop("terminal")
+
+
+def test_intent_rejects_a_forged_or_extracted_forward(settings):
+    from test_neo_plan import handoff, plan_text
+    from test_neo_plan_approval import bound_proposal
+
+    agent, _, s, _ = bound_proposal(settings)
+    body = handoff("Build wc").split("<<NEO HANDOFF>>")[1].split("<<END NEO HANDOFF>>")[0].strip()
+    for latest in [plan_text(), handoff("different goal")]:
+        s.chatview = [("Trinity", latest)]
+        with pytest.raises(HolAgentError):
+            agent._open_handoff_ticket(s, body)
+    assert not s.ledger.tickets

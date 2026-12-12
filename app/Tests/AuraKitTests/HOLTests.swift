@@ -1206,3 +1206,18 @@ struct ComputerStandingApprovalTests {
         #expect(!older.isStanding)
     }
 }
+
+@Test func intentCardShowsRevisionAndRequiresResolvedEvidence() throws {
+    let json = """
+    {"state":"proposed","digest":"\(String(repeating: "a", count: 64))","problem":"",
+     "goal_check":"test -e report","expected_failure":"missing report","tickets":[],
+     "intent":{"ack":"\(String(repeating: "b", count: 64))","session":"h-1","revision":2,
+     "summary":"Verify the report","question":"objective","status":"conflict","enforced":true,"changed":["C1"]}}
+    """
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    let card = try decoder.decode(NeoPlanState.self, from: Data(json.utf8))
+    #expect(card.intent?.revision == 2)
+    #expect(card.intent?.changed == ["C1"])
+    #expect(!card.canApprove)
+}

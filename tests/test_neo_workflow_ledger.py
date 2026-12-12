@@ -374,3 +374,18 @@ def test_a_goals_pass_reopens_nothing(tmp_path):
     ledger.goals(ticket.id, "PASS", "S1", output="Fits the goals.")
     with pytest.raises(WorkflowError, match="reopens only"):
         ledger.move(ticket.id, "implement", "goals", "Aura", snapshot="S1")
+
+
+def test_intent_milestones_have_a_stable_reference_after_reload(settings):
+    from test_neo_plan_approval import GOAL_FAILS, bound_proposal
+
+    agent, _, s, _ = bound_proposal(settings, [GOAL_FAILS])
+    card = agent.plan_view("terminal")
+    agent.send = lambda *a, **kw: {"output": []}
+    agent.decide_plan("terminal", card["digest"], True, card["intent"]["ack"])
+    saved = WorkflowLedger(s.root / "workflow.json", s.root.name)
+    assert all(move.intent["reference"] == s.intent_ref for move in saved.moves)
+    agent.intent.verify_ledger(saved)
+    saved.evidence[0].status = "corrupt"
+    with pytest.raises(ValueError):
+        agent.intent.verify_ledger(saved)

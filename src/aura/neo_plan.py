@@ -152,7 +152,7 @@ class Plan:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, raw: Any) -> Plan:
+    def from_dict(cls, raw: Any, *, forwarded: bool = False) -> Plan:
         """A stored plan, read back. Anything that isn't one is refused, never guessed at."""
         unreadable = PlanError("The stored plan can't be read.")
         if not isinstance(raw, dict) or not isinstance(raw.get("tickets"), list):
@@ -170,7 +170,7 @@ class Plan:
             # the check the server runs is always the one in the text Neo receives.
             tickets.append(_ticket(item["handoff"], item["size"], item["stages"], skills))
         plan = cls(tickets, raw["goal_check"], raw["expected_failure"])
-        _validate(plan)
+        _validate(plan, forwarded=forwarded)
         return plan
 
 
@@ -237,7 +237,14 @@ def parse(reply: str) -> Plan | None:
     return plan
 
 
-def _validate(plan: Plan) -> None:
+def forwarded_plan(handoff: str) -> Plan:
+    ticket = _ticket(handoff.strip(), "medium", "", [])
+    plan = Plan([ticket], ticket.check, ticket_expected(handoff))
+    _validate(plan, forwarded=True)
+    return plan
+
+
+def _validate(plan: Plan, *, forwarded: bool = False) -> None:
     if not plan.goal_check:
         raise PlanError("The plan has no `Goal check:` line: one command that proves the whole goal.")
     if len(plan.goal_check) > MAX_CHECK:
@@ -249,7 +256,9 @@ def _validate(plan: Plan) -> None:
         # too short and any failing output holds it ("e", "error"): the check would pass for any reason
         raise PlanError(f"The plan's expected failure must be {MIN_EXPECTED} to {MAX_EXPECTED} characters of the "
                         "output the goal check prints while the goal isn't built.")
-    if len(plan.tickets) < MIN_TICKETS:
+    if forwarded and len(plan.tickets) != 1:
+        raise PlanError("Forward one handoff at a time.")
+    if not forwarded and len(plan.tickets) < MIN_TICKETS:
         raise PlanError("A plan has at least two tickets: ticket 0, the acceptance test, and one that builds.")
     if len(plan.tickets) > MAX_TICKETS:
         raise PlanError(f"A plan has at most {MAX_TICKETS} tickets. Plan the first cycle now; the next cycle is "
@@ -268,12 +277,15 @@ def _validate(plan: Plan) -> None:
             raise PlanError(f"Ticket {number}'s expected failure {problem}.")
 
 
-def digest(plan: Plan, session_id: str) -> str:
+def digest(plan: Plan, session_id: str, intent: dict | None = None) -> str:
     """What one approval covers: every handoff's whole text, the order, each ticket's size, stages
     and skills, the whole-goal check, its expected failure, and the session. One changed character
     is another plan."""
     # ASCII-escaped, so a lone surrogate from a badly decoded reply is hashed, never an encoding error
-    return hashlib.sha256(json.dumps([session_id, plan.to_dict()], sort_keys=True).encode("ascii")).hexdigest()
+    payload = [session_id, plan.to_dict()]
+    if intent is not None:
+        payload.extend(["intent-v1", intent])
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("ascii")).hexdigest()
 
 
 def expected_failure_seen(output: str, expected: str) -> bool:

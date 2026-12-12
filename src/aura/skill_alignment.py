@@ -30,8 +30,7 @@ BUILTIN = frozenset({"neo_session_protocol", "aura_session_review"})
 # Team skills left to the description generated from their manifest (the user's choice, 2026-12-11):
 # no development stage's gate rests on them. A port written for one comes off this list.
 UNPORTED = frozenset({"fullstack_implementer", "model_context_guard", "pdf_text", "synthesize"})
-# Ordinary Aura Plans use this skill independently of the Neo role roster.
-STANDALONE = frozenset({"resolve_why"})
+STANDALONE: frozenset[str] = frozenset()
 # A port says which skill it is the Claude Code version of, and the version it was checked against.
 PORT_OF = re.compile(r"Claude Code version of Aura's `(\w+)` skill \(v(\d+(?:\.\d+)+)\)")
 

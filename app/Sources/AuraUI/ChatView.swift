@@ -1445,6 +1445,7 @@ struct BlueprintCard: View {
 struct NeoPlanCard: View {
     let store: ChatStore
     let plan: NeoPlanState
+    @State private var clarification = ""
     @Environment(\.chatText) private var chat
 
     var body: some View {
@@ -1457,6 +1458,25 @@ struct NeoPlanCard: View {
                 Label(plan.problem, systemImage: "exclamationmark.triangle.fill")
                     .font(chat.font(0.76)).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if let intent = plan.intent {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Intent · revision \(intent.revision)").fontWeight(.semibold)
+                        Text(verbatim: intent.summary).textSelection(.enabled)
+                        if !intent.changed.isEmpty {
+                            Text("Changed requirements · \(intent.changed.joined(separator: ", "))")
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 105).font(chat.font(0.76))
+                if intent.enforced && plan.state != "approved" {
+                    HStack {
+                        TextField(intent.question == "purpose" ? "What should this accomplish?" : "Revised objective and purpose",
+                                  text: $clarification)
+                        Button("Update intent") { store.clarifyPlan(intent, answer: clarification) }
+                            .disabled(store.decidingHOLPlan || clarification.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }.onChange(of: intent.ack) { _, _ in clarification = "" }
+                }
             }
             if !plan.tickets.isEmpty {
                 Text("Approve it once and Create opens every ticket from the text below, in this order. Later changes to a ticket need your Forward. Each file still needs an Allow: yours, or Create's within the Belief level you chose.")
@@ -1488,16 +1508,17 @@ struct NeoPlanCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            if plan.canApprove {
+            if plan.canDeny {
                 HStack {
                     if store.decidingHOLPlan {
                         ProgressView().controlSize(.small)
                         Text("Create is working…").font(chat.font(0.74)).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Approve plan") { store.decideHOLPlan(approve: true) }
+                    Button("Approve plan") { store.decideHOLPlan(approve: true, shown: plan) }
+                        .disabled(!plan.canApprove)
                         .help("Runs the whole-goal check, which must fail now, then opens the tickets and starts Create.")
-                    Button("Deny") { store.decideHOLPlan(approve: false) }
+                    Button("Deny") { store.decideHOLPlan(approve: false, shown: plan) }
                         .keyboardShortcut(.defaultAction)
                         .help("Drops this plan. Nothing is opened.")
                 }

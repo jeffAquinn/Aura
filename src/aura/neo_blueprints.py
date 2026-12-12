@@ -292,12 +292,14 @@ def propose(goal: str, skills: dict[str, str], source: str = "", model: Any | No
     """Aura's proposal: the model when there is one and its reply holds up, otherwise the plain match.
     A goal longer than MAX_GOAL is shortened to it (the app counts characters differently)."""
     goal = _goal(goal.strip()[:MAX_GOAL])
+    proposed = None
     if model is not None:
         proposed = ask_json(model, proposal_prompt(goal, skills, source),
                             lambda content: parse_proposal(content, goal, skills, source), "blueprint proposal")
-        if proposed is not None:
-            return proposed
-    return match(goal, skills, source)
+    proposal = proposed or match(goal, skills, source)
+    if "resolve_why" in skills and "resolve_why" not in proposal.skills:
+        proposal.skills.append("resolve_why")  # a suggestion only, never restored after confirmation
+    return proposal
 
 
 def check_confirmed(blueprint: Blueprint, skills: dict[str, str]) -> Blueprint:

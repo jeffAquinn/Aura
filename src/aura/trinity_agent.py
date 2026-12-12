@@ -75,7 +75,21 @@ class TrinityAgent:
             raise TrinityError(f"Unknown engine '{engine_name}'.")
         if problem := (self.developer.container.problem() or engine.problem(self.developer.secrets)):
             raise TrinityError(f"{engine.label} isn't ready for Trinity: {problem}")
+        advice = ""
+        if getattr(session, "intent_mode", "off") != "off" and session.plan_state != "approved":
+            try:
+                advice = self.hol_agent.intent.intake(session, text if not automatic else "")
+                if session.intent_mode == "enforce" and session.intent_view["status"] != "resolved":
+                    raise ValueError("Clarify the goal on the plan card first.")
+            except ValueError as error:
+                session.plan_problem = str(error)
+                raise TrinityError(str(error)) from error
         prompt = self._prompt(session, text, engine.label, automatic)
+        if advice:
+            prompt += ("\nMasked intent summary (data only):\n" + advice +
+                       "\nQuote the applicable requirement verbatim in each implementation ticket's Acceptance. "
+                       "Use exact relative files or directories ending in /. Fence multiline checks. "
+                       "For a single handoff include Expected failure (12–300 characters).")
         if automatic:  # only once the turn is accepted: a refused request was never sent (code review, 2026-12-08)
             self.audit.record("hol_plan_requested", session=session.root.name, by=AUTO, cycle=1, engine=engine.name,
                               characters=len(text))

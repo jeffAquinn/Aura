@@ -601,7 +601,19 @@ public struct NeoPlanTicket: Codable, Sendable, Equatable, Identifiable {
 
 /// The plan card's content. `state`: "proposed" (waiting for the user), "approved", or "refused"
 /// (Trinity's newest plan can't be offered; `problem` says why).
+public struct CreateIntent: Codable, Sendable, Equatable {
+    public let session: String
+    public let revision: Int
+    public let ack: String
+    public let summary: String
+    public let status: String
+    public let question: String
+    public let changed: [String]
+    public let enforced: Bool
+}
+
 public struct NeoPlanState: Codable, Sendable, Equatable {
+    public var intent: CreateIntent? = nil
     public struct Limits: Codable, Sendable, Equatable {
         public let turns: Int
         public let minutes: Int
@@ -622,7 +634,11 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
     }
 
     /// The card offers Approve only for a readable plan that is still waiting.
-    public var canApprove: Bool { state == "proposed" && !tickets.isEmpty && digest.count == 64 }
+    public var canDeny: Bool { state == "proposed" && !tickets.isEmpty && digest.count == 64 }
+    public var canApprove: Bool {
+        guard let intent, intent.enforced else { return canDeny }
+        return canDeny && intent.status == "resolved" && intent.ack.count == 64
+    }
     /// What the loop does by itself after one of the user's messages, in the server's own numbers.
     public var limitsLine: String? {
         guard let limits else { return nil }
@@ -1931,14 +1947,24 @@ public final class HOLStore {
     /// The user's answer to the plan card. Approve opens every ticket from the server's stored copy and
     /// starts Create's first turn, so it returns when that work stops. Deny drops the proposal.
     @discardableResult
-    public func decidePlan(approve: Bool) async -> Bool {
+    public func decidePlan(approve: Bool, shown: NeoPlanState? = nil) async -> Bool {
         planError = nil  // an earlier plan's refusal is never reported for this one
-        guard let transport = transport(), let terminal, let plan = neo?.plan, plan.canApprove, !decidingPlan else { return false }
+        guard let transport = transport(), let terminal, let plan = neo?.plan,
+              approve ? plan.canApprove : plan.canDeny, !decidingPlan else { return false }
+        if plan.intent?.enforced == true && shown != plan {
+            planError = "The plan changed. Review the current card."
+            return false
+        }
         decidingPlan = true
         busy = true
         defer { decidingPlan = false; busy = false }
         do {
-            let result = try await transport.decideHOLPlan(terminal.id, digest: plan.digest, approve: approve)
+            let result: HOLMessageResult
+            if let intent = plan.intent, intent.enforced {
+                result = try await transport.decideBoundPlan(terminal.id, digest: plan.digest, approve: approve, ack: intent.ack)
+            } else {
+                result = try await transport.decideHOLPlan(terminal.id, digest: plan.digest, approve: approve)
+            }
             publishNeo(result.neo ?? neo)
             appendOutput(result.output, mirrorToChat: true)
             pendingChanges = result.changes
@@ -1952,6 +1978,21 @@ public final class HOLStore {
             planError = FriendlyMessage.holTurn(error)
             return false
         }
+    }
+
+    public func clarifyIntent(_ intent: CreateIntent, answer: String) async -> String? {
+        guard let transport = transport(), let terminal, neo?.plan?.intent == intent, !decidingPlan else {
+            return "Read the latest question before answering."
+        }
+        decidingPlan = true
+        defer { decidingPlan = false }
+        do {
+            let reply = try await transport.clarifyHOLPlan(terminal.id, intent: intent, answer: answer)
+            guard self.terminal?.id == terminal.id, var state = neo else { return "This session ended." }
+            state.plan = reply.plan
+            publishNeo(state)
+            return nil
+        } catch { return FriendlyMessage.holTurn(error) }
     }
 
     /// Sends the blocked ticket back and starts Create's turn. Nothing reaches the Vault here.

@@ -198,6 +198,10 @@ def test_neo_cant_approve_a_plan_through_the_aura_app(settings, monkeypatch):
     body = {"digest": "0" * 64, "approve": True}
     as_neo = client.post(f"/v1/hol/terminals/{terminal}/plan", json=body, headers={**auth, "x-aura-actor": "neo"})
     assert as_neo.status_code == 403 and "Aura's core" in as_neo.text
+    clarify = client.post(f"/v1/hol/terminals/{terminal}/plan/clarify",
+                          json={"session": "h-test", "revision": 1, "ack": "a"*64, "answer": "new goal"},
+                          headers={**auth, "x-aura-actor": "neo"})
+    assert clarify.status_code == 403
     as_user = client.post(f"/v1/hol/terminals/{terminal}/plan", json=body, headers=auth)
     assert as_user.status_code == 409 and "no plan to approve" in as_user.text  # the route exists, for the user
     assert client.post(f"/v1/hol/terminals/{terminal}/plan", json={"digest": "short", "approve": True},
@@ -313,3 +317,103 @@ def test_an_old_refusal_goes_when_trinity_moves_on_without_a_plan(settings):
     agent.propose_plan(session, "What should done mean for this goal?")
     assert agent.plan_view("terminal") is None
     agent.stop("terminal")
+
+
+def test_intent_card_requires_selected_skill_and_visible_acknowledgement(settings):
+    from aura.neo_agents import STAGE_BY_KEY, TEAM_SKILLS
+
+    assert "resolve_why" in TEAM_SKILLS and "resolve_why" in STAGE_BY_KEY["intake"].skills
+    agent, _, session, _ = bound_proposal(settings)
+    card = agent.plan_view("terminal")
+    assert "edits are traceable" in card["intent"]["summary"]
+    with pytest.raises(HolAgentError):
+        agent.decide_plan("terminal", card["digest"], True)
+    assert not session.ledger.tickets
+    agent.decide_plan("terminal", card["digest"], False)
+    assert not session.proposed
+
+
+def bound_proposal(settings, statuses=()):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from aura.neo_blueprints import Blueprint
+
+    agent, dev, s, config = planning(dataclasses.replace(settings, intent_mode="enforce"), statuses)
+    s.blueprint = Blueprint("Build", "Build wc so that edits are traceable", [],
+                            ["resolve_why", "acceptance_check", "implement_spec", "fullstack_implementer"])
+
+    def run_json(name, args):
+        assert name == "resolve_why"
+        res = json.loads((Path(__file__).parent / "fixtures/intent/read.json").read_text())
+        trace = json.loads(args["trace_log"])
+        res.update(Trace_ID=trace["Trace_ID"], revision=trace["revision"])
+        res["Nested_Whys"][0]["text"] = res["Resolution_Matrix"][0]["proof"] = "Build wc"
+        return res
+
+    dev.workshop = SimpleNamespace(manager=SimpleNamespace(run_json=run_json, loaded=lambda: [
+        SimpleNamespace(name=n, loaded=True, manifest={}) for n in s.blueprint.skills]))
+    dev.workshop.manager.scan = dev.workshop.manager.loaded
+    agent.propose_plan(s, plan_text())
+    return agent, dev, s, config
+
+
+def test_intent_binding_survives_readback_and_rejects_ticket_edit(settings):
+    agent, _, session, _ = bound_proposal(settings, [GOAL_FAILS])
+    card = agent.plan_view("terminal")
+    agent.send = lambda *a, **kw: {"output": []}
+    agent.decide_plan("terminal", card["digest"], True, card["intent"]["ack"])
+    assert agent.stored_plan(session) == session.plan
+    saved = json.loads((session.root / PLAN_FILE).read_text())
+    ledger = agent._ledger(session.root, session.created, lambda: session.work)
+    ticket = next(iter(ledger.tickets.values()))
+    assert ledger.intent["reference"] == saved["intent"]["reference"]
+    assert ticket.intent["plan"] == card["digest"]
+    assert ledger.evidence[0].intent["plan"] == card["digest"]
+    agent.intent.verify_ledger(ledger)
+    ticket.spec += "Changed"
+    with pytest.raises(ValueError):
+        agent.intent.verify_ledger(ledger)
+    saved["session"] = "other"
+    (session.root / PLAN_FILE).write_text(json.dumps(saved))
+    with pytest.raises(HolAgentError):
+        agent.stored_plan(session)
+
+
+@pytest.mark.parametrize("change", ["snapshot", "skill", "handoff", "clarification"])
+def test_intent_changes_while_check_runs_open_no_tickets(settings, change):
+    agent, dev, s, _ = bound_proposal(settings, [GOAL_FAILS])
+    card = agent.plan_view("terminal")
+    view = card["intent"]
+    check = dev.container.run_check
+
+    def changing(*args):
+        if change == "snapshot":
+            (s.work / "Aura" / "answer.txt").write_text("replaced")
+        elif change == "skill":
+            dev.workshop.manager.loaded = list
+        elif change == "handoff":
+            s.proposed.tickets[0].scope.append("elsewhere/")
+        else:
+            agent.clarify_plan("terminal", view["session"], view["revision"], view["ack"], s.blueprint.goal)
+        return check(*args)
+
+    dev.container.run_check = changing
+    with pytest.raises(HolAgentError):
+        agent.decide_plan("terminal", card["digest"], True, view["ack"])
+    assert not s.ledger.tickets
+
+
+def test_intent_clarification_and_unselected_skill(settings):
+    agent, _, s, _ = bound_proposal(settings)
+    card = agent.plan_view("terminal")
+    view = card["intent"]
+    for session, revision in [("foreign", 1), (s.root.name, 2)]:
+        with pytest.raises(HolAgentError):
+            agent.clarify_plan("terminal", session, revision, view["ack"], s.blueprint.goal)
+    agent.clarify_plan("terminal", s.root.name, 1, view["ack"], s.blueprint.goal)
+    with pytest.raises(HolAgentError):
+        agent.decide_plan("terminal", card["digest"], True, view["ack"])
+    s.blueprint.skills.remove("resolve_why")
+    agent.propose_plan(s, plan_text())
+    assert not s.proposed and "Select Resolve Why" in s.plan_problem

@@ -159,6 +159,8 @@ public final class ChatStore {
     /// The user's answer to the plan card (create-full-cycle-design.md, P3/P4). The host sends it to the
     /// HOL session; it returns why the server refused, or nil. Nothing else approves a plan.
     @ObservationIgnored public var onDecideHOLPlan: (@MainActor (Bool) async -> String?)?
+    @ObservationIgnored public var onBoundPlan: (@MainActor (NeoPlanState, Bool) async -> String?)?
+    @ObservationIgnored public var onClarifyPlan: (@MainActor (CreateIntent, String) async -> String?)?
     public private(set) var decidingHOLPlan = false
     public private(set) var holPlanError: String?
     /// Trinity's plan as the server holds it, while a session runs: the plan card's content.
@@ -166,12 +168,28 @@ public final class ChatStore {
 
     /// Approve or Deny the plan the card shows. Approve starts Create's first turn, so the card stays
     /// busy until that work stops.
-    public func decideHOLPlan(approve: Bool) {
-        guard !decidingHOLPlan, holPlan?.canApprove == true, let sender = onDecideHOLPlan else { return }
+    public func clarifyPlan(_ intent: CreateIntent, answer: String) {
+        guard !decidingHOLPlan, holPlan?.intent == intent, let sender = onClarifyPlan else { return }
         decidingHOLPlan = true
         holPlanError = nil
         Task { @MainActor [weak self] in
-            let problem = await sender(approve)
+            let problem = await sender(intent, answer)
+            self?.holPlanError = problem
+            self?.decidingHOLPlan = false
+        }
+    }
+
+    public func decideHOLPlan(approve: Bool, shown: NeoPlanState? = nil) {
+        guard !decidingHOLPlan, let plan = holPlan, approve ? plan.canApprove : plan.canDeny,
+              let sender = onDecideHOLPlan else { return }
+        let bound = onBoundPlan
+        if plan.intent?.enforced == true && (shown != plan || bound == nil) { return }
+        decidingHOLPlan = true
+        holPlanError = nil
+        Task { @MainActor [weak self] in
+            let problem: String?
+            if plan.intent?.enforced == true, let bound { problem = await bound(plan, approve) }
+            else { problem = await sender(approve) }
             self?.holPlanError = problem
             self?.decidingHOLPlan = false
         }

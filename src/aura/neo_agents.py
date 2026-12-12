@@ -25,7 +25,7 @@ from aura.tools.vault import BUILD_OUTPUT
 TEAM_SKILLS = frozenset({
     "acceptance_check", "diagnosing_bugs", "diff_scope_review", "domain_modeling", "fullstack_implementer", "grill_with_docs",
     "handoff", "implement_spec", "model_context_guard", "pdf_text", "release_notes", "retro", "security_controls", "spec_review",
-    "synthesize", "to_tickets", "unslop", "vault_integrity", "wayfinder",
+    "resolve_why", "synthesize", "to_tickets", "unslop", "vault_integrity", "wayfinder",
 })
 TEAM_PHASES = frozenset({"orient", "diagnose", "specify", "gate", "implement", "verify", "handoff"})
 TEAM_LANES = frozenset({"product", "architecture", "backend", "frontend", "data", "integration",
@@ -237,7 +237,7 @@ ROLES: tuple[NeoRole, ...] = (
             "Plans, reviews and routes; cannot dispatch the Developer, approve changes, or reach Neo "
             "without the human's Forward.",
             "specify", ("product", "architecture", "frontend", "backend", "integration", "delivery", "release"),
-            ("wayfinder", "grill_with_docs", "to_tickets", "diff_scope_review", "retro"),
+            ("resolve_why", "wayfinder", "grill_with_docs", "to_tickets", "diff_scope_review", "retro"),
             ("Neo", "Switch", "Mouse", "Apoc", "Morpheus", "Agent Smith"), "bounded_spec", "chatview_projection"),
     NeoRole("Tank", "HOL boundary enforcement", "The Guardian", "Blocks credential exposure and isolation bypass.",
             "orient", ("platform", "security"), ("vault_integrity",), ("Agent Smith", "Agent Jones"),
@@ -354,7 +354,7 @@ class WorkflowStage:
 WORKFLOW_STAGES: tuple[WorkflowStage, ...] = (
     WorkflowStage(0, "intake", "Intake", "Know what done means.",
                   "The user has confirmed the outcome, scope and non-goals.",
-                  "Trinity", ("Apoc",), ("grill_with_docs", "wayfinder"), "orient"),
+                  "Trinity", ("Apoc",), ("grill_with_docs", "wayfinder", "resolve_why"), "orient"),
     WorkflowStage(1, "explore", "Explore", "Understand the code and docs before changing anything.",
                   "The relevant files, terms and risks are named. No file has changed.",
                   "Neo", ("Mouse", "Morpheus"), ("domain_modeling", "synthesize", "pdf_text"), "orient"),

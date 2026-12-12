@@ -63,6 +63,11 @@ class NeoLog:
 
     def record(self, session_id: str, created: str, event: str, **fields: Any) -> None:
         """Append one masked event. A failure to log never stops the session."""
+        if fields.get("intent"):
+            # The log needs only references to the private intent record.
+            fields["intent"] = {k: fields["intent"][k] for k in
+                                ("version", "plan", "reference", "resolution", "mapping", "number", "constraints", "roots")
+                                if k in fields["intent"]}
         entry = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "event": event,
                  **self._clean(fields)}
         try:
