@@ -904,3 +904,15 @@ def test_a_run_always_frees_its_proxy_slot(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         box.run(Codex(), tmp_path / "work", tmp_path, "x", 1.0, 60, lambda e: None, threading.Event())
     assert not dc._proxy_slots
+
+
+def test_every_claude_code_run_names_opus_and_never_falls_to_the_plans_default():
+    """The user, 2026-12-11: Neo ran on the plan's default model (Sonnet 5.5) because the command named
+    none. Neo, his crew's turn and each reviewer name Claude Opus 5.5."""
+    from aura.developer.engines import ClaudeCodeReviewer, ClaudeCodeWithCrew
+
+    assert ClaudeCode.MODEL == "claude-opus-5-5"
+    for engine in (ClaudeCode(), ClaudeCodeWithCrew({}), ClaudeCodeReviewer()):
+        argv = engine.command("Build it.", 0)
+        assert argv[argv.index("--model") + 1] == "claude-opus-5-5", type(engine).__name__
+        assert argv.count("--model") == 1

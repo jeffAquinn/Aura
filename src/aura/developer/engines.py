@@ -106,6 +106,9 @@ class ClaudeCode(Engine):
     name, label, vendor, plan = "claude", "Claude Code", "Anthropic", "your Claude plan"
     hosts = ("api.anthropic.com",)
     caps_cost = False  # a plan, not a bill: the limits are time and rounds, as for Codex
+    # Named in every run (the user, 2026-12-11): with no --model the CLI takes the plan's default,
+    # which was Sonnet 5.5. Neo, his crew's turn and the reviewers run on Opus 5.5.
+    MODEL = "claude-opus-5-5"
 
     def problem(self, secrets: Secrets) -> str | None:
         if not secrets.get("claude_oauth_token"):
@@ -114,7 +117,7 @@ class ClaudeCode(Engine):
 
     def command(self, prompt: str, budget_usd: float) -> list[str]:
         return [
-            "claude", "-p", prompt, "--no-session-persistence",
+            "claude", "-p", prompt, "--model", self.MODEL, "--no-session-persistence",
             "--output-format", "stream-json", "--verbose",
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--allowedTools", "Read", "Glob", "Grep", "Edit", "Write", "Bash",
@@ -259,7 +262,7 @@ class ClaudeCodeReviewer(ClaudeCode):
 
     def command(self, prompt: str, budget_usd: float) -> list[str]:
         return [
-            "claude", "-p", prompt, "--no-session-persistence",
+            "claude", "-p", prompt, "--model", self.MODEL, "--no-session-persistence",
             "--output-format", "stream-json", "--verbose",
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--tools", ",".join(self.READ_ONLY_TOOLS),
