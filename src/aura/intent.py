@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Literal
 from uuid import UUID, uuid4
@@ -96,6 +97,49 @@ def _clauses(target):
     ]
 
 
+# Only split a complete, literal request. A trailing condition, exception or other
+# instruction must not disappear just because the first words look familiar.
+_API = re.compile(
+    r"(?P<access>(?:plan:\s*)?(?:create|build|make) a public API) that "
+    r"(?P<latency>responds in (?:under|below|less than) (?P<limit>[1-9]\d{0,8})\s*ms"
+    r"(?: at p[1-9]\d (?:and |at )?[1-9]\d{0,8} (?:requests/s|rps))?\.?)",
+    re.IGNORECASE,
+)
+_CONDITIONS = re.compile(r" at p([1-9]\d) (?:and |at )?([1-9]\d{0,8}) (?:requests/s|rps)\.?$", re.IGNORECASE)
+
+
+def _api_rows(target, context):
+    parts = _clauses(target)
+    if len(parts) != 1 or len(parts[0]) > 2 or (len(parts[0]) == 2 and context):
+        return [], context
+    match = _API.fullmatch(parts[0][0])
+    if not match:
+        return [], context
+    rows = [{"id": f"C{i}", "text": match[scope], "strength": "hard", "scope": scope, "source": "target"}
+            for i, scope in enumerate(("access", "latency"), 1)]
+    rows[1]["predicate"] = {"op": "lt", "value": int(match["limit"]), "unit": "ms"}
+    return rows, parts[0][1] if len(parts[0]) == 2 else context
+
+
+def latency_passes(record, *, percentile, requests_per_second, milliseconds):
+    """Compare measured evidence only under the confirmed conditions. Grants no authority."""
+    result = record["resolution"]
+    if result["status"] != "resolved" or type(milliseconds) not in (int, float):
+        return False
+    if type(percentile) is not int or type(requests_per_second) is not int or not 0 <= milliseconds < math.inf:
+        return False
+    rows = [r for r in result["Resolution_Matrix"] if r["scope"] == "latency"]
+    if len(rows) != 1:
+        return False
+    row = rows[0]
+    match = _CONDITIONS.search(row["proof"])
+    predicate = row["predicate"]
+    return bool(match and row["state"] == "mapped" and row["roots"]
+                and (percentile, requests_per_second) == tuple(map(int, match.groups()))
+                and predicate.get("unit") == "ms" and predicate.get("op") == "lt"
+                and milliseconds < predicate["value"])
+
+
 def resolve(
     manager,
     target: str,
@@ -112,6 +156,10 @@ def resolve(
     _check(str(UUID(trace)) == trace and target.strip())
     target, context = masker.mask(target), masker.mask(context)
     rows = masker.mask_value(list(constraints))
+    api_rows = []
+    if not rows:
+        api_rows, context = _api_rows(target, context)
+        rows = api_rows
     inputs = {
         "target_input": target,
         "user_context": context,
@@ -145,6 +193,9 @@ def resolve(
         _check(set(issue.ids) <= set(ids) and issue.blocking == (issue.kind != "tradeoff"))
         if issue.blocking:
             blocked.update(issue.ids)
+    if api_rows and not _CONDITIONS.search(api_rows[1]["text"]):
+        _check(any(i.blocking and "C2" in i.ids and i.evidence == "Missing measurement conditions."
+                   for i in result.Conflict_Report))
     seen = set()
     for i, (row, source) in enumerate(zip(result.Resolution_Matrix, expected, strict=True)):
         n = nodes[row.constraint]

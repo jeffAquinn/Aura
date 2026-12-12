@@ -6,7 +6,7 @@ import re
 
 from aura import intent, neo_plan
 from aura.cfo import safe
-from aura.integrity import ANCHOR
+from aura.integrity import ANCHOR, approved_intent
 from aura.intent_store import IntentStore, digest
 from aura.neo_workflow import workspace_snapshot
 
@@ -189,27 +189,26 @@ class NeoIntent:
             result = record["resolution"]
             question = (
                 "purpose"
-                if any(
-                    i["evidence"] == "Purpose unconfirmed."
-                    for i in result["Conflict_Report"]
-                )
+                if [i["evidence"] for i in result["Conflict_Report"] if i["blocking"]] == ["Purpose unconfirmed."]
                 else "objective"
             )
             changed = []
             if old:
 
                 def by_id(data):
-                    return {
-                        r["constraint"]: (
-                            r,
-                            [
-                                n
-                                for n in data["resolution"]["Nested_Whys"]
-                                if n["id"] in r["roots"]
-                            ],
-                        )
-                        for r in data["resolution"]["Resolution_Matrix"]
-                    }
+                    result = data["resolution"]
+                    nodes = {n["id"]: n for n in result["Nested_Whys"]}
+                    rows = {}
+                    for row in result["Resolution_Matrix"]:
+                        branch = {}
+                        pending = [row["constraint"]]
+                        while pending:
+                            key = pending.pop()
+                            if key not in branch:
+                                branch[key] = nodes[key]
+                                pending.extend(nodes[key]["serves"])
+                        rows[row["constraint"]] = (row, branch)
+                    return rows
 
                 before, after = by_id(old), by_id(record)
                 changed = sorted(
@@ -219,12 +218,22 @@ class NeoIntent:
                 )
             if old and not clarify and s.blueprint:
                 s.blueprint.goal = record["sources"]["target"]
+            # Ticket zero covers the whole objective. New exclusions affect every old ticket.
+            excluded = any(r["exclusion"] and r["constraint"] in changed for r in result["Resolution_Matrix"])
+            affected = [
+                t["number"] for t in (s.binding or {}).get("tickets", [])
+                if changed and (excluded or t["number"] == 0 or set(t["constraints"]).intersection(changed))
+            ]
+            detail = summary(record)
+            if affected:
+                detail += "\nAffected tickets from the previous plan — " + ", ".join(map(str, affected))
             s.intent_ref = ref
             s.intent_view = {
                 "enforced": s.intent_mode == "enforce",
                 "session": s.root.name,
                 "revision": ref["revision"],
-                "summary": summary(record),
+                "summary": detail,
+                "affected_tickets": affected,
                 "question": question,
                 "changed": changed,
                 "status": result["status"],
@@ -329,13 +338,17 @@ class NeoIntent:
         session = ledger.path.parent.name
         self.validate(link, session)
         anchors = {}
+        approvals = []
 
         def collect(entry):
             if entry.get("session") == session and entry.get("workflow") == ledger.id:
-                anchors[entry["event"]] = entry
+                if entry.get("event") == "hol_intent_bound":
+                    approvals.append(entry)
+                elif entry.get("event") == ANCHOR:
+                    anchors[ANCHOR] = entry
 
         require(self.audit.verify(seen=collect)["intact"])
-        require(anchors.get("hol_intent_bound", {}).get("binding") == digest(link))
+        require(approved_intent(approvals, digest(link), link["plan"]))
         data = ledger.path.read_bytes()
         require(
             anchors.get(ANCHOR, {}).get("sha256") == hashlib.sha256(data).hexdigest()

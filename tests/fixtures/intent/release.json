@@ -1,0 +1,333 @@
+[
+  {
+    "resolution": {
+      "Conflict_Report": [
+        {
+          "blocking": true,
+          "evidence": "Missing measurement conditions.",
+          "ids": [
+            "C2"
+          ],
+          "kind": "ambiguous",
+          "proposal": "Define a test load.",
+          "question": "Which percentile and load?"
+        },
+        {
+          "blocking": true,
+          "evidence": "Purpose unconfirmed.",
+          "ids": [
+            "C1"
+          ],
+          "kind": "ambiguous",
+          "proposal": "State the purpose explicitly.",
+          "question": "Which outcome should this serve?"
+        }
+      ],
+      "Nested_Whys": [
+        {
+          "basis": "stated",
+          "id": "C1",
+          "serves": [],
+          "source": "target",
+          "stop": "missing_evidence",
+          "text": "Create a public API"
+        },
+        {
+          "basis": "stated",
+          "id": "C2",
+          "serves": [],
+          "source": "target",
+          "stop": "missing_evidence",
+          "text": "responds in under 100 ms."
+        }
+      ],
+      "Resolution_Matrix": [
+        {
+          "action": "Verify",
+          "constraint": "C1",
+          "exclusion": false,
+          "predicate": {},
+          "proof": "Create a public API",
+          "roots": [],
+          "scope": "access",
+          "state": "open",
+          "strength": "hard"
+        },
+        {
+          "action": "Verify",
+          "constraint": "C2",
+          "exclusion": false,
+          "predicate": {
+            "op": "lt",
+            "unit": "ms",
+            "value": 100
+          },
+          "proof": "responds in under 100 ms.",
+          "roots": [],
+          "scope": "latency",
+          "state": "open",
+          "strength": "hard"
+        }
+      ],
+      "Root_Intent_Map": [],
+      "Trace_ID": "00000000-0000-0000-0000-000000000001",
+      "revision": 1,
+      "schema_version": 1,
+      "status": "needs_clarification"
+    },
+    "sources": {
+      "context": "",
+      "target": "Create a public API that responds in under 100 ms."
+    }
+  },
+  {
+    "resolution": {
+      "Conflict_Report": [],
+      "Nested_Whys": [
+        {
+          "basis": "stated",
+          "id": "C1",
+          "serves": [
+            "Outcome"
+          ],
+          "source": "target",
+          "text": "Create a public API"
+        },
+        {
+          "basis": "stated",
+          "id": "C2",
+          "serves": [
+            "Outcome"
+          ],
+          "source": "target",
+          "text": "responds in under 100 ms at p95 and 50 requests/s"
+        },
+        {
+          "basis": "stated",
+          "id": "Outcome",
+          "serves": [],
+          "source": "context",
+          "stop": "explicit_goal",
+          "text": "previews stay responsive"
+        }
+      ],
+      "Resolution_Matrix": [
+        {
+          "action": "Verify",
+          "constraint": "C1",
+          "exclusion": false,
+          "predicate": {},
+          "proof": "Create a public API",
+          "roots": [
+            "Outcome"
+          ],
+          "scope": "access",
+          "state": "mapped",
+          "strength": "hard"
+        },
+        {
+          "action": "Verify",
+          "constraint": "C2",
+          "exclusion": false,
+          "predicate": {
+            "op": "lt",
+            "unit": "ms",
+            "value": 100
+          },
+          "proof": "responds in under 100 ms at p95 and 50 requests/s",
+          "roots": [
+            "Outcome"
+          ],
+          "scope": "latency",
+          "state": "mapped",
+          "strength": "hard"
+        }
+      ],
+      "Root_Intent_Map": [
+        {
+          "basis": "stated",
+          "id": "Outcome",
+          "source": "context"
+        }
+      ],
+      "Trace_ID": "00000000-0000-0000-0000-000000000002",
+      "revision": 1,
+      "schema_version": 1,
+      "status": "resolved"
+    },
+    "sources": {
+      "context": "previews stay responsive",
+      "target": "Create a public API that responds in under 100 ms at p95 and 50 requests/s so that previews stay responsive"
+    }
+  },
+  {
+    "resolution": {
+      "Conflict_Report": [
+        {
+          "blocking": true,
+          "evidence": "Incompatible requirements in the same scope.",
+          "ids": [
+            "C1",
+            "C2"
+          ],
+          "kind": "contradiction",
+          "proposal": "Publish a proof only.",
+          "question": "Should everyone see the records, or only a public proof?"
+        }
+      ],
+      "Nested_Whys": [
+        {
+          "basis": "stated",
+          "id": "C1",
+          "serves": [],
+          "source": "target",
+          "stop": "missing_evidence",
+          "text": "Keep every record private"
+        },
+        {
+          "basis": "stated",
+          "id": "C2",
+          "serves": [],
+          "source": "target",
+          "stop": "missing_evidence",
+          "text": "let anyone read every record."
+        }
+      ],
+      "Resolution_Matrix": [
+        {
+          "action": "Verify",
+          "constraint": "C1",
+          "exclusion": false,
+          "predicate": {},
+          "proof": "Keep every record private",
+          "roots": [],
+          "scope": "request",
+          "state": "open",
+          "strength": "hard"
+        },
+        {
+          "action": "Verify",
+          "constraint": "C2",
+          "exclusion": false,
+          "predicate": {},
+          "proof": "let anyone read every record.",
+          "roots": [],
+          "scope": "request",
+          "state": "open",
+          "strength": "hard"
+        }
+      ],
+      "Root_Intent_Map": [],
+      "Trace_ID": "00000000-0000-0000-0000-000000000003",
+      "revision": 1,
+      "schema_version": 1,
+      "status": "conflict"
+    },
+    "sources": {
+      "context": "",
+      "target": "Keep every record private and let anyone read every record."
+    }
+  },
+  {
+    "resolution": {
+      "Conflict_Report": [],
+      "Nested_Whys": [
+        {
+          "basis": "stated",
+          "id": "C1",
+          "serves": [
+            "Why1"
+          ],
+          "source": "target",
+          "text": "Use open-source encryption"
+        },
+        {
+          "basis": "stated",
+          "id": "Why1",
+          "serves": [],
+          "source": "target",
+          "stop": "explicit_goal",
+          "text": "records remain private"
+        }
+      ],
+      "Resolution_Matrix": [
+        {
+          "action": "Verify",
+          "constraint": "C1",
+          "exclusion": false,
+          "predicate": {},
+          "proof": "Use open-source encryption",
+          "roots": [
+            "Why1"
+          ],
+          "scope": "request",
+          "state": "mapped",
+          "strength": "hard"
+        }
+      ],
+      "Root_Intent_Map": [
+        {
+          "basis": "stated",
+          "id": "Why1",
+          "source": "target"
+        }
+      ],
+      "Trace_ID": "00000000-0000-0000-0000-000000000004",
+      "revision": 1,
+      "schema_version": 1,
+      "status": "resolved"
+    },
+    "sources": {
+      "context": "",
+      "target": "Use open-source encryption so that records remain private"
+    }
+  },
+  {
+    "resolution": {
+      "Conflict_Report": [
+        {
+          "blocking": true,
+          "evidence": "Transmission takes time.",
+          "ids": [
+            "C1"
+          ],
+          "kind": "unsupported",
+          "proposal": "Measure delay.",
+          "question": "Which nonzero bound is acceptable?"
+        }
+      ],
+      "Nested_Whys": [
+        {
+          "basis": "stated",
+          "id": "C1",
+          "serves": [],
+          "source": "target",
+          "stop": "missing_evidence",
+          "text": "Guarantee zero network delay between continents."
+        }
+      ],
+      "Resolution_Matrix": [
+        {
+          "action": "Verify",
+          "constraint": "C1",
+          "exclusion": false,
+          "predicate": {},
+          "proof": "Guarantee zero network delay between continents.",
+          "roots": [],
+          "scope": "request",
+          "state": "open",
+          "strength": "hard"
+        }
+      ],
+      "Root_Intent_Map": [],
+      "Trace_ID": "00000000-0000-0000-0000-000000000005",
+      "revision": 1,
+      "schema_version": 1,
+      "status": "needs_clarification"
+    },
+    "sources": {
+      "context": "",
+      "target": "Guarantee zero network delay between continents."
+    }
+  }
+]

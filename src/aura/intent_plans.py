@@ -53,6 +53,8 @@ class IntentPolicy:
         issue = next((i for i in result["Conflict_Report"] if i["blocking"]), None)
         if not issue or issue["evidence"] != "Purpose unconfirmed.":
             question = issue["question"] if issue else "Which constraint should change?"
+            if issue and issue["kind"] == "unsupported":
+                question = issue["evidence"] + " " + question
             return question + " Restate the plan with its purpose and constraints."
         if any(r["exclusion"] and not r["predicate"] for r in result["Resolution_Matrix"]):
             return "This exclusion needs a specific guard. Restate the permitted operation and exact file."
@@ -244,7 +246,7 @@ class IntentPolicy:
     def check_active(self, plan):
         """Losing the binding on reload must not turn a protected plan into a legacy one."""
         expected = self.state.get_meta("bound-plan:" + plan.id)
-        if expected != (plan.intent or {}).get("ticket"):
+        if (plan.intent_mode == "enforce") != bool(plan.intent) or expected != (plan.intent or {}).get("ticket"):
             raise PlanError(["Missing or changed plan binding."])
         self.verify(plan)
         if plan.intent and plan.complete and self.stale(plan):

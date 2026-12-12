@@ -137,6 +137,7 @@ class Plan:
     # The user chooses on the plan's card: "python", "workshop" or "skip". Nothing is installed for one.
     gaps: list[dict] = field(default_factory=list)
     intent: dict | None = None
+    intent_mode: str = "off"
 
     def _require_new_card(self):
         if self.intent and self.intent["mode"] == "enforce":
@@ -478,7 +479,7 @@ class Plan:
                 "rulings": [asdict(r) for r in self.rulings], "version": self.version, "stopped": self.stopped, "created": self.created,
                 "tainted_by": self.tainted_by, "criteria": self.criteria, "criteria_results": self.criteria_results,
                 "progress": self.progress, "replans": self.replans, "replan_baseline": self.replan_baseline,
-                "escalated": self.escalated, "gaps": self.gaps, "intent": self.intent}
+                "escalated": self.escalated, "gaps": self.gaps, "intent": self.intent, "intent_mode": self.intent_mode}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Plan:
@@ -487,6 +488,7 @@ class Plan:
                                   "check": s.get("check") or {"kind": default_check(s.get("tool", ""))}})
                  for s in data["steps"]}
         return cls(id=data["id"], goal=data["goal"], steps=steps, intent=data.get("intent"),
+                   intent_mode=data.get("intent_mode", "enforce" if data.get("intent") else "off"),
                    rulings=[Ruling(**r) for r in data.get("rulings", [])],
                    version=int(data.get("version", 0)), stopped=bool(data.get("stopped", False)), created=str(data.get("created", "")),
                    tainted_by=str(data.get("tainted_by", "")), criteria=list(data.get("criteria", [])),
@@ -528,6 +530,9 @@ class PlanStore:
         from aura.state import now
 
         plan.version, plan.created = 1, plan.created or now()
+        plan.intent_mode = self.intent_policy.mode if self.intent_policy else "off"
+        if (plan.intent_mode == "enforce") != bool(plan.intent):
+            raise PlanError(["This plan needs a current intent approval."])
         if plan.intent:
             self.intent_policy.verify(plan)
             self.state.set_meta("bound-plan:" + plan.id, plan.intent["ticket"])
@@ -554,6 +559,8 @@ class PlanStore:
     def save(self, plan: Plan) -> Plan:
         """Store a changed copy, if nothing changed the stored plan since this copy was read."""
         before = self.get(plan.id)
+        if plan.intent_mode != before.intent_mode:
+            raise PlanError(["A running plan cannot change its intent mode."])
         if not plan.stopped and not plan.escalated:
             if plan.intent != before.intent or (before.intent and not self.intent_policy):
                 raise PlanError(["Intent binding missing."])

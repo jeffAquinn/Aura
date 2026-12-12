@@ -27,6 +27,15 @@ from aura.neo_log import NeoLog
 ANCHOR = "ledger_anchor"
 
 
+def approved_intent(entries, binding, plan):
+    """One chained user approval per workflow, never a replacement or a replay."""
+    if len(entries) != 1:
+        return False
+    entry = entries[0]
+    return ("prev" in entry and entry.get("by") == "user" and entry.get("actor") in ("aura", "user")
+            and entry.get("binding") == binding and entry.get("plan") == plan)
+
+
 def intent_anchors(audit: AuditLog, project: str, trace: str) -> list[str]:
     """Read a trace's ordered anchors only from an intact chain."""
     hashes = []

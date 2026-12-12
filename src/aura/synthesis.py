@@ -4,6 +4,7 @@ import hashlib
 import json
 
 from aura import cfo
+from aura.integrity import approved_intent
 from aura.intent_store import IntentRevised, digest, file_identity
 from aura.neo_agents import REVIEW_CHAIN, USER
 from aura.neo_intent import in_scope
@@ -203,6 +204,7 @@ class Synthesis:
                 if _sha(raw) != anchor:
                     continue
                 state = json.loads(raw)
+                require(approved_intent(catalog.approvals[session, workflow], digest(state["intent"]), e["plan"]))
                 require(state["id"] == workflow and state["intent"]["plan"] == e["plan"]
                         and state["intent"]["reference"] == m["reference"]
                         and any(x["stage"] == "ship" and x["status"] == "shipped"

@@ -95,3 +95,27 @@ To submit research, pass a JSON object on standard input to `uv run python -m au
 Parents must be accepted under the same intent revision. The library limits each package to eight parents, six dependency levels and 48 distinct packages per verification. It checks sources and evidence at promotion and reuse. A changed source, revised objective or retired dependency requires reconciliation. Submit updated evidence against the current intent. Broken hashes, absent logs, linked paths and missing evidence quarantine the affected packages. These are computed statuses. They do not rewrite history.
 
 `Synthesis.find` indexes by project, topic, root, trace, workflow, ticket, commit, matrix and source. Use `dependents` for indirect dependencies. A lookup returns references for inspection. Only `reuse` returns a revalidated accepted package. Run `uv run pytest -q tests/test_synthesis.py` for the private library checks.
+
+## Phase 7 release checks
+
+The default stays `off`. Use separate test configurations for `off`, `advisory` and `enforce`. Restart Aura between mode changes. Ordinary plans keep the mode they started in. Earlier records without a mode use their existing binding, if present. The Create session keeps its original mode. Turning enforcement off stops new bindings and pauses existing bound actions. Stop remains available. Restoring enforcement still requires current evidence.
+
+For the public API case, use “Create a public API that responds in under 100 ms at p95 and 50 requests/s so that previews stay responsive”. The host splits public access and response time into separate hard requirements for this explicit form. Without the measurement conditions Aura asks for percentile and load. It never assumes a real-time purpose. `latency_passes` compares a supplied measurement only at the matching percentile and request rate. It does not benchmark a service. At the stated load, 99.9 ms passes and 100 ms fails.
+
+The Create card lists affected ticket numbers from the old proposal after a revision. Both forwarding and Trinity approval recheck the latest record. A new exclusion affects the entire proposed ticket set. A missing, duplicated or wrongly attributed approval blocks dispatch and reuse of the corresponding Ship evidence.
+
+### Reproducing the evidence
+
+Run from a checkout named `Aura` so the Vault project and live skill registry resolve correctly. Use a new local directory outside the Vault for each Workshop replay.
+
+```sh
+uv run python scripts/check-live-skills.py
+uv run python scripts/check-skill-alignment.py
+uv run python scripts/check-intent-release.py /private/tmp/aura-release-evidence-01
+uv run pytest -q -s tests/test_intent_flow.py
+scripts/verify.sh
+```
+
+The replay uses the approved image without networking or a Vault mount. It runs the skill tests and checks five synthetic resolutions against `tests/fixtures/intent/release.json`. The output directory holds `workshop.json`, `release.json`, the local audit chain and each masked revision. The release report pairs expected and observed status with the trace, revision, digest, elapsed milliseconds and evidence path. These synthetic IDs are fixed for comparison and stay outside the live store.
+
+The host tests use scripted responses and temporary roots. They follow a Ship through cleanup in both directions, reject stale approvals on both routes, and exercise rollback. For each mode the tests print elapsed time to the first decision, the number of clarification questions and whether a card opened. A complete read request reaches a card in all three modes. For a missing purpose, advisory asks and offers a card, while enforcement asks and holds the plan. These timings include local test overhead and exclude model inference. The release checks do not enable enforcement on a live installation or publish any evidence.

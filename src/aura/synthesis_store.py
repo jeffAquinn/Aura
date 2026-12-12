@@ -64,6 +64,7 @@ class Catalog:
         self.store = store
         self.history = {}
         self.ledgers = {}
+        self.approvals = defaultdict(list)
         self.ships = set()
         self.index = defaultdict(set)
         self.completed = set()
@@ -73,6 +74,8 @@ class Catalog:
                 return
             if e.get("event") == "plan_ended" and e.get("complete") and e.get("state") == "complete":
                 self.completed.add((e["plan"], e.get("recipe")))
+            if e.get("event") == "hol_intent_bound":
+                self.approvals[e["session"], e["workflow"]].append(e)
             if e.get("event") == "ledger_anchor":
                 self.ledgers[e["session"], e["workflow"]] = e["sha256"]
             if e.get("event") == "hol_ship" and e.get("reviewed") and not e.get("override"):
