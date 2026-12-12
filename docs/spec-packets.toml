@@ -201,123 +201,113 @@ about = "The `release-notes` port, whole."
 path = "skills/release_notes/skill.py"
 about = "The source of `release_notes`, to read its port against: the same bytes as the live registry's copy, which the checker proves on each run."
 
-[docker-sandboxes-s6-server]
-title = "S6 as built: the server and its tests"
-spec = "docker-sandboxes-s6-built.md"
-note = "From `src/aura/hol_agent.py`, `src/aura/developer/microvm_call.py` and `tests/test_sandbox_tool.py`. The packets of S3 and of S2's fakes were archived to make room in the index; they are in `archive/` and in git."
+[skills-audit-r11]
+title = "Skills audit R11 as built: suggested needs (the blueprint and outcome-log code)"
+spec = "skills-audit-plan.md"
+note = "For Aura's HOLD of 2026-12-12 (her snapshot had no Aura_Source). From `src/aura/neo_blueprints.py` and `src/aura/outcomes.py` at the commit named above. Her two checks: Add to session needs a skill that is approved AND enabled (`available` below keeps only `loaded` skills: approved, unchanged, switched on, not flagged; the Add route passes it, see the wiring packet). Counting: `record_needs` holds one module lock over check-and-append, so concurrent confirms of one id count once; it runs at confirm, before the session starts, so a failed start retried with the same id adds nothing."
 
-[[docker-sandboxes-s6-server.cite]]
-path = "src/aura/hol_agent.py"
-start = "# A kept journal closes the tool. The terminal's line is for the user, beside the button; the other is"
-lines = 5
-about = "The two kept-journal texts."
-
-[[docker-sandboxes-s6-server.cite]]
-path = "src/aura/hol_agent.py"
-start = "        def call(command: str, stop: Any) -> Any:"
-lines = 14
-about = "A session is `active` while its call runs (finding 2)."
-
-[[docker-sandboxes-s6-server.cite]]
-path = "src/aura/hol_agent.py"
-start = "    def _sandbox_finished(self, session: AgentSession, actor: str, shown: Callable[[str, str | None], None],"
-lines = 19
-about = "Where each copy of the kept-journal line goes: in the run, both texts; late, the terminal only."
-
-[[docker-sandboxes-s6-server.cite]]
-path = "src/aura/hol_agent.py"
-start = "    def sandbox_state(self) -> dict[str, Any]:"
-lines = 36
-about = "GET: `tool`, `keychain_link`, and `active` on a journal row."
-
-[[docker-sandboxes-s6-server.cite]]
-path = "src/aura/developer/microvm_call.py"
-start = "    def linked(self) -> bool:"
-lines = 7
-about = "The rename, and a cut-short plist read as no link (finding 5)."
-
-[[docker-sandboxes-s6-server.cite]]
-path = "tests/test_sandbox_tool.py"
-start = "# ── S6a: what GET says for the app, and the kept-journal line (docker-sandboxes-s6.md revision 3) ──"
-lines = 176
-about = "S6a's cases, the test that Check again is refused to Neo, and the code review's two server regressions."
-
-[docker-sandboxes-s6-app]
-title = "S6 as built: the app's model, calls and notice"
-spec = "docker-sandboxes-s6-built.md"
-note = "The state of GET, the app's own Check again state, the clock and the notice (`HOL.swift`); the two calls with the read's wall-clock limit (`AuraClient.swift`); the launch sentence; the notice's view."
-
-[[docker-sandboxes-s6-app.cite]]
-path = "app/Sources/AuraKit/HOL.swift"
-start = "/// GET /v1/hol/sandbox (ticket S6): whether the sandbox tool is on, whether Aura's sbx home names a"
-lines = 190
-about = "`HOLSandboxState`, `HOLSandboxCheck`, `HOLSandboxNotice`, the clock."
-
-[[docker-sandboxes-s6-app.cite]]
-path = "app/Sources/AuraKit/AuraClient.swift"
-start = "    /// Answered at once by the server. `timeout` is the whole request's limit on the wall clock:"
-lines = 26
-about = "The read, ended at its limit on the wall clock (Aura's post-build point), and the POST."
-
-[[docker-sandboxes-s6-app.cite]]
-path = "app/Sources/AuraKit/NeoSessionLaunch.swift"
-start = "    /// S6: where a command sent to the sandbox runs. One text for the Launch card and the blueprint card,"
+[[skills-audit-r11.cite]]
+path = "src/aura/neo_blueprints.py"
+start = "def available(skill_manager: Any | None) -> dict[str, str]:"
 lines = 9
-about = "The launch sentence and the blueprint card's line."
+about = "The approved and enabled team skills: only `loaded` ones. Hints and Add to session draw from this."
 
-[[docker-sandboxes-s6-app.cite]]
-path = "app/Sources/AuraUI/HOLSandboxNoticeView.swift"
-about = "The notice's view, whole, without the fixed vertical size that blanked the terminal (finding 1)."
+[[skills-audit-r11.cite]]
+path = "src/aura/neo_blueprints.py"
+start = "def _content(text: str) -> set[str]:"
+lines = 178
+about = "R11 whole: the hint, the split into gaps and needs in `parse_proposal`, `_need`, the re-check in `check_confirmed`, `with_counts`, `record_needs` (the lock, the id key, the fresh key without an id), `header` and `_needs_line`."
 
-[[docker-sandboxes-s6-app.cite]]
-path = "app/Sources/AuraKit/ChatStore.swift"
-start = "            // S6: read for this card while the proposal still counts as in flight, so a Stop or a session"
-lines = 10
-about = "Finding 4: the card's sandbox read happens while the proposal counts as in flight."
+[[skills-audit-r11.cite]]
+path = "src/aura/outcomes.py"
+start = "def recorded(self, symbol: str, target: str, reason_start: str) -> bool:"
+lines = 12
+about = "The read-only lookup `record_needs` uses to skip a line already logged for a blueprint."
 
-[[docker-sandboxes-s6-app.cite]]
-path = "app/Tests/AuraKitTests/ChatStoreTests.swift"
-start = "    /// Code review of S6: the card's sandbox read is awaited before the card is made. A Stop pressed"
-lines = 18
-about = "Finding 4's test."
+[[skills-audit-r11.cite]]
+path = "src/aura/outcomes.py"
+start = "def counts(vault_root: Path) -> dict[tuple[str, str], int]:"
+lines = 15
+about = "The counts a proposal shows; a log that can't be read counts nothing (review fix)."
 
-[docker-sandboxes-s6-store]
-title = "S6 as built: the store and the view tests"
-spec = "docker-sandboxes-s6-built.md"
-note = "The store's section of `HOL.swift`, and the two view test files of `AuraUITests`."
+[skills-audit-r11-wiring]
+title = "Skills audit R11 as built: the server routes, Add to session and the app"
+spec = "skills-audit-plan.md"
+note = "From `src/aura/server.py`, `src/aura/hol_agent.py` and the app's AuraKit and HOL Terminal sources. The confirm records needs before the session starts; Add to session is the user's click through the existing route, which checks the skill against `available` (approved and enabled)."
 
-[[docker-sandboxes-s6-store.cite]]
-path = "app/Sources/AuraKit/HOL.swift"
-start = "    // ── The sandbox's state and Check again (S6, docker-sandboxes-s6.md revision 3) ──────────────────"
-lines = 129
-about = "The state read, the join rule, the press with its reservation, the wait and its deadline."
+[[skills-audit-r11-wiring.cite]]
+path = "src/aura/server.py"
+start = "class HolNeedIn(BaseModel):"
+lines = 27
+about = "What the app may send back: each need bounded (name 40, why 200, match 40, at most 6) and the id as lowercase hex."
 
-[[docker-sandboxes-s6-store.cite]]
-path = "app/Tests/AuraUITests/HOLTerminalNoticeHostTests.swift"
-about = "Finding 1's regression: the whole terminal hosted with and without a kept journal."
+[[skills-audit-r11-wiring.cite]]
+path = "src/aura/server.py"
+start = "def known_skills() -> set[str]:"
+lines = 11
+about = "Known names: the registry and the Skills Inbox, each read on its own (review fix)."
 
-[[docker-sandboxes-s6-store.cite]]
-path = "app/Tests/AuraUITests/HOLSandboxNoticeViewTests.swift"
-about = "S6e, cases 24 to 27."
+[[skills-audit-r11-wiring.cite]]
+path = "src/aura/server.py"
+start = '@app.post("/v1/hol/blueprint")'
+lines = 36
+about = "The proposal (known names, counts, the audit row) and the confirm (re-check, then `record_needs`)."
 
-[docker-sandboxes-s6-check-tests]
-title = "S6 as built: the Check again tests on the fake clock"
-spec = "docker-sandboxes-s6-built.md"
-note = "`app/Tests/AuraKitTests/HOLSandboxCheckTests.swift`, whole: S6c, cases 8 to 19, with the suspended-POST race and the deadline through failures."
+[[skills-audit-r11-wiring.cite]]
+path = "src/aura/server.py"
+start = "def hol_terminal_add_skill(terminal_id: str, body: HolSkillIn) -> Response:"
+lines = 11
+about = "Add to session: the user's click, checked against `available`."
 
-[[docker-sandboxes-s6-check-tests.cite]]
-path = "app/Tests/AuraKitTests/HOLSandboxCheckTests.swift"
-about = "The fake clock, the scripted transport and the gate, then the cases."
+[[skills-audit-r11-wiring.cite]]
+path = "src/aura/hol_agent.py"
+start = "def add_skill(self, terminal_id: str, name: str, approved: dict[str, str], version: str) -> list[str]:"
+lines = 16
+about = "Refuses a skill that isn't approved and enabled; records the add in the audit log and Neo's log."
 
-[docker-sandboxes-s6-model-tests]
-title = "S6 as built: the model, call and notice tests"
-spec = "docker-sandboxes-s6-built.md"
-note = "`HOLSandboxStateTests.swift` (S6b, with the trickling read) and `HOLSandboxNoticeTests.swift` (S6d, with the review's two notice regressions)."
+[[skills-audit-r11-wiring.cite]]
+path = "app/Sources/AuraKit/HOLBlueprint.swift"
+start = "/// R11 (skills-audit-plan.md, Amendment 1): names the proposal gave that no skill has."
+lines = 37
+about = "The blueprint's `needs` and `id`, decoded with defaults (an older server), and the card's line."
 
-[[docker-sandboxes-s6-model-tests.cite]]
-path = "app/Tests/AuraKitTests/HOLSandboxStateTests.swift"
-about = "S6b, cases 5 to 7, and the read that keeps trickling."
+[[skills-audit-r11-wiring.cite]]
+path = "app/Sources/AuraKit/HOLBlueprint.swift"
+start = "/// R11: a name the proposal gave that no skill has, with its reason"
+lines = 65
+about = "`NeoBlueprintNeed`: the summary, Request's wording for the Workshop (review fix), and when Add appears."
 
-[[docker-sandboxes-s6-model-tests.cite]]
-path = "app/Tests/AuraKitTests/HOLSandboxNoticeTests.swift"
-about = "S6d, cases 20 to 23; a running call's journal isn't shown; a kept report is never read as cleaned up."
+[[skills-audit-r11-wiring.cite]]
+path = "app/Sources/AuraKit/HOLBlueprint.swift"
+start = "/// What the start request sends: only what the user confirmed."
+lines = 22
+about = "The confirm body: needs (name, why, match; never the count) and the id."
+
+[[skills-audit-r11-wiring.cite]]
+path = "app/Sources/AuraUI/HOLTerminalView.swift"
+start = "/// R11: the proposal's suggested needs (names no skill has)"
+lines = 29
+about = "The HOL Terminal's rows: Request through D8, Add only in a running session."
+
+[skills-audit-r11-tests]
+title = "Skills audit R11 as built: the tests"
+spec = "skills-audit-plan.md"
+note = "The offline checks for Amendment 1's conditions and the review fixes. They pass in `scripts/verify.sh` at the commit named above."
+
+[[skills-audit-r11-tests.cite]]
+path = "tests/test_neo_blueprint.py"
+start = "# ── R11 (skills-audit-plan.md, Amendment 1): an unknown skill name is a suggested need"
+lines = 141
+about = "Both name classes, Neo's header, the retry counted once, no Inbox or registry write, the counts, and the review fixes."
+
+[[skills-audit-r11-tests.cite]]
+path = "tests/test_trinity_agent.py"
+start = "def test_r11_trinitys_prompt_carries_the_blueprints_suggested_needs(settings):"
+lines = 11
+about = "Trinity's prompt carries the needs."
+
+[[skills-audit-r11-tests.cite]]
+path = "app/Tests/AuraKitTests/HOLBlueprintTests.swift"
+start = "// ── R11 T2 (skills-audit-plan.md, Amendment 1)"
+lines = 84
+about = "Decoding (and an older reply), the confirm body, when Add appears, and Request's Workshop wording."
