@@ -450,7 +450,8 @@ class SandboxCalls:
                 reason = first.get("reason") or f"its last call is still '{first['state']}'"
                 self._record("microvm_call_refused", session=session, held_by=first["session"], reason=reason)
                 return CallResult(None, f"The sandbox tool is closed: session {first['session']}'s sandbox "
-                                        f"isn't cleaned up ({reason}). Use Check again once it is.", "nothing was made")
+                                        f"isn't cleaned up ({reason}). The user can press Check again in the HOL Terminal "
+                                        "once it is.", "nothing was made")
             try:
                 self.preflight()
             except SandboxRefused as error:

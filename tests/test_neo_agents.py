@@ -321,3 +321,21 @@ def test_each_crew_member_gets_its_persona_and_preloads_its_own_skills():
     assert "skills" not in agents["agent-brown"]  # Brown has no governed skills
     assert "Your persona file" in agents["morpheus"]["prompt"] and "# Morpheus" in agents["morpheus"]["prompt"]
     assert "_scratch/neo/agent-smith/" in agents["agent-smith"]["prompt"]
+
+
+def test_s7_a_reviewer_is_told_of_the_sandbox_only_when_he_has_it():
+    """S7, revised after code review: the review prompt is where a reviewer learns what he may use. With
+    the tool it names run_in_sandbox and how its result counts; without it the pass stays 'nothing else'.
+    The persona files add no permissions, so they don't mention it."""
+    from aura.neo_agents import review_prompt
+
+    root = Path(__file__).resolve().parents[1]
+    for name in REVIEW_CHAIN:
+        plain = review_prompt(name, "spec", "diff", "evidence", {}, root)
+        tooled = review_prompt(name, "spec", "diff", "evidence", {}, root, sandbox=True)
+        assert "and nothing else. You can't edit, run commands" in plain and "run_in_sandbox" not in plain, name
+        assert ("and run_in_sandbox, which runs one command in a throwaway microVM with a read-only copy of /work. "
+                "You can't edit, delegate, or reach the web. Use the sandbox only to test a claim you can't settle "
+                "by reading: its result is never evidence on its own, and a PASS rests on the diff, the spec and "
+                "Aura's check.") in tooled, name
+        assert "nothing else" not in tooled, name

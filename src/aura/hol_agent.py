@@ -1481,8 +1481,6 @@ class HolAgent:
             for name in REVIEW_CHAIN:
                 if name in done:
                     continue  # passed already in this round (a retry after a failed run)
-                prompt = review_prompt(name, ticket.spec, session.review_diff, evidence, earlier,
-                                       self.developer.settings.project_dir, *self._stacked_context(session, ticket))
                 # S4: with the switch on, the reviewer's one MCP server is aura-sandbox. His run has its own
                 # count and a fresh mailbox; a sandbox run is never evidence, and nothing of it is recorded.
                 runner, sandbox = ClaudeCodeReviewer(), None
@@ -1491,6 +1489,9 @@ class HolAgent:
                                                   late="review run")
                     if sandbox is not None:
                         runner = WithSandboxTool(runner)
+                    prompt = review_prompt(name, ticket.spec, session.review_diff, evidence, earlier,
+                                           self.developer.settings.project_dir, *self._stacked_context(session, ticket),
+                                           sandbox=sandbox is not None)  # S7: he is told what he has
                     with acting_as(name):  # B5: the crew member's run is recorded as theirs
                         outcome = self.developer.container.run(runner, session.work, self._run_dir(session),
                                                                prompt, 0.0, self.developer.timeout, lambda _event: None,

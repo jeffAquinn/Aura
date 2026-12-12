@@ -721,6 +721,9 @@ def test_s3c_a_kept_journal_closes_the_tool_and_the_line_names_check_again(setti
     first, second = answers
     assert "kept: the removal couldn't be confirmed" in first["text"]
     assert second["ok"] is False and "The sandbox tool is closed" in second["text"]
+    # S7: the refusal an agent reads names the user as the one who acts (the user's wording, 2026-12-11).
+    assert "isn't cleaned up (its last call is still 'removing'). The user can press Check again in the HOL Terminal once it is." in second["text"]
+    assert "Use Check again" not in second["text"]
     text = "\n".join(result["output"])
     assert "Press Check again in the HOL Terminal." in text
     assert "sbx rm --force" in text  # the terminal has S2's hint; Neo's copy doesn't
@@ -1655,6 +1658,10 @@ def test_s4c_reviewer_with_the_switch_off_runs_todays_command(settings):
     reviewers = developer.container.engines[1:]
     assert len(reviewers) == 3 and all(type(engine) is ClaudeCodeReviewer for engine in reviewers)
     assert reviewers[0].command(0.0) == ClaudeCodeReviewer().command(0.0)
+    reviews = [p for p in developer.container.prompts if p.startswith("You are Agent ")]
+    assert len(reviews) == 3
+    for prompt in reviews:  # S7: no tool, so the prompt names none
+        assert "and nothing else. You can't edit, run commands" in prompt and "run_in_sandbox" not in prompt
     agent.stop("terminal")
 
 
@@ -1676,6 +1683,10 @@ def test_s4c_reviewer_with_the_switch_on_has_one_server_and_keeps_every_refusal(
         refused = argv[argv.index("--disallowedTools") + 1:argv.index("--strict-mcp-config")]
         assert tuple(refused) == ClaudeCodeReviewer.REFUSED_TOOLS and "--strict-mcp-config" in argv
         assert argv[argv.index("--tools") + 1] == "Read,Glob,Grep"  # the built-in tools; the sandbox tool is MCP's
+    reviews = [p for p in developer.container.prompts if p.startswith("You are Agent ")]
+    assert len(reviews) == 3
+    for prompt in reviews:  # S7: the prompt says what he has and how it may be used
+        assert S7_REVIEWER_SANDBOX in prompt and "and nothing else" not in prompt
     agent.stop("terminal")
 
 
@@ -2265,3 +2276,26 @@ def test_s6_review_a_call_that_ends_or_starts_while_get_lists_journals_is_still_
     agent.sandbox.journals = lambda: [row]  # no call on either side: the journal is kept
     assert [r["active"] for r in agent.sandbox_state()["journals"]] == [False]
     agent.stop("terminal")
+
+
+S7_REVIEWER_SANDBOX = (
+    "you can use Read, Glob and Grep in /work (the change as it stands), and run_in_sandbox, which runs one "
+    "command in a throwaway microVM with a read-only copy of /work. You can't edit, delegate, or reach the web. "
+    "Use the sandbox only to test a claim you can't settle by reading: its result is never evidence on its own, "
+    "and a PASS rests on the diff, the spec and Aura's check.")
+
+
+def test_s7_the_tool_says_what_the_sandbox_has_and_lacks():
+    """S7, revised after code review: S2's live gate measured uid=1000, sudo refused, no Docker socket and
+    Python 3.14.11; Docker comes only with S5. The check container's Python is 3.11."""
+    from aura.developer.sandbox_mcp import TOOLS
+
+    (tool,) = TOOLS
+    text = tool["description"]
+    assert text.startswith("Run one shell command in a fresh, offline microVM on the user's Mac, as an ordinary "
+                           "user: no root, no sudo and no Docker. Use it for a command you want kept away from your "
+                           "workspace, or one that needs Python 3.14 (with pip, git, make, jq and curl, but no "
+                           "compiler and no Node). Not for a unit test that runs where you are.")
+    assert text.endswith("Your own container and Aura's check container run Python 3.11, so a result here doesn't "
+                         "show the check will pass.")
+    assert "docker compose" not in text and "as root" not in text and "running containers" not in text

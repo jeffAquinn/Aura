@@ -362,3 +362,10 @@ def test_a_plan_turn_sends_the_servers_request_never_the_clients_text(settings, 
     aura.trinity = False
     ended = client.post("/v1/chat", json={"text": "x", "trinity": True, "plan": True}, headers=AUTH)
     assert ended.status_code == 409
+
+
+def test_s7_trinity_is_told_a_check_never_needs_the_sandbox():
+    assert ("- A ticket's Check runs only in Aura's check container: Python 3.11, no network, no Docker, no root.\n"
+            "  The sandbox has no network, Docker or root either, so a test that needs a container or a service\n"
+            "  can't be planned yet: tell the user rather than planning around it.") in TRINITY_GUIDANCE
+    assert "Neo's own work in the sandbox" not in TRINITY_GUIDANCE
