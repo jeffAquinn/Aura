@@ -60,6 +60,16 @@ def _version(match: re.Match[str]) -> tuple[int, ...]:
     return tuple(int(part) for part in re.findall(r"\d+", match["v"]))
 
 
+def inspect_image(docker: str, tag: str) -> subprocess.CompletedProcess[str]:
+    """`docker image inspect`, bounded: a hung Docker must not hold a test image's lock for every Aura
+    process, nor block each use of an image that is checked on every use."""
+    try:
+        return subprocess.run([docker, "image", "inspect", tag], capture_output=True, text=True,
+                              timeout=INSPECT_TIMEOUT, check=False)  # fmt: skip
+    except subprocess.TimeoutExpired as e:
+        raise SandboxUnavailable("Docker didn't answer within a minute. Restart Docker Desktop and try again.") from e
+
+
 def retire_old_images(docker: str, keep: str, audit: AuditLog | None = None, now: datetime | None = None) -> list[str]:
     """After Aura builds `keep`, remove that image's older versions (the user, 2026-12-12: the drive is
     nearly full): other tags of the same repository, in Aura's own tag shape, whose version is lower
@@ -156,7 +166,6 @@ class Sandbox:
         self.vault_dir = vault_dir.expanduser().resolve()
         self.timeout = timeout
         self.audit = audit
-        self._image_ready = False
 
     def command(
         self, docker: str, name: str, image: str | None = None,
@@ -182,8 +191,8 @@ class Sandbox:
         ]  # fmt: skip
 
     def ensure_image(self, docker: str, on_status: Callable[[str], None] = lambda _: None) -> None:
-        if self._image_ready:
-            return
+        # Checked on every call, never remembered (Aura's condition, 2026-12-12): another checkout's
+        # build can retire this image while Aura runs, and the next run must rebuild it, not fail.
         probe = self._inspect(docker, self.image)
         if _daemon_down(probe.stderr):
             raise SandboxUnavailable("Docker isn't running. Start Docker Desktop and try again.")
@@ -199,16 +208,10 @@ class Sandbox:
                 raise SandboxUnavailable(f"Couldn't build the sandbox image: {build.stderr[-500:]}")
             self.audit.record("sandbox_image_built", image=self.image)
             retire_old_images(docker, self.image, self.audit)
-        self._image_ready = True
 
     @staticmethod
     def _inspect(docker: str, tag: str) -> subprocess.CompletedProcess[str]:
-        """Bounded: a hung Docker must not hold a test image's lock for every Aura process."""
-        try:
-            return subprocess.run([docker, "image", "inspect", tag], capture_output=True, text=True,
-                                  timeout=INSPECT_TIMEOUT, check=False)  # fmt: skip
-        except subprocess.TimeoutExpired as e:
-            raise SandboxUnavailable("Docker didn't answer within a minute. Restart Docker Desktop and try again.") from e
+        return inspect_image(docker, tag)
 
     def image_exists(self, tag: str) -> bool:
         probe = self._inspect(find_docker(), tag)
@@ -283,7 +286,6 @@ class Sandbox:
                               never_started=bool(result and result.exit_code == 125 and _daemon_down(result.stderr)),
                               seconds=round(result.seconds if result else time.monotonic() - start, 2))  # fmt: skip
         if result.exit_code == 125 and _daemon_down(result.stderr):
-            self._image_ready = False
             raise SandboxUnavailable("Docker isn't running. Start Docker Desktop and try again.")
         self.audit.record(
             "code_run", container=name, exit_code=result.exit_code, timed_out=result.timed_out,

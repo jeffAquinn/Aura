@@ -34,6 +34,7 @@ from aura.tools.sandbox import (
     _daemon_down,
     container_limits,
     find_docker,
+    inspect_image,
     retire_old_images,
 )
 from aura.tools.vault import BUILD_OUTPUT
@@ -267,7 +268,7 @@ class DevContainer:
     def ensure(self, on_status: Callable[[str], None]) -> str:
         docker = find_docker()
         self.sandbox.ensure_image(docker, on_status)  # the proxy runs on the base sandbox image
-        probe = subprocess.run([docker, "image", "inspect", IMAGE], capture_output=True, text=True)
+        probe = inspect_image(docker, IMAGE)  # bounded
         if _daemon_down(probe.stderr):
             raise SandboxUnavailable("Docker isn't running. Start Docker Desktop and try again.")
         if probe.returncode != 0:

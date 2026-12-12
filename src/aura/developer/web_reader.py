@@ -36,6 +36,7 @@ from aura.tools.sandbox import (
     _daemon_down,
     container_limits,
     find_docker,
+    inspect_image,
     retire_old_images,
 )
 
@@ -197,7 +198,6 @@ class WebReader:
     def __init__(self, dev: DevContainer, audit: AuditLog):
         self.dev = dev
         self.audit = audit
-        self._built = False
         self._building = threading.Lock()  # one image build, however many reads arrive at once
 
     def ensure(self, on_status: Callable[[str], None] = lambda s: None) -> str:
@@ -207,9 +207,9 @@ class WebReader:
             return self._ensure(docker, on_status)
 
     def _ensure(self, docker: str, on_status: Callable[[str], None]) -> str:
-        if self._built:
-            return docker
-        probe = subprocess.run([docker, "image", "inspect", IMAGE], capture_output=True, text=True, check=False)
+        # Checked on every call, never remembered (Aura's condition, 2026-12-12): another checkout's
+        # build can retire this image while Aura runs, and the next use must rebuild it, not fail.
+        probe = inspect_image(docker, IMAGE)  # bounded
         if _daemon_down(probe.stderr):
             raise SandboxUnavailable("Docker isn't running. Start Docker Desktop and try again.")
         if probe.returncode != 0:
@@ -220,7 +220,6 @@ class WebReader:
                 raise SandboxUnavailable(f"couldn't build the web reader: {build.stderr[-500:]}")
             self.audit.record("web_reader_image_built", image=IMAGE, commit=FIRECRAWL_COMMIT)
             retire_old_images(docker, IMAGE, self.audit)
-        self._built = True
         return docker
 
     def argv(self, docker: str, name: str, hosts: tuple[str, ...], proxy_ip: str, command: list[str]) -> list[str]:

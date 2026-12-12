@@ -212,7 +212,6 @@ def test_each_image_aura_builds_retires_its_older_versions(tmp_path, monkeypatch
     box = make(tmp_path)
     box.ensure_image("docker")
     assert retired == [sb.DEFAULT_IMAGE]
-    box._image_ready = False
     box.ensure_image("docker")  # already built: nothing to retire
     assert retired == [sb.DEFAULT_IMAGE]
 
@@ -223,11 +222,18 @@ def test_each_image_aura_builds_retires_its_older_versions(tmp_path, monkeypatch
     assert retired == [sb.DEFAULT_IMAGE, dc.IMAGE]
 
     reader = wr.WebReader.__new__(wr.WebReader)
-    reader.audit, reader._built = AuditLog(tmp_path / "audit.jsonl"), False
+    reader.audit = AuditLog(tmp_path / "audit.jsonl")
     reader._ensure("docker", lambda s: None)
-    reader._built = False
     reader._ensure("docker", lambda s: None)
     assert retired == [sb.DEFAULT_IMAGE, dc.IMAGE, wr.IMAGE]
+
+    # Aura's condition (2026-12-12): another checkout's build retires these images while this process
+    # runs; the next use of each rebuilds it instead of failing on an image it remembered as ready.
+    present.clear()
+    box.ensure_image("docker")
+    developer.ensure(lambda s: None)
+    reader._ensure("docker", lambda s: None)
+    assert {sb.DEFAULT_IMAGE, dc.IMAGE, wr.IMAGE} <= present
 
 
 # ── live: try to break out of a real container ──────────────────────────────────────────────
@@ -356,9 +362,13 @@ def test_timeout_kills_the_container_and_leaves_nothing_behind(tmp_path):
     assert leftover.stdout.strip() == ""
 
 
-@pytest.mark.parametrize("call", ["ensure_image", "image_exists"])
+@pytest.mark.parametrize("call", ["ensure_image", "image_exists", "developer", "web_reader"])
 def test_a_hung_docker_inspect_ends_within_its_timeout(tmp_path, monkeypatch, call):
-    """Both inspects are bounded: a test image's lock, held around them, is never held for good."""
+    """Every image inspect is bounded: a test image's lock, held around them, is never held for good,
+    and the Developer container and web reader, which check their image on every use, never hang."""
+    from aura.developer import container as dc
+    from aura.developer import web_reader as wr
+
     seen = []
 
     def run(args, **kw):
@@ -369,5 +379,14 @@ def test_a_hung_docker_inspect_ends_within_its_timeout(tmp_path, monkeypatch, ca
     monkeypatch.setattr(sb, "find_docker", lambda: "docker")
     box = make(tmp_path)
     with pytest.raises(sb.SandboxUnavailable, match="didn't answer"):
-        box.ensure_image("docker") if call == "ensure_image" else box.image_exists("aura-deps:x")
+        if call == "developer":
+            dc.DevContainer(box, None, AuditLog(tmp_path / "audit.jsonl")).ensure(lambda s: None)
+        elif call == "web_reader":
+            reader = wr.WebReader.__new__(wr.WebReader)
+            reader.audit = AuditLog(tmp_path / "audit.jsonl")
+            reader._ensure("docker", lambda s: None)
+        elif call == "ensure_image":
+            box.ensure_image("docker")
+        else:
+            box.image_exists("aura-deps:x")
     assert seen == [sb.INSPECT_TIMEOUT]

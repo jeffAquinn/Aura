@@ -717,14 +717,41 @@ def test_cancel_stops_an_audit_waiting_for_another_auras_image(env):
         os.close(fd)
 
 
-def test_without_a_lock_file_audits_and_removals_go_on(env, monkeypatch):
-    """A full drive can stop the lock file being made: work goes on as before the lock, never a false failure."""
-    _, workshop, _, sandbox = env
+def _no_lock_finding(task):
+    return [f for f in task.report.findings if f.severity == "red" and "lock couldn't be taken" in f.message]
+
+
+def test_without_a_lock_file_an_audit_never_builds_and_a_removal_waits(env, monkeypatch):
+    """Aura's conditions on cd9c8f1 (2026-12-12). A full drive can stop the lock file being made. An
+    audit may still reuse an image that exists, but never builds one without the lock (it stops with a
+    retryable finding); and a removal never deletes without it: the image stays recorded for a retry."""
+    settings, workshop, manager, sandbox = env
+    alternate = settings.skills_inbox / "pdf_alt"
+    shutil.copytree(EXAMPLE, alternate)
+    manifest = alternate / "skill.toml"
+    manifest.write_text(manifest.read_text().replace('name = "pdf_text"', 'name = "pdf_alt"'))
+    real_path = Workshop.image_lock_path
     monkeypatch.setattr(Workshop, "image_lock_path", lambda self, image: Path("/dev/null/no-lock"))
-    task = workshop.propose("pdf_text", wait=True)
-    assert task.stage == "awaiting" and not task.report.blocked
-    workshop.decide(task.id, approve=False)
-    assert sandbox.removed == [task.report.image]
+
+    stopped = workshop.propose("pdf_text", wait=True)
+    assert stopped.report.blocked and _no_lock_finding(stopped) and sandbox.built == []
+    workshop.decide(stopped.id, approve=False)
+
+    monkeypatch.setattr(Workshop, "image_lock_path", real_path)  # the lock works again: built
+    first = workshop.propose("pdf_text", wait=True)
+    workshop.decide(first.id, approve=True)
+    image = first.report.image
+    assert sandbox.built == [image]
+
+    monkeypatch.setattr(Workshop, "image_lock_path", lambda self, image: Path("/dev/null/no-lock"))
+    reused = workshop.propose("pdf_alt", wait=True)  # same packages, image exists: reused without the lock
+    assert not reused.report.blocked and reused.report.image == image and sandbox.built == [image]
+    workshop.decide(reused.id, approve=False)
+    workshop.uninstall("pdf_text")  # nothing uses the image now, but there's no lock: kept for later
+    assert sandbox.removed == []
+    assert any(entry == {"image": image, "state": "unsettled"} for entry in _records(settings).values())
+    kept = [e for e in workshop.audit.entries() if e["event"] == "skill_test_image_kept"]
+    assert kept and kept[-1]["image"] == image and kept[-1]["reason"] == "no_lock"
 
 
 def test_an_uninstalled_skills_image_that_cant_go_now_is_tried_again_later(env):
@@ -1451,7 +1478,8 @@ def test_a_deploy_is_recorded_in_the_vault_history_when_it_has_one(env):
 
 
 def test_a_folder_that_cant_lock_never_makes_an_audit_wait(env, monkeypatch):
-    """A network drive can refuse flock with an error that isn't "busy": go on without the lock."""
+    """A network drive can refuse flock with an error that isn't "busy": the audit stops at once with a
+    retryable finding (it would have to build the image), never waits for a lock no one holds."""
     import errno
     import fcntl
 
@@ -1479,4 +1507,5 @@ def test_a_folder_that_cant_lock_never_makes_an_audit_wait(env, monkeypatch):
     monkeypatch.setattr(ws, "IMAGE_LOCK_WAIT", 5.0)
     began = time.monotonic()
     task = workshop.propose("pdf_text", wait=True)
-    assert time.monotonic() - began < 3.0 and task.stage == "awaiting" and not task.report.blocked
+    assert time.monotonic() - began < 3.0 and task.report.blocked and _no_lock_finding(task)
+    assert sandbox.built == []

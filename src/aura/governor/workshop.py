@@ -701,6 +701,14 @@ class Workshop:
                     raise SandboxUnavailable("another Aura process kept this test image busy for too long; "
                                              "propose the skill again")
                 if not self.sandbox.image_exists(image):
+                    if lock != "held":  # Aura's condition (2026-12-12): reuse without the lock, never build
+                        add(Finding("tests", "red", "the test image's lock couldn't be taken, so the image "
+                                    "wasn't built", f"Aura couldn't lock {self.image_lock_path(image)}, and "
+                                    "building without it could race another audit with the same packages. If "
+                                    "the drive is full, free some space. If Aura's data folder is on a drive "
+                                    "that can't lock files (a network share), move it to a local drive. Then "
+                                    "propose the skill again."))
+                        return report
                     self.sandbox.build_image(image, dockerfile(pins))
         except SandboxUnavailable as e:
             add(Finding("tests", "red", "the skill's sandbox image couldn't be built", str(e)[:300]))
@@ -1091,6 +1099,11 @@ class Workshop:
             self._removing.add(image)
         try:
             with self._image_lock(image, 0) as lock:  # one try: a reject never waits on another process
+                if lock == "none":  # Aura's condition (2026-12-12): never delete without the lock. Said
+                    # aloud, since on a full drive the retry record may not be savable either
+                    log.warning("kept test image %s: its lock couldn't be taken in %s", image, self._runs)
+                    self.audit.record("skill_test_image_kept", image=image, reason="no_lock")
+                    return False
                 if lock == "busy" or self._open_elsewhere(image):
                     return False  # busy, or another Aura process (a terminal `aura`) has an audit open on it
                 return self.sandbox.remove_image(image) is not False
