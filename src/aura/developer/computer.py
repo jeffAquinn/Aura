@@ -32,6 +32,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from aura.display_names import names
+
 STATES = ("unavailable", "requested", "approved", "revoked")
 MOVES = {("unavailable", "requested"), ("requested", "approved"), ("requested", "unavailable"),
          ("approved", "revoked"), ("revoked", "unavailable")}
@@ -178,7 +180,7 @@ class ComputerGrant:
         if to == "approved":
             chosen = list(apps or [])
             if not chosen:
-                raise ComputerError("Name at least one app Neo may use.")
+                raise ComputerError(f"Name at least one app {names().agent('neo')} may use.")
             for app in chosen:
                 if why := refusal(app, belief):
                     raise ComputerError(why)

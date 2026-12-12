@@ -46,9 +46,9 @@ public enum NeoSessionLaunchPrompt {
     /// quotes from them. The words match `neo_consult.disclosure` on the server.
     public static func adviserDisclosure(_ adviser: ModelChoice?) -> String {
         guard let adviser else {
-            return "Neo has no adviser this session: to give him one, pick a model in ChatView before you start."
+            return "Neo has no adviser this session: to give it one, pick a model in ChatView before you start."
         }
-        let what = "his questions, the file excerpts he quotes, and the ticket's context (your goal, the plan's tickets"
+        let what = "its questions, the file excerpts it quotes, and the ticket's context (your goal, the plan's tickets"
             + " and the check's output)"
         if adviser.provider != "anthropic" {
             return "When Neo consults Trinity's adviser (\(adviser.model)), \(what) stay on this Mac."

@@ -66,6 +66,7 @@ from aura.developer.engines import (
 )
 from aura.developer.microvm_call import JOURNAL as SANDBOX_JOURNAL
 from aura.developer.workflow import Developer
+from aura.display_names import names
 from aura.integrity import ANCHOR, check
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.model_replies import text_of
@@ -2028,7 +2029,8 @@ class HolAgent:
         """The user's choice of Neo's level for this session. Only the app's own control calls this
         (the server's token); Neo's tools can't reach it."""
         if level not in BELIEF_LEVELS:
-            raise HolAgentError(f"'{level}' isn't a belief level: choose " + ", ".join(BELIEF_LABELS.values()) + ".")
+            raise HolAgentError(f"'{level}' isn't a belief level: choose "
+                                + ", ".join(names().belief(known) for known in BELIEF_LABELS) + ".")
         session = self._session(terminal_id)
         raised = level == "the_one" and session.belief != "the_one"
         if raised and not self._the_one_savepoint(session):  # before Neo has The ONE's access
@@ -2947,17 +2949,17 @@ class HolAgent:
             f"Next turn may edit the workspace copy ({head.id if head else 'ticket'} in "
             f"{session.ledger.stage_label(head.stage) if head and session.ledger else 'an edit stage'})",
             ("Nothing reaches the Vault without your Allow" if session.belief == "low" else
-             f"{BELIEF_LABELS[session.belief]} belief: Neo may decide his own changes within that level; "
-             "every other decision is yours"),
+             f"{names().belief(session.belief)} belief: {names().agent(HOL_DIVER_LEAD)} may decide its own "
+             "changes within that level; every other decision is yours"),
             "Network: " + (", ".join(engine.hosts) + " only" if engine is not None and engine.hosts else "none"),
         ]
         if session.engine == "claude":  # only Claude Code runs with the crew (ClaudeCodeWithCrew)
-            permissions.append("May delegate to his crew (" + ", ".join(role.name for role in CREW)
-                               + "), who work with his own tools in the same workspace")
+            permissions.append("May delegate to its crew (" + ", ".join(names().agent(role.name) for role in CREW)
+                               + "), who work with its own tools in the same workspace")
         if session.staged_source is not None:
             permissions.append("Reads the staged source (read-only)")
         if reads_web(self):
-            permissions.append("Reads web pages through Aura, only from sites you allow (his container has no internet)")
+            permissions.append("Reads web pages through Aura, only from sites you allow (its container has no internet)")
         if session.computer.state == "approved" and session.engine == "claude":  # the tools reach Claude Code only
             permissions.append("Computer use: " + ", ".join(app.name or app.bundle_id for app in session.computer.apps))
         else:

@@ -32,6 +32,7 @@ from typing import Any
 
 from aura import personal_data
 from aura.developer.computer import REQUEST_ID, ComputerBridge, read_json_nofollow
+from aura.display_names import names
 from aura.neo_plan import MARKERS
 
 CONSULTS_PER_TICKET = 3
@@ -59,11 +60,12 @@ def label(choice: Any) -> str:
 
 def disclosure(choice: Any) -> str:
     """The Launch card's sentence (Aura's ruling 1). The app shows the same words (NeoSessionLaunch.swift)."""
-    what = ("his questions, the file excerpts he quotes, and the ticket's context (your goal, the plan's tickets "
+    what = ("its questions, the file excerpts it quotes, and the ticket's context (your goal, the plan's tickets "
             "and the check's output)")
+    who = f"When {names().agent('neo')} consults {names().agent('trinity')}'s adviser ({choice.model})"
     if vendor(choice) == LOCAL:
-        return f"When Neo consults Trinity's adviser ({choice.model}), {what} stay on this Mac."
-    return (f"When Neo consults Trinity's adviser ({choice.model}), {what} go to {vendor(choice)}, without a "
+        return f"{who}, {what} stay on this Mac."
+    return (f"{who}, {what} go to {vendor(choice)}, without a "
             "further message from you. Personal data is refused and secrets are masked first.")
 
 

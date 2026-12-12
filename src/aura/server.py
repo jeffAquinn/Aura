@@ -42,6 +42,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
 from aura import changes, disk_caches
+from aura.display_names import names
 from aura.audit import acting_as, asked_by, asked_by_actor
 from aura.personal_data import personal
 from aura.personal_data import refusal as personal_refusal
@@ -1792,7 +1793,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         mark_active()
         if (body.trinity or body.plan) and not aura.trinity:
             lifecycle.end(t, "refused", "no Neo session")
-            return _error(409, "Neo's session has ended, so Trinity isn't here. Choose who to send to again.")
+            return _error(409, f"{names().agent('neo')}'s session has ended, so {names().agent('trinity')} isn't "
+                               "here. Choose who to send to again.")
         if body.plan:
             if body.developer is None:  # Trinity plans on an engine that reads Neo's workspace, as her other turns do
                 lifecycle.end(t, "refused", "no engine for the plan")
@@ -2806,7 +2808,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         blueprint = None
         if body.blueprint is not None:
             if body.engine is None:
-                return _error(422, "A blueprint is for Neo: choose his engine (Choice 2).")
+                return _error(422, f"A blueprint is for {names().agent('neo')}: choose its engine (Choice 2).")
             try:  # refused before anything starts, naming the skill that isn't approved
                 blueprint = neo_blueprints.check_confirmed(
                     neo_blueprints.Blueprint(body.blueprint.kind, body.blueprint.goal, list(body.blueprint.tasks),
@@ -3119,7 +3121,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         hol_agent.log.record(HISTORY_LOG, "", "dozer_prepush", **fields)  # "": this month's folder
         if not ok:
             n = len(report["needs_confirmation"])
-            return JSONResponse({"error": f"Dozer's checks list {n} commit{'s' if n != 1 else ''} to confirm "
+            return JSONResponse({"error": f"{names().agent('dozer')}'s checks list {n} commit{'s' if n != 1 else ''} "
+                                          "to confirm "
                                           "before pushing. Confirm the list, then push.",
                                  "push_check": report}, status_code=409)
         if report["head"] is None:  # nothing unpushed: never push an unchecked main

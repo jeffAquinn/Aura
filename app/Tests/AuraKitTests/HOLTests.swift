@@ -320,7 +320,7 @@ struct HOLStoreTests {
         #expect(!text.contains("adviser"))  // a shell-only session has no Neo, so no adviser line
         let opus = NeoSessionLaunchPrompt.message(vault: nil, adviser: ModelChoice(provider: "anthropic", model: "claude-opus-5-5"), engine: true)
         #expect(opus.contains("Trinity's adviser (claude-opus-5-5)") && opus.contains("the check's output) go to Anthropic"))
-        #expect(opus.contains("the file excerpts he quotes") && opus.contains("your goal, the plan's tickets"))
+        #expect(opus.contains("the file excerpts it quotes") && opus.contains("your goal, the plan's tickets"))
         #expect(opus.contains("Personal data is refused and secrets are masked first"))
         let gemma = NeoSessionLaunchPrompt.message(vault: nil, adviser: ModelChoice(provider: "omlx", model: "gemma-4-12B-it-4bit"), engine: true)
         #expect(gemma.contains("stay on this Mac") && !gemma.contains("Anthropic,"))

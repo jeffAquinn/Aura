@@ -167,7 +167,9 @@ def test_a_trinity_message_after_neo_has_ended_is_refused_not_handed_to_a_develo
     client = TestClient(create_app(aura, TOKEN, None), base_url="http://127.0.0.1")
     aura.trinity = False
     reply = client.post("/v1/chat", json={"text": "What's next?", "developer": "codex", "trinity": True}, headers=AUTH)
-    assert reply.status_code == 409 and "Neo's session has ended" in reply.text
+    from aura.display_names import names
+
+    assert reply.status_code == 409 and f"{names().agent('neo')}'s session has ended" in reply.text  # the table's name
 
 
 def test_trinity_reads_the_web_through_aura_on_codex(settings, tmp_path):

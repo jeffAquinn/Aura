@@ -983,7 +983,9 @@ def test_neos_card_states_his_crews_real_reach_and_computer_use_only_on_claude_c
     developer.engines["claude"] = developer.engine
     claude = agent.neo_state("terminal")["lead"]["permissions"]
     crew = next(p for p in claude if "crew" in p.lower())
-    assert all(role.name in crew for role in CREW) and "his own tools" in crew
+    from aura.display_names import names
+
+    assert all(names().agent(role.name) in crew for role in CREW) and "its own tools" in crew  # shown by the table
     assert "Computer use: Finder" in claude
     agent.stop("terminal")
 

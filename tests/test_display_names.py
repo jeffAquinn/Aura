@@ -2,7 +2,11 @@
 app. Code refers to stable keys only; a name changes what is shown and nothing else."""
 
 import json
+import re
 from pathlib import Path
+
+import pytest
+from test_ship_gate import pushing  # noqa: F401  (a fixture)
 
 from aura import display_names
 from aura.config import PROJECT_DIR
@@ -83,3 +87,88 @@ def test_the_shared_table_is_loaded_once_and_can_be_reloaded(tmp_path: Path):
     finally:
         display_names.reload()
     assert display_names.names().agent("neo") == display_names.load().agent("neo")  # whatever the user named it
+
+
+# ── N2: the server's own text comes from the table ──────────────────────────────────────────
+
+FILM = re.compile(r"\b(Neo|Morpheus|Tank|Apoc|Mouse|Switch|Dozer|Agent (Smith|Jones|Brown)|Oracle|The ONE|The One)\b")
+SENTINEL = {
+    "agents": {"neo": {"name": "Zed"}, "morpheus": {"name": "Guide-X"}, "tank": {"name": "Guard-X"},
+               "apoc": {"name": "Filter-X"}, "mouse": {"name": "Analyst-X"}, "switch": {"name": "Router-X"},
+               "dozer": {"name": "Scribe-X"}, "agent_smith": {"name": "Rev-A"}, "agent_jones": {"name": "Rev-B"},
+               "agent_brown": {"name": "Rev-C"}},
+    "belief": {"low": "Lvl-1", "medium": "Lvl-2", "high": "Lvl-3", "the_one": "Lvl-4"},
+}
+
+
+@pytest.fixture
+def sentinel(monkeypatch, tmp_path: Path):
+    """The shared table set to names no code or film uses, so a hard-coded name can't pass."""
+    path = tmp_path / "names.json"
+    path.write_text(json.dumps(SENTINEL))
+    monkeypatch.setattr(display_names, "_names", display_names.load(path))
+
+
+def test_server_lead_card_names_come_from_the_table(sentinel, settings):
+    from test_hol_agent import _reviewing
+
+    agent, _ = _reviewing(settings, [], [])
+    agent.set_belief("terminal", "high")
+    lines = agent.neo_state("terminal")["lead"]["permissions"]
+    text = "\n".join(lines)
+    assert "Lvl-3 belief: Zed may decide" in text, text
+    assert not FILM.search(text) and "High" not in text, text
+
+
+def test_server_belief_refusal_lists_the_tables_levels(sentinel, settings):
+    from test_hol_agent import _reviewing
+
+    from aura.hol_agent import HolAgentError
+
+    agent, _ = _reviewing(settings, [], [])
+    with pytest.raises(HolAgentError) as refused:
+        agent.set_belief("terminal", "root")
+    assert "Lvl-1, Lvl-2, Lvl-3, Lvl-4" in str(refused.value) and not FILM.search(str(refused.value))
+
+
+def test_server_blueprint_refusal_names_the_lead_from_the_table(sentinel, settings, monkeypatch):
+    from test_neo_blueprint import _client
+
+    from aura.hol import BUILTIN_NAME
+
+    client, auth = _client(settings, monkeypatch)
+    snapshot = client.get("/v1/hol", headers=auth).json()["snapshot"]
+    shell = client.post(f"/v1/hol/{BUILTIN_NAME}/start", json={"snapshot": snapshot, "blueprint": {
+        "kind": "Fix", "goal": "Fix it", "tasks": ["Fix"], "skills": []}}, headers=auth)
+    assert shell.status_code == 422 and "Zed" in shell.text and not FILM.search(shell.text), shell.text
+
+
+def test_server_push_check_names_the_chronicler_from_the_table(sentinel, request):
+    from test_ship_gate import _commit
+
+    client, repo, project, _, _ = request.getfixturevalue("pushing")  # test_ship_gate's, imported above
+    _commit(repo, project, "one")
+    refused = client.post("/v1/hol/history/push", json={})
+    error = refused.json()["error"]
+    assert refused.status_code == 409 and error.startswith("Scribe-X's checks") and not FILM.search(error), error
+
+
+def test_server_launch_cards_consult_sentence_names_the_lead_from_the_table(sentinel):
+    from aura.model_routing import ModelChoice
+    from aura.neo_consult import disclosure
+
+    for choice in (ModelChoice("anthropic", "claude-opus-5-5"), ModelChoice("omlx", "gemma-4-12B-it-4bit")):
+        said = disclosure(choice)
+        assert said.startswith("When Zed consults Trinity's adviser") and not FILM.search(said), said
+        assert " his " not in said and " he " not in said, said  # a name the user picks has no pronoun
+
+
+def test_server_computer_use_refusal_names_the_lead_from_the_table(sentinel):
+    from aura.developer.computer import ComputerError, ComputerGrant
+
+    grant = ComputerGrant()
+    grant.move("requested")
+    with pytest.raises(ComputerError) as refused:
+        grant.move("approved", [])
+    assert str(refused.value) == "Name at least one app Zed may use."
+

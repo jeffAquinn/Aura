@@ -107,7 +107,7 @@ def test_advice_reaches_neo_fenced_capped_and_with_no_plan_or_handoff_in_it():
 def test_the_vendor_and_the_launch_cards_sentence():
     assert vendor(OPUS) == "Anthropic" and vendor(ModelChoice("omlx", "gemma-4-12B-it-4bit")) == "this Mac"
     cloud = disclosure(OPUS)
-    for part in ("his questions", "the file excerpts he quotes", "your goal", "the plan's tickets", "the check's output",
+    for part in ("its questions", "the file excerpts it quotes", "your goal", "the plan's tickets", "the check's output",
                  "go to Anthropic", "Personal data is refused"):
         assert part in cloud, part  # everything the prompt carries is named (code review, 2026-12-08)
     assert "stay on this Mac" in disclosure(ModelChoice("omlx", "gemma-4-12B-it-4bit"))
