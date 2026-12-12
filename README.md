@@ -263,6 +263,8 @@ starting Ollama; `ollama ps` shows the active context allocation.
 | `skill_<name>` (each installed skill) | Skill_Tool | — (approved once, at install) |
 | `find_capabilities` (list Aura's tool families, or load one for this turn) | Capabilities | — (loads nothing new: every card still applies) |
 
+**The sandbox tool** is not one of Aura's own tools, so it has no row above: `run_in_sandbox` runs one command in a fresh offline microVM for the HOL agents. It is off by default and shows no approval card per call today. While it is on, Neo gets it in build turns, Trinity in a reply, and each reviewer when the sandbox bridge is available. See "The sandbox tool" in `docs/HOL_WORKFLOW.md`.
+
 **The Capability Registry:** every tool above has one row in `src/aura/capabilities.py`: its family, approval floor, what it sends off this Mac, and the words that show it to the model. Approval cards, the egress gate and status lines all come from that table. Each turn the model sees only the tools its request needs, plus `find_capabilities` for anything else, which keeps a local model's prompt small. Aura writes a read-only copy of the table to the vault as `Capabilities.md`. No tool can change it.
 
 **Voice:** the app speaks replies sentence by sentence, offline: Kokoro-82M neural voices (Heart,

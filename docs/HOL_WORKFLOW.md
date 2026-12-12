@@ -29,7 +29,7 @@ Every HOL session follows the loop in [workflow-loop.md](workflow-loop.md): Neo 
 | **Trinity** | ChatView | Plans and reviews. She leads Intake, Plan, Review and Learn: she turns the goal into a plan with a check, writes the handoff the user forwards to Neo, and reviews his results. | Change a file, run the engine, integrate, ship or push. She can't reach Neo except through the user's Forward. |
 | **Neo** | HOL Terminal | Builds. He leads Explore, Check first, Implement and Verify: he is the only role that runs Claude Code or Codex, and every changed file comes from his workspace. Integrating the change with the rest of the project is his work. | Approve his own output beyond what the session's Belief level allows, or Push. |
 | **The user** | HOL Terminal | Ships. Ship is the user's stage: Allow sends the reviewed files to Aura_Vault, and Push sends them to the remote after Dozer's pre-push checks. | |
-| **Aura's server** | neither pane | Runs each ticket's agreed check before and after Neo's change, and runs the three read-only reviewers (Agent Smith, Agent Jones, Agent Brown). Only these runs count as evidence. | |
+| **Aura's server** | neither pane | Runs each ticket's agreed check before and after Neo's change, and runs the three read-only reviewers (Agent Smith, Agent Jones, Agent Brown). With the sandbox tool on, a reviewer may also test a claim he can't settle by reading in the sandbox; its result is never evidence on its own. Only these runs count as evidence. | |
 | **Aura** | ChatView | The Oracle for the user's intent. While a session runs she speaks as Trinity, and returns when it ends. | |
 
 So design and planning are Trinity's, in ChatView. Building, integration and deployment happen in the HOL Terminal: Neo builds and integrates, and the change is deployed there by Allow and Push. Nothing ships from ChatView.
@@ -206,6 +206,28 @@ becomes a request file, and Aura's server reads the page with the Web Reader
   the site. A GitHub repository still stages as its zip.
 - **Not included.** Firecrawl Cloud (its search, JSON extraction, browser actions), JavaScript-only
   pages (Phase B, after Aura's review), and plain `http://` sites.
+
+## The sandbox tool
+
+`run_in_sandbox` runs one shell command in a fresh Docker Sandboxes microVM and returns its output
+(`src/aura/sandbox_tool.py`, tickets S3 and S4). It is off by default: the user turns it on with the
+`sandbox_tool` setting (`AURA_SANDBOX_TOOL`).
+
+- **When to use it.** For a command that should stay away from the workspace, or one that needs
+  Python 3.14, which the microVM runs. Neo's container and Aura's check container run Python 3.11, so a
+  result in the sandbox doesn't show that a ticket's check will pass. A ticket's check always runs in
+  the check container.
+- **Who gets it.** Neo in a build turn (never a plan-only turn), Trinity in a reply, and each reviewer
+  in his run, only while the tool is on. A reviewer uses it only for a claim he can't settle by
+  reading, and its result is never evidence on its own.
+- **What it is.** Each call gets its own microVM with a read-only copy of the session's workspace,
+  removed before the call returns. It is offline, and the command runs as an ordinary user: no root,
+  no sudo and no Docker.
+- **When cleanup is unconfirmed.** If Aura can't confirm a microVM was removed, the HOL Terminal shows
+  the sandbox notice, and the tool stays closed for every session. Check again, the user's button in
+  the notice, runs the removal check once more. Agents are told to leave it to the user.
+- **Not included.** Docker or services inside the sandbox are separate future work (S5). Until then a
+  test that needs a container or a service can't be planned.
 
 ## Choice 6: Neo's computer use
 

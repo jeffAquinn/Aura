@@ -147,6 +147,13 @@ from Neo.
 - there are no subagents, no MCP servers, and no hooks (managed settings with
   `allowManagedHooksOnly`).
 
+The one exception is the sandbox tool (S4, S7). While the user has it on, each reviewer also gets
+`run_in_sandbox`, the `aura-sandbox` MCP server's single tool. It runs one command in a throwaway
+microVM with a read-only copy of `/work`; the reviewer still can't edit, delegate or reach the web.
+His prompt names the tool only when he has it, with S7's rule: use the sandbox only to test a claim
+you can't settle by reading; its result is never evidence on its own, and a PASS rests on the diff,
+the spec and Aura's agreed check.
+
 Codex can't be restricted this way, so the review always runs on Claude Code. Without Claude Code,
 the ticket waits in Review.
 
