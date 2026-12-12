@@ -8,7 +8,9 @@ Card. The source checkout is read-only: Aura never writes its files, Git state, 
 from __future__ import annotations
 
 import difflib
+import errno
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -20,7 +22,8 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,7 +37,7 @@ from aura.governor.provenance import check_package, resolve
 from aura.governor.mechanics import compare as compare_mechanics
 from aura.governor.scan import FileUse, scan_skill
 from aura.skills import SkillError, SkillManager, content_hash, dependency_image_for, dockerfile, load_manifest
-from aura.tools.sandbox import Sandbox, SandboxUnavailable
+from aura.tools.sandbox import BUILD_TIMEOUT, INSPECT_TIMEOUT, Sandbox, SandboxUnavailable
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +76,13 @@ ENDED = frozenset({"deployed", "rejected", "failed", "cancelled", "discarded"}) 
 # listing the test images it hasn't settled: {key: {"image", "state"}}, state "open" (an audit is using
 # it) or "unsettled" (its removal is still to do). A file nobody holds belongs to a process that stopped.
 TEST_IMAGE_RUNS = "workshop_test_images"
+# One lock file per test image (`<hash>.lock` in that folder), held by any Aura process from checking
+# whether the image exists through building it, and while removing it: two processes never build the
+# same image at once, and a removal never overlaps another's check or build (the user, 2026-12-12).
+# A removal only tries it once (busy: tried again at the next start); an audit waits for it.
+# Seconds an audit waits for another process's check and build of the same image: longer than the
+# most that can take (an inspect, then the base and the skill image builds, each bounded).
+IMAGE_LOCK_WAIT = 2 * INSPECT_TIMEOUT + 2 * BUILD_TIMEOUT + 300.0
 
 
 @dataclass
@@ -671,8 +681,19 @@ class Workshop:
                 self._note(task.id, image, "open")
                 while image in self._removing:  # a removal decided before this audit began: let it finish
                     self._images.wait(timeout=5)
-            if not self.sandbox.image_exists(image):
-                self.sandbox.build_image(image, dockerfile(pins))
+            sharing = self._sharing(task, image)
+            if sharing:
+                note = (f"{sharing} was testing a skill with the same packages at the same time, so they shared "
+                        "one test image; neither removes it while the other uses it.")
+                add(Finding("tests", "pass", note))
+                self._checkpoint(task, 74, "Preparing the isolated test image (shared with another audit)…")
+                self.audit.record("skill_audit_image_shared", skill=task.skill, task=task.id, image=image, by=sharing)
+            with self._image_lock(image, IMAGE_LOCK_WAIT, task) as lock:  # check and build: never two at once
+                if lock == "busy":
+                    raise SandboxUnavailable("another Aura process kept this test image busy for too long; "
+                                             "propose the skill again")
+                if not self.sandbox.image_exists(image):
+                    self.sandbox.build_image(image, dockerfile(pins))
         except SandboxUnavailable as e:
             add(Finding("tests", "red", "the skill's sandbox image couldn't be built", str(e)[:300]))
             return report
@@ -1056,11 +1077,12 @@ class Workshop:
                 return use == "used"  # can't tell: kept, and its record stays so a later start tries again
             if any(task.test_image == image and task.stage not in ENDED for task in list(self.tasks.values())):
                 return True
-            if self._open_elsewhere(image):
-                return False  # another Aura process (a terminal `aura` beside the app) has an audit open on it
             self._removing.add(image)
         try:
-            return self.sandbox.remove_image(image) is not False
+            with self._image_lock(image, 0) as lock:  # one try: a reject never waits on another process
+                if lock == "busy" or self._open_elsewhere(image):
+                    return False  # busy, or another Aura process (a terminal `aura`) has an audit open on it
+                return self.sandbox.remove_image(image) is not False
         finally:
             with self._images:
                 self._removing.discard(image)
@@ -1126,6 +1148,55 @@ class Workshop:
             return {}
         return {key: entry for key, entry in read.items() if isinstance(entry, dict)
                 and isinstance(entry.get("image"), str) and entry.get("state") in ("open", "unsettled")}
+
+    def _sharing(self, task: Task, image: str) -> str:
+        """Who else is testing a skill with the same packages right now: "" for nobody."""
+        with self._images:
+            here = [other.skill for other in list(self.tasks.values())
+                    if other is not task and other.test_image == image and other.stage not in ENDED]
+        if here:
+            return f"The audit of {here[0]}"
+        return "Another Aura process" if self._open_elsewhere(image) else ""
+
+    def image_lock_path(self, image: str) -> Path:
+        return self._runs / f"{hashlib.sha256(image.encode()).hexdigest()[:24]}.lock"
+
+    @contextmanager
+    def _image_lock(self, image: str, wait: float, task: Task | None = None) -> Iterator[str]:
+        """Every Aura process's lock on one test image. Yields "held", "busy" (not taken within `wait`
+        seconds), or "none" when the lock file can't be made (a full drive): then work goes on without
+        it, as before the lock existed. An audit waiting for it stops on Cancel."""
+        fd = None
+        try:
+            self._runs.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.image_lock_path(image), os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
+            log.warning("couldn't make the test-image lock in %s; going on without it", self._runs)
+        state, deadline, told = ("none" if fd is None else "busy"), time.monotonic() + wait, False
+        try:
+            while fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    state = "held"
+                    break
+                except OSError as e:
+                    if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN):  # this folder can't lock (a network
+                        log.warning("test-image lock unsupported in %s: %s; going on without it", self._runs, e)
+                        state = "none"  # drive, say): go on without it, never wait for a lock no one holds
+                        break
+                    if time.monotonic() >= deadline:
+                        break
+                    if task is not None:
+                        if not told:
+                            self._checkpoint(task, 74, "Waiting for another audit's test image with the same packages…")
+                            told = True
+                        if task.cancel_requested.is_set():
+                            raise AuditCancelled
+                    time.sleep(0.05)
+            yield state
+        finally:
+            if fd is not None:
+                os.close(fd)  # releases the lock
 
     def _open_elsewhere(self, image: str) -> bool:
         """Whether a running Aura process other than this one has an audit open on this image."""

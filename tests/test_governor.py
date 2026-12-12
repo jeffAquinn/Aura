@@ -613,6 +613,120 @@ def test_only_another_running_auras_open_audit_keeps_an_image(env):
         os.close(fd)
 
 
+def _hold_image_lock(workshop, image) -> int:
+    """Another Aura process checking, building or removing this test image: it holds the image's lock."""
+    import fcntl
+
+    workshop._runs.mkdir(parents=True, exist_ok=True)
+    fd = os.open(workshop.image_lock_path(image), os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def _image_of(workshop, skill="pdf_text"):
+    """The test image a skill's audit uses (found by auditing it once, then rejecting)."""
+    task = workshop.propose(skill, wait=True)
+    image = task.report.image
+    workshop.decide(task.id, approve=False)
+    return image
+
+
+def test_an_audit_sharing_packages_with_another_running_aura_is_flagged(env):
+    """The user, 2026-12-12: when another agent tests the same packages at the same moment, say so,
+    and never let one remove the image the other is using."""
+    settings, workshop, _, sandbox = env
+    first = workshop.propose("pdf_text", wait=True)
+    image = first.report.image
+    workshop.decide(first.id, approve=False)  # gone: the next audit builds it again
+    fd = _running_run(settings, {"the-apps-audit": {"image": image, "state": "open"}})
+    try:
+        _second_skill(settings)
+        second = workshop.propose("pdf_alt", wait=True)
+        assert any(e["event"] == "skill_audit_image_shared" and e["image"] == image for e in workshop.audit.entries())
+        assert any("same packages" in f.message for f in second.report.findings)
+        workshop.decide(second.id, approve=False)
+        assert sandbox.removed == [image]  # only the first reject's removal: the other audit's image stays
+    finally:
+        os.close(fd)
+
+
+def test_two_audits_here_sharing_packages_are_flagged_too(env):
+    settings, workshop, _, _ = env
+    workshop.propose("pdf_text", wait=True)
+    _second_skill(settings)
+    second = workshop.propose("pdf_alt", wait=True)
+    assert any("same packages" in f.message for f in second.report.findings)
+
+
+def test_a_reject_never_waits_on_another_auras_image_lock_and_never_overlaps(env):
+    """While another process holds the image's lock (checking, building or removing it), a removal here
+    doesn't run and doesn't wait: it is recorded and tried again, never run at the same moment."""
+    settings, workshop, _, sandbox = env
+    task = workshop.propose("pdf_text", wait=True)
+    fd = _hold_image_lock(workshop, task.report.image)
+    try:
+        began = time.monotonic()
+        workshop.decide(task.id, approve=False)
+        assert time.monotonic() - began < 1.0
+        assert sandbox.removed == [] and _records(settings)[task.id]["state"] == "unsettled"
+    finally:
+        os.close(fd)
+    workshop._drop_test_image(task)
+    assert sandbox.removed == [task.report.image] and _records(settings) == {}
+
+
+def test_two_auras_never_build_the_same_image_at_once(env):
+    """Two processes (two Workshops on one data folder) audit the same packages at the same moment:
+    the image is built once, and the second audit waits for it, then uses it."""
+    settings, workshop, manager, sandbox = env
+    image = _image_of(workshop)
+    sandbox.built.remove(image)  # gone: both audits find it missing
+    building = []
+
+    def slow_build(tag, dockerfile, on_status=lambda s: None):
+        building.append(tag)
+        time.sleep(0.4)  # long enough for the other audit to check while this one builds
+        sandbox.built.append(tag)
+
+    sandbox.build_image = slow_build
+    other = Workshop(settings, manager, sandbox, workshop.audit, run_suite=False)
+    _second_skill(settings)
+    first = workshop.propose("pdf_text")
+    second = other.propose("pdf_alt")
+    deadline = time.monotonic() + 20
+    while not ({first.stage, second.stage} <= ws.ENDED | {"awaiting"}) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert first.report.image == second.report.image == image
+    assert building == [image]  # one build, never two at once
+
+
+def test_cancel_stops_an_audit_waiting_for_another_auras_image(env):
+    _, workshop, _, _ = env
+    image = _image_of(workshop)
+    fd = _hold_image_lock(workshop, image)
+    try:
+        task = workshop.propose("pdf_text")
+        deadline = time.monotonic() + 10
+        while "Waiting for another audit" not in task.phase and time.monotonic() < deadline:
+            time.sleep(0.02)
+        workshop.cancel(task.id)
+        while task.stage not in ws.ENDED and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert task.stage == "cancelled"
+    finally:
+        os.close(fd)
+
+
+def test_without_a_lock_file_audits_and_removals_go_on(env, monkeypatch):
+    """A full drive can stop the lock file being made: work goes on as before the lock, never a false failure."""
+    _, workshop, _, sandbox = env
+    monkeypatch.setattr(Workshop, "image_lock_path", lambda self, image: Path("/dev/null/no-lock"))
+    task = workshop.propose("pdf_text", wait=True)
+    assert task.stage == "awaiting" and not task.report.blocked
+    workshop.decide(task.id, approve=False)
+    assert sandbox.removed == [task.report.image]
+
+
 def test_an_uninstalled_skills_image_that_cant_go_now_is_tried_again_later(env):
     """Code review, 2026-12-12: replacement and uninstall leftovers are retried too."""
     settings, workshop, manager, sandbox = env
@@ -1321,3 +1435,35 @@ def test_a_deploy_is_recorded_in_the_vault_history_when_it_has_one(env):
     workshop._record_deploy("pdf_text", "1.1.0")
     log = subprocess.run(["git", "-C", str(sandbox), "log", "-1", "--format=%s"], capture_output=True, text=True, check=True).stdout
     assert log.strip() == "skill: deploy pdf_text 1.1.0"
+
+
+def test_a_folder_that_cant_lock_never_makes_an_audit_wait(env, monkeypatch):
+    """A network drive can refuse flock with an error that isn't "busy": go on without the lock."""
+    import errno
+    import fcntl
+
+    _, workshop, _, sandbox = env
+    lock_files, real_open, real_flock = set(), os.open, fcntl.flock
+
+    def opened(path, *args, **kw):
+        fd = real_open(path, *args, **kw)
+        if Path(path).parent == workshop._runs and str(path).endswith(".lock"):  # the image locks only
+            lock_files.add(fd)
+        return fd
+
+    def no_locks(fd, operation):
+        if fd in lock_files:
+            raise OSError(errno.ENOTSUP, "Operation not supported")
+        return real_flock(fd, operation)
+
+    def closed(fd, real_close=os.close):
+        lock_files.discard(fd)  # its number is free for the next file opened
+        return real_close(fd)
+
+    monkeypatch.setattr(os, "open", opened)
+    monkeypatch.setattr(os, "close", closed)
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    monkeypatch.setattr(ws, "IMAGE_LOCK_WAIT", 5.0)
+    began = time.monotonic()
+    task = workshop.propose("pdf_text", wait=True)
+    assert time.monotonic() - began < 3.0 and task.stage == "awaiting" and not task.report.blocked

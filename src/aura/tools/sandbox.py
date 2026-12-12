@@ -38,6 +38,9 @@ AURA_CONTAINER_PREFIXES = ("aura-run-", "aura-dev-", "aura-hol-")
 AURA_NETWORK = "aura-dev"
 
 
+INSPECT_TIMEOUT = 60  # seconds for `docker image inspect`
+BUILD_TIMEOUT = 900  # seconds for one `docker build`
+
 class SandboxUnavailable(Exception):
     """Docker is missing, not running, or the image can't be prepared."""
 
@@ -181,7 +184,7 @@ class Sandbox:
     def ensure_image(self, docker: str, on_status: Callable[[str], None] = lambda _: None) -> None:
         if self._image_ready:
             return
-        probe = subprocess.run([docker, "image", "inspect", self.image], capture_output=True, text=True)
+        probe = self._inspect(docker, self.image)
         if _daemon_down(probe.stderr):
             raise SandboxUnavailable("Docker isn't running. Start Docker Desktop and try again.")
         if probe.returncode != 0:
@@ -190,7 +193,7 @@ class Sandbox:
             on_status("Preparing the sandbox image (one-time, about a minute)...")
             build = subprocess.run(
                 [docker, "build", "-t", self.image, "-"],
-                input=DOCKERFILE, capture_output=True, text=True, timeout=900,
+                input=DOCKERFILE, capture_output=True, text=True, timeout=BUILD_TIMEOUT,
             )
             if build.returncode != 0:
                 raise SandboxUnavailable(f"Couldn't build the sandbox image: {build.stderr[-500:]}")
@@ -198,8 +201,17 @@ class Sandbox:
             retire_old_images(docker, self.image, self.audit)
         self._image_ready = True
 
+    @staticmethod
+    def _inspect(docker: str, tag: str) -> subprocess.CompletedProcess[str]:
+        """Bounded: a hung Docker must not hold a test image's lock for every Aura process."""
+        try:
+            return subprocess.run([docker, "image", "inspect", tag], capture_output=True, text=True,
+                                  timeout=INSPECT_TIMEOUT, check=False)  # fmt: skip
+        except subprocess.TimeoutExpired as e:
+            raise SandboxUnavailable("Docker didn't answer within a minute. Restart Docker Desktop and try again.") from e
+
     def image_exists(self, tag: str) -> bool:
-        probe = subprocess.run([find_docker(), "image", "inspect", tag], capture_output=True, text=True)
+        probe = self._inspect(find_docker(), tag)
         if _daemon_down(probe.stderr):
             raise SandboxUnavailable("Docker isn't running. Start Docker Desktop and try again.")
         return probe.returncode == 0
@@ -210,7 +222,7 @@ class Sandbox:
         self.ensure_image(docker, on_status)  # skill images build on top of the base sandbox
         on_status(f"Building {tag}...")
         build = subprocess.run([docker, "build", "-t", tag, "-"], input=dockerfile,
-                               capture_output=True, text=True, timeout=900)  # fmt: skip
+                               capture_output=True, text=True, timeout=BUILD_TIMEOUT)  # fmt: skip
         if build.returncode != 0:
             raise SandboxUnavailable(f"couldn't build {tag}: {build.stderr[-600:]}")
 

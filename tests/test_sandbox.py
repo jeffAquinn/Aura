@@ -354,3 +354,20 @@ def test_timeout_kills_the_container_and_leaves_nothing_behind(tmp_path):
         [find_docker(), "ps", "-aq", "--filter", f"name={r.container}"], capture_output=True, text=True
     )
     assert leftover.stdout.strip() == ""
+
+
+@pytest.mark.parametrize("call", ["ensure_image", "image_exists"])
+def test_a_hung_docker_inspect_ends_within_its_timeout(tmp_path, monkeypatch, call):
+    """Both inspects are bounded: a test image's lock, held around them, is never held for good."""
+    seen = []
+
+    def run(args, **kw):
+        seen.append(kw.get("timeout"))
+        raise subprocess.TimeoutExpired(args, kw.get("timeout") or 0)
+
+    monkeypatch.setattr(sb.subprocess, "run", run)
+    monkeypatch.setattr(sb, "find_docker", lambda: "docker")
+    box = make(tmp_path)
+    with pytest.raises(sb.SandboxUnavailable, match="didn't answer"):
+        box.ensure_image("docker") if call == "ensure_image" else box.image_exists("aura-deps:x")
+    assert seen == [sb.INSPECT_TIMEOUT]
