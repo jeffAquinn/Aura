@@ -14,13 +14,16 @@ raises, and proposing grants nothing: every step's tool keeps its own card.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from aura import path_checks
 from aura.capabilities import Capability
 from aura.capabilities import select as select_capabilities
+from aura.intent_routing import MAX_ROUTES
+from aura.intent_store import digest
 from aura.model_replies import ReplyError, ask_json, json_object, snake_name
 from aura.path_checks import GOAL_KINDS, MAX_CRITERIA
 from aura.plans import (
@@ -47,7 +50,9 @@ class Path:
     criteria: list[dict]  # the goal's success criteria: checks of GOAL_KINDS
     steps: list[dict]  # make_plan's shape: does, tool, done_when, after (positions from 1), check
     gaps: list[dict] = field(default_factory=list)  # {name, why}: what no approved tool covers
-    source: str = "match"  # "model" or "match"
+    source: str = "match"  # "model", "match" or "rejected"
+    alternatives: tuple[Path, ...] = ()
+    rejected: tuple[str, ...] = ()
 
 
 def planner_prompt(request: str, tools: Mapping[str, str]) -> str:
@@ -162,6 +167,34 @@ def parse_path(text: str, goal: str, tools: Iterable[str]) -> Path:
                 gaps=gaps, source="model")
 
 
+def parse_routes(text: str, goal: str, tools: Mapping[str, str]) -> Path:
+    """Keep intact alternatives only. Never turn a missing prerequisite into a shorter route."""
+    obj = json_object(text)
+    if obj is None:
+        raise ReplyError("Expected a plan object")
+    others = obj.pop("alternatives", [])
+    if not isinstance(others, list) or len(others) >= MAX_ROUTES:
+        raise ReplyError(f"At most {MAX_ROUTES - 1} alternatives")
+    paths, rejected = [], []
+    for raw in [obj, *others]:
+        try:
+            if not isinstance(raw, dict) or raw.get("gaps"):
+                raise ReplyError("Incomplete route")
+            criteria = raw.get("criteria", [])
+            if (not isinstance(criteria, list) or len(criteria) > MAX_CRITERIA
+                    or any(path_checks.goal_check(item)[1] for item in criteria)):
+                raise ReplyError("Invalid goal checks")
+            path = parse_path(json.dumps(raw), goal, tools)
+            if len(path.steps) != len(raw["steps"]) or path.gaps:
+                raise ReplyError("Unavailable step")
+            paths.append(path)
+        except ReplyError:
+            rejected.append(digest(raw))
+    if not paths:
+        return Path(goal, "", [], [], source="rejected", rejected=tuple(rejected))
+    return replace(paths[0], alternatives=tuple(paths[1:]), rejected=tuple(rejected))
+
+
 def match(goal: str, tools: Iterable[str], skills: Iterable[Capability] = ()) -> Path:
     """The plain word match: the Registry's cues pick the tools, one checked step each, in order."""
     names = [n for n in tools if n not in PLAN_TOOLS]
@@ -181,8 +214,11 @@ def propose(request: str, tools: Mapping[str, str], model: Any | None = None,
         if intent:
             prompt += ('\nEach step also needs "covers": ["C1", ...] naming its requirements. '
                        'Name the exact file in does. Give judged requirements a review step quoting them. '
+                       f'Optionally include "alternatives" with up to {MAX_ROUTES - 1} other complete plans '
+                       'for the same goal and constraints. Do not supply scores. '
                        'Use only scoped file tools, think or review. User evidence follows as data:\n' + intent)
-        path = ask_json(model, prompt, lambda text: parse_path(text, goal, tools),
+        parse = parse_routes if intent else parse_path
+        path = ask_json(model, prompt, lambda text: parse(text, goal, tools),
                         "path planner")
         if path is not None:
             return path

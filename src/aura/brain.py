@@ -1935,7 +1935,10 @@ class Aura:
             and self.primary
             and self.origin == "mac"
             and developer is None
-            and not self._plan_running()
+            and (not self._plan_running() or (
+                enforce and (clarification or has_explicit_plan_intent(text))
+                and self._failed_route()
+            ))
             and (clarification or needs_path_plan(text))
             and (enforce or any(tool.name not in PLAN_TOOLS for tool in selected))
         )
@@ -2060,17 +2063,20 @@ class Aura:
             # is one "Use <tool>" step for every tool a cue matched (once: 11 steps, delete_path among
             # them, on the card of a request to summarise notes); it is too thin to show, so the turn
             # runs as an ordinary one (T6 design, behaviour 5).
+            ticket = None
+            if brief and path.source in {"model", "rejected"}:
+                try:
+                    path, ticket = policy.prepare(
+                        path, ref, record, self.toolbox.registered,
+                        self.toolbox.plans.newest() if enforce else None,
+                    )
+                except Exception as error:  # noqa: BLE001 - invalid path or unavailable storage
+                    reason = str(error) if isinstance(error, PlanError) else "Could not bind the approved scope."
+                    if enforce:
+                        yield Text("Plan held. " + reason)
+                        return
+                    yield Status("Intent advisory: " + reason)
             if path.source == "model" and (len(path.steps) >= 2 or ((explicit or enforce) and path.steps)):
-                ticket = None
-                if brief:
-                    try:
-                        ticket = policy.prepare(path, ref, record, self.toolbox.registered)
-                    except Exception as error:  # noqa: BLE001 - invalid path or unavailable storage
-                        reason = str(error) if isinstance(error, PlanError) else "Could not bind the approved scope."
-                        if enforce:
-                            yield Text("Plan held. " + reason)
-                            return
-                        yield Status("Intent advisory: " + reason)
                 # The plan card remains the first approval floor. Each tool still passes through
                 # the existing Governor/HITL middleware when the approved plan runs.
                 self._selection.visible = self._selection.visible | {"make_plan"}
@@ -2175,6 +2181,10 @@ class Aura:
         finally:
             if not carded and self.task_override is not None and not self._plan_running():
                 self.end_task("the turn ended early")
+
+    def _failed_route(self) -> bool:
+        active = self.toolbox.plans.active()
+        return bool(active and (active[-1].intent or {}).get("routing") and active[-1].failed_step())
 
     def _plan_running(self) -> bool:
         return bool(self.toolbox.plans is not None and self.toolbox.plans.active())

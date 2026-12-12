@@ -2,9 +2,11 @@
 
 import json
 
-from aura import cfo, intent
-from aura.intent_store import IntentStore, digest
+from aura import cfo, intent, intent_routing
+from aura.intent_store import IntentStore, digest, file_identity
 from aura.plans import PlanError, make
+from aura.synthesis import Synthesis
+from aura.tools.vault import VaultError
 
 
 def shape(plan):
@@ -82,11 +84,7 @@ class IntentPolicy:
         target = self.vault.resolve(path)
         if target != self.vault.root / path:
             raise ValueError("A linked path falls outside the literal plan scope")
-        try:
-            stat = target.stat()
-        except FileNotFoundError:
-            return "absent"
-        return digest([stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns])
+        return file_identity(target)
 
     def stale(self, plan):
         changed = {
@@ -94,7 +92,54 @@ class IntentPolicy:
         }
         return cfo.affected(plan.intent, changed) if changed else set()
 
-    def prepare(self, path, ref, record, available):
+    def prepare(self, path, ref, record, available, previous=None):
+        """Select before issuing a ticket. Losers cannot be looked up as approved plans."""
+        candidates = {key: intent_routing.Route(key, blockers=("Invalid or unavailable steps.",))
+                      for key in path.rejected}
+        valid = {}
+        failed = None
+        if (previous and not previous.stopped and previous.intent
+                and previous.goal == path.goal and previous.failed_step()):
+            self.check_active(previous)
+            if any(step.denied for step in previous.steps.values()):
+                raise PlanError(["A step was denied. Revise the request before planning again."])
+            failed = previous.intent.get("routing", {}).get("winner")
+        options = (path, *path.alternatives) if path.source == "model" else ()
+        proposals = [(option, None) for option in options]
+        if self.mode == "enforce" and not failed:
+            library = Synthesis(self.records, self.vault)
+            slots = intent_routing.MAX_ROUTES - len(proposals) - len(candidates)
+            proposals.extend(library.recipes(record, slots))
+        for option, recipe in proposals:
+            key = digest([option.goal, option.steps, option.criteria, option.gaps])
+            if key in valid:
+                continue
+            try:
+                if key == failed:
+                    raise PlanError(["This route failed. Request a different plan."])
+                route, binding = self._assess(key, option, ref, record, available)
+            except PlanError as error:
+                candidates[key] = intent_routing.Route(key, blockers=tuple(error.reasons))
+            except (OSError, ValueError, VaultError):
+                candidates[key] = intent_routing.Route(key, blockers=("Vault prerequisite unavailable.",))
+            else:
+                if recipe:
+                    binding["recipe"] = recipe
+                candidates[key] = route
+                valid[key] = option, binding
+        routing = intent_routing.rank(list(candidates.values()))
+        self.records.audit.record("plan_intent_routing", reference=ref, routing=routing)
+        if not routing["winner"]:
+            raise PlanError(dict.fromkeys(reason for r in candidates.values() for reason in r.blockers))
+        chosen, binding = valid[routing["winner"]]
+        if self.mode != "enforce":
+            return chosen, None
+        binding["routing"] = routing
+        token = digest(binding)
+        self.state.set_meta("intent:" + token, json.dumps(binding))
+        return chosen, token
+
+    def _assess(self, key, path, ref, record, available):
         result = record["resolution"]
         plan = make(path.goal, path.steps, available, criteria=path.criteria, gaps=path.gaps)
         if " ".join(record["sources"]["target"].split()) != plan.goal:
@@ -103,8 +148,26 @@ class IntentPolicy:
         decision = cfo.evaluate(result, plan, coverage, available, cfo.paths(record["sources"]["target"]))
         if not decision["allowed"]:
             raise PlanError(decision["reasons"])
-        if self.mode != "enforce":
-            return None
+        inputs = {}
+        for step in plan.steps.values():
+            if step.tool not in cfo.FILE_TOOLS:
+                continue
+            name, = decision["files"][step.id]
+            if step.tool in {"read_file", "list_vault"}:
+                inputs[name] = self._snapshot(name)
+                target = self.vault.root / name
+            else:
+                target = self.vault.writable(name)
+                if target != self.vault.root / name or self.vault.fence_problem(name):
+                    raise PlanError([f"Vault policy blocks {step.id}."])
+            if not step.after and (
+                (step.tool == "read_file" and not target.is_file())
+                or (step.tool == "list_vault" and not target.is_dir())
+                or (step.tool == "delete_path" and not target.exists())
+                or (step.tool == "write_file" and target.is_dir())
+                or (step.tool == "create_folder" and target.is_file())
+            ):
+                raise PlanError([f"Missing prerequisite for {step.id}: {name}."])
         binding = {
             "mode": self.mode,
             "reference": ref,
@@ -113,17 +176,9 @@ class IntentPolicy:
             "coverage": coverage,
             "files": decision["files"],
             "dependencies": decision["dependencies"],
-            "inputs": {
-                name: self._snapshot(name)
-                for step in plan.steps.values()
-                if step.tool in {"read_file", "list_vault"}
-                for name in decision["files"][step.id]
-            },
+            "inputs": inputs,
         }
-        # Model arguments hold only a locator. The server keeps the reviewed mapping.
-        token = digest(binding)
-        self.state.set_meta("intent:" + token, json.dumps(binding))
-        return token
+        return intent_routing.assess(key, plan, coverage, result["Resolution_Matrix"]), binding
 
     def lookup(self, ticket):
         if not isinstance(ticket, str) or len(ticket) != 64:
@@ -141,6 +196,13 @@ class IntentPolicy:
         for key, requirement in info["requirements"].items():
             steps = ", ".join(s for s, ids in binding["coverage"].items() if key in ids)
             lines.append(f"{key} · {steps} — {requirement}")
+        if routing := binding.get("routing"):
+            if binding.get("recipe"):
+                lines.append("From a verified private read recipe. Review the proposed steps again.")
+            lines.append(f"Route {routing['winner'][:10]} — {routing['reason']}.")
+            for route in routing["candidates"]:
+                detail = ", ".join(route["blockers"]) or f"{route['calls']} planned tool calls"
+                lines.append(f"{route['id'][:10]} · {detail}")
         return {**binding, "summary": "\n".join(lines)}
 
     def bind(self, plan, ticket):
@@ -172,6 +234,8 @@ class IntentPolicy:
             result = self.records.current(binding["reference"])["resolution"]
             if result["status"] != "resolved" or digest(result["Resolution_Matrix"]) != binding["matrix"]:
                 raise ValueError()
+            if "recipe" in binding:
+                Synthesis(self.records, self.vault).reuse(binding["recipe"])
             if not any(s.name == "resolve_why" for s in self.manager.loaded()):
                 raise ValueError()
         except Exception as exc:

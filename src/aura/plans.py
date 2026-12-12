@@ -423,6 +423,8 @@ class Plan:
     def retry(self, step_id: str, ruling: Ruling) -> Step:
         """Try a failed step again, once, with a changed approach recorded as a ruling."""
         step = self._expect(step_id, FAILED)
+        if self.intent and "routing" in self.intent:
+            self._require_new_card()
         if step.denied:
             raise PlanError([f"step {step_id} was denied by the user: it isn't retried"])
         if step.attempts >= MAX_ATTEMPTS:
@@ -571,9 +573,20 @@ class PlanStore:
                 self.audit.record("plan_step", plan=plan.id, step=step.id, tool=step.tool, status=step.status,
                                   outcome=step.outcome)
         if plan.ended and not before.ended:
+            from aura.intent_store import digest
+            from aura.synthesis import Synthesis, recipe_evidence
+
+            recipe = recipe_evidence(plan) if plan.intent and self.intent_policy else None
             self.audit.record("plan_ended", plan=plan.id, complete=plan.complete, state=plan.state,
+                              **({"recipe": digest(recipe)} if recipe else {}),
                               criteria_passed=plan.criteria_passed, criteria=len(plan.criteria),
                               done=sum(s.status == DONE for s in plan.steps.values()), steps=len(plan.steps))
+            if recipe:
+                try:
+                    policy = self.intent_policy
+                    Synthesis(policy.records, policy.vault).completed_plan(policy, plan, recipe)
+                except Exception as error:  # noqa: BLE001 - optional indexing after completion
+                    log.warning("Could not save private read recipe (%s)", type(error).__name__)
         return plan
 
     def copy_path(self, plan: Plan) -> Path | None:

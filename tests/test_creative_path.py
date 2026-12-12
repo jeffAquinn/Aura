@@ -789,6 +789,7 @@ def _enforced(settings, monkeypatch, *script, covers=None):
 
     goal = "Plan: Read notes.md so that edits are traceable"
     aura, _ = make_aura(settings, *script, creative_process=True, intent_mode="enforce", guided_path=False)
+    (settings.vault_dir / "notes.md").write_text("input")
     manager = aura.toolbox.skills
     original = manager.loaded
 
@@ -951,3 +952,69 @@ def test_intent_advisory_failure_keeps_existing_planner(settings, monkeypatch):
     events = list(aura.stream("Plan: Read notes.md"))
     assert "unavailable" in events[0].text
     assert isinstance(events[-1], ApprovalNeeded) and "intent" not in events[-1].actions[0].plan
+
+
+def test_intent_routes_rank_before_card_and_reconsider_failure(settings, monkeypatch):
+    from aura.path_planner import parse_routes
+
+    aura, goal = _enforced(settings, monkeypatch, AIMessage("Waiting"))
+    step = {"does": "Read notes.md", "tool": "read_file", "done_when": "Read", "covers": ["C1"]}
+    strong = {**step, "check": {"kind": "contains", "path": "notes.md", "text": "approved"}}
+    raw = {"steps": [step], "alternatives": [
+        {"steps": [strong]},
+        {"steps": [{**step, "tool": "external"}, step]},
+        {"steps": [{**step, "does": "Read other.md"}]},
+    ]}
+    path = parse_routes(json.dumps(raw), goal, {"read_file": "read"})
+    monkeypatch.setattr("aura.brain.path_planner.propose", lambda *a, **kw: path)
+    card = list(aura.stream(goal))[-1].actions[0].plan["intent"]
+    assert "stronger checks" in card["summary"]
+    assert sum(bool(c["blockers"]) for c in card["routing"]["candidates"]) == 2
+    list(aura.resume([True]))
+    store = aura.toolbox.plans
+    plan = store.active()[-1]
+    assert plan.steps["s1"].check == strong["check"]
+    plan.start("s1")
+    plan.finish("s1", "failed", "missing text")
+    store.save(plan)
+    assert "Route failed" in aura._plan_steps.intent_problem("read_file", {"path": "notes.md"})
+    next_card = list(aura.stream(goal))[-1].actions[0].plan["intent"]
+    assert next_card["routing"]["winner"] != card["routing"]["winner"]
+    assert "This route failed" in next_card["summary"]
+    assert store.active()[-1].intent["ticket"] == plan.intent["ticket"]
+
+
+def test_intent_missing_first_input_holds_plan(settings, monkeypatch):
+    aura, goal = _enforced(settings, monkeypatch)
+    (settings.vault_dir / "notes.md").unlink()
+    assert "Missing prerequisite" in list(aura.stream(goal))[-1].text
+    assert not aura.toolbox.plans.active()
+
+
+def test_rejected_routes_are_audited_without_a_card(settings, monkeypatch):
+    from aura.path_planner import parse_routes
+
+    aura, goal = _enforced(settings, monkeypatch)
+    rejected = parse_routes('{"steps":[{"tool":"external"}]}', goal, {})
+    monkeypatch.setattr("aura.brain.path_planner.propose", lambda *a, **kw: rejected)
+    assert "unavailable steps" in list(aura.stream(goal))[-1].text
+    entries = [json.loads(line) for line in settings.audit_log.read_text().splitlines()]
+    event = next(e for e in entries if e["event"] == "plan_intent_routing")
+    assert event["routing"]["winner"] is None and event["routing"]["candidates"][0]["blockers"]
+    assert not aura.toolbox.plans.active()
+
+
+def test_denied_intent_step_cannot_be_routed_around(settings, monkeypatch):
+    aura, goal = _enforced(settings, monkeypatch, AIMessage("Waiting"))
+    list(aura.stream(goal))
+    list(aura.resume([True]))
+    store = aura.toolbox.plans
+    plan = store.active()[-1]
+    plan.start("s1")
+    plan.deny("s1", "Denied")
+    store.save(plan)
+    other = _path([{"does": "Read notes.md", "tool": "read_file", "done_when": "Read",
+                    "covers": ["C1"], "check": {"kind": "file_exists", "path": "notes.md"}}], goal)
+    monkeypatch.setattr("aura.brain.path_planner.propose", lambda *a, **kw: other)
+    assert "step was denied" in list(aura.stream(goal))[-1].text
+    assert not store.active()

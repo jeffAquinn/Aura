@@ -239,6 +239,8 @@ def progress(plan: Plan) -> str:
         lines.append(f"This plan stopped itself: {plan.escalated}. Don't continue it and don't make a new plan "
                      "yourself. Tell the user which step failed, what was tried and why the plan stopped; they "
                      "can ask for a new plan, change the request, or leave it.")
+    elif plan.intent and "routing" in plan.intent and plan.failed_step():
+        lines.append("Route failed. Pause here. Ask the user to request a new plan for fresh approval.")
     elif plan.complete:
         lines.append("Every step is done. Tell the user what the plan produced, citing each step's result.")
     elif plan.state == "goal_unmet":
@@ -610,6 +612,8 @@ class PlanSteps:
                 return None
             if not self.store.intent_policy:
                 return "The intent validator is unavailable."
+            if "routing" in plan.intent and plan.failed_step():
+                return "Route failed. Request a new plan to compare alternatives."
             if name in {"finish_step", REVIEW_TOOL}:
                 step = plan.step(args.get("step"))
             else:

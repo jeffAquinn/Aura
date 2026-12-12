@@ -1080,6 +1080,15 @@ class HolAgent:
                           files=len(files), override=bool(gate.override), by=by)
         self.log.record(session_id, created, "ship", reviewed=reviewed, commit=commit or "", intent=link,
                         why=gate.revision.why, override=gate.override)
+        if reviewed and link and by == USER and all(allowed):
+            try:
+                from aura.synthesis import Synthesis
+
+                Synthesis(self.intent.store, self.vault).reviewed_ship(
+                    self.intent, ledger, work, changes, commit or "", gate.revision.snapshot,
+                )
+            except Exception as error:  # noqa: BLE001 - private indexing cannot undo an applied Ship
+                log.warning("Private Synthesis skipped for reviewed Ship (%s)", type(error).__name__)
         return lines
 
     def _final_integrity_check(self, ledger: WorkflowLedger, gate: ShipGate, work: Path, stop: threading.Event,

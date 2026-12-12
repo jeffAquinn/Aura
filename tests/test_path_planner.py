@@ -175,3 +175,17 @@ def test_intent_prompt_and_coverage_survive_parsing():
     path = propose("Make notes", TOOLS, model, intent="C1: Record the tides")
     assert "C1: Record the tides" in model.prompts[0]
     assert all(s["covers"] == ["C1"] for s in path.steps)
+
+
+def test_intent_alternatives_keep_complete_routes_and_bound_the_reply():
+    bad = {**GOOD, "criteria": [{"kind": "invented"}]}
+    blocked = {**GOOD, "steps": [{**GOOD["steps"][0], "after": [42]}]}
+    model = Model({**bad, "alternatives": [GOOD, blocked]})
+    result = propose("Make notes", TOOLS, model, intent="C1: Record the tides")
+    assert result.source == "model" and len(result.rejected) == 2
+    assert not result.alternatives
+    assert "alternatives" in model.prompts[0]
+    assert propose("Make notes", TOOLS, Model(blocked), intent="C1").source == "rejected"
+    huge = {**GOOD, "alternatives": [GOOD] * 4}
+    assert propose("Make notes", TOOLS, Model(huge, huge), intent="C1").source == "match"
+    assert propose("Make notes", TOOLS, Model(huge)).source == "model"

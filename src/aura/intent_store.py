@@ -24,6 +24,19 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+def file_identity(path: Path) -> str:
+    """Match the approved Vault input without opening it during route selection."""
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return "absent"
+    return digest([stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns])
+
+
+class IntentRevised(ValueError):
+    """An intact, formerly current reference now has a newer revision."""
+
+
 class IntentStore:
     def __init__(self, data: Path, project: str, audit: AuditLog):
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", project):
@@ -91,6 +104,9 @@ class IntentStore:
         if ref["project"] != self.project:
             raise ValueError("Foreign intent")
         with self._locked(ref["trace"]) as (_, hashes, last):
-            if not last or ref["revision"] != len(hashes) or hashes[-1] != ref["digest"]:
+            number = ref["revision"]
+            if type(number) is int and 0 < number < len(hashes) and hashes[number - 1] == ref["digest"]:
+                raise IntentRevised("Intent has changed")
+            if not last or type(number) is not int or number != len(hashes) or hashes[-1] != ref["digest"]:
                 raise ValueError("Intent has changed")
             return last["record"]
