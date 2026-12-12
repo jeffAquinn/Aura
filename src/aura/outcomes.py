@@ -26,7 +26,7 @@ from aura.masking import PATTERNS_ONLY, Masker
 from aura.tools.vault import OUTCOME_LOG
 
 log = logging.getLogger(__name__)
-SYMBOLS = ("sandbox-miss", "microvm-run")
+SYMBOLS = ("sandbox-miss", "microvm-run", "skill-suggested")  # R11: a blueprint's suggested need
 MAX_TARGET = 120
 MAX_REASON = 200
 _UNPRINTABLE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|[\x00-\x1f\x7f]")
@@ -104,6 +104,19 @@ class OutcomeLog:
             log.warning("the outcome log's line was appended, but its audit row couldn't be written")
         return True
 
+    def recorded(self, symbol: str, target: str, reason_start: str) -> bool:
+        """Whether a line with this symbol and target, whose reason starts with `reason_start`, is in
+        the log already (R11: a retried confirm is counted once). Read-only; an unreadable log says no."""
+        target, start = _clean(target, MAX_TARGET, self.masker), _clean(reason_start, MAX_REASON, self.masker)
+        try:
+            if self.path.is_symlink() or not self.path.is_file():
+                return False
+            lines = self.path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return False
+        return any(len(fields := line.split(" | ")) == 4 and fields[1] == symbol and fields[2] == target
+                   and fields[3].startswith(start) for line in lines)
+
     def propose(self, proposal: Proposal, validate: Callable[[Proposal], bool] | None = None) -> bool:
         """An agent's request for an entry. It is written only when the server's `validate` says the
         event happened; with no validator, or one that fails, nothing is written. `proposal.actor`
@@ -128,9 +141,13 @@ def counts(vault_root: Path) -> dict[tuple[str, str], int]:
     """How often each (symbol, target) was recorded. Lines that aren't records are skipped."""
     path = vault_root / OUTCOME_LOG
     found: Counter[tuple[str, str]] = Counter()
-    if path.is_symlink() or not path.is_file():
+    try:  # a log that can't be read counts nothing (R11 reads it for every blueprint proposal)
+        if path.is_symlink() or not path.is_file():
+            return {}
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
         return {}
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in text.splitlines():
         fields = line.split(" | ")
         if len(fields) == 4 and _is_date(fields[0]) and fields[1] in SYMBOLS and fields[2].strip():
             found[(fields[1], fields[2])] += 1

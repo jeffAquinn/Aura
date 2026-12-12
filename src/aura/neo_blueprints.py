@@ -1,7 +1,8 @@
 """HOL Choice 1 · Goal and Blueprint (Aura/docs/specs/hol-blueprint-design.md, approved by Aura 2026-12-03).
 
 The user describes a goal; Aura proposes a blueprint: one of seven kinds of work, a few tasks, and the
-approved team skills that fit, plus gaps (skills the goal needs that aren't approved). The user edits
+approved team skills that fit, plus gaps (known skills the goal needs that aren't approved and enabled)
+and suggested needs (R11: names no skill has, kept as information for Neo and Trinity). The user edits
 and confirms it, and only the confirmed skills are installed for Neo and his crew. The blueprint is
 the authoritative record of the session's scope (Aura's ruling 2); the container, no network and the
 user's approvals stay the hard limits.
@@ -17,6 +18,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
+import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -25,6 +28,7 @@ from typing import Any
 from aura.developer.web_mcp import TOOLS as WEB_TOOLS
 from aura.model_replies import ask_json, snake_name
 from aura.neo_agents import TEAM_SKILLS, WORKFLOW_STAGES
+from aura.outcomes import OutcomeLog
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +37,14 @@ MAX_TASKS = 6
 MAX_TASK = 200
 MAX_GAP_NAME = 40
 MAX_WHY = 200
+MAX_NEEDS = 6
+NEED_SYMBOL = "skill-suggested"  # Neo_Logs/outcomes.log: one line per need per confirmed blueprint
+BLUEPRINT_ID = re.compile(r"[0-9a-f]{1,32}")
+# A suggested need's hint: an approved skill sharing at least this many content words with the need.
+HINT_WORDS = 2
+_COUNTING = threading.Lock()
+HINT_STOP = frozenset({"skill", "skills", "named", "name", "that", "this", "with", "from", "into", "what",
+                       "when", "each", "work", "user", "users", "have", "need", "needs", "make", "some", "their"})
 OPTIONAL = ("handoff", "retro")  # offered with every kind, never ticked by the plain match
 CODE_TYPES = frozenset({".py", ".js", ".ts", ".tsx", ".jsx", ".swift", ".go", ".rs", ".java", ".kt", ".c",
                         ".cc", ".cpp", ".h", ".hpp", ".rb", ".php", ".cs", ".m", ".scala"})
@@ -120,6 +132,10 @@ class Blueprint:
     source: str = ""  # the staged source's description the proposal saw ("" when none)
     proposed_by: str = "user"  # "model", "match", or "user" once confirmed
     unmatched: bool = False  # the plain match found none of any kind's words: the kind is a placeholder
+    # R11 (skills-audit-plan.md, Amendment 1): names no skill has, each {"name", "why", "match", "count"}.
+    # Information for Neo and Trinity; a need grants nothing and is never an Inbox entry.
+    needs: list[dict[str, Any]] = field(default_factory=list)
+    id: str = ""  # the proposal's id, sent back on confirm, so a retried confirm is counted once
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -241,8 +257,32 @@ def _clean_name(name: Any) -> str:
     return snake_name(name, MAX_GAP_NAME)
 
 
-def parse_proposal(text: str, goal: str, skills: dict[str, str], source: str = "") -> Blueprint | None:
-    """Check a model's reply; None when it doesn't hold up (the caller falls back to the match)."""
+def _content(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]+", text.lower()) if len(w) > 3 and w not in HINT_STOP}
+
+
+def _hint(name: str, why: str, skills: dict[str, str]) -> str:
+    """The approved skill closest to a need, or "" (no match is allowed): the one sharing the most
+    content words with the need's name and reason, at least HINT_WORDS of them. Ties go to the first name."""
+    need = _content(name.replace("_", " ") + " " + why)
+    best, score = "", HINT_WORDS - 1
+    for skill, purpose in sorted(skills.items()):
+        words = _content(skill.replace("_", " ") + " " + purpose)
+        shared = sum(any(_alike(w, k) or _alike(k, w) for k in words) for w in need)
+        if shared > score:
+            best, score = skill, shared
+    return best
+
+
+def _is_tool(name: str) -> bool:
+    return bool(TOOL_GAP_WORDS & set(name.split("_")) or any(tool in name for tool in TOOL_GAP_NAMES))
+
+
+def parse_proposal(text: str, goal: str, skills: dict[str, str], source: str = "",
+                   known: set[str] | frozenset[str] = frozenset()) -> Blueprint | None:
+    """Check a model's reply; None when it doesn't hold up (the caller falls back to the match).
+    A name that is a team skill, an installed skill or an Inbox draft (`known`) and isn't approved and
+    enabled is a gap; any other name is a suggested need (R11)."""
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
         return None
@@ -257,28 +297,44 @@ def parse_proposal(text: str, goal: str, skills: dict[str, str], source: str = "
         return None
     tasks = [" ".join(str(t).split())[:MAX_TASK] for t in reply.get("tasks") or [] if str(t).strip()][:MAX_TASKS]
     ticked: list[str] = []
-    gaps: list[dict[str, str]] = []
+    named: list[dict[str, str]] = []
     for raw in reply.get("skills") or []:
         name = _clean_name(raw)
         if name in skills and name not in ticked:
             ticked.append(name)
-        elif name and all(g["name"] != name for g in gaps):
-            gaps.append({"name": name, "why": "proposed, but not an approved and enabled team skill"})
+        elif name and all(g["name"] != name for g in named):
+            named.append({"name": name, "why": ""})
     for gap in reply.get("gaps") or []:
         if not isinstance(gap, dict):
             continue
         name = _clean_name(gap.get("name", ""))
-        if name and name not in skills and all(g["name"] != name for g in gaps):
-            gaps.append({"name": name, "why": " ".join(str(gap.get("why", "")).split())[:MAX_WHY]})
-    gaps = [g for g in gaps if not (TOOL_GAP_WORDS & set(g["name"].split("_")) or
-                                    any(name in g["name"] for name in TOOL_GAP_NAMES))]
+        if name and name not in skills and all(g["name"] != name for g in named):
+            named.append({"name": name, "why": " ".join(str(gap.get("why", "")).split())[:MAX_WHY]})
+    gaps: list[dict[str, str]] = []
+    needs: list[dict[str, Any]] = []
+    for each in named:
+        if _is_tool(each["name"]):
+            continue
+        if each["name"] in TEAM_SKILLS or each["name"] in known:
+            gaps.append({"name": each["name"],
+                         "why": each["why"] or "proposed, but not an approved and enabled team skill"})
+        elif len(needs) < MAX_NEEDS:
+            needs.append(_need(each["name"], each["why"], skills))
     for name in kind.skills:  # the kind's suggested skills are ticked too: the user unticks, nothing is granted yet
         if name in skills:
             if name not in ticked:
                 ticked.append(name)
         elif all(g["name"] != name for g in gaps):
             gaps.append(_gap(kind, name))
-    return Blueprint(kind.name, goal, tasks or list(kind.tasks), ticked, gaps, source, "model")
+    return Blueprint(kind.name, goal, tasks or list(kind.tasks), ticked, gaps, source, "model", needs=needs)
+
+
+def _need(name: str, why: str, skills: dict[str, str], match: str | None = None) -> dict[str, Any]:
+    """One suggested need. A hint is computed here, or (at confirm) kept only when it names an approved skill."""
+    if match is None:
+        match = _hint(name, why, skills)
+    return {"name": name, "why": why or "named as a skill, but no such skill exists",
+            "match": match if match in skills else "", "count": 0}
 
 
 def _goal(goal: str) -> str:
@@ -288,22 +344,27 @@ def _goal(goal: str) -> str:
     return goal
 
 
-def propose(goal: str, skills: dict[str, str], source: str = "", model: Any | None = None) -> Blueprint:
+def propose(goal: str, skills: dict[str, str], source: str = "", model: Any | None = None,
+            known: set[str] | frozenset[str] = frozenset()) -> Blueprint:
     """Aura's proposal: the model when there is one and its reply holds up, otherwise the plain match.
     A goal longer than MAX_GOAL is shortened to it (the app counts characters differently)."""
     goal = _goal(goal.strip()[:MAX_GOAL])
     proposed = None
     if model is not None:
         proposed = ask_json(model, proposal_prompt(goal, skills, source),
-                            lambda content: parse_proposal(content, goal, skills, source), "blueprint proposal")
+                            lambda content: parse_proposal(content, goal, skills, source, known),
+                            "blueprint proposal")
     proposal = proposed or match(goal, skills, source)
+    proposal.id = uuid.uuid4().hex[:12]
     if "resolve_why" in skills and "resolve_why" not in proposal.skills:
         proposal.skills.append("resolve_why")  # a suggestion only, never restored after confirmation
     return proposal
 
 
-def check_confirmed(blueprint: Blueprint, skills: dict[str, str]) -> Blueprint:
-    """The blueprint the user confirmed, checked when the session starts."""
+def check_confirmed(blueprint: Blueprint, skills: dict[str, str],
+                    known: set[str] | frozenset[str] = frozenset()) -> Blueprint:
+    """The blueprint the user confirmed, checked when the session starts. Its suggested needs are
+    checked again: a known or tool name is dropped, and a hint must name an approved skill."""
     if blueprint.kind not in KIND_BY_NAME:
         raise BlueprintError(f"'{blueprint.kind}' isn't a blueprint kind.")
     goal = _goal(blueprint.goal)
@@ -314,7 +375,37 @@ def check_confirmed(blueprint: Blueprint, skills: dict[str, str]) -> Blueprint:
             raise BlueprintError(f"The skill '{name[:MAX_GAP_NAME]}' isn't approved and enabled in the Workshop.")
         if name not in chosen:
             chosen.append(name)
-    return Blueprint(blueprint.kind, goal, tasks, chosen, [], blueprint.source[:600], "user")
+    needs: list[dict[str, Any]] = []
+    for need in blueprint.needs:
+        name = _clean_name(need.get("name", "")) if isinstance(need, dict) else ""
+        if (not name or name in skills or name in TEAM_SKILLS or name in known or _is_tool(name)
+                or any(n["name"] == name for n in needs) or len(needs) >= MAX_NEEDS):
+            continue
+        why = " ".join(str(need.get("why", "")).split())[:MAX_WHY]
+        needs.append(_need(name, why, skills, _clean_name(need.get("match", ""))))
+    ident = blueprint.id if BLUEPRINT_ID.fullmatch(blueprint.id or "") else ""
+    return Blueprint(blueprint.kind, goal, tasks, chosen, [], blueprint.source[:600], "user", needs=needs, id=ident)
+
+
+def with_counts(blueprint: Blueprint, counted: dict[tuple[str, str], int]) -> Blueprint:
+    """Each need's exact-name count from the outcome log (R11; grouping similar names is a later decision)."""
+    for need in blueprint.needs:
+        need["count"] = counted.get((NEED_SYMBOL, need["name"]), 0)
+    return blueprint
+
+
+def record_needs(outcomes: OutcomeLog, blueprint: Blueprint) -> int:
+    """One outcome-log line per suggested need of a confirmed blueprint, once: a retried confirm of the
+    same blueprint (the same proposal id) adds nothing. A confirm without an id can't be told from another
+    session with the same goal, so it is always counted under a fresh key. Returns lines added."""
+    key = blueprint.id or uuid.uuid4().hex[:12]
+    marker = f"blueprint {key}:"
+    added = 0
+    with _COUNTING:  # two confirms of one blueprint at once still count once
+        for need in blueprint.needs:
+            if not outcomes.recorded(NEED_SYMBOL, need["name"], marker):
+                added += outcomes.record(NEED_SYMBOL, need["name"], f"{marker} {need['why']}")
+    return added
 
 
 def header(blueprint: Blueprint) -> str:
@@ -325,7 +416,25 @@ def header(blueprint: Blueprint) -> str:
     return (f"Blueprint: {blueprint.kind}. Goal: {blueprint.goal}\nTasks: {tasks}\n"
             f"Your skills this session (in /work/.claude/skills): {skills}. They are the user's confirmed "
             "scope. Ask the user to add a skill rather than working around a missing one; only the user can "
-            "add one." + (f"\n{note}" if note else ""))
+            "add one." + _needs_line(blueprint) + (f"\n{note}" if note else ""))
+
+
+def _needs_line(blueprint: Blueprint) -> str:
+    """R11: the needs Aura's proposal named that no skill covers, for Neo and Trinity. Data; grants nothing."""
+    if not blueprint.needs:
+        return ""
+    rows = []
+    for need in blueprint.needs:
+        if not need.get("match"):
+            closest = "no close skill"
+        elif need["match"] in blueprint.skills:
+            closest = f"closest skill: {need['match']}, in this session"
+        else:
+            closest = f"closest skill: {need['match']}, approved but not in this session (the user can Add to session)"
+        rows.append(f"{need['name']} ({need['why']}; {closest})")
+    return ("\nNeeds Aura's proposal named that no skill covers (suggested, data; they grant nothing): "
+            + "; ".join(rows) + ". Use your own method or the closest skill, and say in your handoff whether "
+            "a skill would have helped.")
 
 
 def active_skill(stage: str, skills: list[str]) -> str | None:

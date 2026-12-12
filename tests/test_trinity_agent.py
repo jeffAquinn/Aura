@@ -386,3 +386,16 @@ def test_intent_prompt_contains_only_the_masked_summary(settings):
     list(trinity.turn(trinity.plan_request(), "codex", threading.Event(), automatic=True))
     assert "edits are traceable" in seen[0] and "C1" in seen[0]
     assert all(token not in seen[0] for token in [s.intent_ref["trace"], s.intent_ref["digest"], "Nested_Whys"])
+
+
+def test_r11_trinitys_prompt_carries_the_blueprints_suggested_needs(settings):
+    from aura.neo_blueprints import Blueprint
+
+    developer, hol_agent, audit = live_neo(settings)
+    trinity = TrinityAgent(developer, hol_agent, audit)
+    session = hol_agent.sessions["terminal"]
+    session.blueprint = Blueprint("Build", "Build wc.py", ["Write the test"], ["implement_spec"],
+                                  needs=[{"name": "plan_writing", "why": "Write the plan", "match": "to_tickets"}])
+    prompt = trinity._prompt(session, "What next?", "The user's new message")
+    assert "plan_writing" in prompt and "Write the plan" in prompt and "to_tickets" in prompt
+    hol_agent.stop("terminal")

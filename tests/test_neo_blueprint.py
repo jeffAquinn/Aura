@@ -118,7 +118,8 @@ def test_a_model_reply_is_checked_against_the_kinds_and_the_approved_skills():
     assert blueprint is not None and blueprint.proposed_by == "model"
     # An unknown skill is never ticked; the model's picks come first, then the kind's suggested ones.
     assert blueprint.skills == ["implement_spec", "to_tickets", "acceptance_check"]
-    assert {g["name"] for g in blueprint.gaps} >= {"graph_analysis", "rm_rf_everything"}
+    # R11: names no skill has are suggested needs, not gaps
+    assert {n["name"] for n in blueprint.needs} >= {"graph_analysis", "rm_rf_everything"}
     assert parse_proposal(json.dumps({"kind": "Party", "tasks": [], "skills": []}), "x", AVAILABLE) is None
     assert parse_proposal("not json", "x", AVAILABLE) is None
     fenced = "Here it is:\n```json\n" + reply + "\n```"
@@ -203,8 +204,8 @@ def test_the_model_proposal_ticks_the_kinds_skills_as_well_as_its_own():
     assert blueprint is not None and blueprint.skills[0] == "domain_modeling"
     assert set(blueprint.skills) == {"domain_modeling", "synthesize", "pdf_text", "vault_integrity"}
     # Reading the web is Neo's Web Reader, a tool: never a missing skill.
-    assert {g["name"] for g in blueprint.gaps} == {"graph_layout", "webhook_testing", "transcript_scrapbook",
-                                                   "crawler_policy_review"}
+    assert {n["name"] for n in blueprint.needs} == {"graph_layout", "webhook_testing", "transcript_scrapbook",
+                                                    "crawler_policy_review"}  # R11: needs, not gaps
 
 
 def test_the_prompt_names_neos_tools_and_asks_for_every_helpful_skill():
@@ -454,3 +455,146 @@ def test_a_skill_disabled_mid_session_is_no_longer_installed(settings, monkeypat
     monkeypatch.setattr(nb, "available", lambda manager: {"implement_spec": "x"})
     assert agent._install_skills(agent.sessions["t"]) == ["implement-spec"]
     agent.stop("t")
+
+
+# ── R11 (skills-audit-plan.md, Amendment 1): an unknown skill name is a suggested need, never a gap ──
+
+R11_REPLY = json.dumps({
+    "kind": "Research & Design", "tasks": ["Read the audit", "Write the plan"],
+    "skills": ["to_tickets", "release_notes", "architect_review_verification"],
+    "gaps": [{"name": "plan_writing", "why": "Write a plan that breaks the work into tickets"},
+             {"name": "web_scraping_logic", "why": "Read the pages"}]})
+
+
+def test_r11_unknown_names_are_suggested_needs_and_known_names_stay_gaps():
+    proposal = parse_proposal(R11_REPLY, "Write the plan", AVAILABLE, known={"drafted_in_inbox"})
+
+    assert "to_tickets" in proposal.skills
+    gaps = [g["name"] for g in proposal.gaps]
+    assert "release_notes" in gaps  # a team skill that isn't approved and enabled stays a gap
+    needs = {n["name"]: n for n in proposal.needs}
+    assert set(needs) == {"plan_writing", "architect_review_verification"}  # web reading is a tool, dropped
+    assert not {"plan_writing", "architect_review_verification"} & set(gaps)
+    assert needs["plan_writing"]["why"] == "Write a plan that breaks the work into tickets"
+    assert needs["plan_writing"]["match"] == "to_tickets"  # the optional hint, from shared words
+    assert needs["architect_review_verification"]["match"] == ""  # no close skill is allowed
+    inbox = parse_proposal(json.dumps({"kind": "Build", "skills": ["drafted_in_inbox"]}), "Build", AVAILABLE,
+                           known={"drafted_in_inbox"})
+    assert "drafted_in_inbox" in [g["name"] for g in inbox.gaps] and inbox.needs == []  # an Inbox draft is known
+
+
+def test_r11_confirm_keeps_needs_and_neo_reads_them_with_the_hints_availability():
+    proposal = parse_proposal(R11_REPLY, "Write the plan", AVAILABLE)
+    without = check_confirmed(Blueprint(proposal.kind, proposal.goal, proposal.tasks, ["wayfinder"],
+                                        needs=proposal.needs, id="ab12cd34ef56"), AVAILABLE)
+    assert [n["name"] for n in without.needs] == [n["name"] for n in proposal.needs] and without.id == "ab12cd34ef56"
+    text = header(without)
+    assert "plan_writing" in text and "Write a plan that breaks the work into tickets" in text
+    assert "to_tickets, approved but not in this session" in text and "Add to session" in text
+    with_it = check_confirmed(Blueprint(proposal.kind, proposal.goal, proposal.tasks, ["to_tickets"],
+                                        needs=proposal.needs), AVAILABLE)
+    assert "to_tickets, in this session" in header(with_it)
+    forged = check_confirmed(Blueprint("Build", "Build", ["x"], [], needs=[
+        {"name": "to_tickets", "why": "a known skill is not a need"},
+        {"name": "new_thing", "why": "ok", "match": "not_a_skill"}]), AVAILABLE)
+    assert [(n["name"], n["match"]) for n in forged.needs] == [("new_thing", "")]  # checked again at confirm
+    assert "suggest" not in header(Blueprint("Build", "Build", ["x"], [])).lower()  # no needs, no line
+
+
+def test_r11_a_confirmed_blueprint_counts_each_need_once_and_writes_no_skill(settings, monkeypatch):
+    import hashlib
+
+    from aura.hol import BUILTIN_NAME
+    from aura.outcomes import counts
+
+    def tree(folder):
+        return sorted((str(p.relative_to(folder)), hashlib.sha256(p.read_bytes()).hexdigest())
+                      for p in folder.rglob("*") if p.is_file()) if folder.exists() else []
+
+    client, auth = _client(settings, monkeypatch)
+    snapshot = client.get("/v1/hol", headers=auth).json()["snapshot"]
+    plain = {"kind": "Fix", "goal": "Fix it", "tasks": ["Fix"], "skills": ["diagnosing_bugs"]}
+    started = client.post(f"/v1/hol/{BUILTIN_NAME}/start",  # a start with no needs, for what a start writes anyway
+                          json={"snapshot": snapshot, "engine": "claude", "blueprint": plain}, headers=auth)
+    client.post(f"/v1/hol/terminals/{started.json()['terminal']['id']}/stop", json={}, headers=auth)
+    before = (tree(settings.skills_dir), tree(settings.skills_inbox))
+    assert counts(settings.vault_dir) == {}
+    snapshot = client.get("/v1/hol", headers=auth).json()["snapshot"]
+    blueprint = {"kind": "Fix", "goal": "Fix it", "tasks": ["Fix"], "skills": ["diagnosing_bugs"], "id": "0a1b2c3d4e5f",
+                 "needs": [{"name": "plan_writing", "why": "Write the plan", "match": "to_tickets"}]}
+    for _ in range(2):  # the user's confirm, then a retry of the same blueprint
+        started = client.post(f"/v1/hol/{BUILTIN_NAME}/start",
+                              json={"snapshot": snapshot, "engine": "claude", "blueprint": blueprint}, headers=auth)
+        assert started.status_code == 200, started.text
+        assert started.json()["neo"]["blueprint"]["needs"][0]["name"] == "plan_writing"
+        client.post(f"/v1/hol/terminals/{started.json()['terminal']['id']}/stop", json={}, headers=auth)
+        snapshot = client.get("/v1/hol", headers=auth).json()["snapshot"]
+    assert counts(settings.vault_dir) == {("skill-suggested", "plan_writing"): 1}
+    other = dict(blueprint, id="ffffffffffff")
+    client.post(f"/v1/hol/{BUILTIN_NAME}/start",
+                json={"snapshot": snapshot, "engine": "claude", "blueprint": other}, headers=auth)
+    assert counts(settings.vault_dir) == {("skill-suggested", "plan_writing"): 2}  # another blueprint counts again
+    assert (tree(settings.skills_dir), tree(settings.skills_inbox)) == before  # no Inbox entry, no registry write
+
+
+def test_r11_the_proposal_carries_each_needs_exact_name_count(settings, monkeypatch):
+    import aura.neo_blueprints as nb
+
+    (settings.vault_dir / "Neo_Logs").mkdir(parents=True, exist_ok=True)
+    (settings.vault_dir / "Neo_Logs" / "outcomes.log").write_text(
+        "2026-12-11 | skill-suggested | plan_writing | blueprint aa: x\n"
+        "2026-12-11 | skill-suggested | plan_writing | blueprint bb: x\n")
+    monkeypatch.setattr(nb, "match", lambda goal, skills, source="": parse_proposal(R11_REPLY, goal, skills, source))
+    client, auth = _client(settings, monkeypatch)
+    body = client.post("/v1/hol/blueprint", json={"goal": "Write the plan"}, headers=auth).json()
+    counted = {n["name"]: n["count"] for n in body["needs"]}
+    assert counted == {"plan_writing": 2, "architect_review_verification": 0}
+    assert len(body["id"]) == 12 and all(c in "0123456789abcdef" for c in body["id"])
+
+
+def test_r11_review_a_confirm_without_an_id_is_always_counted(tmp_path):
+    from aura.audit import AuditLog
+    from aura.neo_blueprints import record_needs
+    from aura.outcomes import OutcomeLog, counts
+
+    outcomes = OutcomeLog(tmp_path, AuditLog(tmp_path / "audit.jsonl"))
+    need = [{"name": "flaky_test_triage", "why": "Triage flaky tests", "match": ""}]
+    monday = check_confirmed(Blueprint("Fix", "Fix the tests", ["x"], [], needs=need), AVAILABLE)
+    friday = check_confirmed(Blueprint("Fix", "Fix the tests", ["x"], [], needs=need), AVAILABLE)
+    assert record_needs(outcomes, monday) == 1 and record_needs(outcomes, friday) == 1  # two sessions, two counts
+    assert counts(tmp_path) == {("skill-suggested", "flaky_test_triage"): 2}
+
+
+def test_r11_review_a_log_that_cant_be_read_counts_nothing_and_the_proposal_still_comes(settings, monkeypatch):
+    from pathlib import Path
+
+    def unreadable(self, *args, **kwargs):
+        raise PermissionError("no")
+
+    (settings.vault_dir / "Neo_Logs").mkdir(parents=True, exist_ok=True)
+    (settings.vault_dir / "Neo_Logs" / "outcomes.log").write_text("2026-12-11 | skill-suggested | x | y\n")
+    client, auth = _client(settings, monkeypatch)
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    proposed = client.post("/v1/hol/blueprint", json={"goal": "The login test fails; fix the bug"}, headers=auth)
+    assert proposed.status_code == 200, proposed.text
+
+
+def test_r11_review_a_registry_that_cant_be_read_still_leaves_the_inbox_names_known(settings, monkeypatch):
+    import aura.neo_blueprints as nb
+
+    seen = {}
+
+    def propose(goal, skills, source="", model=None, known=frozenset()):
+        seen["known"] = set(known)
+        return Blueprint("Build", goal, ["x"], [])
+
+    (settings.skills_inbox / "drafted_in_inbox").mkdir(parents=True)
+    client, auth = _client(settings, monkeypatch)
+    monkeypatch.setattr(nb, "propose", propose)
+    from aura.skills import SkillManager
+
+    def broken(self):
+        raise RuntimeError("bad manifest")
+    monkeypatch.setattr(SkillManager, "scan", broken)
+    assert client.post("/v1/hol/blueprint", json={"goal": "Build it"}, headers=auth).status_code == 200
+    assert "drafted_in_inbox" in seen["known"]

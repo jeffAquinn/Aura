@@ -82,6 +82,7 @@ from aura.developer.workflow import DeveloperError
 from aura.governor.workshop import WorkshopError
 from aura.hol import HolError, HolManager
 from aura import neo_blueprints
+from aura.outcomes import counts as outcome_counts
 from aura.hol_agent import HolAgent, HolAgentError, ShipRefused
 from aura.hol_terminal import HolTerminal, HolTerminalError
 from aura.connections import ConnectionsError
@@ -1203,6 +1204,13 @@ class BuildIn(BaseModel):
 SKILL_NAME = r"^[a-z][a-z0-9_]{1,39}$"
 
 
+class HolNeedIn(BaseModel):
+    """A blueprint's suggested need (R11): a name no skill has, its reason, and an optional hint."""
+    name: str = Field(min_length=1, max_length=neo_blueprints.MAX_GAP_NAME)
+    why: str = Field(default="", max_length=neo_blueprints.MAX_WHY)
+    match: str = Field(default="", max_length=neo_blueprints.MAX_GAP_NAME)
+
+
 class HolBlueprintIn(BaseModel):
     """Choice 1's blueprint as the user confirmed it (neo_blueprints.py); checked again at start."""
     kind: str = Field(min_length=1, max_length=40)
@@ -1210,6 +1218,8 @@ class HolBlueprintIn(BaseModel):
     tasks: list[str] = Field(default_factory=list, max_length=neo_blueprints.MAX_TASKS)
     skills: list[str] = Field(default_factory=list, max_length=len(neo_blueprints.TEAM_SKILLS))
     source: str = Field(default="", max_length=600)
+    needs: list[HolNeedIn] = Field(default_factory=list, max_length=neo_blueprints.MAX_NEEDS)
+    id: str = Field(default="", max_length=32, pattern=r"^[0-9a-f]*$")  # the proposal's id (a retry counts once)
 
 
 class HolGoalIn(BaseModel):
@@ -2739,6 +2749,18 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return JSONResponse({"status": "loaded"}, status_code=202)  # reopening the window: nothing to do
         return start_prepare(choice, select=False)  # never switches the user's own pick (code review)
 
+    def known_skills() -> set[str]:
+        """R11: the skill names Aura has in any state (installed, disabled, or a draft in the Skills
+        Inbox). A blueprint name among them is a gap; any other is a suggested need."""
+        names: set[str] = set()
+        for where, read in (("registry", lambda: [skill.name for skill in skills.scan()] if skills else []),
+                            ("Skills Inbox", lambda: [item["name"] for item in workshop.inbox()] if workshop else [])):
+            try:  # each source on its own: a registry that can't be read still leaves the Inbox's names
+                names.update(read())
+            except Exception:  # noqa: BLE001 — what can't be read adds no known names; TEAM_SKILLS stay known
+                log.warning("the %s couldn't be read for a blueprint's known skill names", where)
+        return names
+
     @app.get("/v1/hol/skills")
     def hol_skills() -> Response:
         """The approved and enabled team skills a blueprint may name, with their purposes (Choice 1)."""
@@ -2752,14 +2774,16 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             source = ""
             if body.staged_path:
                 source = neo_blueprints.describe_source(hol_agent._resolve_staged_source(body.staged_path))
-            proposal = neo_blueprints.propose(body.goal, neo_blueprints.available(skills), source, proposal_model())
+            proposal = neo_blueprints.propose(body.goal, neo_blueprints.available(skills), source, proposal_model(),
+                                              known_skills())
+            neo_blueprints.with_counts(proposal, outcome_counts(hol_agent.outcomes.root))
         except neo_blueprints.BlueprintError as e:
             return _error(422, str(e))
         except HolAgentError as e:
             return _error(409, str(e))
         aura.toolbox.audit.record("hol_blueprint_proposed", kind=proposal.kind, by=proposal.proposed_by,
                                   skills=proposal.skills, gaps=[g["name"] for g in proposal.gaps],
-                                  source=bool(source))
+                                  needs=[n["name"] for n in proposal.needs], source=bool(source))
         return JSONResponse(proposal.to_dict())
 
     @app.post("/v1/hol/{name}/start")
@@ -2771,10 +2795,14 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             try:  # refused before anything starts, naming the skill that isn't approved
                 blueprint = neo_blueprints.check_confirmed(
                     neo_blueprints.Blueprint(body.blueprint.kind, body.blueprint.goal, list(body.blueprint.tasks),
-                                             list(body.blueprint.skills), source=body.blueprint.source),
-                    neo_blueprints.available(skills))
+                                             list(body.blueprint.skills), source=body.blueprint.source,
+                                             needs=[need.model_dump() for need in body.blueprint.needs],
+                                             id=body.blueprint.id),
+                    neo_blueprints.available(skills), known_skills())
             except neo_blueprints.BlueprintError as e:
                 return _error(422, str(e))
+            # R11: the confirm is counted here, once per blueprint (a retry after a failed start adds nothing)
+            neo_blueprints.record_needs(hol_agent.outcomes, blueprint)
         adviser = None
         if body.adviser is not None and body.engine is not None:
             try:  # refused here, before anything starts, rather than at the first consult
