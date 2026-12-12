@@ -356,9 +356,9 @@ struct DiskCacheMenu: View {
     var body: some View {
         let caches = store.diskCaches
         Menu {
-            Text("Model disk caches: \(DiskCaches.size(caches.total))")
+            Text("Disk caches: \(DiskCaches.size(caches.total)) can be cleared")
             ForEach(caches.caches) { cache in
-                Button("Clear \(cache.label) (\(DiskCaches.size(cache.bytes)))") {
+                Button(cache.menuLabel) {
                     Task { await store.clearDiskCaches([cache.id]) }
                 }
                 .disabled(cache.bytes == 0)
@@ -373,6 +373,9 @@ struct DiskCacheMenu: View {
             }
             Divider()
             Text("Your models are never removed.")
+            if caches.caches.contains(where: { $0.id == "docker" }) {
+                Text("Docker's build cache is shared by every project; its images stay.")
+            }
             if let limit = caches.caches.first(where: { $0.id == "omlx" })?.limit {
                 Text("oMLX keeps its cache under \(limit).")
             }
@@ -385,11 +388,11 @@ struct DiskCacheMenu: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Model disk cache: \(DiskCaches.size(caches.total))")
+        .help("Disk caches: \(DiskCaches.size(caches.total)) can be cleared")
         .onHover { inside in if inside { Task { await store.refreshDiskCaches() } } }
         .task { await store.refreshDiskCaches() }
         .disabled(store.transport == nil || store.isClearingCaches)
-        .accessibilityLabel("Model disk caches, \(DiskCaches.size(caches.total))")
+        .accessibilityLabel("Disk caches, \(DiskCaches.size(caches.total)) can be cleared")
     }
 }
 

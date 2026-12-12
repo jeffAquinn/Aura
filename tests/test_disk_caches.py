@@ -4,6 +4,7 @@ removes cached files only, never a model, and only the user can do it."""
 
 import os
 
+import pytest
 from conftest import make_aura
 from fastapi.testclient import TestClient
 
@@ -26,6 +27,14 @@ def fill(settings):
     chunk = settings.huggingface_dir / "xet/chunk-cache/c1"
     chunk.parent.mkdir(parents=True)
     chunk.write_bytes(b"c" * 700)
+
+
+@pytest.fixture(autouse=True)
+def no_docker(monkeypatch):
+    """The model caches' tests run as if Docker weren't installed; the Docker tests below set their own."""
+    if hasattr(disk_caches, "_docker"):
+        monkeypatch.setattr(disk_caches, "_docker", lambda: None)
+        disk_caches._docker_seen.clear()
 
 
 def test_each_cache_is_measured_and_a_missing_one_is_left_out(settings):
@@ -92,3 +101,168 @@ def test_aura_starts_omlx_with_a_cache_limit(monkeypatch, settings):
         server.ensure("gemma-4-12B-it-4bit")
     [args] = launched
     assert args[args.index("--paged-ssd-cache-max-size") + 1] == "20GB"
+
+
+# ── Docker's build cache (the user, 2026-12-12): shown and cleared from the same menu ──────────
+
+DF = ('{"Active":"0","Reclaimable":"1.827GB (76%)","Size":"2.38GB","TotalCount":"5","Type":"Images"}\n'
+      '{"Active":"0","Reclaimable":"0B","Size":"0B","TotalCount":"0","Type":"Containers"}\n'
+      '{"Active":"1","Reclaimable":"512.5MB","Size":"2.381GB","TotalCount":"19","Type":"Build Cache"}\n')
+
+
+def docker(monkeypatch, df=DF, prune="Total:\t512.5MB\n", fail=None):
+    """Docker answering `system df` and `builder prune` (never the real one: tests don't touch this Mac's Docker)."""
+    import subprocess
+
+    calls = []
+
+    def run(args, **kw):
+        calls.append(args[1:])
+        if fail is not None:
+            raise fail
+        if args[1:3] == ["system", "df"]:
+            return subprocess.CompletedProcess(args, 0, df, "")
+        if args[1:3] == ["builder", "prune"]:
+            return subprocess.CompletedProcess(args, 0, prune, "")
+        if args[1:3] == ["context", "show"]:
+            return subprocess.CompletedProcess(args, 0, "desktop-linux\n", "")
+        return subprocess.CompletedProcess(args, 1, "", "unexpected")
+
+    monkeypatch.setattr(disk_caches, "_docker", lambda: "docker")
+    monkeypatch.setattr(disk_caches.subprocess, "run", run)
+    disk_caches._docker_seen.clear()
+    return calls
+
+
+def test_docker_build_cache_shows_its_whole_size_and_what_clearing_frees(settings, monkeypatch):
+    docker(monkeypatch)
+    [cache] = [c for c in disk_caches.measure(settings) if c["id"] == "docker"]
+    assert cache["bytes"] == 512_500_000 and cache["total"] == 2_381_000_000
+    assert cache["label"] == "Docker build cache" and "every project" in cache["detail"]
+
+
+def test_clearing_docker_build_cache_prunes_only_unused_build_cache(settings, monkeypatch):
+    calls = docker(monkeypatch)
+    assert disk_caches.clear(settings, ["docker"]) == {"docker": 512_500_000}
+    assert ["builder", "prune", "-f", "--builder", "desktop-linux"] in calls  # the engine's own builder, by name
+    assert not any(c[:2] in (["system", "prune"], ["image", "prune"]) or "-a" in c or "--all" in c for c in calls)
+
+
+def test_without_docker_the_menu_simply_has_no_docker_entry(settings, monkeypatch):
+    docker(monkeypatch, fail=OSError("no docker"))
+    assert [c["id"] for c in disk_caches.measure(settings)] == []
+    with pytest.raises(disk_caches.DiskCacheError, match="isn't running"):
+        disk_caches.clear(settings, ["docker"])
+    monkeypatch.setattr(disk_caches, "_docker", lambda: None)  # not installed
+    disk_caches._docker_seen.clear()
+    assert disk_caches.measure(settings) == []
+
+
+def test_a_prune_that_fails_is_an_error_never_a_clear(settings, monkeypatch):
+    """Code review, 2026-12-12: a failed prune once came back as "Cleared …: freed Zero KB"."""
+    import subprocess
+
+    docker(monkeypatch)
+    disk_caches.measure(settings)
+    real = disk_caches.subprocess.run
+
+    def run(args, **kw):
+        if args[1:3] == ["builder", "prune"]:
+            return subprocess.CompletedProcess(args, 1, "", "Cannot connect to the Docker daemon")
+        return real(args, **kw)
+
+    monkeypatch.setattr(disk_caches.subprocess, "run", run)
+    fill(settings)
+    with pytest.raises(disk_caches.DiskCacheError, match="Cannot connect") as failed:
+        disk_caches.clear(settings, ["omlx", "docker"])
+    assert failed.value.freed == {"omlx": 5500}  # what was cleared is still reported
+
+    aura, _ = make_aura(settings)
+    client = TestClient(create_app(aura, TOKEN, None), base_url="http://127.0.0.1")
+    reply = client.post("/v1/disk-caches/clear", json={"ids": ["docker"]}, headers=USER)
+    assert reply.status_code == 409 and "wasn't cleared" in reply.json()["error"]
+    assert any(e["event"] == "disk_cache_clear_failed" for e in aura.toolbox.audit.entries())
+
+
+def test_a_second_hover_while_docker_is_still_answering_is_no_error(settings, monkeypatch):
+    """Code review, 2026-12-12: the first reading in flight once made the next hover a 500 (KeyError)."""
+    import time
+
+    docker(monkeypatch)
+    real = disk_caches.subprocess.run
+    monkeypatch.setattr(disk_caches.subprocess, "run", lambda args, **kw: (time.sleep(0.5), real(args, **kw))[1])
+    monkeypatch.setattr(disk_caches, "DOCKER_WAIT", 0.05)
+    assert disk_caches.measure(settings) == []
+    assert disk_caches.measure(settings) == []  # still answering: no error, no entry yet
+
+
+def test_after_a_clear_the_menu_shows_a_reading_taken_after_the_prune(settings, monkeypatch):
+    """Code review, 2026-12-12: a reading begun before the prune once stood as fresh for half a minute."""
+    import subprocess
+    import time
+
+    state = {"pruned": False}
+    docker(monkeypatch)
+
+    def run(args, **kw):
+        if args[1:3] == ["system", "df"]:
+            before = state["pruned"]
+            time.sleep(0.1 if before else 0.6)  # a reading begun before the prune ends finishes last
+            size = "0B" if before else "512.5MB"
+            return subprocess.CompletedProcess(args, 0, DF.replace('"Reclaimable":"512.5MB"', f'"Reclaimable":"{size}"'), "")
+        if args[1:3] == ["builder", "prune"]:
+            disk_caches._docker_seen["at"] -= 60  # stale, so a hover during the prune asks again
+            disk_caches.measure(settings)
+            state["pruned"] = True
+            return subprocess.CompletedProcess(args, 0, "Total:\t512.5MB\n", "")
+        return subprocess.CompletedProcess(args, 0, "desktop-linux\n", "")
+
+    monkeypatch.setattr(disk_caches.subprocess, "run", run)
+    monkeypatch.setattr(disk_caches, "DOCKER_WAIT", 2.0)
+    assert [c["bytes"] for c in disk_caches.measure(settings) if c["id"] == "docker"] == [512_500_000]
+    monkeypatch.setattr(disk_caches, "DOCKER_WAIT", 0.0)
+    assert disk_caches.clear(settings, ["docker"]) == {"docker": 512_500_000}
+    for thread in __import__("threading").enumerate():
+        if thread.name == "docker-build-cache":
+            thread.join(timeout=10)
+    assert [c["bytes"] for c in disk_caches.measure(settings) if c["id"] == "docker"] == [0]
+
+
+def test_a_slow_docker_never_holds_up_the_menu(settings, monkeypatch):
+    """Code review, 2026-12-12: `docker system df` can take many seconds; the model caches can't wait on it."""
+    import time
+
+    calls = docker(monkeypatch)
+    real = disk_caches.subprocess.run
+
+    def slow(args, **kw):
+        time.sleep(1.5)
+        return real(args, **kw)
+
+    monkeypatch.setattr(disk_caches.subprocess, "run", slow)
+    monkeypatch.setattr(disk_caches, "DOCKER_WAIT", 0.1)
+    fill(settings)
+    began = time.monotonic()
+    first = [c["id"] for c in disk_caches.measure(settings)]
+    assert time.monotonic() - began < 1.0 and first == ["omlx", "huggingface"]  # Docker's answer comes later
+    for thread in __import__("threading").enumerate():
+        if thread.name == "docker-build-cache":
+            thread.join(timeout=10)
+    assert [c["id"] for c in disk_caches.measure(settings)] == ["omlx", "huggingface", "docker"]
+    assert sum(c[:2] == ["system", "df"] for c in calls) == 1
+
+
+def test_docker_is_asked_once_a_half_minute_not_on_every_hover(settings, monkeypatch):
+    calls = docker(monkeypatch)
+    disk_caches.measure(settings)
+    disk_caches.measure(settings)
+    assert sum(c[:2] == ["system", "df"] for c in calls) == 1
+    disk_caches.clear(settings, ["docker"])  # a clear measures again
+    disk_caches.measure(settings)
+    assert sum(c[:2] == ["system", "df"] for c in calls) == 2
+
+
+@pytest.mark.parametrize(("text", "size"), [("0B", 0), ("512.5MB", 512_500_000), ("2.381GB (76%)", 2_381_000_000),
+                                            ("1.2kB", 1200), ("3TB", 3 * 10**12), ("junk", 0)])
+def test_dockers_sizes_are_read_in_its_own_decimal_units(text, size):
+    assert disk_caches._docker_bytes(text) == size

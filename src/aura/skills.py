@@ -278,12 +278,27 @@ class SkillManager:
             if approvals.pop(name, None) is not None:
                 self._save(approvals)
 
+    def image_use(self, image: str, excluding: str = "") -> str:
+        """Whether an approved skill other than `excluding` needs this exact dependency image: "used",
+        "unused", or "unknown" when the approvals can't be read, or are missing while skills are
+        installed (an iCloud-evicted file)."""
+        try:
+            approvals = json.loads(self.approvals_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            installed = any(p.is_dir() and not p.name.startswith((".", "_")) for p in self.dir.glob("*"))
+            return "unknown" if installed else "unused"
+        except (OSError, ValueError):
+            return "unknown"
+        if not isinstance(approvals, dict):
+            return "unknown"
+        used = any(skill != excluding and isinstance(approval, dict) and approval.get("image") == image
+                   for skill, approval in approvals.items())
+        return "used" if used else "unused"
+
     def image_is_referenced_elsewhere(self, image: str, excluding: str) -> bool:
-        """Whether another approved skill still needs this exact dependency image."""
-        return any(
-            skill != excluding and approval.get("image") == image
-            for skill, approval in self.approvals().items()
-        )
+        """Whether another approved skill still needs this exact dependency image. A removal fails
+        closed: when the approvals can't be read, every image counts as needed."""
+        return self.image_use(image, excluding) != "unused"
 
     # ── discovery ──────────────────────────────────────────────────────────────────────────
 

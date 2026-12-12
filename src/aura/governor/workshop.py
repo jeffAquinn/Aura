@@ -8,6 +8,7 @@ Card. The source checkout is read-only: Aura never writes its files, Git state, 
 from __future__ import annotations
 
 import difflib
+import fcntl
 import json
 import logging
 import os
@@ -67,6 +68,13 @@ SUITE_MAX_SECONDS = 120
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 
+ENDED = frozenset({"deployed", "rejected", "failed", "cancelled", "discarded"})  # a task's final stages
+# In Aura's data folder: one file per running Aura process (`<run>.json`), locked by it while it runs,
+# listing the test images it hasn't settled: {key: {"image", "state"}}, state "open" (an audit is using
+# it) or "unsettled" (its removal is still to do). A file nobody holds belongs to a process that stopped.
+TEST_IMAGE_RUNS = "workshop_test_images"
+
+
 @dataclass
 class Task:
     id: str
@@ -83,6 +91,7 @@ class Task:
     pins: list[tuple[str, str]] = field(default_factory=list)  # every package in the image
     source: Path | None = None  # where the skill comes from (default: the Skills Inbox)
     sandbox_skill: Path | None = None  # short-lived visible Docker mount used only for skill tests
+    test_image: str = ""  # the image its tests run in; removed if no approved skill or open audit uses it
     origin: dict[str, Any] | None = None  # set for Developer builds: engine, round, cost, specification
     progress: int = 0  # 0–100: a phase estimate, not a claim that an uninterruptible process stopped
     phase: str = "Waiting to start"
@@ -110,9 +119,18 @@ class Workshop:
         self.on_deployed: Callable[[], None] = lambda: None
         self.tasks: dict[str, Task] = {}
         self._one_at_a_time = threading.Lock()
+        # Test images: decided under this lock, removed by Docker outside it; `_removing` holds an image
+        # while its removal runs, so an audit that wants it waits for the removal and then builds it again.
+        self._images = threading.Condition(threading.Lock())  # not reentrant: a nested use is a bug
+        self._removing: set[str] = set()
+        self._runs = settings.data_dir / TEST_IMAGE_RUNS
+        self._run_file: Path | None = None  # this process's file, claimed when it first records an image
+        self._run_fd: int | None = None
+        self._mine: dict[str, dict[str, str]] = {}
         self._changed_audited: dict[str, str] = {}
         self._changed_reconcile = threading.Lock()
         self._cleanup_orphaned_staging()
+        self._remove_images_left_by_a_restart()
 
     # ── the inbox: skills waiting to be proposed ───────────────────────────────────────────
 
@@ -539,6 +557,7 @@ class Workshop:
                 self.audit.record("agent_audit_cancelled" if task.kind == "agent" else "skill_audit_cancelled",
                                   **({"agent": task.skill} if task.kind == "agent" else {"skill": task.skill}), task=task.id)
                 self._cleanup(task)
+                self._drop_test_image(task)
             except Exception as e:  # noqa: BLE001: any failure ends the task safely
                 detail = str(e).strip() or type(e).__name__
                 failed_phase = task.phase
@@ -548,6 +567,7 @@ class Workshop:
                                   **({"agent": task.skill} if task.kind == "agent" else {"skill": task.skill}), task=task.id,
                                   error=task.error, progress=task.progress)
                 self._cleanup(task)
+                self._drop_test_image(task)
 
     def _stage(self, task: Task) -> None:
         self._checkpoint(task, 5, "Creating an isolated shadow project…")
@@ -646,6 +666,11 @@ class Workshop:
         image = dependency_image_for(pins)
         try:
             self._checkpoint(task, 74, "Preparing the isolated test image…")
+            with self._images:  # once recorded, no other path removes it while this audit is open
+                task.test_image = image
+                self._note(task.id, image, "open")
+                while image in self._removing:  # a removal decided before this audit began: let it finish
+                    self._images.wait(timeout=5)
             if not self.sandbox.image_exists(image):
                 self.sandbox.build_image(image, dockerfile(pins))
         except SandboxUnavailable as e:
@@ -838,6 +863,7 @@ class Workshop:
         if not approve:
             self._cleanup(task)
             task.stage, task.message = "rejected", "Rejected. Nothing was installed."
+            self._drop_test_image(task)
             self.audit.record("skill_rejected", skill=task.skill, task=task.id)
             return task
         assert task.report is not None and task.worktree is not None
@@ -871,6 +897,7 @@ class Workshop:
         if task.origin:
             self._clear_inbox_source(task)
         task.stage, task.message = "discarded", message
+        self._drop_test_image(task)
         self.audit.record("skill_discarded", skill=task.skill, task=task.id)
 
     def _deploy(self, task: Task) -> None:
@@ -893,6 +920,7 @@ class Workshop:
             checks = self.manager.run_tests(live, task.report.image, vault=True)
             ok = all(c["status"] == "passed" for c in checks)
             task.stage = "deployed"
+            self._drop_test_image(task)  # approved: the image is in use, so this only ends its record
             task.message = ("Already installed and verified in the live registry."
                             if ok else "Already installed, but its live tests failed; it has been disabled.")
             if not ok:
@@ -908,13 +936,14 @@ class Workshop:
         self._clear_inbox_source(task)
         # A replacement can make Aura's previous bundle unreachable.  Delete only that exact,
         # Aura-namespaced image, and only after proving no other approved skill refers to it.
-        if old_image and old_image != task.report.image and not self.manager.image_is_referenced_elsewhere(old_image, name):
-            self.sandbox.remove_image(old_image)
+        if old_image and old_image != task.report.image:
+            self._remove_or_remember(old_image)
         self._cleanup(task)
         self.on_deployed()  # hot reload: the new tool is available on the next turn
         checks = self.manager.run_tests(live, task.report.image, vault=True)
         ok = all(c["status"] == "passed" for c in checks)
         task.stage = "deployed"
+        self._drop_test_image(task)  # approved: the image is in use, so this only ends its record
         task.message = f"Deployed. The skill's tests pass in the live registry ({len(checks)}/{len(checks)})." if ok else (
             "Deployed, but its tests failed in the live registry; it has been disabled.")
         if not ok:
@@ -975,8 +1004,8 @@ class Workshop:
         image = (self.manager.approvals().get(name) or {}).get("image")
         shutil.rmtree(live)
         self.manager.forget(name)
-        if image and not self.manager.image_is_referenced_elsewhere(image, name):
-            self.sandbox.remove_image(image)
+        if image:
+            self._remove_or_remember(image)
         self.audit.record("skill_uninstalled", skill=name)
         self.on_deployed()
 
@@ -991,6 +1020,148 @@ class Workshop:
             root = self.settings.vault_dir / "Audit_Temp" / task.id
             if task.sandbox_skill.is_relative_to(root) and root.parent.resolve() == (self.settings.vault_dir / "Audit_Temp").resolve():
                 shutil.rmtree(root, ignore_errors=True)
+
+    def _drop_test_image(self, task: Task) -> None:
+        """An audit ended: remove its test image (the user, 2026-12-12: the drive is nearly full) unless
+        an approved skill or another audit still open uses it. Its record goes only once that is
+        settled, so a removal that can't happen now (Docker down) is tried again at the next start.
+        Call it after the task's stage is final, so two audits sharing an image ending together can't
+        each keep it."""
+        if not task.test_image:
+            return
+        with self._images:
+            self._note(task.id, task.test_image, "unsettled")
+        if self._remove_image_if_unused(task.test_image):
+            with self._images:
+                self._forget(task.id)
+
+    def _remove_or_remember(self, image: str) -> None:
+        """A replaced or uninstalled skill's image: removed now if unused, or remembered for the next start."""
+        if not self._remove_image_if_unused(image):
+            with self._images:
+                self._note(f"left-{uuid.uuid4().hex[:12]}", image, "unsettled")
+
+    def _remove_image_if_unused(self, image: str) -> bool:
+        """Every Workshop image removal: decided under the lock, run outside it (a slow Docker never
+        holds up another decision). Kept when an approved skill uses it, when the approvals can't be
+        read (fail closed), or when an audit still open uses it, in this process or in another Aura
+        process that is running. True once settled (gone, or kept because an approval or an open audit
+        here uses it); False when it should be tried again later: the removal failed, another is
+        running, the approvals couldn't be read, or another process's open audit holds it."""
+        with self._images:
+            if image in self._removing:
+                return False
+            use = self.manager.image_use(image)
+            if use != "unused":
+                return use == "used"  # can't tell: kept, and its record stays so a later start tries again
+            if any(task.test_image == image and task.stage not in ENDED for task in list(self.tasks.values())):
+                return True
+            if self._open_elsewhere(image):
+                return False  # another Aura process (a terminal `aura` beside the app) has an audit open on it
+            self._removing.add(image)
+        try:
+            return self.sandbox.remove_image(image) is not False
+        finally:
+            with self._images:
+                self._removing.discard(image)
+                self._images.notify_all()
+
+    # ── the per-process record of unsettled test images (call these under self._images) ───────────
+
+    def _note(self, key: str, image: str, state: str) -> None:
+        self._mine[key] = {"image": image, "state": state}
+        self._write_mine()
+
+    def _forget(self, key: str) -> None:
+        if self._mine.pop(key, None) is not None:
+            self._write_mine()
+
+    def _write_mine(self) -> None:
+        """Write this process's record in place (a replaced file would drop its lock); with nothing in
+        it, the file goes and its lock is released."""
+        try:
+            if not self._mine:
+                if self._run_fd is not None and self._run_file is not None:
+                    self._run_file.unlink(missing_ok=True)
+                    os.close(self._run_fd)
+                self._run_file = self._run_fd = None
+                return
+            if self._run_fd is None:
+                self._runs.mkdir(parents=True, exist_ok=True)
+                path = self._runs / f"{uuid.uuid4().hex}.json"
+                fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # a new file: nobody else holds it
+                self._run_file, self._run_fd = path, fd
+            data = json.dumps(self._mine).encode()
+            os.ftruncate(self._run_fd, 0)
+            os.pwrite(self._run_fd, data, 0)
+        except OSError:
+            log.warning("couldn't record the Workshop's test images in %s", self._runs)
+
+    def _other_runs(self) -> list[tuple[Path, int, bool]]:
+        """Other processes' record files, each opened with whether its process is still running (it
+        holds the file's lock). The caller closes each descriptor."""
+        found = []
+        for path in sorted(self._runs.glob("*.json")) if self._runs.is_dir() else []:
+            if path == self._run_file:
+                continue
+            try:
+                fd = os.open(path, os.O_RDWR)
+            except OSError:
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                found.append((path, fd, False))  # nobody holds it: its process stopped; we hold it now
+            except OSError:
+                found.append((path, fd, True))
+        return found
+
+    @staticmethod
+    def _entries(fd: int) -> dict[str, dict[str, str]]:
+        try:
+            read = json.loads(os.pread(fd, 1 << 20, 0) or b"{}")
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(read, dict):
+            return {}
+        return {key: entry for key, entry in read.items() if isinstance(entry, dict)
+                and isinstance(entry.get("image"), str) and entry.get("state") in ("open", "unsettled")}
+
+    def _open_elsewhere(self, image: str) -> bool:
+        """Whether a running Aura process other than this one has an audit open on this image."""
+        held = False
+        for _path, fd, running in self._other_runs():
+            held = held or (running and any(entry["image"] == image and entry["state"] == "open"
+                                            for entry in self._entries(fd).values()))
+            os.close(fd)  # closing a file it locked releases that lock: a stopped process's file stays
+        return held
+
+    def _remove_images_left_by_a_restart(self) -> None:
+        """Audits are in memory only: those of an Aura process that has stopped ended with it. Take over
+        the test images it recorded (only those, never any other image) and remove them in the
+        background; what still can't go is recorded as this process's, for the next start. Another
+        Aura process still running (the app beside a terminal `aura`) keeps its own."""
+        left: list[str] = []
+        with self._images:
+            for path, fd, running in self._other_runs():
+                if not running:
+                    left += [entry["image"] for entry in self._entries(fd).values()]
+                    path.unlink(missing_ok=True)
+                os.close(fd)
+            for image in left:
+                self._note(f"left-{uuid.uuid4().hex[:12]}", image, "unsettled")
+        if not left:
+            return
+        keys = list(self._mine)
+
+        def remove() -> None:
+            for key in keys:
+                entry = self._mine.get(key)
+                if entry is not None and self._remove_image_if_unused(entry["image"]):
+                    with self._images:
+                        self._forget(key)
+
+        threading.Thread(target=remove, daemon=True, name="workshop-test-images").start()
 
     def _cleanup_orphaned_staging(self) -> None:
         """A server restart has no resumable tasks; remove only old Vault-local audit folders."""

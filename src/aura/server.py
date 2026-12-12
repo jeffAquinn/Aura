@@ -2408,8 +2408,14 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         return disk_cache_view()
 
     @app.post("/v1/disk-caches/clear")
-    def disk_caches_clear(body: DiskCachesIn) -> dict:
-        freed = disk_caches.clear(aura.settings, body.ids)
+    def disk_caches_clear(body: DiskCachesIn) -> Any:
+        try:
+            freed = disk_caches.clear(aura.settings, body.ids)
+        except disk_caches.DiskCacheError as error:  # Docker's prune failed: said, never shown as cleared
+            for cache, size in error.freed.items():
+                aura.toolbox.audit.record("disk_cache_cleared", cache=cache, bytes=size)
+            aura.toolbox.audit.record("disk_cache_clear_failed", cache=disk_caches.DOCKER_ID, error=str(error)[:300])
+            return JSONResponse({"error": str(error)}, status_code=409)
         for cache, size in freed.items():
             aura.toolbox.audit.record("disk_cache_cleared", cache=cache, bytes=size)
         return {**disk_cache_view(), "freed": sum(freed.values()), "cleared": freed}

@@ -27,8 +27,16 @@ from typing import IO
 from aura.audit import AuditLog
 from aura.developer.engines import CLAUDE_VERSION, CODEX_VERSION, Engine, EngineEvent
 from aura.secrets import Secrets
+from aura.tools.sandbox import (
+    DEFAULT_IMAGE,
+    Sandbox,
+    SandboxUnavailable,
+    _daemon_down,
+    container_limits,
+    find_docker,
+    retire_old_images,
+)
 from aura.tools.vault import BUILD_OUTPUT
-from aura.tools.sandbox import DEFAULT_IMAGE, Sandbox, SandboxUnavailable, _daemon_down, container_limits, find_docker
 
 # "-tools1": the image's own revision. Change it when DOCKERFILE changes, so the image is built again.
 IMAGE = f"aura-dev:codex-{CODEX_VERSION}-claude-{CLAUDE_VERSION}-tools1"
@@ -269,6 +277,7 @@ class DevContainer:
             if build.returncode != 0:
                 raise SandboxUnavailable(f"couldn't build the Developer container: {build.stderr[-500:]}")
             self.audit.record("developer_image_built", image=IMAGE)
+            retire_old_images(docker, IMAGE, self.audit)
         self.proxy_ip = self._network(docker)
         return docker
 

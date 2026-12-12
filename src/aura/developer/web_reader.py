@@ -36,6 +36,7 @@ from aura.tools.sandbox import (
     _daemon_down,
     container_limits,
     find_docker,
+    retire_old_images,
 )
 
 FIRECRAWL_VERSION = "0.1.1"
@@ -218,6 +219,7 @@ class WebReader:
             if build.returncode != 0:
                 raise SandboxUnavailable(f"couldn't build the web reader: {build.stderr[-500:]}")
             self.audit.record("web_reader_image_built", image=IMAGE, commit=FIRECRAWL_COMMIT)
+            retire_old_images(docker, IMAGE, self.audit)
         self._built = True
         return docker
 

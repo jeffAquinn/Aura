@@ -1,6 +1,7 @@
 """The after-run cleanup in conftest.py: our --basetemp only, and fseventsd only when bloated."""
 
 import subprocess
+from pathlib import Path
 
 from conftest import FSEVENTSD_LIMIT_KB, removable_basetemp, restart_fseventsd
 
@@ -41,3 +42,23 @@ def test_bloated_fseventsd_is_restarted_without_a_password_prompt():
 def test_missing_sudo_rule_is_reported_not_raised():
     run, _ = fake_run(FSEVENTSD_LIMIT_KB * 10, sudo_rc=1)
     assert "NOT restarted" in restart_fseventsd(run)
+
+
+def test_a_runs_folder_is_removed_after_a_failure_too(monkeypatch):
+    """The user, 2026-12-12: the drive is nearly full, so every run removes its own test folder, pass or
+    fail. A failure's details are in the test output; the files aren't kept."""
+    import uuid
+    from types import SimpleNamespace
+
+    import conftest
+
+    folder = Path(f"/private/tmp/aura-pytest-cleanup-{uuid.uuid4().hex[:8]}")
+    (folder / "inner").mkdir(parents=True)
+    monkeypatch.setattr(conftest, "restart_fseventsd", lambda: "fseventsd: not checked (test)")
+    config = SimpleNamespace(getoption=lambda name, default=None: str(folder))
+    try:
+        conftest.pytest_sessionfinish(SimpleNamespace(config=config), exitstatus=1)
+        assert not folder.exists()
+    finally:
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)

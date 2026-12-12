@@ -127,6 +127,109 @@ def test_shutdown_removes_only_auras_containers_and_internal_network(tmp_path, m
     assert audit.entries()[-1]["event"] == "docker_cleanup"
 
 
+def test_after_a_build_only_older_versions_of_that_aura_image_are_removed(tmp_path, monkeypatch):
+    """The user, 2026-12-12: the drive is nearly full. A new build of one of Aura's images makes its
+    lower versions unused, and they go; a same-version revision goes once a week old. A newer
+    version (another checkout's), a tag of another shape (the user's own), the new one and every
+    other image stay, and Docker's global prune is never run (cleanup_aura_docker's rule)."""
+    from datetime import UTC, datetime
+
+    calls = []
+    listing = ("codex-0.171.0-claude-2.1.330-tools1\t2026-12-12 09:00:00 -0700 MST\n"
+               "codex-0.160.0-claude-2.1.330\t2026-12-11 10:00:00 -0700 MST\n"
+               "codex-0.171.0-claude-2.1.330-nocache1\t2026-11-20 10:00:00 -0700 MST\n"
+               "codex-0.171.0-claude-2.1.330\t2026-12-10 10:00:00 -0700 MST\n"
+               "codex-0.180.0-claude-2.1.330\t2026-11-01 10:00:00 -0700 MST\n"
+               "debug\t2026-11-01 10:00:00 -0700 MST\n"
+               "<none>\t2026-11-01 10:00:00 -0700 MST\n"
+               "codex-0.150.0-claude-2.1.300\t2026-11-21 10:00:00 -0700 MST\n"
+               "codex-0.171.0-claude-2.1.330-odd\tlast week\n")
+
+    def run(args, **kw):
+        calls.append(args)
+        if args[1:3] == ["image", "ls"]:
+            return subprocess.CompletedProcess(args, 0, listing, "")
+        if args[1:3] == ["image", "rm"] and args[3].endswith("0.150.0-claude-2.1.300"):
+            return subprocess.CompletedProcess(args, 1, "", "image is being used by running container")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(sb.subprocess, "run", run)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    now = datetime(2026, 12, 12, 18, 0, tzinfo=UTC)
+    gone = ["aura-dev:codex-0.160.0-claude-2.1.330", "aura-dev:codex-0.171.0-claude-2.1.330-nocache1"]
+    assert sb.retire_old_images("docker", "aura-dev:codex-0.171.0-claude-2.1.330-tools1", audit, now=now) == gone
+    tried = [c[3] for c in calls if c[1:3] == ["image", "rm"]]
+    assert tried == [*gone, "aura-dev:codex-0.150.0-claude-2.1.300"]  # the newer 0.180.0 is never tried
+    assert not any("prune" in c for c in calls)
+    entry = audit.entries()[-1]
+    assert entry["event"] == "docker_images_retired" and entry["removed"] == gone
+
+
+@pytest.mark.parametrize("keep", ["python:3.12", "aura-deps:abc", "aura-dev", "postgres:aura-dev", "aura-dev:debug"])
+def test_retiring_never_touches_an_image_aura_does_not_own(monkeypatch, keep):
+    calls = []
+    monkeypatch.setattr(sb.subprocess, "run", lambda args, **kw: calls.append(args))
+    assert sb.retire_old_images("docker", keep) == [] and calls == []
+
+
+def test_each_shape_matches_the_tag_aura_builds_today():
+    from aura.developer import container as dc
+    from aura.developer import web_reader as wr
+
+    for image in (sb.DEFAULT_IMAGE, dc.IMAGE, wr.IMAGE):
+        repository, _, tag = image.partition(":")
+        assert sb.AURA_BUILT_IMAGES[repository].fullmatch(tag), image
+
+
+def test_retiring_with_docker_down_does_nothing_and_raises_nothing(monkeypatch):
+    def run(args, **kw):
+        raise OSError("no docker")
+
+    monkeypatch.setattr(sb.subprocess, "run", run)
+    assert sb.retire_old_images("docker", "aura-web:new") == []
+
+
+def test_each_image_aura_builds_retires_its_older_versions(tmp_path, monkeypatch):
+    """The base sandbox, the Developer container and the web reader each retire after a build, and only then."""
+    from aura.developer import container as dc
+    from aura.developer import web_reader as wr
+
+    retired = []
+    present: set[str] = set()
+
+    def run(args, **kw):
+        if args[1:3] == ["image", "inspect"]:
+            return subprocess.CompletedProcess(args, 0 if args[3] in present else 1, "", "No such image")
+        if args[1] == "build":
+            present.add(args[3])
+        return subprocess.CompletedProcess(args, 0, "[]", "")
+
+    for module in (sb, dc, wr):
+        monkeypatch.setattr(module.subprocess, "run", run)
+        monkeypatch.setattr(module, "retire_old_images", lambda docker, keep, audit=None: retired.append(keep) or [])
+    monkeypatch.setattr(sb, "find_docker", lambda: "docker")
+    monkeypatch.setattr(dc, "find_docker", lambda: "docker")
+    box = make(tmp_path)
+    box.ensure_image("docker")
+    assert retired == [sb.DEFAULT_IMAGE]
+    box._image_ready = False
+    box.ensure_image("docker")  # already built: nothing to retire
+    assert retired == [sb.DEFAULT_IMAGE]
+
+    developer = dc.DevContainer(box, None, AuditLog(tmp_path / "audit.jsonl"))
+    monkeypatch.setattr(developer, "_network", lambda docker: "10.0.0.2")
+    developer.ensure(lambda s: None)
+    developer.ensure(lambda s: None)
+    assert retired == [sb.DEFAULT_IMAGE, dc.IMAGE]
+
+    reader = wr.WebReader.__new__(wr.WebReader)
+    reader.audit, reader._built = AuditLog(tmp_path / "audit.jsonl"), False
+    reader._ensure("docker", lambda s: None)
+    reader._built = False
+    reader._ensure("docker", lambda s: None)
+    assert retired == [sb.DEFAULT_IMAGE, dc.IMAGE, wr.IMAGE]
+
+
 # ── live: try to break out of a real container ──────────────────────────────────────────────
 
 

@@ -398,6 +398,235 @@ def test_reject_leaves_nothing_behind(env):
     assert manager.scan() == []
 
 
+def _second_skill(settings, name="pdf_alt"):
+    """A copy of the example skill under another name: the same packages, so the same test image."""
+    folder = settings.skills_inbox / name
+    shutil.copytree(EXAMPLE, folder)
+    manifest = folder / "skill.toml"
+    manifest.write_text(manifest.read_text().replace('name = "pdf_text"', f'name = "{name}"'))
+
+
+def test_a_rejected_skills_test_image_is_removed(env):
+    """The user, 2026-12-12: the drive is nearly full, so a test image no skill was approved with goes."""
+    _, workshop, _, sandbox = env
+    task = workshop.propose("pdf_text", wait=True)
+    workshop.decide(task.id, approve=False)
+    assert sandbox.removed == [task.report.image]
+
+
+def test_a_test_image_an_approved_skill_uses_is_kept(env):
+    settings, workshop, _, sandbox = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    _second_skill(settings)
+    rejected = workshop.propose("pdf_alt", wait=True)
+    workshop.decide(rejected.id, approve=False)
+    assert sandbox.removed == []
+
+
+def test_a_test_image_another_open_audit_uses_is_kept_until_it_ends(env):
+    settings, workshop, _, sandbox = env
+    first = workshop.propose("pdf_text", wait=True)
+    _second_skill(settings)
+    second = workshop.propose("pdf_alt", wait=True)
+    workshop.decide(first.id, approve=False)
+    assert sandbox.removed == []
+    workshop.decide(second.id, approve=False)
+    assert sandbox.removed == [second.report.image]
+
+
+def test_a_failed_or_cancelled_audits_test_image_is_removed(env, monkeypatch):
+    settings, workshop, manager, sandbox = env
+
+    def broken_tests(*args, **kwargs):
+        raise RuntimeError("the test run broke")
+
+    monkeypatch.setattr(manager, "run_tests", broken_tests)
+    failed = workshop.propose("pdf_text", wait=True)
+    assert failed.stage == "failed" and len(sandbox.removed) == 1 and sandbox.removed[0] in sandbox.built
+
+    sandbox.removed.clear()
+    _second_skill(settings)
+
+    def cancel_during_tests(*args, **kwargs):
+        raise ws.AuditCancelled()
+
+    monkeypatch.setattr(manager, "run_tests", cancel_during_tests)
+    cancelled = workshop.propose("pdf_alt", wait=True)
+    assert cancelled.stage == "cancelled" and sandbox.removed == sandbox.built[:1]
+
+
+def test_an_image_is_kept_when_the_approvals_cant_be_read(env):
+    """Code review, 2026-12-12: an unreadable approvals file (iCloud evicting or half-syncing it) must
+    not make an approved skill's image look unused. Removal fails closed."""
+    settings, workshop, manager, sandbox = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    _second_skill(settings)
+    rejected = workshop.propose("pdf_alt", wait=True)
+    manager.approvals_path.write_text("{ half-synced")
+    workshop.decide(rejected.id, approve=False)
+    manager.approvals_path.unlink()  # missing while a skill is installed: still kept
+    workshop.discard(rejected.id, "again")
+    workshop._remove_image_if_unused(rejected.report.image)
+    assert sandbox.removed == []
+
+
+def test_uninstall_keeps_an_image_an_open_audit_uses(env):
+    settings, workshop, _, sandbox = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    _second_skill(settings)
+    waiting = workshop.propose("pdf_alt", wait=True)
+    workshop.uninstall("pdf_text")
+    assert sandbox.removed == []
+    workshop.decide(waiting.id, approve=False)
+    assert sandbox.removed == [waiting.report.image]
+
+
+def test_docker_removes_an_image_outside_the_workshops_lock(env):
+    """A slow or hung Docker must not hold up another audit's decision (code review, 2026-12-12)."""
+    _, workshop, _, sandbox = env
+    free = []
+
+    def remove(tag):
+        free.append(workshop._images.acquire(blocking=False))
+        if free[-1]:
+            workshop._images.release()
+
+    sandbox.remove_image = remove
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=False)
+    assert free == [True]
+
+
+def _restart(settings, workshop, manager, sandbox):
+    restarted = Workshop(settings, manager, sandbox, workshop.audit, run_suite=False)
+    for thread in threading.enumerate():
+        if thread.name == "workshop-test-images":
+            thread.join(timeout=10)
+    return restarted
+
+
+def _records(settings) -> dict:
+    """Every process's record of unsettled test images, merged."""
+    merged = {}
+    for path in sorted((settings.data_dir / ws.TEST_IMAGE_RUNS).glob("*.json")):
+        merged.update(json.loads(path.read_text() or "{}"))
+    return merged
+
+
+def _stopped_run(settings, entries: dict) -> None:
+    """The record of an Aura process that has stopped: a file nobody holds."""
+    folder = settings.data_dir / ws.TEST_IMAGE_RUNS
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "stopped.json").write_text(json.dumps(entries))
+
+
+def _running_run(settings, entries: dict) -> int:
+    """The record of another Aura process that is running: a file whose lock is held. Close the fd to stop it."""
+    import fcntl
+
+    folder = settings.data_dir / ws.TEST_IMAGE_RUNS
+    folder.mkdir(parents=True, exist_ok=True)
+    fd = os.open(folder / "running.json", os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    os.write(fd, json.dumps(entries).encode())
+    return fd
+
+
+def _stop(workshop) -> None:
+    """This Workshop's process stops: its record's lock is released, the file stays."""
+    if workshop._run_fd is not None:
+        os.close(workshop._run_fd)
+        workshop._run_fd = None
+
+
+def test_test_images_of_audits_a_restart_ended_are_removed_at_the_next_start(env):
+    settings, workshop, manager, sandbox = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    _second_skill(settings)
+    open_audit = workshop.propose("pdf_alt", wait=True)  # Aura quits with this one awaiting
+    assert _records(settings) == {open_audit.id: {"image": open_audit.report.image, "state": "open"}}
+    _stop(workshop)
+    _stopped_run(settings, {"gone": {"image": "aura-deps:orphan", "state": "unsettled"}})
+
+    restarted = _restart(settings, workshop, manager, sandbox)
+    assert sandbox.removed == ["aura-deps:orphan"]  # the shared one stays: an approved skill uses it
+    assert _records(settings) == {} and restarted.tasks == {}
+
+
+def test_a_removal_that_fails_is_tried_again_at_the_next_start(env):
+    """Code review, 2026-12-12: with Docker down, a record dropped before the removal leaks the image."""
+    settings, workshop, manager, sandbox = env
+    sandbox.remove_image = lambda tag: False  # Docker isn't running
+    task = workshop.propose("pdf_text", wait=True)
+    workshop.decide(task.id, approve=False)
+    assert _records(settings) == {task.id: {"image": task.report.image, "state": "unsettled"}}
+
+    _stop(workshop)  # Aura stopped; Docker is back at the next start
+    del sandbox.remove_image
+    _restart(settings, workshop, manager, sandbox)
+    assert sandbox.removed == [task.report.image] and _records(settings) == {}
+
+
+def test_another_running_auras_records_are_left_alone_at_start(env):
+    """A terminal `aura` beside the app shares the data folder: starting one must not take the other's images."""
+    settings, workshop, manager, sandbox = env
+    fd = _running_run(settings, {"the-apps-audit": {"image": "aura-deps:theirs", "state": "open"}})
+    try:
+        _restart(settings, workshop, manager, sandbox)
+        assert sandbox.removed == [] and _records(settings) == {"the-apps-audit": {"image": "aura-deps:theirs",
+                                                                                  "state": "open"}}
+    finally:
+        os.close(fd)
+
+
+def test_an_image_kept_because_the_approvals_cant_be_read_is_tried_again_later(env):
+    """Code review, 2026-12-12: "can't tell" isn't settled, so the record stays for the next start."""
+    settings, workshop, manager, sandbox = env
+    task = workshop.propose("pdf_text", wait=True)
+    manager.approvals_path.parent.mkdir(parents=True, exist_ok=True)
+    manager.approvals_path.write_text("{ half-synced")
+    workshop.decide(task.id, approve=False)
+    assert sandbox.removed == [] and task.id in _records(settings)
+
+    manager.approvals_path.write_text("{}")  # readable again, and Aura restarted
+    _stop(workshop)
+    _restart(settings, workshop, manager, sandbox)
+    assert sandbox.removed == [task.report.image] and _records(settings) == {}
+
+
+def test_only_another_running_auras_open_audit_keeps_an_image(env):
+    """The app and a terminal `aura` share the data folder: one's reject must not take the other's
+    image while its audit is open, but its leftovers (unsettled) don't block a removal."""
+    settings, workshop, _, sandbox = env
+    task = workshop.propose("pdf_text", wait=True)
+    fd = _running_run(settings, {"the-apps-audit": {"image": task.report.image, "state": "open"}})
+    try:
+        workshop.decide(task.id, approve=False)
+        assert sandbox.removed == [] and _records(settings)[task.id]["state"] == "unsettled"
+    finally:
+        os.close(fd)
+    (settings.data_dir / ws.TEST_IMAGE_RUNS / "running.json").unlink()
+    fd = _running_run(settings, {"a-leftover": {"image": task.report.image, "state": "unsettled"}})
+    try:
+        workshop._drop_test_image(task)
+        assert sandbox.removed == [task.report.image]
+    finally:
+        os.close(fd)
+
+
+def test_an_uninstalled_skills_image_that_cant_go_now_is_tried_again_later(env):
+    """Code review, 2026-12-12: replacement and uninstall leftovers are retried too."""
+    settings, workshop, manager, sandbox = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    image = manager.approvals()["pdf_text"]["image"]
+    sandbox.remove_image = lambda tag: False  # Docker isn't running
+    workshop.uninstall("pdf_text")
+    assert [entry["image"] for entry in _records(settings).values()] == [image]
+    _stop(workshop)
+    del sandbox.remove_image
+    _restart(settings, workshop, manager, sandbox)
+    assert sandbox.removed == [image] and _records(settings) == {}
+
+
 def test_reapproving_identical_installed_skill_is_idempotent(env):
     settings, workshop, manager, _ = env
     first = workshop.propose("pdf_text", wait=True)

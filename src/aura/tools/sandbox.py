@@ -7,6 +7,7 @@ mounted read-only at /vault, and a hard wall-clock timeout. The container is for
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -15,6 +16,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +40,61 @@ AURA_NETWORK = "aura-dev"
 
 class SandboxUnavailable(Exception):
     """Docker is missing, not running, or the image can't be prepared."""
+
+
+# The images Aura builds for itself: each repository, and the shape of the tags Aura gives it, with the
+# part that carries the version (`v`). Skill test images (aura-deps:) are the Workshop's. A tag of
+# another shape (one the user made) is never removed.
+AURA_BUILT_IMAGES = {
+    "aura-sandbox": re.compile(r"(?P<v>\d+)"),
+    "aura-dev": re.compile(r"codex-(?P<v>\d+(?:\.\d+)*-claude-\d+(?:\.\d+)*)(?:-[\w.]+)?"),
+    "aura-web": re.compile(r"firecrawl-local-(?P<v>\d+(?:\.\d+)*)(?:-[\w.]+)?"),
+}
+RETIRE_AFTER = timedelta(days=7)  # a same-version tag younger than this may belong to another Aura build
+
+
+def _version(match: re.Match[str]) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", match["v"]))
+
+
+def retire_old_images(docker: str, keep: str, audit: AuditLog | None = None, now: datetime | None = None) -> list[str]:
+    """After Aura builds `keep`, remove that image's older versions (the user, 2026-12-12: the drive is
+    nearly full): other tags of the same repository, in Aura's own tag shape, whose version is lower
+    than `keep`'s; one with the same version (another revision) only once it is over a week old. A
+    newer version is never removed, so an older checkout can't delete the image a newer one uses.
+    Never `keep`, never another image, and Docker's global prune is never run. Best effort: an image
+    in use, or Docker being down, leaves it for the next build. Returns the tags removed."""
+    repository, _, tag = keep.partition(":")
+    shape = AURA_BUILT_IMAGES.get(repository)
+    kept = shape.fullmatch(tag) if shape is not None else None
+    if kept is None:
+        return []
+    cutoff = (now or datetime.now(UTC)) - RETIRE_AFTER
+    removed: list[str] = []
+    try:
+        listed = subprocess.run([docker, "image", "ls", repository, "--format", "{{.Tag}}\t{{.CreatedAt}}"],
+                                capture_output=True, text=True, timeout=30, check=False)  # fmt: skip
+        for line in listed.stdout.splitlines():
+            old, _, created = line.partition("\t")
+            match = shape.fullmatch(old)
+            if old == tag or match is None or _version(match) > _version(kept):
+                continue
+            if _version(match) == _version(kept):
+                try:
+                    made = datetime.strptime(" ".join(created.split()[:3]), "%Y-%m-%d %H:%M:%S %z")
+                except ValueError:
+                    continue  # an age it can't read: kept
+                if made > cutoff:
+                    continue
+            gone = subprocess.run([docker, "image", "rm", f"{repository}:{old}"], capture_output=True, timeout=60,
+                                  check=False)  # fmt: skip
+            if gone.returncode == 0:
+                removed.append(f"{repository}:{old}")
+    except (OSError, subprocess.SubprocessError):
+        return removed
+    if removed and audit is not None:
+        audit.record("docker_images_retired", kept=keep, removed=removed)
+    return removed
 
 
 def cleanup_aura_docker(audit: AuditLog | None = None) -> None:
@@ -138,6 +195,7 @@ class Sandbox:
             if build.returncode != 0:
                 raise SandboxUnavailable(f"Couldn't build the sandbox image: {build.stderr[-500:]}")
             self.audit.record("sandbox_image_built", image=self.image)
+            retire_old_images(docker, self.image, self.audit)
         self._image_ready = True
 
     def image_exists(self, tag: str) -> bool:
@@ -156,18 +214,21 @@ class Sandbox:
         if build.returncode != 0:
             raise SandboxUnavailable(f"couldn't build {tag}: {build.stderr[-600:]}")
 
-    def remove_image(self, tag: str) -> None:
-        """Best effort: delete one orphaned Aura-owned image, never a user image.
+    def remove_image(self, tag: str) -> bool:
+        """Best effort: delete one orphaned Aura-owned image, never a user image. True when it is gone
+        (or was never there); False when Docker couldn't remove it, so the caller can try again later.
 
         Docker Desktop itself remains under the user's control.  The Workshop calls this only
         after checking that no approved skill still references the image.
         """
         if not (tag.startswith("aura-skill-") or tag.startswith("aura-deps:")):
-            return
+            return True  # not Aura's: nothing to do
         try:
-            subprocess.run([find_docker(), "image", "rm", tag], capture_output=True, timeout=60)
+            done = subprocess.run([find_docker(), "image", "rm", tag], capture_output=True, text=True, timeout=60,
+                                  check=False)  # fmt: skip
         except (OSError, subprocess.SubprocessError, SandboxUnavailable):
-            pass  # Docker is down: the image is unused and harmless; it can be pruned later
+            return False  # Docker is down: the image is unused and harmless; the next start tries again
+        return done.returncode == 0 or "No such image" in done.stderr
 
     def run(
         self, code: str, on_status: Callable[[str], None] = lambda _: None, image: str | None = None,

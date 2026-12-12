@@ -58,17 +58,16 @@ def restart_fseventsd(run=subprocess.run) -> str:
 
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session, exitstatus):
-    """After every run: delete our --basetemp if all tests passed, then check fseventsd."""
+    """After every run, pass or fail: delete our --basetemp, then check fseventsd. The user, 2026-12-12:
+    the drive is nearly full, so a failed run's files aren't kept; its details are in the test output."""
     config = session.config
     if hasattr(config, "workerinput"):  # an xdist worker: the controller cleans up
         return
     notes = []
     path = removable_basetemp(config.getoption("basetemp", None))
-    if path is not None and exitstatus == 0:
+    if path is not None:
         shutil.rmtree(path, ignore_errors=True)
         notes.append(f"removed {path}")
-    elif path is not None:
-        notes.append(f"kept {path} (tests did not all pass)")
     if sys.platform == "darwin":
         notes.append(restart_fseventsd())
     for note in notes:
