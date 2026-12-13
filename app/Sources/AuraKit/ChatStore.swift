@@ -82,6 +82,12 @@ public final class ChatStore {
     public private(set) var lastRejectedInput: String?
     /// Bumped when the panel opens so the input field can take focus.
     public var focusRequests = 0
+    /// Files dropped on ChatView from outside the Vault, waiting for the user's choice (T4).
+    public private(set) var pendingDrop: PendingDrop?
+    /// Lines the composer adds for dropped files ("Attached: …"); a new id each time.
+    public private(set) var attachedText: AttachedText?
+    /// Why a dropped file wasn't attached, shown on the drop card's line until the next drop.
+    public private(set) var dropNotice: String?
     /// A turn running elsewhere (the owner's Slack command), drawn from the mirror feed: its id.
     public private(set) var remoteTurn: String?
     /// A Slack command's turn ended: Aura's answer there (the app posts a Mac notification).
@@ -533,6 +539,70 @@ public final class ChatStore {
 
     /// The prefix of a Developer's live progress lines ("[Tool: Developer] · Claude Code: Writing …").
     public static let progress = "[Tool: Developer] · "
+
+    public struct PendingDrop: Equatable, Sendable {
+        public let paths: [String]
+        public var names: [String] { paths.map { URL(fileURLWithPath: $0).lastPathComponent } }
+    }
+
+    public struct AttachedText: Equatable, Sendable {
+        public let id = UUID()
+        public let text: String
+    }
+
+    // MARK: - dropped files (T4)
+
+    /// Files dropped anywhere on ChatView. A file in the Vault is attached at once by its Vault path;
+    /// the rest wait for the drop card: Copy into Vault, Let Aura read it where it is, or Cancel.
+    public func filesDropped(_ urls: [URL], vaultRoot: String? = nil) {
+        let root = (vaultRoot ?? health?.vault).map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+        var inside: [String] = []
+        var outside: [String] = []
+        for url in urls where url.isFileURL {
+            let path = url.standardizedFileURL.path
+            if let root, !root.isEmpty, path.hasPrefix(root.hasSuffix("/") ? root : root + "/") {
+                inside.append(String(path.dropFirst(root.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/")))
+            } else {
+                outside.append(path)
+            }
+        }
+        dropNotice = nil
+        if !inside.isEmpty { attach(inside.map { "Attached: \($0)" }) }
+        pendingDrop = outside.isEmpty ? nil : PendingDrop(paths: outside)
+    }
+
+    /// The drop card's answer. nil is Cancel (the default): nothing is sent and nothing is copied.
+    public func resolveDrop(_ mode: DropMode?) async {
+        guard let drop = pendingDrop else { return }
+        pendingDrop = nil
+        guard let mode, let transport else { return }
+        do {
+            let results = try await transport.attachFiles(drop.paths, mode: mode)
+            var lines: [String] = []
+            var refused: [String] = []
+            for result in results {
+                let name = URL(fileURLWithPath: result.path).lastPathComponent
+                switch result.status {
+                case "vault", "copied":
+                    if let path = result.vaultPath { lines.append("Attached: \(path)") }
+                case "granted":
+                    lines.append("Attached (read where it is): \(result.grantedPath ?? result.path)")
+                default:
+                    refused.append("\(name): \(result.reason ?? "It wasn't attached.")")
+                }
+            }
+            if !lines.isEmpty { attach(lines) }
+            dropNotice = refused.isEmpty ? nil : refused.joined(separator: "\n")
+        } catch {
+            dropNotice = "The dropped files couldn't be attached: \(error.localizedDescription)"
+        }
+    }
+
+    public func dismissDropNotice() { dropNotice = nil }
+
+    private func attach(_ lines: [String]) {
+        attachedText = AttachedText(text: lines.joined(separator: "\n"))
+    }
 
     @discardableResult
     public func send(_ raw: String) -> Bool {

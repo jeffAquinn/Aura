@@ -39,6 +39,7 @@ public struct ChatView: View {
     @AppStorage(ChatAppearance.auraBubbleBorderKey) private var auraBubbleBorder = ChatAppearance.defaultAuraBubbleBorder
     @AppStorage(ChatAppearance.userBubbleBorderTransparencyKey) private var userBubbleBorderTransparency = ChatAppearance.defaultUserBubbleBorderTransparency
     @AppStorage(ChatAppearance.auraBubbleBorderTransparencyKey) private var auraBubbleBorderTransparency = ChatAppearance.defaultAuraBubbleBorderTransparency
+    @State private var dropTargeted = false  // a file is being dragged over ChatView (T4)
     private var selectedTheme: Theme { Theme(rawValue: themeRaw) ?? .glass }
     private var selectedSoftUIVariant: SoftUIVariant { SoftUIVariant(rawValue: softUIVariantRaw) ?? .light }
 
@@ -131,6 +132,27 @@ public struct ChatView: View {
             }
             if let pending = store.pendingBlueprint {
                 BlueprintCard(store: store, pending: pending).transition(.opacity)
+            }
+            if let drop = store.pendingDrop {
+                DropCard(store: store, drop: drop).transition(.opacity)
+            } else if let notice = store.dropNotice {
+                DropNoticeLine(store: store, notice: notice).transition(.opacity)
+            }
+        }
+        // T4: files dropped anywhere on ChatView. Vault files attach at once; others ask first.
+        .dropDestination(for: URL.self) { urls, _ in
+            store.filesDropped(urls)
+            return !urls.isEmpty
+        } isTargeted: { dropTargeted = $0 }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6]))
+                    .background(Color.accentColor.opacity(0.08), in: .rect(cornerRadius: 14))
+                    .overlay(Label("Drop files for Aura", systemImage: "tray.and.arrow.down")
+                        .font(.headline).foregroundStyle(Color.accentColor))
+                    .padding(6)
+                    .allowsHitTesting(false)
             }
         }
         // Constrain the complete panel content, including the bottom inset, to the window's
@@ -1359,6 +1381,69 @@ struct NeoAgentBubble: View {
 
 /// A site Neo or Trinity asked to read with the Web Reader. Allow approves the host from now on
 /// (removable in Settings → Web sites); Deny is the default button, and no answer in two minutes is a Deny.
+/// Files dropped on ChatView from outside the Vault (T4): the user chooses, per drop, to copy them
+/// into the Vault or to let Aura read them where they are (read-only, this conversation only).
+/// Cancel is the default: nothing is copied and nothing is granted.
+struct DropCard: View {
+    let store: ChatStore
+    let drop: ChatStore.PendingDrop
+    @Environment(\.chatText) private var chat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(drop.paths.count == 1 ? "Give Aura \(drop.names[0])?" : "Give Aura these \(drop.paths.count) files?",
+                  systemImage: "tray.and.arrow.down")
+                .font(chat.font(0.86, weight: .semibold))
+            if drop.paths.count > 1 {
+                Text(drop.names.joined(separator: ", "))
+                    .font(chat.font(0.76).monospaced()).lineLimit(3).textSelection(.enabled)
+            }
+            Text("Copy into Vault puts a copy in Dropped/ in your Vault; the original isn't changed. "
+                 + "Read where it is lets Aura read only \(drop.paths.count == 1 ? "this file" : "these files"), "
+                 + "without changing \(drop.paths.count == 1 ? "it" : "them"), until you start a new chat. "
+                 + "Read where it is takes text files only; copy a PDF.")
+                .font(chat.font(0.78))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Copy into Vault") { Task { await store.resolveDrop(.copy) } }
+                Button("Read where it is") { Task { await store.resolveDrop(.read) } }
+                Button("Cancel") { Task { await store.resolveDrop(nil) } }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 14))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 14), color: Color.orange, intensity: 0.75)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Dropped files: \(drop.names.joined(separator: ", ")). Cancel is the default.")
+    }
+}
+
+/// Why a dropped file wasn't attached (a refusal or an error), until it's dismissed or the next drop.
+struct DropNoticeLine: View {
+    let store: ChatStore
+    let notice: String
+    @Environment(\.chatText) private var chat
+
+    var body: some View {
+        HStack(alignment: .top) {
+            Label(notice, systemImage: "exclamationmark.triangle.fill")
+                .font(chat.font(0.76)).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            Spacer()
+            Button("Dismiss") { store.dismissDropNotice() }.buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 4)
+    }
+}
+
 struct SiteRequestCard: View {
     let store: ChatStore
     let request: SiteRequest
@@ -2115,6 +2200,12 @@ struct InputBar: View {
         .onChange(of: store.focusRequests) { focused = true }
         .onChange(of: store.lastRejectedInput) { _, rejected in
             if let rejected { draft = rejected }
+        }
+        .onChange(of: store.attachedText) { _, attached in  // T4: a dropped file's line joins the draft
+            guard let attached else { return }
+            draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? attached.text + "\n" : draft + (draft.hasSuffix("\n") ? "" : "\n") + attached.text + "\n"
+            focused = true
         }
     }
 

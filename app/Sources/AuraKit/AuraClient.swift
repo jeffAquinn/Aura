@@ -9,6 +9,8 @@ public protocol AuraTransport: ComputerChannel {
     /// The same, where an answer can approve with edits (the Specification Approval card).
     func approve(decisions: [ApprovalDecision]) -> AsyncThrowingStream<AuraEvent, Error>
     func newConversation() async throws
+    /// Files dropped into ChatView (T4): copy them into the Vault, or let Aura read them where they are.
+    func attachFiles(_ paths: [String], mode: DropMode) async throws -> [DroppedFileResult]
     func warmup() async throws
     /// The chat box picked this model: load it now (and unload llama-server's model if it's another).
     func prepareModel(_ choice: ModelChoice) async throws
@@ -198,8 +200,34 @@ public protocol AuraTransport: ComputerChannel {
     func stageSite(_ url: String) async throws -> StagedSite
 }
 
+/// The user's choice for files dropped from outside the Vault (T4). Cancel sends nothing.
+public enum DropMode: String, Codable, Sendable {
+    case copy  // into the Vault's Dropped/YYYY-MM-DD/
+    case read  // read-only, where it is, for this conversation
+}
+
+/// What the server did with one dropped file: "vault" (already there), "copied", "granted" or "refused".
+public struct DroppedFileResult: Codable, Sendable, Equatable {
+    public let path: String
+    public let status: String
+    public let vaultPath: String?
+    public let grantedPath: String?
+    public let reason: String?
+
+    public init(path: String, status: String, vaultPath: String? = nil, grantedPath: String? = nil, reason: String? = nil) {
+        self.path = path
+        self.status = status
+        self.vaultPath = vaultPath
+        self.grantedPath = grantedPath
+        self.reason = reason
+    }
+}
+
 /// Defaults so test fakes only implement what they exercise.
 extension AuraTransport {
+    public func attachFiles(_ paths: [String], mode: DropMode) async throws -> [DroppedFileResult] {
+        throw AuraClientError.badResponse
+    }
     public func chat(_ text: String, developer: String?) -> AsyncThrowingStream<AuraEvent, Error> { chat(text) }
     public func settings() async throws -> AppSettings { throw AuraClientError.badResponse }
     public func prepareModel(_ choice: ModelChoice) async throws {}
@@ -771,6 +799,13 @@ public final class AuraClient: AuraTransport {
 
     public func warmup() async throws {
         _ = try await send(request("/v1/warmup", body: [String: String]()))
+    }
+
+    public func attachFiles(_ paths: [String], mode: DropMode) async throws -> [DroppedFileResult] {
+        struct Body: Encodable { let paths: [String]; let mode: DropMode }
+        struct Reply: Decodable { let files: [DroppedFileResult] }
+        let data = try await send(request("/v1/chat/attach", body: Body(paths: paths, mode: mode)))
+        return try Self.decoder.decode(Reply.self, from: data).files
     }
 
     public func prepareModel(_ choice: ModelChoice) async throws {

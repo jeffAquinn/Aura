@@ -993,6 +993,12 @@ async def _close(events: Iterator[Event], pending: asyncio.Future | None, actor:
 # ── the API ─────────────────────────────────────────────────────────────────────────────────
 
 
+class AttachIn(BaseModel):
+    """Files dropped into ChatView (T3): copy them into the Vault, or let Aura read them where they are."""
+    paths: list[str] = Field(min_length=1, max_length=20)
+    mode: Literal["copy", "read"]
+
+
 class CorrectionIn(BaseModel):
     text: str = Field(min_length=1, max_length=1_000)
     scope: str = Field("all", min_length=1, max_length=60)  # all, aura, neo, or one agent's name
@@ -2092,6 +2098,30 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         finally:
             turn.release()
         return Response(status_code=204)
+
+    @app.post("/v1/chat/attach")
+    def attach_files(body: AttachIn) -> dict:
+        """The user's choice for files dropped into ChatView (T3). A file already in the Vault is
+        returned as it is; otherwise each is copied into Dropped/YYYY-MM-DD/ or granted a read-only
+        read where it is for this conversation (aura.dropped_files). Refusals say why."""
+        from aura.dropped_files import DroppedFileRefused
+
+        vault, files = aura.toolbox.vault, []
+        for path in body.paths:
+            if (inside := vault.dropped.inside_vault(path)) is not None:
+                files.append({"path": path, "status": "vault", "vault_path": inside})
+                continue
+            try:
+                if body.mode == "copy":
+                    files.append({"path": path, "status": "copied",
+                                  "vault_path": vault.dropped.copy_into_vault(path, vault)})
+                else:
+                    files.append({"path": path, "status": "granted", "granted_path": str(vault.dropped.grant(path))})
+            except DroppedFileRefused as e:
+                files.append({"path": path, "status": "refused", "reason": str(e)})
+            except (OSError, VaultError) as e:
+                files.append({"path": path, "status": "refused", "reason": f"It couldn't be copied: {e}"})
+        return {"files": files}
 
     @app.get("/v1/plans/active")
     def active_plan() -> dict:

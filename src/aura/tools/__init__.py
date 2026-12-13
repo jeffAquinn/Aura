@@ -150,6 +150,7 @@ class Toolbox:
         state = StateStore(settings.data_dir / "state.sqlite")
         vault = Vault(settings.vault_dir, audit)
         vault.own_traces = lambda: _open_chat_file(vault, state)
+        vault.dropped.private_dirs = (settings.data_dir,)  # a dropped file there is refused (T2)
         vault.changes = ChangeStore(settings.data_dir / CHANGES_FOLDER, audit)  # Trust Ledger B1
         vault.corrections = CorrectionStore(settings.data_dir / CORRECTIONS_FILE)  # B3: fences and prompts
         install_corrections(vault.corrections)

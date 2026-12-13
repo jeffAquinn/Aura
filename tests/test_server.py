@@ -564,3 +564,55 @@ def test_an_omlx_memory_refusal_says_why_instead_of_something_went_wrong(setting
     assert error["message"].startswith("oMLX doesn't have enough free memory")
     assert "short by about 0.21 GB" in error["message"]
     assert client.get("/v1/health", headers=AUTH).json()["busy"] is False
+
+
+# T3 (2026-12-13): a file dropped into ChatView is copied into the Vault or granted a read where it is.
+def test_attach_copies_dropped_files_into_the_vault_by_date(settings, tmp_path):
+    from datetime import date
+
+    outside = tmp_path / "Downloads"
+    outside.mkdir()
+    (outside / "report.md").write_text("first")
+    (outside / "paper.pdf").write_bytes(b"%PDF-1.7\x00binary")
+    client, _, _ = server(settings)
+    reply = post(client, "/v1/chat/attach", {"paths": [str(outside / "report.md"), str(outside / "paper.pdf")],
+                                             "mode": "copy"})
+    assert reply.status_code == 200
+    day = date.today().isoformat()
+    got = reply.json()["files"]
+    assert [f["status"] for f in got] == ["copied", "copied"]
+    assert got[0]["vault_path"] == f"Dropped/{day}/report.md"
+    assert (settings.vault_dir / "Dropped" / day / "paper.pdf").read_bytes().startswith(b"%PDF")
+    (outside / "report.md").write_text("second")  # the same name again: kept beside, never replaced
+    again = post(client, "/v1/chat/attach", {"paths": [str(outside / "report.md")], "mode": "copy"}).json()
+    assert again["files"][0]["vault_path"] == f"Dropped/{day}/report-2.md"
+    assert (settings.vault_dir / "Dropped" / day / "report.md").read_text() == "first"
+    assert (outside / "report.md").read_text() == "second"  # the original is never touched
+
+
+def test_attach_grants_a_read_where_it_is_for_this_conversation(settings, tmp_path):
+    note = tmp_path / "report.md"
+    note.write_text("text")
+    client, aura, _ = server(settings)
+    reply = post(client, "/v1/chat/attach", {"paths": [str(note)], "mode": "read"}).json()
+    assert reply["files"][0]["status"] == "granted"
+    assert aura.toolbox.vault.dropped.covers(str(note)) is not None
+    assert not (settings.vault_dir / "Dropped").exists()
+    assert post(client, "/v1/conversation/new").status_code == 204
+    assert aura.toolbox.vault.dropped.covers(str(note)) is None
+
+
+def test_attach_refuses_secrets_and_folders_and_returns_vault_files_as_they_are(settings, tmp_path):
+    (tmp_path / ".env").write_text("TOKEN=x")
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    (settings.vault_dir / "inside.md").write_text("in the vault")
+    client, _, _ = server(settings)
+    for mode in ("copy", "read"):
+        got = post(client, "/v1/chat/attach", {"paths": [str(tmp_path / ".env"), str(tmp_path),
+                                                         str(settings.vault_dir / "inside.md")], "mode": mode}).json()
+        assert [f["status"] for f in got["files"]] == ["refused", "refused", "vault"], mode
+        assert got["files"][2]["vault_path"] == "inside.md"
+        assert "key or credentials" in got["files"][0]["reason"]
+    assert not (settings.vault_dir / "Dropped").exists()
+    assert post(client, "/v1/chat/attach", {"paths": [], "mode": "copy"}).status_code == 422
+    assert post(client, "/v1/chat/attach", {"paths": ["/x"], "mode": "write"}).status_code == 422

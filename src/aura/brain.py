@@ -1052,6 +1052,11 @@ class Aura:
             # itself never changes (guided-path-design.md).
             gate=self._turn_gate)
         self._finder = finder_tool(self._families, self._load)
+        # Dropped files read where they are (T2): granted per conversation, each read an R2 private read.
+        # Only the Mac panel's Aura: the Slack chat shares this toolbox and must not take them over.
+        if primary:
+            self.toolbox.vault.dropped.thread = lambda: getattr(self, "thread_id", None)
+            self.toolbox.vault.dropped.on_read = self._private_read
         self.reload_tools()
         if primary:
             self.toolbox.workshop.on_deployed = self.reload_tools
@@ -1502,6 +1507,7 @@ class Aura:
             self.toolbox.state.stale_approvals(old, "the conversation was reset")
             self._checkpointer.delete_thread(old)  # forgotten means forgotten, on disk too
             self._transcripts.clear(old)  # and so is what compaction had moved out of its memory (C3)
+            self.toolbox.vault.dropped.clear(old)  # a dropped file's grant ends with its conversation (T2)
             if end_plan:
                 try:
                     self.stop_plan()

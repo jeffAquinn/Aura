@@ -273,6 +273,10 @@ class Vault:
         # Files a search leaves out because they are the request itself, not notes about it: the open
         # chat's saved copy (set by the Toolbox). A search matched them first in a live run (2026-12-06).
         self.own_traces: Callable[[], set[str]] = set
+        # Files the user dropped into ChatView and let Aura read where they are (T2): the one way
+        # read_file reaches outside the Vault, one granted file at a time.
+        from aura.dropped_files import DroppedFiles
+        self.dropped = DroppedFiles(audit, self.root, READ_LIMIT)
 
     def ensure_exists(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -972,7 +976,10 @@ def vault_tools(vault: Vault) -> list[BaseTool]:
     def read_file(path: str, offset: int = 0) -> str:
         """Read a text file (a note, Markdown, CSV, code) from the Aura Vault and return its
         contents, to open, quote or summarise it. `path` is relative to the vault root. A long file
-        comes in parts: its note gives the `offset` that reads the next part."""
+        comes in parts: its note gives the `offset` that reads the next part. A file the user
+        dropped into the chat and let you read where it is: give its full path."""
+        if (dropped := vault.dropped.covers(path)) is not None:
+            return _guard(vault, "read_file", path, lambda: vault.dropped.read(dropped, offset))
         return _guard(vault, "read_file", path, lambda: vault.read(path, offset))
 
     @tool

@@ -66,6 +66,12 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
     }
 
     func newConversation() async throws { newConversations += 1 }
+    var attachReplies: [[DroppedFileResult]] = []
+    private(set) var attached: [([String], DropMode)] = []
+    func attachFiles(_ paths: [String], mode: DropMode) async throws -> [DroppedFileResult] {
+        attached.append((paths, mode))
+        return attachReplies.isEmpty ? [] : attachReplies.removeFirst()
+    }
     func warmup() async throws {}
     func health() async throws -> Health { throw URLError(.notConnectedToInternet) }
 
@@ -193,6 +199,54 @@ struct ChatStoreTests {
             try? await Task.sleep(for: .milliseconds(1))
         }
         return condition()
+    }
+
+    // T4 (2026-12-13): files dropped anywhere on ChatView.
+    @Test func aDropOfVaultFilesAttachesThemWithNoCard() async {
+        let t = FakeTransport()
+        let s = store(t)
+        s.filesDropped([URL(fileURLWithPath: "/V/Aura_Vault/RECURSION_LOG.md")], vaultRoot: "/V/Aura_Vault")
+        #expect(s.pendingDrop == nil)
+        #expect(s.attachedText?.text == "Attached: RECURSION_LOG.md")
+        #expect(t.attached.isEmpty)
+    }
+
+    @Test func aDropFromOutsideTheVaultAsksAndCancelIsTheDefault() async {
+        let t = FakeTransport()
+        let s = store(t)
+        s.filesDropped([URL(fileURLWithPath: "/V/Aura_Vault/a.md"), URL(fileURLWithPath: "/Users/x/Downloads/r.md")],
+                       vaultRoot: "/V/Aura_Vault/")
+        #expect(s.pendingDrop?.paths == ["/Users/x/Downloads/r.md"])
+        #expect(s.attachedText?.text == "Attached: a.md")
+        await s.resolveDrop(nil)
+        #expect(s.pendingDrop == nil)
+        #expect(t.attached.isEmpty)
+    }
+
+    @Test func copyIntoTheVaultAttachesTheCopiesAndShowsRefusals() async {
+        let t = FakeTransport()
+        t.attachReplies = [[
+            DroppedFileResult(path: "/D/r.md", status: "copied", vaultPath: "Dropped/2026-12-13/r.md"),
+            DroppedFileResult(path: "/D/.env", status: "refused", reason: "It looks like a key or credentials file."),
+        ]]
+        let s = store(t)
+        s.filesDropped([URL(fileURLWithPath: "/D/r.md"), URL(fileURLWithPath: "/D/.env")], vaultRoot: "/V/Aura_Vault")
+        await s.resolveDrop(.copy)
+        #expect(t.attached.map(\.0) == [["/D/r.md", "/D/.env"]])
+        #expect(t.attached.map(\.1) == [.copy])
+        #expect(s.attachedText?.text == "Attached: Dropped/2026-12-13/r.md")
+        #expect(s.dropNotice == ".env: It looks like a key or credentials file.")
+        #expect(s.pendingDrop == nil)
+    }
+
+    @Test func readWhereItIsAttachesTheFullPath() async {
+        let t = FakeTransport()
+        t.attachReplies = [[DroppedFileResult(path: "/D/r.md", status: "granted", grantedPath: "/D/r.md")]]
+        let s = store(t)
+        s.filesDropped([URL(fileURLWithPath: "/D/r.md")], vaultRoot: "/V/Aura_Vault")
+        await s.resolveDrop(.read)
+        #expect(t.attached.map(\.1) == [.read])
+        #expect(s.attachedText?.text == "Attached (read where it is): /D/r.md")
     }
 
     @Test func streamsTextIntoOneBubbleAndReturnsToIdle() async {
