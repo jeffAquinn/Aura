@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
+import fcntl
+import os
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -56,6 +59,149 @@ def restart_fseventsd(run=subprocess.run) -> str:
             "Run `sudo killall fseventsd`, or add the sudoers rule (see CLAUDE.md).")
 
 
+STALE_AFTER_S = 30 * 60  # a left-behind folder must also have been quiet this long
+_run_lock: tuple[Path, int] | None = None  # this run's folder and its hold on the folder's lock file
+
+
+def lock_path(folder: Path) -> Path:
+    """The lock file beside a run's folder; the run holds it for as long as it goes on."""
+    return folder.with_name(folder.name + ".lock")
+
+
+def _is_file_at(fd: int, path: Path) -> bool:
+    """Whether `path` still names the file `fd` has open (another run may have replaced it)."""
+    try:
+        here, held = os.stat(path, follow_symlinks=False), os.fstat(fd)
+    except OSError:
+        return False
+    return (here.st_dev, here.st_ino) == (held.st_dev, held.st_ino)
+
+
+def hold_run_lock(folder: Path, wait_s: float = 120.0) -> int | None:
+    """Mark this run's folder as in use: the lock goes when the process ends, however it ends. A sweep
+    holds a lock only while it checks or removes that folder, so this waits for it; if the lock is
+    still held after `wait_s`, another live run uses this folder and None is returned. None too if
+    the lock file can't be made at all."""
+    lock, deadline = lock_path(folder), time.monotonic() + wait_s
+    while True:
+        try:
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except OSError:
+            return None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.2)
+            continue
+        if _is_file_at(fd, lock):
+            return fd
+        os.close(fd)  # a sweep removed that lock file while we waited: make a new one
+
+
+def _newest_change(folder: Path) -> float:
+    """The latest change anywhere in the folder. Walked whole: it runs only on a folder whose run is
+    gone. Anything that changes under the walk (an entry gone, a stat that fails) counts as a change
+    now, since something is still at work there."""
+    newest, pending = folder.lstat().st_mtime, [folder]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as found:
+                for item in found:
+                    newest = max(newest, item.stat(follow_symlinks=False).st_mtime)
+                    if item.is_dir(follow_symlinks=False):
+                        pending.append(Path(item.path))
+        except OSError:
+            return time.time()
+    return newest
+
+
+def sweep_stale_basetemps(tmp: Path = TEST_TMP, now: float | None = None,
+                          quiet_s: float = STALE_AFTER_S) -> list[Path]:
+    """Remove the folders stopped or killed runs left behind; they never reach pytest_sessionfinish
+    (the user, 2026-12-13: eight such folders held 106 GB). Only a folder whose lock file exists, is
+    held by nobody and could be opened is removed, and only once nothing in it has changed for
+    `quiet_s` (a server a killed test started may still be writing). A folder without a lock file,
+    or whose lock another run holds or another user owns, is kept. A folder to remove is renamed to
+    `<name>.trash-<id>` under its lock and deleted after every lock is released, so a run waiting for
+    that lock never waits on a long removal; a `.trash-` folder an interrupted sweep left is removed
+    too. A lock file left without its folder goes as well."""
+    now = time.time() if now is None else now
+    removed: list[Path] = []
+    trashed = [p for p in tmp.glob("aura-pytest-*.trash-*") if p.is_dir() and not p.is_symlink()]
+    for path in sorted(tmp.glob("aura-pytest-*")):
+        if ".trash-" in path.name:
+            continue  # set aside by a sweep: removed below, never used again
+        is_lock = path.name.endswith(".lock")
+        if is_lock and path.with_name(path.name[: -len(".lock")]).exists():
+            continue  # handled with its folder
+        if path.is_symlink() or (not is_lock and not path.is_dir()):
+            continue
+        lock = path if is_lock else lock_path(path)
+        try:
+            fd = os.open(lock, os.O_RDWR | os.O_NOFOLLOW)
+        except OSError:
+            continue  # no lock file, or not ours to open: kept
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                continue  # its run is still going
+            if not is_lock:
+                # The walk can take minutes on a big folder: done without the lock, so a run starting
+                # with this --basetemp isn't kept waiting. A run that starts meanwhile takes the lock,
+                # and the second try below then fails.
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                try:
+                    if _newest_change(path) > now - quiet_s:
+                        continue
+                except OSError:
+                    continue  # removed meanwhile
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    continue
+            if not _is_file_at(fd, lock):
+                continue  # another sweep or run replaced it meanwhile: not ours to judge
+            if not is_lock:
+                trash = path.with_name(f"{path.name}.trash-{uuid.uuid4().hex[:8]}")
+                try:
+                    path.rename(trash)  # set aside under the lock; the long removal runs after it's released
+                except OSError:
+                    continue
+                trashed.append(trash)
+                removed.append(path)
+            lock.unlink(missing_ok=True)  # safe: we hold the lock on the file at this path
+        finally:
+            os.close(fd)
+    for trash in trashed:  # outside every lock: a run waiting for one never waits on a removal
+        shutil.rmtree(trash, ignore_errors=True)
+    return removed
+
+
+def pytest_sessionstart(session):
+    """Before every run: mark this run's folder as in use, then sweep what stopped runs left."""
+    global _run_lock
+    config = session.config
+    if hasattr(config, "workerinput"):  # an xdist worker: the controller does this
+        return
+    own = removable_basetemp(config.getoption("basetemp", None))
+    if own is not None:
+        fd = hold_run_lock(own)
+        if fd is None and os.path.lexists(lock_path(own)):
+            pytest.exit(f"{own} is in use by another test run; give this run its own --basetemp", returncode=4)
+        if fd is None:  # no lock file could be made: if this run is killed, its folder won't be swept
+            print(f"\n[cleanup] warning: couldn't lock {own}; remove it by hand if this run is stopped",
+                  file=sys.stderr)
+        else:
+            _run_lock = (own, fd)
+    for path in sweep_stale_basetemps():
+        print(f"\n[cleanup] removed {path}, left by a run that was stopped", file=sys.stderr)
+
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session, exitstatus):
     """After every run, pass or fail: delete our --basetemp, then check fseventsd. The user, 2026-12-12:
@@ -68,6 +214,13 @@ def pytest_sessionfinish(session, exitstatus):
     if path is not None:
         shutil.rmtree(path, ignore_errors=True)
         notes.append(f"removed {path}")
+        global _run_lock
+        if _run_lock is not None and _run_lock[0] == path:
+            fd = _run_lock[1]
+            if not path.exists() and _is_file_at(fd, lock_path(path)):
+                lock_path(path).unlink(missing_ok=True)  # else the lock stays for a later sweep
+            os.close(fd)
+            _run_lock = None
     if sys.platform == "darwin":
         notes.append(restart_fseventsd())
     for note in notes:

@@ -7,6 +7,7 @@ set -o pipefail
 cd "${0:A:h}/.."
 base="/private/tmp/aura-pytest-verify-$$"
 trap 'rm -rf "$base"' EXIT
+trap 'exit 130' INT TERM HUP  # a stopped run removes its folder too (the user, 2026-12-13); a kill -9 is swept by the next run
 
 # The code packets Aura reviews from (F3; her ruling, 2026-12-09): every quote must be what the
 # repository held at the commit it names, and no packet may be behind the code it cites at HEAD. After a
