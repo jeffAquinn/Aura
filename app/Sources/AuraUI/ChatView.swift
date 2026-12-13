@@ -1491,6 +1491,9 @@ struct BlueprintCard: View {
     @Environment(\.chatText) private var chat
 
     /// The card's last line: how Neo starts and, with the sandbox tool on, where its commands run (S6).
+    /// A task as the blueprint stores it: Confirm launches exactly this, so it is never renamed.
+    static func taskLine(_ index: Int, _ task: String) -> String { "\(index + 1). \(task)" }
+
     static func startText(_ pending: ChatStore.PendingBlueprint) -> String {
         NeoSessionLaunchPrompt.blueprintStart(sandbox: pending.sandboxTool)
     }
@@ -1506,7 +1509,7 @@ struct BlueprintCard: View {
             if !blueprint.tasks.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(blueprint.tasks.enumerated()), id: \.offset) { index, task in
-                        Text("\(index + 1). \(DisplayNames.text(task))").font(chat.font(0.78))
+                        Text(verbatim: Self.taskLine(index, task)).font(chat.font(0.78))
                     }
                 }
             }
@@ -1549,6 +1552,9 @@ struct BlueprintCard: View {
 /// shown here, which is the server's stored copy: each ticket's whole handoff, its check, and the
 /// whole-goal check. Deny is the default; only this card approves a plan.
 struct NeoPlanCard: View {
+    /// The intent as the server stored it: the approval is for exactly this text, so it is never renamed.
+    static func intentText(_ summary: String) -> String { summary }
+
     let store: ChatStore
     let plan: NeoPlanState
     @State private var clarification = ""
@@ -1569,7 +1575,7 @@ struct NeoPlanCard: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Intent · revision \(intent.revision)").fontWeight(.semibold)
-                        Text(verbatim: DisplayNames.text(intent.summary)).textSelection(.enabled)
+                        Text(verbatim: Self.intentText(intent.summary)).textSelection(.enabled)
                         if !intent.changed.isEmpty {
                             Text("Changed requirements · \(intent.changed.joined(separator: ", "))")
                         }
@@ -1643,17 +1649,23 @@ struct NeoPlanTicketRow: View {
     let ticket: NeoPlanTicket
     @Environment(\.chatText) private var chat
 
-    private var details: String {
+    /// A ticket's heading and details as stored: one approval opens every ticket from this text,
+    /// so the display-name rewrite never touches it (code review, 2026-12-13).
+    static func heading(_ ticket: NeoPlanTicket) -> String {
+        "Ticket \(ticket.number)\(ticket.number == 0 ? " · the acceptance test" : ""): \(ticket.title)"
+    }
+
+    static func details(_ ticket: NeoPlanTicket) -> String {
         ([ticket.size] + (ticket.stages.isEmpty ? [] : [ticket.stages])
             + (ticket.skills.isEmpty ? [] : ["skills: " + ticket.skills.joined(separator: ", ")])).joined(separator: " · ")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text("Ticket \(ticket.number)\(ticket.number == 0 ? " · the acceptance test" : ""): \(DisplayNames.text(ticket.title))")
+            Text(verbatim: Self.heading(ticket))
                 .font(chat.font(0.8, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
-            Text(DisplayNames.text(details)).font(chat.font(0.72)).foregroundStyle(.secondary)
+            Text(verbatim: Self.details(ticket)).font(chat.font(0.72)).foregroundStyle(.secondary)
             if !ticket.scope.isEmpty {
                 Text("Scope: " + ticket.scope.joined(separator: ", ")).font(chat.font(0.72)).foregroundStyle(.secondary)
             }
