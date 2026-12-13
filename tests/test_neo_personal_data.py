@@ -279,3 +279,35 @@ def test_neo_cant_list_a_private_folder_or_overwrite_a_file_holding_personal_dat
         with pytest.raises(VaultError, match="personal data"):
             v.write_atomic("notes.md", "x", overwrite=True)
     assert CARD in (v.root / "notes.md").read_text()
+
+
+def test_python_neo_approves_on_a_linked_vault_is_refused_before_launch(tmp_path, monkeypatch):
+    # Aura, 2026-12-13 (after T6): a Vault root swapped for a link still stops before any sandbox starts, and
+    # Neo's tool answers with a refusal instead of failing his turn with an error.
+    import os
+
+    from aura.tools import sandbox as sb
+    from aura.tools.sandbox import Sandbox, sandbox_tools
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "budget.csv").write_text("rent,900")
+    box = Sandbox(sb.DEFAULT_IMAGE, vault, 30, AuditLog(tmp_path / "audit.jsonl"))  # resolved once, at startup
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "host.txt").write_text("not the Vault")
+    os.rename(vault, tmp_path / "vault-moved")  # later, the Vault folder is replaced by a link
+    os.symlink(elsewhere, vault)
+    monkeypatch.setattr(box, "ensure_image", lambda *a: None)
+    monkeypatch.setattr(sb, "find_docker", lambda: "docker")
+    commands = []
+    monkeypatch.setattr(sb.subprocess, "run", lambda command, **_: commands.append(command))
+    [run_python] = sandbox_tools(box, lambda _: None)
+    with asked_by_actor("neo"):
+        answer = run_python.invoke({"code": "print(1)"})
+    assert commands == []  # no container started, nothing cleaned up: the run never began
+    assert answer.startswith("Couldn't run the code:") and "nothing was run" in answer
+    from aura.path_checks import NOT_OK
+    assert NOT_OK.match(answer)  # a plan step's tool_ok check counts it as failed, never as done (code review)
+    events = [line for line in (tmp_path / "audit.jsonl").read_text().splitlines() if "vault_copy_refused" in line]
+    assert len(events) == 1 and '"actor": "neo"' in events[0] and str(elsewhere) not in events[0]

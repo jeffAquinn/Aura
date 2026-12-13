@@ -42,6 +42,11 @@ AURA_NETWORK = "aura-dev"
 INSPECT_TIMEOUT = 60  # seconds for `docker image inspect`
 BUILD_TIMEOUT = 900  # seconds for one `docker build`
 
+class VaultCopyRefused(OSError):
+    """Neo's copy of the Vault couldn't be made safely, for example its folder was replaced by a link
+    after Aura started (T6). Raised before any sandbox starts; run_python answers it with a refusal."""
+
+
 class SandboxUnavailable(Exception):
     """Docker is missing, not running, or the image can't be prepared."""
 
@@ -363,7 +368,14 @@ def vault_mount(sandbox: Any, wanted: bool = True) -> Iterator[tuple[bool, tuple
         return
     with tempfile.TemporaryDirectory(prefix="aura-neo-vault-") as copy:
         # The source mirror too: it is for Aura's reading and is in none of Neo's copies (F4).
-        left_out = personal_data.public_copy(sandbox.vault_dir, Path(copy), skip_dirs=BUILD_OUTPUT | {SOURCE_MIRROR})
+        try:
+            left_out = personal_data.public_copy(sandbox.vault_dir, Path(copy),
+                                                 skip_dirs=BUILD_OUTPUT | {SOURCE_MIRROR})
+        except OSError as e:  # before the yield: the run never starts (Aura, 2026-12-13)
+            reason = f"the Vault couldn't be copied safely ({e.strerror or e})"
+            if sandbox.audit is not None:  # a Vault folder replaced by a link may be tampering: on the record
+                sandbox.audit.record("vault_copy_refused", reason=reason, actor="neo")
+            raise VaultCopyRefused(e.errno, reason) from e
         if left_out:
             sandbox.audit.record("personal_data_refused", path=f"{len(left_out)} file(s) in /vault",
                                  reason="left out of the sandbox copy", actor="neo")
@@ -383,5 +395,7 @@ def sandbox_tools(sandbox: Sandbox, emit_status: Callable[[str], None]) -> list[
                 return format_result(sandbox.run(code, on_status=emit_status, **neo), sandbox.timeout)
         except SandboxUnavailable as e:
             return f"The code sandbox is unavailable: {e}"
+        except VaultCopyRefused as e:
+            return f"Couldn't run the code: {e.strerror}; nothing was run."  # a failure to a step's check
 
     return [run_python]
