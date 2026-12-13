@@ -401,7 +401,7 @@ def sandbox_tools(sandbox: Sandbox, emit_status: Callable[[str], None]) -> list[
                 neo = {"vault": vault, "mounts": mounts} if mounts else {}  # the user's own run: as always
                 return format_result(sandbox.run(code, on_status=emit_status, **neo), sandbox.timeout)
         except SandboxUnavailable as e:
-            return f"The code sandbox is unavailable: {e}"
+            return f"Couldn't run the code: the sandbox is unavailable. {e}"  # a failure to a step's check
         except VaultCopyRefused as e:
             return f"Couldn't run the code: {e.strerror}; nothing was run."  # a failure to a step's check
 

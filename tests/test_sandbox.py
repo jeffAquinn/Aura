@@ -103,9 +103,12 @@ def test_docker_not_running_is_explained_to_the_model(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sb.subprocess, "run", run)
     (tool,) = sandbox_tools(make(tmp_path), emit_status=lambda s: None)
-    assert tool.invoke({"code": "print(1)"}) == (
-        "The code sandbox is unavailable: Docker isn't running. Start Docker Desktop and try again."
+    answer = tool.invoke({"code": "print(1)"})
+    assert answer == (
+        "Couldn't run the code: the sandbox is unavailable. Docker isn't running. Start Docker Desktop and try again."
     )
+    from aura.path_checks import NOT_OK
+    assert NOT_OK.match(answer)  # a plan step's tool_ok check counts it as failed, never as done
 
 
 def test_shutdown_removes_only_auras_containers_and_internal_network(tmp_path, monkeypatch):

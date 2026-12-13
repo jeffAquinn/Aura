@@ -705,7 +705,7 @@ def test_review_a_python_check_that_failed_cant_be_waved_through_and_an_unavaila
     from aura.tools.sandbox import RunResult, Sandbox
 
     code = PY_CHECK["code"]
-    assert evaluate(PY_CHECK, "", None, {code: "The code sandbox is unavailable: Docker isn't running"}).status == "unproven"
+    assert evaluate(PY_CHECK, "", None, {code: "Couldn't run the code: the sandbox is unavailable. Docker isn't running"}).status == "unproven"
 
     monkeypatch.setattr(Sandbox, "run", lambda self, c, **k: RunResult("", "AssertionError", 1, False, 0.1, "c"))
     settings.vault_dir.mkdir(parents=True, exist_ok=True)
