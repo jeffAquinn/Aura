@@ -754,6 +754,71 @@ def test_without_a_lock_file_an_audit_never_builds_and_a_removal_waits(env, monk
     assert kept and kept[-1]["image"] == image and kept[-1]["reason"] == "no_lock"
 
 
+def test_a_kept_images_records_that_cant_be_written_never_fail_reject_or_uninstall(env, monkeypatch):
+    """Aura's condition on the full-drive trade-off (2026-12-13): with no lock file, the image
+    cleanup's own records (the kept image's audit entry and its retry record) may not be writable
+    either. The image stays, and Reject and uninstall still return. Only those two writes fail here:
+    whether `skill_rejected` and `skill_uninstalled` may go unrecorded on a full drive is put to Aura."""
+    _, workshop, manager, sandbox = env
+    rejected = workshop.propose("pdf_text", wait=True)  # built while the lock works
+    image = rejected.report.image
+    assert sandbox.built == [image]
+
+    real_path = Workshop.image_lock_path
+    monkeypatch.setattr(Workshop, "image_lock_path", lambda self, image: Path("/dev/null/no-lock"))
+    monkeypatch.setattr(workshop, "_runs", Path("/dev/null/runs"))  # the retry record can't be written
+    real_record = workshop.audit.record
+    def full_drive(event, **fields):
+        if event == "skill_test_image_kept":
+            raise OSError(28, "No space left on device")
+        return real_record(event, **fields)
+    monkeypatch.setattr(workshop.audit, "record", full_drive)
+
+    workshop.decide(rejected.id, approve=False)  # Reject returns
+    assert rejected.stage == "rejected" and sandbox.removed == []
+
+    monkeypatch.setattr(workshop.audit, "record", real_record)
+    monkeypatch.setattr(Workshop, "image_lock_path", real_path)
+    approved = workshop.propose("pdf_text", wait=True)
+    workshop.decide(approved.id, approve=True)
+    monkeypatch.setattr(Workshop, "image_lock_path", lambda self, image: Path("/dev/null/no-lock"))
+    monkeypatch.setattr(workshop.audit, "record", full_drive)
+    workshop.uninstall("pdf_text")  # uninstall returns
+    assert sandbox.removed == [] and "pdf_text" not in manager.approvals()
+
+
+def test_an_uninstall_whose_audit_entry_cant_be_written_still_reloads_the_tools(env, monkeypatch):
+    """Code review, 2026-12-13: the skill is gone before its audit entry is written, so a failed write
+    must not leave Aura's tools listing it. The error still surfaces; it is never swallowed."""
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    reloads = []
+    workshop.on_deployed = lambda: reloads.append(1)
+    real_record = workshop.audit.record
+    def full_drive(event, **fields):
+        if event == "skill_uninstalled":
+            raise OSError(28, "No space left on device")
+        return real_record(event, **fields)
+    monkeypatch.setattr(workshop.audit, "record", full_drive)
+    with pytest.raises(OSError):
+        workshop.uninstall("pdf_text")
+    assert reloads == [1] and not (settings.skills_dir / "pdf_text").exists()
+
+
+def test_an_uninstall_whose_approvals_cant_be_saved_still_reloads_the_tools(env, monkeypatch):
+    """Code review of the fix round, 2026-12-13: forgetting the approval writes a file too."""
+    settings, workshop, manager, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    reloads = []
+    workshop.on_deployed = lambda: reloads.append(1)
+    def full_drive(name):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(manager, "forget", full_drive)
+    with pytest.raises(OSError):
+        workshop.uninstall("pdf_text")
+    assert reloads == [1] and not (settings.skills_dir / "pdf_text").exists()
+
+
 def test_an_uninstalled_skills_image_that_cant_go_now_is_tried_again_later(env):
     """Code review, 2026-12-12: replacement and uninstall leftovers are retried too."""
     settings, workshop, manager, sandbox = env

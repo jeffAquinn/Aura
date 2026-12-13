@@ -1067,12 +1067,14 @@ class Workshop:
         if not live.is_dir() or name.startswith((".", "_")) or live.parent != self.settings.skills_dir:
             raise WorkshopError(f"'{name}' is not an installed skill")
         image = (self.manager.approvals().get(name) or {}).get("image")
-        shutil.rmtree(live)
-        self.manager.forget(name)
-        if image:
-            self._remove_or_remember(image)
-        self.audit.record("skill_uninstalled", skill=name)
-        self.on_deployed()
+        try:
+            shutil.rmtree(live)
+            self.manager.forget(name)
+            if image:
+                self._remove_or_remember(image)
+            self.audit.record("skill_uninstalled", skill=name)
+        finally:  # once removal starts, Aura's tools reload even if a step fails (its error still surfaces)
+            self.on_deployed()
 
     def _cleanup(self, task: Task) -> None:
         if task.worktree and task.worktree.exists():
@@ -1127,7 +1129,11 @@ class Workshop:
                 if lock == "none":  # Aura's condition (2026-12-12): never delete without the lock. Said
                     # aloud, since on a full drive the retry record may not be savable either
                     log.warning("kept test image %s: its lock couldn't be taken in %s", image, self._runs)
-                    self.audit.record("skill_test_image_kept", image=image, reason="no_lock")
+                    try:  # best effort: on a full drive this write can fail too, and Reject or
+                        # uninstall must still return with the image kept (Aura, 2026-12-13)
+                        self.audit.record("skill_test_image_kept", image=image, reason="no_lock")
+                    except OSError:
+                        log.warning("couldn't record keeping test image %s in the audit log", image)
                     return False
                 if lock == "busy" or self._open_elsewhere(image):
                     return False  # busy, or another Aura process (a terminal `aura`) has an audit open on it
