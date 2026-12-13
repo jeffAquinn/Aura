@@ -1157,7 +1157,7 @@ struct ItemView: View {
                 }
             }
         case .aura where item.speaker == "notice":  // Neo launched: Aura's note, not a reply
-            Label(item.text, systemImage: "bolt.horizontal.circle")
+            Label(DisplayNames.text(item.text), systemImage: "bolt.horizontal.circle")
                 .font(chat.font(0.82))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -1196,7 +1196,7 @@ struct ItemView: View {
             }
         case .error:
             VStack(alignment: .leading, spacing: 6) {
-                Label(item.text, systemImage: "exclamationmark.triangle.fill")
+                Label(DisplayNames.text(item.text), systemImage: "exclamationmark.triangle.fill")
                     .font(chat.font(0.92))
                     .foregroundStyle(.orange)
                     .contextMenu { MessageMenu(item: item, store: store) }
@@ -1270,7 +1270,7 @@ struct HOLTranscriptCard: View {
         }
         .onHover { hovering = $0; if !$0 { copied = false } }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Human Out of the Loop lead output mirrored for Aura review: \(text)")
+        .accessibilityLabel("Human Out of the Loop lead output mirrored for Aura review: \(DisplayNames.text(text))")
     }
 }
 
@@ -1311,7 +1311,7 @@ struct NeoAgentBubble: View {
                 AvatarView(image: icon, size: ChatAppearance.avatarSize(avatarSize))
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
-                        Text(message.agentID.rawValue)
+                        Text(DisplayNames.agent(message.agentID.rawValue))
                             .font(chat.font(0.82, weight: .semibold))
                         Text("Create")
                             .font(chat.font(0.72))
@@ -1353,7 +1353,7 @@ struct NeoAgentBubble: View {
             Spacer(minLength: 8)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Neo agent \(message.agentID.rawValue) bubble. \(message.text)")
+        .accessibilityLabel("Agent \(DisplayNames.agent(message.agentID.rawValue)) bubble. \(message.text)")
     }
 }
 
@@ -1366,15 +1366,15 @@ struct SiteRequestCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("\(request.who) wants to read \(request.host)", systemImage: "globe")
+            Label("\(DisplayNames.text(request.who)) wants to read \(request.host)", systemImage: "globe")
                 .font(chat.font(0.86, weight: .semibold))
-            Text("Aura reads it for \(request.who) in a sandbox and passes on the page as text. Allow lets "
+            Text("Aura reads it for \(DisplayNames.text(request.who)) in a sandbox and passes on the page as text. Allow lets "
                  + "\(request.host) be read from now on; you can remove it in Settings. Links to other sites stay refused.")
                 .font(chat.font(0.78))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !request.purpose.isEmpty {
-                Text(request.purpose)
+                Text(request.purpose)  // verbatim: what the user allows
                     .font(chat.font(0.76).monospaced())
                     .lineLimit(2)
                     .textSelection(.enabled)
@@ -1394,7 +1394,7 @@ struct SiteRequestCard: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(request.who) asks to read \(request.host). Deny is the default.")
+        .accessibilityLabel("\(DisplayNames.text(request.who)) asks to read \(request.host). Deny is the default.")
     }
 }
 
@@ -1416,12 +1416,12 @@ struct BlueprintCard: View {
             Label("This is a \(blueprint.kind) blueprint", systemImage: "square.stack.3d.up")
                 .font(chat.font(0.86, weight: .semibold))
             if let note = blueprint.proposedByNote {
-                Text(note).font(chat.font(0.74)).foregroundStyle(.secondary)
+                Text(DisplayNames.text(note)).font(chat.font(0.74)).foregroundStyle(.secondary)
             }
             if !blueprint.tasks.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(blueprint.tasks.enumerated()), id: \.offset) { index, task in
-                        Text("\(index + 1). \(task)").font(chat.font(0.78))
+                        Text("\(index + 1). \(DisplayNames.text(task))").font(chat.font(0.78))
                     }
                 }
             }
@@ -1433,10 +1433,10 @@ struct BlueprintCard: View {
                     .font(chat.font(0.76)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if let needs = blueprint.suggestedNeedsLine {  // R11: names no skill has, apart from the gaps
-                Text(needs)
+                Text(DisplayNames.text(needs))
                     .font(chat.font(0.76)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Text(Self.startText(pending))
+            Text(DisplayNames.text(Self.startText(pending)))
                 .font(chat.font(0.76)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Cancel") { store.dismissPendingBlueprint() }
@@ -1476,7 +1476,7 @@ struct NeoPlanCard: View {
                   systemImage: "list.bullet.clipboard")
                 .font(chat.font(0.86, weight: .semibold))
             if !plan.problem.isEmpty {
-                Label(plan.problem, systemImage: "exclamationmark.triangle.fill")
+                Label(DisplayNames.text(plan.problem), systemImage: "exclamationmark.triangle.fill")
                     .font(chat.font(0.76)).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1484,7 +1484,7 @@ struct NeoPlanCard: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Intent · revision \(intent.revision)").fontWeight(.semibold)
-                        Text(verbatim: intent.summary).textSelection(.enabled)
+                        Text(verbatim: DisplayNames.text(intent.summary)).textSelection(.enabled)
                         if !intent.changed.isEmpty {
                             Text("Changed requirements · \(intent.changed.joined(separator: ", "))")
                         }
@@ -1518,13 +1518,13 @@ struct NeoPlanCard: View {
                 }
                 .frame(maxHeight: 320)
                 if let limits = plan.limitsLine {
-                    Text(limits).font(chat.font(0.72)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(DisplayNames.text(limits)).font(chat.font(0.72)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Text("No estimate yet: minutes and tokens per ticket come with a later build.")
                     .font(chat.font(0.72)).foregroundStyle(.secondary)
             }
             if let error = store.holPlanError {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
+                Label(DisplayNames.text(error), systemImage: "exclamationmark.triangle.fill")
                     .font(chat.font(0.74)).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -1565,10 +1565,10 @@ struct NeoPlanTicketRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text("Ticket \(ticket.number)\(ticket.number == 0 ? " · the acceptance test" : ""): \(ticket.title)")
+            Text("Ticket \(ticket.number)\(ticket.number == 0 ? " · the acceptance test" : ""): \(DisplayNames.text(ticket.title))")
                 .font(chat.font(0.8, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
-            Text(details).font(chat.font(0.72)).foregroundStyle(.secondary)
+            Text(DisplayNames.text(details)).font(chat.font(0.72)).foregroundStyle(.secondary)
             if !ticket.scope.isEmpty {
                 Text("Scope: " + ticket.scope.joined(separator: ", ")).font(chat.font(0.72)).foregroundStyle(.secondary)
             }
@@ -1599,7 +1599,7 @@ struct ReviewerFeedbackCard: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let reply = store.trinityLatestReply {
-                Text(reply)
+                Text(reply)  // verbatim: Forward sends exactly this
                     .font(chat.font(0.76))
                     .foregroundStyle(bubbles.auraText.opacity(0.82))
                     .lineLimit(6)
@@ -1614,7 +1614,7 @@ struct ReviewerFeedbackCard: View {
                 .lineLimit(2...5)
             HStack {
                 if let error = store.reviewerFeedbackError {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                    Label(DisplayNames.text(error), systemImage: "exclamationmark.triangle.fill")
                         .font(chat.font(0.72))
                         .foregroundStyle(.orange)
                 }
@@ -1653,7 +1653,7 @@ struct NeoHandoffCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Handoff for Neo", systemImage: "arrowshape.turn.up.right.fill")
                 .font(chat.font(0.82).weight(.semibold))
-            Text(handoff)
+            Text(handoff)  // verbatim: Forward sends exactly this
                 .font(chat.font(0.78).monospaced())
                 .textSelection(.enabled)
                 .lineLimit(12)
@@ -1672,7 +1672,7 @@ struct NeoHandoffCard: View {
             }
             HStack {
                 if let error = store.reviewerFeedbackError {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                    Label(DisplayNames.text(error), systemImage: "exclamationmark.triangle.fill")
                         .font(chat.font(0.72)).foregroundStyle(.orange)
                 }
                 Spacer()
@@ -1909,7 +1909,7 @@ struct ApprovalCard: View {
             Label("\(store.persona.name) wants to:", systemImage: "hand.raised.fill")
                 .font(.subheadline.weight(.semibold))
             ForEach(Array(item.actions.enumerated()), id: \.offset) { _, action in
-                Text(action.description)
+                Text(action.description)  // verbatim: what the user approves is what runs
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)

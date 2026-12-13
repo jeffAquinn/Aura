@@ -185,7 +185,7 @@ public struct HOLTerminalView: View {
                 Text("Tools")
             }
             if let error = store.lastError {
-                Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption) }
+                Section { Label(DisplayNames.text(error), systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption) }
             }
         }
         .formStyle(.grouped)
@@ -266,7 +266,7 @@ public struct HOLTerminalView: View {
     @ViewBuilder private func shipRefusalBox(_ target: HOLShipRefusal.Target) -> some View {
         if let refusal = store.shipRefusal, refusal.target == target {
             VStack(alignment: .leading, spacing: 6) {
-                Text(refusal.reason).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Text(DisplayNames.text(refusal.reason)).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 TextField("Reason to ship these files unreviewed", text: $shipReason)
                 HStack {
                     Button("Ship unreviewed") {
@@ -355,7 +355,7 @@ public struct HOLTerminalView: View {
                         .frame(width: 16)
                     Text("\(choice.number) · \(choice.title)").font(.callout.weight(.semibold))
                     Spacer(minLength: 6)
-                    Text(choice.value)
+                    Text(choice.value)  // the goal and source are the user's own words
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     Image(systemName: "info.circle").font(.caption).foregroundStyle(.secondary)
                         .help(choice.tooltip)
@@ -366,15 +366,15 @@ public struct HOLTerminalView: View {
             }
             .buttonStyle(.plain)
             .help(choice.tooltip)
-            .accessibilityLabel("Choice \(choice.number), \(choice.title): \(choice.value). \(choice.status.note ?? "")")
+            .accessibilityLabel("Choice \(choice.number), \(choice.title): \(choice.value). \(DisplayNames.text(choice.status.note ?? ""))")
             .accessibilityHint(open ? "Collapses the details." : "Expands the details and the controls.")
             if let note = choice.status.note {
-                Text(note).font(.caption2).foregroundStyle(choiceColor(choice.status))
+                Text(DisplayNames.text(note)).font(.caption2).foregroundStyle(choiceColor(choice.status))
                     .padding(.leading, 22)
             }
             if open {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(choice.detail)
+                    Text(DisplayNames.text(choice.detail))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     choiceControls(choice.id)
@@ -424,7 +424,7 @@ public struct HOLTerminalView: View {
                     Text(line).font(.caption).fixedSize(horizontal: false, vertical: true)
                 }
                 if let blocker = choices.launchBlocker {
-                    Label(blocker, systemImage: "arrow.up.circle").font(.caption).foregroundStyle(.orange)
+                    Label(DisplayNames.text(blocker), systemImage: "arrow.up.circle").font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if running {
@@ -437,7 +437,7 @@ public struct HOLTerminalView: View {
                     .help("Ends the session: the container and its skills are removed, Belief returns to Low, computer use ends, and ChatView is Aura again. Changes you haven't decided are kept.")
                     .disabled(store.busy)
                 } else if store.launchDecision == .declined {
-                    Text(store.launchDeclineReason ?? NeoSessionLaunchPrompt.declineExplanation)
+                    Text(DisplayNames.text(store.launchDeclineReason ?? NeoSessionLaunchPrompt.declineExplanation))
                         .font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -507,7 +507,7 @@ public struct HOLTerminalView: View {
             Text("This is a \(blueprint.kind) blueprint. Does this capture your intent?")
                 .font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             if let note = blueprint.proposedByNote {
-                Text(note).font(.caption2).foregroundStyle(.secondary)
+                Text(DisplayNames.text(note)).font(.caption2).foregroundStyle(.secondary)
             }
             Picker("Kind", selection: Binding(get: { blueprint.kind }, set: { store.setBlueprintKind($0) })) {
                 ForEach(NeoBlueprint.kinds, id: \.self) { Text($0).tag($0) }
@@ -529,7 +529,7 @@ public struct HOLTerminalView: View {
                 Toggle(isOn: Binding(get: { blueprint.skills.contains(skill.name) }, set: { _ in store.toggleSkill(skill.name) })) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(skill.name).font(.caption.monospaced())
-                        Text(skill.purpose).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        Text(DisplayNames.text(skill.purpose)).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
                 .toggleStyle(.checkbox)
@@ -541,7 +541,7 @@ public struct HOLTerminalView: View {
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(gap.name).font(.caption.monospaced())
-                            Text(gap.why).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text(DisplayNames.text(gap.why)).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
                         Button("Request") { requestSkill(gap.name, gap.why) }
@@ -569,7 +569,7 @@ public struct HOLTerminalView: View {
                 .help("Names Aura's proposal gave that no skill has. Create and Trinity are told about them; nothing is installed or sent to the Workshop unless you ask.")
             ForEach(needs) { need in
                 HStack(alignment: .firstTextBaseline) {
-                    Text(need.summary).font(.caption2).foregroundStyle(.secondary)
+                    Text(DisplayNames.text(need.summary)).font(.caption2).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     ForEach(need.actions(approved: store.availableSkills.map(\.name), sessionSkills: sessionSkills),
@@ -596,7 +596,7 @@ public struct HOLTerminalView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(blueprint.goal).font(.caption).fixedSize(horizontal: false, vertical: true)
                 ForEach(Array(blueprint.tasks.enumerated()), id: \.offset) { index, task in
-                    Text("\(index + 1). \(task)").font(.caption2).foregroundStyle(.secondary)
+                    Text("\(index + 1). \(DisplayNames.text(task))").font(.caption2).foregroundStyle(.secondary)
                 }
                 Text("Skills: " + (blueprint.skills.isEmpty ? "none" : blueprint.skills.joined(separator: ", ")))
                     .font(.caption).fixedSize(horizontal: false, vertical: true)
@@ -705,7 +705,7 @@ public struct HOLTerminalView: View {
                 }
                 if neoIntakeBusy { ProgressView("Staging…").controlSize(.small) }
                 if let error = neoIntakeError {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                    Label(DisplayNames.text(error), systemImage: "exclamationmark.triangle.fill")
                         .font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -724,7 +724,7 @@ public struct HOLTerminalView: View {
                 }
             }
             if let problem = selectedEngineProblem {
-                Text(problem).font(.caption).foregroundStyle(.orange)
+                Text(DisplayNames.text(problem)).font(.caption).foregroundStyle(.orange)
             } else {
                 Text("Uses Aura's isolated connected Developer container. Credentials never enter the HOL shell.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -749,18 +749,9 @@ public struct HOLTerminalView: View {
 
     private func displayWorkflowCopy(_ text: String) -> String { Self.displayWorkflowCopy(text) }
 
-    /// Server text with the workflow's and its lead's public name. Only the whole word changes:
-    /// a path or file name (Knowledge/Neo, Neo_Logs, neo-incoming) and a longer word (Neovim) stay
-    /// as they are, so what the user reads still names real folders.
-    static func displayWorkflowCopy(_ text: String) -> String {
-        wholeWordNeo.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
-                                              withTemplate: "Create")
-    }
-
-    private static let wholeWordNeo: NSRegularExpression = {
-        // NSRegularExpression: Swift's own Regex has no lookbehind. The pattern is a constant.
-        try! NSRegularExpression(pattern: #"(?<![\w/.-])Neo(?: Protocol)?(?![\w/-]|\.\w)"#)
-    }()
+    /// Server text with the on-screen names (DisplayNames: Neo shows as Create, the other film names
+    /// as roles, Trinity as Trinity). Paths and file names keep their real names.
+    static func displayWorkflowCopy(_ text: String) -> String { DisplayNames.text(text) }
 
     private var neoAgentRoster: some View {
         Group {
@@ -788,9 +779,7 @@ public struct HOLTerminalView: View {
         }
     }
 
-    private func agentDisplayName(_ name: String) -> String {
-        name == "Neo" ? "Create" : name
-    }
+    private func agentDisplayName(_ name: String) -> String { DisplayNames.agent(name) }
 
     /// The prompt-context header over the transcript (Stage B): blueprint, goal, stage, active skill.
     private func blueprintHeader(_ blueprint: NeoBlueprint) -> some View {
@@ -822,7 +811,7 @@ public struct HOLTerminalView: View {
                         Text("Human Out of the Loop")
                             .font(.headline)
                             .foregroundStyle(MatrixTerminalTheme.brightGreen)
-                        Text(store.overview?.notice ?? "Connecting to Aura…")
+                        Text(DisplayNames.text(store.overview?.notice ?? "Connecting to Aura…"))
                             .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.78))
                         Divider().overlay(MatrixTerminalTheme.green.opacity(0.55))
                         protocolHeartbeat
@@ -830,7 +819,7 @@ public struct HOLTerminalView: View {
                         neoOrchestration
                         reviewerFeedback
                         if store.conversation.isEmpty {
-                            Text(readiness.emptyOutputMessage)
+                            Text(DisplayNames.text(readiness.emptyOutputMessage))
                                 .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.68))
                         } else {
                             // The user (2026-12-03): the terminal follows Neo as a conversation.
@@ -894,14 +883,14 @@ public struct HOLTerminalView: View {
                 .foregroundStyle(MatrixTerminalTheme.brightGreen)
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 1) {
-                Text(identity.label)
+                Text(DisplayNames.text(identity.label))
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(identity.isLive ? MatrixTerminalTheme.whiteGreen : .secondary)
-                Text(identity.detail)
+                Text(DisplayNames.text(identity.detail))
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.58))
             }
-            Text(identity.status)
+            Text(DisplayNames.text(identity.status))
                 .font(.system(size: 9, weight: .bold, design: .monospaced))
                 .foregroundStyle(identity.isLive ? MatrixTerminalTheme.green : .secondary)
                 .padding(.horizontal, 5).padding(.vertical, 3)
@@ -912,7 +901,7 @@ public struct HOLTerminalView: View {
         .background(Color.black.opacity(0.92))
         .overlay(alignment: .bottom) { Rectangle().fill(MatrixTerminalTheme.green.opacity(0.75)).frame(height: 1) }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("HOL terminal. \(identity.accessibilitySummary)")
+        .accessibilityLabel("HOL terminal. \(DisplayNames.text(identity.accessibilitySummary))")
     }
 
     private var terminalCursor: some View {
@@ -976,7 +965,7 @@ public struct HOLTerminalView: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(feedback.userAnnotation.isEmpty ? "No annotation" : feedback.userAnnotation)
                                 .foregroundStyle(.white.opacity(0.92))
-                            Text(feedback.transcriptSnippet)
+                            Text(feedback.transcriptSnippet)  // verbatim: what was forwarded
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.7))
                                 .lineLimit(6)
@@ -1023,7 +1012,7 @@ public struct HOLTerminalView: View {
                         Label("Reviewer → Lead handoff · human-forwarded", systemImage: "arrow.right.circle")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.orange)
-                        Text(handoff.detail)
+                        Text(handoff.detail)  // verbatim: the forwarded handoff as sent
                             .font(.caption2)
                             .foregroundStyle(.white.opacity(0.68))
                     }
@@ -1129,7 +1118,7 @@ public struct HOLTerminalView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let error = store.computerError {
-                    Label(error, systemImage: "exclamationmark.triangle")
+                    Label(DisplayNames.text(error), systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1170,7 +1159,7 @@ public struct HOLTerminalView: View {
                         .onReceive(NSWorkspace.shared.notificationCenter.publisher(
                             for: NSWorkspace.didTerminateApplicationNotification)) { _ in runningApps += 1 }
                     case "approved":
-                        Text(grant.approvedLine)
+                        Text(grant.approvedLine)  // verbatim: what the user approved
                             .font(.caption.weight(.semibold))
                         if grant.isStanding {
                             Text("Approved in an earlier session. Revoke ends it for later sessions too.")
@@ -1347,7 +1336,7 @@ public struct HOLTerminalView: View {
                 Spacer()
                 Text(readiness.badge).font(.caption.weight(.bold)).foregroundStyle(readiness.tint)
             }
-            Text(readiness.instruction).font(.caption).foregroundStyle(.white.opacity(0.78))
+            Text(DisplayNames.text(readiness.instruction)).font(.caption).foregroundStyle(.white.opacity(0.78))
             Divider().overlay(.white.opacity(0.18))
             boundaryRow("Mount point", "/vault (full Aura_Vault)", systemImage: "folder")
             boundaryRow("Working directory", "/vault/Aura", systemImage: "arrow.turn.down.right")
@@ -1381,11 +1370,11 @@ public struct HOLTerminalView: View {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text("Target: \(state.target)")
                 Spacer(minLength: 6)
-                Text(state.progress)
+                Text(DisplayNames.text(state.progress))
                     .foregroundStyle(MatrixTerminalTheme.brightGreen)
             }
             .font(.caption2.monospaced())
-            Text(state.detail)
+            Text(DisplayNames.text(state.detail))
                 .font(.caption2)
                 .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.70))
                 .fixedSize(horizontal: false, vertical: true)
@@ -1394,14 +1383,14 @@ public struct HOLTerminalView: View {
         .background(MatrixTerminalTheme.panel)
         .overlay(Rectangle().stroke(MatrixTerminalTheme.border, lineWidth: 1))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Protocol heartbeat. \(state.phase). Target \(state.target). \(state.progress). \(state.detail)")
+        .accessibilityLabel("Protocol heartbeat. \(state.phase). Target \(state.target). \(state.progress). \(DisplayNames.text(state.detail))")
     }
 
     private func boundaryRow(_ label: String, _ detail: String, systemImage: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             Image(systemName: systemImage).frame(width: 15).foregroundStyle(.white.opacity(0.7))
             Text("\(label):").foregroundStyle(.white.opacity(0.7))
-            Text(detail).foregroundStyle(.white.opacity(0.95))
+            Text(DisplayNames.text(detail)).foregroundStyle(.white.opacity(0.95))
         }
         .font(.caption.monospaced())
     }
@@ -1691,7 +1680,7 @@ private struct HOLConversationRow: View {
         case .neo:
             NeoMessageCard(text: entry.text, lead: entry.lead, steps: entry.steps)
         case .aura:
-            Text("Aura · " + entry.text)
+            Text("Aura · " + DisplayNames.text(entry.text))
                 .font(.caption)
                 .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.62))
                 .multilineTextAlignment(.center)
@@ -1757,7 +1746,7 @@ private struct HOLChatBubble: View {
             if isUser { Spacer(minLength: 34) }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(title)
+                    Text(isUser ? title : DisplayNames.text(title))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(accent)
                     if item.developer != nil {
@@ -1767,13 +1756,13 @@ private struct HOLChatBubble: View {
                     }
                 }
                 if isAura {
-                    ParsedMarkdown(text: item.text, vaultRoot: nil)
+                    ParsedMarkdown(text: isUser ? item.text : item.text, vaultRoot: nil)
                         .equatable()
                         .foregroundStyle(MatrixTerminalTheme.whiteGreen)
                         .tint(MatrixTerminalTheme.whiteGreen)
                         .textSelection(.enabled)
                 } else {
-                    Text(text)
+                    Text(isUser ? text : DisplayNames.text(text))
                         .foregroundStyle(MatrixTerminalTheme.whiteGreen)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1786,7 +1775,7 @@ private struct HOLChatBubble: View {
             if !isUser { Spacer(minLength: 34) }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title) message: \(text)")
+        .accessibilityLabel("\(title) message: \(isUser ? text : DisplayNames.text(text))")
     }
 }
 
@@ -1995,7 +1984,7 @@ struct NeoWorkflowPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text(ticket.id).font(.caption2.monospaced()).foregroundStyle(.white.opacity(0.55))
-                        Text(ticket.title).font(.caption2.weight(.semibold)).lineLimit(1)
+                        Text(DisplayNames.text(ticket.title)).font(.caption2.weight(.semibold)).lineLimit(1)
                         Spacer()
                         Text(label(ticket.stage)).font(.caption2.weight(.semibold))
                             .foregroundStyle(Self.color(ticket.stage))

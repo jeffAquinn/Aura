@@ -34,7 +34,7 @@ struct NeoMessageCard: View {
                         Text("Create").font(chat.font(0.82, weight: .bold))
                         Text(lead?.runsOn ?? "lead developer").font(chat.font(0.72)).opacity(0.75)
                     }
-                    ParsedMarkdown(text: text, vaultRoot: nil).equatable()
+                    ParsedMarkdown(text: text, vaultRoot: nil).equatable()  // Copy keeps the original
                         .tint(ink)
                         .textSelection(.enabled)
                     if let lead, !lead.permissions.isEmpty {

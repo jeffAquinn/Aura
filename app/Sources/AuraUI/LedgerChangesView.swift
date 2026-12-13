@@ -38,7 +38,7 @@ public struct LedgerChangesView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             if let error = store.error {
-                Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 12).padding(.bottom, 6)
+                Text(DisplayNames.text(error)).font(.caption).foregroundStyle(.red).padding(.horizontal, 12).padding(.bottom, 6)
             }
             if let conflict = store.conflict { ConflictBanner(conflict: conflict, store: store) }
             Divider()
