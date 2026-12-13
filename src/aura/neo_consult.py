@@ -30,7 +30,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from aura import personal_data
+from aura import personal_data, reasoning
 from aura.developer.computer import REQUEST_ID, ComputerBridge, read_json_nofollow
 from aura.display_names import names
 from aura.neo_plan import MARKERS
@@ -123,7 +123,7 @@ def consult_prompt(*, goal: str, ticket: str, neighbours: list[str], check: str,
         "You are Trinity's adviser in Create, a development workflow in Aura, the user's agent on their Mac. "
         "Neo, the developer, is building one ticket and asks for your judgment. You have no tools and no files: "
         "you see only this message, and you answer once.\n\n"
-        "Rules for your answer:\n"
+        f"{reasoning.ADVICE}\nRules for your answer:\n"
         "- Advise on the question. Give your reasoning and say what you are unsure of, since you can't read the code.\n"
         "- Stay inside the ticket and the plan below. If what Neo should do conflicts with the plan, the plan wins: "
         "say that the plan would need to change, which is a replan for the user to approve.\n"

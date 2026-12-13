@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from aura import personal_data
+from aura import personal_data, reasoning
 
 LEVELS = ("low", "medium", "high", "the_one")
 LABELS = {"low": "Low", "medium": "Medium", "high": "High", "the_one": "The ONE"}
@@ -40,6 +40,7 @@ PROTECTED = re.compile(
     r"|approvals?[^/]*|keychain[^/]*|connections?[^/]*|egress[^/]*|sandbox[^/]*|security[^/]*"
     r"|pyproject\.toml|uv\.lock|requirements[^/]*\.txt|setup\.(py|cfg)|package\.swift|package\.resolved"
     r"|package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|skill\.toml|corrections[^/]*|moral_code\.py)$"
+    r"|(^|/)src/aura/(reasoning|path_checks|model_replies|intent_plans|intent_routing|path_planner|neo_blueprints)\.py$"
     r"|(^|/)(governor|developer|connections|sandbox|\.github|\.claude|\.codex|scripts|skills)/", re.IGNORECASE)
 
 
@@ -188,6 +189,7 @@ def goals_prompt(diff: str, specs: str, goals: str, session_goal: str = "") -> s
             "the reviewers own that. Report it in a last line starting with `NOTE:`; the user sees it. Read "
             "the specs as the user wrote them. The same holds when the change falls short of the session's goal "
             "below: say so in the NOTE.\n\n"
+            f"Within those four grounds only, {reasoning.REVIEW}\n"
             "Answer with `VERDICT: PASS` or `VERDICT: BLOCK` as your first line, then one line saying why, "
             "with a file and line where it matters, then the NOTE line if you have one. When unsure whether "
             "one of those four holds, BLOCK: the user then decides.\n\n"

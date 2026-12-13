@@ -88,7 +88,7 @@ def validate(raw: Any, default: str = "tool_ok") -> tuple[dict | None, list[str]
             reasons.append(f"the check's 'pattern' isn't a usable regular expression: {error}")
         n = raw.get("n")
         try:
-            out["n"] = int(n) if not isinstance(n, float) or n.is_integer() else 0
+            out["n"] = int(n) if type(n) in (int, str) or isinstance(n, float) and n.is_integer() else 0
         except (TypeError, ValueError, OverflowError):
             out["n"] = 0
         if not 1 <= out["n"] <= MAX_N:
@@ -137,8 +137,28 @@ def _file(vault: Any, path: str, need_text: bool) -> tuple[str | None, str]:
     return text or "", f"only the first {MAX_READ:,} bytes of {path} were read" if cut else ""
 
 
-PYTHON_PASSED = "Exit code 0"  # how run_python's result starts when the code ran to the end
-PYTHON_RAN = ("Exit code", "Timed out")  # how it starts whenever the code ran at all
+_CUT = re.compile(r"\n(?:… \[cut by Aura(?:[: ]|$)|\[output truncated at [0-9]+ characters\])")
+
+
+def output_cut(text: str) -> int | None:
+    """First missing section inside the bounded evidence window, before any synthetic trailer."""
+    match = _CUT.search(text, 0, MAX_SEARCH + 128)
+    return match.start() if match else None
+
+
+_EXIT = re.compile(r"Exit code (0|-?[1-9][0-9]*)(?: \([0-9]+(?:\.[0-9]+)?s\)\.)?(?:$|\r?\n| The process was killed,)")
+
+
+def execution_status(text: str) -> str | None:
+    """Classify the sandbox header only. Unknown exit codes never prove execution."""
+    if text.startswith("Timed out"):
+        return FAILED
+    if not text.startswith("Exit code"):
+        return None
+    match = _EXIT.match(text)
+    if not match:
+        return UNPROVEN
+    return PASSED if match[1] == "0" else FAILED
 
 
 def evaluate(check: Any, result: str, vault: Any, runs: Any = None) -> CheckResult:
@@ -160,25 +180,35 @@ def evaluate(check: Any, result: str, vault: Any, runs: Any = None) -> CheckResu
                 return CheckResult(UNPROVEN, "not run: a Python check needs the user's OK. Call run_python with "
                                              "exactly the check's code (its card asks them), then finish the step")
             ran = str(ran).lstrip()
-            if ran.startswith(PYTHON_PASSED):
+            status = execution_status(ran)
+            if status == PASSED:
                 return CheckResult(PASSED)
-            if not ran.startswith(PYTHON_RAN):  # e.g. the sandbox is unavailable: the code never ran
+            if status != FAILED:  # e.g. the sandbox is unavailable: the code never ran
                 return CheckResult(UNPROVEN, "the check's code didn't run: " + _clip(" ".join(ran.split()), 200))
             return CheckResult(FAILED, "the check's code didn't pass: " + _clip(" ".join(ran.split()), 200))
-        if kind == "tool_ok":
-            head = result.lstrip()[:60]
+        if kind in ON_RESULT:
+            head = result.lstrip()[:320]
+            status = execution_status(head)
+            if status in (FAILED, UNPROVEN):
+                return CheckResult(status, "sandbox result: " + _clip(head, 120))
             if not head or NOT_OK.match(head):
                 return CheckResult(FAILED, "the tool returned " + (f"“{_clip(result, 120)}”" if head else "nothing"))
             if NOTHING.match(result.lstrip()[:300]):
                 return CheckResult(FAILED, f"the tool found nothing: “{_clip(result, 120)}”")
+        if kind == "tool_ok":
             return CheckResult(PASSED)
         if kind == "count_at_least":
-            count = len(re.findall(normal["pattern"], result[:MAX_SEARCH], re.MULTILINE))
+            marker = output_cut(result)
+            end = len(result) if marker is None else marker
+            truncated = marker is not None or end > MAX_SEARCH
+            sample = result[:min(end, MAX_SEARCH)]
+            count = sum(m.end() > m.start() and (not truncated or m.end() < len(sample))
+                        for m in re.finditer(normal["pattern"], sample, re.MULTILINE))
             if count >= normal["n"]:
                 return CheckResult(PASSED)
             why = f"found {count}, needed at least {normal['n']}"
-            return (CheckResult(UNPROVEN, f"{why} in the first {MAX_SEARCH:,} characters")
-                    if len(result) > MAX_SEARCH else CheckResult(FAILED, why))
+            return (CheckResult(UNPROVEN, f"{why} in the first {len(sample):,} characters")
+                    if truncated else CheckResult(FAILED, why))
         text, why = _file(vault, normal["path"], need_text=kind == "contains")
         if text is None:
             return CheckResult(FAILED, why)

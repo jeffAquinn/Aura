@@ -27,6 +27,7 @@ from aura.masking import PATTERNS_ONLY, Masker
 from aura.neo_blueprints import header as blueprint_header
 from aura.neo_plan import plan_request
 from aura.persona import TRINITY_GUIDANCE, UNSLOP_CHAT_GUIDANCE
+from aura.reasoning import PLAN, REVIEW
 from aura.sandbox_tool import SandboxSlot
 
 MAX_HISTORY = 8_000  # characters of each transcript carried into a turn
@@ -194,8 +195,9 @@ class TrinityAgent:
         return (
             "You are Trinity, in the ChatView of Aura, the user's personal AI agent on their Mac. You are running "
             f"on {label}.\n\n"
-            f"{TRINITY_GUIDANCE}\n"
-            f"{UNSLOP_CHAT_GUIDANCE}\n"
+            f"{TRINITY_GUIDANCE}\n{PLAN}\n"
+            + (f"When reviewing, {REVIEW}\n" if session.pending else "")
+            + f"{UNSLOP_CHAT_GUIDANCE}\n"
             + ((corrections + "\n\n") if (corrections := section("trinity")) else "")  # Trust Ledger B3
             + "The current directory (/work) is a read-only copy of Neo's working snapshot of the user's Aura_Vault, "
             "including Neo's changes the user has not reviewed yet. You cannot change files and must not try. Read "

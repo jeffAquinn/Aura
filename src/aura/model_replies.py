@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from collections.abc import Callable
 from time import monotonic
@@ -24,14 +25,28 @@ class ReplyError(ValueError):
     """A reply that doesn't hold up, with the reasons the model is told on its retry."""
 
 
+def _unique(pairs: list[tuple[str, Any]]) -> dict:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate field in model reply")
+    return result
+
+
+def _finite(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite number in model reply")
+    return number
+
+
 def json_object(text: str) -> dict | None:
     """The one JSON object in a reply (prose or a code fence around it is ignored), or None."""
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
         return None
     try:
-        reply = json.loads(text[start:end + 1])
-    except ValueError:
+        reply = json.loads(text[start:end + 1], object_pairs_hook=_unique, parse_constant=_finite, parse_float=_finite)
+    except (ValueError, RecursionError):
         return None
     return reply if isinstance(reply, dict) else None
 
@@ -64,7 +79,7 @@ def ask_json[T](model: Any, prompt: str, parse: Callable[[str], T | None], what:
             try:
                 if (value := parse(content)) is not None:
                     return value
-                asked = prompt
+                asked = prompt + "\nReturn one complete object with unique fields, finite values and the requested types."
             except ReplyError as error:
                 asked = f"{prompt}\n\nYour last reply didn't hold up: {str(error)[:600]}. Reply again with the JSON object only."
         log.info("%s fell back to the plain match: no usable reply", what)

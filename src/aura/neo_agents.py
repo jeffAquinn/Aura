@@ -470,6 +470,20 @@ CREW_MANDATE = ("You never approve your own output, access credentials, or bypas
 VERDICT = re.compile(r"\bVERDICT:\s*(PASS|BLOCK)\b", re.IGNORECASE)
 
 
+def review_verdict(report: str, *, formal: bool = False) -> str | None:
+    """One unambiguous first-line declaration. Formal passes also require a reason."""
+    lines = report.strip().splitlines()
+    if not lines or not (match := VERDICT.fullmatch(lines[0].strip())):
+        return None
+    verdict = match[1].upper()
+    if any(re.match(r"^\s*VERDICT\s*:", line, re.IGNORECASE) for line in lines[1:]):
+        return None
+    if formal and verdict == "PASS" and not any(line.strip() and not line.lstrip().startswith("NOTE:")
+                                                for line in lines[1:]):
+        return None
+    return verdict
+
+
 def crew_slug(name: str) -> str:
     """The subagent name Claude Code sees: 'Agent Smith' -> 'agent-smith'."""
     return name.lower().replace(" ", "-")
@@ -1055,9 +1069,9 @@ class NeoOrchestration:
         """A crew subagent's final report; Smith/Jones/Brown verdicts become review evidence."""
         verdict = None
         if task.assigned_agent in REVIEW_CHAIN:
-            match = VERDICT.search(report or "")
-            verdict = match.group(1).upper() if match else None
+            verdict = review_verdict(report or "")
             label = {"PASS": "subagent_pass", "BLOCK": "subagent_blocked"}.get(verdict or "", "subagent_no_verdict")
+            verdict = verdict or "BLOCK"
             self._record_review(task.assigned_agent, label, "blocked" if verdict == "BLOCK" else "completed")
         task.status = "blocked" if verdict == "BLOCK" else "completed"
         task.detail = (report or "").strip()[:500] or "report received"

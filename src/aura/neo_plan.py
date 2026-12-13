@@ -54,7 +54,7 @@ class PlanError(ValueError):
     """A plan the server refuses; the message is for the user and for Trinity."""
 
 
-def handoff_fields(handoff: str) -> dict[str, str]:
+def handoff_fields(handoff: str, *, strict: bool = False) -> dict[str, str]:
     """The fields of Trinity's handoff, the first of each. Every field is its own line, except the
     check: it runs from `Check:` to the next field, so a command written over several lines, or in a
     code fence under the field, is read whole and never cut (second live run at The ONE, 2026-12-07:
@@ -67,6 +67,8 @@ def handoff_fields(handoff: str) -> dict[str, str]:
         name = key.strip().lower()
         if sep and name in HANDOFF_FIELDS:
             check = None
+            if strict and name in fields:
+                raise PlanError(f"Repeated handoff field {name!r}. Give one unambiguous value.")
             if name not in fields:
                 fields[name] = value.strip()
                 if name == "check":
@@ -175,14 +177,14 @@ class Plan:
 
 
 def _ticket(handoff: str, size: str, stages: str, skills: list[str]) -> PlanTicket:
-    fields = handoff_fields(handoff)
+    fields = handoff_fields(handoff, strict=True)
     return PlanTicket(handoff=handoff, title=fields.get("goal", ""), check=fields.get("check", ""),
                       scope=[part.strip() for part in fields.get("scope", "").split(",") if part.strip()],
                       size=size, stages=stages, skills=skills)
 
 
 def _fields(text: str, names: frozenset[str], multiline: str = "") -> dict[str, str]:
-    """The first of each named `Name: value` line in `text`. `multiline` names the one field whose
+    """Each unique `Name: value` line in `text`. `multiline` names the one field whose
     value runs on to the next line that starts any of the plan's fields (a command over several
     lines), so a goal check written last never takes the next ticket's Size line into the command."""
     found: dict[str, str] = {}
@@ -196,10 +198,11 @@ def _fields(text: str, names: frozenset[str], multiline: str = "") -> dict[str, 
             running = None
         elif sep and name in names:
             running = None
-            if name not in found:
-                found[name] = value.strip()
-                if name == multiline:
-                    running = [value.strip()]
+            if name in found:
+                raise PlanError(f"Repeated plan field {name!r}. Give one unambiguous value.")
+            found[name] = value.strip()
+            if name == multiline:
+                running = [value.strip()]
         elif running is not None:
             running.append(raw.rstrip())
             found[multiline] = "\n".join(running)
@@ -281,8 +284,13 @@ def digest(plan: Plan, session_id: str, intent: dict | None = None) -> str:
     """What one approval covers: every handoff's whole text, the order, each ticket's size, stages
     and skills, the whole-goal check, its expected failure, and the session. One changed character
     is another plan."""
+    return plan_record_digest(plan.to_dict(), session_id, intent)
+
+
+def plan_record_digest(record: dict, session_id: str, intent: dict | None = None) -> str:
+    """Check the exact stored fields before interpreting potentially changed handoffs."""
     # ASCII-escaped, so a lone surrogate from a badly decoded reply is hashed, never an encoding error
-    payload = [session_id, plan.to_dict()]
+    payload = [session_id, record]
     if intent is not None:
         payload.extend(["intent-v1", intent])
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("ascii")).hexdigest()

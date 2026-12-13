@@ -1,5 +1,6 @@
 """Bridge between the isolated resolver and ordinary Aura Plans. No Developer or Neo dispatch."""
 
+import graphlib
 import json
 
 from aura import cfo, intent, intent_routing
@@ -7,6 +8,25 @@ from aura.intent_store import IntentStore, digest, file_identity
 from aura.plans import PlanError, make
 from aura.synthesis import Synthesis
 from aura.tools.vault import VaultError
+
+
+def _ancestors(decision):
+    """Transitive prerequisites on the already validated DAG."""
+    ancestors = {}
+    for key in graphlib.TopologicalSorter(decision["dependencies"]).static_order():
+        parents = decision["dependencies"][key]
+        ancestors[key] = set(parents).union(*(ancestors[parent] for parent in parents))
+    return ancestors
+
+
+def _prior_change(plan, decision, ancestors, step, name):
+    """Infer the latest path mutation from dependencies, never from unrelated earlier steps."""
+    changes = {key for key in ancestors[step.id] if decision["files"][key] == [name]
+               and plan.steps[key].tool in {"write_file", "delete_path", "create_folder"}}
+    latest = changes.difference(*(ancestors[key] for key in changes))
+    if len(latest) > 1:
+        raise PlanError([f"Order competing changes to {name} before {step.id}."])
+    return plan.steps[latest.pop()].tool if latest else None
 
 
 def shape(plan):
@@ -151,6 +171,7 @@ class IntentPolicy:
         if not decision["allowed"]:
             raise PlanError(decision["reasons"])
         inputs = {}
+        ancestors = _ancestors(decision)
         for step in plan.steps.values():
             if step.tool not in cfo.FILE_TOOLS:
                 continue
@@ -162,12 +183,18 @@ class IntentPolicy:
                 target = self.vault.writable(name)
                 if target != self.vault.root / name or self.vault.fence_problem(name):
                     raise PlanError([f"Vault policy blocks {step.id}."])
-            if not step.after and (
-                (step.tool == "read_file" and not target.is_file())
-                or (step.tool == "list_vault" and not target.is_dir())
-                or (step.tool == "delete_path" and not target.exists())
-                or (step.tool == "write_file" and target.is_dir())
-                or (step.tool == "create_folder" and target.is_file())
+            prior = _prior_change(plan, decision, ancestors, step, name)
+            if prior and step.tool in {"read_file", "list_vault"}:
+                # The read would be bound to a pre-change snapshot and immediately stale.
+                raise PlanError([f"Read {name} in a fresh plan after changing it, or check the change in its own step."])
+            is_file = prior == "write_file" if prior else target.is_file()
+            is_dir = prior == "create_folder" if prior else target.is_dir()
+            if (
+                (step.tool == "read_file" and not is_file)
+                or (step.tool == "list_vault" and not is_dir)
+                or (step.tool == "delete_path" and not (is_file or is_dir))
+                or (step.tool == "write_file" and is_dir)
+                or (step.tool == "create_folder" and is_file)
             ):
                 raise PlanError([f"Missing prerequisite for {step.id}: {name}."])
         binding = {
@@ -202,8 +229,12 @@ class IntentPolicy:
             if binding.get("recipe"):
                 lines.append("From a verified private read recipe. Review the proposed steps again.")
             lines.append(f"Route {routing['winner'][:10]} — {routing['reason']}.")
+            lines.append(intent_routing.comparison(routing))
             for route in routing["candidates"]:
                 detail = ", ".join(route["blockers"]) or f"{route['calls']} planned tool calls"
+                if not route["blockers"]:
+                    proof = ("judgment", "tool completion", "specific check")[route["proof"]]
+                    detail += f", weakest planned evidence: {proof}"
                 lines.append(f"{route['id'][:10]} · {detail}")
         return {**binding, "summary": "\n".join(lines)}
 

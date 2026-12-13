@@ -105,6 +105,7 @@ from aura.connections.actions import (
     inbox_exchange,
     turn_is_tainted,
 )
+from aura import reasoning
 from aura.chat_skills import command, direct_arguments
 from aura.capabilities import (
     FINDER,
@@ -854,6 +855,8 @@ class Aura:
                 project_sandbox=self.settings.project_sandbox_dir, trinity=self.trinity,
                 corrections=correction_section("aura"),
             ) + "\n\n" + self._live_skill_context()
+            if guidance := reasoning.chat_guidance(request.messages):
+                prompt += "\n\n" + guidance
             if self._budget is None:
                 return prompt + (
                     "\n\nThis is a cloud model. Aura does not impose its local context, compaction, "

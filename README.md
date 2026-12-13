@@ -384,6 +384,10 @@ new chat starts or an old one opens, so starting a new chat no longer forgets th
 that looks like a secret is masked before it's written. Opening a chat makes it the current
 conversation again, and the next message carries on from it. Delete a chat by deleting its file.
 
+### How Aura makes decisions
+
+The [reasoning audit](docs/reasoning-audit.md) maps each agent’s role, explains how Aura checks evidence and selects plans, and includes reproducible regression tests.
+
 ### Workshop skills in ChatView
 
 When chatting with Aura, type `/` to see active Workshop skills. Type part of a name or

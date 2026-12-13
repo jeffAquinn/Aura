@@ -66,6 +66,18 @@ def rank(routes: list[Route]) -> dict:
     }
 
 
+def comparison(routing: dict) -> str:
+    """A local counterfactual for the approval card, never an automatic fallback."""
+    winner = routing["winner"]
+    remaining = [Route(**item) for item in routing["candidates"] if item["id"] != winner]
+    other = rank(remaining)["winner"]
+    if not other:
+        return "No other eligible route was found."
+    if routing["reason"] == "stable route ID":
+        return f"Route {other[:10]} tied on all measured factors. The ID settled the tie."
+    return f"Without this route, {other[:10]} ranks first. Switching requires a new plan."
+
+
 def assess(route_id, plan, coverage, rows):
     """Use the best check for each obligation, then compare the weakest obligation."""
     proof = {}

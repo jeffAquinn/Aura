@@ -83,7 +83,6 @@ from aura.neo_agents import (
     SHARED_MANDATE,
     TEAM_SKILLS,
     USER,
-    VERDICT,
     WORKFLOW_STAGES,
     NeoGraphError,
     NeoOrchestration,
@@ -92,6 +91,7 @@ from aura.neo_agents import (
     crew_skill_files,
     crew_slug,
     review_prompt,
+    review_verdict,
     skill_slug,
     stage_names,
     workflow_brief,
@@ -111,6 +111,7 @@ from aura.neo_plan import (
     expected_problem,
     forwarded_plan,
     handoff_fields,
+    plan_record_digest,
     ticket_expected,
 )
 from aura.neo_plan import digest as plan_digest
@@ -128,6 +129,7 @@ from aura.neo_workflow import (
 )
 from aura.outcomes import OutcomeLog, miss_from
 from aura.persona import NEO_HANDOFF_END, NEO_HANDOFF_START
+from aura.reasoning import WORK
 from aura.ship_records import ShipRecords
 from aura.skills import SkillError, SkillNotInstalled
 from aura.state import now as state_now
@@ -782,8 +784,8 @@ class HolAgent:
                         first = self.masker.mask(event.text).strip().splitlines()[:1]
                         # "Neo ←": the report answers his delegation, so the terminal folds it with his steps
                         crew.append(f"Neo ← {crew_task.assigned_agent}: {first[0][:200] if first else 'report received'}")
-                        if match := VERDICT.search(event.text or ""):
-                            verdicts[crew_task.assigned_agent] = match.group(1).upper()
+                        if crew_task.assigned_agent in REVIEW_CHAIN:
+                            verdicts[crew_task.assigned_agent] = review_verdict(event.text or "") or "BLOCK"
                 elif event.kind == "skill_call":  # R13: the actor is the stream's (its Agent call), never the request's
                     crew_task = delegated.get(event.tool_id) if event.tool_id else None
                     if crew_task is not None:
@@ -1666,10 +1668,9 @@ class HolAgent:
                                  "review runs again before your next message.")
                     break
                 report = self.masker.mask(outcome.result or "").strip()
-                first = report.splitlines()[0] if report else ""
-                match = VERDICT.search(first)  # the first line only: a quoted VERDICT elsewhere doesn't count
-                verdict = match.group(1).upper() if match else "BLOCK"
-                if match is None:
+                decision = review_verdict(report, formal=True)
+                verdict = decision or "BLOCK"
+                if decision is None:
                     report = "No VERDICT line, so this counts as BLOCK.\n" + report
                 self._intent_gate(session, passed.snapshot)
                 item = ledger.record(ticket.id, "verdict", verdict, output=report, actor=name)
@@ -2351,11 +2352,19 @@ class HolAgent:
         the digest the user approved."""
         try:
             record = json.loads((session.root / PLAN_FILE).read_text(encoding="utf-8"))
+            if not isinstance(record, dict) or not isinstance(record.get("plan"), dict):
+                raise TypeError()
             binding = record.get("intent")
             if binding or session.intent_mode == "enforce":
                 if not binding or binding != session.binding or record["session"] != session.root.name:
                     raise ValueError()
                 self.intent.validate(binding, session.root.name)
+            stored_digest = plan_record_digest(record["plan"], session.root.name, binding)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise HolAgentError("The stored plan can't be read, so no ticket opens from it.") from error
+        if stored_digest != record.get("digest"):
+            raise HolAgentError("The stored plan doesn't match its digest, so no ticket opens from it.")
+        try:
             plan = Plan.from_dict(record["plan"], forwarded=bool(binding and binding["forwarded"]))
         except (OSError, ValueError, KeyError, TypeError, PlanError) as error:
             raise HolAgentError("The stored plan can't be read, so no ticket opens from it.") from error
@@ -2995,18 +3004,17 @@ class HolAgent:
             session.stop, workspace_read_only=True)
         text = outcome.result if outcome.result not in ("", "done") else (said[-1] if said else "")
         report = self.masker.mask(text or "").strip() if outcome.ok else ""
-        first = report.splitlines()[0] if report else ""
-        match = VERDICT.search(first)
-        verdict = match.group(1).upper() if match else "BLOCK"
+        decision = review_verdict(report, formal=True)
+        verdict = decision or "BLOCK"
         # The whole reason, not its first 200 characters: in the live run it was cut mid-word.
         why = (" ".join(WORK_LINK.sub(r"\1", " ".join(report.splitlines()[1:])).split()) if report
                else outcome.error or "the run didn't finish")
-        if match is None and report:
+        if decision is None and report:
             why = "no VERDICT line"
         why = self.masker.mask(why)[:GOALS_REASON] or verdict  # once, for the terminal, the audit log and Neo
         self.audit.record("hol_goals_review", terminal=session.terminal_id, verdict=verdict, reason=why)
         self.log.record(session.root.name, session.created, "goals_review", verdict=verdict, report=report[:4_000])
-        if match is not None and verdict == "PASS" and session.ledger is not None:
+        if decision == "PASS" and session.ledger is not None:
             try:  # on the record beside the reviewers' verdicts; a BLOCK is recorded where the ticket reopens
                 revision = session.ledger.reviewed_revision()
                 if revision.reviewed:
@@ -3014,7 +3022,7 @@ class HolAgent:
             except (WorkflowError, OSError) as error:
                 self.audit.record("hol_goals_pass_not_recorded", terminal=session.terminal_id,
                                   error_type=type(error).__name__)
-        return verdict, why, match is not None
+        return verdict, why, decision is not None
 
     def neo_state(self, terminal_id: str) -> dict:
         """Return the bounded role/task view without prompts, credentials, or workspace paths."""
@@ -3605,7 +3613,7 @@ class HolAgent:
                 "Claude Code and Codex are cloud Developer engines: Aura's local-model context budget and local "
                 "filesystem-evidence limit do not apply to them. Their provider/session limits and this terminal's "
                 "transport, transcript, approval, and adversarial-review safeguards remain active.\n\n"
-                + MORAL_CODE + "\n\n" + belief_text(session.belief) + "\n\n"  # 2026-12-04, approved by Aura
+                + WORK + "\n\n" + MORAL_CODE + "\n\n" + belief_text(session.belief) + "\n\n"  # 2026-12-04, approved by Aura
                 + ((corrections + "\n\n") if (corrections := correction_section("neo")) else "")  # B3
                 + workflow_brief(HOL_DIVER_LEAD) + "\n"
                 + (WEB_TOOLS_NOTE + "\n\n" if reads_web(self) else "")

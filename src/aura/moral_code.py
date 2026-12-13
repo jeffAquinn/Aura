@@ -48,6 +48,7 @@ def with_code(prompt: str, agent: str | None = None) -> str:
     from aura.corrections import (
         section,  # corrections → developer.computer; keep this module light
     )
+    from aura.reasoning import role_guidance
 
     corrections = section(agent) if agent else ""
-    return prompt.rstrip() + "\n\n" + MORAL_CODE + ("\n\n" + corrections if corrections else "")
+    return prompt.rstrip() + "\n\n" + role_guidance(agent) + "\n\n" + MORAL_CODE + ("\n\n" + corrections if corrections else "")
