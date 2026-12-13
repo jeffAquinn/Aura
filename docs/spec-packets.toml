@@ -311,3 +311,90 @@ path = "app/Tests/AuraKitTests/HOLBlueprintTests.swift"
 start = "// ── R11 T2 (skills-audit-plan.md, Amendment 1)"
 lines = 95
 about = "Decoding (and an older reply), the confirm body, when Add appears, and Request's Workshop wording."
+
+[test-image-cleanup-round-4]
+title = "Test-image cleanup, round 4: decisions that took effect but weren't recorded"
+spec = "test-image-cleanup-review.md"
+note = "Aura's round-3 condition, built in `bca4eb3`: a Reject or uninstall whose audit entry can't be saved fails with a 507 that says it took effect, and the app keeps that text until the next decision. Every quote is read with `git show` at the commit named above, never from a working tree."
+
+[[test-image-cleanup-round-4.cite]]
+path = "src/aura/governor/workshop.py"
+start = "class DecisionNotRecorded(WorkshopError):"
+lines = 10
+about = "The error and its text."
+
+[[test-image-cleanup-round-4.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def decide(self, task_id: str, approve: bool) -> Task:"
+lines = 26
+about = "Reject: the skill_rejected entry, wrapped. Approve never raises it."
+
+[[test-image-cleanup-round-4.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def uninstall(self, name: str) -> None:"
+lines = 21
+about = "Uninstall: the skill_uninstalled entry, wrapped inside the try/finally that always reloads the tools."
+
+[[test-image-cleanup-round-4.cite]]
+path = "src/aura/server.py"
+start = "    def uninstall_skill(name: str) -> Response:"
+lines = 14
+about = "The uninstall endpoint: 507 before the 409."
+
+[[test-image-cleanup-round-4.cite]]
+path = "src/aura/server.py"
+start = "    def decide(task_id: str, body: DecisionIn) -> Response:"
+lines = 17
+about = "The decision endpoint: 507, after noting the rejection on its build (guarded)."
+
+[[test-image-cleanup-round-4.cite]]
+path = "app/Sources/AuraKit/FriendlyMessage.swift"
+start = "                case 507:"
+lines = 4
+about = "The app passes the server's 507 text through instead of 'try again'."
+
+[[test-image-cleanup-round-4.cite]]
+path = "app/Sources/AuraKit/Workshop.swift"
+start = "    public private(set) var unrecordedDecision: String?"
+lines = 1
+about = "The kept text. refresh() never assigns it."
+
+[[test-image-cleanup-round-4.cite]]
+path = "app/Sources/AuraKit/Workshop.swift"
+start = "    public func decide(approve: Bool) async {"
+lines = 27
+about = "Decide: cleared when a decision starts; on a 507 the card closes and the text is kept."
+
+[[test-image-cleanup-round-4.cite]]
+path = "app/Sources/AuraKit/Workshop.swift"
+start = "    public func uninstall(_ skill: String) async {"
+lines = 26
+about = "Uninstall: the same, after reloading the tools."
+
+[[test-image-cleanup-round-4.cite]]
+path = "app/Sources/AuraUI/WorkshopView.swift"
+start = "                if let unrecorded = Self.detailNotice(for: store) {"
+lines = 5
+about = "The Workshop shows it at the top of its detail pane."
+
+[[test-image-cleanup-round-4.cite]]
+path = "app/Sources/AuraUI/WorkstationView.swift"
+start = "    static func detailErrors(for store: WorkshopStore) -> [String] {"
+lines = 3
+about = "The Workstation shows it beside any later error."
+
+[[test-image-cleanup-round-4.cite]]
+path = "tests/test_governor.py"
+start = "def test_an_uninstall_whose_audit_entry_cant_be_written_still_reloads_the_tools"
+lines = 74
+about = "The Python tests: uninstall and reject say they took effect, and the API answers 507 for both."
+
+[[test-image-cleanup-round-4.cite]]
+path = "app/Tests/AuraKitTests/WorkshopTests.swift"
+start = "    @Test func aDecisionThatTookEffectWithoutItsAuditEntryIsShownAsDone() async {"
+lines = 51
+about = "The store: shown as done, kept through refresh, cleared by the next decision."
+
+[[test-image-cleanup-round-4.cite]]
+path = "app/Tests/AuraUITests/WorkstationDetailErrorTests.swift"
+about = "The Workstation and Workshop panes keep the text through a refresh and show a later error beside it."
