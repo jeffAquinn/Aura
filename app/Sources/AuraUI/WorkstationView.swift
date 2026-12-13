@@ -87,7 +87,11 @@ public struct WorkstationView: View {
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 300, ideal: 350)
         } detail: {
-            Group {
+            VStack(spacing: 0) {
+                ForEach(Self.detailErrors(for: store), id: \.self) { error in
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                }
                 if let task = selectedAgentAudit {
                     AuditCardView(task: task,
                                   onDecide: { approve in Task { await store.decide(approve: approve) } },
@@ -115,6 +119,12 @@ public struct WorkstationView: View {
         .task { await store.refresh() }
         .frame(minHeight: 520)
         }
+    }
+
+    /// What the detail pane says above the card: a decision that took effect but whose audit entry
+    /// couldn't be saved (Aura, 2026-12-13), and the Workshop's last error; neither hides the other.
+    static func detailErrors(for store: WorkshopStore) -> [String] {
+        [store.unrecordedDecision, store.lastError].compactMap { $0 }
     }
 
     private func auditStage(_ task: TaskInfo) -> String {

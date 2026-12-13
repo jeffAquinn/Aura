@@ -61,6 +61,16 @@ class WorkshopError(RuntimeError):
     pass
 
 
+class DecisionNotRecorded(WorkshopError):
+    """A decision took effect, but its audit entry couldn't be saved (a full drive). Aura's condition,
+    2026-12-13: fail loudly, and say it took effect, so nobody retries a completed action."""
+
+
+def _not_recorded(done: str, error: OSError) -> DecisionNotRecorded:
+    reason = error.strerror or str(error)
+    return DecisionNotRecorded(f"{done} Its audit entry couldn't be saved ({reason}); free some disk space.")
+
+
 class NoteWaiting(WorkshopError):
     """A field note that can't be put on a card yet, and can later: another card for its port is
     open, or an approved change to that port hasn't been applied."""
@@ -903,7 +913,10 @@ class Workshop:
             self._cleanup(task)
             task.stage, task.message = "rejected", "Rejected. Nothing was installed."
             self._drop_test_image(task)
-            self.audit.record("skill_rejected", skill=task.skill, task=task.id)
+            try:
+                self.audit.record("skill_rejected", skill=task.skill, task=task.id)
+            except OSError as e:
+                raise _not_recorded(f"The rejection took effect: {task.skill} wasn't installed.", e) from e
             return task
         assert task.report is not None and task.worktree is not None
         if task.report.blocked:
@@ -1072,7 +1085,10 @@ class Workshop:
             self.manager.forget(name)
             if image:
                 self._remove_or_remember(image)
-            self.audit.record("skill_uninstalled", skill=name)
+            try:
+                self.audit.record("skill_uninstalled", skill=name)
+            except OSError as e:
+                raise _not_recorded(f"The removal took effect: {name} is uninstalled.", e) from e
         finally:  # once removal starts, Aura's tools reload even if a step fails (its error still surfaces)
             self.on_deployed()
 

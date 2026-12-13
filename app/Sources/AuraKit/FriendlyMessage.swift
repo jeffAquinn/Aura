@@ -28,6 +28,10 @@ public enum FriendlyMessage {
                 case 422 where message.hasPrefix("This message is too large for"):
                     return message
                 case 422: return "Aura couldn't read that request. Please try again."
+                case 507:
+                    // A decision that took effect but whose audit entry couldn't be saved: the
+                    // server's text says so, so nobody retries a completed action (Aura, 2026-12-13).
+                    return message
                 default: return "Aura ran into a problem. Please try again."
                 }
             case let .shipRefused(message), let .pushCheck(message, _), let .changeConflict(message, _, _):

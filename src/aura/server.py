@@ -80,7 +80,7 @@ from aura.model_routing import (
 from aura.neo_belief import ACTOR_HEADER, is_neo, neo_card_refusal, neo_refusal
 from aura.governor.continuous import DEEP
 from aura.developer.workflow import DeveloperError
-from aura.governor.workshop import WorkshopError
+from aura.governor.workshop import DecisionNotRecorded, WorkshopError
 from aura.hol import HolError, HolManager
 from aura import neo_blueprints
 from aura.outcomes import counts as outcome_counts
@@ -3266,6 +3266,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return busy()
         try:
             workshop.uninstall(name)
+        except DecisionNotRecorded as e:
+            return _error(507, str(e))  # done, but unrecorded: a full drive (Aura, 2026-12-13)
         except WorkshopError as e:
             return _error(409, str(e))
         finally:
@@ -3562,6 +3564,12 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         try:
             t = workshop.decide(task_id, body.approve)
             developer.task_decided(task_id, t.stage)
+        except DecisionNotRecorded as e:
+            try:  # it took effect; only its audit entry is missing. On the same full drive this can fail too
+                developer.task_decided(task_id, "rejected")
+            except Exception:
+                log.exception("couldn't note the rejection of %s on its build", task_id)
+            return _error(507, str(e))
         except WorkshopError as e:
             return _error(409, str(e))
         finally:

@@ -385,6 +385,10 @@ public final class WorkshopStore {
     public var selectedBuildID: String?
     public private(set) var lastError: String?
     public private(set) var lastNotice: String? = nil
+    /// A decision that took effect but whose audit entry couldn't be saved (the server's 507). Kept
+    /// until the next decision: refresh(), which polls every second during an audit, never clears it
+    /// (Aura's condition, 2026-12-13: the user must see it).
+    public private(set) var unrecordedDecision: String?
     /// Why the last build couldn't start (shown in the New Skill sheet).
     public private(set) var buildError: String?
 
@@ -610,6 +614,7 @@ public final class WorkshopStore {
     /// The Audit Card decision. Deploy only ever follows an explicit approve.
     public func decide(approve: Bool) async {
         guard let t = transport(), let id = selected?.id else { return }
+        unrecordedDecision = nil
         do {
             let decided = try await t.decide(id, approve: approve)
             await refresh()
@@ -619,9 +624,20 @@ public final class WorkshopStore {
             // A completed deployment/rejection is deliberately removed from the action queue.
             selectedTaskID = nil
             selected = nil
+        } catch where Self.tookEffect(error) {
+            await refresh()  // done, only unrecorded: the card closes and the server's text is shown
+            selectedTaskID = nil
+            selected = nil
+            unrecordedDecision = FriendlyMessage.describe(error)  // shown by the Workshop and the Workstation
         } catch {
             lastError = FriendlyMessage.describe(error)
         }
+    }
+
+    /// The server's 507: the decision took effect, but its audit entry couldn't be saved.
+    static func tookEffect(_ error: Error) -> Bool {
+        if case let .http(status, _)? = error as? AuraClientError { return status == 507 }
+        return false
     }
 
     /// Requests cancellation. The server stops at the next safe checkpoint and never installs a skill.
@@ -648,6 +664,7 @@ public final class WorkshopStore {
             return
         }
         guard let t = transport() else { return }
+        unrecordedDecision = nil
         do {
             try await t.uninstall(skill)
             lastError = nil
@@ -655,6 +672,12 @@ public final class WorkshopStore {
             await refresh()
             onAlertsChanged()
             onDeployed()
+        } catch where Self.tookEffect(error) {
+            await refresh()  // removed, only unrecorded: the skill leaves the list and HOL
+            onAlertsChanged()
+            onDeployed()
+            unrecordedDecision = FriendlyMessage.describe(error)
+            lastNotice = nil
         } catch {
             lastError = FriendlyMessage.describe(error)
             lastNotice = nil

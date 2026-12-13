@@ -9,8 +9,13 @@ final class FakeWorkshop: AuraTransport, @unchecked Sendable {
     var running = false
     var actions: [String] = []
     var agentRequests: [(AgentCandidateRequest, Bool)] = []
+    /// A full drive: the decision takes effect, then the server answers 507 with this text.
+    var unrecorded: String?
 
-    func uninstall(_ skill: String) async throws { actions.append("uninstall \(skill)") }
+    func uninstall(_ skill: String) async throws {
+        actions.append("uninstall \(skill)")
+        if let unrecorded { throw AuraClientError.http(status: 507, message: unrecorded) }
+    }
     func keepFlagged(_ skill: String) async throws { actions.append("keep \(skill)") }
     func auditNow() async throws { actions.append("audit") }
 
@@ -45,6 +50,7 @@ final class FakeWorkshop: AuraTransport, @unchecked Sendable {
     func decide(_ id: String, approve: Bool) async throws -> TaskInfo {
         decisions.append((id, approve))
         taskList = taskList.map { TaskInfo(id: $0.id, skill: $0.skill, stage: approve ? "deployed" : "rejected", message: "") }
+        if let unrecorded { throw AuraClientError.http(status: 507, message: unrecorded) }
         return taskList[0]
     }
 
@@ -211,6 +217,48 @@ struct WorkshopStoreTests {
         await store.uninstall("aura_session_review")
         #expect(fake.actions == ["uninstall aura_session_review"])
         #expect(holRefreshes == 1 && store.lastError == nil && store.lastNotice == "aura_session_review is uninstalled.")
+    }
+
+    /// Aura's condition (2026-12-13): on a full drive a decision can take effect without its audit
+    /// entry. The app says so, in the server's words, and shows the decision as done.
+    @Test func aDecisionThatTookEffectWithoutItsAuditEntryIsShownAsDone() async {
+        let fake = FakeWorkshop()
+        let store = WorkshopStore { fake }
+        var holRefreshes = 0, menuBarUpdates = 0
+        store.onDeployed = { holRefreshes += 1 }
+        store.onAlertsChanged = { menuBarUpdates += 1 }
+        fake.unrecorded = "The removal took effect: pdf_text is uninstalled. Its audit entry couldn't be saved (No space left on device); free some disk space."
+        await store.uninstall("pdf_text")
+        #expect(store.unrecordedDecision == fake.unrecorded && store.lastNotice == nil)
+        #expect(holRefreshes == 1 && menuBarUpdates == 1)
+        await store.refresh()  // the poll's refresh, a second later: the message stays
+        #expect(store.unrecordedDecision == fake.unrecorded)
+
+        fake.unrecorded = nil
+        await store.propose("pdf_text")
+        for _ in 0..<10_000 where store.selected == nil { await Task.yield() }
+        fake.unrecorded = "The rejection took effect: pdf_text wasn't installed. Its audit entry couldn't be saved (No space left on device); free some disk space."
+        await store.decide(approve: false)
+        #expect(store.unrecordedDecision == fake.unrecorded)
+        #expect(store.selected == nil && store.selectedTaskID == nil)
+        fake.unrecorded = nil
+        await store.uninstall("pdf_text")  // the next decision clears it
+        #expect(store.unrecordedDecision == nil)
+    }
+
+    /// Code review, 2026-12-13: an agent card's unrecorded reject closes the card and keeps the
+    /// server's text (the Workstation's detail pane shows it; see WorkstationDetailErrorTests).
+    @Test func anAgentRejectThatWasntRecordedKeepsTheServersText() async {
+        let fake = FakeWorkshop()
+        let store = WorkshopStore { fake }
+        fake.taskList = [TaskInfo(id: "a1", skill: "scout", kind: "agent", stage: "awaiting", message: "",
+                                  report: FakeWorkshop.report)]
+        await store.refresh()
+        store.selectedTaskID = "a1"
+        for _ in 0..<10_000 where store.selected == nil { await Task.yield() }
+        fake.unrecorded = "The rejection took effect: scout wasn't installed. Its audit entry couldn't be saved (No space left on device); free some disk space."
+        await store.decide(approve: false)
+        #expect(store.unrecordedDecision == fake.unrecorded && store.selected == nil)
     }
 
     @Test func answeringAnAlertCallsTheServerAndUpdatesTheMenuBar() async {

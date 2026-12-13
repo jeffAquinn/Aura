@@ -122,6 +122,11 @@ struct FriendlyMessageTests {
             == "Aura is still working on your last request.")
     }
 
+    @Test func aDecisionThatTookEffectButWasntRecordedSaysSo() {
+        let text = "The rejection took effect: pdf_text wasn't installed. Its audit entry couldn't be saved (No space left on device); free some disk space."
+        #expect(FriendlyMessage.describe(AuraClientError.http(status: 507, message: text)) == text)
+    }
+
     @Test func aRefusedTurnShowsTheServersPlainReason() {
         // 2026-12-02: Codex was refused for a missing local model, but the panel said
         // "Aura is still working on your last request."

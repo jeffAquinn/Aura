@@ -800,9 +800,65 @@ def test_an_uninstall_whose_audit_entry_cant_be_written_still_reloads_the_tools(
             raise OSError(28, "No space left on device")
         return real_record(event, **fields)
     monkeypatch.setattr(workshop.audit, "record", full_drive)
-    with pytest.raises(OSError):
+    with pytest.raises(ws.DecisionNotRecorded, match="The removal took effect"):
         workshop.uninstall("pdf_text")
     assert reloads == [1] and not (settings.skills_dir / "pdf_text").exists()
+
+
+def test_a_reject_whose_audit_entry_cant_be_written_says_it_took_effect(env, monkeypatch):
+    """Aura's condition (2026-12-13): fail loudly, but say the decision already took effect and only
+    its audit entry wasn't saved, so nobody retries a completed action."""
+    _, workshop, _, _ = env
+    task = workshop.propose("pdf_text", wait=True)
+    real_record = workshop.audit.record
+    def full_drive(event, **fields):
+        if event == "skill_rejected":
+            raise OSError(28, "No space left on device")
+        return real_record(event, **fields)
+    monkeypatch.setattr(workshop.audit, "record", full_drive)
+    with pytest.raises(ws.DecisionNotRecorded, match="The rejection took effect") as raised:
+        workshop.decide(task.id, approve=False)
+    assert task.stage == "rejected" and "audit entry couldn't be saved" in str(raised.value)
+
+
+def test_the_api_says_a_decision_took_effect_when_its_audit_entry_cant_be_saved(env, monkeypatch):
+    import time
+
+    from aura.audit import AuditLog
+
+    client, auth, _ = workshop_client(env)
+    task_id = client.post("/v1/tasks", json={"skill": "pdf_text"}, headers=auth).json()["id"]
+    for _ in range(200):
+        if client.get(f"/v1/tasks/{task_id}", headers=auth).json()["stage"] == "awaiting":
+            break
+        time.sleep(0.02)
+    real_record = AuditLog.record
+    def full_drive(self, event, **fields):
+        if event in ("skill_rejected", "skill_uninstalled"):
+            raise OSError(28, "No space left on device")
+        return real_record(self, event, **fields)
+    monkeypatch.setattr(AuditLog, "record", full_drive)
+    from aura.developer.workflow import Developer
+
+    def disk_full(self, task_id, stage):  # the same full drive: the build's record can't be saved either
+        raise OSError(28, "No space left on device")
+    real_task_decided = Developer.task_decided
+    monkeypatch.setattr(Developer, "task_decided", disk_full)
+    rejected = client.post(f"/v1/tasks/{task_id}/decision", json={"approve": False}, headers=auth)
+    assert rejected.status_code == 507 and "The rejection took effect" in rejected.json()["error"]
+    assert client.get(f"/v1/tasks/{task_id}", headers=auth).json()["stage"] == "rejected"
+
+    monkeypatch.setattr(AuditLog, "record", real_record)
+    monkeypatch.setattr(Developer, "task_decided", real_task_decided)
+    again = client.post("/v1/tasks", json={"skill": "pdf_text"}, headers=auth).json()["id"]
+    for _ in range(200):
+        if client.get(f"/v1/tasks/{again}", headers=auth).json()["stage"] == "awaiting":
+            break
+        time.sleep(0.02)
+    client.post(f"/v1/tasks/{again}/decision", json={"approve": True}, headers=auth)
+    monkeypatch.setattr(AuditLog, "record", full_drive)
+    removed = client.delete("/v1/skills/pdf_text", headers=auth)
+    assert removed.status_code == 507 and "The removal took effect" in removed.json()["error"]
 
 
 def test_an_uninstall_whose_approvals_cant_be_saved_still_reloads_the_tools(env, monkeypatch):

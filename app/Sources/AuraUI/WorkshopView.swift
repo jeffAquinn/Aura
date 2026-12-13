@@ -20,7 +20,12 @@ public struct WorkshopView: View {
                             onUninstall: { uninstalling = UninstallRequest(skill: $0) })
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280)
         } detail: {
-            Group {
+            VStack(spacing: 0) {
+                if let unrecorded = Self.detailNotice(for: store) {
+                    // Where the closed card was, never below the sidebar's fold (Aura, 2026-12-13)
+                    Label(unrecorded, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                }
                 if let build = store.selectedBuild {
                     BuildView(build: build,
                               onStop: { Task { await store.stopBuild(build.id) } },
@@ -620,4 +625,10 @@ struct DiffTable: View {
             .padding(.vertical, 1)
             .background(text == nil ? Color.primary.opacity(0.03) : (highlight?.opacity(0.18) ?? Color.clear))
     }
+}
+
+extension WorkshopView {
+    /// What the detail pane says at its top: a decision that took effect but whose audit entry couldn't
+    /// be saved (Aura, 2026-12-13). The sidebar keeps showing the last error.
+    static func detailNotice(for store: WorkshopStore) -> String? { store.unrecordedDecision }
 }
