@@ -398,3 +398,26 @@ about = "The store: shown as done, kept through refresh, cleared by the next dec
 [[test-image-cleanup-round-4.cite]]
 path = "app/Tests/AuraUITests/WorkstationDetailErrorTests.swift"
 about = "The Workstation and Workshop panes keep the text through a refresh and show a later error beside it."
+
+[t6-public-copy]
+title = "T6: public_copy as an independent snapshot, never following a swapped-in link"
+spec = "skills-in-containers-build.md"
+note = "Ticket T6, revision 2, built 2026-12-13. Three code-review rounds and a security review are folded in: locked files are copied as bytes, the byte copy writes whole chunks and keeps mode and times, a folder the snapshot can't make or past 64 levels is left out. The callers (`skills.py` `run_checked`, `tools/sandbox.py` `vault_mount`) are unchanged; two tests show a linked root stops each before `sandbox.run`."
+
+[[t6-public-copy.cite]]
+path = "src/aura/personal_data.py"
+start = "def _fclonefileat() -> Callable[[int, int, bytes, int], int] | None:"
+lines = 141
+about = "The whole change: the clone loader, `_snapshot_file`, `_copy_bytes`, `_copy_folder` and `public_copy`."
+
+[[t6-public-copy.cite]]
+path = "tests/test_personal_data.py"
+start = "SECRET = \"outside the root: must never reach the snapshot\""
+lines = 330
+about = "Tests (a) to (g), the `vault_mount` caller test, and the review rounds' tests."
+
+[[t6-public-copy.cite]]
+path = "tests/test_skill_container_run.py"
+start = "def test_a_vault_read_skill_whose_workspace_is_a_link_never_starts(env, tmp_path):"
+lines = 12
+about = "The `run_checked` caller: a linked workspace raises before the sandbox runs."
