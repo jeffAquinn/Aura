@@ -289,3 +289,36 @@ def test_the_tool_description_lists_the_families():
     description = finder_tool(dict, lambda names: None).description
     assert "Families:\n- Files: list, read, write" in description
     assert all(f"- {f}:" in description for f in FAMILIES if f != "Capabilities")
+
+
+# 2026-12-13: "Check the recursion log." and a pasted Vault path showed no file tools, so Aura told
+# the user her file tools weren't active. A file name or path now shows the Files tools, and
+# "look up" / "google" show web_search. Bare "check" and "open" stay out (the user's call).
+FILES_READ = {"read_file", "list_vault", "search_vault"}
+NAMES_A_FILE = [
+    "Check the recursion log.",
+    "/Users/jeffquinn/Documents/Aura_Vault/RECURSION_LOG.md",
+    "what's in notes/plan.txt",
+    "Summarise RECURSION_LOG.md for me.",
+    "Add this to my note.",
+    "List what's there.",
+]
+LOOKS_UP = ["look up the weather in Boston", "google oMLX releases", "Can you look it up?"]
+NO_FILES_OR_WEB = ["check this idea", "open to suggestions", "e.g. a quick one", "Summarise https://example.com/page.html"]
+
+
+@pytest.mark.parametrize("text", NAMES_A_FILE)
+def test_a_file_name_path_or_log_shows_the_file_tools(text):
+    assert FILES_READ <= select(BY_NAME, text)
+
+
+@pytest.mark.parametrize("text", LOOKS_UP)
+def test_look_up_and_google_show_web_search(text):
+    assert "web_search" in select(BY_NAME, text)
+
+
+@pytest.mark.parametrize("text", NO_FILES_OR_WEB)
+def test_check_open_and_urls_show_no_file_tools(text):
+    chosen = select(BY_NAME, text)
+    assert not (FILES_READ & chosen)
+    assert "web_search" not in chosen

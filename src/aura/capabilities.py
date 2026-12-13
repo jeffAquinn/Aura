@@ -63,8 +63,11 @@ class Capability:
     gated_arg: str | None = None  # floor "egress": the argument that leaves the Mac
     cues: tuple[str, ...] = ()  # words that show this tool's schema to the model for a turn
     note: str = ""  # a deliberate exception the user should know about (shown in Capabilities.md)
+    files: bool = False  # a file name or path in the request also shows it (names_a_file)
 
     def matches(self, text: str) -> bool:
+        if self.files and names_a_file(text):
+            return True
         return bool(self.cues) and _cue_pattern(self.cues).search(text) is not None
 
     @property
@@ -78,19 +81,36 @@ class Capability:
 _FORMS = r"(?:s|es|d|ed|ing|'s)?"
 
 
+# A file name with a text-like extension ("RECURSION_LOG.md", "plan.txt") or a path of two or more
+# parts ("/Users/.../Aura_Vault/x", "~/notes/a", "notes/plan.txt"). Web addresses are taken out
+# first, so a link shows the Web Reader, not the file tools; "e.g." and "v1.2" aren't file names.
+_FILE_EXTENSIONS = ("md", "markdown", "txt", "text", "csv", "tsv", "pdf", "json", "jsonl", "toml", "yaml", "yml",
+                    "log", "py", "swift", "js", "ts", "html", "xml", "rtf", "ini", "cfg", "sh")
+_FILE_NAME = re.compile(rf"\b[\w-]+(?:\.[\w-]+)*\.(?:{'|'.join(_FILE_EXTENSIONS)})\b", re.IGNORECASE)
+_PATH = re.compile(r"(?<![\w/])(?:~|\.{1,2})?/[\w .-]*\w/[\w.-]+|(?<![\w/])[\w.-]+/[\w.-]+\.\w+")
+_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
+
+
+def names_a_file(text: str) -> bool:
+    """True when the request names a file or a path: the file tools are what it plainly needs."""
+    plain = _URL.sub(" ", text)
+    return _FILE_NAME.search(plain) is not None or _PATH.search(plain) is not None
+
+
 @lru_cache(maxsize=256)
 def _cue_pattern(cues: tuple[str, ...]) -> re.Pattern[str]:
     words = "|".join(re.escape(cue) for cue in sorted(cues, key=len, reverse=True))
-    return re.compile(rf"\b(?:{words}){_FORMS}\b", re.I)
+    return re.compile(rf"\b(?:{words}){_FORMS}\b", re.IGNORECASE)
 
 
 # Cue sets: a local model is shown only the schemas a request plainly needs (89c6752: the prompt
 # budget). These are the families Aura matched before the Registry, word for word, so a request
 # selects what it always did; the word endings are what's new.
 FILES_CUES = ("vault", "knowledge", "wisdom", "source", "reference", "document", "doc", "file", "folder",
-              "directory", "path", "read", "save", "delete", "rename", "note.txt", "notes.txt", ".csv", ".pdf")
+              "directory", "path", "read", "save", "delete", "rename", "note.txt", "notes.txt", ".csv", ".pdf",
+              "log", "note", "list")  # 2026-12-13: "Check the recursion log." showed no file tools
 WEB_CUES = ("search", "web", "internet", "online", "news", "weather", "latest", "current", "price", "today",
-            "forecast")
+            "forecast", "look up", "looking up", "look it up", "google", "googling")
 CODE_CUES = ("python", "calculate", "compute", "dataframe", "chart", "plot", "dataset", "spreadsheet")
 VOICE_CUES = ("voice", "speak", "speech", "audio", "read aloud")
 PERSONA_CUES = ("persona", "tone", "brevity", "formality", "backstory", "call yourself")
@@ -115,7 +135,8 @@ _CUES_BY_FAMILY = {"Files": FILES_CUES, "Knowledge": FILES_CUES, "Web": WEB_CUES
 def _c(name: str, family: str, label: str, doing: Callable[[dict], str], extra_cues: tuple[str, ...] = (),
        base_cues: tuple[str, ...] | None = None, **more) -> Capability:  # fmt: skip
     cues = _CUES_BY_FAMILY.get(family, ()) if base_cues is None else base_cues
-    return Capability(name, family, label, doing, cues=cues + extra_cues, **more)
+    files = base_cues is None and family in ("Files", "Knowledge")  # the rows that share FILES_CUES
+    return Capability(name, family, label, doing, cues=cues + extra_cues, files=files, **more)
 
 
 def _slack_doing(a: dict) -> str:
@@ -247,9 +268,10 @@ def select(names: Iterable[str], text: str, skills: Iterable[Capability] = ()) -
     chosen = set()
     for n in names:
         if (row := known.get(n)) is not None and row.cues:
-            if row.cues not in matched:  # many rows share one cue set: match it once
-                matched[row.cues] = row.matches(text)
-            if matched[row.cues]:
+            key = (row.cues, row.files)
+            if key not in matched:  # many rows share one cue set: match it once
+                matched[key] = row.matches(text)
+            if matched[key]:
                 chosen.add(n)
     # An explicitly named installed skill is already the user's requested capability. Keep the
     # model from pairing it with generic Workshop discovery tools (list_skills, check_library,

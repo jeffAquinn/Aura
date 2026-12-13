@@ -240,6 +240,10 @@ def test_live_skill_registry_prompt_overrides_stale_conversation_claims(settings
     assert "Under audit: none" in prompt
     assert "overrides chat history" in prompt
     assert "Do not invent files" in prompt
+    # 2026-12-13: Aura read this skills list as her whole tool list and said her file tools were off.
+    assert "skills only, not your tools" in prompt
+    assert "find_capabilities" in prompt
+    assert "before telling the user you can't" in prompt
 
 
 def test_provider_thinking_blocks_are_removed_without_losing_text_or_tool_calls(settings):

@@ -1722,6 +1722,10 @@ class Aura:
             "- Under audit: " + (", ".join(running) if running else "none"),
             "Never call an active skill pending or auditing. Use its skill_<name> tool with real user input; if "
             "input is missing, ask briefly. Do not invent files, tests, or results.",
+            # 2026-12-13: Aura read this list as her whole tool list and said her file tools were off.
+            ("This list covers skills only, not your tools. Your Files tools (read, list, search and write in "
+             "the vault), Web tools (search the web, read pages) and others are registered and load by request: "
+             "call find_capabilities to load a family before telling the user you can't do something."),
         ])
 
     def _actions(self, interrupt: Interrupt) -> tuple[Action, ...]:
