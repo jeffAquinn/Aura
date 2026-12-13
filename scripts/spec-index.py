@@ -37,8 +37,8 @@ def main() -> int:
     if args.show:
         print(text, end="")
         return 0
-    if len(text) > spec_index.ONE_READ:
-        print(f"The index is {len(text):,} characters, more than one read ({spec_index.ONE_READ:,}).", file=sys.stderr)
+    if len(text) > spec_index.INDEX_LIMIT:
+        print(f"The index is {len(text):,} characters, more than its limit ({spec_index.INDEX_LIMIT:,}).", file=sys.stderr)
         return 1
     for folder in (args.specs, args.copy_to):
         if folder.is_dir():

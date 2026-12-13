@@ -22,6 +22,7 @@ from aura.tools.vault import READ_LIMIT
 INDEX = "INDEX.md"
 ARCHIVE = "archive"  # superseded review rounds: named in the index, never listed
 ONE_READ = READ_LIMIT - 500  # room for read_file's own note
+INDEX_LIMIT = 25_000  # the index's own cap (the user, 2026-12-13); above ONE_READ, Aura reads its tail with an offset
 STATUS_SHOWN = 50  # characters of a Status line in a row: the Stage column already gives the stage
 KINDS = (("-code", "code packet"), ("-design", "design"), ("-review", "review"), ("-audit", "audit"),
          ("-after-build", "after build"))

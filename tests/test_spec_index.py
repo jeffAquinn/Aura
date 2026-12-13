@@ -103,7 +103,11 @@ def test_the_index_is_one_table_newest_first_and_says_how_to_read_a_long_file(tm
     design = next(row for row in rows if "docker-sandboxes-design.md" in row)
     assert "`docker-sandboxes-code.md`" in design and "| Aura 2 |" in design and "| held |" in design
     assert "|" not in design.split("| ")[2].replace("\\|", "")  # a pipe in a title can't break the table
-    assert len(text) <= spec_index.ONE_READ  # the index itself is one read
+    assert len(text) <= spec_index.INDEX_LIMIT
+
+
+def test_the_index_may_run_to_25000_characters():
+    assert spec_index.INDEX_LIMIT == 25_000  # the user, 2026-12-13: the specs outgrew one read (23,500)
 
 
 def test_a_title_or_status_cannot_break_the_table_or_run_long(tmp_path):
