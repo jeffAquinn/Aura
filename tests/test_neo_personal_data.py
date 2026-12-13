@@ -311,3 +311,36 @@ def test_python_neo_approves_on_a_linked_vault_is_refused_before_launch(tmp_path
     assert NOT_OK.match(answer)  # a plan step's tool_ok check counts it as failed, never as done (code review)
     events = [line for line in (tmp_path / "audit.jsonl").read_text().splitlines() if "vault_copy_refused" in line]
     assert len(events) == 1 and '"actor": "neo"' in events[0] and str(elsewhere) not in events[0]
+
+
+def test_a_refused_vault_copy_whose_audit_entry_cant_be_written_still_refuses(tmp_path, monkeypatch, caplog):
+    # Aura's condition on 3d6b5b9 (2026-12-13): a full drive that fails the audit write keeps the same
+    # refusal, still before any Docker command.
+    import os
+
+    from aura.path_checks import NOT_OK
+    from aura.tools import sandbox as sb
+    from aura.tools.sandbox import Sandbox, sandbox_tools
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    box = Sandbox(sb.DEFAULT_IMAGE, vault, 30, AuditLog(tmp_path / "audit.jsonl"))
+    (tmp_path / "elsewhere").mkdir()
+    os.rename(vault, tmp_path / "vault-moved")
+    os.symlink(tmp_path / "elsewhere", vault)
+
+    def full_drive(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(box.audit, "record", full_drive)
+    monkeypatch.setattr(box, "ensure_image", lambda *a: None)
+    monkeypatch.setattr(sb, "find_docker", lambda: "docker")
+    commands = []
+    monkeypatch.setattr(sb.subprocess, "run", lambda command, **_: commands.append(command))
+    [run_python] = sandbox_tools(box, lambda _: None)
+    with asked_by_actor("neo"):
+        answer = run_python.invoke({"code": "print(1)"})
+    assert commands == []
+    assert NOT_OK.match(answer) and "nothing was run" in answer
+    assert "couldn't record the refused Vault copy" in caplog.text
+    assert str(tmp_path) not in caplog.text  # the log keeps paths out, as the audit entry does (code review)

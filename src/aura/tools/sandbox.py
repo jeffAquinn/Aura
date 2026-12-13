@@ -8,6 +8,7 @@ mounted read-only at /vault, and a hard wall-clock timeout. The container is for
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import subprocess
@@ -26,6 +27,8 @@ from langchain_core.tools import BaseTool, tool
 from aura import personal_data
 from aura.audit import AuditLog
 from aura.tools.vault import BUILD_OUTPUT, SOURCE_MIRROR
+
+log = logging.getLogger(__name__)
 
 DEFAULT_IMAGE = "aura-sandbox:1"
 # Built from stdin (no build context), so the image can be built from wherever Aura runs.
@@ -374,7 +377,11 @@ def vault_mount(sandbox: Any, wanted: bool = True) -> Iterator[tuple[bool, tuple
         except OSError as e:  # before the yield: the run never starts (Aura, 2026-12-13)
             reason = f"the Vault couldn't be copied safely ({e.strerror or e})"
             if sandbox.audit is not None:  # a Vault folder replaced by a link may be tampering: on the record
-                sandbox.audit.record("vault_copy_refused", reason=reason, actor="neo")
+                try:
+                    sandbox.audit.record("vault_copy_refused", reason=reason, actor="neo")
+                except OSError as failed:  # a full drive: the same refusal, never an error out of the tool (Aura)
+                    # No traceback: it would name the paths the audit entry leaves out (code review).
+                    log.warning("couldn't record the refused Vault copy (%s): %s", failed.strerror or "error", reason)
             raise VaultCopyRefused(e.errno, reason) from e
         if left_out:
             sandbox.audit.record("personal_data_refused", path=f"{len(left_out)} file(s) in /vault",
