@@ -1998,7 +1998,24 @@ struct InputBar: View {
         ChatComposerStyle.placeholderColor(for: colorScheme)
     }
 
+    private var skillQuery: String? {
+        guard store.developer == nil, !(store.holSessionActive && store.holNeo != nil) else { return nil }
+        return ChatSkillCommand.query(draft)
+    }
+
     var body: some View {
+        VStack(spacing: 0) {
+            if let query = skillQuery, let transport = store.transport {
+                ChatSkillPicker(transport: transport, query: query) { command in
+                    draft = command
+                    focused = true
+                }
+            }
+            composer
+        }
+    }
+
+    private var composer: some View {
         HStack(alignment: .center, spacing: 0) {
             HStack(spacing: 4) {
                 DeveloperPicker(store: store, chipWidth: store.developer == nil ? 32 : 80)
@@ -2106,7 +2123,7 @@ struct InputBar: View {
             guard let limit = capacity.maxCharacters else { return true }
             return draft.count <= limit
         } ?? true
-        return store.canSend && withinModelLimit && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return skillQuery == nil && store.canSend && withinModelLimit && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var speechIsActive: Bool { speechInput?.isActive == true }
@@ -2153,7 +2170,8 @@ struct InputBar: View {
         if let developer = store.developer, let engine = EngineInfo.named(developer) {
             return Self.neoProtocolPrompt(for: engine)
         }
-        return "Ask \(store.persona.name)…"
+        if store.holSessionActive && store.holNeo != nil { return "Ask Trinity…" }
+        return "Ask \(store.persona.name)… or type / for skills"
     }
 
     static func neoProtocolPrompt(for engine: EngineInfo) -> String {

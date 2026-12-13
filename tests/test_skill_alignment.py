@@ -245,3 +245,8 @@ def test_the_release_notes_port_carries_the_rules_its_drafts_depend_on():
     assert '(?:tests?|Tests)/' in source and "`test/`, `tests/` or `Tests/`" in port
     assert r"Tests?\.swift$" in source and "`…Test.swift`, `…Tests.swift`" in port
     assert "splitlines()[0][:200]" in source and "200 characters at most" in port
+
+
+def test_contradiction_bundle_uses_current_resolver():
+    skills = Path(__file__).resolve().parents[1] / "skills"
+    assert (skills / "resolve_contradictions/resolve_why.py").read_bytes() == (skills / "resolve_why/skill.py").read_bytes()

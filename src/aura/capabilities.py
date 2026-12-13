@@ -19,6 +19,8 @@ from typing import Literal
 
 from langchain_core.tools import BaseTool, StructuredTool
 
+from aura.chat_skills import suggest
+
 # none: runs; ask: an approval card; egress: a card for each call plus a single-use grant for the
 # exact words that leave the Mac (tools/egress.py).
 Floor = Literal["none", "ask", "egress"]
@@ -64,6 +66,8 @@ class Capability:
     cues: tuple[str, ...] = ()  # words that show this tool's schema to the model for a turn
     note: str = ""  # a deliberate exception the user should know about (shown in Capabilities.md)
     files: bool = False  # a file name or path in the request also shows it (names_a_file)
+
+    purpose: str = ""  # approved Workshop description for intent matching
 
     def matches(self, text: str) -> bool:
         if self.files and names_a_file(text):
@@ -250,11 +254,11 @@ def skill_capability(name: str, manifest: dict) -> Capability:
     card (their approval was the Workshop audit), and the manifest says whether they reach the
     network (the Sprint 5 policy refuses any skill that asks). A generic "skill" cue is deliberately
     omitted: asking about the skill library must not expose every installed skill to a local model.
-    Only the exact skill name (with underscores or spaces) selects its callable schema."""
+    Explicit names take precedence over automatic purpose matching."""
     network = bool((manifest.get("permissions") or {}).get("network", False))
     return Capability(f"skill_{name}", "Skills", "Skill_Tool", lambda a: f"Running the {name} skill...",
                       egress="internet" if network else "none", owner="skill",
-                      cues=(name, name.replace("_", " ")))  # fmt: skip
+                      cues=(name, name.replace("_", " ")), purpose=manifest.get("purpose", ""))  # fmt: skip
 
 
 def rows(skills: Iterable[Capability] = ()) -> dict[str, Capability]:
@@ -266,6 +270,7 @@ def select(names: Iterable[str], text: str, skills: Iterable[Capability] = ()) -
     """The tools (of `names`) whose cues the request matches: the schemas a turn shows."""
     known, matched = rows(skills), {}
     chosen = set()
+    names = tuple(names)
     for n in names:
         if (row := known.get(n)) is not None and row.cues:
             key = (row.cues, row.files)
@@ -279,6 +284,8 @@ def select(names: Iterable[str], text: str, skills: Iterable[Capability] = ()) -
     # unrelated skills after seeing the word "skill".
     if any(n.startswith("skill_") for n in chosen):
         chosen = {n for n in chosen if known.get(n) is None or known[n].family != "Workshop"}
+    elif not any(known[n].family == "Workshop" for n in chosen):
+        chosen.update(suggest(text, [known[n] for n in names if n in known and known[n].owner == "skill"]))
     return chosen
 
 

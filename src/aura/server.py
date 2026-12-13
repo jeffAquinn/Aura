@@ -52,6 +52,8 @@ from aura.broadcast import TurnBroadcast, TurnView, frame
 from aura.citations import verify_citations, warning as citation_warning
 from aura.agents import AgentError
 from aura.chats import ChatArchive
+from aura.chat_skills import command as skill_command
+from aura.capabilities import select as select_capabilities
 from aura.lifecycle import Lifecycle, Turn
 from aura.llama_server import (
     LlamaServer,
@@ -1708,6 +1710,14 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         Aura and returns (chosen, the notice to show, the Developer if any)."""
         route_notice: str | None = None
         developer = developer_choice
+        role = infer_role(text, developer_choice)
+        if developer is None and skill_command(text):
+            role = "chat"
+        elif developer is None and model is None and role == "coding":
+            # A diagnostic or review request can mention code without requesting a Developer handoff.
+            available = aura.toolbox.skills.capabilities()
+            if select_capabilities((row.name for row in available), text, available):
+                role = "chat"
         if aura.task_override is not None and not aura._plan_running() and aura._pending is None:
             aura.end_task("the task ended")  # e.g. its plan was stopped from the progress line
         if model is not None:
@@ -1733,10 +1743,9 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 aura.end_task("the user picked another model")  # the user's own pick wins
             aura.select_model(chosen)
         elif (aura.task_override is not None and developer_choice is None
-              and infer_role(text, None) != "coding"):  # a code request still goes to the Developer
+              and role != "coding"):  # a code request still goes to the Developer
             return aura.active_model, None, None
         else:
-            role = infer_role(text, developer_choice)
             # A code request is delegated through the user's preferred Developer harness.
             # Use the smallest ready local model while the Developer works. The Developer
             # itself remains the coding agent; a cloud chat model is never substituted for it.

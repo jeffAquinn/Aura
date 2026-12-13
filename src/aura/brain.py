@@ -105,6 +105,7 @@ from aura.connections.actions import (
     inbox_exchange,
     turn_is_tainted,
 )
+from aura.chat_skills import command, direct_arguments
 from aura.capabilities import (
     FINDER,
     RENDERED,
@@ -1044,11 +1045,12 @@ class Aura:
         self._plan_steps = PlanSteps(self.toolbox.plans, self.toolbox.vault)  # cards and tool calls -> the running plan's steps
         self._resuming_calls: frozenset[str] = frozenset()  # the answered card's calls (R2, T8)
         # Shared by every rebuild of the agent. A running plan's tools are shown on top of each turn's.
+        self._requested_skill: str | None = None
         self._selection = CapabilitySelection(
             lambda: steps_in_use(self.toolbox.plans) & self.toolbox.registered, load=self._load_family_of,
             # While a plan runs, a later step's tool is refused and detours are counted; the tool list
             # itself never changes (guided-path-design.md).
-            gate=(lambda name: off_path(self.toolbox.plans, name)) if self.settings.guided_path else (lambda name: None))
+            gate=self._turn_gate)
         self._finder = finder_tool(self._families, self._load)
         self.reload_tools()
         if primary:
@@ -1093,6 +1095,11 @@ class Aura:
         visible = self._selection._shown()
         return visible if visible is not None else frozenset(t.name for t in self._tools)
 
+    def _turn_gate(self, name: str) -> str | None:
+        if self._requested_skill and name.startswith("skill_") and name != self._requested_skill:
+            return f"The user selected only {self._requested_skill} for this turn."
+        return off_path(self.toolbox.plans, name) if self.settings.guided_path else None
+
     def _select_turn_tools(self, text: str, developer: str | None = None) -> list[Any]:
         """Refresh the registered tools (rebuilding the agent only if they changed: a skill
         deployed, edited or flagged, an account connected), then show the model only those this
@@ -1101,6 +1108,10 @@ class Aura:
         if self._signature(tools) != self._tool_signature:
             self._install_tools(tools)
         selected = relevant_turn_tools(self._tools, text, developer, self.toolbox.skill_rows)
+        if self._requested_skill:
+            # Keep supporting tools for inputs, but don't let mentions in the payload select other skills.
+            supporting = {t.name for t in selected if not t.name.startswith("skill_")}
+            selected = [t for t in self._tools if t.name in supporting or t.name == self._requested_skill]
         shown = {tool.name for tool in selected}
         if developer is None:  # always within reach, so no request is left with no tools at all
             shown.add(FINDER)
@@ -1720,8 +1731,10 @@ class Aura:
             "- Active and callable now: " + (", ".join(active) if active else "none"),
             "- Unavailable: " + (", ".join(inactive) if inactive else "none"),
             "- Under audit: " + (", ".join(running) if running else "none"),
-            "Never call an active skill pending or auditing. Use its skill_<name> tool with real user input; if "
-            "input is missing, ask briefly. Do not invent files, tests, or results.",
+            (f"The user explicitly selected {self._requested_skill}. Call it with the request after the command. "
+             if self._requested_skill else
+             "Choose relevant active skills by intent and call their skill_<name> tools. " if active else "")
+            + "Ask for missing inputs. Do not invent files, tests or results, or label an active skill pending.",
             # 2026-12-13: Aura read this list as her whole tool list and said her file tools were off.
             ("This list covers skills only, not your tools. Your Files tools (read, list, search and write in "
              "the vault), Web tools (search the web, read pages) and others are registered and load by request: "
@@ -1891,7 +1904,24 @@ class Aura:
         )
         self._settle()  # the last turn was stopped mid-way: give its open tool calls a result
         self._turn_notices: set[str] = set()  # each notice is said once per turn
-        selected = self._select_turn_tools(text, developer)
+        choice = command(text) if origin == "mac" and developer is None else None
+        self._requested_skill = choice[0] if choice else None
+        selected = self._select_turn_tools(choice[1] if choice else text, developer)
+        if choice:
+            name, body = choice
+            tool = next((t for t in selected if t.name == name), None)
+            if tool is None or name == "skill_neo_session_protocol":
+                return iter([Text("That skill is unavailable. Type / to choose an active Workshop skill.")])
+            if not body:
+                return iter([Text(f"Add a request after /{name[6:]}. {tool.description}")])
+            args = direct_arguments(list(tool.args), body)
+            if args is not None and not self._plan_running() and not needs_path_plan(body):
+                # Like a direct Developer handoff, enter the normal tool node, including all middleware.
+                direct = AIMessage(content="", tool_calls=[{
+                    "name": name, "args": args, "id": "direct-skill-" + uuid.uuid4().hex,
+                }])
+                self._agent.update_state(self._config, {"messages": [self._said(text), direct]}, as_node="model")
+                return self._run(None, cancel=cancel)
         if developer is not None:
             engine = self.toolbox.developer.engines.get(developer)
             if engine is None:

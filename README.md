@@ -384,6 +384,18 @@ new chat starts or an old one opens, so starting a new chat no longer forgets th
 that looks like a secret is masked before it's written. Opening a chat makes it the current
 conversation again, and the next message carries on from it. Delete a chat by deleting its file.
 
+### Workshop skills in ChatView
+
+When chatting with Aura, type `/` to see active Workshop skills. Type part of a name or
+purpose to filter the list, select a skill, then add your request. For example, try
+`/resolve_contradictions Find the conflict between keeping all records private and letting anyone read them.`
+The choice applies to one message. Aura asks for missing inputs as needed. The skill can
+analyze supplied evidence offline. File changes still use the usual tools and approvals.
+
+Without a slash command, Aura matches the request against active skill names, purposes
+and common task descriptions. It can use several skills or answer directly. The status
+line shows when a skill runs. Developer and Trinity conversations keep their own routing.
+
 ### GitHub in ChatView
 
 Click the GitHub mark between New Chat and Settings. The first time you open the menu,
