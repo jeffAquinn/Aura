@@ -235,6 +235,19 @@ def test_a_vault_read_skill_gets_a_read_only_copy_of_the_session_not_the_vault(e
     assert all(not source.exists() for source in ran["sources"])  # both copies removed after the run
 
 
+def test_a_vault_read_skill_whose_workspace_is_a_link_never_starts(env, tmp_path):
+    # T6 (Aura, 2026-12-13): a root that is a link raises in public_copy, before sandbox.run.
+    write_skill(env.skills / "reader", name="reader", vault="read")
+    env.manager.approve("reader", content_hash(env.skills / "reader"), "1.0.0", IMAGE, image_id=IMAGE_ID)
+    real = tmp_path / "work"
+    real.mkdir()
+    (real / "a.py").write_text("x = 1\n")
+    os.symlink(real, tmp_path / "linked-work")
+    with pytest.raises(OSError):
+        run(env, name="reader", allowed={"reader"}, workspace=tmp_path / "linked-work")
+    assert env.sandbox.runs == []
+
+
 def test_a_vault_read_skill_without_a_workspace_is_refused(env):
     write_skill(env.skills / "reader", name="reader", vault="read")
     env.manager.approve("reader", content_hash(env.skills / "reader"), "1.0.0", IMAGE, image_id=IMAGE_ID)

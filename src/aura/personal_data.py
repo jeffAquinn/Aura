@@ -16,12 +16,14 @@ never the data. Pure functions, apart from `public_copy`.
 
 from __future__ import annotations
 
+import ctypes
 import os
 import re
-import shutil
+import stat
 import unicodedata
+from collections.abc import Callable
 from itertools import pairwise
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from aura.audit import asked_by
 from aura.corrections import _fold
@@ -192,39 +194,144 @@ def personal_file(path: Path, rel: str, max_bytes: int = 2_000_000) -> str | Non
     return personal(rel, text)
 
 
-def public_copy(root: Path, destination: Path, skip_dirs: frozenset[str] | set[str] = frozenset(),
-                max_bytes: int = 2_000_000) -> list[str]:
-    """Copy `root` into `destination` without its personal files, for a sandbox Neo started.
-    Returns the relative paths left out. Links and hidden files are never copied; a file over
-    `max_bytes` is checked by name and its first `max_bytes`."""
-    left_out: list[str] = []
-    for current, dirs, files in os.walk(root, followlinks=False):
-        here = Path(current)
-        rel_dir = here.relative_to(root)
-        kept = []
-        for name in sorted(dirs):
-            sub = here / name
-            if name.startswith(".") or name in skip_dirs or sub.is_symlink():
+def _fclonefileat() -> Callable[[int, int, bytes, int], int] | None:
+    """macOS's fclonefileat(2), or None where there is none (another system)."""
+    global _CLONE
+    if _CLONE is None:
+        try:
+            call = ctypes.CDLL(None, use_errno=True).fclonefileat
+            call.argtypes, call.restype = [ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32], ctypes.c_int
+            _CLONE = call
+        except (AttributeError, OSError):
+            _CLONE = False
+    return _CLONE or None
+
+
+_CLONE: Callable[[int, int, bytes, int], int] | bool | None = None
+_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_CHUNK = 1 << 20
+_LOCKS = stat.UF_IMMUTABLE | stat.UF_APPEND | stat.SF_IMMUTABLE | stat.SF_APPEND
+MAX_DEPTH = 64  # folders deeper are left out: the walk holds two descriptors for each level it is in
+
+
+def _snapshot_file(source_dir: int, target_dir: int, name: str) -> bool:
+    """Copy the file `name` from one open folder to another, from a descriptor and never by its name
+    twice: an APFS clone where it can be made, else its bytes. False when it isn't copied: not a plain
+    file any more (a link or something else swapped in), a file with other names, or gone. A partial
+    copy that can't be removed raises: nothing unscreened is ever left to be mounted."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source_dir)
+    except OSError:
+        return False
+    try:
+        try:
+            held = os.fstat(fd)
+        except OSError:
+            return False
+        if not stat.S_ISREG(held.st_mode) or held.st_nlink > 1:  # other names: its bytes could change through them
+            return False
+        clone = _fclonefileat()
+        # A clone keeps the source's flags, UF_COMPRESSED included, so a locked file (user or system lock)
+        # is copied as bytes instead: a locked copy couldn't be removed if it is personal, nor its run's
+        # folder after the run (code review, 2026-12-13).
+        if not held.st_flags & _LOCKS and clone is not None and clone(fd, target_dir, os.fsencode(name), 0) == 0:
+            return True  # its own inode; shares no bytes with the source once either changes
+        return _copy_bytes(fd, held, target_dir, name)
+    finally:
+        os.close(fd)
+
+
+def _copy_bytes(fd: int, held: os.stat_result, target_dir: int, name: str) -> bool:
+    """The fallback: the bytes of the open file `fd`, written whole into a new file `name`, with the
+    source's mode and times (as shutil.copy2 kept them) and no flags."""
+    try:
+        out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=target_dir)
+    except OSError:
+        return False
+    try:
+        try:
+            while chunk := os.read(fd, _CHUNK):
+                view = memoryview(chunk)
+                while view:  # a nearly full drive writes part of a chunk: the rest, or a failure
+                    written = os.write(out, view)
+                    if written <= 0:
+                        raise OSError("nothing written")
+                    view = view[written:]
+            os.fchmod(out, stat.S_IMODE(held.st_mode))
+            os.utime(out, ns=(held.st_atime_ns, held.st_mtime_ns))
+        finally:
+            os.close(out)  # a write error reported only at close counts too
+    except OSError:
+        os.unlink(name, dir_fd=target_dir)  # a partial copy that can't be removed raises, never mounted
+        return False
+    return True
+
+
+def _copy_folder(source_dir: int, target_dir: int, rel_dir: PurePosixPath, target: Path,
+                 skip_dirs: frozenset[str] | set[str], max_bytes: int, left_out: list[str]) -> None:
+    for name in sorted(os.listdir(source_dir)):
+        if name.startswith("."):
+            continue
+        rel = (rel_dir / name).as_posix()
+        try:
+            found = os.stat(name, dir_fd=source_dir, follow_symlinks=False)
+        except OSError:  # removed meanwhile
+            continue
+        if stat.S_ISDIR(found.st_mode):
+            if name in skip_dirs:
                 continue
-            if personal_path((rel_dir / name).as_posix(), is_dir=True):
-                left_out.append((rel_dir / name).as_posix() + "/")
+            if personal_path(rel, is_dir=True) or len(rel_dir.parts) >= MAX_DEPTH:
+                left_out.append(rel + "/")
                 continue
-            kept.append(name)
-        dirs[:] = kept
-        (destination / rel_dir).mkdir(parents=True, exist_ok=True)
-        for name in sorted(files):
-            source = here / name
-            rel = (rel_dir / name).as_posix()
-            if name.startswith(".") or source.is_symlink() or not source.is_file():
-                continue
-            if personal_file(source, rel, max_bytes):
-                left_out.append(rel)
+            try:
+                inner = os.open(name, _DIR, dir_fd=source_dir)  # a link swapped in since is never followed
+            except OSError:
                 continue
             try:
                 try:
-                    os.link(source, destination / rel)  # nothing copied; the sandbox mounts it read-only
-                except OSError:
-                    shutil.copy2(source, destination / rel)
-            except OSError:  # removed meanwhile: left out, never a failed run
+                    os.mkdir(name, 0o755, dir_fd=target_dir)
+                    inner_target = os.open(name, _DIR, dir_fd=target_dir)
+                except OSError:  # a name the snapshot already holds (another case of it): left out
+                    left_out.append(rel + "/")
+                    continue
+                try:
+                    _copy_folder(inner, inner_target, rel_dir / name, target / name, skip_dirs, max_bytes, left_out)
+                finally:
+                    os.close(inner_target)
+            finally:
+                os.close(inner)
+        elif stat.S_ISREG(found.st_mode):
+            if not _snapshot_file(source_dir, target_dir, name):
+                left_out.append(rel)  # swapped, linked elsewhere or removed meanwhile: never a failed run
+            elif personal_file(target / name, rel, max_bytes):  # the snapshot's own bytes are what is screened
+                os.unlink(name, dir_fd=target_dir)
                 left_out.append(rel)
+        # links and anything else are never copied
+
+
+def public_copy(root: Path, destination: Path, skip_dirs: frozenset[str] | set[str] = frozenset(),
+                max_bytes: int = 2_000_000) -> list[str]:
+    """Copy `root` into `destination` without its personal files, for a sandbox Neo started or a
+    crew skill. Returns the relative paths left out. Links and hidden files are never copied; a file
+    over `max_bytes` is checked by name and its first `max_bytes`.
+
+    The snapshot is independent of the source (T6, Aura 2026-12-13): the tree is walked through folder
+    descriptors opened without following links, each file is opened once and cloned or copied from that
+    descriptor, and the screen reads the snapshot's copy, so what was screened is what is mounted.
+    A root that can't be opened as a folder without following a link raises (OSError) before anything is
+    copied; a missing root copies nothing, as before."""
+    try:
+        source = os.open(root, _DIR)
+    except FileNotFoundError:
+        return []
+    left_out: list[str] = []
+    try:
+        destination.mkdir(parents=True, exist_ok=True)
+        target = os.open(destination, _DIR)
+        try:
+            _copy_folder(source, target, PurePosixPath(), destination, skip_dirs, max_bytes, left_out)
+        finally:
+            os.close(target)
+    finally:
+        os.close(source)
     return left_out
