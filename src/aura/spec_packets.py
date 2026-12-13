@@ -92,6 +92,8 @@ def _excerpt(source: str, cite: Cite) -> tuple[int, int, str]:
         raise PacketError(f"'{cite.start}' is on more than one line of {cite.path}; name a line that is there once.")
     first = hits[0]
     last = min(first + cite.lines - 1, len(lines))
+    while last > first and not lines[last - 1].strip():
+        last -= 1  # a quote ends on its last written line: render drops trailing blank lines (7a7975e)
     return first, last, "\n".join(lines[first - 1:last]) + "\n"
 
 

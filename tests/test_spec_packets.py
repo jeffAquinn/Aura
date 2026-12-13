@@ -110,3 +110,15 @@ def test_a_packet_over_one_read_is_refused():
     packet = spec_packets.load('[p]\ntitle = "T"\nspec = "p-design.md"\n[[p.cite]]\npath = "src/big.py"\n')[0]
     with pytest.raises(PacketError, match="one read"):
         spec_packets.render(packet, lambda path: big[path], "abc1234")
+
+
+def test_a_quote_whose_range_ends_on_blank_lines_checks_out():
+    # 7a7975e: a cited range that ended on the blank lines between two definitions rendered without
+    # them but kept them in its line range and hash, so it could never check out.
+    source = {"src/c.py": "def one():\n    return 1\n\n\ndef two():\n    return 2\n"}
+    packet = spec_packets.load('[p]\ntitle = "T"\nspec = "p-design.md"\n[[p.cite]]\npath = "src/c.py"\n'
+                               'start = "def one():"\nlines = 4\n')[0]
+    text = spec_packets.render(packet, lambda path: source[path], "abc1234")
+    assert "lines 1 to 2 at" in text
+    assert spec_packets.check(text, lambda _commit, path: source[path]) == []
+    assert spec_packets.stale(packet, text, lambda path: source[path]) == []
