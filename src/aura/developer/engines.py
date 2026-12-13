@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,10 @@ CONSULT_MCP = Path(__file__).with_name("consult_mcp.py")  # consult_trinity over
 CONSULT_MAILBOX, CONSULT_INSIDE, CONSULT_TOOL_DIR = "consult", "/aura-consult", "/opt/aura-consult"
 SANDBOX_MCP = Path(__file__).with_name("sandbox_mcp.py")  # run_in_sandbox over a mailbox (sandbox_tool.py)
 SANDBOX_MAILBOX, SANDBOX_INSIDE, SANDBOX_TOOL_DIR = "sandbox", "/aura-sandbox", "/opt/aura-sandbox"
+SKILL_MCP = Path(__file__).with_name("skill_mcp.py")  # run_skill over one mailbox per crew member (skill_tool.py, R13)
+SKILL_MAILBOX, SKILL_INSIDE, SKILL_TOOL_DIR = "skill", "/aura-skill", "/opt/aura-skill"
+SKILL_SERVER = "aura-skill-"  # + the crew member's slug: one server per actor, none a prefix of another's "__"
+SKILL_CALL = re.compile(r"^mcp__aura-skill-([a-z][a-z0-9-]{0,39})__run_skill$")
 DECIDE_MCP = Path(__file__).with_name("decide_mcp.py")  # Neo's decide_changes (belief levels, T3)
 DECIDE_FOLDER, DECIDE_INSIDE, DECIDE_TOOL_DIR = "decide", "/aura-decide", "/opt/aura-decide"
 # Neo's own notes and his blocker report (create-process-review.md, C2 and C7): a folder in the run
@@ -57,6 +62,9 @@ class EngineEvent:
     agent: str = ""  # on "delegate": the subagent's name
     tool_id: str = ""  # "delegate"/"report": the tool call; on status/message: the subagent it came from
     call: str = ""  # "skill"/"tool_result": the tool call's own id, to pair a Skill call with its result
+    # "skill_call" (R13): a run_skill call; text is the server's crew slug, tool_id the crew member's
+    # Agent call, call its own id, and `arguments` the call's input as the model sent it
+    arguments: Any = None
 
 
 def _short(path: str) -> str:
@@ -162,6 +170,9 @@ class ClaudeCode(Engine):
                             slug = str(args.get("skill") or args.get("command") or "").strip()
                             if slug:
                                 out.append(EngineEvent("skill", slug[:80], tool_id=parent, call=str(part.get("id") or "")))
+                        if served := SKILL_CALL.match(str(part.get("name") or "")):  # R13: matched to its request
+                            out.append(EngineEvent("skill_call", served.group(1), tool_id=parent,
+                                                   call=str(part.get("id") or ""), arguments=args))
                         out.append(EngineEvent("status", _describe_tool(part.get("name", ""), args), tool_id=parent))
                 elif part.get("type") == "text" and part.get("text", "").strip():
                     out.append(EngineEvent("message", part["text"].strip(), tool_id=parent))
@@ -567,6 +578,76 @@ class WithSandboxTool(_MailboxTool):
     def env_values(self, secrets: Secrets) -> dict[str, str]:
         client, wait = self._waits()
         return {**_at_least(self.inner.env_values(secrets), client * 1000), "AURA_SANDBOX_WAIT": str(wait)}
+
+
+class WithSkillTool:
+    """run_skill (skill_mcp.py) for Neo's crew on Claude Code (R13, skills-in-containers-design.md): each
+    crew member in `roles` (its slug -> the skills its role may run) gets its own inline MCP server in
+    its subagent definition, so only that subagent has it, with its own mailbox: requests it can write,
+    responses it can only read. Aura's server binds the actor to the mailbox (skill_tool.SkillBridge).
+    No skill folder, skill image or Docker socket enters the container."""
+
+    def __init__(self, inner, roles: dict[str, tuple[str, ...]]):
+        self.inner, self.roles = inner, dict(roles)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    @staticmethod
+    def _waits() -> tuple[int, int]:
+        """(the client's limit, the script's wait) in seconds."""
+        # Imported here: skill_tool imports the server side (skills, sandbox_tool).
+        from aura.skill_tool import CLIENT_TIMEOUT, MAILBOX_WAIT
+
+        return int(CLIENT_TIMEOUT), int(MAILBOX_WAIT)
+
+    def mounts(self, run_dir: Path) -> list[tuple[Path, str]]:
+        mounts = [*self.inner.mounts(run_dir), (run_dir / "skill-tool", f"{SKILL_TOOL_DIR}:ro")]
+        for slug in sorted(self.roles):
+            mounts += [(run_dir / SKILL_MAILBOX / slug / "requests", f"{SKILL_INSIDE}/{slug}/requests"),
+                       (run_dir / SKILL_MAILBOX / slug / "responses", f"{SKILL_INSIDE}/{slug}/responses:ro")]
+        return mounts
+
+    def prepare(self, run_dir: Path) -> None:
+        self.inner.prepare(run_dir)
+        folder = run_dir / "skill-tool"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        shutil.copyfile(SKILL_MCP, folder / SKILL_MCP.name)
+        for slug in self.roles:  # the bridges make them fresh; they must exist to mount
+            for name in ("requests", "responses"):
+                (run_dir / SKILL_MAILBOX / slug / name).mkdir(parents=True, exist_ok=True)
+
+    def finish(self, run_dir: Path) -> None:
+        shutil.rmtree(run_dir / "skill-tool", ignore_errors=True)
+        self.inner.finish(run_dir)
+
+    def command(self, budget_usd: float) -> list[str]:
+        argv = self.inner.command(budget_usd)
+        if argv[0] != "claude" or "--agents" not in argv:
+            return argv  # the crew exists only on Claude Code
+        at = argv.index("--agents") + 1
+        agents = json.loads(argv[at])
+        _, wait = self._waits()
+        tool = f"{SKILL_TOOL_DIR}/{SKILL_MCP.name}"
+        for slug, skills in sorted(self.roles.items()):
+            if slug not in agents or not skills:
+                continue
+            server = f"{SKILL_SERVER}{slug}"
+            agents[slug]["mcpServers"] = [{server: {
+                "type": "stdio", "command": "python3", "args": [tool],
+                "env": {"AURA_SKILL_MAILBOX": f"{SKILL_INSIDE}/{slug}", "AURA_SKILL_WAIT": str(wait),
+                        "AURA_SKILL_NAMES": ",".join(skills)}}}]
+            argv.insert(argv.index("--allowedTools") + 1, f"mcp__{server}")
+        argv[argv.index("--agents") + 1] = json.dumps(agents, separators=(",", ":"))
+        return argv
+
+    def env_names(self) -> list[str]:
+        return _adding(self.inner.env_names(), "MCP_TOOL_TIMEOUT")
+
+    def env_values(self, secrets: Secrets) -> dict[str, str]:
+        client, _ = self._waits()
+        return _at_least(self.inner.env_values(secrets), client * 1000)
 
 
 def base_engine(engine):

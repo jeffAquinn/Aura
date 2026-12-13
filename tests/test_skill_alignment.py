@@ -183,6 +183,58 @@ def test_the_checker_claims_only_the_copies_it_compared(tmp_path, monkeypatch, c
     assert "Skill sources, the live registry and the Claude Code ports are level." in capsys.readouterr().out
 
 
+def _script():
+    spec = importlib.util.spec_from_file_location("check_skill_alignment", REPO / "scripts" / "check-skill-alignment.py")
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
+def test_a_port_that_ships_anything_but_markdown_fails_the_check(tmp_path):
+    """R13 condition 5: a port is instructions only, so no skill code can reach the host through one."""
+    script = _script()
+    port = _port(tmp_path, "diff_tool")
+    assert script.port_code(tmp_path) == []
+    (port.parent / "helper.py").write_text("print('ran')\n")
+    (port.parent / "notes").mkdir()
+    (port.parent / "notes" / "run.sh").write_text("echo hi\n")
+    (port.parent / "notes" / "more.md").write_text("# fine\n")
+    assert script.port_code(tmp_path) == ["diff-tool/helper.py ships code: a port holds Markdown only",
+                                          "diff-tool/notes/run.sh ships code: a port holds Markdown only"]
+
+
+def test_a_markdown_named_link_in_a_port_fails_the_check(tmp_path):
+    script = _script()
+    port = _port(tmp_path, "diff_tool")
+    target = tmp_path / "skill.py"
+    target.write_text("print('ran')\n")
+    (port.parent / "EXTRA.md").symlink_to(target)
+    assert script.port_code(tmp_path) == ["diff-tool/EXTRA.md is a link: a port holds Markdown only"]
+
+
+def test_a_governor_linked_port_is_checked_through_its_link_for_markdown(tmp_path):
+    script = _script()
+    target = tmp_path / "skills" / "aura-session-review"
+    target.mkdir(parents=True)
+    (target / "SKILL.md").write_text("# port\n")
+    (tmp_path / ".claude" / "skills").mkdir(parents=True)
+    (tmp_path / ".claude" / "skills" / "aura-session-review").symlink_to("../../skills/aura-session-review")
+    assert script.port_code(tmp_path) == []
+    (target / "run.py").write_text("print('ran')\n")
+    assert script.port_code(tmp_path) == ["aura-session-review/run.py ships code: a port holds Markdown only"]
+    (tmp_path / ".claude" / "skills" / "other").symlink_to("../../skills/aura-session-review")
+    assert "other is a link: a port holds Markdown only" in script.port_code(tmp_path)
+
+
+def test_this_repositorys_ports_hold_markdown_only_and_main_checks_it(tmp_path, monkeypatch):
+    script = _script()
+    assert script.port_code(REPO) == []
+    calls = []
+    monkeypatch.setattr(script, "port_code", lambda repo: calls.append(repo) or ["x.py ships code"])
+    monkeypatch.setattr(script.Settings, "from_env", classmethod(lambda cls: SimpleNamespace(skills_dir=tmp_path / "none")))
+    assert script.main() == 1 and calls == [REPO]
+
+
 def test_the_release_notes_port_carries_the_rules_its_drafts_depend_on():
     """Aura's condition (2026-12-11): the path refusal, every test-file form and the 200-character
     cap, each read from the skill's source so the two can't part unseen."""

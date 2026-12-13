@@ -14,7 +14,11 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import stat
+import tempfile
 import threading
+import time
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -25,9 +29,17 @@ from typing import Any
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import Field, create_model
 
+from aura import personal_data
 from aura.audit import AuditLog
 from aura.capabilities import Capability, skill_capability
-from aura.tools.sandbox import Sandbox, SandboxUnavailable, format_result, vault_mount
+from aura.tools.sandbox import (
+    RunResult,
+    Sandbox,
+    SandboxUnavailable,
+    format_result,
+    vault_mount,
+)
+from aura.tools.vault import BUILD_OUTPUT
 
 NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9.+!-]+$")
@@ -68,6 +80,48 @@ class SkillNotInstalled(SkillError):
 
 class SkillFlagged(SkillError):
     pass
+
+
+class SkillRefused(SkillError):
+    """A container's skill run refused before anything ran (R13). `reason` is the audit's word for it:
+    role, unknown, invalid, unapproved, changed, disabled, flagged, symlink, no_image_id, image,
+    image_missing, workspace."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class CheckedRun:
+    """A container's skill run: which revision ran, and what the sandbox returned."""
+
+    skill: str
+    version: str
+    digest: str  # 12 characters, as audited
+    result: RunResult
+
+
+def checked_copy(folder: Path, destination: Path) -> None:
+    """Copy a skill folder's regular files into `destination` (which must not exist), following no link:
+    any symbolic link, or anything but a file or folder, refuses the copy (R13 condition 1). The caller
+    hashes the copy, never the live folder, so a later change to the live folder can't reach the run."""
+    if not stat.S_ISDIR(os.lstat(folder).st_mode):  # the folder itself too: os.walk would follow a link to it
+        raise SkillRefused("symlink", f"{folder.name} is a symbolic link or not a folder; the skill didn't run")
+    destination.mkdir(parents=True)
+    for current, dirs, files in os.walk(folder, followlinks=False):
+        here = Path(current)
+        rel = here.relative_to(folder)
+        for name in dirs + files:
+            mode = os.lstat(here / name).st_mode
+            if stat.S_ISLNK(mode):
+                raise SkillRefused("symlink", f"{(rel / name).as_posix()} is a symbolic link; the skill didn't run")
+            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                raise SkillRefused("symlink", f"{(rel / name).as_posix()} isn't a regular file; the skill didn't run")
+        dirs[:] = [d for d in dirs if d != "__pycache__"]  # never hashed (content_hash), never copied
+        (destination / rel).mkdir(parents=True, exist_ok=True)
+        for name in files:
+            shutil.copyfile(here / name, destination / rel / name, follow_symlinks=False)
 
 
 # The one fixed, declarative HOL runner, by every name it has had. "aura_session_review" is its
@@ -236,12 +290,14 @@ class SkillManager:
             return True
 
     def approve(self, name: str, digest: str, version: str, image: str,
-                packages: list[tuple[str, str]] | None = None) -> None:  # fmt: skip
+                packages: list[tuple[str, str]] | None = None, image_id: str = "") -> None:  # fmt: skip
         """Record the user's approval of this exact content, and the exact packages in its image
-        (direct and indirect), which the Continuous Audit re-checks."""
+        (direct and indirect), which the Continuous Audit re-checks. `image_id` binds the image by its
+        immutable ID (R13); an approval without one is audited again before a container runs it."""
         with self._lock:
             approvals = self.approvals()
-            approvals[name] = {"digest": digest, "version": version, "image": image, "enabled": True,
+            approvals[name] = {"digest": digest, "version": version, "image": image, "image_id": image_id,
+                               "enabled": True,
                                "packages": [list(p) for p in packages or []],
                                "approved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}  # fmt: skip
             self._save(approvals)
@@ -393,6 +449,71 @@ class SkillManager:
         if not isinstance(answer, dict):
             raise SkillError(f"{name} didn't answer with a JSON object")
         return answer
+
+    # ── a run for an agent container (R13, skills-in-containers-design.md) ─────────────────────
+
+    def run_checked(self, name: str, inputs: dict[str, Any], *, allowed: set[str], workspace: Path | None = None,
+                    actor: str = "", ticket: str = "", container: str = "aura") -> CheckedRun:
+        """Run one skill for an agent container, from a private copy of its exact approved bytes, on its
+        approved image ID, never building or pulling. `allowed` is the actor's role's skills, and actor,
+        ticket and container are the server's own (never a request's). Raises SkillRefused, audited as
+        `skill_run_refused`, before anything runs; SandboxUnavailable when Docker is down."""
+        try:
+            return self._run_checked(name, inputs, allowed, workspace, actor, ticket, container)
+        except SkillRefused as refused:
+            self.audit.record("skill_run_refused", skill=name[:80], reason=refused.reason, actor=actor,
+                              ticket=ticket, container=container)
+            raise
+
+    def _run_checked(self, name: str, inputs: dict[str, Any], allowed: set[str], workspace: Path | None,
+                     actor: str, ticket: str, container: str) -> CheckedRun:
+        if name not in allowed:
+            raise SkillRefused("role", f"{name} isn't one of this role's skills")
+        skill = next((s for s in self.scan() if s.name == name), None)
+        if skill is None:
+            raise SkillRefused("unknown", f"{name} isn't installed")
+        if skill.status != "approved":
+            reason = {"changed": "changed", "invalid": "invalid"}.get(skill.status, "unapproved")
+            raise SkillRefused(reason, f"{name} isn't the approved version (it is {skill.status})")
+        approval = self.approvals().get(name) or {}
+        if approval.get("flag"):
+            raise SkillRefused("flagged", f"{name} was disabled by the Continuous Audit")
+        if not approval.get("enabled", True):
+            raise SkillRefused("disabled", f"{name} is switched off")
+        image_id = str(approval.get("image_id") or "")
+        if not image_id:
+            raise SkillRefused("no_image_id", f"{name}'s approval doesn't name its image ID; audit it again in the Workshop")
+        manifest = skill.manifest or {}
+        wanted = {key: value for key, value in inputs.items() if key in manifest.get("inputs", {})}
+        reads = manifest.get("permissions", {}).get("vault") == "read"
+        if reads and workspace is None:
+            raise SkillRefused("workspace", f"{name} reads files, and this run has no workspace")
+        with tempfile.TemporaryDirectory(prefix="aura-skill-run-") as scratch:
+            copy = Path(scratch) / "skill"
+            checked_copy(skill.path, copy)
+            digest = content_hash(copy)
+            if digest != approval.get("digest"):
+                raise SkillRefused("changed", f"{name} changed after its approval")
+            found = self.sandbox.image_id(str(approval.get("image") or ""))
+            if not found:
+                raise SkillRefused("image_missing", "the skill's image is missing; open the Workshop")
+            if found != image_id:
+                raise SkillRefused("image", f"{name}'s image isn't the one approved")
+            mounts: tuple[tuple[Path, str], ...] = ((copy, "/skill"),)
+            if reads and workspace is not None:
+                snapshot = Path(scratch) / "vault"
+                left_out = personal_data.public_copy(workspace, snapshot, skip_dirs=BUILD_OUTPUT)
+                if left_out:
+                    self.audit.record("personal_data_refused", path=f"{len(left_out)} file(s) in /vault",
+                                      reason="left out of the skill's copy", actor=actor)
+                mounts = (*mounts, (snapshot, "/vault"))
+            started = time.monotonic()
+            result = self.sandbox.run(CALL.format(args=json.dumps(wanted)), image=image_id, mounts=mounts,
+                                      vault=False, pull_never=True)
+        self.audit.record("skill_run", skill=name, digest=digest[:12], container=container, actor=actor,
+                          ticket=ticket, exit_code=result.exit_code,
+                          duration_s=round(time.monotonic() - started, 2))
+        return CheckedRun(name, str(manifest.get("version", "")), digest[:12], result)
 
     def run_tests(self, folder: Path, image: str, vault: bool) -> list[dict[str, str]]:
         """The skill's own tests, inside its own image."""

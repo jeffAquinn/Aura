@@ -7,6 +7,7 @@ mounted read-only at /vault, and a hard wall-clock timeout. The container is for
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -169,7 +170,7 @@ class Sandbox:
 
     def command(
         self, docker: str, name: str, image: str | None = None,
-        mounts: tuple[tuple[Path, str], ...] = (), vault: bool = True,
+        mounts: tuple[tuple[Path, str], ...] = (), vault: bool = True, pull_never: bool = False,
     ) -> list[str]:
         extra: list[str] = []
         if vault:
@@ -187,6 +188,7 @@ class Sandbox:
             "--user", "65534:65534",                          # nobody
             "--workdir", "/tmp", "--env", "HOME=/tmp",
             *extra,
+            *(["--pull", "never"] if pull_never else []),     # an image named by ID is never fetched (R13)
             image or self.image, "python", "-I", "-",         # code arrives on stdin
         ]  # fmt: skip
 
@@ -212,6 +214,20 @@ class Sandbox:
     @staticmethod
     def _inspect(docker: str, tag: str) -> subprocess.CompletedProcess[str]:
         return inspect_image(docker, tag)
+
+    def image_id(self, tag: str) -> str:
+        """The image's immutable ID (sha256:...), or "" when there is no such image (R13: an approval
+        binds the image by ID, and each container run compares the tag's ID with it)."""
+        probe = self._inspect(find_docker(), tag)
+        if _daemon_down(probe.stderr):
+            raise SandboxUnavailable("Docker isn't running. Start Docker Desktop and try again.")
+        if probe.returncode != 0:
+            return ""
+        try:
+            found = json.loads(probe.stdout)[0]["Id"]
+        except (ValueError, IndexError, KeyError, TypeError):
+            return ""
+        return found if isinstance(found, str) and found.startswith("sha256:") else ""
 
     def image_exists(self, tag: str) -> bool:
         probe = self._inspect(find_docker(), tag)
@@ -247,13 +263,13 @@ class Sandbox:
 
     def run(
         self, code: str, on_status: Callable[[str], None] = lambda _: None, image: str | None = None,
-        mounts: tuple[tuple[Path, str], ...] = (), vault: bool = True,
+        mounts: tuple[tuple[Path, str], ...] = (), vault: bool = True, pull_never: bool = False,
     ) -> RunResult:
         docker = find_docker()
         if image is None:
             self.ensure_image(docker, on_status)
         name = f"aura-run-{uuid.uuid4().hex[:12]}"
-        command = self.command(docker, name, image, mounts, vault)
+        command = self.command(docker, name, image, mounts, vault, pull_never)
         self.audit.record("container_started", container=name, kind="sandbox", image=image or self.image,
                           vault="read-only" if vault else "none", **container_limits(command))  # fmt: skip
         start = time.monotonic()

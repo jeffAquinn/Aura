@@ -10,17 +10,50 @@ runs this before every commit.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
 from aura import skill_alignment
 from aura.config import Settings
+from aura.governor.field_notes import LINKED_PORTS
 
 REPO = Path(__file__).resolve().parent.parent
 
 
+def port_code(repo: Path) -> list[str]:
+    """Every file in a Claude Code port that isn't Markdown, and every link (R13 condition 5): a port is
+    instructions only, so nothing of a skill's code can run on the host through one. The one exception
+    is a linked port the Governor names (field_notes.LINKED_PORTS, with its exact target), whose own
+    folder is checked the same way."""
+    root = repo / ".claude" / "skills"
+    if not root.is_dir():
+        return []
+    found = []
+    folders = []
+    for entry in sorted(root.iterdir()):
+        if entry.is_symlink():
+            if entry.name in LINKED_PORTS and os.readlink(entry) == LINKED_PORTS[entry.name]:
+                folders.append((entry.name, entry.resolve()))
+            else:
+                found.append(f"{entry.name} is a link: a port holds Markdown only")
+        elif entry.is_dir():
+            folders.append((entry.name, entry))
+        else:
+            folders.append(("", entry))
+    for name, folder in folders:
+        for path in sorted([folder] if folder.is_file() else folder.rglob("*")):
+            rel = "/".join(part for part in (name, path.relative_to(folder).as_posix()) if part and part != ".")
+            if path.is_symlink():
+                found.append(f"{rel} is a link: a port holds Markdown only")
+            elif path.is_file() and path.suffix.lower() != ".md":
+                found.append(f"{rel} ships code: a port holds Markdown only")
+    return found
+
+
 def main() -> int:
     problems = [f"port: {problem}" for problem in skill_alignment.port_drift(REPO)]
+    problems += [f"port: {problem}" for problem in port_code(REPO)]
     live = Settings.from_env().skills_dir
     compared = live.is_dir()
     if compared:

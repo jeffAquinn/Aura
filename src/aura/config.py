@@ -100,6 +100,10 @@ class Settings:
     # has passed and its evidence (docker-sandboxes-s2-live.md) is reviewed by Aura; S6's Check again
     # button works; and the user agrees. The switch is the user's: code doesn't enforce the three.
     sandbox_tool: bool = False
+    # The crew's run_skill tool on Claude Code (R13, skills-in-containers-design.md). Off until a live crew
+    # run with it on has been reviewed by Aura and the user agrees; Neo, Trinity and the reviewers come later.
+    skill_tool: bool = False
+    skill_match_wait: float = 10.0  # seconds a run_skill request waits for its own actor's stream call
 
     # The only folder Aura's file tools can touch. Created on startup if missing.
     vault_dir: Path = Path("~/Documents/Aura_Vault").expanduser()
@@ -156,6 +160,8 @@ class Settings:
             creative_process=env("AURA_CREATIVE_PROCESS", str(d.creative_process)).strip().lower()
             not in {"0", "false", "no", "off"},
             sandbox_tool=env("AURA_SANDBOX_TOOL", "off").strip().lower() in {"1", "true", "yes", "on"},
+            skill_tool=env("AURA_SKILL_TOOL", "off").strip().lower() in {"1", "true", "yes", "on"},
+            skill_match_wait=min(_number(env("AURA_SKILL_MATCH_WAIT", "10"), 10.0, 1.0), 60.0),
             vault_dir=Path(env("AURA_VAULT_DIR", str(d.vault_dir))).expanduser(),
             tavily_api_key=env("TAVILY_API_KEY") or None,
             sandbox_image=env("AURA_SANDBOX_IMAGE", d.sandbox_image),

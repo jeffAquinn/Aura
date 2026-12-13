@@ -110,6 +110,7 @@ class Task:
     source: Path | None = None  # where the skill comes from (default: the Skills Inbox)
     sandbox_skill: Path | None = None  # short-lived visible Docker mount used only for skill tests
     test_image: str = ""  # the image its tests run in; removed if no approved skill or open audit uses it
+    image_id: str = ""  # that image's immutable ID when its tests ran (R13); the approval binds only this one
     origin: dict[str, Any] | None = None  # set for Developer builds: engine, round, cost, specification
     progress: int = 0  # 0–100: a phase estimate, not a claim that an uninterruptible process stopped
     phase: str = "Waiting to start"
@@ -714,6 +715,7 @@ class Workshop:
             add(Finding("tests", "red", "the skill's sandbox image couldn't be built", str(e)[:300]))
             return report
         report.image = image
+        task.image_id = self._image_id(image)  # read before the tests run: the approval binds the image tested
         self._checkpoint(task, 84, "Running the skill's tests in the isolated sandbox…")
         report.tests = self.manager.run_tests(self._sandbox_skill_copy(task, folder), image,
                                               vault=manifest["permissions"]["vault"] == "read")
@@ -937,6 +939,27 @@ class Workshop:
         self._drop_test_image(task)
         self.audit.record("skill_discarded", skill=task.skill, task=task.id)
 
+    def _image_id(self, tag: str) -> str:
+        """The audited image's immutable ID for the approval (R13), or "" when Docker can't say: such an
+        approval still serves Aura's own tools, and is audited again before a container runs it."""
+        inspect = getattr(self.sandbox, "image_id", None)
+        if inspect is None:
+            return ""
+        try:
+            return str(inspect(tag) or "")
+        except Exception:
+            log.exception("the image ID of %s couldn't be read", tag)
+            return ""
+
+    def _approved_image_id(self, task: Task) -> str:
+        """The ID the approval binds: the one the audit's tests ran on, and only while the tag still points
+        to it (code review: a shared tag rebuilt between the audit and the approval binds nothing, so a
+        container run refuses the skill until it is audited again)."""
+        tested = task.image_id
+        if not tested or task.report is None:
+            return ""
+        return tested if self._image_id(task.report.image) == tested else ""
+
     def _deploy(self, task: Task) -> None:
         if task.kind == "agent":
             self._deploy_agent(task)
@@ -950,7 +973,8 @@ class Workshop:
         # approval as idempotent instead of leaving the card stuck on a failed empty commit.
         already_live = live.is_dir() and content_hash(live) == task.digest
         if already_live:
-            self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins)
+            self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins,
+                                 image_id=self._approved_image_id(task))
             self._clear_inbox_source(task)
             self._cleanup(task)
             self.on_deployed()
@@ -968,7 +992,8 @@ class Workshop:
         if live.exists():
             shutil.rmtree(live)
         shutil.copytree(task.worktree / "skills" / name, live)
-        self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins)
+        self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins,
+                             image_id=self._approved_image_id(task))
         self._record_deploy(name, task.report.version)
         self._clear_inbox_source(task)
         # A replacement can make Aura's previous bundle unreachable.  Delete only that exact,

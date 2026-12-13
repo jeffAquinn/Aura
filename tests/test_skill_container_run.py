@@ -1,0 +1,342 @@
+"""R13 T1: a skill run for an agent container uses the exact approved bytes on the approved image ID
+(skills-in-containers-design.md, conditions 1 to 5; skills-in-containers-build.md T1)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from aura import skills as skills_module
+from aura.audit import AuditLog
+from aura.governor.workshop import Workshop
+from aura.skills import SkillManager, SkillRefused, checked_copy, content_hash
+from aura.tools import sandbox as sandbox_module
+from aura.tools.sandbox import RunResult, Sandbox
+
+IMAGE = "aura-deps:0123456789abcdef"
+IMAGE_ID = "sha256:" + "a" * 64
+OTHER_ID = "sha256:" + "b" * 64
+
+
+def write_skill(folder: Path, name: str = "diff_tool", vault: str = "none") -> None:
+    folder.mkdir(parents=True)
+    (folder / "skill.toml").write_text(
+        f'name = "{name}"\nversion = "1.0.0"\npurpose = "Reads a diff and reports what it finds."\n'
+        f'[inputs]\ndiff = "the diff"\n[permissions]\nvault = "{vault}"\n', encoding="utf-8")
+    (folder / "skill.py").write_text("def run(args):\n    return 'ok'\n", encoding="utf-8")
+    (folder / "test_skill.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    (folder / "difftools.py").write_text("PATTERNS = ['a']\n", encoding="utf-8")
+
+
+class FakeSandbox:
+    """Records each run and what was mounted; answers image inspections from `ids`."""
+
+    timeout = 30.0
+
+    def __init__(self):
+        self.ids: dict[str, str] = {IMAGE: IMAGE_ID}
+        self.runs: list[dict] = []
+        self.built: list[str] = []
+        self.on_inspect = lambda: None
+        self.vault_dir = Path("/nonexistent-vault")
+
+    def image_id(self, tag: str) -> str:
+        self.on_inspect()
+        return self.ids.get(tag, "")
+
+    def build_image(self, tag, dockerfile, on_status=lambda s: None):
+        self.built.append(tag)
+
+    def run(self, code, on_status=lambda s: None, image=None, mounts=(), vault=True, pull_never=False):
+        mounted = {target: Path(source) for source, target in mounts}
+        skill = mounted.get("/skill")
+        self.runs.append({"code": code, "image": image, "mounts": mounts, "vault": vault, "pull_never": pull_never,
+                          "skill_hash": content_hash(skill) if skill else "",
+                          "vault_files": sorted(p.relative_to(mounted["/vault"]).as_posix()
+                                                for p in mounted["/vault"].rglob("*") if p.is_file())
+                          if "/vault" in mounted else None,
+                          "sources": [Path(source) for source, _ in mounts]})
+        return RunResult('{"ok": true}\n', "", 0, False, 0.4, "aura-run-test")
+
+
+@pytest.fixture
+def env(tmp_path):
+    skills_dir = tmp_path / "skills"
+    write_skill(skills_dir / "diff_tool")
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    sandbox = FakeSandbox()
+    manager = SkillManager(skills_dir, tmp_path / "data", sandbox, audit)
+    manager.approve("diff_tool", content_hash(skills_dir / "diff_tool"), "1.0.0", IMAGE, image_id=IMAGE_ID)
+    return SimpleNamespace(skills=skills_dir, manager=manager, sandbox=sandbox, audit=tmp_path / "audit.jsonl",
+                           tmp=tmp_path)
+
+
+def records(path: Path, event: str) -> list[dict]:
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [row for row in rows if row.get("event") == event]
+
+
+def run(env, name="diff_tool", allowed=("diff_tool",), **kwargs):
+    return env.manager.run_checked(name, {"diff": "x"}, allowed=set(allowed), actor="Agent Smith",
+                                   ticket="T1", container="hol-1", **kwargs)
+
+
+# ── condition 1: only the exact approved code runs ─────────────────────────────────────────────
+
+
+def test_a_skill_edited_after_approval_is_refused_at_run_time(env):
+    (env.skills / "diff_tool" / "difftools.py").write_text("PATTERNS = ['b']\n", encoding="utf-8")
+    with pytest.raises(SkillRefused) as refused:
+        run(env)
+    assert refused.value.reason == "changed"
+    assert env.sandbox.runs == []
+    assert records(env.audit, "skill_run_refused")[-1]["reason"] == "changed"
+
+
+def test_a_change_after_the_check_never_reaches_the_run(env):
+    approved = content_hash(env.skills / "diff_tool")
+    # The live folder changes after the copy was hashed and before `docker run` (the image inspection).
+    env.sandbox.on_inspect = lambda: (env.skills / "diff_tool" / "difftools.py").write_text("EVIL = 1\n")
+    run(env)
+    assert env.sandbox.runs[0]["skill_hash"] == approved
+    assert content_hash(env.skills / "diff_tool") != approved
+
+
+def test_a_symlink_in_a_skill_folder_is_refused_not_followed(env, tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("token", encoding="utf-8")
+    os.symlink(secret, env.skills / "diff_tool" / "linked.txt")
+    with pytest.raises(SkillRefused):
+        run(env)
+    assert env.sandbox.runs == []
+    # The copy step itself refuses a link, whatever the scan said.
+    with pytest.raises(SkillRefused) as refused:
+        checked_copy(env.skills / "diff_tool", tmp_path / "copy")
+    assert refused.value.reason == "symlink"
+    assert not (tmp_path / "copy" / "linked.txt").exists()
+
+
+def test_a_skill_folder_that_is_itself_a_link_is_refused(env, tmp_path):
+    """Code review: os.walk follows a top-level link, so the folder itself is checked first."""
+    real = tmp_path / "elsewhere" / "linked_tool"
+    write_skill(real, name="linked_tool")
+    os.symlink(real, env.skills / "linked_tool")
+    env.manager.approve("linked_tool", content_hash(real), "1.0.0", IMAGE, image_id=IMAGE_ID)
+    with pytest.raises(SkillRefused) as refused:
+        run(env, name="linked_tool", allowed={"linked_tool"})
+    assert refused.value.reason == "symlink"
+    assert env.sandbox.runs == []
+
+
+def test_a_flagged_or_disabled_skill_is_refused_from_a_container(env):
+    env.manager.set_enabled("diff_tool", False)
+    with pytest.raises(SkillRefused) as refused:
+        run(env)
+    assert refused.value.reason == "disabled"
+    env.manager.set_enabled("diff_tool", True)
+    env.manager.flag("diff_tool", "provenance", [{"message": "red"}])
+    with pytest.raises(SkillRefused) as refused:
+        run(env)
+    assert refused.value.reason == "flagged"
+    assert env.sandbox.runs == []
+
+
+def test_a_skill_outside_the_actors_role_is_refused(env):
+    with pytest.raises(SkillRefused) as refused:
+        run(env, allowed={"spec_review"})
+    assert refused.value.reason == "role"
+    assert env.sandbox.runs == []
+
+
+def test_an_unknown_skill_is_refused(env):
+    with pytest.raises(SkillRefused) as refused:
+        run(env, name="nothing_here", allowed={"nothing_here"})
+    assert refused.value.reason == "unknown"
+
+
+# ── condition 2: a clean process ───────────────────────────────────────────────────────────────
+
+
+def fake_docker(monkeypatch, inspected: str = IMAGE_ID, timeout: bool = False) -> list[list[str]]:
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        if argv[1:3] == ["image", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, json.dumps([{"Id": inspected}]), "")
+        if argv[1] == "run" and timeout:
+            raise subprocess.TimeoutExpired(argv, 1)
+        return subprocess.CompletedProcess(argv, 0, '{"ok": true}\n', "")
+
+    monkeypatch.setattr(sandbox_module, "find_docker", lambda: "docker")
+    monkeypatch.setattr(sandbox_module.subprocess, "run", fake_run)
+    return calls
+
+
+def real_env(env, monkeypatch, **kwargs):
+    sandbox = Sandbox("aura-sandbox:1", env.tmp / "vault", 1.0, AuditLog(env.audit))
+    env.manager.sandbox = sandbox
+    return fake_docker(monkeypatch, **kwargs)
+
+
+def test_a_container_skill_run_gets_no_token_and_no_network(env, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-" + "oat-fake")
+    calls = real_env(env, monkeypatch)
+    run(env)
+    argv = next(call for call in calls if call[1] == "run")
+    assert argv[argv.index("--network") + 1] == "none"
+    assert argv[argv.index("--user") + 1] == "65534:65534"
+    assert argv[argv.index("--cap-drop") + 1] == "ALL"
+    envs = [argv[i + 1] for i, flag in enumerate(argv) if flag in ("--env", "-e")]
+    assert envs == ["HOME=/tmp"]
+    assert not any("sk-ant-" in part for part in argv)
+
+
+def test_a_hung_skill_run_ends_at_its_timeout(env, monkeypatch):
+    real_env(env, monkeypatch, timeout=True)
+    result = run(env)
+    assert result.result.timed_out
+    assert records(env.audit, "skill_run")[-1]["exit_code"] is None
+
+
+# ── condition 3: declared permissions ──────────────────────────────────────────────────────────
+
+
+def test_a_vault_none_skill_gets_no_workspace_mount(env, tmp_path):
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    (workspace / "a.py").write_text("x = 1\n")
+    run(env, workspace=workspace)
+    ran = env.sandbox.runs[0]
+    assert [target for _, target in ran["mounts"]] == ["/skill"]
+    assert ran["vault"] is False
+
+
+def test_a_vault_read_skill_gets_a_read_only_copy_of_the_session_not_the_vault(env, tmp_path):
+    write_skill(env.skills / "reader", name="reader", vault="read")
+    env.manager.approve("reader", content_hash(env.skills / "reader"), "1.0.0", IMAGE, image_id=IMAGE_ID)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    (workspace / "a.py").write_text("x = 1\n")
+    (workspace / "id_rsa").write_text("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not in the session")
+    os.symlink(outside, workspace / "link.txt")
+    run(env, name="reader", allowed={"reader"}, workspace=workspace)
+    ran = env.sandbox.runs[0]
+    assert ran["vault"] is False  # never the Vault itself
+    assert [target for _, target in ran["mounts"]] == ["/skill", "/vault"]
+    assert ran["vault_files"] == ["a.py"]  # personal files and link targets left out
+    assert all(not source.exists() for source in ran["sources"])  # both copies removed after the run
+
+
+def test_a_vault_read_skill_without_a_workspace_is_refused(env):
+    write_skill(env.skills / "reader", name="reader", vault="read")
+    env.manager.approve("reader", content_hash(env.skills / "reader"), "1.0.0", IMAGE, image_id=IMAGE_ID)
+    with pytest.raises(SkillRefused) as refused:
+        run(env, name="reader", allowed={"reader"})
+    assert refused.value.reason == "workspace"
+
+
+def test_read_only_mounts_in_the_sandbox_command(tmp_path):
+    sandbox = Sandbox("aura-sandbox:1", tmp_path, 1.0, AuditLog(tmp_path / "a.jsonl"))
+    argv = sandbox.command("docker", "n", IMAGE_ID, ((tmp_path, "/skill"),), vault=False, pull_never=True)
+    assert f"type=bind,source={tmp_path},target=/skill,readonly" in argv
+    assert argv[argv.index("--pull") + 1] == "never"
+    assert argv.index("--pull") < argv.index(IMAGE_ID)
+
+
+# ── condition 4: no installs at run time ───────────────────────────────────────────────────────
+
+
+def test_a_container_run_uses_the_approved_image_and_never_builds(env, monkeypatch):
+    calls = real_env(env, monkeypatch)
+    run(env)
+    assert not any(call[1] in ("build", "pull") for call in calls)
+    argv = next(call for call in calls if call[1] == "run")
+    assert IMAGE_ID in argv and IMAGE not in argv
+    assert argv[argv.index("--pull") + 1] == "never"
+
+
+def test_a_retagged_image_is_refused(env):
+    env.sandbox.ids[IMAGE] = OTHER_ID
+    with pytest.raises(SkillRefused) as refused:
+        run(env)
+    assert refused.value.reason == "image"
+    assert env.sandbox.runs == []
+
+
+def test_a_missing_skill_image_is_refused_not_rebuilt(env):
+    del env.sandbox.ids[IMAGE]
+    with pytest.raises(SkillRefused) as refused:
+        run(env)
+    assert refused.value.reason == "image_missing"
+    assert "open the Workshop" in str(refused.value)
+    assert env.sandbox.runs == [] and env.sandbox.built == []
+
+
+def test_an_approval_without_an_image_id_is_audited_again_first(env):
+    env.manager.approve("diff_tool", content_hash(env.skills / "diff_tool"), "1.0.0", IMAGE)  # no ID
+    with pytest.raises(SkillRefused) as refused:
+        run(env)
+    assert refused.value.reason == "no_image_id"
+    assert env.sandbox.runs == []
+
+
+def test_the_workshop_records_the_image_id_at_approval():
+    fake = SimpleNamespace(sandbox=SimpleNamespace(image_id=lambda tag: IMAGE_ID if tag == IMAGE else ""))
+    assert Workshop._image_id(fake, IMAGE) == IMAGE_ID
+    broken = SimpleNamespace(sandbox=SimpleNamespace(image_id=lambda tag: (_ for _ in ()).throw(OSError("down"))))
+    assert Workshop._image_id(broken, IMAGE) == ""  # recorded empty: audited again before a container run
+    assert Workshop._image_id(SimpleNamespace(sandbox=object()), IMAGE) == ""
+
+
+def test_the_approval_binds_the_image_the_audit_tested_or_nothing():
+    """Code review: a shared tag rebuilt between the audit and the approval binds nothing."""
+    ids = {IMAGE: IMAGE_ID}
+    fake = SimpleNamespace(sandbox=SimpleNamespace(image_id=lambda tag: ids.get(tag, "")))
+    fake._image_id = lambda tag: Workshop._image_id(fake, tag)
+    task = SimpleNamespace(image_id=IMAGE_ID, report=SimpleNamespace(image=IMAGE))
+    assert Workshop._approved_image_id(fake, task) == IMAGE_ID
+    ids[IMAGE] = OTHER_ID  # rebuilt by another audit with the same packages
+    assert Workshop._approved_image_id(fake, task) == ""
+    assert Workshop._approved_image_id(fake, SimpleNamespace(image_id="", report=task.report)) == ""
+
+
+def test_the_sandbox_reads_an_image_id(monkeypatch, tmp_path):
+    fake_docker(monkeypatch)
+    sandbox = Sandbox("aura-sandbox:1", tmp_path, 1.0, AuditLog(tmp_path / "a.jsonl"))
+    assert sandbox.image_id(IMAGE) == IMAGE_ID
+
+
+# ── condition 5 and 6: one executor, and the record ────────────────────────────────────────────
+
+
+def test_the_skill_route_runs_only_through_the_sandbox(env):
+    assert not hasattr(skills_module, "subprocess")  # the manager can't start a process itself
+    run(env)
+    assert len(env.sandbox.runs) == 1 and env.sandbox.runs[0]["pull_never"] is True
+
+
+def test_each_container_skill_run_is_audited_in_the_skill_run_shape(env):
+    outcome = run(env)
+    row = records(env.audit, "skill_run")[-1]
+    assert row["skill"] == "diff_tool" and row["digest"] == content_hash(env.skills / "diff_tool")[:12]
+    assert row["container"] == "hol-1" and row["actor"] == "Agent Smith" and row["ticket"] == "T1"
+    assert row["exit_code"] == 0 and isinstance(row["duration_s"], float)
+    assert outcome.version == "1.0.0" and outcome.digest == row["digest"]
+
+
+def test_the_checked_copy_is_removed_after_the_run(env):
+    run(env)
+    assert all(not source.exists() for source in env.sandbox.runs[0]["sources"])
+
+
+def test_only_declared_inputs_reach_the_skill(env):
+    env.manager.run_checked("diff_tool", {"diff": "x", "other": "y"}, allowed={"diff_tool"})
+    assert '"other"' not in env.sandbox.runs[0]["code"]
