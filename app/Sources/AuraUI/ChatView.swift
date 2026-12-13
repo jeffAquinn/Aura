@@ -275,61 +275,75 @@ struct HeaderView: View {
         }
     }
 
-    private var controls: some View {
-        HStack(spacing: 10) {
-            Button {
-                Task { await store.unloadModels() }
-            } label: {
-                HeaderIcon(symbol: "memorychip")
-                    .symbolEffect(.pulse, isActive: store.isUnloading)
+    @ViewBuilder private var controls: some View {
+        // Six 24-point targets and five 10-point gaps. Keep the wordmark clear at panel width.
+        if (width - HeaderWordmark.width) / 2 - 10 >= 194 {
+            HStack(spacing: 10) { resourceControls; navigationControls }
+        } else {
+            VStack(alignment: .trailing, spacing: 10) {
+                HStack(spacing: 10) { navigationControls }
+                HStack(spacing: 10) { resourceControls }
             }
-            .buttonStyle(.plain)
-            .help("Unload the models in memory to free it. Nothing else changes; the next message loads its model again.")
-            .disabled(store.transport == nil || !store.canSend || store.isUnloading)
-            .accessibilityLabel("Unload models from memory")
-            DiskCacheMenu(store: store)
-            Button {
-                if speaking { store.speech?.stop() }
-                Task { await store.updateVoice(VoicePatch(speak: !store.voice.speak)) }
-            } label: {
-                HeaderIcon(symbol: store.voice.speak ? "speaker.wave.2.fill" : "speaker.slash")
-                    .symbolEffect(.variableColor.iterative, isActive: speaking)
-            }
-            .buttonStyle(.plain)
-            .help(store.voice.speak ? "Spoken replies are on" : "Spoken replies are off")
-            .disabled(store.transport == nil)
-            ChatsMenu(store: store)
-            Menu {
-                Button("Settings…") { showSettings = true }
-                Button("Models…") { openModels(nil) }
-                Divider()
-                Button("Connections…") { openConnections(nil) }
-                Button("Open Workshop…") { openWorkshop(nil) }
-                Button("Open HOL Terminal…", action: onOpenHOLTerminal)
-                Button("Open Workstation…", action: onOpenWorkstation)
-                Divider()
-                Button("Open Vault in Finder", action: onOpenVault)
-                Button("Open Observer…", action: onOpenObserver)
-                Button("Open Audit Log", action: onOpenAuditLog)
-                Divider()
-                Button("Restart Aura Server") { confirmRestart = true }
-            } label: {
-                HeaderIcon(symbol: "ellipsis.circle")
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Open settings and Aura panels")
-            .popover(isPresented: $showSettings, arrowEdge: .bottom) {
-                SettingsView(store: store, audioRouting: audioRouting)
-            }
-            .confirmationDialog("Restart Aura Server?", isPresented: $confirmRestart, titleVisibility: .visible) {
-                Button("Restart Server", role: .destructive, action: onRestart)
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This temporarily disconnects Aura and interrupts active sessions.")
-            }
+        }
+    }
+
+    @ViewBuilder private var resourceControls: some View {
+        Button {
+            Task { await store.unloadModels() }
+        } label: {
+            HeaderIcon(symbol: "memorychip")
+                .symbolEffect(.pulse, isActive: store.isUnloading)
+        }
+        .buttonStyle(.plain)
+        .help("Unload the models in memory to free it. Nothing else changes; the next message loads its model again.")
+        .disabled(store.transport == nil || !store.canSend || store.isUnloading)
+        .accessibilityLabel("Unload models from memory")
+        DiskCacheMenu(store: store)
+        Button {
+            if speaking { store.speech?.stop() }
+            Task { await store.updateVoice(VoicePatch(speak: !store.voice.speak)) }
+        } label: {
+            HeaderIcon(symbol: store.voice.speak ? "speaker.wave.2.fill" : "speaker.slash")
+                .symbolEffect(.variableColor.iterative, isActive: speaking)
+        }
+        .buttonStyle(.plain)
+        .help(store.voice.speak ? "Spoken replies are on" : "Spoken replies are off")
+        .disabled(store.transport == nil)
+    }
+
+    @ViewBuilder private var navigationControls: some View {
+        ChatsMenu(store: store)
+        GitHubMenu(vaultPath: store.health?.vault)
+        Menu {
+            Button("Settings…") { showSettings = true }
+            Button("Models…") { openModels(nil) }
+            Divider()
+            Button("Connections…") { openConnections(nil) }
+            Button("Open Workshop…") { openWorkshop(nil) }
+            Button("Open HOL Terminal…", action: onOpenHOLTerminal)
+            Button("Open Workstation…", action: onOpenWorkstation)
+            Divider()
+            Button("Open Vault in Finder", action: onOpenVault)
+            Button("Open Observer…", action: onOpenObserver)
+            Button("Open Audit Log", action: onOpenAuditLog)
+            Divider()
+            Button("Restart Aura Server") { confirmRestart = true }
+        } label: {
+            HeaderIcon(symbol: "ellipsis.circle")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Open settings and Aura panels")
+        .popover(isPresented: $showSettings, arrowEdge: .bottom) {
+            SettingsView(store: store, audioRouting: audioRouting)
+        }
+        .confirmationDialog("Restart Aura Server?", isPresented: $confirmRestart, titleVisibility: .visible) {
+            Button("Restart Server", role: .destructive, action: onRestart)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This temporarily disconnects Aura and interrupts active sessions.")
         }
     }
 }

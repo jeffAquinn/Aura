@@ -127,6 +127,28 @@ struct SnapshotTests {
         #expect(store.localPerformance?.outputTokensPerSecond == 31.9)
     }
 
+    @Test func gitHubDisconnectPersistsAcrossMenuInstances() throws {
+        let suite = "github-menu-" + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let menu = GitHubMenu(vaultPath: "/Users/example/Vault", preferences: prefs)
+        #expect(menu.path == "/Users/example/Vault/aura-synthesis")
+        menu.disconnect()
+        #expect(GitHubMenu(vaultPath: "/Users/example/Vault", preferences: prefs).path.isEmpty)
+        prefs.set("/Users/example/Other", forKey: "gitHubCheckoutPath")
+        #expect(GitHubMenu(vaultPath: "/Users/example/Vault", preferences: prefs).path == "/Users/example/Other")
+    }
+
+    @Test func gitHubMenuRendersAtChatWidth() throws {
+        let mark = try #require(GitHubMenu.mark)
+        #expect(mark.size.width > 0)
+        for dark in [false, true] {
+            let view = GitHubMenu(vaultPath: "/Users/example/Aura_Vault").panel
+            let size = try renderWide("github-menu-\(dark)", width: 336, dark: dark, view)
+            #expect(size.width == 672)
+        }
+    }
+
     @Test func memoryInUseIsAPlausibleShareOfTheMac() {
         let used = AuraRuntimeUsage.memoryInUse() ?? 0
         #expect(used > 256 * 1_048_576 && used < ProcessInfo.processInfo.physicalMemory)

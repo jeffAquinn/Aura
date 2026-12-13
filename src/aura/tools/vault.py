@@ -398,6 +398,9 @@ class Vault:
     def _check_inside(self, resolved: Path, path: str) -> Path:
         if not resolved.is_relative_to(self.root):
             raise VaultError(f"'{path}' is outside the vault. Aura can only use {self.root}.")
+        parts = resolved.relative_to(self.root).parts
+        if len(parts) >= 2 and parts[0].casefold() == "aura-synthesis" and parts[1].casefold() == ".git":
+            raise VaultError("The public repository's Git metadata is managed by Git, outside the file tools.")
         return resolved
 
     def resolve(self, path: str) -> Path:

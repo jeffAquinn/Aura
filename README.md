@@ -384,6 +384,36 @@ new chat starts or an old one opens, so starting a new chat no longer forgets th
 that looks like a secret is masked before it's written. Opening a chat makes it the current
 conversation again, and the next message carries on from it. Delete a chat by deleting its file.
 
+### GitHub in ChatView
+
+Click the GitHub mark between New Chat and Settings. The first time you open the menu,
+Aura connects to [aura-synthesis](https://github.com/jeffAquinn/aura-synthesis) in the
+`aura-synthesis` folder at the root of your Vault. Aura clones it if the folder is missing.
+**This repository is public.** Anyone can read pushed commits, including their history.
+Keep private notes and credentials out of the checkout. Publishing to `jeffAquinn/aura-synthesis`
+is frozen in Aura, including new branches and HOL history pushes. Pull remains available.
+This local restriction does not revoke access from other Git clients or GitHub automation.
+
+**Disconnect** leaves the folder intact and stays disconnected across launches. Choose
+**Connect aura-synthesis · Public** to reconnect. **Switch** selects a different trusted
+checkout. **Clone** accepts a GitHub HTTPS or SSH URL. Choose a location outside the Vault
+for other repositories. Aura remembers your selection on this Mac.
+
+The menu shows the repository, local branch and folder. Click the repository to open GitHub
+or the folder to reveal it in Finder. The refresh button rereads local status. **Pull** and
+**Push** contact GitHub to preview the change before you confirm it.
+
+- **Pull** updates the current branch from the same branch on origin. Commit or stash edits
+  first. Resolve divergent histories in Git.
+- **Push** sends committed history only. Check the destination and commit list. For a protected
+  branch, choose **Push to a new branch for a pull request**, give it an unused name, then
+  follow the comparison link to GitHub. Your local branch stays selected.
+
+Use a trusted checkout with one matching fetch and push URL for origin. Git uses your Mac’s
+existing credentials and repository configuration, including hooks. If GitHub denies access,
+check that Git has permission to read or write that repository. Signing in to the website
+alone may leave Git without access. Keep Vault history in the HOL Terminal.
+
 ### The Observer
 
 **Open Observer…** in the menu bar (or the panel's header menu) opens a live, read-only log of

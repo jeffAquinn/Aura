@@ -5,6 +5,7 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$1"
 mkdir -p "$OUT"
+cp "$ROOT/assets/GitHub.svg" "$ROOT/assets/Octicons-LICENSE.txt" "$OUT/"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

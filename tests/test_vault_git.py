@@ -121,6 +121,28 @@ def test_only_the_users_own_github_repository_can_be_connected(tmp_path):
     assert status["remote"] == "https://github.com/me/aura-vault.git" and status["unpushed"] == 1
 
 
+def test_synthesis_freeze_checks_effective_push_targets(tmp_path, monkeypatch):
+    from aura.vault_git import RepoError
+
+    repo = VaultRepo(tmp_path, AuditLog(tmp_path / "audit.jsonl"))
+    assert repo.ensure()
+    with pytest.raises(RepoError, match="frozen"):
+        repo.set_remote("https://github.com/JeffAquinn/Aura-Synthesis.git", set())
+    repo.set_remote("https://github.com/another/aura-synthesis.git", set())
+    git(tmp_path, "remote", "set-url", "--add", "--push", "origin", "git@github.com:another/example.git")
+    git(tmp_path, "remote", "set-url", "--add", "--push", "origin", "ssh://git@github.com/jeffAquinn/aura-synthesis.git")
+    run = VaultRepo._run
+
+    def local_only(self, *args, **kwargs):
+        assert "push" not in args
+        return run(self, *args, **kwargs)
+
+    monkeypatch.setattr(VaultRepo, "_run", local_only)
+    for head in (None, git(tmp_path, "rev-parse", "HEAD")):
+        with pytest.raises(RepoError, match="frozen"):
+            VaultRepo(tmp_path, repo.audit).push(head)
+
+
 def test_push_sends_main_to_the_users_repository_without_force(tmp_path):
     from aura.vault_git import RepoError
 

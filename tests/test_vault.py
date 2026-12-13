@@ -499,3 +499,19 @@ def test_search_knowledge_base_in_the_workstation_is_searched_with_the_knowledge
 def test_search_knowledge_base_missing_everywhere_says_so(env):
     _, tools, _root, _, _ = env
     assert "has not been created yet" in use(tools, "search_knowledge", query="anything at all")
+
+
+def test_public_checkout_metadata_is_outside_file_tools(env):
+    from aura.tools.vault import VaultError
+
+    vault, _, root, _, _ = env
+    repo = root / "aura-synthesis"
+    (repo / ".git").mkdir(parents=True)
+    config = repo / ".git" / "config"
+    config.write_text("managed by git")
+    (root / "alias").symlink_to(config)
+    for name in ["aura-synthesis/.git/config", "aura-synthesis/.GIT/hooks/pre-push", "alias"]:
+        with pytest.raises(VaultError, match="Git metadata"):
+            vault.writable(name)
+    assert vault.resolve("aura-synthesis/recipes") == repo / "recipes"
+    assert config.read_text() == "managed by git"

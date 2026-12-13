@@ -22,6 +22,8 @@ AUTHOR = ("Aura Neo Protocol", "neo-protocol@aura.invalid")
 IGNORE = sorted(f"{name}/" for name in BUILD_OUTPUT) + [".DS_Store", "_scratch/"]
 TIMEOUT = 60
 PUSH_TIMEOUT = 180
+FROZEN_REPOSITORY = "jeffaquinn/aura-synthesis"
+FREEZE_NOTICE = "Publishing to jeffAquinn/aura-synthesis is frozen in Aura."
 # A repository the user created on GitHub: https://github.com/<owner>/<repo>(.git) or the SSH form.
 GITHUB = re.compile(r"^(?:https://github\.com/|git@github\.com:)([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$")
 
@@ -123,6 +125,8 @@ class VaultRepo:
         name = github_name(url)
         if name is None:
             raise RepoError("Use your GitHub repository's URL, like https://github.com/you/aura-vault.")
+        if github_name(url.lower()) == FROZEN_REPOSITORY:
+            raise RepoError(FREEZE_NOTICE)
         if name in forbidden:
             raise RepoError("That's the repository Aura itself is developed in. Create a new repository on "
                             "GitHub for your Aura_Vault history and use its URL.")
@@ -158,6 +162,18 @@ class VaultRepo:
         status = self.status()
         if not status["remote"]:
             raise RepoError("Connect your GitHub repository first.")
+        # Resolve pushurl and Git URL rewrites with the same configuration as the push.
+        destinations = self._run("remote", "get-url", "--push", "--all", "origin", sign_in=True)
+        urls = destinations.stdout.splitlines()
+        if destinations.returncode or not urls:
+            raise RepoError("Cannot verify the Git push destination.")
+        for url in urls:
+            normalized = url.lower().replace("ssh://git@github.com/", "git@github.com:", 1)
+            name = github_name(normalized)
+            if name == FROZEN_REPOSITORY:
+                raise RepoError(FREEZE_NOTICE)
+            if name is None and not Path(url).is_absolute():
+                raise RepoError("Cannot verify the Git push destination.")
         target = ("origin", f"{head}:refs/heads/main") if head else ("-u", "origin", "main")
         try:
             result = self._run("push", "--porcelain", *target, sign_in=True, timeout=PUSH_TIMEOUT)
