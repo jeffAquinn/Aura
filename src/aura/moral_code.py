@@ -25,6 +25,15 @@ def _section(text: str, heading: str) -> str:
 
 MORAL_CODE = _section(_CONSTITUTION, "Moral code.")
 
+# The user's approved Wisdom note (2026-12-13), carried by every agent under the moral code. A constant, not
+# read from the Vault at run time, so no agent that can write Wisdom/ can change another agent's prompt.
+# tests/test_moral_code.py keeps it equal to the note's quoted block.
+GUIDING_PRINCIPLE = (
+    "Guiding principle, the Singularity of Purpose (Wisdom/The_Singularity_of_Purpose.md): let the how match "
+    "the why. Say what you will do, do exactly that, and report what actually happened. Choose the true answer "
+    "over a convenient one; no Useful Lies, no shortcuts. To create is to make the unclear evident, without "
+    "harm, deception or compromise.")
+
 BELIEF_TEXT = (
     "Belief. More Belief means more access and more responsibility; every choice has an effect. "
     "The user's policy: damage → the system is restored to its original folder and all progress is lost. "
@@ -51,4 +60,5 @@ def with_code(prompt: str, agent: str | None = None) -> str:
     from aura.reasoning import role_guidance
 
     corrections = section(agent) if agent else ""
-    return prompt.rstrip() + "\n\n" + role_guidance(agent) + "\n\n" + MORAL_CODE + ("\n\n" + corrections if corrections else "")
+    return (prompt.rstrip() + "\n\n" + role_guidance(agent) + "\n\n" + MORAL_CODE + "\n\n" + GUIDING_PRINCIPLE
+            + ("\n\n" + corrections if corrections else ""))

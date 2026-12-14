@@ -6,7 +6,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from aura.developer import vault_tasks, workspace
-from aura.moral_code import BELIEF_TEXT, MORAL_CODE, THE_ONE_TEXT, belief_text
+from aura.moral_code import (
+    BELIEF_TEXT,
+    GUIDING_PRINCIPLE,
+    MORAL_CODE,
+    THE_ONE_TEXT,
+    belief_text,
+)
 from aura.neo_agents import crew_agents, review_prompt
 
 CONSTITUTION = (Path(__file__).parents[1] / "src" / "aura" / "constitution.md").read_text(encoding="utf-8")
@@ -36,6 +42,7 @@ def test_every_agents_prompt_carries_the_moral_code():
     for kind, texts in prompts.items():
         for text in texts:
             assert MORAL_CODE in text, kind
+            assert GUIDING_PRINCIPLE in text, kind
 
 
 def test_neos_belief_text_scales_with_his_level():
@@ -57,5 +64,25 @@ def test_neos_turn_prompt_carries_the_code_and_his_belief_text(monkeypatch):
             state="unavailable"))
         monkeypatch.setattr("aura.hol_agent.reads_web", lambda _agent: False)
         text = agent._turn_prompt(session, "Go.")
-        assert MORAL_CODE in text and BELIEF_TEXT in text
+        assert MORAL_CODE in text and BELIEF_TEXT in text and GUIDING_PRINCIPLE in text
         assert (THE_ONE_TEXT in text) is has_the_one
+
+
+WISDOM_NOTE = Path(__file__).parents[1] / "Wisdom" / "The_Singularity_of_Purpose.md"
+
+
+def test_the_guiding_principle_is_the_wisdom_notes_block_and_short():
+    """The user approved the Wisdom note on 2026-12-13; every agent carries its quoted block verbatim."""
+    quoted = [line.removeprefix("> ") for line in WISDOM_NOTE.read_text(encoding="utf-8").splitlines()
+              if line.startswith("> ")]
+    assert " ".join(quoted) == GUIDING_PRINCIPLE
+    assert len(GUIDING_PRINCIPLE) <= 400  # short, against instruction drift
+
+
+def test_auras_prompt_carries_the_guiding_principle(tmp_path):
+    from datetime import date
+
+    from aura.persona import system_prompt
+
+    for trinity in (False, True):
+        assert GUIDING_PRINCIPLE in system_prompt(date(2026, 12, 13), "local", tmp_path, trinity=trinity)

@@ -73,7 +73,7 @@ from aura.display_names import names
 from aura.integrity import ANCHOR, check
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.model_replies import text_of
-from aura.moral_code import MORAL_CODE, belief_text
+from aura.moral_code import GUIDING_PRINCIPLE, MORAL_CODE, belief_text
 from aura.neo_agents import (
     CREW,
     HOL_DIVER_LEAD,
@@ -3613,7 +3613,7 @@ class HolAgent:
                 "Claude Code and Codex are cloud Developer engines: Aura's local-model context budget and local "
                 "filesystem-evidence limit do not apply to them. Their provider/session limits and this terminal's "
                 "transport, transcript, approval, and adversarial-review safeguards remain active.\n\n"
-                + WORK + "\n\n" + MORAL_CODE + "\n\n" + belief_text(session.belief) + "\n\n"  # 2026-12-04, approved by Aura
+                + WORK + "\n\n" + MORAL_CODE + "\n\n" + GUIDING_PRINCIPLE + "\n\n" + belief_text(session.belief) + "\n\n"  # 2026-12-04, approved by Aura
                 + ((corrections + "\n\n") if (corrections := correction_section("neo")) else "")  # B3
                 + workflow_brief(HOL_DIVER_LEAD) + "\n"
                 + (WEB_TOOLS_NOTE + "\n\n" if reads_web(self) else "")

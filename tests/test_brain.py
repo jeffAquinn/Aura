@@ -551,7 +551,7 @@ def test_reported_usage_does_not_recompact_on_the_next_turn(settings):
     aura, model = make_aura(dataclasses.replace(settings, data_dir=settings.data_dir / "2"),
                             context_tokens=budget, report_usage=True)  # fmt: skip
 
-    turns = run_turns(aura, model, 45)
+    turns = run_turns(aura, model, 60)  # the budget scales with the system prompt; leave room to fire
     compactions = [i for i, (_, compacted) in enumerate(turns) if compacted]
     assert compactions  # it fired
     assert all(b - a >= 10 for a, b in itertools.pairwise(compactions)), compactions  # stale usage never re-fires it soon
