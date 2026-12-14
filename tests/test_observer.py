@@ -152,7 +152,7 @@ def _developer(tmp_path, monkeypatch, run_engine, start_proxy=None):
     audit = AuditLog(tmp_path / "audit.jsonl")
     box = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
     monkeypatch.setattr(box, "ensure", lambda status: "docker")
-    monkeypatch.setattr(box, "_start_proxy", start_proxy or (lambda docker, hosts: dc.EgressProxy("p", "10.0.0.250", 0)))
+    monkeypatch.setattr(box, "_start_proxy", start_proxy or (lambda docker, hosts: dc.EgressProxy("p", "10.0.0.250", 0, "e5" * 32)))
     monkeypatch.setattr(box, "_stop_proxy", lambda docker, proxy: [])
     monkeypatch.setattr(box, "_run_engine", run_engine)
     monkeypatch.setattr(dc.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))

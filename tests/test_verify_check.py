@@ -93,7 +93,7 @@ def test_when_docker_is_unavailable_the_check_is_interrupted_not_passed(tmp_path
     def down(self, on_status):
         raise dc.SandboxUnavailable("Docker isn't running.")
 
-    monkeypatch.setattr(dc.DevContainer, "ensure", down)
+    monkeypatch.setattr(dc.DevContainer, "ensure_image", down)
     box = dc.DevContainer.__new__(dc.DevContainer)
     box.audit = type("A", (), {"record": lambda *a, **k: None})()
     outcome = box.run_check(Path(tmp_path), "true", 10, threading.Event())
@@ -176,7 +176,8 @@ def test_neos_container_writes_no_python_cache_and_reviewers_are_told_caches_are
     from aura.neo_agents import review_prompt
 
     box = dc.DevContainer.__new__(dc.DevContainer)
-    argv = box.argv("docker", "aura-dev-x", Codex(), tmp_path, tmp_path, ["true"], proxy_ip="172.30.99.2")
+    argv = box.argv("docker", "aura-dev-x", Codex(), tmp_path, tmp_path, ["true"], proxy_ip="172.30.99.2",
+                    network="e5" * 32)
     assert "PYTHONDONTWRITEBYTECODE=1" in argv and argv[argv.index("PYTHONDONTWRITEBYTECODE=1") - 1] == "-e"
     prompt = review_prompt("Agent Smith", "spec", "diff", "evidence", {})
     for name in vt.GENERATED:

@@ -29,7 +29,12 @@ from urllib.parse import urlsplit
 
 from aura.audit import AuditLog
 from aura.developer.computer import REQUEST_ID, ComputerBridge
-from aura.developer.container import NETWORK, DevContainer, EgressProxy
+from aura.developer.container import (
+    NETWORK_ID,
+    DevContainer,
+    EgressProxy,
+    named_network,
+)
 from aura.tools.egress import hidden_characters
 from aura.tools.sandbox import (
     SandboxUnavailable,
@@ -222,8 +227,12 @@ class WebReader:
             retire_old_images(docker, IMAGE, self.audit)
         return docker
 
-    def argv(self, docker: str, name: str, hosts: tuple[str, ...], proxy_ip: str, command: list[str]) -> list[str]:
-        return [docker, "run", "--rm", "--name", name, "--network", NETWORK,
+    def argv(self, docker: str, name: str, hosts: tuple[str, ...], proxy_ip: str, command: list[str],
+             network: str) -> list[str]:  # fmt: skip
+        """`network` is the checked Developer network's full ID (the proxy's), never its name."""
+        if not NETWORK_ID.fullmatch(network):
+            raise SandboxUnavailable("a read joins the checked Developer network by its ID")
+        return [docker, "run", "--rm", "--name", name, "--network", network,
                 *[a for h in hosts for a in ("--add-host", f"{h}:{proxy_ip}")],
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--memory", "1g", "--cpus", "2", "--pids-limit", "256",
@@ -257,9 +266,9 @@ class WebReader:
         egress: list[str] = []
         try:
             proxy = self.dev.start_proxy(docker, hosts, public_only=True)
-            argv = self.argv(docker, name, hosts, proxy.ip, command)
+            argv = self.argv(docker, name, hosts, proxy.ip, command, proxy.network)
             self.audit.record("container_started", container=name, kind="web_reader", read=kind,
-                              allowed_hosts=list(hosts), **container_limits(argv))  # fmt: skip
+                              allowed_hosts=list(hosts), **named_network(container_limits(argv)))  # fmt: skip
             run = execute(argv, READ_TIMEOUT[kind], stop,
                           kill=lambda: subprocess.run([docker, "kill", name], capture_output=True, check=False))
             outcome.stopped = run.stopped

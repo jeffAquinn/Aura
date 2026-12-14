@@ -14,6 +14,8 @@ from langchain_core.messages import AIMessage
 import aura.wisdom
 from aura.brain import ApprovalNeeded
 
+NETWORK_ID = "c3" * 32  # what the recorded Docker gives as the new Developer network's ID
+
 NOTE = """# The Singularity of Purpose
 
 ## One will, one act
@@ -181,7 +183,7 @@ def test_a_developer_turn_carrying_wisdom_runs_inside_the_enforced_network_bound
 
     from aura.capabilities import CAPABILITIES
     from aura.developer import container as dc
-    from aura.developer.container import NETWORK, DevContainer, RunOutcome
+    from aura.developer.container import DevContainer, RunOutcome
     from aura.developer.engines import ClaudeCode, Engine
     from aura.wisdom import HEADING
 
@@ -197,7 +199,9 @@ def test_a_developer_turn_carrying_wisdom_runs_inside_the_enforced_network_bound
 
     def docker(args, **_kw):
         docker_calls.append(list(args))
-        out = "READY\n" if args[1] == "logs" else ""
+        out = {"logs": "READY\n", "version": "29.9.3\n"}.get(args[1], "")
+        if args[1:3] == ["network", "create"]:
+            out = NETWORK_ID + "\n"  # Docker prints the new network's ID
         return subprocess.CompletedProcess(args, 0, out, "")
 
     monkeypatch.setattr(dc.subprocess, "run", docker)
@@ -212,9 +216,9 @@ def test_a_developer_turn_carrying_wisdom_runs_inside_the_enforced_network_bound
     monkeypatch.setattr(box, "ensure", ensure)
     seen: dict = {}
 
-    def engine_run(docker_, name, engine, workspace, run_dir, prompt, *args, proxy_ip="", **kw):
-        seen.update(prompt=prompt, argv=box.argv(docker_, name, engine, workspace, run_dir, [], proxy_ip=proxy_ip),
-                    hosts=engine.hosts)
+    def engine_run(docker_, name, engine, workspace, run_dir, prompt, *args, proxy_ip="", network="", **kw):
+        seen.update(prompt=prompt, argv=box.argv(docker_, name, engine, workspace, run_dir, [], proxy_ip=proxy_ip,
+                                                 network=network), hosts=engine.hosts)
         return RunOutcome(result="done")
 
     monkeypatch.setattr(box, "_run_engine", engine_run)
@@ -226,9 +230,49 @@ def test_a_developer_turn_carrying_wisdom_runs_inside_the_enforced_network_bound
     assert ["docker", "network", "create", "--internal"] == docker_calls[[c[1:3] for c in docker_calls].index(
         ["network", "create"])][:4]  # the network has no route out
     argv = seen["argv"]
-    assert argv[argv.index("--network") + 1] == NETWORK and argv.count("--network") == 1
+    assert argv[argv.index("--network") + 1] == NETWORK_ID and argv.count("--network") == 1  # by ID, never name
     named = [argv[i + 1].split(":")[0] for i, a in enumerate(argv) if a == "--add-host"]
     assert named == list(ClaudeCode.hosts)  # only the selected engine's vendor hosts have a name
+    assert any(c[1:4] == ["network", "connect", "--ip"] and NETWORK_ID in c for c in docker_calls)  # so is the proxy
     proxy = next(c for c in docker_calls if c[1] == "run" and any(a.startswith("ALLOW_HOSTS=") for a in c))
     assert f"ALLOW_HOSTS={','.join(ClaudeCode.hosts)}" in proxy  # the allowlist passes those and nothing else
     assert next(c for c in CAPABILITIES if c.name == "ask_developer").floor == "ask"  # the job needs a card
+
+
+# Aura's round-3 HOLD (2026-12-13): the Developer job's card, exercised.
+
+DEV_TASK = "Report what actually happened in the notes."
+
+
+def _developer_aura(settings):
+    from test_vault_tasks import FakeVaultContainer, aura_with
+
+    note = settings.vault_dir / "Wisdom" / "The_Singularity_of_Purpose.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(NOTE, encoding="utf-8")
+    (settings.vault_dir / "notes.md").write_text("A note.\n", encoding="utf-8")
+    container = FakeVaultContainer(result="Read the notes.")
+    aura_, _ = aura_with(settings, container, tool_turn(call("ask_developer", task=DEV_TASK)), AIMessage("ok"))
+    aura_.toolbox.vault.corrections.add(FENCE_TEXT, scope="all", fence="Wisdom/*.md")
+    aura.wisdom._index.embedder = None
+    return aura_, container
+
+
+@pytest.mark.parametrize("decision", ["pending", "denied"])
+def test_a_pending_or_denied_developer_card_starts_no_job(settings, decision):
+    aura_, container = _developer_aura(settings)
+    events = list(aura_.stream("Ask the Developer: " + DEV_TASK))
+    assert isinstance(events[-1], ApprovalNeeded) and events[-1].actions[0].tool == "ask_developer"
+    assert events[-1].actions[0].args["task"] == DEV_TASK
+    if decision == "denied":
+        list(aura_.resume([False]))
+    assert container.runs == []  # no Developer job started
+
+
+def test_an_approved_developer_card_starts_the_wisdom_bearing_job(settings):
+    aura_, container = _developer_aura(settings)
+    list(aura_.stream("Ask the Developer: " + DEV_TASK))
+    list(aura_.resume([True]))
+    assert len(container.runs) == 1
+    prompt = container.runs[0]["prompt"]
+    assert aura.wisdom.HEADING in prompt and "> Say what you will do" in prompt

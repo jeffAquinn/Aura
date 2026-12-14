@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -87,6 +89,105 @@ class EgressProxy:
     name: str
     ip: str
     slot: int
+    network: str  # the full ID of the checked Developer network it joined; the run joins the same one
+
+
+# CVE-2024-29018: before the fix, Docker's resolver on an internal network forwarded outside names
+# through the host, so a run could send data out in DNS queries. Fixed in 26.0.0, and backported to
+# 25.0.5 and 23.0.11 (code review, 2026-12-14).
+DNS_FIXED = ((26, 0, 0), (25, 0, 5), (23, 0, 11))
+NETWORK_ID = re.compile(r"[0-9a-f]{64}")
+# What `_refuse_gateways` reads of each container on the Developer network, one line each. Fields are
+# split by unit separators, and each mount (source, destination, writable) by record and group
+# separators, so no character a path can hold splits a line wrongly. (Read the lines with
+# split("\n"): str.splitlines also breaks on these separators.)
+FIELD, MOUNT, PART = "\x1f", "\x1e", "\x1d"
+SHAPE = FIELD.join(["{{.Name}}", "{{.Config.Image}}", "{{json .Config.Cmd}}", "{{json .Config.Entrypoint}}",
+                    "{{.HostConfig.Privileged}}", "{{len .NetworkSettings.Networks}}",
+                    "{{range .Mounts}}{{.Source}}" + PART + "{{.Destination}}" + PART + "{{.RW}}" + MOUNT + "{{end}}"])
+
+
+@dataclass(frozen=True)
+class Attached:
+    """A container on the Developer network, as SHAPE reads it."""
+    name: str  # as Docker reports it, with a leading slash
+    image: str
+    command: object  # JSON-decoded
+    entrypoint: object
+    privileged: bool
+    networks: int
+    mounts: tuple[tuple[str, str, str], ...]  # (source on this Mac, destination, "true" if writable)
+
+
+def read_attached(line: str) -> Attached | None:
+    """One line of SHAPE, or None when it can't be read (such a container is refused)."""
+    parts = line.split(FIELD)
+    if len(parts) != 7 or not parts[5].isdigit() or parts[4] not in ("true", "false"):
+        return None
+    try:
+        command, entrypoint = json.loads(parts[2]), json.loads(parts[3])
+    except ValueError:
+        return None
+    mounts = tuple(tuple(m.split(PART)) for m in parts[6].split(MOUNT) if m)
+    if any(len(m) != 3 for m in mounts):
+        return None
+    return Attached(parts[0], parts[1], command, entrypoint, parts[4] == "true", int(parts[5]), mounts)  # type: ignore[arg-type]
+
+
+def opens_the_host(c: Attached) -> bool:
+    """A privileged container, or one holding Docker's socket, is a way out on one network alone: a run
+    could ask Docker for a container on another network (code review, 2026-12-14)."""
+    return c.privileged or any("docker.sock" in source or "docker.sock" in inside for source, inside, _ in c.mounts)
+
+
+def same_egress(source: str) -> bool:
+    """Whether the file at `source` on this Mac is this checkout's egress.py, byte for byte. Its contents,
+    not its path: another Aura process, from another checkout, runs allowlists of its own (code review,
+    2026-12-14)."""
+    path = Path(source)
+    try:
+        if not path.is_file() or path.stat().st_size > 1_000_000:
+            return False
+        return hashlib.sha256(path.read_bytes()).digest() == hashlib.sha256(EGRESS.read_bytes()).digest()
+    except OSError:
+        return False
+
+
+def has_allowlist_name(c: Attached) -> bool:
+    return re.fullmatch(rf"/{PROXY}-\d+", c.name) is not None
+
+
+def dns_contained(version: str) -> bool:
+    """Whether a Docker Engine of this version keeps DNS inside an internal network. An unreadable
+    version, or a pre-release of a fixed one (it may predate the fix), counts as no."""
+    found = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(\S*)", version.strip())
+    if not found:
+        return False
+    v = (int(found[1]), int(found[2]), int(found[3]))
+    if found[4] and v in DNS_FIXED:
+        return False
+    return v >= DNS_FIXED[0] or any(v[:2] == fixed[:2] and v >= fixed for fixed in DNS_FIXED[1:])
+
+
+def named_network(limits: dict[str, str]) -> dict[str, str]:
+    """A container's limits for the Observer, with the Developer network's ID (what `docker run`
+    was given) shown as its name and a short ID."""
+    if NETWORK_ID.fullmatch(limits.get("network", "")):
+        return {**limits, "network": NETWORK, "network_id": limits["network"][:12]}
+    return limits
+
+
+def is_aura_proxy(c: Attached) -> bool:
+    """Whether a container has the whole shape of an Aura allowlist, the only container meant to be on
+    the Developer network and another (`_launch_proxy`): its name, the base image with no entrypoint,
+    `python /egress.py`, two networks, and one mount, egress.py read-only, with this checkout's
+    contents. Anything else there (another program, another interpreter mounted over the image's,
+    a writable script) is another program."""
+    return (has_allowlist_name(c) and c.image == DEFAULT_IMAGE and c.entrypoint is None
+            and c.command == ["python", "/egress.py"] and c.networks == 2 and not c.privileged
+            and len(c.mounts) == 1 and c.mounts[0][1:] == ("/egress.py", "false") and same_egress(c.mounts[0][0]))  # fmt: skip
+
+
 CHECK_TIMEOUT = 300.0  # seconds for one run of an agreed check (W4a)
 CHECK_OUTPUT = 4_000  # characters of a check's output kept: the end, where failures are reported
 SUBNETS = ("172.30.99.0/24", "172.31.199.0/24", "10.213.47.0/24", "192.168.213.0/24")  # first free one
@@ -245,6 +346,7 @@ class DevContainer:
         self.secrets = secrets
         self.audit = audit
         self.proxy_ip = ""  # the allowlist's address on the Developer network (set by ensure)
+        self.network_id = ""  # the checked Developer network's full ID (set by ensure); joined by it, never by name
         self._checked: tuple[float, str | None] = (-PROBLEM_TTL, None)  # (when, problem())
 
     # ── one-time setup ──────────────────────────────────────────────────────────────────────
@@ -266,6 +368,14 @@ class DevContainer:
         return problem
 
     def ensure(self, on_status: Callable[[str], None]) -> str:
+        """Docker and the image, then the checked Developer network, for a run that joins it."""
+        docker = self.ensure_image(on_status)
+        self.proxy_ip = self._network(docker)
+        return docker
+
+    def ensure_image(self, on_status: Callable[[str], None]) -> str:
+        """Docker and the image only: for an agreed check, which runs with no network at all, so the
+        Developer network's refusals don't stop it (code review, 2026-12-14)."""
         docker = find_docker()
         self.sandbox.ensure_image(docker, on_status)  # the proxy runs on the base sandbox image
         probe = inspect_image(docker, IMAGE)  # bounded
@@ -279,27 +389,93 @@ class DevContainer:
                 raise SandboxUnavailable(f"couldn't build the Developer container: {build.stderr[-500:]}")
             self.audit.record("developer_image_built", image=IMAGE)
             retire_old_images(docker, IMAGE, self.audit)
-        self.proxy_ip = self._network(docker)
         return docker
 
     def _network(self, docker: str) -> str:
         """The internal Developer network (created once, on the first free subnet); returns the
-        address the egress allowlist takes on it."""
-        subnet = subprocess.run([docker, "network", "inspect", NETWORK, "--format", "{{(index .IPAM.Config 0).Subnet}}"],
-                                capture_output=True, text=True).stdout.strip()  # fmt: skip
-        if not subnet:
+        address the egress allowlist takes on it, and records the network's full ID in `network_id`.
+        Every proxy and run joins by that ID, never by name, so a network removed and made again under
+        the name between this check and a run is another network, and joining it fails. Checked on
+        every call, and refused rather than used (Aura's HOLD, 2026-12-13; code review, 2026-12-14):
+        - a Docker Engine whose internal networks let DNS out (`dns_contained`);
+        - an existing network of that name that isn't internal: it has a route out;
+        - a container on it that is also on another network and isn't an Aura allowlist: a gateway.
+        This guards against a network or container left by mistake. Whoever can run any Docker command
+        on this Mac can still undo it (that is root's power), which no check here can prevent."""
+        version = subprocess.run([docker, "version", "--format", "{{.Server.Version}}"],
+                                 capture_output=True, text=True, check=False).stdout.strip()  # fmt: skip
+        if not dns_contained(version):
+            raise SandboxUnavailable(f"Docker Engine {version or '(version unknown)'} lets DNS out of an internal "
+                                     "network (CVE-2024-29018). Update Docker Desktop and try again.")
+        found = subprocess.run([docker, "network", "inspect", NETWORK, "--format",
+                                "{{.Id}} {{.Internal}} {{(index .IPAM.Config 0).Subnet}}"],
+                               capture_output=True, text=True, check=False)  # fmt: skip
+        fields = found.stdout.split() if found.returncode == 0 else []
+        if fields and (len(fields) != 3 or not NETWORK_ID.fullmatch(fields[0])):
+            raise SandboxUnavailable(f"Docker's description of the network '{NETWORK}' can't be read, so it can't be "
+                                     f"checked. Remove it (docker network rm {NETWORK}) and try again.")
+        if fields and fields[1] != "true":
+            raise SandboxUnavailable(f"The Docker network '{NETWORK}' exists but isn't internal, so Developer runs "
+                                     f"would have a route out. Remove it (docker network rm {NETWORK}) and try again.")
+        network_id, subnet = (fields[0], fields[2]) if fields else ("", "")
+        if not network_id:
             errors = []
             for candidate in SUBNETS:
                 made = subprocess.run([docker, "network", "create", "--internal", "--subnet", candidate, NETWORK],
-                                      capture_output=True, text=True)  # fmt: skip
-                if made.returncode == 0:
-                    subnet = candidate
+                                      capture_output=True, text=True, check=False)  # fmt: skip
+                if made.returncode == 0 and NETWORK_ID.fullmatch(made.stdout.strip()):
+                    network_id, subnet = made.stdout.strip(), candidate
                     break
-                errors.append(made.stderr.strip()[-120:])
+                errors.append(made.stderr.strip()[-120:] or "Docker gave no network ID")
             else:
                 raise SandboxUnavailable(f"couldn't create the Developer network: {errors[-1]}")
+        self._refuse_gateways(docker, network_id)
+        self.network_id = network_id
         base = subnet.split("/")[0].rsplit(".", 1)[0]
         return f"{base}.2"
+
+    @staticmethod
+    def _refuse_gateways(docker: str, network_id: str) -> None:
+        """Refuse a network with a container on it that is also on another network, other than an
+        Aura allowlist: runs could reach it and be forwarded out past the allowlist."""
+        listed = subprocess.run([docker, "network", "inspect", network_id, "--format",
+                                 "{{range $id, $c := .Containers}}{{$id}} {{end}}"],
+                                capture_output=True, text=True, check=False)  # fmt: skip
+        # The network lists only running containers. A stopped one that is on it and another network
+        # would be a gateway the moment it starts (its restart policy, Docker restarting), so every
+        # container on it is read, stopped or not (code review, 2026-12-14). One that was never started
+        # holds the network by name only (no ID until it starts, and then it joins whatever network has
+        # the name), so it is found by name as well as by ID (live check, 2026-12-14). Docker ORs the two.
+        every = subprocess.run([docker, "ps", "-a", "-q", "--no-trunc", "--filter", f"network={network_id}",
+                                "--filter", f"network={NETWORK}"], capture_output=True, text=True, check=False)  # fmt: skip
+        if listed.returncode != 0 or every.returncode != 0:
+            raise SandboxUnavailable("couldn't list the containers on the Developer network: "
+                                     f"{(listed.stderr or every.stderr)[-200:]}")
+        attached = list(dict.fromkeys(listed.stdout.split() + every.stdout.split()))
+        if not attached:
+            return
+        seen = subprocess.run([docker, "inspect", "--format", SHAPE, *attached], capture_output=True, text=True,
+                              check=False)  # fmt: skip
+        lines = [line for line in seen.stdout.split("\n") if line]  # not splitlines: see SHAPE
+        # One that has gone since the list was read has no route anywhere, and Docker says so; any
+        # other container it doesn't describe can't be checked.
+        if len(attached) - len(lines) > seen.stderr.count("No such object"):
+            raise SandboxUnavailable(f"couldn't check the containers on the Developer network: {seen.stderr[-200:]}")
+        for line in lines:
+            c = read_attached(line)
+            name = line.split(FIELD, 1)[0].lstrip("/")[:80] or "?"
+            if c is not None and not opens_the_host(c) and (c.networks <= 1 or is_aura_proxy(c)):
+                continue
+            why = ("can't be read, so it can't be checked" if c is None
+                   else "is privileged or holds Docker's socket" if opens_the_host(c)
+                   else "is also on another network")  # fmt: skip
+            # Never advise removing a container with an allowlist's name: it may be another Aura
+            # process's live run (one from another checkout or version).
+            fix = ("If another Aura process (another checkout or version) has a Developer run going, wait for "
+                   "it to finish" if c is not None and has_allowlist_name(c)
+                   else f"Remove it (docker rm -f {name})")  # fmt: skip
+            raise SandboxUnavailable(f"The container '{name}' on the Developer network {why}. Developer runs could "
+                                     f"reach out through it. {fix} and try again.")
 
     # ── a run ───────────────────────────────────────────────────────────────────────────────
 
@@ -320,15 +496,16 @@ class DevContainer:
         ended = False  # the run returned an outcome (or a known failure), rather than raising
         try:
             proxy = self._start_proxy(docker, engine.hosts)
-            limits = container_limits(self.argv(docker, name, engine, workspace, run_dir, [], workspace_read_only,
-                                                extra_read_only_mount, proxy_ip=proxy.ip))
+            limits = named_network(container_limits(self.argv(docker, name, engine, workspace, run_dir, [],
+                                                              workspace_read_only, extra_read_only_mount,
+                                                              proxy_ip=proxy.ip, network=proxy.network)))
             self.audit.record("container_started", container=name, kind="developer", engine=engine.name,
                               allowed_hosts=list(engine.hosts),
                               workspace="read-only" if workspace_read_only else "read-write", **limits)  # fmt: skip
             started = time.monotonic()
             outcome = self._run_engine(docker, name, engine, workspace, run_dir, prompt, budget_usd,
                                        timeout, on_event, stop, workspace_read_only,
-                                       extra_read_only_mount, proxy_ip=proxy.ip)  # fmt: skip
+                                       extra_read_only_mount, proxy_ip=proxy.ip, network=proxy.network)  # fmt: skip
             ended = True
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             outcome.error = str(e)
@@ -366,6 +543,8 @@ class DevContainer:
     def _start_proxy(self, docker: str, hosts: tuple[str, ...], public_only: bool = False) -> EgressProxy:
         """Start this run's own allowlist. Another run's is never replaced or removed. With
         `public_only`, it refuses any host that resolves to a private address (egress.py)."""
+        if not NETWORK_ID.fullmatch(self.network_id):  # set by `_network`, after its checks
+            raise SandboxUnavailable("the egress allowlist joins the checked Developer network by its ID")
         with _proxy_lock:
             slot = None
             for n in range(PROXY_SLOTS):
@@ -376,7 +555,8 @@ class DevContainer:
             if slot is None:
                 raise SandboxUnavailable("too many Developer runs at once; wait for one to finish")
             _proxy_slots.add(slot)
-        proxy = EgressProxy(f"{PROXY}-{slot}", f"{self.proxy_ip.rsplit('.', 1)[0]}.{250 - slot}", slot)
+        proxy = EgressProxy(f"{PROXY}-{slot}", f"{self.proxy_ip.rsplit('.', 1)[0]}.{250 - slot}", slot,
+                            self.network_id)  # fmt: skip
         try:
             self._launch_proxy(docker, proxy, hosts, public_only)
         except BaseException:
@@ -403,7 +583,7 @@ class DevContainer:
         )  # fmt: skip
         if started.returncode != 0:
             raise SandboxUnavailable(f"couldn't start the egress allowlist: {started.stderr[-300:]}")
-        joined = subprocess.run([docker, "network", "connect", "--ip", proxy.ip, NETWORK, proxy.name],
+        joined = subprocess.run([docker, "network", "connect", "--ip", proxy.ip, proxy.network, proxy.name],
                                 capture_output=True, text=True)  # fmt: skip
         if joined.returncode != 0:
             raise SandboxUnavailable(f"couldn't connect the egress allowlist: {joined.stderr[-300:]}")
@@ -430,7 +610,7 @@ class DevContainer:
         result becomes Verify evidence: Neo can't write it, and the check can't change the files
         (it runs in a throwaway copy; the workspace itself is mounted read-only)."""
         try:
-            docker = self.ensure(lambda _status: None)
+            docker = self.ensure_image(lambda _status: None)  # no network: none of its checks apply
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             return CheckOutcome("interrupted", None, str(e))
         name = f"aura-check-{uuid.uuid4().hex[:8]}"
@@ -449,16 +629,19 @@ class DevContainer:
     def argv(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path,
              command: list[str], workspace_read_only: bool = False,
              extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "",
-             stdin: bool = False) -> list[str]:  # fmt: skip
+             stdin: bool = False, network: str = "") -> list[str]:  # fmt: skip
         """The isolated `docker run` for an engine (the leak test runs plain commands in it too).
-        `proxy_ip` is this run's own allowlist; without one the vendor hosts reach nothing. `stdin`
-        adds `-i`, for the prompt (Engine.command)."""
+        `proxy_ip` is this run's own allowlist; without one the vendor hosts reach nothing. `network`
+        is the checked Developer network's full ID (`_network`), never its name. `stdin` adds `-i`,
+        for the prompt (Engine.command)."""
         if engine.hosts and not proxy_ip:
             raise SandboxUnavailable("a Developer run needs its own egress allowlist")
+        if not NETWORK_ID.fullmatch(network):
+            raise SandboxUnavailable("a Developer run joins the checked Developer network by its ID")
         intake_mount = [] if extra_read_only_mount is None else [
             "-v", f"{extra_read_only_mount[0]}:{extra_read_only_mount[1]}:ro"
         ]
-        return [docker, "run", *(["-i"] if stdin else []), "--rm", "--name", name, "--network", NETWORK,
+        return [docker, "run", *(["-i"] if stdin else []), "--rm", "--name", name, "--network", network,
                 *[a for h in engine.hosts for a in ("--add-host", f"{h}:{proxy_ip}")],
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--memory", "4g", "--cpus", "4", "--pids-limit", "512",
@@ -475,10 +658,11 @@ class DevContainer:
     def _run_engine(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path, prompt: str,
                     budget_usd: float, timeout: float, on_event: Callable[[EngineEvent], None],
                     stop: threading.Event, workspace_read_only: bool = False,
-                    extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "") -> RunOutcome:  # fmt: skip
+                    extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "",
+                    network: str = "") -> RunOutcome:  # fmt: skip
         outcome = RunOutcome()
         argv = self.argv(docker, name, engine, workspace, run_dir, engine.command(budget_usd),
-                         workspace_read_only, extra_read_only_mount, proxy_ip=proxy_ip, stdin=True)
+                         workspace_read_only, extra_read_only_mount, proxy_ip=proxy_ip, stdin=True, network=network)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", ""),
                **engine.env_values(self.secrets)}  # fmt: skip
         # UTF-8 whatever the server's locale, as a prompt in argv always was. A prompt that can't be

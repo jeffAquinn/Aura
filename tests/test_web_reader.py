@@ -13,6 +13,8 @@ from aura.audit import AuditLog
 from aura.secrets import Secrets
 from aura.tools.sandbox import Sandbox
 
+NET_ID = "d4" * 32  # the checked Developer network's full ID, as the fake Docker gives it
+
 
 def reader(tmp_path, monkeypatch, outputs=None):
     from aura.developer import container as dc
@@ -26,6 +28,10 @@ def reader(tmp_path, monkeypatch, outputs=None):
         calls.append(list(args))
         if args[1] == "logs":
             return subprocess.CompletedProcess(args, 0, "READY\nALLOW docs.python.org\n", "")
+        if args[1] == "version":
+            return subprocess.CompletedProcess(args, 0, "29.9.3\n", "")
+        if args[1:4] == ["network", "inspect", "aura-dev"]:  # the checked Developer network, internal
+            return subprocess.CompletedProcess(args, 0, f"{NET_ID} true 172.30.99.0/24\n", "")
         return subprocess.CompletedProcess(args, 0, "", "")
 
     def execute(argv, timeout, stop, kill):
@@ -69,9 +75,10 @@ def test_argv_reaches_only_the_given_hosts_through_its_own_proxy(tmp_path, monke
     from aura.developer import web_reader as wr
 
     web, _, _ = reader(tmp_path, monkeypatch)
-    argv = web.argv("docker", "aura-dev-web-1", ("docs.python.org",), "172.30.99.250", ["scrape", "https://docs.python.org/3/"])
+    argv = web.argv("docker", "aura-dev-web-1", ("docs.python.org",), "172.30.99.250", ["scrape", "https://docs.python.org/3/"],
+                    NET_ID)
     assert argv[:4] == ["docker", "run", "--rm", "--name"]
-    assert argv[argv.index("--network") + 1] == "aura-dev"
+    assert argv[argv.index("--network") + 1] == NET_ID  # by the checked ID, never the name
     assert [argv[i + 1] for i, a in enumerate(argv) if a == "--add-host"] == ["docs.python.org:172.30.99.250"]
     for flag in ("--read-only", "--cap-drop", "--pids-limit", "--memory", "--cpus"):
         assert flag in argv

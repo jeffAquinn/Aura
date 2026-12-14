@@ -548,8 +548,46 @@ about = "The live-check tuning; the cache holding vectors only; text planted in 
 [wisdom-retrieval-routes]
 title = "Wisdom applied by relevance: the production-route tests"
 spec = "wisdom-retrieval-review.md"
-note = "The tests at the commit this packet names, answering Aura's HOLDs of 2026-12-13 (rounds 1 and 2)."
+note = "The code and tests at the commit this packet names, answering Aura's HOLDs of 2026-12-13 (rounds 1 to 3)."
 
 [[wisdom-retrieval-routes.cite]]
 path = "tests/test_wisdom_routes.py"
-about = "Whole file: R2 on Aura's real turn (asks before an uncarded send; fail closed); the Deny-default proposal card, Deny writes nothing, approval writes exactly; create, edit and delete of a top-level note fail even when approved; zero note, cache and embedder calls on Aura's and Trinity's production turns after warming the vectors file, the memo and the embedder, fence missing or retired; a Developer turn carrying Wisdom runs on the internal network with only the selected engine's vendor hosts, through its allowlist proxy."
+about = "Whole file: R2 on Aura's real turn (asks before an uncarded send; fail closed); the Deny-default proposal card, Deny writes nothing, approval writes exactly; create, edit and delete of a top-level note fail even when approved; zero note, cache and embedder calls on Aura's and Trinity's production turns after warming the vectors file, the memo and the embedder, fence missing or retired; a Developer turn carrying Wisdom runs on the internal network, joined by its checked ID, with only the selected engine's vendor hosts, through its allowlist proxy; the ask_developer card exercised (round 3): pending or denied starts no job, approved runs the Wisdom-bearing prompt."
+
+[[wisdom-retrieval-routes.cite]]
+path = "tests/test_developer_network_live.py"
+about = "Whole file: the live Docker check of the Developer network (round 4) under scratch names and a scratch subnet, with the production `_network`, `_start_proxy` and `_stop_proxy`. Results in wisdom-retrieval-live-check.md. The code it checks is in wisdom-retrieval-network-code.md."
+
+[wisdom-retrieval-network]
+title = "Wisdom applied by relevance: the Developer network's checks (round 4)"
+spec = "wisdom-retrieval-review.md"
+note = "The code and tests at the commit this packet names, answering Aura's round-3 HOLD (2026-12-13) and the code review of its fix (2026-12-14)."
+
+[[wisdom-retrieval-network.cite]]
+path = "src/aura/developer/container.py"
+start = "# CVE-2024-29018: before the fix, Docker's resolver on an internal network forwarded outside names"
+lines = 94
+about = "The engine floor (`dns_contained`), the full-ID pattern, what is read of each container on the network (SHAPE, `read_attached`), a container that opens the host (privileged, or holding Docker's socket), an allowlist's script judged by its contents (`same_egress`), the Observer's name for the network, and the whole shape of an Aura allowlist (`is_aura_proxy`)."
+
+[[wisdom-retrieval-network.cite]]
+path = "src/aura/developer/container.py"
+start = "    def ensure(self, on_status: Callable[[str], None]) -> str:"
+lines = 9
+about = "A Developer run (and a Web Reader read, through `start_proxy`) gets the checked network; an agreed check, which runs with `--network none`, takes only the image (`run_check` calls `ensure_image`), so the network's refusals never stop Verify's evidence."
+
+[[wisdom-retrieval-network.cite]]
+path = "src/aura/developer/container.py"
+start = "    def _network(self, docker: str) -> str:"
+lines = 85
+about = "Checked on every use: the engine keeps DNS inside an internal network; an existing network of the name is used only if internal and readable; a missing one is created `--internal`; a container on it and another network, running or stopped, other than an Aura allowlist (this checkout's egress.py, read-only), is refused (`_refuse_gateways`); the full ID is recorded for every proxy and run to join by."
+
+[wisdom-retrieval-network-tests]
+title = "Wisdom applied by relevance: the Developer network's unit tests (round 4)"
+spec = "wisdom-retrieval-review.md"
+note = "The tests at the commit this packet names, for the code in wisdom-retrieval-network-code.md."
+
+[[wisdom-retrieval-network-tests.cite]]
+path = "tests/test_developer.py"
+start = "# Aura's HOLD on Wisdom retrieval (2026-12-13) and the code review of its fix (2026-12-14): the Developer"
+lines = 303
+about = "The unit tests: reuse by ID; refusal of a non-internal or unreadable network; creation `--internal`; no proxy or run joins by name or short ID; the engine floor by version; gateways refused (another program, script, entrypoint or interpreter; privileged), Aura's allowlists (also another checkout's) and single-network containers accepted, a different allowlist never to be removed, containers that open the host refused; undescribed containers refused unless gone; a stopped gateway refused; an agreed check runs whatever the network refuses."

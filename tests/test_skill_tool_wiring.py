@@ -62,7 +62,7 @@ def test_no_agent_container_mounts_a_skill_folder_or_the_docker_socket(tmp_path,
     engine = WithSkillTool(crew_engine(), ROLES)
     engine.prepare(tmp_path)
     argv = DevContainer.argv(object(), "docker", "aura-dev-x", engine, tmp_path / "work", tmp_path,
-                             engine.command(0.0), proxy_ip="10.0.0.2")
+                             engine.command(0.0), proxy_ip="10.0.0.2", network="e5" * 32)
     volumes = [argv[i + 1] for i, part in enumerate(argv) if part == "-v"]
     assert not any(str(settings.skills_dir) in volume for volume in volumes)
     assert not any("docker.sock" in volume for volume in volumes)

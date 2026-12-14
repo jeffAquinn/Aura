@@ -22,13 +22,15 @@ from test_governor import EXAMPLE, env, offline_provenance, workshop_client  # n
 
 from aura.brain import ApprovalNeeded, Aura, Changed
 from aura.developer import workspace as ws
-from aura.developer.container import RunOutcome
+from aura.developer.container import EGRESS, FIELD, MOUNT, PART, RunOutcome
 from aura.developer.egress import sni
 from aura.developer.engines import ClaudeCode, Codex, Engine, EngineEvent
 from aura.developer.workflow import Developer, DeveloperError, describe_build
 from aura.secrets import SecretError, Secrets
 from aura.server import encode
 from aura.skills import load_manifest
+
+NET_ID = "a1" * 32  # a stand-in for the checked Developer network's full ID
 
 SPEC = """\
 ## Goal
@@ -759,7 +761,7 @@ def test_live_the_developer_container_cannot_see_this_mac_or_reach_the_internet(
     try:
         script = PROBE.format(canary=canary, vendor=engine.hosts[0])
         argv = container.argv(docker, f"aura-dev-probe-{uuid.uuid4().hex[:6]}", engine, work, tmp_path, ["sh", "-c", script],
-                              proxy_ip=proxy.ip)
+                              proxy_ip=proxy.ip, network=proxy.network)
         out = subprocess.run(argv, capture_output=True, text=True, timeout=180, env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]})
     finally:
         egress = container._stop_proxy(docker, proxy)
@@ -829,7 +831,7 @@ def test_concurrent_developer_runs_each_get_their_own_egress_allowlist(tmp_path,
     monkeypatch.setattr(dc.subprocess, "run", run)
     audit = AuditLog(tmp_path / "audit.jsonl")
     box = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
-    box.proxy_ip = "172.30.99.2"
+    box.proxy_ip, box.network_id = "172.30.99.2", NET_ID
     neo = box._start_proxy("docker", ClaudeCode.hosts)
     started_neo = len(calls)
     trinity = box._start_proxy("docker", Codex.hosts)
@@ -837,9 +839,11 @@ def test_concurrent_developer_runs_each_get_their_own_egress_allowlist(tmp_path,
     assert ["docker", "rm", "-f", neo.name] not in calls[started_neo:]  # Trinity's start left Neo's alone
     runs = [c for c in calls if c[1] == "run"]
     assert f"ALLOW_HOSTS={','.join(ClaudeCode.hosts)}" in runs[0] and f"ALLOW_HOSTS={','.join(Codex.hosts)}" in runs[1]
-    assert ["docker", "network", "connect", "--ip", trinity.ip, "aura-dev", trinity.name] in calls
+    assert ["docker", "network", "connect", "--ip", trinity.ip, NET_ID, trinity.name] in calls
 
-    argv = box.argv("docker", "aura-dev-x", Codex(), tmp_path, tmp_path, ["true"], proxy_ip=trinity.ip)
+    argv = box.argv("docker", "aura-dev-x", Codex(), tmp_path, tmp_path, ["true"], proxy_ip=trinity.ip,
+                    network=trinity.network)
+    assert argv[argv.index("--network") + 1] == NET_ID  # by the checked ID, never the name
     assert all(f"{host}:{trinity.ip}" in argv for host in Codex.hosts)
 
     before_stop = len(calls)
@@ -872,7 +876,7 @@ def test_a_proxy_another_aura_process_runs_is_never_removed(tmp_path, monkeypatc
     monkeypatch.setattr(dc.subprocess, "run", run)
     audit = AuditLog(tmp_path / "audit.jsonl")
     box = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
-    box.proxy_ip = "172.30.99.2"
+    box.proxy_ip, box.network_id = "172.30.99.2", NET_ID
     proxy = box._start_proxy("docker", Codex.hosts)
     assert proxy.name == "aura-dev-egress-1"
     assert ["docker", "rm", "-f", "aura-dev-egress-0"] not in calls
@@ -898,7 +902,7 @@ def test_a_run_always_frees_its_proxy_slot(tmp_path, monkeypatch):
     monkeypatch.setattr(dc.subprocess, "run", run)
     audit = AuditLog(tmp_path / "audit.jsonl")
     box = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
-    box.proxy_ip = "172.30.99.2"
+    box.proxy_ip, box.network_id = "172.30.99.2", NET_ID
     monkeypatch.setattr(box, "ensure", lambda status: "docker")
     monkeypatch.setattr(box, "_run_engine", lambda *a, **k: RunOutcome(exit_code=0))
     (tmp_path / "work").mkdir()
@@ -936,7 +940,7 @@ def test_a_prompt_goes_to_the_container_on_stdin_never_in_its_command_line(tmp_p
     prompt = "Review this → café. " + "x" * 200_000  # past the Linux limit for one argument; UTF-8 whatever the locale
     for engine in (ClaudeCodeReviewer(), Codex()):
         box._run_engine(str(docker), "aura-dev-test", engine, tmp_path / "work", tmp_path, prompt, 0.0, 30,
-                        lambda _e: None, threading.Event(), proxy_ip="172.30.99.2")
+                        lambda _e: None, threading.Event(), proxy_ip="172.30.99.2", network=NET_ID)
         argv = (tmp_path / "docker.argv").read_text()
         assert argv.startswith("run\n-i\n") and len(argv) < 16_000, type(engine).__name__  # no prompt in it
         assert (tmp_path / "docker.stdin").read_bytes() == prompt.encode("utf-8"), type(engine).__name__
@@ -945,7 +949,7 @@ def test_a_prompt_goes_to_the_container_on_stdin_never_in_its_command_line(tmp_p
     (tmp_path / "docker.argv").unlink()
     with pytest.raises(UnicodeEncodeError):  # raised to the caller, not lost in the feeding thread
         box._run_engine(str(docker), "aura-dev-test", Codex(), tmp_path / "work", tmp_path, "half \ud83d", 0.0, 30,
-                        lambda _e: None, threading.Event(), proxy_ip="172.30.99.2")
+                        lambda _e: None, threading.Event(), proxy_ip="172.30.99.2", network=NET_ID)
     assert not (tmp_path / "docker.argv").exists()  # nothing started
 
 
@@ -960,3 +964,308 @@ def test_the_crews_agent_definitions_stay_well_under_the_one_argument_limit():
     skills = {p.name for p in (root / ".claude" / "skills").iterdir() if p.is_dir()}
     argv = ClaudeCodeWithCrew(crew_agents(root, skills)).command(0.0)
     assert len(argv[argv.index("--agents") + 1].encode()) < 65_536
+
+
+# Aura's HOLD on Wisdom retrieval (2026-12-13) and the code review of its fix (2026-12-14): the Developer
+# network is checked on every use, and every proxy and run joins it by the checked ID.
+
+AURA_PROXY = {"name": "/aura-dev-egress-3", "image": "aura-sandbox:1", "cmd": '["python","/egress.py"]',
+              "mounts": f"{EGRESS}{PART}/egress.py{PART}false{MOUNT}", "networks": 2}
+
+
+def mount(source: str, inside: str, writable: bool = False) -> str:
+    return f"{source}{PART}{inside}{PART}{str(writable).lower()}{MOUNT}"
+
+
+class FakeDocker:
+    """Answers the Docker calls `_network` makes: the engine's version, the network by name, the
+    containers on it by ID, and those containers' shape."""
+
+    def __init__(self, version="29.9.3", network="", attached=(), created=NET_ID, stopped=()):
+        self.version, self.network, self.attached, self.created = version, network, list(attached), created
+        self.stopped = list(stopped)  # on the network but not running: only `docker ps -a` lists them
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args, **kw):
+        import subprocess
+
+        self.calls.append(list(args))
+        done = lambda out, code=0: subprocess.CompletedProcess(args, code, out, "")
+        if args[1] == "version":
+            return done(self.version + "\n")
+        if args[1:3] == ["network", "inspect"] and args[3] == "aura-dev":
+            return done(self.network + "\n") if self.network else done("", 1)
+        if args[1:3] == ["network", "inspect"]:
+            return done(" ".join(f"c{i}" for i in range(len(self.attached))) + " \n")
+        if args[1] == "ps":
+            return done("".join(f"{ref}\n" for ref in self.refs()))
+        if args[1:3] == ["network", "create"]:
+            return done(self.created + "\n")
+        if args[1] == "logs":  # an allowlist that started
+            return done("READY\n")
+        if args[1:3] == ["inspect", "-f"]:  # `_proxy_running`: no allowlist of that name is up
+            return done("")
+        if args[1] == "inspect":
+            rows = [(self.attached if ref[0] == "c" else self.stopped)[int(ref[1:])] for ref in args[4:]]
+            return done("".join(r if isinstance(r, str) else
+                                FIELD.join([r["name"], r["image"], r["cmd"], r.get("entrypoint", "null"),
+                                            r.get("privileged", "false"), str(r["networks"]), r["mounts"]]) + "\n"
+                                for r in rows))
+        return done("")
+
+    def refs(self):
+        return [f"c{i}" for i in range(len(self.attached))] + [f"s{i}" for i in range(len(self.stopped))]
+
+    def created_networks(self):
+        return [c for c in self.calls if c[1:3] == ["network", "create"]]
+
+
+def _network_box(tmp_path, monkeypatch, fake: FakeDocker):
+    from aura.audit import AuditLog
+    from aura.developer import container as dc
+    from aura.developer.container import DevContainer
+    from aura.tools.sandbox import Sandbox
+
+    monkeypatch.setattr(dc.subprocess, "run", fake)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    return DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
+
+
+def test_an_existing_internal_developer_network_is_reused_and_joined_by_its_id(tmp_path, monkeypatch):
+    other = "b2" * 32
+    fake = FakeDocker(network=f"{other} true 172.30.99.0/24")
+    box = _network_box(tmp_path, monkeypatch, fake)
+    assert box._network("docker") == "172.30.99.2" and box.network_id == other
+    assert not fake.created_networks()
+    proxy = box._start_proxy("docker", ClaudeCode.hosts)
+    assert proxy.network == other
+    assert ["docker", "network", "connect", "--ip", proxy.ip, other, proxy.name] in fake.calls
+    argv = box.argv("docker", "aura-dev-x", ClaudeCode(), tmp_path, tmp_path, ["true"], proxy_ip=proxy.ip,
+                    network=proxy.network)
+    assert argv[argv.index("--network") + 1] == other  # the ID, so a network made again under the name isn't joined
+    box._stop_proxy("docker", proxy)
+
+
+def test_an_existing_developer_network_with_a_route_out_is_refused_never_reused(tmp_path, monkeypatch):
+    from aura.developer.container import SandboxUnavailable
+
+    fake = FakeDocker(network=f"{NET_ID} false 172.30.99.0/24")
+    box = _network_box(tmp_path, monkeypatch, fake)
+    with pytest.raises(SandboxUnavailable, match="isn't internal"):
+        box._network("docker")
+    assert not fake.created_networks() and box.network_id == ""
+
+
+@pytest.mark.parametrize("described", ["true 172.30.99.0/24", f"{NET_ID} true", "aura-dev true 172.30.99.0/24"])
+def test_a_developer_network_whose_description_cant_be_read_is_refused(tmp_path, monkeypatch, described):
+    from aura.developer.container import SandboxUnavailable
+
+    fake = FakeDocker(network=described)
+    box = _network_box(tmp_path, monkeypatch, fake)
+    with pytest.raises(SandboxUnavailable, match="can't be read"):
+        box._network("docker")
+    assert not fake.created_networks()
+
+
+def test_a_missing_developer_network_is_created_internal(tmp_path, monkeypatch):
+    fake = FakeDocker()
+    box = _network_box(tmp_path, monkeypatch, fake)
+    assert box._network("docker") == "172.30.99.2" and box.network_id == NET_ID
+    assert fake.created_networks()[0][3] == "--internal"
+
+
+def test_a_created_network_without_an_id_is_never_used(tmp_path, monkeypatch):
+    from aura.developer.container import SandboxUnavailable
+
+    box = _network_box(tmp_path, monkeypatch, FakeDocker(created=""))
+    with pytest.raises(SandboxUnavailable, match="no network ID"):
+        box._network("docker")
+    assert box.network_id == ""
+
+
+def test_no_proxy_or_run_joins_the_developer_network_by_name(tmp_path, monkeypatch):
+    from aura.developer.container import SandboxUnavailable
+
+    fake = FakeDocker()
+    box = _network_box(tmp_path, monkeypatch, fake)
+    box.proxy_ip = "172.30.99.2"  # an address, but no checked network
+    with pytest.raises(SandboxUnavailable, match="by its ID"):
+        box._start_proxy("docker", ClaudeCode.hosts)
+    assert not any(c[1] == "run" for c in fake.calls)  # no allowlist started
+    for network in ("", "aura-dev", NET_ID[:12]):  # a name or a short ID can be shadowed by another network's name
+        with pytest.raises(SandboxUnavailable, match="by its ID"):
+            box.argv("docker", "aura-dev-x", ClaudeCode(), tmp_path, tmp_path, ["true"], proxy_ip="172.30.99.250",
+                     network=network)
+
+
+@pytest.mark.parametrize(("version", "contained"), [
+    ("29.9.3", True), ("26.0.0", True), ("27.1.2", True), ("25.0.5", True), ("25.0.12", True), ("23.0.11", True),
+    ("26.0.0-rc2", False), ("25.0.4", False), ("24.0.9", False), ("23.0.10", False), ("20.10.24", False),
+    ("", False), ("unknown", False),
+])
+def test_only_a_docker_engine_with_the_dns_fix_is_trusted_with_an_internal_network(version, contained):
+    from aura.developer.container import dns_contained
+
+    assert dns_contained(version) is contained
+
+
+def test_an_engine_that_lets_dns_out_is_refused_before_any_network_is_touched(tmp_path, monkeypatch):
+    from aura.developer.container import SandboxUnavailable
+
+    fake = FakeDocker(version="25.0.4")
+    box = _network_box(tmp_path, monkeypatch, fake)
+    with pytest.raises(SandboxUnavailable, match="CVE-2024-29018"):
+        box._network("docker")
+    assert [c[1] for c in fake.calls] == ["version"]
+
+
+def test_containers_on_one_network_and_auras_allowlists_are_accepted(tmp_path, monkeypatch):
+    a_run = {"name": "/aura-dev-1a2b3c4d", "image": "aura-dev:x", "cmd": '["claude"]', "mounts": "",
+             "networks": 1}
+    fake = FakeDocker(network=f"{NET_ID} true 172.30.99.0/24", attached=[a_run, AURA_PROXY])
+    box = _network_box(tmp_path, monkeypatch, fake)
+    assert box._network("docker") == "172.30.99.2" and box.network_id == NET_ID
+
+
+@pytest.mark.parametrize("gateway", [
+    {"name": "/gw", "image": "alpine", "cmd": '["sh"]', "mounts": "", "networks": 2},
+    {**AURA_PROXY, "cmd": '["python","/relay.py"]'},  # an allowlist's name, another program
+    {**AURA_PROXY, "mounts": mount(str(EGRESS), "/egress.py", writable=True)},  # its script writable
+    {**AURA_PROXY, "mounts": mount("/tmp/relay.py", "/egress.py")},  # another script mounted where the allowlist's goes
+    {**AURA_PROXY, "mounts": ""},  # no script mounted: the image's own /egress.py, whatever that is
+    {**AURA_PROXY, "image": "alpine"},
+    {**AURA_PROXY, "networks": 3},
+    {**AURA_PROXY, "name": "/aura-dev-egress-x"},
+    {**AURA_PROXY, "entrypoint": '["/relay"]'},  # another program before the command
+    {**AURA_PROXY, "mounts": AURA_PROXY["mounts"] + mount("/tmp/relay", "/usr/local/bin/python")},  # another interpreter
+    {**AURA_PROXY, "privileged": "true"},
+    "aura-dev-egress-3|unreadable\n",  # a description that can't be read is refused too
+])
+def test_a_container_bridging_the_developer_network_to_another_is_refused(tmp_path, monkeypatch, gateway):
+    from aura.developer.container import SandboxUnavailable
+
+    for network in (f"{NET_ID} true 172.30.99.0/24", ""):  # an existing network, or one just created
+        fake = FakeDocker(network=network, attached=[AURA_PROXY, gateway])
+        box = _network_box(tmp_path, monkeypatch, fake)
+        with pytest.raises(SandboxUnavailable, match="could reach out through it"):
+            box._network("docker")
+        assert box.network_id == ""  # never recorded, so no proxy or run can join it
+
+
+def test_containers_docker_cant_describe_are_refused_unless_they_have_gone(tmp_path, monkeypatch):
+    import subprocess
+
+    from aura.developer.container import SandboxUnavailable
+
+    for stderr, refused in (("error during connect: EOF", True), ("Error: No such object: c1", False)):
+        fake = FakeDocker(network=f"{NET_ID} true 172.30.99.0/24", attached=[AURA_PROXY, AURA_PROXY])
+
+        def flaky(args, fake=fake, stderr=stderr, **kw):
+            done = fake(args, **kw)
+            if args[1] == "inspect" and args[2] == "--format":  # only the first container described
+                return subprocess.CompletedProcess(args, 1, done.stdout.split("\n")[0] + "\n", stderr)
+            return done
+
+        box = _network_box(tmp_path, monkeypatch, flaky)
+        if refused:
+            with pytest.raises(SandboxUnavailable, match="couldn't check the containers"):
+                box._network("docker")
+        else:
+            box._network("docker")
+            assert box.network_id == NET_ID
+
+
+def test_the_observer_still_names_the_developer_network(tmp_path):
+    from aura.developer.container import named_network
+
+    assert named_network({"network": NET_ID, "memory": "4g"}) == {"network": "aura-dev", "network_id": NET_ID[:12],
+                                                                    "memory": "4g"}
+    assert named_network({"network": "none"}) == {"network": "none"}
+
+
+def test_a_stopped_container_bridging_the_developer_network_is_refused(tmp_path, monkeypatch):
+    """Code review, 2026-12-14: the network lists only running containers; a stopped gateway would
+    open the moment Docker restarts it."""
+    from aura.developer.container import SandboxUnavailable
+
+    stopped = {"name": "/gw", "image": "alpine", "cmd": '["sh"]', "mounts": "", "networks": 2}
+    fake = FakeDocker(network=f"{NET_ID} true 172.30.99.0/24", stopped=[stopped])
+    box = _network_box(tmp_path, monkeypatch, fake)
+    with pytest.raises(SandboxUnavailable, match="'gw' on the Developer network is also on another network"):
+        box._network("docker")
+    listing = next(c for c in fake.calls if c[1] == "ps")
+    # A container never started holds the network by name only, so Docker finds it by name, not ID
+    # (live check, 2026-12-14); the two filters are ORed.
+    assert listing[2:] == ["-a", "-q", "--no-trunc", "--filter", f"network={NET_ID}", "--filter", "network=aura-dev"]
+
+
+def test_an_agreed_check_runs_whatever_the_developer_network_refuses(tmp_path, monkeypatch):
+    """Code review, 2026-12-14: a check runs with no network at all, so the Developer network's
+    refusals (an old engine, a gateway) never stop Verify's evidence."""
+    import subprocess
+
+    from aura.audit import AuditLog
+    from aura.developer import container as dc
+    from aura.developer.container import CheckOutcome, DevContainer, SandboxUnavailable
+    from aura.tools.sandbox import Sandbox
+
+    def refused(self, docker):
+        raise SandboxUnavailable("Docker Engine 25.0.4 lets DNS out of an internal network (CVE-2024-29018).")
+
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    box = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), Secrets(), audit)
+    monkeypatch.setattr(DevContainer, "_network", refused)
+    monkeypatch.setattr(box, "ensure_image", lambda status: "docker")
+    monkeypatch.setattr(dc, "execute_check", lambda argv, *a, **k: CheckOutcome("passed", 0, "ok"))
+    monkeypatch.setattr(dc.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    outcome = box.run_check(tmp_path, "true", 10, threading.Event())
+    assert outcome.status == "passed"
+    with pytest.raises(SandboxUnavailable, match="CVE-2024-29018"):  # a Developer run is still refused
+        box.ensure(lambda status: None)
+
+
+def test_another_checkouts_allowlist_is_accepted_and_a_different_one_is_never_to_be_removed(tmp_path, monkeypatch):
+    """Code review, 2026-12-14: another Aura process, from another checkout, runs allowlists of its own.
+    Its egress.py is judged by its contents, not its path; and a refusal never tells the user to remove
+    a container with an allowlist's name, which may be that process's live run."""
+    from aura.developer.container import SandboxUnavailable
+
+    other = tmp_path / "other-checkout" / "egress.py"
+    other.parent.mkdir()
+    other.write_bytes(EGRESS.read_bytes())
+    theirs = {**AURA_PROXY, "name": "/aura-dev-egress-0", "mounts": mount(str(other), "/egress.py")}
+    box = _network_box(tmp_path, monkeypatch, FakeDocker(network=f"{NET_ID} true 172.30.99.0/24", attached=[theirs]))
+    box._network("docker")
+    assert box.network_id == NET_ID
+
+    other.write_bytes(EGRESS.read_bytes() + b"\n# another version\n")
+    box = _network_box(tmp_path, monkeypatch, FakeDocker(network=f"{NET_ID} true 172.30.99.0/24", attached=[theirs]))
+    with pytest.raises(SandboxUnavailable, match="wait for it to finish") as refused:
+        box._network("docker")
+    assert "docker rm" not in str(refused.value)
+
+
+@pytest.mark.parametrize("opener", [
+    {"name": "/portainer", "image": "x", "cmd": "null", "mounts": mount("/var/run/docker.sock", "/var/run/docker.sock"),
+     "networks": 1},
+    {"name": "/root-box", "image": "x", "cmd": "null", "mounts": "", "networks": 1, "privileged": "true"},
+])
+def test_a_container_that_opens_the_host_is_refused_on_one_network_alone(tmp_path, monkeypatch, opener):
+    """Code review, 2026-12-14: through Docker's socket (or as root on the host), a run could ask for a
+    container on another network."""
+    from aura.developer.container import SandboxUnavailable
+
+    box = _network_box(tmp_path, monkeypatch, FakeDocker(network=f"{NET_ID} true 172.30.99.0/24", attached=[opener]))
+    with pytest.raises(SandboxUnavailable, match="privileged or holds Docker's socket"):
+        box._network("docker")
+
+
+def test_a_path_with_any_separator_python_splits_lines_on_still_reads_as_one_container():
+    """SHAPE's separators are line breaks to str.splitlines; the reader splits on "\\n" alone."""
+    from aura.developer.container import read_attached
+
+    line = FIELD.join(["/aura-dev-1", "aura-dev:x", '["claude"]', "null", "false", "1",
+                       mount("/Users/me/a|b c", "/work", writable=True)])
+    found = read_attached(line)
+    assert found is not None and found.mounts == (("/Users/me/a|b c", "/work", "true"),)
+    assert len(line.splitlines()) > 1  # which is why the reader never uses splitlines
