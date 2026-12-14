@@ -73,7 +73,7 @@ from aura.config import Settings
 from aura.persona import TRINITY_PERSONA
 from aura.trinity_agent import TrinityAgent, TrinityError
 from aura.ship_records import prepush_report
-from aura.vault_git import RepoError, VaultRepo, github_name
+from aura.vault_git import LOCAL_ONLY, VaultRepo
 
 from aura.model_routing import (
     LOCAL_HOSTS, LOCAL_PROVIDERS, ROLES, ModelChoice, ModelRouting, Provider, SleepMode, infer_role,
@@ -3115,19 +3115,9 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         except HolAgentError as e:
             return _error(409, str(e))
 
-    # ── Aura_Vault/Aura's history and the user's own GitHub repository (the user acting directly) ──
+    # ── Local project history and compatibility responses for older clients ──
     def history_repo() -> VaultRepo:
         return VaultRepo(aura.settings.project_sandbox_dir, aura.toolbox.audit)
-
-    def source_repositories() -> set[str]:
-        """The repositories Aura itself is developed in: never a push target for the Vault's history."""
-        try:
-            out = subprocess.run(["git", "-C", str(aura.settings.project_dir), "remote", "-v"],
-                                 capture_output=True, text=True, timeout=10, check=False).stdout
-        except (OSError, subprocess.SubprocessError):
-            out = ""
-        return {name for line in out.splitlines() if len(line.split()) >= 2
-                and (name := github_name(line.split()[1])) is not None}
 
     @app.get("/v1/hol/history")
     def hol_history() -> dict:
@@ -3135,41 +3125,23 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     @app.post("/v1/hol/history/remote")
     def hol_history_remote(body: HolRemoteIn) -> Response:
-        try:
-            return JSONResponse(history_repo().set_remote(body.url, source_repositories()))
-        except RepoError as e:
-            return _error(409, str(e))
+        return _error(409, LOCAL_ONLY)
 
     @app.get("/v1/hol/history/check")
     def hol_history_check() -> dict:
-        """Dozer's pre-push checks (W8b): what the app shows before the user presses Push."""
+        """Local review records for older clients."""
         return prepush_report(history_repo(), hol_agent.ships)
 
     @app.post("/v1/hol/history/push")
     def hol_history_push(body: HolPushIn | None = None) -> Response:
-        # The app's confirmation names the repository and what is sent before this runs (R2).
-        # W8b: Dozer's checks run here, on the server, every time; a commit that isn't reviewed is
-        # pushed only when the user confirmed exactly the listed commits. Only the checked head is sent.
-        repo = history_repo()
-        report = prepush_report(repo, hol_agent.ships)
-        confirmed = sorted(set(body.confirm)) if body is not None else []
-        ok = report["clear"] or confirmed == sorted(report["needs_confirmation"])
+        # Older clients can still submit a previously confirmed list. Never send it.
+        report = prepush_report(history_repo(), hol_agent.ships)
         fields = {"commits": len(report["commits"]), "listed": [c[:12] for c in report["needs_confirmation"]],
-                  "confirmed": bool(confirmed), "allowed": ok}
+                  "confirmed": bool(body and body.confirm), "allowed": False}
         aura.toolbox.audit.record("hol_prepush_checked", **fields)
-        hol_agent.log.record(HISTORY_LOG, "", "dozer_prepush", **fields)  # "": this month's folder
-        if not ok:
-            n = len(report["needs_confirmation"])
-            return JSONResponse({"error": f"{names().agent('dozer')}'s checks list {n} commit{'s' if n != 1 else ''} "
-                                          "to confirm "
-                                          "before pushing. Confirm the list, then push.",
-                                 "push_check": report}, status_code=409)
-        if report["head"] is None:  # nothing unpushed: never push an unchecked main
-            return JSONResponse(repo.status())
-        try:
-            return JSONResponse(repo.push(report["head"]))
-        except RepoError as e:
-            return _error(409, str(e))
+        hol_agent.log.record(HISTORY_LOG, "", "dozer_prepush", **fields)
+        return JSONResponse({"error": f"{names().agent('dozer')}'s checks are local. {LOCAL_ONLY}",
+                             "push_check": report}, status_code=409)
 
     @app.post("/v1/hol/kept/{session_id}/decide")
     def decide_kept_hol(session_id: str, body: HolDecisionIn) -> Response:

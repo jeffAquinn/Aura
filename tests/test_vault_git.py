@@ -100,83 +100,7 @@ def test_savepoints_leave_history_out_and_restores_keep_it(settings):
     shutil.rmtree(project / ".git")
 
 
-# ── J3: the user's own GitHub repository ───────────────────────────────────────────────────────
-
-def test_only_the_users_own_github_repository_can_be_connected(tmp_path):
-    from aura.vault_git import RepoError
-
-    (tmp_path / "a.txt").write_text("a")
-    repo = VaultRepo(tmp_path, AuditLog(tmp_path.parent / "audit.jsonl"))
-    repo.ensure()
-    forbidden = {"jeffaquinn/aura"}
-
-    for url in ("https://gitlab.com/me/vault", "file:///tmp/x", "https://github.com/me/vault/../aura"):
-        with pytest.raises(RepoError, match="GitHub repository's URL"):
-            repo.set_remote(url, forbidden)
-    for url in ("https://github.com/jeffAquinn/Aura.git", "git@github.com:jeffaquinn/aura"):
-        with pytest.raises(RepoError, match="Aura itself is developed in"):
-            repo.set_remote(url, forbidden)
-
-    status = repo.set_remote("https://github.com/me/aura-vault.git", forbidden)
-    assert status["remote"] == "https://github.com/me/aura-vault.git" and status["unpushed"] == 1
-
-
-def test_synthesis_freeze_checks_effective_push_targets(tmp_path, monkeypatch):
-    from aura.vault_git import RepoError
-
-    repo = VaultRepo(tmp_path, AuditLog(tmp_path / "audit.jsonl"))
-    assert repo.ensure()
-    with pytest.raises(RepoError, match="frozen"):
-        repo.set_remote("https://github.com/JeffAquinn/Aura-Synthesis.git", set())
-    repo.set_remote("https://github.com/another/aura-synthesis.git", set())
-    git(tmp_path, "remote", "set-url", "--add", "--push", "origin", "git@github.com:another/example.git")
-    git(tmp_path, "remote", "set-url", "--add", "--push", "origin", "ssh://git@github.com/jeffAquinn/aura-synthesis.git")
-    run = VaultRepo._run
-
-    def local_only(self, *args, **kwargs):
-        assert "push" not in args
-        return run(self, *args, **kwargs)
-
-    monkeypatch.setattr(VaultRepo, "_run", local_only)
-    for head in (None, git(tmp_path, "rev-parse", "HEAD")):
-        with pytest.raises(RepoError, match="frozen"):
-            VaultRepo(tmp_path, repo.audit).push(head)
-
-
-def test_push_sends_main_to_the_users_repository_without_force(tmp_path):
-    from aura.vault_git import RepoError
-
-    (tmp_path / "work").mkdir()
-    (tmp_path / "work" / "a.txt").write_text("a")
-    remote = tmp_path / "remote.git"
-    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
-    repo = VaultRepo(tmp_path / "work", AuditLog(tmp_path / "audit.jsonl"))
-    repo.ensure()
-    with pytest.raises(RepoError, match="Connect your GitHub repository first"):
-        repo.push()
-    # A local bare repository stands in for GitHub (set directly: set_remote accepts only GitHub).
-    git(tmp_path / "work", "remote", "add", "origin", str(remote))
-
-    status = repo.push()
-    assert status["unpushed"] == 0
-    assert git(remote, "log", "--format=%s") == "Baseline: Aura_Vault/Aura before Neo Protocol history"
-
-    # A diverged remote is refused, never overwritten.
-    other = tmp_path / "other"
-    subprocess.run(["git", "clone", "-q", str(remote), str(other)], check=True)
-    (other / "b.txt").write_text("b")
-    subprocess.run(["git", "-C", str(other), "-c", "user.name=x", "-c", "user.email=x@x", "add", "b.txt"], check=True)
-    subprocess.run(["git", "-C", str(other), "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "theirs"],
-                   check=True)
-    subprocess.run(["git", "-C", str(other), "push", "-q", "origin", "main"], check=True)
-    (tmp_path / "work" / "a.txt").write_text("changed")
-    repo.commit("neo: change a", ["a.txt"])
-    with pytest.raises(RepoError, match="never force-pushes"):
-        repo.push()
-    assert git(remote, "log", "-1", "--format=%s") == "theirs"
-
-
-def test_the_server_refuses_auras_own_repository_as_the_push_target(settings):
+def test_server_never_connects_vault_history(settings):
     from conftest import make_aura
     from fastapi.testclient import TestClient
 
@@ -190,27 +114,54 @@ def test_the_server_refuses_auras_own_repository_as_the_push_target(settings):
     client = TestClient(create_app(aura, token, None), base_url="http://127.0.0.1")
     assert client.get("/v1/hol/history", headers=auth).json()["initialized"] is False
 
-    # The checkout this test runs in is Aura's own repository: its GitHub remote is never a target.
-    own = git(settings.project_dir, "remote", "get-url", "origin")
-    refused = client.post("/v1/hol/history/remote", json={"url": own}, headers=auth)
-    assert refused.status_code == 409 and "developed in" in refused.json()["error"]
-
-    connected = client.post("/v1/hol/history/remote", json={"url": "https://github.com/someone/aura-vault"},
-                            headers=auth)
-    assert connected.status_code == 200, connected.text
-    assert connected.json()["remote"] == "https://github.com/someone/aura-vault"
-    shutil.rmtree(settings.project_sandbox_dir / ".git")
+    for url in ("https://github.com/jeffAquinn/aura-synthesis", "https://github.com/someone/aura-vault"):
+        refused = client.post("/v1/hol/history/remote", json={"url": url}, headers=auth)
+        assert refused.status_code == 409 and "stays on this Mac" in refused.json()["error"]
+    assert not (settings.project_sandbox_dir / ".git").exists()
 
 
-def test_connecting_the_same_repository_again_keeps_what_was_pushed(tmp_path):
-    """W8b (code review): forgetting origin/main is for a new repository, not the same URL again,
-    which would list the whole history for confirmation once more."""
-    (tmp_path / "a.txt").write_text("a")
-    repo = VaultRepo(tmp_path, AuditLog(tmp_path.parent / "audit.jsonl"))
-    repo.ensure()
-    url = "https://github.com/me/aura-vault.git"
-    repo.set_remote(url, set())
-    subprocess.run(["git", "-C", str(tmp_path), "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+def test_history_never_initializes_or_adopts_the_vault_root(tmp_path):
+    vault = tmp_path / "Aura_Vault"
+    vault.mkdir()
+    repo = VaultRepo(vault, AuditLog(tmp_path / "audit.jsonl"))
+    assert not repo.ensure()
+    assert not (vault / ".git").exists()
+    git(vault, "init", "-q", "-b", "main")
+    assert not repo.ensure()
+    assert not repo.status()["initialized"]
 
-    assert repo.set_remote(url, set())["unpushed"] == 0
-    assert repo.set_remote("https://github.com/me/other.git", set())["unpushed"] == 1
+
+def test_history_ignores_inherited_vault_git_environment(tmp_path, monkeypatch):
+    vault = tmp_path / "Aura_Vault"
+    project = vault / "Aura"
+    project.mkdir(parents=True)
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    (vault / "private.md").write_text("private")
+    git(vault, "init", "-q", "-b", "main")
+    git(vault, "add", "private.md")
+    git(vault, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "private")
+    repo = VaultRepo(project, audit)
+    assert repo.ensure()
+    with monkeypatch.context() as env:
+        env.setenv("GIT_DIR", str(vault / ".git"))
+        env.setenv("GIT_WORK_TREE", str(vault))
+        assert repo.status()["commits"][0]["subject"] != "private"
+        assert repo.commit("local") is None
+    assert "private.md" not in git(project, "rev-list", "--objects", "--all")
+
+
+def test_history_refuses_redirected_worktree_and_shared_metadata(tmp_path):
+    vault = tmp_path / "Aura_Vault"
+    project = vault / "Aura"
+    project.mkdir(parents=True)
+    repo = VaultRepo(project, AuditLog(tmp_path / "audit.jsonl"))
+    assert repo.ensure()
+    git(project, "config", "core.worktree", str(vault))
+    assert not repo.ensure()
+    assert not repo.status()["initialized"]
+    git(project, "config", "--unset", "core.worktree")
+    git(vault, "init", "-q", "-b", "main")
+    (project / ".git").rename(project / "original")
+    (project / ".git").symlink_to(vault / ".git")
+    assert not repo.ensure()
+    assert not repo.status()["initialized"]

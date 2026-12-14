@@ -136,7 +136,7 @@ struct GitHubMenu: View {
                         .font(.callout).foregroundStyle(.secondary).lineLimit(3).truncationMode(.middle)
                 }
                 if showsPublic {
-                    Label(GitHubRepository.freezeNotice, systemImage: "lock.fill")
+                    Label(GitHubRepository.scopeNotice, systemImage: "folder")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -209,17 +209,19 @@ struct GitHubMenu: View {
                         perform("Checking GitHub…") { git in
                             useBranch = false
                             branchName = ""
-                            review = try await git.review(repo, action: action)
+                            let preview = try await git.review(repo, action: action)
+                            useBranch = repo.isPublicSynthesis && action == .push && repo.branch == "main" && !preview.newBranch
+                            review = preview
                         }
                     } label: {
                         Label(action.rawValue + "…", systemImage: action == .pull ? "arrow.down" : "arrow.up")
                             .frame(maxWidth: .infinity)
                     }
-                    .disabled(action == .pull ? repo.dirty : repo.isPublicSynthesis)
+                    .disabled(action == .pull && repo.dirty)
                 }
             }.controlSize(.large)
             Text(repo.dirty ? "Local edits stay private. Commit or stash them before pulling."
-                 : (repo.isPublicSynthesis ? "Pull fast-forwards only." : "Pull fast-forwards only. Push sends existing commits."))
+                 : (repo.isPublicSynthesis ? "Push committed changes to a branch and open a pull request for main." : "Pull fast-forwards only. Push sends existing commits."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -260,8 +262,7 @@ struct GitHubMenu: View {
                     message = "\(verb) complete · \(preview.target.prefix(8))"
                 }
             }.buttonStyle(.borderedProminent)
-            .disabled(preview.action == .push && preview.checkout.isPublicSynthesis
-                      || (useBranch && (!GitHubRepository.validNewBranch(branchName) || branchName == preview.checkout.branch)))
+            .disabled(useBranch && (!GitHubRepository.validNewBranch(branchName) || branchName == preview.checkout.branch))
         }
     }
 

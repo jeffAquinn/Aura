@@ -90,7 +90,7 @@ struct GitHubRepositoryTests {
         #expect(try f.git("-C", "remote.git", "rev-parse", "main") == push.target)
     }
 
-    @Test func synthesisFreezeSurvivesNewServicesAndStaleReviews() async throws {
+    @Test func synthesisRejectsOtherCheckoutsAndStaleReviews() async throws {
         let f = try Fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
         let original = try await f.clone()
@@ -99,14 +99,7 @@ struct GitHubRepositoryTests {
         for remote in [GitHubRepository.synthesisRemote, "git@github.com:JEFFAQUINN/AURA-SYNTHESIS.git",
                        "ssh://git@github.com/jeffAquinn/aura-synthesis.GIT/"] {
             try f.git("-C", f.local.path, "remote", "set-url", "origin", remote)
-            let repo = try await f.service.inspect(f.local)
-            #expect(repo.isPublicSynthesis)
-            do {
-                _ = try await f.service.review(repo, action: .push)
-                Issue.record("Frozen repository offered a push")
-            } catch {
-                #expect(error.localizedDescription == GitHubRepository.freezeNotice)
-            }
+            await #expect(throws: GitHubRepository.Failure.self) { try await f.service.inspect(f.local) }
             await #expect(throws: GitHubRepository.Failure.self) {
                 try await f.service.apply(review, newBranch: "blocked")
             }
@@ -181,6 +174,61 @@ struct GitHubRepositoryTests {
         try f.git("-C", folder.path, "remote", "set-url", "origin", f.origin)
         await #expect(throws: GitHubRepository.Failure.self) { try await git.connectSynthesis() }
         #expect(try f.git("-C", folder.path, "remote", "get-url", "origin") == f.origin)
+    }
+
+    @Test func synthesisPullStaysInsideItsOwnCheckout() async throws {
+        let f = try Fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try FileManager.default.createDirectory(at: f.vault, withIntermediateDirectories: true)
+        let sibling = f.vault.appending(path: "LICENSE")
+        try "private".write(to: sibling, atomically: true, encoding: .utf8)
+        let git = f.service
+        let folder = GitHubRepository.synthesisFolder(in: f.vault)
+        let repo = try await git.clone("git@github.com:jeffAquinn/aura-synthesis.git", into: folder)
+        try "public".write(to: f.root.appending(path: "LICENSE"), atomically: true, encoding: .utf8)
+        try f.git("add", "LICENSE")
+        try f.git("commit", "-m", "incoming")
+        try f.git("push", "remote.git", "main")
+        let review = try await git.review(repo, action: .pull)
+        try f.git("-C", folder.path, "config", "core.worktree", f.vault.path)
+        await #expect(throws: GitHubRepository.Failure.self) { try await git.apply(review) }
+        try f.git("-C", folder.path, "config", "--unset", "core.worktree")
+        try await git.apply(review)
+        #expect(try String(contentsOf: sibling, encoding: .utf8) == "private")
+        #expect(try String(contentsOf: folder.appending(path: "LICENSE"), encoding: .utf8) == "public")
+    }
+
+    @Test func synthesisChecksEveryCommitInBothDirections() async throws {
+        let f = try Fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try FileManager.default.createDirectory(at: f.vault, withIntermediateDirectories: true)
+        let git = f.service
+        let folder = GitHubRepository.synthesisFolder(in: f.vault)
+        let remote = "git@github.com:jeffAquinn/aura-synthesis.git"
+        let original = try await git.clone(remote, into: folder)
+        try f.git("-C", folder.path, "config", "user.name", "Fixture")
+        try f.git("-C", folder.path, "config", "user.email", "test@example.invalid")
+        try FileManager.default.createDirectory(at: folder.appending(path: "recipes"), withIntermediateDirectories: true)
+        try "sample".write(to: folder.appending(path: "recipes/example.md"), atomically: true, encoding: .utf8)
+        try f.git("-C", folder.path, "add", "recipes")
+        try f.git("-C", folder.path, "commit", "-m", "recipe")
+        let push = try await git.review(git.inspect(folder), action: .push)
+        try await git.apply(push, newBranch: "sample")
+        #expect(try f.git("-C", "remote.git", "rev-parse", "sample") == push.target)
+        try FileManager.default.createSymbolicLink(at: folder.appending(path: "recipes/link"), withDestinationURL: f.vault)
+        try f.git("-C", folder.path, "add", "recipes/link")
+        try f.git("-C", folder.path, "commit", "-m", "link")
+        try f.git("-C", folder.path, "rm", "recipes/link")
+        try f.git("-C", folder.path, "commit", "-m", "remove link")
+        await #expect(throws: GitHubRepository.Failure.self) { try await git.review(git.inspect(folder), action: .push) }
+        try "private".write(to: f.root.appending(path: "private.md"), atomically: true, encoding: .utf8)
+        try f.git("add", "private.md")
+        try f.git("commit", "-m", "out of scope")
+        try f.git("push", "remote.git", "main")
+        try f.git("-C", folder.path, "switch", "-c", "clean", original.head)
+        try f.git("-C", folder.path, "branch", "-M", "main")
+        await #expect(throws: GitHubRepository.Failure.self) { try await git.review(git.inspect(folder), action: .pull) }
+        #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "private.md").path))
     }
 
     @Test func defaultDoesNotFollowLinksOrOverwriteFiles() async throws {

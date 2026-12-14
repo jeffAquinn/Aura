@@ -3,7 +3,7 @@ import Foundation
 /// Direct user actions on a trusted checkout. No chat tools or Vault history commands.
 public actor GitHubRepository {
     public static let synthesisName = "jeffAquinn/aura-synthesis"
-    public static let freezeNotice = "Publishing to jeffAquinn/aura-synthesis is frozen in Aura."
+    public static let scopeNotice = "Public sync includes LICENSE and regular files under recipes/ only. Vault history stays local."
     public static let synthesisRemote = "https://github.com/\(synthesisName).git"
 
     public static func synthesisFolder(in vault: URL) -> URL {
@@ -87,7 +87,7 @@ public actor GitHubRepository {
         let protected = vault.path.lowercased() + "/"
         guard !path.hasPrefix(protected), !protected.hasPrefix(path),
               !path.contains("/aura_vault/") else {
-            throw Failure("Choose a folder outside the Vault. Manage Vault history in the HOL Terminal.")
+            throw Failure("Use the standalone aura-synthesis folder or choose a repository outside the Vault.")
         }
         return url
     }
@@ -101,12 +101,22 @@ public actor GitHubRepository {
             }
             folder = synthesis
         } else {
+            guard Self.name(for: remote)?.lowercased() != Self.synthesisName.lowercased() else {
+                throw Failure("Connect aura-synthesis in its dedicated Vault folder.")
+            }
             folder = try allowed(destination)
         }
         guard !FileManager.default.fileExists(atPath: folder.path) else {
             throw Failure("That folder already exists. Connect it or choose another location.")
         }
-        try git(folder.deletingLastPathComponent(), ["clone", "--no-recurse-submodules", "--", remote, folder.path])
+        let scoped = folder.path == synthesis.path
+        let flags = scoped ? ["--no-checkout", "--single-branch", "--no-tags"] : []
+        try git(folder.deletingLastPathComponent(), ["clone", "--no-recurse-submodules"] + flags + ["--", remote, folder.path])
+        if scoped {
+            let repo = try inspect(folder)
+            try validateHistory(repo, target: repo.head)
+            try git(folder, ["checkout", "--no-recurse-submodules", repo.branch])
+        }
         return try inspect(folder)
     }
 
@@ -137,8 +147,8 @@ public actor GitHubRepository {
               try git(root, ["remote", "get-url", "--push", "--all", "origin"]) == remote else {
             throw Failure("Use one GitHub origin with matching fetch and push URLs and no embedded credentials.")
         }
-        if inVault && name.lowercased() != Self.synthesisName.lowercased() {
-            throw Failure("The Vault checkout points to a different repository. Expected \(Self.synthesisName).")
+        if inVault != (name.lowercased() == Self.synthesisName.lowercased()) {
+            throw Failure("Only the dedicated Vault checkout can connect to \(Self.synthesisName).")
         }
         let branch = try git(root, ["branch", "--show-current"])
         guard !branch.isEmpty else { throw Failure("Check out a local branch first. HEAD is detached.") }
@@ -149,7 +159,6 @@ public actor GitHubRepository {
 
     private func validate(_ repo: Checkout, _ action: Action) throws {
         // Both preview and application pass here, including reviews created before a restart.
-        if action == .push && repo.isPublicSynthesis { throw Failure(Self.freezeNotice) }
         guard try inspect(repo.folder) == repo else {
             throw Failure("The checkout changed. Refresh and review the branch again.")
         }
@@ -160,6 +169,31 @@ public actor GitHubRepository {
         for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer"] {
             if FileManager.default.fileExists(atPath: URL(fileURLWithPath: directory).appending(path: marker).path) {
                 throw Failure("Finish the Git operation in progress first.")
+            }
+        }
+    }
+
+    // A deleted file can still travel in an ancestor. Validate every reachable tree,
+    // including merge parents, before publication or checkout.
+    private func validateHistory(_ repo: Checkout, target: String) throws {
+        guard repo.isPublicSynthesis else { return }
+        let root = repo.folder
+        guard try git(root, ["rev-parse", "--is-shallow-repository"]) == "false",
+              !FileManager.default.fileExists(atPath: root.appending(path: ".git/info/grafts").path) else {
+            throw Failure("A complete, unmodified Synthesis history is required.")
+        }
+        let trees = try git(root, ["log", "--format=%T", target, "--"]).split(separator: "\n")
+        guard !trees.isEmpty else { throw Failure("Cannot verify Synthesis history.") }
+        for tree in Set(trees) {
+            let files = try git(root, ["ls-tree", "-rz", "--full-tree", String(tree)])
+            for entry in files.split(separator: "\0") {
+                let parts = entry.split(separator: "\t", maxSplits: 1)
+                guard parts.count == 2,
+                      parts[0].hasPrefix("100644 blob ") || parts[0].hasPrefix("100755 blob "),
+                      parts[1] == "LICENSE" || parts[1].hasPrefix("recipes/"),
+                      !parts[1].split(separator: "/").contains(where: { $0.hasPrefix(".") }) else {
+                    throw Failure("Blocked a file outside the public scope, a hidden path or a link. " + Self.scopeNotice)
+                }
             }
         }
     }
@@ -178,6 +212,7 @@ public actor GitHubRepository {
             remoteHead = try git(root, ["rev-parse", "--verify", tracking])
         }
         let target = action == .push ? repo.head : (remoteHead ?? repo.head)
+        try validateHistory(repo, target: target)
         if let remoteHead {
             let base = action == .push ? remoteHead : repo.head
             if target == base { throw Failure("Already up to date.") }
@@ -206,6 +241,7 @@ public actor GitHubRepository {
     public func apply(_ review: Review, newBranch: String? = nil) throws {
         let repo = review.checkout
         try validate(repo, review.action)
+        try validateHistory(repo, target: review.target)
         switch review.action {
         case .push:
             if let newBranch {
@@ -234,8 +270,10 @@ public actor GitHubRepository {
     private func git(_ root: URL, _ args: [String]) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = ["-C", root.path, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false"] + args
+        process.arguments = ["-C", root.path, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
+                             "-c", "core.hooksPath=/dev/null", "-c", "push.autoSetupRemote=false"] + args
         var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
+        env["GIT_NO_REPLACE_OBJECTS"] = "1"
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GIT_SSH_COMMAND"] = sshCommand
         env["LC_ALL"] = "C"

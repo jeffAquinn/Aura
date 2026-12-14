@@ -35,8 +35,6 @@ public struct HOLTerminalView: View {
     @State private var restoreSavepoint: HOLSavepoint?
     @State private var showNeoLaunchPrompt = false
     @State private var keptAllowed: [String: Bool] = [:]  // "<session>|<change>" -> allow; default Deny
-    @State private var githubURL = ""
-    @State private var confirmPush = false
     @State private var shipReason = ""  // W8b: the user's reason to ship unreviewed files
     @State private var hasPresentedNeoLaunchPrompt = false
     @State private var terminalPosition = ScrollPosition(edge: .bottom)
@@ -176,7 +174,7 @@ public struct HOLTerminalView: View {
             sessionCard
             Section {
                 DisclosureGroup("Save points and recovery", isExpanded: $toolsOpen) { recoveryTools }
-                    .help("Save the Vault's Aura copy before changes, restore it, review changes kept from ended sessions, and push Create's history to GitHub.")
+                    .help("Save the Vault's Aura copy before changes, restore it, review changes kept from ended sessions, and view local history.")
                 if choices.choice(.crew).status == .chosen || store.terminal?.running == true {
                     DisclosureGroup("Create team", isExpanded: $crewOpen) { neoAgentRoster }
                         .help("Create, Trinity, Aura and the crew, and what each is doing now.")
@@ -197,8 +195,6 @@ public struct HOLTerminalView: View {
         .buttonStyle(MatrixTerminalButtonStyle())
     }
 
-    /// Aura_Vault/Aura's Neo Protocol history and the user's own GitHub repository. Pushing sends
-    /// data off this Mac, so it always asks first, naming the repository and what goes (R2).
     @ViewBuilder private var historySection: some View {
         if let history = store.history, history.initialized {
             VStack(alignment: .leading, spacing: 6) {
@@ -208,57 +204,10 @@ public struct HOLTerminalView: View {
                 ForEach(history.commits.prefix(3)) { commit in
                     Text("\(commit.sha) \(commit.subject)").font(.caption2.monospaced()).lineLimit(1)
                 }
-                if let remote = history.remote {
-                    Text("Your GitHub repository: \(remote)").font(.caption2).textSelection(.enabled)
-                    Button(history.unpushed == 0 ? "Up to date on GitHub" : "Push \(history.unpushed) to GitHub…") {
-                        Task { confirmPush = await store.checkBeforePush() }  // Dozer's checks first (W8b)
-                    }
-                    .disabled(store.busy || history.unpushed == 0)
-                    .confirmationDialog("Push to GitHub?", isPresented: $confirmPush, titleVisibility: .visible) {
-                        let listed = store.pushCheck?.listed ?? []
-                        Button(listed.isEmpty ? "Push" : "Confirm \(listed.count) and push") { Task { await store.pushHistory() } }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text(Self.pushMessage(history: history, remote: remote, check: store.pushCheck))
-                    }
-                    if let check = store.pushCheck, !check.listed.isEmpty, !confirmPush {
-                        // A push refused because the list changed: show the new list to confirm.
-                        Text("Dozer's checks: \(check.listed.count) commit\(check.listed.count == 1 ? "" : "s") to confirm before pushing.")
-                            .font(.caption2).foregroundStyle(.orange)
-                        ForEach(check.listed) { commit in
-                            Text("\(commit.short) \(commit.subject): \(commit.why)").font(.caption2.monospaced()).lineLimit(2)
-                        }
-                    }
-                } else {
-                    Text("Create an empty repository on GitHub for this history (not Aura's own repository), then paste its URL.")
-                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Link("Create a repository on GitHub", destination: URL(string: "https://github.com/new")!)
-                        .font(.caption2)
-                    HStack {
-                        TextField("https://github.com/you/aura-vault", text: $githubURL)
-                        Button("Connect") {
-                            Task { if await store.connectGitHub(githubURL) { githubURL = "" } }
-                        }
-                        .disabled(store.busy || githubURL.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
+                Text("History stays on this Mac. GitHub sync uses the separate aura-synthesis folder.")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
         }
-    }
-
-    /// The push confirmation: where it goes and what, then Dozer's list of commits that need the
-    /// user's OK (W8b): no Ship record, shipped unreviewed, or flagged for Aura's architect review.
-    static func pushMessage(history: HOLHistory, remote: String, check: HOLPushCheck?) -> String {
-        var text = "This sends the files in Aura_Vault/Aura and \(history.unpushed) commit\(history.unpushed == 1 ? "" : "s") "
-            + "of their history to \(remote), using this Mac's GitHub sign-in. Aura never force-pushes."
-        let listed = check?.listed ?? []
-        if listed.isEmpty {
-            text += "\n\nDozer's checks: every commit was reviewed."
-        } else {
-            text += "\n\nDozer's checks list \(listed.count) commit\(listed.count == 1 ? "" : "s") that weren't reviewed. "
-                + "Pushing confirms them:\n" + listed.map { "• \($0.short) \($0.subject): \($0.why)" }.joined(separator: "\n")
-        }
-        return text
     }
 
     /// W8b: Allow was refused because the files aren't the reviewed revision. Nothing was written.

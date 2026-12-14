@@ -16,7 +16,7 @@ Every HOL session follows the loop in [workflow-loop.md](workflow-loop.md): Neo 
 | 4 Implement (per slice) | Neo | — | — | Only files in the slice's scope changed. |
 | 5 Verify (per slice) | Neo | Tank, Dozer | `vault_integrity` | The check passes; the command and its output are recorded. |
 | 6 Review (per slice) | Trinity | Agent Smith, Agent Jones, Agent Brown | `diff_scope_review`, `spec_review`, `security_controls` | Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review. |
-| 7 Ship | User | Dozer | `release_notes` | Allow commits only the reviewed revision, unless the user gives a reason to ship it unreviewed; Push runs Dozer's pre-push checks and waits for the user's press. |
+| 7 Ship | User | Dozer | `release_notes` | Allow commits only the reviewed revision, unless the user gives a reason to ship it unreviewed. Vault history stays local. |
 | 8 Learn | Trinity | Dozer | `handoff`, `retro`, `unslop` | A handoff is written, and a retro if the session struggled. |
 <!-- hol-workflow:end -->
 
@@ -28,11 +28,13 @@ Every HOL session follows the loop in [workflow-loop.md](workflow-loop.md): Neo 
 |---|---|---|---|
 | **Trinity** | ChatView | Plans and reviews. She leads Intake, Plan, Review and Learn: she turns the goal into a plan with a check, writes the handoff the user forwards to Neo, and reviews his results. | Change a file, run the engine, integrate, ship or push. She can't reach Neo except through the user's Forward. |
 | **Neo** | HOL Terminal | Builds. He leads Explore, Check first, Implement and Verify: he is the only role that runs Claude Code or Codex, and every changed file comes from his workspace. Integrating the change with the rest of the project is his work. | Approve his own output beyond what the session's Belief level allows, or Push. |
-| **The user** | HOL Terminal | Ships. Ship is the user's stage: Allow sends the reviewed files to Aura_Vault, and Push sends them to the remote after Dozer's pre-push checks. | |
+| **The user** | HOL Terminal | Uses Allow to save reviewed files in the local Vault. | |
 | **Aura's server** | neither pane | Runs each ticket's agreed check before and after Neo's change, and runs the three read-only reviewers (Agent Smith, Agent Jones, Agent Brown). With the sandbox tool on, a reviewer may use the sandbox only to test a claim he can't settle by reading; its result is never evidence on its own, and a PASS rests on the diff, the spec and Aura's agreed check. Only the agreed check's runs and the reviewers' verdicts count as evidence; a sandbox run never does. | |
 | **Aura** | ChatView | The Oracle for the user's intent. While a session runs she speaks as Trinity, and returns when it ends. | |
 
-So design and planning are Trinity's, in ChatView. Building, integration and deployment happen in the HOL Terminal: Neo builds and integrates, and the change is deployed there by Allow and Push. Nothing ships from ChatView.
+Trinity plans in ChatView. Neo builds and integrates in the HOL Terminal. Allow records the change in local history.
+
+For public Synthesis work, use the GitHub menu with the standalone `Aura_Vault/aura-synthesis` checkout. Aura checks every commit for paths outside `LICENSE` and `recipes/`, hidden paths, symbolic links and submodules. Review the contents and commit messages yourself before publishing. Push a branch and open a pull request for protected `main`. Pull requires a clean checkout and a fast-forward. These checks apply in Aura. Other Git clients have their own settings.
 
 **What The ONE changes, and what it doesn't.** Belief levels change one thing: how much of the Ship decision Neo may make himself. At The ONE he may Allow any reviewed change except a protected file, once a second model's goals review passes, and he may use the Aura app and answer some of its cards. The roles don't move: Trinity still plans and reviews, Neo still builds, and Push stays the user's at every level.
 

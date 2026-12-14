@@ -205,7 +205,7 @@ def _commit(repo, project, text):
     return repo.commit(f"neo: {text}", ["a.txt"])
 
 
-def test_reviewed_commits_push_without_a_confirmation(pushing):
+def test_reviewed_commits_stay_local_even_with_a_legacy_remote(pushing):
     client, repo, project, remote, ships = pushing
     sha = _commit(repo, project, "one")
     ships.add(sha, reviewed=True, snapshot="s", session="h-1", tickets=["T-1"], security_checked=True)
@@ -213,12 +213,12 @@ def test_reviewed_commits_push_without_a_confirmation(pushing):
     report = client.get("/v1/hol/history/check").json()
     assert report["clear"] and [c["status"] for c in report["commits"]] == ["reviewed"]
     pushed = client.post("/v1/hol/history/push", json={})
-    assert pushed.status_code == 200, pushed.text
-    assert git(remote, "rev-parse", "main") == sha
+    assert pushed.status_code == 409 and "stays on this Mac" in pushed.text
+    assert git(remote, "rev-parse", "main") != sha
 
 
 @pytest.mark.parametrize("kind", ["unreviewed", "no_record", "architect", "unchecked"])
-def test_a_commit_that_isnt_reviewed_is_refused_until_the_user_confirms_it(pushing, kind):
+def test_unreviewed_history_stays_local_even_with_confirmation(pushing, kind):
     client, repo, project, remote, ships = pushing
     sha = _commit(repo, project, "one")
     if kind != "no_record":
@@ -233,8 +233,8 @@ def test_a_commit_that_isnt_reviewed_is_refused_until_the_user_confirms_it(pushi
     assert git(remote, "rev-parse", "main") != sha  # nothing was sent
 
     pushed = client.post("/v1/hol/history/push", json={"confirm": [sha]})
-    assert pushed.status_code == 200, pushed.text
-    assert git(remote, "rev-parse", "main") == sha
+    assert pushed.status_code == 409 and "stays on this Mac" in pushed.text
+    assert git(remote, "rev-parse", "main") != sha
 
 
 def test_a_stale_or_partial_confirmation_is_refused(pushing):
@@ -263,17 +263,15 @@ def test_the_check_is_recorded_in_the_audit_log_and_neo_logs(pushing, settings):
     assert list((settings.vault_dir / "Neo_Logs").rglob("vault-history*"))
 
 
-def test_push_sends_only_the_checked_head(pushing):
-    """A commit made after the checks ran isn't sent with that push."""
-    _client, repo, project, remote, ships = pushing
+def test_legacy_remote_is_hidden_and_cannot_receive_a_checked_head(pushing):
+    client, repo, project, remote, _ = pushing
     sha = _commit(repo, project, "one")
-    ships.add(sha, reviewed=True, snapshot="s", session="h-1", tickets=[], security_checked=True)
-    later = _commit(repo, project, "two")  # lands after the checks covered `sha`
-
-    repo.push(sha)
-
-    assert git(remote, "rev-parse", "main") == sha
-    assert [commit for commit, _ in repo.unpushed()] == [later]
+    before = git(remote, "rev-parse", "main")
+    later = _commit(repo, project, "two")
+    assert client.get("/v1/hol/history").json()["remote"] is None
+    assert client.post("/v1/hol/history/push", json={"confirm": [sha, later]}).status_code == 409
+    assert git(remote, "rev-parse", "main") == before
+    assert [commit for commit, _ in repo.unpushed()] == [sha, later]
 
 
 # ── The skills Aura's server runs (W8b §3) ──────────────────────────────────────────────────────
@@ -516,7 +514,7 @@ def test_with_nothing_unpushed_push_sends_nothing(pushing, settings):
 
     response = client.post("/v1/hol/history/push", json={})
 
-    assert response.status_code == 200 and response.json()["unpushed"] == 0
+    assert response.status_code == 409 and "stays on this Mac" in response.text
     assert '"hol_git_pushed"' not in settings.audit_log.read_text()
 
 
