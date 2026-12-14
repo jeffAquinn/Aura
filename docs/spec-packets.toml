@@ -488,8 +488,8 @@ about = "Aura's and Trinity's query: the user's latest message, never a summary 
 [[wisdom-retrieval-wiring.cite]]
 path = "src/aura/brain.py"
 start = "            # Last, after everything stable: it changes with the user's message (code review, 2026-12-13)."
-lines = 4
-about = "Aura's and Trinity's section comes last in the prompt, so the cached prefix before it stays the same."
+lines = 12
+about = "Aura's and Trinity's section comes last in the prompt, so the cached prefix before it stays the same; R2: the conversation is marked as holding private data first, or the passages are left out."
 
 [[wisdom-retrieval-wiring.cite]]
 path = "src/aura/hol_agent.py"
@@ -510,22 +510,39 @@ lines = 3
 about = "One index for the server, gated by the user's correction store and audited."
 
 [wisdom-retrieval-tests]
-title = "Wisdom applied by relevance: the tests"
+title = "Wisdom applied by relevance: the tests, part 1 (index, ranking, the fence gate on every path)"
 spec = "wisdom-retrieval-review.md"
-note = "The tests at the commit this packet names; the condition-1 tests across every prompt path are in the wiring packet's test cites below."
+note = "The tests at the commit this packet names. Part 2 holds the tests for Aura's HOLD and the production routes."
 
 [[wisdom-retrieval-tests.cite]]
 path = "tests/test_wisdom.py"
-about = "Whole file: the fence gate (condition 1) for the notes and the cache, linked notes and folder, re-indexing, embedding and fallback, cooldown, failures, cache limits, and the tuning from the live check."
+start = "\"\"\"Wisdom applied by relevance (the user's spec, 2026-12-13): the index, the ranking and the fence gate."
+lines = 301
+about = "The fence gate (condition 1) for the notes and the cache, linked notes and folder, re-indexing, embedding and fallback, cooldown, failures, cache limits, and the tuning from the live check."
 
 [[wisdom-retrieval-tests.cite]]
 path = "tests/test_moral_code.py"
-start = "def _gated_vault(tmp_path, monkeypatch, fence_state: str):"
-lines = 50
-about = "Condition 1 on every prompt path: no fence or a retired one gives no passage and reads neither the notes nor the cache."
+start = "class _EveryPassage:"
+lines = 70
+about = "Condition 1 on every other prompt path: warm both caches with the fence active (a passage on each path), then zero reads of a note, the cache or the embedder with the fence missing or retired. Reads are counted, not refused."
 
 [[wisdom-retrieval-tests.cite]]
 path = "tests/test_corrections.py"
 start = "def test_the_top_level_wisdom_fence_holds_and_proposals_go_through_the_usual_approval(vault, tmp_path):"
 lines = 40
-about = "Condition 2's first half: the fence holds for every agent, a proposal still needs the usual approval, and a denied one is never written."
+about = "Neo's apply path: the fence holds for every agent, and a denied proposal is never written."
+
+[wisdom-retrieval-tests-2]
+title = "Wisdom applied by relevance: the tests, part 2 (Aura's HOLD and the production routes)"
+spec = "wisdom-retrieval-review.md"
+note = "The tests at the commit this packet names, answering Aura's HOLD of 2026-12-13."
+
+[[wisdom-retrieval-tests-2.cite]]
+path = "tests/test_wisdom.py"
+start = "# Tuning from the live check (wisdom-retrieval-live-check.md, 2026-12-13)."
+lines = 241
+about = "The live-check tuning; the cache holding vectors only; text planted in the cache; retired notes' vectors; the R5 boundary; the embedder on this Mac only, without proxies; the first format removed unread; label-forging names."
+
+[[wisdom-retrieval-tests-2.cite]]
+path = "tests/test_wisdom_routes.py"
+about = "Whole file: R2 on Aura's real turn (a turn that receives Wisdom asks before an uncarded send; fail closed); the Deny-default proposal card; Deny writes nothing; create, edit and delete of a top-level note fail even when approved; zero reads on Aura's production path once the fence is missing or retired."

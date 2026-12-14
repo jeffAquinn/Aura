@@ -112,8 +112,10 @@ def _rendered_prompts(vault: Path, monkeypatch) -> dict[str, str]:
         "workshop": workspace.first_prompt("x", False),
         "workshop-repair": workspace.repair_prompt("x", 1, ["f"]),
         "neo": agent._turn_prompt(neo, "Go."),
-        "aura": system_prompt(date(2026, 12, 13), "local", vault, wisdom_query=WISDOM_QUERY),
-        "trinity": system_prompt(date(2026, 12, 13), "local", vault, trinity=True, wisdom_query=WISDOM_QUERY),
+        # Aura's and Trinity's passages are added only by brain's dynamic prompt, which marks the
+        # conversation private first (R2): test_brain.py and test_wisdom_routes.py cover that path.
+        "aura": system_prompt(date(2026, 12, 13), "local", vault),
+        "trinity": system_prompt(date(2026, 12, 13), "local", vault, trinity=True),
     }
     return prompts
 
@@ -180,6 +182,9 @@ def test_the_isolation_check_catches_a_shared_builder_that_reads_the_note(tmp_pa
 # Wisdom applied by relevance, T3 (the user's spec, 2026-12-13): every prompt path carries the passages
 # retrieved for its task, after the guiding principle; condition 1: none without the fence.
 
+BRAIN_ONLY = ("aura", "trinity")  # their Wisdom comes from brain's dynamic prompt, not system_prompt
+
+
 def _wired_prompts(monkeypatch) -> tuple[dict[str, str], list[str]]:
     """Every prompt path rendered with `wisdom.section` replaced by a marker, and the queries it was asked."""
     import aura.wisdom
@@ -197,15 +202,28 @@ def _wired_prompts(monkeypatch) -> tuple[dict[str, str], list[str]]:
 def test_every_prompt_path_carries_the_retrieved_passages_after_the_guiding_principle(monkeypatch):
     prompts, asked = _wired_prompts(monkeypatch)
     for name, text in prompts.items():
-        assert text.count("WISDOM-REFERENCE-MARKER") == 1, name
-        assert text.index(GUIDING_PRINCIPLE) < text.index("WISDOM-REFERENCE-MARKER"), name
+        assert text.count("WISDOM-REFERENCE-MARKER") == (0 if name in BRAIN_ONLY else 1), name
+        if name not in BRAIN_ONLY:
+            assert text.index(GUIDING_PRINCIPLE) < text.index("WISDOM-REFERENCE-MARKER"), name
     assert "Tidy the notes." in asked  # the Developer's task is the query, not its whole brief
     assert "spec" in asked  # the reviewer's query is the spec
     assert "Go." in asked  # Neo's query is his message
-    assert WISDOM_QUERY in asked  # Aura's query is the user's latest message
 
 
-def _gated_vault(tmp_path, monkeypatch, fence_state: str):
+class _EveryPassage:
+    """An embedder that rates every passage alike, so every prompt path gets one, whatever its query."""
+
+    model = "every-passage"
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, texts):
+        self.calls += 1
+        return [[1.0, 0.0] for _ in texts]
+
+
+def _gated_vault(tmp_path, monkeypatch, fence_state: str, embedder=None):
     """The isolated Vault with a real WisdomIndex installed; fence_state: 'fenced', 'none' or 'retired'."""
     import aura.wisdom
     from aura.corrections import CorrectionStore
@@ -216,32 +234,48 @@ def _gated_vault(tmp_path, monkeypatch, fence_state: str):
         made = store.add("The top-level notes in Wisdom/ are my approved text.", scope="all", fence="Wisdom/*.md")
         if fence_state == "retired":
             store.update(made.id, retired=True)
-    aura.wisdom.install(aura.wisdom.WisdomIndex(vault, tmp_path / "data", store))
+    aura.wisdom.install(aura.wisdom.WisdomIndex(vault, tmp_path / "data", store, embedder=embedder))
     monkeypatch.setattr(aura.wisdom, "_index", aura.wisdom._index)  # restored after the test
     return vault
 
 
-@pytest.mark.parametrize("fence_state", ["none", "retired"])
+@pytest.mark.parametrize("fence_state", ["missing", "retired"])
 def test_without_the_fence_no_prompt_path_reads_the_notes_or_the_cache(tmp_path, monkeypatch, fence_state):
-    """The user's condition 1, on every prompt path."""
+    """The user's condition 1 on every prompt path, as Aura's HOLD asked (2026-12-13): first every path
+    gets a passage with the fence active, which warms the cache file and the in-memory memo; then, with
+    the fence missing or retired, the same paths make zero reads of a note, the cache or the embedder.
+    Reads are counted, not refused, so section()'s failure guard can't hide one."""
+    import aura.wisdom
+    from aura.corrections import CorrectionStore
     from aura.wisdom import HEADING, WisdomIndex
 
-    vault = _gated_vault(tmp_path, monkeypatch, fence_state)
+    embedder = _EveryPassage()
+    vault = _gated_vault(tmp_path, monkeypatch, "fenced", embedder)
+    index = aura.wisdom._index
+    for name, text in _rendered_prompts(vault, monkeypatch).items():
+        assert (HEADING in text) is (name not in BRAIN_ONLY), name  # the positive result on each path
+    assert index.cache.is_file() and index._memo and embedder.calls  # both caches are warm
 
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("read without a fence")
-
-    monkeypatch.setattr(WisdomIndex, "_load_cache", forbidden)
-    monkeypatch.setattr(WisdomIndex, "_read_note", forbidden)
+    if fence_state == "retired":
+        for made in index.corrections.active():
+            index.corrections.update(made.id, retired=True)
+    else:
+        index.corrections = CorrectionStore(tmp_path / "data" / "no-corrections.json")
+    reads: list[str] = []
+    for method in ("_read_note", "_load_cache", "_stamp", "_indexed", "retrieve"):
+        real = getattr(WisdomIndex, method)
+        monkeypatch.setattr(WisdomIndex, method, lambda self, *a, _m=method, _r=real, **k: reads.append(_m) or _r(self, *a, **k))
+    calls_before = embedder.calls
     for name, text in _rendered_prompts(vault, monkeypatch).items():
         assert HEADING not in text, name
+    assert reads == [] and embedder.calls == calls_before
 
 
 def test_with_the_fence_the_matching_passage_reaches_the_prompt(tmp_path, monkeypatch):
     from aura.wisdom import HEADING
 
-    vault = _gated_vault(tmp_path, monkeypatch, "fenced")
-    text = _rendered_prompts(vault, monkeypatch)["aura"]
+    vault = _gated_vault(tmp_path, monkeypatch, "fenced", _EveryPassage())
+    text = _rendered_prompts(vault, monkeypatch)["neo"]
     assert HEADING in text and "[source: Wisdom/The_Singularity_of_Purpose.md" in text
     assert text.index(GUIDING_PRINCIPLE) < text.index(HEADING)
 
@@ -274,8 +308,3 @@ def test_a_developer_in_a_subfolder_puts_a_proposal_in_its_report():
     assert PROPOSALS_IN_REPORT in text and PROPOSALS_NOTE not in text
 
 
-def test_auras_wisdom_section_comes_last_so_the_prompt_prefix_stays_cached(monkeypatch):
-    """Code review: the per-message section is the last part of Aura's prompt, after the date."""
-    prompts, _ = _wired_prompts(monkeypatch)
-    for name in ("aura", "trinity"):
-        assert prompts[name].rstrip().endswith("WISDOM-REFERENCE-MARKER"), name

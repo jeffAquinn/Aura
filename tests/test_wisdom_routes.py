@@ -1,0 +1,120 @@
+"""Aura's HOLD on Wisdom applied by relevance (2026-12-13): the production routes, end to end.
+
+R2: a turn whose prompt receives Wisdom marks the conversation as holding private data, so a call that
+would send data off this Mac without a card of its own asks first. Condition 2 and R1: a proposal goes
+through Aura's real approval card (Deny by default; Deny writes nothing), and an agent's create, edit or
+delete of a top-level Wisdom note fails even after the user approves the card."""
+
+from __future__ import annotations
+
+import pytest
+from conftest import call, make_aura, tool_turn
+from langchain_core.messages import AIMessage
+
+import aura.wisdom
+from aura.brain import ApprovalNeeded
+
+NOTE = """# The Singularity of Purpose
+
+## One will, one act
+Say what you will do, do exactly that, and report what actually happened.
+"""
+FENCE_TEXT = "The top-level notes in Wisdom/ are my approved text. Never create, change or delete them."
+QUESTION = "Did you report what actually happened?"
+PROPOSAL = "Wisdom/Neo/proposals/2026-12-13-reporting.md"
+PROPOSED = "Note: The_Singularity_of_Purpose.md\nProposed text: Report failures first.\nEvidence: HOLD.\nBy: Aura\n"
+
+
+def fenced_aura(settings, *script, fence: bool = True):
+    note = settings.vault_dir / "Wisdom" / "The_Singularity_of_Purpose.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    (settings.vault_dir / "Wisdom" / "Neo" / "proposals").mkdir(parents=True, exist_ok=True)
+    note.write_text(NOTE, encoding="utf-8")
+    aura_, model = make_aura(settings, *script)
+    aura_.scripted = model
+    if fence:
+        aura_.toolbox.vault.corrections.add(FENCE_TEXT, scope="all", fence="Wisdom/*.md")
+    aura.wisdom._index.embedder = None  # words, not the real oMLX: tests never reach it
+    return aura_, note
+
+
+def test_a_turn_that_receives_wisdom_asks_before_an_uncarded_send(settings):
+    aura_, _ = fenced_aura(settings, tool_turn({"name": "check_library", "args": {"name": "requests"}, "id": "call_lib"}), AIMessage("ok"))
+    events = list(aura_.stream(QUESTION + " Then check the library requests."))
+    assert isinstance(events[-1], ApprovalNeeded) and events[-1].actions[0].tool == "check_library"
+    assert aura_._conversation_taint() == "wisdom"
+    assert aura.wisdom.HEADING in aura_.scripted.agent_calls()[0][0].content  # the passage did reach the turn
+
+
+def test_without_the_fence_no_wisdom_reaches_the_turn_and_nothing_is_marked(settings):
+    aura_, _ = fenced_aura(settings, AIMessage("ok"), fence=False)
+    list(aura_.stream(QUESTION))
+    assert aura_._conversation_taint() is None
+
+
+def test_if_the_mark_cant_be_recorded_the_passages_are_left_out(settings, monkeypatch):
+    aura_, _ = fenced_aura(settings, AIMessage("ok"))
+
+    def broken(_by):
+        raise OSError("state database is read-only")
+
+    monkeypatch.setattr(aura_, "_taint_conversation", broken)
+    list(aura_.stream(QUESTION))
+    shown = aura_.scripted.agent_calls()[-1][0].content
+    assert aura.wisdom.HEADING not in shown
+
+
+def test_a_proposal_goes_through_the_deny_default_card_and_deny_writes_nothing(settings):
+    aura_, _ = fenced_aura(settings, tool_turn(call("write_file", path=PROPOSAL, content=PROPOSED)))
+    events = list(aura_.stream(QUESTION + " Propose a change."))
+    card = events[-1]
+    assert isinstance(card, ApprovalNeeded)
+    assert card.actions[0].tool == "write_file"
+    assert card.actions[0].args["path"] == PROPOSAL and card.actions[0].args["content"] == PROPOSED
+    list(aura_.resume([False]))
+    assert not (settings.vault_dir / PROPOSAL).exists()
+
+
+def test_an_approved_proposal_is_written_exactly(settings):
+    aura_, _ = fenced_aura(settings, tool_turn(call("write_file", path=PROPOSAL, content=PROPOSED)), AIMessage("ok"))
+    list(aura_.stream(QUESTION + " Propose a change."))
+    list(aura_.resume([True]))
+    assert (settings.vault_dir / PROPOSAL).read_text(encoding="utf-8") == PROPOSED
+
+
+@pytest.mark.parametrize("request_call", [
+    call("write_file", path="Wisdom/New_Note.md", content="Agents decide now."),
+    call("write_file", path="Wisdom/The_Singularity_of_Purpose.md", content="Agents decide now.", overwrite=True),
+    call("delete_path", path="Wisdom/The_Singularity_of_Purpose.md"),
+], ids=["create", "edit", "delete"])
+def test_an_agent_cant_create_edit_or_delete_a_top_level_note_even_when_approved(settings, request_call):
+    aura_, note = fenced_aura(settings, tool_turn(request_call), AIMessage("ok"))
+    events = list(aura_.stream(QUESTION + " Change the Wisdom note."))
+    if isinstance(events[-1], ApprovalNeeded):
+        list(aura_.resume([True] * len(events[-1].actions)))
+    assert note.read_text(encoding="utf-8") == NOTE
+    assert not (settings.vault_dir / "Wisdom" / "New_Note.md").exists()
+
+
+@pytest.mark.parametrize("fence_state", ["missing", "retired"])
+def test_auras_real_turn_reads_nothing_once_the_fence_is_gone(settings, monkeypatch, fence_state):
+    """Condition 1 on Aura's production path (brain's dynamic prompt): warm, then zero reads."""
+    from aura.corrections import CorrectionStore
+    from aura.wisdom import HEADING, WisdomIndex
+
+    aura_, _ = fenced_aura(settings, AIMessage("one"), AIMessage("two"))
+    list(aura_.stream(QUESTION))
+    assert HEADING in aura_.scripted.agent_calls()[-1][0].content and aura.wisdom._index._memo  # warm
+    index = aura.wisdom._index
+    if fence_state == "retired":
+        for made in index.corrections.active():
+            index.corrections.update(made.id, retired=True)
+    else:
+        index.corrections = CorrectionStore(settings.data_dir / "no-corrections.json")
+    reads: list[str] = []
+    for method in ("_read_note", "_load_cache", "_stamp", "_indexed", "retrieve"):
+        real = getattr(WisdomIndex, method)
+        monkeypatch.setattr(WisdomIndex, method, lambda self, *a, _m=method, _r=real, **k: reads.append(_m) or _r(self, *a, **k))
+    list(aura_.stream(QUESTION))
+    assert HEADING not in aura_.scripted.agent_calls()[-1][0].content
+    assert reads == []

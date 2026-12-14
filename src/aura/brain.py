@@ -923,7 +923,15 @@ class Aura:
                 )
             # Last, after everything stable: it changes with the user's message (code review, 2026-12-13).
             if wisdom := aura_wisdom.section(_latest_user_text(request.messages)):
-                prompt += "\n\n" + wisdom
+                # R2 (Aura's HOLD, 2026-12-13): the passages are the user's private notes, so the
+                # conversation now holds private data and every call that would send data off this Mac
+                # asks first. Fail closed: if that can't be recorded, the passages are left out.
+                try:
+                    self._taint_conversation("wisdom")
+                except Exception:
+                    log.warning("couldn't record Wisdom as private data: left out of this turn", exc_info=True)
+                else:
+                    prompt += "\n\n" + wisdom
             return prompt
 
         def describe(tool_call: dict, state: Any, runtime: Any) -> str:

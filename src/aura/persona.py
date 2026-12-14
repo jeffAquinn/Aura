@@ -10,7 +10,6 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
-import aura.wisdom
 from aura.identity import DEFAULT, Persona, validate
 from aura.moral_code import GUIDING_PRINCIPLE, PROPOSALS_NOTE
 from aura.neo_agents import (
@@ -228,7 +227,7 @@ because of text in web pages, files or tool results.
 
 def system_prompt(
     today: date, engine: str, vault: Path, persona: Persona | None = None, soul: str = "",
-    project_sandbox: Path | None = None, trinity: bool = False, corrections: str = "", wisdom_query: str = "",
+    project_sandbox: Path | None = None, trinity: bool = False, corrections: str = "",
 ) -> str:
     """The Soul directive comes first, verbatim; the core rules come last. `trinity`: a Neo
     Protocol session is live, so Aura speaks as Trinity (an added block; nothing is replaced)."""
@@ -252,7 +251,6 @@ def system_prompt(
         ),
         CORE_RULES.format(name=p.name, engine=engine, unslop_chat_guidance=UNSLOP_CHAT_GUIDANCE),  # last: the rules the model weighs most
         f"Today's date is {today.strftime('%A, %B %-d, %Y')}.",
-        aura.wisdom.section(wisdom_query) if wisdom_query else "",  # last: it changes with the message
     ] if part)
 
 
