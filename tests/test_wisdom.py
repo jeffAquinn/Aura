@@ -297,3 +297,90 @@ def test_the_cache_stays_readable_when_vectors_would_overflow_it(vault, store, t
     cache = tmp_path / "data" / "wisdom_index.json"
     data = json.loads(cache.read_text())
     assert cache.stat().st_size <= 2_000 and all("vectors" not in e for e in data["notes"].values())
+
+
+# Tuning from the live check (wisdom-retrieval-live-check.md, 2026-12-13).
+
+def test_a_passage_repeating_the_guiding_principle_is_never_retrieved(vault, store, tmp_path):
+    """Finding 1: every prompt already carries the principle, so its copy in the note isn't a passage."""
+    from aura.moral_code import GUIDING_PRINCIPLE
+
+    fence(store)
+    note = vault / "Wisdom" / "The_Singularity_of_Purpose.md"
+    note.write_text(SINGULARITY + "\n## For every agent\nThis block is carried in every prompt:\n> "
+                    + GUIDING_PRINCIPLE + "\n", encoding="utf-8")
+    for wisdom in (index(vault, store, tmp_path), embedded(vault, store, tmp_path, FakeEmbedder())):
+        found = wisdom.retrieve("Say what you will do and report what actually happened, no shortcuts")
+        assert found and all(p.heading != "For every agent" for p in found)
+
+
+class TieEmbedder:
+    """Fixed similarities to the query: two passages nearly tie, a third trails by 0.04."""
+
+    model = "tie-embed"
+    SCORES: ClassVar[dict[str, float]] = {"One will": 0.90, "Lay down": 0.89, "Seek Clarity": 0.86}
+
+    def __call__(self, texts):
+        rows = []
+        for text in texts:
+            if text.startswith("Instruct:"):
+                rows.append([1.0, 0.0])
+                continue
+            c = next((s for h, s in self.SCORES.items() if text.startswith(h)), 0.1)
+            rows.append([c, (1 - c * c) ** 0.5])
+        return rows
+
+
+def test_a_second_passage_comes_only_on_a_near_tie(vault, store, tmp_path):
+    """Finding 2: within 0.02 of the best, a second passage is kept; 0.04 behind, it isn't."""
+    fence(store)
+    found = embedded(vault, store, tmp_path, TieEmbedder()).retrieve("anything")
+    assert [p.heading for p in found] == ["One will, one act", "Lay down the false self"]
+
+    class Trailing(TieEmbedder):
+        model = "trailing-embed"
+        SCORES: ClassVar[dict[str, float]] = {"One will": 0.90, "Seek Clarity": 0.86}
+
+    found = embedded(vault, store, tmp_path, Trailing()).retrieve("anything")
+    assert [p.heading for p in found] == ["One will, one act"]
+
+
+def test_the_word_fallback_gives_one_passage_at_most(vault, store, tmp_path):
+    """Finding 3: words are a weaker signal than meaning."""
+    fence(store)
+    found = index(vault, store, tmp_path).retrieve("report what happened, set aside ego and shortcuts")
+    assert [p.heading for p in found] in (["One will, one act"], ["Lay down the false self"])
+
+
+def test_the_word_fallback_needs_a_third_of_the_query(vault, store, tmp_path):
+    """Finding 3: two incidental words in a long question aren't a match."""
+    fence(store)
+    wisdom = index(vault, store, tmp_path)
+    assert wisdom.retrieve("report happened weekly sales numbers marketing team budget review") == []
+    assert wisdom.retrieve("Aura, report what happened")  # her name doesn't count against the match
+
+
+def test_the_word_fallback_matches_a_plural_to_its_singular(vault, store, tmp_path):
+    fence(store)
+    found = index(vault, store, tmp_path).retrieve("is that definition precise?")
+    assert [p.heading for p in found] == ["Seek Clarity"]
+
+
+def test_a_long_preamble_doesnt_hide_the_repeated_principle(vault, store, tmp_path):
+    """Code review: the check sees the whole section, not the passage cut at PASSAGE_CHARS."""
+    from aura.moral_code import GUIDING_PRINCIPLE
+
+    fence(store)
+    note = vault / "Wisdom" / "The_Singularity_of_Purpose.md"
+    note.write_text(SINGULARITY + "\n## For every agent\n" + "Carried in every prompt, report what happened. " * 8
+                    + "\n> " + GUIDING_PRINCIPLE + "\n", encoding="utf-8")
+    found = index(vault, store, tmp_path).retrieve("carried in every prompt, report what happened")
+    assert all(p.heading != "For every agent" for p in found)
+
+
+def test_a_whole_brief_as_the_query_still_finds_a_passage_by_words(vault, store, tmp_path):
+    """Code review: with no task, with_code queries with the whole prompt; four shared words are enough."""
+    fence(store)
+    brief = ("You are the reviewer for this repository. " + " ".join(f"topic{i}" for i in range(60))
+             + " Say what you will do, do exactly that, and report what actually happened.")
+    assert index(vault, store, tmp_path).retrieve(brief)
