@@ -118,3 +118,117 @@ def test_auras_real_turn_reads_nothing_once_the_fence_is_gone(settings, monkeypa
     list(aura_.stream(QUESTION))
     assert HEADING not in aura_.scripted.agent_calls()[-1][0].content
     assert reads == []
+
+
+# Aura's round-2 HOLD (2026-12-13).
+
+class _LocalEmbedder:
+    """Stands in for oMLX on this Mac: rates every passage alike, and counts its calls."""
+
+    model = "local-test"
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, texts):
+        self.calls += 1
+        return [[1.0, 0.0] for _ in texts]
+
+
+@pytest.mark.parametrize("fence_state", ["missing", "retired"])
+@pytest.mark.parametrize("who", ["aura", "trinity"])
+def test_both_production_turns_read_nothing_once_the_fence_is_gone_after_warming_every_cache(
+        settings, monkeypatch, who, fence_state):
+    """Condition 1 on Aura's and Trinity's production turn (brain's dynamic prompt): with the fence
+    active a turn gets a passage, which writes the vectors file, fills the memo and uses the embedder;
+    then, fence missing or retired, the next turn makes zero note, cache or embedder calls."""
+    from aura.corrections import CorrectionStore
+    from aura.wisdom import HEADING, WisdomIndex
+
+    aura_, _ = fenced_aura(settings, AIMessage("one"), AIMessage("two"))
+    aura_.trinity = who == "trinity"
+    embedder = _LocalEmbedder()
+    index = aura.wisdom._index
+    index.embedder = embedder
+    list(aura_.stream(QUESTION))
+    shown = aura_.scripted.agent_calls()[-1][0].content
+    from aura.persona import TRINITY_GUIDANCE
+
+    assert HEADING in shown and (TRINITY_GUIDANCE.strip() in shown) is (who == "trinity")
+    assert index.cache.is_file() and index._memo and embedder.calls  # disk cache, memo and embedder warm
+    if fence_state == "retired":
+        for made in index.corrections.active():
+            index.corrections.update(made.id, retired=True)
+    else:
+        index.corrections = CorrectionStore(settings.data_dir / "no-corrections.json")
+    reads: list[str] = []
+    for method in ("_read_note", "_load_cache", "_stamp", "_indexed", "retrieve"):
+        real = getattr(WisdomIndex, method)
+        monkeypatch.setattr(WisdomIndex, method, lambda self, *a, _m=method, _r=real, **k: reads.append(_m) or _r(self, *a, **k))
+    calls_before = embedder.calls
+    list(aura_.stream(QUESTION))
+    assert HEADING not in aura_.scripted.agent_calls()[-1][0].content
+    assert reads == [] and embedder.calls == calls_before
+
+
+def test_a_developer_turn_carrying_wisdom_runs_inside_the_enforced_network_boundary(settings, monkeypatch):
+    """R2 on the Developer path, end to end through Developer.run_task and the real DevContainer.run:
+    the prompt carries the passage; the container's only network is the internal one (created with
+    --internal, so no route out); its only names are the selected engine's vendor hosts, which resolve
+    to this run's allowlist proxy; and that proxy passes those hosts and nothing else. The job itself
+    starts only from ask_developer's approval card (floor "ask")."""
+    import subprocess
+
+    from aura.capabilities import CAPABILITIES
+    from aura.developer import container as dc
+    from aura.developer.container import NETWORK, DevContainer, RunOutcome
+    from aura.developer.engines import ClaudeCode, Engine
+    from aura.wisdom import HEADING
+
+    class Vendor(Engine):  # the selected engine, with Claude Code's real vendor hosts
+        name, label, vendor, caps_cost, hosts = "claude", "Claude Code", "Anthropic", False, ClaudeCode.hosts
+
+        def problem(self, secrets):
+            return None
+
+    aura_, _ = fenced_aura(settings)
+    (settings.vault_dir / "notes.md").write_text("A note.\n", encoding="utf-8")
+    docker_calls: list[list[str]] = []
+
+    def docker(args, **_kw):
+        docker_calls.append(list(args))
+        out = "READY\n" if args[1] == "logs" else ""
+        return subprocess.CompletedProcess(args, 0, out, "")
+
+    monkeypatch.setattr(dc.subprocess, "run", docker)
+    developer = aura_.toolbox.developer
+    box = DevContainer(developer.container.sandbox, developer.secrets, aura_.toolbox.audit)
+    monkeypatch.setattr(box, "problem", lambda: None)
+
+    def ensure(_on_status):
+        box.proxy_ip = box._network("docker")  # the real network step, against the recorded docker
+        return "docker"
+
+    monkeypatch.setattr(box, "ensure", ensure)
+    seen: dict = {}
+
+    def engine_run(docker_, name, engine, workspace, run_dir, prompt, *args, proxy_ip="", **kw):
+        seen.update(prompt=prompt, argv=box.argv(docker_, name, engine, workspace, run_dir, [], proxy_ip=proxy_ip),
+                    hosts=engine.hosts)
+        return RunOutcome(result="done")
+
+    monkeypatch.setattr(box, "_run_engine", engine_run)
+    developer.container, developer.engines = box, {"claude": Vendor()}
+
+    developer.run_task("k", "Report what actually happened in the notes.", "claude", ".", aura_.toolbox.vault)
+
+    assert HEADING in seen["prompt"]  # the Developer prompt carried the passage
+    assert ["docker", "network", "create", "--internal"] == docker_calls[[c[1:3] for c in docker_calls].index(
+        ["network", "create"])][:4]  # the network has no route out
+    argv = seen["argv"]
+    assert argv[argv.index("--network") + 1] == NETWORK and argv.count("--network") == 1
+    named = [argv[i + 1].split(":")[0] for i, a in enumerate(argv) if a == "--add-host"]
+    assert named == list(ClaudeCode.hosts)  # only the selected engine's vendor hosts have a name
+    proxy = next(c for c in docker_calls if c[1] == "run" and any(a.startswith("ALLOW_HOSTS=") for a in c))
+    assert f"ALLOW_HOSTS={','.join(ClaudeCode.hosts)}" in proxy  # the allowlist passes those and nothing else
+    assert next(c for c in CAPABILITIES if c.name == "ask_developer").floor == "ask"  # the job needs a card

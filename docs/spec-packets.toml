@@ -545,6 +545,11 @@ start = "# Tuning from the live check (wisdom-retrieval-live-check.md, 2026-12-1
 lines = 241
 about = "The live-check tuning; the cache holding vectors only; text planted in the cache; retired notes' vectors; the R5 boundary; the embedder on this Mac only, without proxies; the first format removed unread; label-forging names."
 
-[[wisdom-retrieval-tests-2.cite]]
+[wisdom-retrieval-routes]
+title = "Wisdom applied by relevance: the production-route tests"
+spec = "wisdom-retrieval-review.md"
+note = "The tests at the commit this packet names, answering Aura's HOLDs of 2026-12-13 (rounds 1 and 2)."
+
+[[wisdom-retrieval-routes.cite]]
 path = "tests/test_wisdom_routes.py"
-about = "Whole file: R2 on Aura's real turn (a turn that receives Wisdom asks before an uncarded send; fail closed); the Deny-default proposal card; Deny writes nothing; create, edit and delete of a top-level note fail even when approved; zero reads on Aura's production path once the fence is missing or retired."
+about = "Whole file: R2 on Aura's real turn (asks before an uncarded send; fail closed); the Deny-default proposal card, Deny writes nothing, approval writes exactly; create, edit and delete of a top-level note fail even when approved; zero note, cache and embedder calls on Aura's and Trinity's production turns after warming the vectors file, the memo and the embedder, fence missing or retired; a Developer turn carrying Wisdom runs on the internal network with only the selected engine's vendor hosts, through its allowlist proxy."
