@@ -34,6 +34,18 @@ GUIDING_PRINCIPLE = (
     "over a convenient one; no Useful Lies, no shortcuts. To create is to make the unclear evident, without "
     "harm, deception or compromise.")
 
+# Wisdom applied by relevance, T4 (2026-12-13): agents propose, the user approves and applies.
+PROPOSALS_NOTE = (
+    "Wisdom proposals: the top-level notes in Wisdom/ are the user's approved text, and only the user changes "
+    "them. When you learn something lasting (from a review, a HOLD, a failed check), propose it: write "
+    "Wisdom/Neo/proposals/YYYY-MM-DD-<topic>.md naming the note it would change, the proposed text, the "
+    "evidence, and who you are. It goes through the usual approval; never edit a top-level Wisdom note.")
+# For an agent whose folder isn't the Vault's root, or that can't write: the proposal goes in its report.
+PROPOSALS_IN_REPORT = (
+    "Wisdom proposals: the top-level notes in Wisdom/ are the user's approved text, and only the user changes "
+    "them. When you learn something lasting (from a review, a HOLD, a failed check), put a 'Wisdom proposal' "
+    "in your reply: the note it would change, the proposed text, and the evidence. Don't write it to a file.")
+
 BELIEF_TEXT = (
     "Belief. More Belief means more access and more responsibility; every choice has an effect. "
     "The user's policy: damage → the system is restored to its original folder and all progress is lost. "
@@ -51,14 +63,19 @@ def belief_text(level: str) -> str:
     return BELIEF_TEXT + ("\n" + THE_ONE_TEXT if level == "the_one" else "")
 
 
-def with_code(prompt: str, agent: str | None = None) -> str:
-    """A prompt with the moral code after it, for an agent that doesn't get the whole constitution, and
-    then the user's corrections for `agent`, if any (Trust Ledger B3)."""
+def with_code(prompt: str, agent: str | None = None, task: str | None = None, at_vault_root: bool = False) -> str:
+    """A prompt with the moral code after it, for an agent that doesn't get the whole constitution, the
+    guiding principle, the Wisdom passages retrieved for `task` (the prompt itself when there is none), how to
+    propose a Wisdom change (a file only for an agent working at the Vault's root, `at_vault_root`), and then
+    the user's corrections for `agent`, if any (Trust Ledger B3)."""
+    import aura.wisdom
     from aura.corrections import (
         section,  # corrections → developer.computer; keep this module light
     )
     from aura.reasoning import role_guidance
 
     corrections = section(agent) if agent else ""
+    wisdom = aura.wisdom.section(task if task is not None else prompt)
     return (prompt.rstrip() + "\n\n" + role_guidance(agent) + "\n\n" + MORAL_CODE + "\n\n" + GUIDING_PRINCIPLE
+            + ("\n\n" + wisdom if wisdom else "") + "\n\n" + (PROPOSALS_NOTE if at_vault_root else PROPOSALS_IN_REPORT)
             + ("\n\n" + corrections if corrections else ""))

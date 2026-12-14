@@ -8,8 +8,8 @@ which streams `Event`s and pauses with an `ApprovalNeeded` event before any chan
 from __future__ import annotations
 
 import hashlib
-import logging
 import json
+import logging
 import re
 import threading
 import time
@@ -20,8 +20,6 @@ from datetime import date
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware._retry import default_retry_on
-from langchain.agents.middleware.summarization import _provider_matches, _summary_config
 from langchain.agents.middleware import (
     AgentMiddleware,
     HumanInTheLoopMiddleware,
@@ -31,40 +29,60 @@ from langchain.agents.middleware import (
     ToolCallLimitMiddleware,
     dynamic_prompt,
 )
+from langchain.agents.middleware._retry import default_retry_on
+from langchain.agents.middleware.summarization import _provider_matches, _summary_config
+from langchain_anthropic import ChatAnthropic
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.messages.utils import count_tokens_approximately, get_buffer_string
 from langchain_core.outputs import LLMResult
 from langchain_core.runnables import RunnableConfig
-from langchain_anthropic import ChatAnthropic
 from langchain_openai import ChatOpenAI
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command, Interrupt
 
-from aura.corrections import section as correction_section
+from aura import path_planner, reasoning
+from aura import wisdom as aura_wisdom
+from aura.capabilities import (
+    FINDER,
+    RENDERED,
+    Capability,
+    finder_tool,
+)
+from aura.capabilities import (
+    render as render_capabilities,
+)
+from aura.capabilities import (
+    rows as capability_rows,
+)
+from aura.capabilities import (
+    select as select_capabilities,
+)
+from aura.chat_skills import command, direct_arguments
 from aura.config import Settings
-from aura.model_routing import LOCAL_PROVIDERS, ModelChoice, llamacpp_root, mlx_root, omlx_root
-from aura.llama_server import API_KEY as LLAMA_API_KEY, LocalModelError, llama_window
-from aura.model_advice import ESTIMATED_OVERHEAD, Advice, FitRecord, TaskNeed, TaskOverride
-from aura.model_advice import payload as advice_payload
-from aura.model_settings import (
-    PROVIDERS,
-    ModelSettingsStore,
-    clear_task_settings,
-    explicit_budget,
-    ollama_quantization,
-    ollama_window,
-    reply_tokens,
-    request_options,
-    set_task_settings,
+from aura.connections.actions import (
+    OUTWARD,
+    PRIVATE_READS,
+    R2_TOOLS,
+    describe_outward,
+    describe_r2,
+    inbox_exchange,
+    turn_is_tainted,
 )
 from aura.context_capacity import MIN_WORKING_WINDOW, ContextProfiles
-from aura.context_meter import ContextMeter
 from aura.context_capacity import resolve as resolve_context
-from aura.model_settings import budget as model_budget
-from aura.model_settings import validate as validate_settings
-from aura.omlx_memory import AdmissionState, OmlxAdmission, classify, user_message as omlx_user_message
+from aura.context_meter import ContextMeter
+from aura.corrections import section as correction_section
+from aura.developer.workflow import describe_build, describe_task
+from aura.llama_server import API_KEY as LLAMA_API_KEY
+from aura.llama_server import LocalModelError, llama_window
 from aura.middleware import (
     REJECTION_NOTE,
     REQUEST_CUT,
@@ -77,49 +95,62 @@ from aura.middleware import (
     RecursionCircuitBreaker,
     RecursionMiddleware,
     RequestFit,
-    fit_request,
     ToolStatusMiddleware,
     filesystem_call_limit,
     filesystem_evidence_limit,
+    fit_request,
     reply_settings,
 )
-from aura.persona import MEMORY_PROMPT, MEMORY_PROMPT_SHORT, system_prompt
-from aura.transcripts import TranscriptStore
-from aura import path_planner
+from aura.model_advice import (
+    ESTIMATED_OVERHEAD,
+    Advice,
+    FitRecord,
+    TaskNeed,
+    TaskOverride,
+)
+from aura.model_advice import payload as advice_payload
+from aura.model_routing import (
+    LOCAL_PROVIDERS,
+    ModelChoice,
+    llamacpp_root,
+    mlx_root,
+    omlx_root,
+)
+from aura.model_settings import (
+    PROVIDERS,
+    ModelSettingsStore,
+    clear_task_settings,
+    explicit_budget,
+    ollama_quantization,
+    ollama_window,
+    reply_tokens,
+    request_options,
+    set_task_settings,
+)
+from aura.model_settings import budget as model_budget
+from aura.model_settings import validate as validate_settings
+from aura.omlx_memory import AdmissionState, OmlxAdmission, classify
+from aura.omlx_memory import user_message as omlx_user_message
 from aura.path_triage import has_explicit_plan_intent, needs_path_plan
+from aura.persona import MEMORY_PROMPT, MEMORY_PROMPT_SHORT, system_prompt
 from aura.plans import MAX_GOAL, PLAN_TOOLS, PlanError
-from aura.tools.plans import guard_reminders, off_path
+from aura.tools import EDITABLE, NEEDS_APPROVAL, Toolbox
+from aura.tools.egress import GATED, SITE_READS, describe_search, describe_site, visible
+from aura.tools.plans import (
+    PlanSteps,
+    guard_reminders,
+    off_path,
+    review_card,
+    review_ready,
+    steps_in_use,
+    stop_running,
+)
 from aura.tools.plans import card as plan_card
 from aura.tools.plans import is_valid as plan_is_valid
-from aura.tools.plans import PlanSteps
 from aura.tools.plans import preview as plan_preview
-from aura.tools.plans import review_card, review_ready, stop_running
-from aura.tools.plans import steps_in_use
-from aura.developer.workflow import describe_build, describe_task
-from aura.connections.actions import (
-    OUTWARD,
-    PRIVATE_READS,
-    R2_TOOLS,
-    describe_outward,
-    describe_r2,
-    inbox_exchange,
-    turn_is_tainted,
-)
-from aura import reasoning
-from aura.chat_skills import command, direct_arguments
-from aura.capabilities import (
-    FINDER,
-    RENDERED,
-    Capability,
-    finder_tool,
-    render as render_capabilities,
-    rows as capability_rows,
-    select as select_capabilities,
-)
-from aura.tools import EDITABLE, NEEDS_APPROVAL, Toolbox
-from aura.tools.egress import GATED, SITE_READS, describe_site, describe_search, visible
-from aura.tools.vault import VaultError
 from aura.tools.sandbox import describe_run
+from aura.tools.vault import VaultError
+from aura.transcripts import TranscriptStore
 
 # Tool calls in one turn (2026-11-27: was 8, which stopped Aura reading two specs). Runaway loops are
 # stopped separately: three identical calls in a row halt the turn (RecursionMiddleware).
@@ -416,6 +447,18 @@ class OmlxReplyBudgetMiddleware(AgentMiddleware):
             # the tools were bound.
             request = request.override(model_settings=reply_settings(request.model, request.model_settings, int(cap)))
         return handler(request)
+
+def _latest_user_text(messages: Any) -> str:
+    """The user's latest message, the query for the Wisdom passages in Aura's prompt (a summary of older
+    turns is not one)."""
+    for message in reversed(list(messages or [])):
+        if isinstance(message, HumanMessage) and message.additional_kwargs.get("lc_source") != "summarization":
+            content = message.content
+            if isinstance(content, str):
+                return content
+            return " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return ""
+
 
 # Layer 1, the Soul: Aura's constitutional directive (Gemma's mandate, verbatim). It is the very
 # first thing the model reads in every conversation. No tool, setting or persona change can
@@ -858,25 +901,30 @@ class Aura:
             if guidance := reasoning.chat_guidance(request.messages):
                 prompt += "\n\n" + guidance
             if self._budget is None:
-                return prompt + (
+                prompt += (
                     "\n\nThis is a cloud model. Aura does not impose its local context, compaction, "
                     "or filesystem-evidence budget here; the provider owns the context window. "
                     "Keep individual tool results bounded and summarize when useful, while the "
                     "ordinary tool-call and approval safeguards remain active."
                 )
-            review_limit = filesystem_call_limit(self._budget)
-            evidence_limit = filesystem_evidence_limit(self._budget)
-            return prompt + (
-                "\n\nReview limit for this turn: this model has a "
-                f"{self._budget:,}-token context window, so filesystem tools are limited to "
-                f"{review_limit} operations and about {evidence_limit:,} evidence tokens. "
-                "Apply the model_context_guard policy: choose one target, search narrowly, read only "
-                "the relevant excerpts, and summarize evidence before exploring another path. "
-                "If a filesystem search returns no match, do not keep paraphrasing the same search: "
-                "change to a justified next tool or report that no evidence was found. "
-                "When Aura reports that the review limit is reached, summarize the evidence "
-                "already gathered and continue in a new turn only with a narrower target."
-            )
+            else:
+                review_limit = filesystem_call_limit(self._budget)
+                evidence_limit = filesystem_evidence_limit(self._budget)
+                prompt += (
+                    "\n\nReview limit for this turn: this model has a "
+                    f"{self._budget:,}-token context window, so filesystem tools are limited to "
+                    f"{review_limit} operations and about {evidence_limit:,} evidence tokens. "
+                    "Apply the model_context_guard policy: choose one target, search narrowly, read only "
+                    "the relevant excerpts, and summarize evidence before exploring another path. "
+                    "If a filesystem search returns no match, do not keep paraphrasing the same search: "
+                    "change to a justified next tool or report that no evidence was found. "
+                    "When Aura reports that the review limit is reached, summarize the evidence "
+                    "already gathered and continue in a new turn only with a narrower target."
+                )
+            # Last, after everything stable: it changes with the user's message (code review, 2026-12-13).
+            if wisdom := aura_wisdom.section(_latest_user_text(request.messages)):
+                prompt += "\n\n" + wisdom
+            return prompt
 
         def describe(tool_call: dict, state: Any, runtime: Any) -> str:
             args = tool_call["args"]

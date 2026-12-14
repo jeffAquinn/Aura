@@ -287,6 +287,14 @@ def _isolate_from_real_ollama(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_shared_wisdom_index(monkeypatch):
+    # The Toolbox installs one WisdomIndex per process for every prompt builder; it must not outlive a test.
+    import aura.wisdom
+
+    monkeypatch.setattr(aura.wisdom, "_index", None)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_from_real_vault(tmp_path, monkeypatch):
     # Settings.from_env() (used by live tests) must never resolve to the real vault or log.
     monkeypatch.setenv("AURA_VAULT_DIR", str(tmp_path / "vault"))

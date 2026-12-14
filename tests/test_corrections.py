@@ -166,3 +166,38 @@ def test_tidying_is_fenced_but_the_users_own_scratch_sweep_is_not(vault, tmp_pat
     stale.write_text("old")
     os.utime(stale, (0, 0))
     assert vault.sweep_scratch(trash_dir=trash) == ["Projects/app/_scratch/old.md"] and not stale.exists()
+
+
+# Wisdom applied by relevance, T4 (the user's spec, 2026-12-13): agents propose Wisdom changes in
+# Wisdom/Neo/proposals/ through the usual approvals; the fence over the top-level notes holds.
+
+def test_the_top_level_wisdom_fence_holds_and_proposals_go_through_the_usual_approval(vault, tmp_path):
+    rule = vault.corrections.add("The top-level notes in Wisdom/ are my approved text.", scope="all",
+                                 fence="Wisdom/*.md")
+    (vault.root / "Wisdom" / "Neo" / "proposals").mkdir(parents=True)
+    (vault.root / "Wisdom/The_Guiding_Compass.md").write_text("v1\n")
+    with acting_as("aura"), pytest.raises(VaultError, match=rule.id):
+        vault.write("Wisdom/The_Guiding_Compass.md", "rewritten by an agent")
+    with acting_as("aura"):
+        vault.write("Wisdom/Neo/proposals/2026-12-13-clarity.md", "a proposal")  # not fenced: its card already asked
+    work = tmp_path / "work"
+    copy = vt.prepare(vault, ".", work)
+    (work / "Wisdom/The_Guiding_Compass.md").write_text("v2\n")
+    (work / "Wisdom/Neo/proposals/2026-12-13-neo.md").write_text("Neo's proposal\n")
+    found = vt.collect(vault, copy, work)
+    allowed = [True] * len(found)
+    lines = vt.apply(vault, copy, work, found, allowed, actor="neo", by="user")
+    assert (vault.root / "Wisdom/The_Guiding_Compass.md").read_text() == "v1\n"  # the fence held, even allowed
+    assert any(line.startswith("Not applied") and rule.id in line for line in lines)
+    assert (vault.root / "Wisdom/Neo/proposals/2026-12-13-neo.md").read_text() == "Neo's proposal\n"
+
+
+def test_a_proposal_the_user_denies_is_never_written(vault, tmp_path):
+    vault.corrections.add("The top-level notes in Wisdom/ are my approved text.", scope="all", fence="Wisdom/*.md")
+    (vault.root / "Wisdom" / "Neo" / "proposals").mkdir(parents=True)
+    work = tmp_path / "work"
+    copy = vt.prepare(vault, ".", work)
+    (work / "Wisdom/Neo/proposals/2026-12-13-neo.md").write_text("Neo's proposal\n")
+    found = vt.collect(vault, copy, work)
+    vt.apply(vault, copy, work, found, [False] * len(found), actor="neo", by="user")
+    assert not (vault.root / "Wisdom/Neo/proposals/2026-12-13-neo.md").exists()

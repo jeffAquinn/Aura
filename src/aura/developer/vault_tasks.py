@@ -278,6 +278,8 @@ def prompt(task: str, folder: str = ".") -> str:
         "When you're done, reply with a short summary of what you changed, the checks you ran, and any remaining "
         "risks or unanswered questions.",
         agent="aura",  # the Developer works for Aura: her corrections apply (Trust Ledger B3)
+        task=task,  # the Wisdom passages are chosen for the task, not the whole brief
+        at_vault_root=folder in ("", "."),  # in a subfolder, a proposals path would land inside it
     )
 
 

@@ -618,7 +618,7 @@ def review_prompt(name: str, spec: str, diff: str, evidence: str, earlier: dict[
     if name == SMITH and correction_section(name):  # B3: the adversarial review holds the user's corrections
         prompt += ("\n\nBLOCK a change that breaks any of the user's corrections below, and name the "
                    "correction's id (cor-…) in your reasons.")
-    return with_code(prompt, agent=name)
+    return with_code(prompt, agent=name, task=spec)
 
 
 @dataclass

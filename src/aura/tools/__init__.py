@@ -35,6 +35,8 @@ from aura.tools.sandbox import Sandbox, sandbox_tools
 from aura.tools.vault import Vault, vault_tools
 from aura.tools.voice import voice_tools
 from aura.tools.web import WebReading, WebSearch, reading_tools, web_tools
+from aura.wisdom import OmlxEmbedder, WisdomIndex
+from aura.wisdom import install as install_wisdom
 
 if TYPE_CHECKING:  # imported lazily in from_settings (they import this package themselves)
     from aura.developer.workflow import Developer
@@ -154,6 +156,9 @@ class Toolbox:
         vault.changes = ChangeStore(settings.data_dir / CHANGES_FOLDER, audit)  # Trust Ledger B1
         vault.corrections = CorrectionStore(settings.data_dir / CORRECTIONS_FILE)  # B3: fences and prompts
         install_corrections(vault.corrections)
+        # Wisdom applied by relevance (2026-12-13): every prompt builder retrieves from the fenced notes.
+        install_wisdom(WisdomIndex(settings.vault_dir, settings.data_dir, vault.corrections,
+                                   embedder=OmlxEmbedder(settings.omlx_url), audit=audit))
         # This is a one-time seed, never a sync.  From this point on all code edits target the
         # vault's copy; the running checkout and its Git repository remain read-only to Aura.
         vault.seed_project_copy(settings.project_dir)

@@ -175,6 +175,7 @@ def first_prompt(name: str, improve: bool) -> str:
         "Governor rejects anything else. Run `python3 run_tests.py` to check your work. Do not try to "
         "use the network or look outside this workspace. When done, reply with a short summary.",
         agent="aura",
+        task=task,
     )
 
 
@@ -186,6 +187,7 @@ def repair_prompt(name: str, round_no: int, findings: list[str]) -> str:
         "Fix every finding by editing the files in skill/ (SPEC.md and SKILL_FORMAT.md still apply). "
         "Run `python3 run_tests.py`, then reply with a short summary of what you changed.",
         agent="aura",
+        task=listed,
     )
 
 

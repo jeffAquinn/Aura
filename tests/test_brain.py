@@ -1023,3 +1023,19 @@ def test_an_engine_duration_without_a_rate_gives_the_rate_and_blocks_dont_erase_
     [measured] = recorder.drain()
     assert measured["output_tokens_per_second"] == 4.0
     assert brain.ENGINE_TIMING not in reply.additional_kwargs  # not kept in the saved conversation
+
+
+
+def test_auras_turn_carries_the_wisdom_chosen_for_the_users_latest_message(settings, monkeypatch):
+    """Wisdom applied by relevance, T3: the query is the user's message, and the Toolbox installs the index."""
+    from aura import wisdom
+
+    asked: list[str] = []
+    monkeypatch.setattr(wisdom, "section", lambda query: asked.append(query) or "WISDOM-REFERENCE-MARKER")
+    assistant, model = make_aura(settings)
+    assert isinstance(wisdom._index, wisdom.WisdomIndex)  # the Toolbox installed one
+    assistant.chat("What did the release notes say?")
+    system = model.agent_calls()[0][0].content
+    assert system.count("WISDOM-REFERENCE-MARKER") == 1
+    assert system.rstrip().endswith("WISDOM-REFERENCE-MARKER")  # last: the cached prefix stays the same
+    assert "What did the release notes say?" in asked
