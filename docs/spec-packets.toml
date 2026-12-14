@@ -452,3 +452,80 @@ path = "tests/test_brain.py"
 start = "def test_reported_usage_does_not_recompact_on_the_next_turn(settings):"
 lines = 11
 about = "The one existing test changed: 60 turns, not 45, since its budget is twice the system prompt."
+
+[wisdom-retrieval]
+title = "Wisdom applied by relevance: the retrieval module the review packet cites"
+spec = "wisdom-retrieval-review.md"
+note = "Built in a31f101 (T1-T4) and tuned in aa3169d after the live check, on the user's spec of 2026-12-13. A HOL review session never copies `Aura_Source/`, so the code is quoted here."
+
+[[wisdom-retrieval.cite]]
+path = "src/aura/wisdom.py"
+about = "Whole file: the fence gate (`fenced_notes`), reading without following links, passages by heading, the cache by note hash and model, ranking by embedding or BM25, the audit events, and `section`, which never raises."
+
+[wisdom-retrieval-wiring]
+title = "Wisdom applied by relevance: where each prompt path takes its passages and the proposals note"
+spec = "wisdom-retrieval-review.md"
+note = "The prompt builders at the commit this packet names."
+
+[[wisdom-retrieval-wiring.cite]]
+path = "src/aura/moral_code.py"
+start = "PROPOSALS_NOTE = ("
+lines = 10
+about = "The two proposals notes: a file in Wisdom/Neo/proposals/ through the usual approval for an agent at the Vault's root, or the reply for any other."
+
+[[wisdom-retrieval-wiring.cite]]
+path = "src/aura/moral_code.py"
+start = "def with_code("
+lines = 16
+about = "The crew, the reviewers, the Developer and the Workshop: passages chosen for the task, after the guiding principle."
+
+[[wisdom-retrieval-wiring.cite]]
+path = "src/aura/brain.py"
+start = "def _latest_user_text(messages: Any) -> str:"
+lines = 10
+about = "Aura's and Trinity's query: the user's latest message, never a summary of older turns."
+
+[[wisdom-retrieval-wiring.cite]]
+path = "src/aura/brain.py"
+start = "            # Last, after everything stable: it changes with the user's message (code review, 2026-12-13)."
+lines = 4
+about = "Aura's and Trinity's section comes last in the prompt, so the cached prefix before it stays the same."
+
+[[wisdom-retrieval-wiring.cite]]
+path = "src/aura/hol_agent.py"
+start = "                + WORK + \"\\n\\n\" + MORAL_CODE + \"\\n\\n\" + GUIDING_PRINCIPLE + \"\\n\\n\""
+lines = 4
+about = "Neo's turn prompt: passages chosen for his message, then the proposals note, before Belief and the user's corrections."
+
+[[wisdom-retrieval-wiring.cite]]
+path = "src/aura/developer/vault_tasks.py"
+start = "        agent=\"aura\",  # the Developer works for Aura: her corrections apply (Trust Ledger B3)"
+lines = 3
+about = "The Developer: the task as the query; a proposals file only at the Vault's root."
+
+[[wisdom-retrieval-wiring.cite]]
+path = "src/aura/tools/__init__.py"
+start = "        # Wisdom applied by relevance (2026-12-13): every prompt builder retrieves from the fenced notes."
+lines = 3
+about = "One index for the server, gated by the user's correction store and audited."
+
+[wisdom-retrieval-tests]
+title = "Wisdom applied by relevance: the tests"
+spec = "wisdom-retrieval-review.md"
+note = "The tests at the commit this packet names; the condition-1 tests across every prompt path are in the wiring packet's test cites below."
+
+[[wisdom-retrieval-tests.cite]]
+path = "tests/test_wisdom.py"
+about = "Whole file: the fence gate (condition 1) for the notes and the cache, linked notes and folder, re-indexing, embedding and fallback, cooldown, failures, cache limits, and the tuning from the live check."
+
+[[wisdom-retrieval-tests.cite]]
+path = "tests/test_moral_code.py"
+start = "def _gated_vault(tmp_path, monkeypatch, fence_state: str):"
+lines = 50
+about = "Condition 1 on every prompt path: no fence or a retired one gives no passage and reads neither the notes nor the cache."
+
+[[wisdom-retrieval-tests.cite]]
+path = "tests/test_corrections.py"
+start = "def test_the_top_level_wisdom_fence_holds_and_proposals_go_through_the_usual_approval(vault, tmp_path):"
+lines = 40
+about = "Condition 2's first half: the fence holds for every agent, a proposal still needs the usual approval, and a denied one is never written."
