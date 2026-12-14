@@ -296,3 +296,116 @@ path = "tests/test_skill_container_run.py"
 start = "def test_a_vault_read_skill_whose_workspace_is_a_link_never_starts(env, tmp_path):"
 lines = 12
 about = "The `run_checked` caller: a linked workspace raises before the sandbox runs."
+
+[dictation-controller]
+title = "Chat dictation, part 1: the controller and the microphone"
+spec = "dictation-review-round2.md"
+note = "The dictation lifecycle (start, Stop, cancel, time limits, stall watch, first-audio grace) and the microphone capture with its engine restart. Tests are in the dictation-tests packet; the live evidence is in dictation-acceptance.md."
+
+[[dictation-controller.cite]]
+path = "app/Sources/AuraKit/WhisperInput.swift"
+start = "public final class WhisperInputController {"
+lines = 186
+about = "The controller's state, the first-audio grace, which view owns the mic, startDictation, the stall watch, the deadline, cancelDictation and endDictation."
+
+[[dictation-controller.cite]]
+path = "app/Sources/AuraKit/WhisperInput.swift"
+start = "    public func stop() {"
+lines = 12
+about = "Stop: capture ends, the queued frames drain, and the final decode gets at most 45 s."
+
+[[dictation-controller.cite]]
+path = "app/Sources/AuraKit/WhisperInput.swift"
+start = "private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked Sendable {"
+lines = 129
+about = "The microphone: device selection, the tap, and the restart when a Bluetooth profile switch stops the engine (the zero-audio fix)."
+
+[dictation-engine-ui]
+title = "Chat dictation, part 2: the engine filters, the chat guard and the UI"
+spec = "dictation-review-round2.md"
+note = "What the shared Whisper engine drops, how a replaced chat or hidden panel ends a take, and the ChatGPT-style composer. The HOL Terminal's mic indicator is the last quote."
+
+[[dictation-engine-ui.cite]]
+path = "app/Sources/AuraKit/Dictation.swift"
+about = "Appending to the draft, the non-speech marker filter, and the one decode per take, whole."
+
+[[dictation-engine-ui.cite]]
+path = "app/Sources/AuraKit/Whisper.swift"
+start = "    public static let aurasNames = \"Aura, Trinity, Neo, Synthesis.\""
+lines = 10
+about = "The names hint and its echo filter."
+
+[[dictation-engine-ui.cite]]
+path = "app/Sources/AuraKit/Whisper.swift"
+start = "    public func push(samples: [Float], finalize: Bool = false) throws -> WhisperStreamSnapshot? {"
+lines = 14
+about = "The shared engine drops markers and the hint's echo for every caller, the chat and the HOL Terminal."
+
+[[dictation-engine-ui.cite]]
+path = "app/Vendor/AuraWhisperBridge/aura_whisper_bridge.cpp"
+start = "extern \"C\" void aura_whisper_set_prompt(aura_whisper_handle * handle, const char * prompt) {"
+lines = 4
+about = "The bridge stores the hint; whisper.cpp receives it as params.initial_prompt in push."
+
+[[dictation-engine-ui.cite]]
+path = "app/Sources/AuraKit/ChatStore.swift"
+start = "    private func show(_ info: ConversationInfo) {"
+lines = 3
+about = "Showing a conversation (open, delete, restore, reload) starts a new dictation context."
+
+[[dictation-engine-ui.cite]]
+path = "app/Sources/AuraKit/ChatStore.swift"
+start = "    public func newConversation() async {"
+lines = 7
+about = "A new conversation starts a new context, before and after the server call."
+
+[[dictation-engine-ui.cite]]
+path = "app/Sources/Aura/AuraApp.swift"
+start = "    private func panelHidden() {"
+lines = 3
+about = "Hiding the panel cancels a take."
+
+[[dictation-engine-ui.cite]]
+path = "app/Sources/AuraUI/ChatView.swift"
+start = "    @ViewBuilder private var recorder: some View {"
+lines = 28
+about = "While dictating, the box is the recorder: cancel, the waveform or Transcribing, stop."
+
+[[dictation-engine-ui.cite]]
+path = "app/Sources/AuraUI/ChatView.swift"
+start = "            // Another view's recording (the HOL Terminal) shares the controller: the button waits for it."
+lines = 8
+about = "The mic button when no take is running."
+
+[[dictation-engine-ui.cite]]
+path = "app/Sources/AuraUI/ChatView.swift"
+start = "    private func toggleSpeech() {"
+lines = 13
+about = "The final words are appended to the draft only while the same chat is shown; nothing is sent."
+
+[[dictation-engine-ui.cite]]
+path = "app/Sources/AuraUI/ChatView.swift"
+start = "struct DictationWaveform: View {"
+lines = 21
+about = "The waveform."
+
+[[dictation-engine-ui.cite]]
+path = "app/Sources/AuraUI/HOLTerminalView.swift"
+start = "    private var speechCanToggle: Bool {"
+lines = 6
+about = "The HOL Terminal stops only its own recording."
+
+[dictation-tests]
+title = "Chat dictation, part 3: the tests"
+spec = "dictation-review-round2.md"
+note = "Injected audio, permission and recognition; no real microphone. The live checks are in dictation-acceptance.md."
+
+[[dictation-tests.cite]]
+path = "app/Tests/AuraKitTests/DictationTests.swift"
+about = "The dictation tests, whole."
+
+[[dictation-tests.cite]]
+path = "app/Tests/AuraKitTests/RecoveryTests.swift"
+start = "    @Test func aRestoreEndsTheDictationContext() async {"
+lines = 11
+about = "Aura's round-1 ruling: a reconnect restore ends the dictation context."

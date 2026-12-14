@@ -72,6 +72,19 @@ struct RecoveryTests {
         #expect(s.items.count == 3)
     }
 
+    // Aura's ruling, 2026-12-14: a reconnect that restores the server's chat into an empty one replaces the
+    // shown conversation, so a take begun before it is cancelled and its words cannot reach the restored draft.
+    @Test func aRestoreEndsTheDictationContext() async {
+        let fake = StoppableTransport()
+        fake.kept = ConversationInfo(messages: [.init(role: "user", text: "Earlier.")], pending: nil, recoveryNote: nil)
+        let s = ChatStore()
+        s.transport = fake
+        let before = s.dictationContext
+        await s.restoreConversation()
+        #expect(s.items.map(\.text) == ["Earlier."])
+        #expect(s.dictationContext != before)
+    }
+
     @Test func whatARestartCutShortIsSaid() async {
         let fake = StoppableTransport()
         fake.kept = ConversationInfo(messages: [], pending: nil, recoveryNote: "Aura restarted while it was working.")

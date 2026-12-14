@@ -39,6 +39,11 @@ def check(root):
     require("Session invalidation", store, "dictationContext = UUID()", "func newConversation()")
     require("Chat isolation", ui, "guard context == store.dictationContext", "cancelDictation(", "Cancel dictation")
     require("Capture cleanup", capture, "capture.stop()", "frames?.finish()", "dictationID == id", "armDeadline(")
+    # 2026-12-14: a Bluetooth profile switch can stop the engine just after start; without this restart the
+    # whole take gets no audio (7 of 16 spaced takes before the fix, 0 of 8 after).
+    require("Engine restart", capture, ".AVAudioEngineConfigurationChange", "configurationChanged(take)",
+            "CaptureRestartPolicy.mayFollow", "policy.isCurrent(take)", "removeConfigurationObserver()",
+            "self.deviceID = targetDeviceID")
     for path in (capture, flow):
         for forbidden in ("URLSession", "AVAudioFile(", "SFSpeechRecognizer(", "write(to:"):
             if forbidden in path:

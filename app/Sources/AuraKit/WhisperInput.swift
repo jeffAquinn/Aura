@@ -564,16 +564,97 @@ public final class WhisperInputController {
 /// Converts the system microphone stream to the 16 kHz mono Float32 contract expected by the
 /// native bridge. The converter runs on AVAudioEngine's tap queue; only finished sample arrays
 /// cross back to the main actor.
+/// The microphone capture's engine-restart decisions, apart from the hardware so they can be tested.
+/// A restart belongs to the take that asked for it, has a budget per take, and may follow the same
+/// microphone to a new device ID but never switch to another one (code review, 2026-12-14).
+struct CaptureRestartPolicy {
+    /// Restarts allowed in one take, so a device that keeps changing cannot loop.
+    static let maximumRestarts = 3
+    private(set) var take = 0
+    private(set) var restarts = 0
+
+    mutating func begin() -> Int {
+        take += 1
+        restarts = 0
+        return take
+    }
+
+    func isCurrent(_ take: Int) -> Bool { take == self.take }
+
+    mutating func restart(for take: Int, active: Bool, running: Bool) -> Bool {
+        guard isCurrent(take), active, !running, restarts < Self.maximumRestarts else { return false }
+        restarts += 1
+        return true
+    }
+
+    /// A Bluetooth headset can come back under a new device ID; it is the same microphone only if its UID matches.
+    static func mayFollow(from original: String?, to current: String?) -> Bool {
+        guard let original else { return false }
+        return original == current
+    }
+}
+
 private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked Sendable {
     private let audioEngine = AVAudioEngine()
     private let outputFormat = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
     private var converter: AVAudioConverter?
     private var active = false
+    private var deviceID = AudioDeviceID(kAudioObjectUnknown)
+    private var deviceUID: String?
+    private var onFrame: WhisperInputFrameHandler?
+    private var configurationObserver: NSObjectProtocol?
+    private var policy = CaptureRestartPolicy()
 
     func start(inputDeviceID: UInt32?, onFrame: @escaping WhisperInputFrameHandler) throws {
         guard let deviceID = inputDeviceID ?? Self.availableInputDevice() else {
             throw WhisperInputError.noInputDevice
         }
+        self.deviceID = deviceID
+        deviceUID = Self.uid(of: deviceID)
+        self.onFrame = onFrame
+        let take = policy.begin()
+        // A Bluetooth headset switches to its headset profile when its mic opens. If that switch lands just
+        // after start, the engine stops itself and posts a configuration change; without a restart the take
+        // gets no audio at all (3 of 10, then 4 of 6 spaced takes on 2026-12-14, each logged as "iounit
+        // configuration changed > stopping the engine").
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main
+        ) { [weak self] _ in self?.configurationChanged(take) }
+        do {
+            try begin(deviceID: deviceID, onFrame: onFrame)
+        } catch {
+            removeConfigurationObserver()
+            throw error
+        }
+    }
+
+    private func configurationChanged(_ take: Int) {
+        guard policy.restart(for: take, active: active, running: audioEngine.isRunning) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, self.policy.isCurrent(take), self.active, !self.audioEngine.isRunning,
+                  let onFrame = self.onFrame else { return }
+            self.audioEngine.inputNode.removeTap(onBus: 0)
+            self.converter = nil
+            do {
+                try self.begin(deviceID: self.deviceID, onFrame: onFrame)
+            } catch {
+                // The same headset may be back under a new device ID; another microphone is never taken instead.
+                if let current = Self.availableInputDevice(), current != self.deviceID,
+                   CaptureRestartPolicy.mayFollow(from: self.deviceUID, to: Self.uid(of: current)),
+                   (try? self.begin(deviceID: current, onFrame: onFrame)) != nil {
+                    self.deviceID = current
+                }
+                // Otherwise no frames arrive, and the controller reports that the mic sent no audio.
+            }
+        }
+    }
+
+    private func removeConfigurationObserver() {
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        configurationObserver = nil
+    }
+
+    private func begin(deviceID: AudioDeviceID, onFrame: @escaping WhisperInputFrameHandler) throws {
         let input = audioEngine.inputNode
         guard let audioUnit = input.audioUnit else {
             throw WhisperInputError.noInputDevice
@@ -631,9 +712,13 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
             throw WhisperInputError.noInputDevice
         }
         try setCurrentDevice(targetDeviceID, on: audioUnit)
+        self.deviceID = targetDeviceID  // a restart keeps the device the controller chose last
+        deviceUID = Self.uid(of: targetDeviceID)
     }
 
     func stop() {
+        removeConfigurationObserver()
+        onFrame = nil
         guard active else { return }
         audioEngine.inputNode.removeTap(onBus: 0)
         audioEngine.stop()
@@ -746,6 +831,19 @@ private final class WhisperMicrophoneCapture: WhisperInputCapturing, @unchecked 
             AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices
         ) == noErr else { return nil }
         return devices.first(where: { hasInputChannels($0) })
+    }
+
+    private static func uid(of deviceID: AudioDeviceID) -> String? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceUID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var uid: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(deviceID), &address, 0, nil, &size, &uid) == noErr,
+              let uid else { return nil }
+        return uid.takeRetainedValue() as String
     }
 
     private static func defaultInputDevice() -> AudioDeviceID? {

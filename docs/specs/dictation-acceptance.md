@@ -52,7 +52,7 @@ Errors are word errors over reference words; latency is the median from Stop to 
 
 **Code review (medium, 14 December 2026).** Three confirmed and fixed, each with a test that fails without the fix: (1) on silence Whisper could write the names hint back into the draft; a transcript of nothing but the hint's names now counts as no speech, in the chat and the HOL Terminal; (2) a mic now has 8 s, not 3 s, to deliver its first audio before “did not receive microphone audio”, which is the likely cause of the trial's one failed first take; (3) while the chat was recording, the HOL Terminal showed an enabled stop button that did nothing; it now shows the mic as in use by the chat. Three kept as designed and left for Aura: the 45 s limit on the final decode (R3), ending a take when the input device changes (R3, fail closed), and cancelling a take when the shown conversation is replaced, which includes a reconnect that restores the server's chat into an empty one.
 
-**Finding for Aura.** The first dictation after another app had used the Bluetooth mic once received no audio within the old 3 s check; the next try worked. The 8 s grace above addresses it; not yet rechecked live.
+**Zero-audio takes, diagnosed and fixed (after round 1).** Spaced takes on the signed 4f6e816 build got no audio in 7 of 16 (“0 tap callbacks”), with no other app using the mic. The app's own log showed why: when the Beats switch to their headset profile just after the engine starts, AVAudioEngine logs “iounit configuration changed > stopping the engine” within 15 ms and posts a configuration-change notification. Every failed take had that stop; no successful one did. Nothing in Aura listened for it, so the take stayed silent. The capture now restarts the engine on that notification: on the same input, or on the current input only if it is the same microphone (same device UID) back under a new ID, never another mic; at most three restarts a take, and a restart cannot run in a later take. A code review of the restart found those three limits missing in the first version (another mic could be taken; a HOL mic change could be undone by a restart; a late restart could act on the next take); each is fixed, `CaptureRestartPolicy` has a test that fails without it, and the source check requires the HOL device update. After the fix: 8 of 8 spaced takes transcribed correctly, and the one that hit the self-stop was restarted 520 ms later and kept its words. `scripts/check-dictation.py` now fails if the restart is removed. The 8 s first-audio grace stays, but it did not cause or fix these failures.
 
 ## Evidence log
 
@@ -90,4 +90,23 @@ Zero word errors after case and punctuation normalization. The recognizer lowerc
 - **R4 touched** in `Dictation.swift:15`, `WhisperInput.swift:231` and `scripts/check-dictation.py`. No new network transport, audio file writer, chat route, permission grant or credential was introduced. No secret found in the added lines. Physical mic release, runtime tracing and silence in a noisy room remain unverified.
 - **R5 done** on 14 December 2026, results above. Aura matched or beat ChatGPT in every condition once the names hint was added; ChatGPT shows text sooner because it transcribes while you speak.
 
-The diff covers nine files. Three fall outside the original six-file handoff. Review the scope adjustment before forwarding or shipping. `WhisperInput.swift` owns the microphone and streaming callbacks, `ChatStore.swift` owns chat replacement, and `AuraApp.swift` handles hiding the retained panel. The baseline handoff omitted those paths because its source snapshot lacked the active integration. No server, spoken reply, Wisdom or HOL Terminal UI changes were made.
+**Scope against the handoff.** Aura's plan (Vault chat “2026-12-14 1004 Do a comprehensive audit of our current”, two tickets) scoped six paths: `scripts/check-dictation.py` and `docs/specs/dictation-acceptance.md` (ticket 1), `app/Sources/AuraUI/ChatView.swift`, `app/Sources/AuraKit/Dictation.swift`, `app/Tests/AuraKitTests/DictationTests.swift` and `scripts/build-app.sh` (ticket 2). The change touches fifteen:
+
+| Path | In the handoff | Why it changed |
+| --- | --- | --- |
+| `scripts/check-dictation.py` | yes | The offline source check; now also requires the engine restart. |
+| `docs/specs/dictation-acceptance.md` | yes | This record. |
+| `app/Sources/AuraUI/ChatView.swift` | yes | The composer: dictate, the ChatGPT-style recorder, the waveform. |
+| `app/Sources/AuraKit/Dictation.swift` | yes | Appending to the draft, dropping non-speech markers, one decode per take. |
+| `app/Tests/AuraKitTests/DictationTests.swift` | yes | Dictation tests. |
+| `scripts/build-app.sh` | yes | The source revision stamp and the separate review build. |
+| `app/Sources/AuraKit/WhisperInput.swift` | no | Owns the microphone and the dictation lifecycle: start, Stop, cancel, time limits, the stall watch, the first-audio grace, the engine restart after a Bluetooth profile switch. Dictation cannot be built without it. |
+| `app/Sources/AuraKit/ChatStore.swift` | no | The dictation context, so a take cannot reach a replaced chat. |
+| `app/Sources/Aura/AuraApp.swift` | no | Hiding the panel cancels a take. |
+| `app/Sources/AuraKit/Whisper.swift` | no | The names hint, its echo filter and the marker filter, in the engine the chat and the HOL Terminal share. Changes HOL transcription too. |
+| `app/Vendor/AuraWhisperBridge/aura_whisper_bridge.cpp`, `.h` | no | Passes the names hint to whisper.cpp as its initial prompt. |
+| `app/Sources/AuraUI/HOLTerminalView.swift` | no | The HOL mic shows “in use by the chat” instead of a stop button that did nothing. Changes HOL behavior. |
+| `app/Tests/AuraKitTests/WhisperTests.swift` | no | Tests for the names hint. |
+| `app/Tests/AuraKitTests/RecoveryTests.swift` | no | A reconnect restore ends the dictation context (Aura's round-1 ruling). |
+
+The two HOL-visible changes (the shared engine filters, the HOL mic indicator) need Aura's explicit approval. No server, spoken reply or Wisdom code changed.

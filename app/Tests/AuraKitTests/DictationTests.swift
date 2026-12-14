@@ -120,6 +120,24 @@ struct DictationTests {
         input.cancelDictation()
     }
 
+    // Code review, 2026-12-14, of the engine restart that fixed zero-audio takes: a restart belongs to its own take,
+    // has a budget per take, and may only follow the same microphone to a new device ID, never another mic.
+    @Test func theEngineRestartStaysWithItsTakeAndItsMicrophone() {
+        var policy = CaptureRestartPolicy()
+        let first = policy.begin()
+        do { let restarted = policy.restart(for: first, active: true, running: true); #expect(!restarted) }  // the engine is still running
+        do { let restarted = policy.restart(for: first, active: false, running: false); #expect(!restarted) }  // the take has ended
+        for _ in 0..<CaptureRestartPolicy.maximumRestarts { let restarted = policy.restart(for: first, active: true, running: false); #expect(restarted) }
+        do { let restarted = policy.restart(for: first, active: true, running: false); #expect(!restarted) }  // the budget is spent
+        let second = policy.begin()
+        #expect(!policy.isCurrent(first) && policy.isCurrent(second))
+        do { let restarted = policy.restart(for: first, active: true, running: false); #expect(!restarted) }  // a stale take cannot restart the next
+        do { let restarted = policy.restart(for: second, active: true, running: false); #expect(restarted) }  // the next take has its own budget
+        #expect(CaptureRestartPolicy.mayFollow(from: "BeatsUID:input", to: "BeatsUID:input"))
+        #expect(!CaptureRestartPolicy.mayFollow(from: "USB-Mic-UID", to: "BuiltInMicrophoneDevice"))
+        #expect(!CaptureRestartPolicy.mayFollow(from: nil, to: "BuiltInMicrophoneDevice"))
+    }
+
     // The paired trial, 2026-12-14: the first take after ChatGPT used the Bluetooth mic got no audio within
     // the 3 s check. A mic gets longer to deliver its first audio; after that a 3 s gap still means it stopped.
     @Test func aSlowMicGetsAGraceBeforeNoAudio() async throws {
