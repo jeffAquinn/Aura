@@ -16,6 +16,8 @@ struct aura_whisper_handle {
     // Finalization still transcribes the complete accumulated recording below.
     size_t live_window_samples = 3 * 16000 / 2;
     size_t hop_samples = 8000;
+    // Words Whisper should expect, given by Aura (its initial prompt). Empty: none.
+    std::string prompt;
 };
 
 static std::string transcript(whisper_context * context) {
@@ -74,6 +76,13 @@ extern "C" void aura_whisper_reset(aura_whisper_handle * handle) {
     handle->last_processed = 0;
 }
 
+extern "C" void aura_whisper_set_prompt(aura_whisper_handle * handle, const char * prompt) {
+    if (handle == nullptr) {
+        return;
+    }
+    handle->prompt = prompt == nullptr ? "" : prompt;
+}
+
 extern "C" int aura_whisper_push(aura_whisper_handle * handle, const float * samples, int n_samples,
                                   bool finalize, aura_whisper_text_callback callback, void * user_data) {
     if (handle == nullptr || handle->context == nullptr || n_samples < 0 ||
@@ -111,6 +120,9 @@ extern "C" int aura_whisper_push(aura_whisper_handle * handle, const float * sam
     params.print_timestamps = false;
     params.language = "en";
     params.temperature = 0.0f;
+    if (!handle->prompt.empty()) {
+        params.initial_prompt = handle->prompt.c_str();
+    }
 
     const int result = whisper_full(handle->context, params, audio, count);
     if (result != 0) {

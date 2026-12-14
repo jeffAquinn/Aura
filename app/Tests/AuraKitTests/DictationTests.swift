@@ -1,0 +1,259 @@
+import Foundation
+import Testing
+@testable import AuraKit
+
+private final class DictationCapture: WhisperInputCapturing, @unchecked Sendable {
+    var frame: WhisperInputFrameHandler?
+    var device: UInt32?
+    func start(inputDeviceID: UInt32?, onFrame: @escaping WhisperInputFrameHandler) throws {
+        device = inputDeviceID
+        frame = onFrame
+    }
+    func stop() { frame = nil }
+    static func sample(_ level: Float = 0.1) -> WhisperInputFrame {
+        .init(deviceID: 7, rawFrameLength: 1, sampleRate: 16000, channelCount: 1,
+              rawPeak: level, samples: [level], conversionFailed: false)
+    }
+}
+
+private final class DictationRecognizer: WhisperStreamingBinding {
+    let words: String
+    let pause: TimeInterval
+    init(_ words: String, pause: TimeInterval) { self.words = words; self.pause = pause }
+    func load(modelURL: URL, threads: Int, prompt: String) throws {}
+    func reset() {}
+    func close() {}
+    func push(samples: [Float], finalize: Bool) throws -> String? {
+        if !finalize { return "partial" }
+        Thread.sleep(forTimeInterval: pause)
+        return words
+    }
+}
+
+@MainActor
+struct DictationTests {
+    private func fixture(_ words: String = "send", granted: Bool = true, pause: TimeInterval = 0,
+                         timeout: Duration = .seconds(3)) -> (WhisperInputController, DictationCapture) {
+        let capture = DictationCapture()
+        let engine = WhisperStreamingEngine(
+            configuration: .medium(modelURL: URL(fileURLWithPath: #filePath)),
+            binding: DictationRecognizer(words, pause: pause))
+        let input = WhisperInputController(engine: engine, capture: capture, requestPermission: { granted },
+                                           dictationTimeout: timeout)
+        input.setInputDevice(7)
+        return (input, capture)
+    }
+
+    private func wait(_ condition: () -> Bool) async throws {
+        for _ in 0..<1_000 {  // up to 5 s: the full suite runs these beside 360 others
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(condition())
+    }
+
+    @Test(arguments: ["Send.", "delete", "Ask Aura about Friday"])
+    func onlyFinalTextJoinsTheLatestEdit(_ words: String) async throws {
+        let (input, capture) = fixture(words, pause: 0.04)
+        var draft = "before"
+        input.startDictation { draft = Dictation.appending($0, to: draft) }
+        try await wait { capture.frame != nil }
+        #expect(capture.device == 7)
+        draft += " during"
+        capture.frame?(DictationCapture.sample())
+        input.stop()
+        input.stop()
+        #expect(capture.frame == nil)
+        #expect(draft == "before during")
+        draft += " after\n"
+        try await wait { !input.isActive }
+        #expect(draft == "before during after\n" + words)
+        #expect(Dictation.appending(words, to: "Today") == "Today " + words)
+        #expect(Dictation.appending("  ", to: "Today ") == "Today ")
+    }
+
+    @Test func deniedSilentEmptyAndLostInputLeaveDraftAlone() async throws {
+        for test in ["denied", "silence", "empty", "lost"] {
+            let (input, capture) = fixture(test == "empty" ? "" : "wrong", granted: test != "denied")
+            input.startDictation { _ in Issue.record("Unexpected draft edit") }
+            if test != "denied" {
+                try await wait { capture.frame != nil }
+                capture.frame?(DictationCapture.sample(test == "silence" ? 0 : 0.1))
+                if test == "lost" { input.setInputDevice(nil) } else { input.stop() }
+            }
+            try await wait { input.failureMessage != nil }
+            #expect(capture.frame == nil && !input.isActive)
+        }
+    }
+
+    // The paired trial, 2026-12-14: three silent takes put "[BLANK_AUDIO]" or "[silence]" into the draft.
+    // Whisper's non-speech markers are not words: alone they are no speech, and they never reach the draft.
+    // Code review, 2026-12-14: on silence Whisper can repeat its names hint, so a take of nothing but
+    // those names is the hint, not speech.
+    @Test(arguments: ["[BLANK_AUDIO]", " [silence] ", "(music)", "[BLANK_AUDIO] [silence]", "Aura, Trinity, Neo, Synthesis.", "aura trinity"])
+    func nonSpeechMarkersAreNoSpeech(_ marker: String) async throws {
+        let (input, capture) = fixture(marker)
+        input.startDictation { _ in Issue.record("Unexpected draft edit") }
+        try await wait { capture.frame != nil }
+        capture.frame?(DictationCapture.sample())
+        input.stop()
+        try await wait { input.failureMessage != nil }
+        #expect(!input.isActive)
+    }
+
+    // The user, 2026-12-14: the box shows the recording like ChatGPT, a live waveform of the mic level.
+    @Test func theWaveformFollowsTheMicAndStartsEmpty() async throws {
+        let (input, capture) = fixture("words")
+        input.startDictation { _ in }
+        try await wait { capture.frame != nil }
+        for level: Float in [0.1, 0.6, 0.3] { capture.frame?(DictationCapture.sample(level)) }
+        try await wait { input.levels.count == 3 }
+        #expect(input.levels == [0.1, 0.6, 0.3])
+        for batch in 1...((WhisperInputController.levelHistory + 40) / 40) {  // the capture stream holds 128 frames
+            for _ in 0..<40 { capture.frame?(DictationCapture.sample(0.2)) }
+            try await wait { input.levels.count >= min(3 + batch * 40, WhisperInputController.levelHistory) }
+        }
+        try await wait { input.levels.last == 0.2 && input.levels.count == WhisperInputController.levelHistory }
+        input.cancelDictation()
+        input.startDictation { _ in }
+        #expect(input.levels.isEmpty)
+        input.cancelDictation()
+    }
+
+    // The paired trial, 2026-12-14: the first take after ChatGPT used the Bluetooth mic got no audio within
+    // the 3 s check. A mic gets longer to deliver its first audio; after that a 3 s gap still means it stopped.
+    @Test func aSlowMicGetsAGraceBeforeNoAudio() async throws {
+        #expect(WhisperInputController.firstAudioGrace >= .seconds(8))
+        let capture = DictationCapture()
+        let input = WhisperInputController(
+            engine: WhisperStreamingEngine(configuration: .medium(modelURL: URL(fileURLWithPath: #filePath)),
+                                           binding: DictationRecognizer("words", pause: 0)),
+            capture: capture, requestPermission: { true }, firstAudioGrace: .milliseconds(200))
+        let clock = ContinuousClock(), started = clock.now
+        input.startDictation { _ in Issue.record("Unexpected draft edit") }
+        try await wait { capture.frame != nil }
+        try await wait { input.failureMessage != nil }
+        #expect(clock.now - started < .seconds(1))  // the injected grace, not the 3 s interval
+        #expect(input.failureMessage?.hasPrefix(WhisperInputError.noAudioSignal.localizedDescription) == true)
+        #expect(capture.frame == nil && !input.isActive)
+    }
+
+    // The user, 2026-12-14: "[BLANK_AUDIO]" and "[silence]" never appear in text, the HOL Terminal's live
+    // transcription included. The shared engine drops them for every caller.
+    @Test func theEngineDropsMarkersForEveryCaller() async throws {
+        let modelURL = URL(fileURLWithPath: #filePath)
+        let speech = WhisperStreamingEngine(configuration: .medium(modelURL: modelURL),
+                                            binding: DictationRecognizer("[BLANK_AUDIO] Show the logs [silence]", pause: 0))
+        #expect(try await speech.push(samples: [0.1], finalize: true)?.text == "Show the logs")
+        let silence = WhisperStreamingEngine(configuration: .medium(modelURL: modelURL),
+                                             binding: DictationRecognizer("[BLANK_AUDIO]", pause: 0))
+        #expect(try await silence.push(samples: [0.1], finalize: true) == nil)
+    }
+
+    @Test func aMarkerInsideSpeechIsDropped() async throws {
+        let (input, capture) = fixture("[BLANK_AUDIO] Ask Aura about Friday. [silence]")
+        var draft = "Agenda"
+        input.startDictation { draft = Dictation.appending($0, to: draft) }
+        try await wait { capture.frame != nil }
+        capture.frame?(DictationCapture.sample())
+        input.stop()
+        try await wait { !input.isActive }
+        #expect(draft == "Agenda Ask Aura about Friday.")
+        #expect(WhisperConfiguration.echoesPrompt("Ask Aura and Trinity", prompt: WhisperConfiguration.aurasNames) == false)
+        #expect(WhisperConfiguration.echoesPrompt("Neo, Synthesis.", prompt: WhisperConfiguration.aurasNames))
+        #expect(WhisperConfiguration.echoesPrompt("Neo", prompt: "") == false)
+        #expect(Dictation.spoken("Keep [these] words") == "Keep [these] words")
+    }
+
+    @Test func canceledCallbacksCannotReachTheNextDraft() async throws {
+        let (input, capture) = fixture("late", pause: 0.5)  // the cancel must land mid-decode, even under load
+        var edits = [String]()
+        input.startDictation { edits.append($0) }
+        try await wait { capture.frame != nil }
+        let stale = try #require(capture.frame)
+        stale(DictationCapture.sample())
+        input.stop()
+        try await Task.sleep(for: .milliseconds(10))
+        input.cancelDictation()
+        input.startDictation { edits.append($0) }
+        try await wait { capture.frame != nil }
+        stale(DictationCapture.sample())
+        input.stop()
+        try await wait { !input.isActive }
+        #expect(edits.isEmpty && input.failureMessage != nil)
+        #expect(capture.frame == nil)
+    }
+
+    @Test func preparationAndRecordingCanBeCanceled() async throws {
+        let (input, capture) = fixture()
+        input.startDictation { _ in Issue.record("Unexpected draft edit") }
+        input.cancelDictation()
+        input.startDictation { _ in Issue.record("Unexpected draft edit") }
+        try await wait { capture.frame != nil }
+        input.cancelDictation()
+        #expect(capture.frame == nil && input.state == .idle)
+    }
+
+    @Test func timeoutReleasesCapture() async throws {
+        let (input, capture) = fixture(timeout: .milliseconds(80))
+        input.startDictation { _ in Issue.record("Unexpected draft edit") }
+        // Under load the 80 ms can run out before capture starts: either way it ends released.
+        try await wait { capture.frame != nil || input.failureMessage != nil }
+        try await wait { input.failureMessage != nil }
+        #expect(capture.frame == nil && !input.isActive)
+    }
+
+    @Test func replacingAnEmptyChatInvalidatesAPendingResult() async throws {
+        let store = ChatStore()
+        let context = store.dictationContext
+        let (input, capture) = fixture("late", pause: 0.05)
+        var draft = "unchanged"
+        input.startDictation { words in
+            guard context == store.dictationContext else { return }
+            draft = Dictation.appending(words, to: draft)
+        }
+        try await wait { capture.frame != nil }
+        capture.frame?(DictationCapture.sample())
+        input.stop()
+        await store.newConversation()
+        try await wait { !input.isActive }
+        #expect(store.dictationContext != context && draft == "unchanged")
+        #expect(store.items.isEmpty)
+    }
+
+    @Test func slowDecodeCannotPublishAfterTimeout() async throws {
+        let (input, capture) = fixture("late", pause: 0.2, timeout: .milliseconds(80))
+        var edits = [String]()
+        input.startDictation { edits.append($0) }
+        try await wait { capture.frame != nil || input.failureMessage != nil }
+        capture.frame?(DictationCapture.sample())
+        input.stop()
+        try await wait { input.failureMessage != nil }
+        try await Task.sleep(for: .milliseconds(220))
+        #expect(capture.frame == nil && edits.isEmpty && input.failureMessage != nil)
+    }
+
+    @Test func chatCancellationLeavesTheTerminalSessionAlone() async throws {
+        let (input, capture) = fixture()
+        input.start(baseText: "", onUpdate: { _ in }, onCommand: { _ in })
+        try await wait { capture.frame != nil }
+        input.cancelDictation()
+        #expect(input.state == .recording && !input.isDictating)
+        input.cancel()
+    }
+
+    // Code review, 2026-12-14: the HOL Terminal offered a stop button for the chat's recording that did nothing.
+    // Each view may stop only its own recording.
+    @Test func eachViewStopsOnlyItsOwnRecording() async throws {
+        let (input, capture) = fixture()
+        #expect(!input.isTerminalSession)
+        input.startDictation { _ in }
+        try await wait { capture.frame != nil }
+        #expect(input.isActive && !input.isTerminalSession)
+        input.cancelDictation()
+        input.start(baseText: "", onUpdate: { _ in }, onCommand: { _ in })
+        try await wait { capture.frame != nil }
+        #expect(input.isTerminalSession && !input.isDictating)
+        input.cancel()
+    }
+}

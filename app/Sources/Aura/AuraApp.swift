@@ -328,8 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func panelHidden() {
-        // Intentionally empty: opening or hiding the panel must not keep a multi-gigabyte model
-        // resident. The first actual request loads it, and the server releases it after idle time.
+        speechInput.cancelDictation()
     }
 
     // MARK: - Continuous Audit alerts

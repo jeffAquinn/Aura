@@ -19,12 +19,21 @@ private final class StubStreamingBinding: WhisperStreamingBinding {
         self.finalText = finalText
     }
 
-    func load(modelURL: URL, threads: Int) throws { loaded = true }
+    func load(modelURL: URL, threads: Int, prompt: String) throws { loaded = true }
     func reset() { resetCount += 1 }
     func push(samples: [Float], finalize: Bool) throws -> String? {
         loaded ? (finalize ? finalText : partialText) : nil
     }
     func close() { loaded = false }
+}
+
+/// Records the prompt the engine gives the native binding when it loads.
+private final class PromptRecorder: WhisperStreamingBinding, @unchecked Sendable {
+    private(set) var prompt: String?
+    func load(modelURL: URL, threads: Int, prompt: String) throws { self.prompt = prompt }
+    func reset() {}
+    func push(samples: [Float], finalize: Bool) throws -> String? { nil }
+    func close() {}
 }
 
 private final class StubInputCapture: WhisperInputCapturing, @unchecked Sendable {
@@ -76,6 +85,7 @@ struct WhisperTests {
         #expect(WhisperModel.medium.filename == "ggml-medium.bin")
         #expect(configuration.arguments(for: audio) == [
             "-m", model.path, "-f", audio.path, "-l", "en", "-t", "4", "-nt",
+            "--prompt", "Aura, Trinity, Neo, Synthesis.",
         ])
     }
 
@@ -149,6 +159,27 @@ struct WhisperTests {
         let final = try await engine.push(samples: [], finalize: true)
         #expect(final == WhisperStreamSnapshot(text: "final transcript", isFinal: true))
         #expect(await engine.state == .ready)
+    }
+
+    // The user, 2026-12-14: the paired dictation trial heard "Aura" as "Orin" in every take. Whisper is
+    // told the names it should expect, on the native path and the whisper-cli path alike.
+    @Test func whisperIsToldAurasNames() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aura-whisper-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = directory.appendingPathComponent("ggml-medium.bin")
+        try Data("model".utf8).write(to: model)
+        let binding = PromptRecorder()
+        let engine = WhisperStreamingEngine(
+            configuration: WhisperConfiguration(modelURL: model, executableURL: URL(fileURLWithPath: "/bin/echo")),
+            binding: binding
+        )
+
+        try await engine.load()
+        #expect(binding.prompt == "Aura, Trinity, Neo, Synthesis.")
+        #expect(WhisperConfiguration.medium().prompt == binding.prompt)
+        let quiet = WhisperConfiguration(modelURL: model, executableURL: URL(fileURLWithPath: "/bin/echo"), prompt: "")
+        #expect(!quiet.arguments(for: model).contains("--prompt"))
     }
 
     @Test func inputCommandsAreExactAndOnlyUsefulAfterFinalization() {

@@ -6,6 +6,12 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${CONFIG:-release}"
 
+# Distinguish an uncommitted review build from a reproducible revision.
+REVISION="$(git -C "$ROOT" rev-parse --verify HEAD 2>/dev/null || echo unknown)"
+if [ -n "$(git -C "$ROOT" status --porcelain -- app/Sources app/Package.swift app/Vendor 'scripts/build*.sh' 2>/dev/null)" ]; then
+    REVISION="$REVISION-dirty"
+fi
+
 NATIVE_WHISPER="$ROOT/scripts/build-whisper-native.sh"
 WHISPER_BRIDGE="$($NATIVE_WHISPER)"
 
@@ -13,6 +19,9 @@ swift build -c "$CONFIG" --package-path "$ROOT/app" --product Aura
 BIN="$(swift build -c "$CONFIG" --package-path "$ROOT/app" --show-bin-path)"
 
 APP="$ROOT/app/build/Aura.app"
+if [ "${AURA_DICTATION_REVIEW:-0}" = 1 ]; then
+    APP="$ROOT/app/build/DictationReview/Aura.app"
+fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Aura" "$APP/Contents/MacOS/Aura"
@@ -42,6 +51,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <string>Aura keeps its vault, the only folder it can work in, inside your Documents folder.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Aura uses the microphone only for local talk-to-text transcription when you press the microphone control.</string>
+  <key>AuraSourceRevision</key><string>$REVISION</string>
   <key>AuraProjectDir</key><string>$ROOT</string>
 </dict>
 </plist>

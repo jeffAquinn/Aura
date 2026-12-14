@@ -2075,7 +2075,6 @@ struct InputBar: View {
     let store: ChatStore
     let speechInput: WhisperInputController?
     @State private var draft = ""
-    @State private var speechDraftGate = WhisperDraftGate()
     @State private var fieldHeight: CGFloat = 0  // the text's full height (it can exceed what's shown)
     @FocusState private var focused: Bool
     @Environment(\.chatText) private var chat
@@ -2108,12 +2107,74 @@ struct InputBar: View {
                     focused = true
                 }
             }
+            if speechInput?.isDictating != true, let speechFailure {
+                Text(speechFailure).font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16)
+            }
             composer
         }
+        .onChange(of: store.dictationContext) { speechInput?.cancelDictation() }
+        .onDisappear { speechInput?.cancelDictation() }
     }
 
     private var composer: some View {
         HStack(alignment: .center, spacing: 0) {
+            // While dictating, the box is the recorder, as in ChatGPT (the user, 2026-12-14): cancel,
+            // the mic's waveform, stop. The draft returns with the words once they are transcribed.
+            if speechInput?.isDictating == true {
+                recorder
+            } else {
+                draftControls
+            }
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .background(bubbles.userBackground, in: .rect(cornerRadius: 18))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 18), color: bubbles.userBorder, intensity: 1)
+        .padding(12)
+        .onChange(of: store.focusRequests) { focused = true }
+        .onChange(of: store.lastRejectedInput) { _, rejected in
+            if let rejected { draft = rejected }
+        }
+        .onChange(of: store.attachedText) { _, attached in  // T4: a dropped file's line joins the draft
+            guard let attached else { return }
+            draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? attached.text + "\n" : draft + (draft.hasSuffix("\n") ? "" : "\n") + attached.text + "\n"
+            focused = true
+        }
+    }
+
+    @ViewBuilder private var recorder: some View {
+        RoundButton(symbol: "xmark", enabled: true) { speechInput?.cancelDictation() }
+            .help("Cancel dictation")
+            .accessibilityLabel("Cancel dictation")
+            .padding(.horizontal, 3)
+        Group {
+            if speechIsPreparing {
+                Label("Preparing microphone…", systemImage: "hourglass")
+            } else if speechIsStopping {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Transcribing…")
+                }
+            } else {
+                DictationWaveform(levels: speechInput?.levels ?? [], color: composerTextColor)
+            }
+        }
+        .font(chat.font())
+        .foregroundStyle(composerPlaceholderColor)
+        .frame(maxWidth: .infinity, minHeight: chat.lineHeight + 2 * Self.fieldPadding)
+        .padding(.horizontal, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(speechIsPreparing ? "Preparing microphone" : speechIsStopping ? "Transcribing" : "Recording")
+        RoundButton(symbol: "stop.fill", enabled: speechCanToggle, action: toggleSpeech)
+            .help(speechIsStopping ? "Finishing transcription…" : "Stop recording")
+            .accessibilityLabel(speechIsStopping ? "Finishing transcription" : "Stop recording")
+            .padding(.horizontal, 3)
+    }
+
+    @ViewBuilder private var draftControls: some View {
             HStack(spacing: 4) {
                 DeveloperPicker(store: store, chipWidth: store.developer == nil ? 32 : 80)
                 if store.developer == nil { ChatModelPicker(store: store, chipWidth: 90) }
@@ -2189,36 +2250,13 @@ struct InputBar: View {
                 RoundButton(symbol: "arrow.up", enabled: canSend && !speechIsActive, action: send).help("Send")
                     .padding(.horizontal, 3)
             }
-            if let speechFailure {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .help(speechFailure)
-                    .accessibilityLabel("Talk-to-text unavailable: \(speechFailure)")
-            }
-            RoundButton(symbol: speechIsPreparing || speechIsStopping ? "hourglass" : speechIsActive ? "stop.circle.fill" : "mic.fill",
+            // Another view's recording (the HOL Terminal) shares the controller: the button waits for it.
+            RoundButton(symbol: speechIsActive ? "hourglass" : "mic.fill",
                         enabled: speechCanToggle,
                         action: toggleSpeech)
-                .help(speechIsPreparing ? "Preparing microphone…" : speechIsStopping ? "Finishing transcription…" : speechIsActive ? "Stop recording" : speechFailure ?? "Talk to Aura")
-                .accessibilityLabel(speechIsPreparing ? "Preparing microphone" : speechIsStopping ? "Finishing transcription" : speechIsActive ? "Stop recording" : "Talk to Aura")
+                .help(speechIsActive ? "The microphone is in use" : "Dictate into the draft")
+                .accessibilityLabel(speechIsActive ? "The microphone is in use" : "Dictate into the draft")
                 .padding(.horizontal, 3)
-        }
-        .padding(.leading, 8)
-        .padding(.trailing, 6)
-        .padding(.vertical, 6)
-        .background(bubbles.userBackground, in: .rect(cornerRadius: 18))
-        .auraDepthBorder(RoundedRectangle(cornerRadius: 18), color: bubbles.userBorder, intensity: 1)
-        .padding(12)
-        .onChange(of: store.focusRequests) { focused = true }
-        .onChange(of: store.lastRejectedInput) { _, rejected in
-            if let rejected { draft = rejected }
-        }
-        .onChange(of: store.attachedText) { _, attached in  // T4: a dropped file's line joins the draft
-            guard let attached else { return }
-            draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? attached.text + "\n" : draft + (draft.hasSuffix("\n") ? "" : "\n") + attached.text + "\n"
-            focused = true
-        }
     }
 
     private var canSend: Bool {
@@ -2240,7 +2278,7 @@ struct InputBar: View {
     private var speechCanToggle: Bool {
         guard let speechInput else { return false }
         if speechInput.state.isPreparing || speechIsStopping { return false }
-        if speechInput.isActive { return true }
+        if speechInput.isActive { return speechInput.isDictating }
         return !store.isBusy && store.transport != nil && store.phase != .awaitingApproval
     }
 
@@ -2288,18 +2326,16 @@ struct InputBar: View {
 
     private func toggleSpeech() {
         guard let speechInput else { return }
-        if !speechInput.isActive {
-            speechDraftGate.reset(to: draft)
+        if speechInput.isDictating {
+            speechInput.stop()
+            return
         }
-        speechInput.toggle(baseText: draft, onUpdate: { next in
-            guard let accepted = speechDraftGate.accept(currentText: draft, nextGeneratedText: next) else { return }
-            draft = accepted
-        }, onCommand: { command in
-            switch command {
-            case .send: send()
-            case .delete: draft = ""
-            }
-        })
+        let context = store.dictationContext
+        speechInput.startDictation { words in
+            guard context == store.dictationContext else { return }
+            draft = Dictation.appending(words, to: draft)
+            focused = true
+        }
     }
 }
 
@@ -2750,6 +2786,30 @@ struct DiffView: View {
 
     private func background(_ line: String) -> Color {
         line.hasPrefix("+") ? .green.opacity(0.14) : line.hasPrefix("-") ? .red.opacity(0.14) : .clear
+    }
+}
+
+/// The composer's waveform while dictating, as ChatGPT draws it: one thin bar per recent mic frame,
+/// newest on the right, the rest of the line dotted until speech fills it.
+struct DictationWaveform: View {
+    let levels: [Float]
+    let color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let step: CGFloat = 4
+            let slots = max(1, Int(size.width / step))
+            let recent = levels.suffix(slots)
+            let empty = slots - recent.count
+            for (slot, level) in (Array(repeating: Float(0), count: empty) + recent).enumerated() {
+                // A square root lifts quiet speech; a peak of 0.25 already fills half the height.
+                let height = max(2, CGFloat(min(1, max(0, level)).squareRoot()) * size.height)
+                let bar = CGRect(x: CGFloat(slot) * step + 1, y: (size.height - height) / 2, width: 2, height: height)
+                context.fill(Path(roundedRect: bar, cornerRadius: 1), with: .color(color.opacity(height > 3 ? 0.9 : 0.35)))
+            }
+        }
+        .frame(height: 22)
+        .accessibilityHidden(true)
     }
 }
 

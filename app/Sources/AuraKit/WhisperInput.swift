@@ -66,6 +66,9 @@ public enum WhisperInputError: Error, LocalizedError, Equatable, Sendable {
     case permissionDenied
     case noInputDevice
     case noAudioSignal
+    case noSpeech
+    case timedOut
+    case inputChanged
     case unsupportedInputFormat
     case converterUnavailable
     case captureFailed(String)
@@ -78,6 +81,12 @@ public enum WhisperInputError: Error, LocalizedError, Equatable, Sendable {
             return "Aura could not find an audio input device."
         case .noAudioSignal:
             return "Aura did not receive microphone audio. Check the selected input device and try again."
+        case .noSpeech:
+            return "No speech recognized. Try again closer to the microphone."
+        case .timedOut:
+            return "Dictation timed out. Try a shorter message."
+        case .inputChanged:
+            return "The microphone changed or disconnected. Check your input and try again."
         case .unsupportedInputFormat:
             return "Aura could not read the microphone's audio format."
         case .converterUnavailable:
@@ -151,6 +160,9 @@ public final class WhisperInputController {
     public private(set) var state: WhisperInputState = .idle
     public private(set) var transcript = ""
     public private(set) var diagnostics = WhisperInputDiagnostics()
+    /// The latest mic peaks of a dictation, oldest first, for the composer's waveform (as ChatGPT shows it).
+    public private(set) var levels: [Float] = []
+    public static let levelHistory = 256
 
     @ObservationIgnored private let engine: WhisperStreamingEngine
     @ObservationIgnored private let capture: any WhisperInputCapturing
@@ -166,6 +178,19 @@ public final class WhisperInputController {
     @ObservationIgnored private var onUpdate: ((String) -> Void)?
     @ObservationIgnored private var onCommand: ((WhisperInputCommand) -> Void)?
 
+    private var dictationID: UUID?
+    public var isDictating: Bool { dictationID != nil }
+    /// The HOL Terminal's live session holds the microphone (not a chat dictation). Each view stops only its own.
+    public var isTerminalSession: Bool { isActive && !isDictating }
+    @ObservationIgnored private var frames: AsyncStream<WhisperInputFrame>.Continuation?
+    @ObservationIgnored private var deadline: Task<Void, Never>?
+    @ObservationIgnored private var inputWatch: Task<Void, Never>?
+    @ObservationIgnored private var dictationTimeout: Duration = .seconds(120)
+    /// How long a mic has to deliver its first audio. A Bluetooth headset switching to its mic profile,
+    /// or one another app just released, can take several seconds (paired trial, 2026-12-14).
+    public static let firstAudioGrace: Duration = .seconds(8)
+    @ObservationIgnored private var audioGrace: Duration = WhisperInputController.firstAudioGrace
+
     public init(engine: WhisperStreamingEngine = WhisperStreamingEngine()) {
         self.engine = engine
         self.capture = WhisperMicrophoneCapture()
@@ -176,7 +201,11 @@ public final class WhisperInputController {
     init(engine: WhisperStreamingEngine,
          capture: any WhisperInputCapturing,
          requestPermission: @escaping @Sendable () async -> Bool,
-         livePublishIntervalNanoseconds: UInt64 = 3_000_000_000) {
+         livePublishIntervalNanoseconds: UInt64 = 3_000_000_000,
+         dictationTimeout: Duration = .seconds(120),
+         firstAudioGrace: Duration = WhisperInputController.firstAudioGrace) {
+        self.dictationTimeout = dictationTimeout
+        self.audioGrace = firstAudioGrace
         self.engine = engine
         self.capture = capture
         self.requestPermission = requestPermission
@@ -184,7 +213,12 @@ public final class WhisperInputController {
     }
 
     public func setInputDevice(_ deviceID: UInt32?) {
+        let changed = inputDeviceID != deviceID
         inputDeviceID = deviceID
+        if isDictating {
+            if changed && state == .recording { endDictation(.failed(WhisperInputError.inputChanged.localizedDescription)) }
+            return
+        }
         guard state == .recording else { return }
         do {
             try capture.setInputDevice(deviceID)
@@ -204,10 +238,115 @@ public final class WhisperInputController {
         return message + " " + diagnostics.summary
     }
 
+    /// ChatView receives only a final transcript. HOL retains its streaming command mode.
+    public func startDictation(onFinal: @escaping @MainActor (String) -> Void) {
+        guard !isActive else { return }
+        sessionTask?.cancel()
+        let id = UUID()
+        dictationID = id
+        transcript = ""
+        state = .starting
+        diagnostics = WhisperInputDiagnostics(selectedDeviceID: inputDeviceID)
+        levels = []
+        armDeadline(id, after: dictationTimeout)
+        sessionTask = Task { [weak self] in
+            guard let self, self.dictationID == id else { return }
+            do {
+                guard await requestPermission() else { throw WhisperInputError.permissionDenied }
+                try Task.checkCancellation()
+                switch await engine.state {
+                case .idle, .failed: try await engine.load()
+                default: break
+                }
+                guard dictationID == id else { return }
+                // Finish drains frames delivered before Stop, including the last audio tap.
+                let stream = AsyncStream<WhisperInputFrame>.makeStream(bufferingPolicy: .bufferingOldest(128))
+                frames = stream.continuation
+                let sink = stream.continuation
+                try capture.start(inputDeviceID: inputDeviceID) { [weak self] frame in
+                    if case .dropped = sink.yield(frame) {
+                        Task { @MainActor [weak self] in
+                            guard let self, self.dictationID == id else { return }
+                            self.endDictation(.failed("Audio capture fell behind. Try a shorter message."))
+                        }
+                    }
+                }
+                state = .recording
+                armDeadline(id, after: dictationTimeout)
+                watchInput(id)
+                var audio: [Float] = []
+                for await frame in stream.stream {
+                    guard dictationID == id else { return }
+                    diagnostics.record(frame)
+                    levels.append(frame.rawPeak)
+                    if levels.count > Self.levelHistory { levels.removeFirst(levels.count - Self.levelHistory) }
+                    if frame.conversionFailed { throw WhisperInputError.unsupportedInputFormat }
+                    guard audio.count + frame.samples.count <= 120 * 16_000 else { throw WhisperInputError.timedOut }
+                    audio.append(contentsOf: frame.samples)
+                }
+                guard dictationID == id, state == .stopping else { return }
+                guard audio.contains(where: { abs($0) > 0.00001 }) else { throw WhisperInputError.noAudioSignal }
+                let text = try await engine.dictate(audio)
+                guard dictationID == id else { return }
+                endDictation(.idle)
+                onFinal(text)
+            } catch {
+                guard dictationID == id else { return }
+                endDictation(.failed(error.localizedDescription))
+            }
+        }
+    }
+
+    // Some unplugged inputs silently stop producing frames without a route change.
+    private func watchInput(_ id: UUID) {
+        inputWatch = Task { [weak self] in
+            var previous = 0
+            var interval = self?.audioGrace ?? .seconds(3)  // the first audio may be slow to arrive; after it, 3 s of none means it stopped
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard let self, dictationID == id, state == .recording else { return }
+                let count = diagnostics.tapCallbackCount
+                guard count > previous else {
+                    endDictation(.failed(WhisperInputError.noAudioSignal.localizedDescription))
+                    return
+                }
+                previous = count
+                interval = .seconds(3)
+            }
+        }
+    }
+
+    private func armDeadline(_ id: UUID, after duration: Duration) {
+        deadline?.cancel()
+        deadline = Task { [weak self] in
+            do { try await Task.sleep(for: duration) } catch { return }
+            guard let self, dictationID == id else { return }
+            endDictation(.failed(WhisperInputError.timedOut.localizedDescription))
+        }
+    }
+
+    public func cancelDictation() {
+        if isDictating { endDictation(.idle) }
+    }
+
+    private func endDictation(_ result: WhisperInputState) {
+        dictationID = nil
+        inputWatch?.cancel()
+        inputWatch = nil
+        deadline?.cancel()
+        deadline = nil
+        sessionTask?.cancel()
+        sessionTask = nil
+        capture.stop()
+        frames?.finish()
+        frames = nil
+        state = result
+    }
+
     public func toggle(baseText: String,
                        onUpdate: @escaping (String) -> Void,
                        onCommand: @escaping (WhisperInputCommand) -> Void) {
-        guard state != .starting else { return }
+        guard !isDictating, state != .starting else { return }
         if isActive {
             stop()
         } else {
@@ -235,6 +374,17 @@ public final class WhisperInputController {
     }
 
     public func stop() {
+        if let id = dictationID {
+            if state == .starting { cancelDictation(); return }
+            guard state == .recording else { return }
+            state = .stopping
+            inputWatch?.cancel()
+            capture.stop()
+            frames?.finish()
+            frames = nil
+            armDeadline(id, after: min(dictationTimeout, .seconds(45)))
+            return
+        }
         guard isActive else { return }
         if state == .starting {
             sessionTask?.cancel()
@@ -258,6 +408,7 @@ public final class WhisperInputController {
     }
 
     public func cancel() {
+        if isDictating { cancelDictation(); return }
         sessionTask?.cancel()
         sessionTask = nil
         livePublishTask?.cancel()
@@ -273,16 +424,20 @@ public final class WhisperInputController {
         onCommand = nil
     }
 
+    private func finishStreaming() {
+        capture.stop()
+        livePublishTask?.cancel()
+        livePublishTask = nil
+        sampleContinuation = nil
+        pendingSamples.removeAll(keepingCapacity: false)
+        sessionTask = nil
+        if state == .starting || state == .stopping { state = .idle }
+    }
+
     private func runSession() async {
         defer {
-            capture.stop()
-            livePublishTask?.cancel()
-            livePublishTask = nil
-            sampleContinuation = nil
-            pendingSamples.removeAll(keepingCapacity: false)
-            sessionTask = nil
-            if case .starting = state { state = .idle }
-            if case .stopping = state { state = .idle }
+            // A cancelled terminal attempt no longer owns the shared microphone.
+            if !Task.isCancelled { finishStreaming() }
         }
 
         do {
@@ -305,6 +460,7 @@ public final class WhisperInputController {
             }
             try capture.start(inputDeviceID: inputDeviceID) { [weak self] frame in
                 Task { @MainActor [weak self] in
+                    guard self?.isDictating == false else { return }
                     self?.diagnostics.record(frame)
                     if frame.samples.contains(where: { abs($0) > 0.00001 }) {
                         self?.receivedAudioSignal = true
@@ -324,6 +480,7 @@ public final class WhisperInputController {
                 pendingSamples.removeAll(keepingCapacity: true)
                 guard !samples.isEmpty else { continue }
                 if let snapshot = try await engine.push(samples: samples) {
+                    try Task.checkCancellation()
                     receive(snapshot)
                 }
             }
@@ -331,12 +488,15 @@ public final class WhisperInputController {
             guard !Task.isCancelled else { return }
             guard receivedAudioSignal else { throw WhisperInputError.noAudioSignal }
             if let snapshot = try await engine.push(samples: [], finalize: true) {
+                try Task.checkCancellation()
                 receive(snapshot)
             }
+            try Task.checkCancellation()
             state = .idle
         } catch is CancellationError {
             // Cancellation is the ordinary path for stopping before the microphone starts.
         } catch {
+            guard !Task.isCancelled else { return }
             capture.stop()
             sampleContinuation = nil
             state = .failed(error.localizedDescription)

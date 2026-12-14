@@ -39,14 +39,30 @@ public struct WhisperConfiguration: Sendable, Equatable {
     public let executableURL: URL
     public let language: String
     public let threads: Int
+    /// Words Whisper should expect (its initial prompt). Without it, "Aura" came back as "Orin" in every
+    /// take of the paired dictation trial (2026-12-14). Empty: no prompt.
+    public let prompt: String
+
+    public static let aurasNames = "Aura, Trinity, Neo, Synthesis."
+
+    /// On silence Whisper can write its prompt back. Text made only of the prompt's words is that echo,
+    /// not speech (code review, 2026-12-14). A take of nothing but these names is lost too; it is rare,
+    /// and it reads as no speech, so it is said again.
+    public static func echoesPrompt(_ text: String, prompt: String) -> Bool {
+        func words(_ s: String) -> [Substring] { s.lowercased().split { !$0.isLetter && !$0.isNumber } }
+        let said = words(text), names = Set(words(prompt))
+        return !said.isEmpty && !names.isEmpty && said.allSatisfy(names.contains)
+    }
 
     public init(model: WhisperModel = .medium, modelURL: URL, executableURL: URL,
-                language: String = "en", threads: Int = max(1, ProcessInfo.processInfo.activeProcessorCount / 2)) {
+                language: String = "en", threads: Int = max(1, ProcessInfo.processInfo.activeProcessorCount / 2),
+                prompt: String = Self.aurasNames) {
         self.model = model
         self.modelURL = modelURL
         self.executableURL = executableURL
         self.language = language
         self.threads = max(1, threads)
+        self.prompt = prompt
     }
 
     public static func medium(modelURL: URL? = nil, executableURL: URL? = nil,
@@ -68,7 +84,7 @@ public struct WhisperConfiguration: Sendable, Equatable {
             "-l", language,
             "-t", String(threads),
             "-nt",
-        ]
+        ] + (prompt.isEmpty ? [] : ["--prompt", prompt])
     }
 }
 
@@ -190,7 +206,7 @@ public enum WhisperNativeLibraryLocator {
 /// actor testable without a multi-gigabyte model or a microphone, while production uses the native
 /// Whisper.cpp implementation.
 public protocol WhisperStreamingBinding: AnyObject {
-    func load(modelURL: URL, threads: Int) throws
+    func load(modelURL: URL, threads: Int, prompt: String) throws
     func reset()
     func push(samples: [Float], finalize: Bool) throws -> String?
     func close()
@@ -202,6 +218,7 @@ public final class WhisperNativeBridge: WhisperStreamingBinding {
     private typealias Create = @convention(c) (UnsafePointer<CChar>?, Int32) -> OpaquePointer?
     private typealias Destroy = @convention(c) (OpaquePointer?) -> Void
     private typealias Reset = @convention(c) (OpaquePointer?) -> Void
+    private typealias SetPrompt = @convention(c) (OpaquePointer?, UnsafePointer<CChar>?) -> Void
     private typealias Callback = @convention(c) (UnsafePointer<CChar>?, Bool, UnsafeMutableRawPointer?) -> Void
     private typealias Push = @convention(c) (OpaquePointer?, UnsafePointer<Float>?, Int32, Bool, Callback?, UnsafeMutableRawPointer?) -> Int32
 
@@ -223,7 +240,7 @@ public final class WhisperNativeBridge: WhisperStreamingBinding {
 
     deinit { close() }
 
-    public func load(modelURL: URL, threads: Int) throws {
+    public func load(modelURL: URL, threads: Int, prompt: String) throws {
         close()
         guard FileManager.default.fileExists(atPath: libraryURL.path) else {
             throw WhisperNativeError.libraryMissing(libraryURL)
@@ -237,11 +254,13 @@ public final class WhisperNativeBridge: WhisperStreamingBinding {
             destroy = try symbol("aura_whisper_destroy", as: Destroy.self)
             resetFunction = try symbol("aura_whisper_reset", as: Reset.self)
             push = try symbol("aura_whisper_push", as: Push.self)
+            let setPrompt = try symbol("aura_whisper_set_prompt", as: SetPrompt.self)
             let loaded = modelURL.path.withCString { path in
                 create?(path, Int32(max(1, threads)))
             }
             guard let loaded else { throw WhisperNativeError.modelLoadFailed(modelURL) }
             context = loaded
+            prompt.withCString { setPrompt(loaded, $0) }
         } catch {
             close()
             throw error
@@ -330,7 +349,7 @@ public actor WhisperStreamingEngine {
             guard FileManager.default.fileExists(atPath: configuration.modelURL.path) else {
                 throw WhisperEngineError.modelMissing(configuration.modelURL)
             }
-            try binding.load(modelURL: configuration.modelURL, threads: configuration.threads)
+            try binding.load(modelURL: configuration.modelURL, threads: configuration.threads, prompt: configuration.prompt)
             state = .ready
         } catch {
             state = .failed(error.localizedDescription)
@@ -342,9 +361,10 @@ public actor WhisperStreamingEngine {
         do {
             if state != .ready && state != .recording { try load() }
             state = .recording
-            let text = try binding.push(samples: samples, finalize: finalize)
+            // Non-speech markers ("[BLANK_AUDIO]") never reach any caller: chat dictation or the HOL Terminal.
+            let text = try binding.push(samples: samples, finalize: finalize).map(Dictation.spoken)
             if finalize { state = .ready }
-            guard let text, !text.isEmpty else { return nil }
+            guard let text, !text.isEmpty, !WhisperConfiguration.echoesPrompt(text, prompt: configuration.prompt) else { return nil }
             return WhisperStreamSnapshot(text: text, isFinal: finalize)
         } catch {
             state = .failed(error.localizedDescription)

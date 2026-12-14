@@ -886,11 +886,11 @@ public struct HOLTerminalView: View {
                     .accessibilityLabel("Talk-to-text unavailable: \(speechFailure)")
             }
             Button(action: toggleSpeech) {
-                Image(systemName: speechIsPreparing || speechIsStopping ? "hourglass" : speechIsActive ? "stop.circle.fill" : "mic.fill")
-                    .accessibilityLabel(speechIsPreparing ? "Preparing microphone" : speechIsStopping ? "Finishing transcription" : speechIsActive ? "Stop recording" : "Talk to HOL Terminal")
+                Image(systemName: micInUseByChat || speechIsPreparing || speechIsStopping ? "hourglass" : speechIsActive ? "stop.circle.fill" : "mic.fill")
+                    .accessibilityLabel(micInUseByChat ? "The microphone is in use by the chat" : speechIsPreparing ? "Preparing microphone" : speechIsStopping ? "Finishing transcription" : speechIsActive ? "Stop recording" : "Talk to HOL Terminal")
             }
             .disabled(!speechCanToggle)
-            .help(speechIsPreparing ? "Preparing microphone…" : speechIsStopping ? "Finishing transcription…" : speechIsActive ? "Stop recording" : speechFailure ?? "Talk to HOL Terminal")
+            .help(micInUseByChat ? "The microphone is in use by the chat" : speechIsPreparing ? "Preparing microphone…" : speechIsStopping ? "Finishing transcription…" : speechIsActive ? "Stop recording" : speechFailure ?? "Talk to HOL Terminal")
             .padding(.horizontal, 4)
         }
         .padding(12)
@@ -1360,12 +1360,14 @@ public struct HOLTerminalView: View {
 
     private var speechIsStopping: Bool { speechInput?.state == .stopping }
 
+    private var micInUseByChat: Bool { speechInput?.isDictating == true }
+
     private var speechFailure: String? { speechInput?.failureMessage }
 
     private var speechCanToggle: Bool {
         guard let speechInput else { return false }
         if speechInput.state.isPreparing || speechIsStopping { return false }
-        if speechInput.isActive { return true }
+        if speechInput.isActive { return speechInput.isTerminalSession }  // a chat dictation is the chat's to stop
         return store.terminal?.running == true && !store.hasUndecidedChanges && !store.busy
     }
 

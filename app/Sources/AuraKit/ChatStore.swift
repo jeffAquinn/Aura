@@ -119,6 +119,8 @@ public final class ChatStore {
     public internal(set) var localModels: LocalModels?  // internal: snapshot tests fill it
     /// The current provider/model download or install operation, if any.
     public private(set) var downloadProgress: DownloadProgress?
+    /// Invalidate a pending transcript before replacing the visible chat, even when both are empty.
+    public private(set) var dictationContext = UUID()
     /// The saved chats for the new-chat menu (vault Chats/), newest first.
     public private(set) var savedChats: SavedChats?
     /// The running plan, for the progress line (refreshed after every turn and every card answered).
@@ -758,6 +760,7 @@ public final class ChatStore {
     }
 
     private func show(_ info: ConversationInfo) {
+        dictationContext = UUID()
         // Keep the bubbles already shown (same place, role and text) as they are: new identities
         // would make the transcript redraw every bubble at once, which flashes it blank.
         let shown = items
@@ -806,6 +809,7 @@ public final class ChatStore {
         mirrorSeq = frame.seq
         if frame.kind == "activity" { return }  // Aura's activity log: the Observer window's, not the chat's
         if frame.kind == "reset" {
+            dictationContext = UUID()
             deferredFrames.removeAll()
             Task { await reloadConversation() }
             return
@@ -1104,9 +1108,11 @@ public final class ChatStore {
     }
 
     public func newConversation() async {
+        dictationContext = UUID()
         cancelTurn()
         await turnTask?.value
         try? await transport?.newConversation()
+        dictationContext = UUID()
         items.removeAll()
         messageForTrinity = nil  // it belonged to the conversation just left
         phase = .idle
