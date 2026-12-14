@@ -445,7 +445,9 @@ about = "Neo's turn prompt: the block after the moral code, before his Belief te
 
 [[singularity-of-purpose.cite]]
 path = "tests/test_moral_code.py"
-about = "Whole file: every prompt path carries the block once, after its governing text; it equals the Wisdom note's quote; editing a Vault copy of the note changes no rendered prompt."
+start = "\"\"\"The moral code (2026-12-04, approved by Aura): every agent's prompt carries it, and Neo's prompt"
+lines = 184
+about = "The Singularity tests (the file's later tests belong to the Wisdom retrieval packets): every prompt path carries the block once, after its governing text; it equals the Wisdom note's quote; editing a Vault copy of the note changes no rendered prompt."
 
 [[singularity-of-purpose.cite]]
 path = "tests/test_brain.py"
