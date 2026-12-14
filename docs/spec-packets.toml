@@ -421,3 +421,34 @@ path = "tests/test_skill_container_run.py"
 start = "def test_a_vault_read_skill_whose_workspace_is_a_link_never_starts(env, tmp_path):"
 lines = 12
 about = "The `run_checked` caller: a linked workspace raises before the sandbox runs."
+
+[singularity-of-purpose]
+title = "The Singularity of Purpose in every agent's prompt: the code the review packet cites"
+spec = "singularity-of-purpose-review.md"
+note = "Built in 392d3db on the user's go (2026-12-13); the tests Aura's HOLD asked for were added in the commit this packet names. A HOL review session never copies `Aura_Source/`, so the code is quoted here."
+
+[[singularity-of-purpose.cite]]
+path = "src/aura/moral_code.py"
+about = "Whole file: `GUIDING_PRINCIPLE` under `MORAL_CODE`, and `with_code`, which adds it to every agent prompt but Aura's and Neo's."
+
+[[singularity-of-purpose.cite]]
+path = "src/aura/persona.py"
+start = "def system_prompt("
+lines = 26
+about = "Aura's system prompt (and Trinity's): the block right after the constitution."
+
+[[singularity-of-purpose.cite]]
+path = "src/aura/hol_agent.py"
+start = "+ WORK + \"\\n\\n\" + MORAL_CODE + \"\\n\\n\" + GUIDING_PRINCIPLE"
+lines = 2
+about = "Neo's turn prompt: the block after the moral code, before his Belief text and the user's corrections."
+
+[[singularity-of-purpose.cite]]
+path = "tests/test_moral_code.py"
+about = "Whole file: every prompt path carries the block once, after its governing text; it equals the Wisdom note's quote; editing a Vault copy of the note changes no rendered prompt."
+
+[[singularity-of-purpose.cite]]
+path = "tests/test_brain.py"
+start = "def test_reported_usage_does_not_recompact_on_the_next_turn(settings):"
+lines = 11
+about = "The one existing test changed: 60 turns, not 45, since its budget is twice the system prompt."
