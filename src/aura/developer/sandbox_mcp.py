@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 
 MAILBOX = Path(os.environ.get("AURA_SANDBOX_MAILBOX", "/aura-sandbox"))
-WAIT = float(os.environ.get("AURA_SANDBOX_WAIT") or 1336)  # seconds: the server's whole call budget, and more
+WAIT = float(os.environ.get("AURA_SANDBOX_WAIT") or 1608)  # seconds: the server's whole call budget, and more
 TOOLS = [
     {"name": "run_in_sandbox",
      "description": ("Run one shell command in a fresh, offline microVM on the user's Mac, as an ordinary user: "
@@ -33,6 +33,14 @@ TOOLS = [
                                                 "description": "One shell command, at most 8,000 characters."}},
                      "required": ["command"], "additionalProperties": False}},
 ]
+# S5: Neo's run alone (AURA_SANDBOX_PULLS=1) may name one Docker Hub image. The user allows it on two
+# cards, and Aura's server pulls it by digest before the command runs; his bridge alone accepts the field.
+if os.environ.get("AURA_SANDBOX_PULLS") == "1":
+    TOOLS[0]["inputSchema"]["properties"]["image"] = {
+        "type": "string",
+        "description": ("One Docker Hub image the command needs, such as postgres:16 or a name with @sha256:digest. "
+                        "The user must allow it first; the command then runs with Docker inside, still offline."),
+    }
 
 
 def call(tool: str, args: dict) -> dict:

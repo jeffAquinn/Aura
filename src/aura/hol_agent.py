@@ -35,10 +35,19 @@ from pathlib import Path
 from typing import Any
 
 import aura.wisdom
-from aura import change_review, neo_consult, personal_data, sandbox_tool, skill_tool
+from aura import (
+    change_review,
+    neo_consult,
+    personal_data,
+    sandbox_pulls,
+    sandbox_tool,
+    skill_tool,
+)
 from aura.audit import AuditLog, acting_as, attributed_to
 from aura.corrections import held_in_review
 from aura.corrections import section as correction_section
+from aura.developer import microvm, registry_lookup
+from aura.developer import microvm_call as mc
 from aura.developer import vault_tasks as vt
 from aura.developer.computer import (
     MAILBOX,
@@ -388,6 +397,11 @@ class HolAgent:
         # the memory estimate a call is admitted on (docker-sandboxes-s3.md). None: no sandbox tool.
         self.sandbox: Any = None
         self.sandbox_memory: Callable[[], int | None] = sandbox_tool.read_memory
+        # S5: the image pulls waiting for the user's cards (the server's endpoints serve them), the
+        # digest lookup, and how long a card waits. Neo's bridge alone asks them.
+        self.sandbox_pulls = sandbox_pulls.PullRequests(record=self.audit.record)
+        self.registry_lookup: Callable[[microvm.ImageRef], str] = registry_lookup.lookup
+        self.sandbox_pulls_wait = sandbox_pulls.WAIT
         self._asking = threading.local()  # the session whose call is waiting for S2, for its lock-wait line
         self._sandbox_jobs: dict[str, dict[str, Any]] = {}  # recovery and Check again jobs, by job id
         self._sandbox_latest: dict[str, str] = {}  # each session's latest job id
@@ -868,9 +882,9 @@ class HolAgent:
                         lambda why: self._consult_refused(session, why))
                     consult.start()
                 if not plan_only:  # S3, S4: a build turn on either engine, with the switch on
-                    sandbox = self.sandbox_bridge(session)
+                    sandbox = self.sandbox_bridge(session, pulls=True)  # S5: Neo alone may name an image
                 if sandbox is not None:
-                    runner = WithSandboxTool(runner)
+                    runner = WithSandboxTool(runner, pulls=True)
                 if getattr(runner, "computer", False):
                     bridge = ComputerBridge(session.computer, self.computer_actions, self._run_dir(session) / MAILBOX,
                                             lambda row: self._computer_action(session, row, used),
@@ -2435,7 +2449,7 @@ class HolAgent:
     def sandbox_bridge(self, session: AgentSession, actor: str = "Neo", *, slot: sandbox_tool.SandboxSlot | None = None,
                        run_dir: Path | None = None, stop: threading.Event | None = None,
                        shown: Callable[[str, str | None], None] | None = None,
-                       late: str = "turn") -> sandbox_tool.SandboxBridge | None:
+                       late: str = "turn", pulls: bool = False) -> sandbox_tool.SandboxBridge | None:
         """A started bridge for one run, as `web_bridge` gives, or None with the tool off: Neo's turn by
         default, a Trinity reply or a reviewer's run with their own `slot` (and `stop`, a reply's own).
         `actor` is the server's name for the caller. `shown(line, said)` takes each line of a call
@@ -2450,12 +2464,14 @@ class HolAgent:
                 if said is not None:
                     session.sandbox_said.append(said)
 
-        def call(command: str, stop: Any) -> Any:
+        def call(command: str, stop: Any, pull: mc.Pull | None = None) -> Any:
             self._asking.session = session
             name = session.root.name
             with self._sandbox_active_lock:
                 self._sandbox_active[name] = self._sandbox_active.get(name, 0) + 1
             try:  # the workspace is always the session's own: nothing from the request but the command
+                if pull is not None:  # S5: what the user allowed, never the request's text
+                    return self.sandbox.call(name, session.work, command, stop, pull=pull)
                 return self.sandbox.call(name, session.work, command, stop)
             finally:  # S2 returns only when cleanup has ended: a journal still there was kept
                 self._asking.session = None
@@ -2472,9 +2488,52 @@ class HolAgent:
             idle=lambda: self._sandbox_idle(session),
             finished=lambda command, result, seconds, current: self._sandbox_finished(
                 session, actor, shown, late, command, result, seconds, current),
-            refused=lambda why: self._sandbox_refused(session, actor, slot, shown, why))
+            refused=lambda why: self._sandbox_refused(session, actor, slot, shown, why),
+            pull=(lambda image, stop: self._sandbox_pull(session, shown, image, stop)) if pulls else None)
         bridge.start()
         return bridge
+
+    def _sandbox_pull(self, session: AgentSession, shown: Callable[[str, str | None], None], image: str,
+                      stop: Any) -> tuple[mc.Pull | None, str]:
+        """S5, Neo's call with an image: the reference, the lookup card (unless he gave a digest), the
+        lookup, then the pull card for that exact digest. Each card is Deny unless the user allows it;
+        nothing is sent to Docker Hub before the lookup's Allow (R2, Aura's ruling 1). Returns what S2
+        pulls, or None and why."""
+        base = {"terminal": session.terminal_id, "session": session.root.name, "actor": "neo"}
+        try:
+            ref = microvm.image_reference(image)
+        except microvm.MicroVMError as error:
+            return None, str(error)
+        if self.masker.mask(ref.shown) != ref.shown:  # code review, finding 2: a tag can hold a token
+            self.audit.record("hol_sandbox_pull_refused", why="private text in the image's name", **base)
+            return None, "the image's name looks like it holds private text, so it isn't shown or sent anywhere"
+        self.audit.record("hol_sandbox_pull_requested", image=ref.shown, **base)
+        shown(f"Neo → sandbox: asks to pull {ref.shown}. It waits for your Allow.", None)
+
+        def card(stage: str, digest: str | None) -> bool:
+            outcome = self.sandbox_pulls.ask(stage=stage, who="Neo", session=session.root.name, image=ref.shown,
+                                             digest=digest, timeout=self.sandbox_pulls_wait, stop=stop)
+            allowed = outcome == "allowed"
+            self.audit.record("hol_sandbox_pull_allowed" if allowed else "hol_sandbox_pull_denied", card=stage,
+                              outcome=outcome, image=ref.shown, digest=digest, **base)
+            if not allowed:
+                shown(f"Neo → sandbox: {ref.shown} wasn't pulled: the {stage} card was {outcome}.", None)
+            return allowed
+
+        digest = ref.digest
+        if digest is None:
+            if not card("lookup", None):
+                return None, f"the user didn't allow looking up {ref.shown} on Docker Hub"
+            try:
+                digest = self.registry_lookup(ref)
+            except registry_lookup.LookupFailed as error:
+                self.audit.record("hol_sandbox_lookup", image=ref.shown, refused=str(error)[:200], **base)
+                shown(f"Neo → sandbox: {error}", None)
+                return None, str(error)
+            self.audit.record("hol_sandbox_lookup", image=ref.shown, digest=digest, **base)
+        if not card("pull", digest):
+            return None, f"the user didn't allow pulling {ref.pinned(digest)}"
+        return mc.Pull(ref, None if ref.digest is not None else digest), ""
 
     def sandbox_notify(self, message: str) -> None:
         """S2's lock-wait line, to the terminal of the session whose call is waiting."""

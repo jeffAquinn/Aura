@@ -141,3 +141,72 @@ def test_each_decision_is_recorded():
     assert kinds == ["sandbox_pull_requested", "sandbox_pull_decided", "sandbox_pull_requested", "sandbox_pull_decided"]
     assert events[1][1]["outcome"] == "allowed" and events[1][1]["digest"] == DIGEST
     assert events[3][1]["outcome"] == "timed out"
+
+
+# ── T6: the app's two endpoints ──────────────────────────────────────────────────────────────────
+
+def _app(settings, monkeypatch):
+    """The server, and the pull requests its HOL agent made (a local of create_app)."""
+    from conftest import make_aura
+    from fastapi.testclient import TestClient
+
+    from aura.server import create_app
+
+    made: list = []
+
+    class Kept(sandbox_pulls.PullRequests):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            made.append(self)
+
+    monkeypatch.setattr(sandbox_pulls, "PullRequests", Kept)
+    token = "t0ken-" + "p" * 40
+    aura, _ = make_aura(settings)
+    client = TestClient(create_app(aura, token, None), base_url="http://127.0.0.1")
+    (pulls,) = made
+    return client, {"Authorization": f"Bearer {token}"}, pulls
+
+
+def _waiting(client, auth):
+    for _ in range(200):
+        if pending := client.get("/v1/sandbox/pulls", headers=auth).json()["pending"]:
+            return pending
+        time.sleep(0.01)
+    return []
+
+
+def test_t6_the_app_sees_a_pull_card_with_its_digest_and_profile_and_answers_it(settings, monkeypatch):
+    client, auth, pulls = _app(settings, monkeypatch)
+    asking = Asking(pulls, stage="pull", digest=DIGEST, timeout=5)
+    [card] = _waiting(client, auth)
+    assert (card["stage"], card["who"], card["image"], card["digest"]) == ("pull", "Neo", IMAGE, DIGEST)
+    assert card["profile"] == sandbox_pulls.PULL_PROFILE
+    url = f"/v1/sandbox/pulls/requests/{card['id']}"
+    assert client.post(url, json={"allow": True, "digest": OTHER}, headers=auth).status_code == 409  # not its digest
+    assert client.post(url, json={"allow": True, "digest": DIGEST}, headers=auth).json() == {"ok": True}
+    assert asking.done() == "allowed"
+    assert client.get("/v1/sandbox/pulls", headers=auth).json()["pending"] == []
+
+
+def test_t6_an_empty_answer_is_a_deny_and_a_late_one_changes_nothing(settings, monkeypatch):
+    client, auth, pulls = _app(settings, monkeypatch)
+    asking = Asking(pulls, stage="lookup", digest=None, timeout=5)
+    [card] = _waiting(client, auth)
+    assert card["digest"] is None and card["profile"] == sandbox_pulls.LOOKUP_PROFILE
+    url = f"/v1/sandbox/pulls/requests/{card['id']}"
+    assert client.post(url, json={}, headers=auth).json() == {"ok": True}  # no allow: Deny
+    assert asking.done() == "denied"
+    assert client.post(url, json={"allow": True}, headers=auth).status_code == 409
+
+
+def test_t6_the_endpoints_need_the_token(settings, monkeypatch):
+    client, _, _ = _app(settings, monkeypatch)
+    assert client.get("/v1/sandbox/pulls").status_code == 401
+    assert client.post("/v1/sandbox/pulls/requests/r1", json={"allow": True}).status_code == 401
+
+
+def test_t6_neo_can_never_answer_a_pull_card():
+    """At The ONE Neo may use the app; a card that lets his own command reach the network is the user's."""
+    from aura.neo_belief import neo_refusal
+
+    assert neo_refusal("POST", "/v1/sandbox/pulls/requests/r1")

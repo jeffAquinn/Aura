@@ -1138,6 +1138,34 @@ struct ChatStoreTests {
         #expect(s.siteRequests.isEmpty)
     }
 
+    /// S5 T7: Neo's image pull card. One answer is sent; an Allow carries that card's own digest, and a
+    /// Deny or the lookup card carries none.
+    @Test func aPullCardIsAnsweredOnceAndAnAllowCarriesItsOwnDigest() async {
+        let s = store(FakeTransport())
+        var answers: [(String, Bool, String?)] = []
+        s.onDecidePull = { id, allow, digest in answers.append((id, allow, digest)); return true }
+        let digest = "sha256:" + String(repeating: "c", count: 64)
+        s.mirrorPullRequests([
+            SandboxPullRequest(id: "a1", stage: "lookup", who: "Neo", session: "h-1", image: "docker.io/library/postgres:16",
+                               digest: nil, profile: "Sends this image's name to Docker Hub."),
+            SandboxPullRequest(id: "b2", stage: "pull", who: "Neo", session: "h-1", image: "docker.io/library/postgres:16",
+                               digest: digest, profile: "Pulls exactly this digest."),
+        ])
+        s.decidePull("b2", allow: true)
+        s.decidePull("b2", allow: false)  // while the first answer is in flight: ignored
+        _ = await eventually { s.decidingPull == nil }
+        s.decidePull("a1", allow: true)
+        _ = await eventually { s.decidingPull == nil }
+        s.decidePull("gone", allow: true)  // not a card on screen: nothing is sent
+        _ = await eventually { s.decidingPull == nil }
+        s.decidePull("b2", allow: false)
+        _ = await eventually { s.decidingPull == nil }
+        #expect(answers.count == 3)
+        #expect(answers[0] == ("b2", true, digest) && answers[1] == ("a1", true, nil) && answers[2] == ("b2", false, nil))
+        s.mirrorPullRequests([])
+        #expect(s.pullRequests.isEmpty)
+    }
+
     @Test func holCapabilityEventsAreVisibleAndQueryableInTheAuditStream() {
         let s = store(FakeTransport())
         let requested = HOLCapabilityEvent(kind: .requested, state: .requested,

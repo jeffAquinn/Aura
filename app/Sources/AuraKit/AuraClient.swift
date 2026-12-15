@@ -198,6 +198,10 @@ public protocol AuraTransport: ComputerChannel {
     func removeSite(_ host: String) async throws
     /// HOL Phase 4: crawl up to 50 pages under `url` into Neo's Incoming folder, as a staged source.
     func stageSite(_ url: String) async throws -> StagedSite
+    /// S5: Neo's image pull cards waiting for the user, and the answer to one (Deny unless `allow`; an
+    /// Allow names the pull card's digest, none on the lookup card).
+    func sandboxPulls() async throws -> [SandboxPullRequest]
+    func decidePull(_ requestID: String, allow: Bool, digest: String?) async throws
 }
 
 /// The user's choice for files dropped from outside the Vault (T4). Cancel sends nothing.
@@ -371,6 +375,10 @@ extension AuraTransport {
     public func decideSite(_ requestID: String, allow: Bool) async throws { throw AuraClientError.badResponse }
     public func removeSite(_ host: String) async throws { throw AuraClientError.badResponse }
     public func stageSite(_ url: String) async throws -> StagedSite { throw AuraClientError.badResponse }
+    public func sandboxPulls() async throws -> [SandboxPullRequest] { [] }
+    public func decidePull(_ requestID: String, allow: Bool, digest: String?) async throws {
+        throw AuraClientError.badResponse
+    }
     public func nextComputerAction() async throws -> ComputerAction? { nil }
     public func sendComputerResult(_ result: ComputerResult) async throws {}
 }
@@ -766,6 +774,17 @@ public final class AuraClient: AuraTransport {
 
     public func decideSite(_ requestID: String, allow: Bool) async throws {
         _ = try await send(request("/v1/web/sites/requests/\(requestID)", body: ["allow": allow]))
+    }
+
+    public func sandboxPulls() async throws -> [SandboxPullRequest] {
+        struct Reply: Decodable { let pending: [SandboxPullRequest] }
+        return try Self.decoder.decode(Reply.self, from: await send(request("/v1/sandbox/pulls"))).pending
+    }
+
+    public func decidePull(_ requestID: String, allow: Bool, digest: String?) async throws {
+        struct Answer: Encodable { let allow: Bool; let digest: String? }  // a nil digest is left out
+        _ = try await send(request("/v1/sandbox/pulls/requests/\(requestID)",
+                                   body: Answer(allow: allow, digest: allow ? digest : nil)))
     }
 
     public func removeSite(_ host: String) async throws {

@@ -716,6 +716,27 @@ public struct WebSites: Codable, Sendable, Equatable {
     }
 }
 
+/// S5 (docker-sandboxes-s5.md): an image Neo asked to pull into his sandbox, waiting for the user's card.
+/// `stage` is "lookup" (his image's name goes to Docker Hub for its digest; `digest` is nil) or "pull"
+/// (that exact digest, with Docker inside the sandbox). No answer in time is a Deny.
+public struct SandboxPullRequest: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let stage: String
+    public let who: String
+    public let session: String
+    public let image: String
+    public let digest: String?
+    public let profile: String
+
+    public init(id: String, stage: String, who: String, session: String, image: String, digest: String?,
+                profile: String) {
+        self.id = id; self.stage = stage; self.who = who; self.session = session; self.image = image
+        self.digest = digest; self.profile = profile
+    }
+
+    public var isPull: Bool { stage == "pull" }
+}
+
 /// A docs site staged for Neo by Phase 4's "Stage a site": a folder of markdown pages in Incoming.
 public struct StagedSite: Codable, Sendable, Equatable {
     public let hostPath: String
@@ -1279,6 +1300,9 @@ public final class HOLStore {
     /// Sites Neo or Trinity asked to read, waiting for the user (polled while a session runs).
     @ObservationIgnored public var onSiteRequestsChange: ([SiteRequest]) -> Void = { _ in }
     public private(set) var siteRequests: [SiteRequest] = []
+    /// S5: Neo's image pulls waiting for the user's card (polled with the sites while a session runs).
+    @ObservationIgnored public var onPullRequestsChange: ([SandboxPullRequest]) -> Void = { _ in }
+    public private(set) var pullRequests: [SandboxPullRequest] = []
 
     public init(transport: @escaping () -> (any AuraTransport)?,
                 securityGovernor: any HOLSecurityGovernor = HOLReadOnlySecurityGovernor(),
@@ -2131,11 +2155,15 @@ public final class HOLStore {
                 try? await Task.sleep(for: .milliseconds(350))
                 await self.refreshTerminal()
                 tick += 1
-                if tick % 3 == 0 { await self.refreshSiteRequests() }  // about once a second
+                if tick % 3 == 0 {  // about once a second
+                    await self.refreshSiteRequests()
+                    await self.refreshPullRequests()
+                }
                 if tick % 3 == 1 { await self.refreshPlan() }  // a plan appears when Trinity's turn ends
                 if Self.sandboxReadDue(tick: tick) { self.pollSandbox() }  // S6: about every 5 seconds
             }
             await self?.publishSiteRequests([])  // the session ended: nothing of it waits
+            await self?.publishPullRequests([])
         }
     }
 
@@ -2150,6 +2178,35 @@ public final class HOLStore {
         guard requests != siteRequests else { return }
         siteRequests = requests
         onSiteRequestsChange(requests)
+    }
+
+    /// S5: Neo's image pull cards waiting for the user. Polled on their own, as the sites are: a card
+    /// waits during his turn.
+    public func refreshPullRequests() async {
+        guard let transport = transport() else { return }
+        if let pending = try? await transport.sandboxPulls() { publishPullRequests(pending) }
+    }
+
+    private func publishPullRequests(_ requests: [SandboxPullRequest]) {
+        guard requests != pullRequests else { return }
+        pullRequests = requests
+        onPullRequestsChange(requests)
+    }
+
+    /// The user's answer to a pull card. An Allow names what the card showed: the pull card's digest,
+    /// none on the lookup card. A refused answer (late, or not its digest) shows what still waits.
+    @discardableResult
+    public func decidePull(_ requestID: String, allow: Bool, digest: String?) async -> Bool {
+        guard let transport = transport() else { return false }
+        do {
+            try await transport.decidePull(requestID, allow: allow, digest: digest)
+            publishPullRequests(pullRequests.filter { $0.id != requestID })
+            return true
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            await refreshPullRequests()
+            return false
+        }
     }
 
     /// The user's answer to a site request: Allow approves the host from now on; Deny reads nothing.

@@ -616,7 +616,15 @@ class SandboxCalls:
             raise _Stop("the pull window couldn't be shown closed, so nothing runs and the sandbox is removed")
         self._write(journal, "ready", window=False)
         if pulled is not None and pulled.code == 0:
-            return None
+            if pull.ref.tagged is None:
+                return None
+            halt()  # code review, finding 1: his command runs the image by the name he asked for
+            tagged = self._run(microvm.tag_argv(self.sbx, name, pull.ref, pull.digest), WINDOW_LIMIT, stop=stop)
+            if tagged.code == 0:
+                self._record("microvm_image_tagged", session=session, name=pull.ref.tagged, image=pull.pinned)
+                return None
+            return (f"{pull.pinned} was pulled but couldn't be named {pull.ref.tagged}, "
+                    "so the command didn't run.")
         why = ("it ran out of time" if pulled is not None and pulled.timed_out else
                "it was stopped" if pulled is not None and pulled.cancelled else
                f"it failed: {(pulled.stderr.strip() or pulled.stdout.strip())[:200]}" if pulled is not None else

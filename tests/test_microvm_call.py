@@ -161,6 +161,16 @@ class World:
         return mc.Ran(0, "", "")
 
     def do_exec(self, args, stdin, stop):
+        if args[-4:-2] == ["docker", "tag"]:  # the server's own tag: local to the sandbox's Docker
+            name = args[args.index("--") - 1]
+            if hook := self.hooks.get("tag"):
+                reply = hook(args, stdin, stop)
+                if reply is not None:
+                    return reply
+            if args[-2] not in self.images.get(name, set()):
+                return mc.Ran(1, "", "Error response from daemon: No such image")
+            self.images[name].add(args[-1])
+            return mc.Ran(0, "", "")
         if args[-3:-1] == ["docker", "pull"]:  # the server's own pull, on the elevated profile
             name = args[args.index("--") - 1]
             if hook := self.hooks.get("pull"):
@@ -1244,6 +1254,34 @@ def test_a_sandbox_pull_opens_proves_pulls_closes_and_proves_before_the_command_
     assert audit.fields("microvm_window_closed")["proved"] is True
     network = audit.fields("microvm_network")
     assert network["cumulative"] is False and set(network["allowed"]) == {h + ":443" for h in microvm.PULL_HOSTS}
+
+
+def test_a_sandbox_image_pulled_by_tag_is_named_by_it_after_the_window_closes(env):
+    """Code review, finding 1: `docker run postgres:16` must find the image without the network."""
+    calls, world, audit, work = env
+    result = calls.call(S1, work, "docker run postgres:16", pull=_pull())
+    assert result.outcome.ran
+    (tag,) = [argv for argv in world.log if argv[-4:-2] == ["docker", "tag"]]
+    assert tag[-2:] == [PINNED, "docker.io/library/postgres:16"] and "-u" not in tag
+    last_removal = max(world.log.index(argv) for argv in _sbx(world, "policy", "rm"))
+    run_at = next(i for i, argv in enumerate(world.log) if "docker run postgres:16" in argv)
+    assert last_removal < world.log.index(tag) < run_at  # local, after the window, before the command
+    assert audit.fields("microvm_image_tagged")["name"] == "docker.io/library/postgres:16"
+
+
+def test_a_sandbox_image_pulled_by_digest_is_not_tagged(env):
+    calls, world, _audit, work = env
+    assert calls.call(S1, work, "pytest -q", pull=_pull("postgres@" + DIGEST, None)).outcome.ran
+    assert not [argv for argv in world.log if argv[-4:-2] == ["docker", "tag"]]
+
+
+def test_a_sandbox_image_that_cant_be_tagged_runs_nothing(env):
+    calls, world, _audit, work = env
+    world.hooks["tag"] = lambda args, stdin, stop: mc.Ran(1, "", "Error: no such image")
+    result = calls.call(S1, work, "docker run postgres:16", pull=_pull())
+    assert result.outcome is None and "postgres:16" in result.message and "didn't run" in result.message
+    assert not any("docker run postgres:16" in argv for argv in world.log)
+    assert result.cleanup == "removed" and _clean(calls, world) and _offline(world)
 
 
 def test_a_sandbox_call_without_a_pull_never_opens_a_window_and_runs_plain(env):

@@ -30,8 +30,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from aura import neo_consult
+from aura import neo_consult, sandbox_pulls
 from aura.developer import microvm_call as mc
+from aura.developer import registry_lookup
 
 log = logging.getLogger(__name__)
 TOOL = "run_in_sandbox"
@@ -54,8 +55,8 @@ LONGEST_PATH = (
     ("create: listing, create, listing", mc.READ_LIMIT + mc.CREATE_LIMIT + mc.READ_LIMIT, 3),
     ("two proofs: listing and two policy reads each", 2 * 3 * mc.READ_LIMIT, 6),
     ("setup and the sudo probe", 2 * mc.SETUP_LIMIT, 2),
-    ("the pull window (S5): log, allow, two reads, the pull, three removals, two reads, log",
-     6 * mc.WINDOW_LIMIT + 4 * mc.READ_LIMIT + mc.PULL_LIMIT, 11),
+    ("the pull window (S5): log, allow, two reads, the pull, three removals, two reads, log, the tag",
+     7 * mc.WINDOW_LIMIT + 4 * mc.READ_LIMIT + mc.PULL_LIMIT, 12),
     ("the run", mc.RUN_LIMIT, 1),
     ("the policy reads after the run", 2 * mc.POLICY_LIMIT, 2),
     ("cleanup: listing, remove, two listings apart, then listing, stop, listing",
@@ -64,7 +65,9 @@ LONGEST_PATH = (
     ("scratch cleanup: three hdiutil info, two detaches", 5 * mc.SCRATCH_LIMIT, 5),
 )
 CALL_BUDGET = sum(seconds for _, seconds, _ in LONGEST_PATH) + mc.DRAIN * sum(n for _, _, n in LONGEST_PATH)
-MAILBOX_WAIT = CALL_BUDGET + 30  # sandbox_mcp.py waits this long for the server's answer
+# S5: Neo's call with an image first waits for two cards and the lookup's two requests.
+PULL_CARDS = 2 * sandbox_pulls.WAIT + 2 * registry_lookup.TIMEOUT
+MAILBOX_WAIT = CALL_BUDGET + PULL_CARDS + 30  # sandbox_mcp.py waits this long for the server's answer
 CLIENT_TIMEOUT = MAILBOX_WAIT + 60  # the MCP client's limit: the script always answers first
 
 FRAMING = ("The output below is from a command in a disposable microVM with no network and a read-only copy of "
@@ -99,6 +102,32 @@ def envelope(request: Any) -> tuple[str, str]:
     if not command.strip() or len(command) > MAX_COMMAND:
         return "", f"the command must be 1 to {MAX_COMMAND:,} characters of text"
     return command, ""
+
+
+MAX_IMAGE = 255  # microvm.MAX_REFERENCE: the grammar itself is read by microvm.image_reference
+
+
+def pull_envelope(request: Any) -> tuple[str, str | None, str]:
+    """S5, Neo's bridge only: (command, image or None, "") for S3's request with an optional `image`
+    beside the command; ("", None, why) for anything else. The image is read as a reference later."""
+    if isinstance(request, dict) and isinstance(request.get("args"), dict) and "image" in request["args"]:
+        args = dict(request["args"])
+        image = args.pop("image")
+        command, why = envelope({**request, "args": args})
+        if why:
+            return "", None, why
+        if not isinstance(image, str) or not image or len(image) > MAX_IMAGE:
+            return "", None, f"the image must be 1 to {MAX_IMAGE} characters of text, such as postgres:16"
+        return command, image, ""
+    command, why = envelope(request)
+    return command, None, why
+
+
+def pulled_note(pull: mc.Pull) -> str:
+    """The first line of Neo's answer after an allowed pull: the image's full reference by digest (the
+    spec's rule), and the name it was also given when he asked by tag."""
+    named = f", also named {pull.ref.tagged}" if pull.ref.tagged is not None else ""
+    return f"Pulled {pull.pinned}{named}; the command ran with Docker inside, offline."
 
 
 def _fields(given: dict[str, Any], wanted: set[str]) -> str:
@@ -289,14 +318,18 @@ class SandboxBridge(neo_consult.ConsultBridge):
     REQUEST_LIMIT, THREAD = MAX_REQUEST, "aura-sandbox-call"
 
     def __init__(self, mailbox: Path, slot: SandboxSlot, *, session_stop: threading.Event | Either,
-                 call: Callable[[str, Any], mc.CallResult], memory: Callable[[], int | None],
+                 call: Callable[..., mc.CallResult], memory: Callable[[], int | None],
                  mask: Callable[[str], str], finished: Callable[[str, mc.CallResult, float, bool], None],
                  refused: Callable[[str], None], gate: SandboxGate | None = None,
-                 idle: Callable[[], None] = lambda: None):
+                 idle: Callable[[], None] = lambda: None,
+                 pull: Callable[[str, Any], tuple[mc.Pull | None, str]] | None = None):
         super().__init__(mailbox, consult=lambda question, findings: {}, on_refused=refused)
         self.slot, self.session_stop, self.call, self.memory = slot, session_stop, call, memory
         self.mask, self.finished, self.idle = mask, finished, idle
         self.gate = gate or SandboxGate()
+        # S5: Neo's bridge alone gets `pull`, which asks the user's two cards and returns what S2 pulls,
+        # or why not. Without it `image` stays an unknown field, as it is for Trinity and the reviewers.
+        self.pull = pull
         self._turn = threading.Lock()  # the end of the turn, against a call deciding it was answered
 
     def stop(self) -> None:
@@ -344,7 +377,10 @@ class SandboxBridge(neo_consult.ConsultBridge):
     def handle(self, request: Any, request_id: str | None = None) -> dict[str, Any] | None:
         """The caller's answer, written to the mailbox when `request_id` names it; None for a call whose
         run ended before it did."""
-        command, why = envelope(request)
+        if self.pull is None:
+            (command, why), image = envelope(request), None
+        else:
+            command, image, why = pull_envelope(request)
         if why:
             return self._refuse(why, request_id)
         with self.slot.lock, self.gate.lock:  # the slot, the turn's count and the session's, taken together
@@ -357,7 +393,7 @@ class SandboxBridge(neo_consult.ConsultBridge):
         if why:
             return self._refuse(why, request_id)
         try:
-            return self._admitted(command, turn, request_id)
+            return self._admitted(command, turn, request_id, image)
         finally:  # exactly once for an admitted call, whichever way it ended; its slot is free by now
             if self.gate.release():
                 try:
@@ -365,7 +401,8 @@ class SandboxBridge(neo_consult.ConsultBridge):
                 except Exception:
                     log.exception("the stopped session's folder couldn't be dealt with")
 
-    def _admitted(self, command: str, turn: int, request_id: str | None) -> dict[str, Any] | None:
+    def _admitted(self, command: str, turn: int, request_id: str | None,
+                  image: str | None = None) -> dict[str, Any] | None:
         if why := memory_refusal(self.memory):  # read outside the lock: vm_stat may take a while
             with self.slot.lock:  # a call refused for memory doesn't count against its turn
                 self.slot.in_flight = False
@@ -373,8 +410,16 @@ class SandboxBridge(neo_consult.ConsultBridge):
                     self.slot.calls -= 1
             return self._refuse(why, request_id)
         started = time.monotonic()
+        pull: mc.Pull | None = None
         try:
-            result = self.call(command, Either(self.session_stop, self._stop))
+            stop = Either(self.session_stop, self._stop)
+            if image is None or self.pull is None:
+                result = self.call(command, stop)
+            else:  # S5: the cards first; nothing is made unless both Allows came
+                pull, why = self.pull(image, stop)
+                result = (self.call(command, stop, pull) if pull is not None else
+                          mc.CallResult(None, f"No image was pulled and the command didn't run: {why}",
+                                        "nothing was made"))
         except Exception as error:
             log.exception("sandbox call failed")
             result = mc.CallResult(None, f"The sandbox call failed inside Aura's server ({type(error).__name__}).",
@@ -386,6 +431,8 @@ class SandboxBridge(neo_consult.ConsultBridge):
         with self._turn:  # answered and reported inside the turn, or after it and not answered
             try:
                 answer = framed(result, seconds, self.mask)
+                if pull is not None and result.outcome is not None:  # S5: what his command could run
+                    answer["text"] = f"{pulled_note(pull)}\n{answer['text']}"
             except Exception as error:  # the run happened: it is still answered, and reported below
                 log.exception("sandbox result couldn't be framed")
                 answer = {"ok": False, "error": f"The sandbox call failed inside Aura's server ({type(error).__name__})."}

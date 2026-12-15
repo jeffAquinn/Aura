@@ -150,6 +150,26 @@ public final class ChatStore {
 
     public func mirrorSiteRequests(_ requests: [SiteRequest]) { siteRequests = requests }
 
+    /// S5: the user's answer to one of Neo's image pull cards; the host sends it to the HOL store.
+    @ObservationIgnored public var onDecidePull: (@MainActor (String, Bool, String?) async -> Bool)?
+    /// Neo's image pulls waiting for the user, mirrored from the HOL store. Each shows a card here.
+    public private(set) var pullRequests: [SandboxPullRequest] = []
+    public private(set) var decidingPull: String?
+
+    public func mirrorPullRequests(_ requests: [SandboxPullRequest]) { pullRequests = requests }
+
+    /// Allow or Deny one pull card on screen. Deny is the default, and no answer in time is a Deny. An
+    /// Allow carries that card's own digest (none on the lookup card), so it allows only what was shown.
+    public func decidePull(_ requestID: String, allow: Bool) {
+        guard decidingPull == nil, let decide = onDecidePull,
+              let request = pullRequests.first(where: { $0.id == requestID }) else { return }
+        decidingPull = requestID
+        Task { @MainActor [weak self] in
+            _ = await decide(requestID, allow, allow ? request.digest : nil)
+            self?.decidingPull = nil
+        }
+    }
+
     /// Allow or Deny one waiting site. Deny is the default answer, and no answer in time is a Deny.
     public func decideSite(_ requestID: String, allow: Bool) {
         guard decidingSite == nil, let decide = onDecideSite else { return }

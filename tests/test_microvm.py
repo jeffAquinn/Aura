@@ -517,3 +517,17 @@ def test_the_windows_record_is_the_policy_logs_difference_from_its_baseline():
     assert whole["cumulative"] is True and whole["blocked"] == {"pypi.org:443": 1, "registry-1.docker.io:443": 2}
     shrunk = {key: 0 for key in before}  # a log that went backwards isn't a difference: it is said whole
     assert microvm.policy_log_difference(before, shrunk)["cumulative"] is True
+
+
+# ── S5 code review, finding 1: the pulled image gets the name Neo asked for ─────────────────────
+
+def test_s5_tag_argv_names_the_pinned_image_by_the_tag_neo_asked_for():
+    ref = microvm.image_reference("postgres:16")
+    digest = "sha256:" + "c" * 64
+    assert ref.tagged == "docker.io/library/postgres:16"
+    assert microvm.tag_argv("/usr/local/bin/sbx", "aura-h-0000000a", ref, digest) == [
+        "/usr/local/bin/sbx", "--no-input", "exec", "aura-h-0000000a", "--", "docker", "tag",
+        f"docker.io/library/postgres@{digest}", "docker.io/library/postgres:16"]
+    assert microvm.image_reference("postgres@" + digest).tagged is None  # by digest: nothing to name
+    with pytest.raises(microvm.MicroVMError):
+        microvm.tag_argv("/usr/local/bin/sbx", "someone-else", ref, digest)

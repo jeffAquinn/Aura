@@ -1353,6 +1353,13 @@ class SiteDecisionIn(BaseModel):
     allow: bool = False  # Deny by default
 
 
+class PullDecisionIn(BaseModel):
+    """The user's answer to a pull card (docker-sandboxes-s5.md T6). An Allow names what its card showed:
+    the exact digest on the pull card, none on the lookup card."""
+    allow: bool = False  # Deny by default
+    digest: str | None = Field(default=None, max_length=80)
+
+
 class ComputerResultIn(BaseModel):
     """Aura.app's answer to one computer action. A screenshot is a base64 PNG."""
     action_id: str = Field(min_length=8, max_length=64)
@@ -2908,6 +2915,18 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     def hol_sandbox() -> Response:
         """Every journal of S2's sandboxes and its last recovery or Check again report: answered at once."""
         return JSONResponse(hol_agent.sandbox_state())
+
+    # ── S5: Neo's image pulls, each waiting on the user's card (docker-sandboxes-s5.md T6) ───────
+    @app.get("/v1/sandbox/pulls")
+    def sandbox_pulls_pending() -> Response:
+        """The lookup and pull cards waiting for the user: who asks, the image, the digest, the profile."""
+        return JSONResponse({"pending": hol_agent.sandbox_pulls.pending()})
+
+    @app.post("/v1/sandbox/pulls/requests/{request_id}")
+    def sandbox_pull_decide(request_id: str, body: PullDecisionIn) -> Response:
+        if not hol_agent.sandbox_pulls.decide(request_id, body.allow, body.digest):
+            return _error(409, "That card is no longer waiting, or the Allow didn't name its digest.")
+        return JSONResponse({"ok": True})
 
     @app.post("/v1/hol/sandbox/{session_id}/check-again")
     def hol_sandbox_check_again(session_id: str) -> Response:

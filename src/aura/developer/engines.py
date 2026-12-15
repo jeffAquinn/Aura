@@ -560,6 +560,14 @@ class WithSandboxTool(_MailboxTool):
     SCRIPT, FOLDER, SERVER = SANDBOX_MCP, "sandbox-tool", "aura-sandbox"
     MAILBOX_NAME, INSIDE, TOOL_DIR = SANDBOX_MAILBOX, SANDBOX_INSIDE, SANDBOX_TOOL_DIR
 
+    def __init__(self, inner: Engine, pulls: bool = False):
+        """`pulls`: Neo's run (S5). The script then offers `image`, which his bridge alone accepts."""
+        super().__init__(inner)
+        self.pulls = pulls
+
+    def _pulls(self) -> dict[str, str]:
+        return {"AURA_SANDBOX_PULLS": "1"} if self.pulls else {}
+
     @staticmethod
     def _waits() -> tuple[int, int]:
         """(the client's limit, the script's wait) in seconds, each from S2's call budget."""
@@ -570,14 +578,15 @@ class WithSandboxTool(_MailboxTool):
 
     def codex(self) -> tuple[int, dict[str, str]]:
         client, wait = self._waits()
-        return client, {"AURA_SANDBOX_WAIT": str(wait)}
+        return client, {"AURA_SANDBOX_WAIT": str(wait), **self._pulls()}
 
     def env_names(self) -> list[str]:
-        return _adding(self.inner.env_names(), "MCP_TOOL_TIMEOUT", "AURA_SANDBOX_WAIT")
+        return _adding(self.inner.env_names(), "MCP_TOOL_TIMEOUT", "AURA_SANDBOX_WAIT", *self._pulls())
 
     def env_values(self, secrets: Secrets) -> dict[str, str]:
         client, wait = self._waits()
-        return {**_at_least(self.inner.env_values(secrets), client * 1000), "AURA_SANDBOX_WAIT": str(wait)}
+        return {**_at_least(self.inner.env_values(secrets), client * 1000), "AURA_SANDBOX_WAIT": str(wait),
+                **self._pulls()}
 
 
 class WithSkillTool:

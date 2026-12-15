@@ -57,6 +57,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let hol else { return false }
             return await hol.decideSite(requestID, allow: allow)
         }
+        hol.onPullRequestsChange = { [weak self] requests in  // S5: Neo's image pull cards
+            self?.store.mirrorPullRequests(requests)
+        }
+        store.onDecidePull = { [weak hol] requestID, allow, digest in
+            guard let hol else { return false }
+            return await hol.decidePull(requestID, allow: allow, digest: digest)
+        }
         hol.onCapabilityEvent = { [weak self] event in
             self?.store.recordHOLCapabilityEvent(event)
         }

@@ -130,6 +130,9 @@ public struct ChatView: View {
             ForEach(store.siteRequests) { request in
                 SiteRequestCard(store: store, request: request).transition(.opacity)
             }
+            ForEach(store.pullRequests) { request in
+                PullRequestCard(store: store, request: request).transition(.opacity)
+            }
             if let pending = store.pendingBlueprint {
                 BlueprintCard(store: store, pending: pending).transition(.opacity)
             }
@@ -1480,6 +1483,58 @@ struct SiteRequestCard: View {
         .padding(.bottom, 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(DisplayNames.text(request.who)) asks to read \(request.host). Deny is the default.")
+    }
+}
+
+/// S5 (docker-sandboxes-s5.md): Neo asks to pull one Docker Hub image into his sandbox. Two cards, each
+/// Deny by default: the lookup (his image's name goes to Docker Hub), then the pull of the exact digest
+/// it found. The image, the digest and the profile are shown as the server sent them.
+struct PullRequestCard: View {
+    let store: ChatStore
+    let request: SandboxPullRequest
+    @Environment(\.chatText) private var chat
+
+    static func title(_ request: SandboxPullRequest) -> String {
+        let who = DisplayNames.text(request.who)
+        return request.isPull ? "\(who) wants to pull \(request.image)"
+            : "\(who) wants to look up \(request.image) on Docker Hub"
+    }
+
+    static func allowLabel(_ request: SandboxPullRequest) -> String { request.isPull ? "Allow pull" : "Allow lookup" }
+
+    /// The pull card's digest, whole: what an Allow allows. None on the lookup card.
+    static func digestLine(_ request: SandboxPullRequest) -> String? { request.isPull ? request.digest : nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(Self.title(request), systemImage: "shippingbox")
+                .font(chat.font(0.86, weight: .semibold))
+            Text(request.profile)
+                .font(chat.font(0.78))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let digest = Self.digestLine(request) {
+                Text(digest)  // verbatim: what the user allows
+                    .font(chat.font(0.72).monospaced())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            HStack {
+                Spacer()
+                Button(Self.allowLabel(request)) { store.decidePull(request.id, allow: true) }
+                Button("Deny") { store.decidePull(request.id, allow: false) }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+            }
+            .disabled(store.decidingPull != nil)
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: 14))
+        .auraDepthBorder(RoundedRectangle(cornerRadius: 14), color: Color.orange, intensity: 0.75)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(Self.title(request)). Deny is the default.")
     }
 }
 

@@ -382,6 +382,12 @@ class ImageRef:
         """What the card shows, and what reads back as the same reference."""
         return f"{REGISTRY}/{self.repository}" + (f":{self.tag}" if self.tag is not None else f"@{self.digest}")
 
+    @property
+    def tagged(self) -> str | None:
+        """The name Neo asked by, which the pulled image is given so his command can run it by that
+        name; None for a request by digest."""
+        return f"{REGISTRY}/{self.repository}:{self.tag}" if self.tag is not None else None
+
     def pinned(self, digest: str | None = None) -> str:
         """The reference the server pulls: by digest, never by tag. A request that named a digest is
         pulled at that digest alone; a tag needs the digest the user allowed."""
@@ -436,6 +442,14 @@ def pull_argv(sbx: str, name: str, ref: ImageRef, digest: str | None) -> list[st
     """The server's own pull, never an agent's text: on the elevated profile (no -u, so the kit's docker
     group stays), by digest. Docker checks what it pulls against the digest."""
     return [sbx, "--no-input", "exec", _ours(name), "--", "docker", "pull", ref.pinned(digest)]
+
+
+def tag_argv(sbx: str, name: str, ref: ImageRef, digest: str | None) -> list[str]:
+    """After the window is closed: the pulled image also gets the name Neo asked by (`ref.tagged`),
+    local to the sandbox's own Docker, so `docker run postgres:16` finds it without the network."""
+    if ref.tagged is None:
+        raise MicroVMError("An image requested by digest has no tag to give it.")
+    return [sbx, "--no-input", "exec", _ours(name), "--", "docker", "tag", ref.pinned(digest), ref.tagged]
 
 
 def require_pull_window(policy: str, name: str) -> dict[str, str]:

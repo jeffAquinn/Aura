@@ -213,8 +213,8 @@ def test_s3b_the_client_waits_longer_than_the_mailbox_whichever_wrapper_is_outsi
 
     engine = WithWebTools(WithSandboxTool(ClaudeCode())) if outside else WithSandboxTool(WithWebTools(ClaudeCode()))
     values = engine.env_values(Secrets())
-    assert values["MCP_TOOL_TIMEOUT"] == str(int(st.CLIENT_TIMEOUT * 1000)) == "1396000"
-    assert values["AURA_SANDBOX_WAIT"] == str(int(st.MAILBOX_WAIT)) == "1336"
+    assert values["MCP_TOOL_TIMEOUT"] == str(int(st.CLIENT_TIMEOUT * 1000)) == "1668000"
+    assert values["AURA_SANDBOX_WAIT"] == str(int(st.MAILBOX_WAIT)) == "1608"
     assert {"MCP_TOOL_TIMEOUT", "AURA_SANDBOX_WAIT"} <= set(engine.env_names())
 
 
@@ -329,7 +329,7 @@ def test_s5_the_tool_scripts_fallback_wait_is_the_mailbox_budget():
 def test_s3b_the_budget_is_the_sum_of_its_parts_with_a_drain_for_each_process():
     seconds = sum(s for _, s, _ in st.LONGEST_PATH)
     processes = sum(n for _, _, n in st.LONGEST_PATH)
-    assert (seconds, processes) == (1222, 42) and st.CALL_BUDGET == seconds + mc.DRAIN * processes == 1306
+    assert (seconds, processes) == (1232, 43) and st.CALL_BUDGET == seconds + mc.DRAIN * processes == 1318
 
 
 def _script(tmp_path, monkeypatch, wait):
@@ -1564,9 +1564,9 @@ def test_s4a_codex_gets_the_server_with_the_budgets_timeout_and_wait_before_the_
     assert argv[:len(plain) - 1] == plain[:-1] and argv[-1] == "-"
     assert added == ["-c", 'mcp_servers.aura-sandbox.command="python3"',
                      "-c", 'mcp_servers.aura-sandbox.args=["/opt/aura-sandbox/sandbox_mcp.py"]',
-                     "-c", "mcp_servers.aura-sandbox.tool_timeout_sec=1396",
-                     "-c", 'mcp_servers.aura-sandbox.env={AURA_SANDBOX_WAIT="1336"}']
-    assert (int(st.CLIENT_TIMEOUT), int(st.MAILBOX_WAIT)) == (1396, 1336)
+                     "-c", "mcp_servers.aura-sandbox.tool_timeout_sec=1668",
+                     "-c", 'mcp_servers.aura-sandbox.env={AURA_SANDBOX_WAIT="1608"}']
+    assert (int(st.CLIENT_TIMEOUT), int(st.MAILBOX_WAIT)) == (1668, 1608)
 
 
 def test_s4a_neo_on_codex_gets_the_tool_in_a_build_turn_only(settings):
@@ -2344,3 +2344,268 @@ def test_s7_the_tool_says_what_the_sandbox_has_and_lacks():
     assert text.endswith("Your own container and Aura's check container run Python 3.11, so a result here doesn't "
                          "show the check will pass.")
     assert "docker compose" not in text and "as root" not in text and "running containers" not in text
+
+
+# ── S5 T5: `image` for Neo (docker-sandboxes-s5.md) ──────────────────────────────────────────────
+
+PULL_DIGEST = "sha256:" + "ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
+OTHER_DIGEST = "sha256:" + "0" * 64
+
+
+def _said(answer):
+    """A refusal before admission is `error`; a call S2 answered without running is framed `text`."""
+    return answer.get("error") or answer.get("text") or ""
+
+
+def _pull_request(image, command=RUN):
+    return {"tool": "run_in_sandbox", "args": {"command": command, "image": image}}
+
+
+def test_s5_pull_envelope_takes_an_image_beside_the_command_and_nothing_else():
+    assert st.pull_envelope(_pull_request("postgres:16")) == (RUN, "postgres:16", "")
+    assert st.pull_envelope({"tool": "run_in_sandbox", "args": {"command": RUN}}) == (RUN, None, "")
+    for image in ("", 16, None, ["postgres:16"], "x" * 256):
+        assert st.pull_envelope(_pull_request(image))[2], image
+    assert "unknown field" in st.pull_envelope({"tool": "run_in_sandbox",
+                                                "args": {"command": RUN, "image": "postgres:16", "tag": "x"}})[2]
+
+
+def test_s5_pull_the_plain_envelope_still_refuses_an_image():
+    """Trinity's and the reviewers' bridges keep S3's envelope: `image` is an unknown field there."""
+    assert st.envelope(_pull_request("postgres:16")) == ("", "an unknown field: image")
+
+
+def test_s5_pull_a_bridge_without_a_resolver_refuses_the_image_and_calls_nothing(tmp_path):
+    calls: list = []
+    bridge = _bridge(tmp_path, call=lambda *a: calls.append(a) or _result())
+    answer = bridge.handle(_pull_request("postgres:16"))
+    assert answer["ok"] is False and "unknown field: image" in _said(answer) and calls == []
+
+
+def test_s5_pull_a_resolved_pull_reaches_s2_and_a_refusal_runs_nothing(tmp_path):
+    calls: list = []
+    pull = mc.Pull(__import__("aura.developer.microvm", fromlist=["x"]).image_reference("postgres:16"), PULL_DIGEST)
+
+    def call(command, stop, pull=None):
+        calls.append((command, pull))
+        return _result("completed", 0, "ok\n")
+
+    bridge = _bridge(tmp_path, call=call, pull=lambda image, stop: (pull, ""))
+    assert bridge.handle(_pull_request("postgres:16"))["ok"] is True
+    assert calls == [(RUN, pull)]
+    refused = _bridge(tmp_path / "b", call=call, pull=lambda image, stop: (None, "the user didn't allow it"))
+    answer = refused.handle(_pull_request("postgres:16"))
+    assert answer["ok"] is False and "didn't allow" in _said(answer) and len(calls) == 1
+    plain = bridge.handle({"tool": "run_in_sandbox", "args": {"command": "ls"}})
+    assert plain["ok"] is True and calls[-1] == ("ls", None)  # no image: S3's call, unchanged
+
+
+def _decide(agent, answers, seen=None):
+    """The user at the app: each card that appears gets the next of `answers`, ("allow"|"deny", digest)."""
+    import threading
+    import time
+
+    answers = list(answers)
+    seen = seen if seen is not None else []
+    done = threading.Event()
+
+    def loop():
+        while not done.is_set():
+            for request in agent.sandbox_pulls.pending():
+                if any(r["id"] == request["id"] for r in seen):
+                    continue
+                seen.append(request)
+                choice, digest = answers.pop(0) if answers else ("deny", None)
+                agent.sandbox_pulls.decide(request["id"], allow=choice == "allow", digest=digest)
+            time.sleep(0.005)
+
+    threading.Thread(target=loop, daemon=True).start()
+    return done, seen
+
+
+def _lookups(agent, digest=PULL_DIGEST):
+    looked: list = []
+    agent.registry_lookup = lambda ref: looked.append(ref.shown) or digest
+    return looked
+
+
+def test_s5_pull_neo_names_an_image_the_user_allows_the_lookup_then_the_digest_and_s2_pulls_it(settings):
+    agent, _, _session, world, answers = _neo(settings, asks=[_pull_request("postgres:16")])
+    looked = _lookups(agent)
+    done, cards = _decide(agent, [("allow", None), ("allow", PULL_DIGEST)])
+    result = agent.send("terminal", "Make it pass.")
+    done.set()
+    assert answers[0]["ok"] is True
+    assert [c["stage"] for c in cards] == ["lookup", "pull"] and cards[1]["digest"] == PULL_DIGEST
+    assert looked == ["docker.io/library/postgres:16"]
+    pulled = [argv for argv in world.log if argv[-3:-1] == ["docker", "pull"]]
+    assert [argv[-1] for argv in pulled] == [f"docker.io/library/postgres@{PULL_DIGEST}"]
+    run = next(argv for argv in world.log if RUN in argv)
+    assert "-u" not in run  # Docker inside, after the allowed pull
+    # Code review, finding 1: his answer names the image both ways, as the spec says.
+    assert f"docker.io/library/postgres@{PULL_DIGEST}" in answers[0]["text"]
+    assert "docker.io/library/postgres:16" in answers[0]["text"]
+    import json
+
+    rows = [json.loads(line) for line in settings.audit_log.read_text().splitlines() if line.strip()]
+    kinds = [row["event"] for row in rows if row["event"].startswith(("hol_sandbox_pull", "hol_sandbox_lookup"))]
+    assert kinds == ["hol_sandbox_pull_requested", "hol_sandbox_pull_allowed", "hol_sandbox_lookup",
+                     "hol_sandbox_pull_allowed"]
+    assert "Neo → sandbox: asks to pull docker.io/library/postgres:16. It waits for your Allow." in result["output"]
+    agent.stop("terminal")
+
+
+def test_s5_pull_a_denied_lookup_sends_nothing_and_runs_nothing(settings):
+    agent, _, _, world, answers = _neo(settings, asks=[_pull_request("postgres:16")])
+    looked = _lookups(agent)
+    done, cards = _decide(agent, [("deny", None)])
+    agent.send("terminal", "Make it pass.")
+    done.set()
+    assert answers[0]["ok"] is False and "look" in _said(answers[0])
+    assert looked == []  # the fake transport of the lookup got no request
+    assert [c["stage"] for c in cards] == ["lookup"]
+    assert not any(argv[0].endswith("sbx") and "create" in argv for argv in world.log)
+    agent.stop("terminal")
+
+
+def test_s5_pull_a_digest_named_by_neo_skips_the_lookup_and_the_card_shows_it(settings):
+    agent, _, _, _world, answers = _neo(settings, asks=[_pull_request("postgres@" + PULL_DIGEST)])
+    looked = _lookups(agent)
+    done, cards = _decide(agent, [("allow", PULL_DIGEST)])
+    agent.send("terminal", "Make it pass.")
+    done.set()
+    assert answers[0]["ok"] is True and looked == []
+    assert [(c["stage"], c["digest"]) for c in cards] == [("pull", PULL_DIGEST)]
+    agent.stop("terminal")
+
+
+def test_s5_pull_an_allow_naming_another_digest_is_no_allow(settings):
+    agent, _, _, world, answers = _neo(settings, asks=[_pull_request("postgres:16")])
+    _lookups(agent)
+    done, cards = _decide(agent, [("allow", None), ("allow", OTHER_DIGEST)])
+    agent.sandbox_pulls_wait = 0.3  # the card times out once the wrong Allow is refused
+    agent.send("terminal", "Make it pass.")
+    done.set()
+    assert answers[0]["ok"] is False and "didn't allow" in _said(answers[0])
+    assert [c["stage"] for c in cards] == ["lookup", "pull"]
+    assert not any(argv[-3:-1] == ["docker", "pull"] for argv in world.log)
+    agent.stop("terminal")
+
+
+def test_s5_pull_a_lookup_that_fails_runs_nothing(settings):
+    from aura.developer import registry_lookup
+
+    agent, _, _, world, answers = _neo(settings, asks=[_pull_request("postgres:16")])
+
+    def fail(ref):
+        raise registry_lookup.LookupFailed("Docker Hub answered 404 for docker.io/library/postgres:16.")
+
+    agent.registry_lookup = fail
+    done, cards = _decide(agent, [("allow", None)])
+    agent.send("terminal", "Make it pass.")
+    done.set()
+    assert answers[0]["ok"] is False and "404" in _said(answers[0])
+    assert [c["stage"] for c in cards] == ["lookup"] and not world.rows
+    agent.stop("terminal")
+
+
+def test_s5_pull_each_call_asks_again_and_its_sandbox_starts_without_the_image(settings):
+    agent, _, _, world, answers = _neo(settings, asks=[_pull_request("postgres:16"), _pull_request("postgres:16")])
+    _lookups(agent)
+    done, cards = _decide(agent, [("allow", None), ("allow", PULL_DIGEST), ("allow", None), ("allow", PULL_DIGEST)])
+    agent.send("terminal", "Make it pass.")
+    done.set()
+    assert [a["ok"] for a in answers] == [True, True]
+    assert [c["stage"] for c in cards] == ["lookup", "pull", "lookup", "pull"]
+    assert len([argv for argv in world.log if argv[-3:-1] == ["docker", "pull"]]) == 2  # pulled again
+    assert world.images == {}
+    agent.stop("terminal")
+
+
+def test_s5_pull_a_foreign_registry_is_refused_before_any_card(settings):
+    agent, _, _, world, answers = _neo(settings, asks=[_pull_request("ghcr.io/owner/app:1")])
+    looked = _lookups(agent)
+    done, cards = _decide(agent, [])
+    agent.send("terminal", "Make it pass.")
+    done.set()
+    assert answers[0]["ok"] is False and "Docker Hub" in _said(answers[0])
+    assert cards == [] and looked == [] and not world.rows
+    agent.stop("terminal")
+
+
+def test_s5_pull_only_neos_bridge_can_pull(settings):
+    agent, _, session, _, _ = _neo(settings)
+    neo = agent.sandbox_bridge(session, pulls=True)
+    smith = agent.sandbox_bridge(session, "Agent Smith", slot=st.SandboxSlot(), shown=lambda line, said: None)
+    try:
+        assert neo.pull is not None and smith.pull is None
+    finally:
+        neo.stop()
+        smith.stop()
+    agent.stop("terminal")
+
+
+def test_s5_pull_trinitys_bridge_refuses_an_image(settings):
+    agent, _session, world, ask, _runs, answers, _ = _trinity(settings, asks=[_pull_request("postgres:16")])
+    ask()
+    assert answers[0]["ok"] is False and "unknown field: image" in _said(answers[0])
+    assert not world.rows
+    agent.stop("terminal")
+
+
+def test_s5_pull_neos_engine_alone_is_told_the_tool_takes_an_image(settings):
+    from aura.developer.engines import ClaudeCode, Codex, WithSandboxTool
+    from aura.secrets import Secrets
+
+    assert WithSandboxTool(ClaudeCode(), pulls=True).env_values(Secrets())["AURA_SANDBOX_PULLS"] == "1"
+    assert "AURA_SANDBOX_PULLS" in WithSandboxTool(ClaudeCode(), pulls=True).env_names()
+    assert "AURA_SANDBOX_PULLS" not in WithSandboxTool(ClaudeCode()).env_values(Secrets())
+    assert "AURA_SANDBOX_PULLS" not in WithSandboxTool(ClaudeCode()).env_names()
+    assert 'AURA_SANDBOX_PULLS="1"' in " ".join(WithSandboxTool(Codex(), pulls=True).command(0.0))
+    assert "AURA_SANDBOX_PULLS" not in " ".join(WithSandboxTool(Codex()).command(0.0))
+    agent, developer, _session, _, _ = _neo(settings, asks=[RUN])
+    agent.send("terminal", "Make it pass.")
+    layer = next(layer for layer in _layers(developer.container.engines[0]) if isinstance(layer, WithSandboxTool))
+    assert layer.pulls is True
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("pulls", [True, False])
+def test_s5_pull_the_tools_schema_has_image_only_for_neo(monkeypatch, pulls):
+    import importlib
+
+    from aura.developer import sandbox_mcp
+
+    monkeypatch.setenv("AURA_SANDBOX_PULLS", "1") if pulls else monkeypatch.delenv("AURA_SANDBOX_PULLS", raising=False)
+    module = importlib.reload(sandbox_mcp)
+    try:
+        schema = module.TOOLS[0]["inputSchema"]
+        assert ("image" in schema["properties"]) is pulls
+        assert schema["required"] == ["command"] and schema["additionalProperties"] is False
+    finally:
+        monkeypatch.delenv("AURA_SANDBOX_PULLS", raising=False)
+        importlib.reload(sandbox_mcp)
+
+
+def test_s5_pull_the_mailbox_waits_for_both_cards_and_the_lookup_too():
+    from aura import sandbox_pulls
+    from aura.developer import registry_lookup
+
+    assert st.PULL_CARDS == 2 * sandbox_pulls.WAIT + 2 * registry_lookup.TIMEOUT == 260
+    assert st.MAILBOX_WAIT == st.CALL_BUDGET + st.PULL_CARDS + 30
+
+
+def test_s5_pull_an_image_name_holding_private_text_is_refused_before_any_card_or_line(settings):
+    """Code review, finding 2: a valid tag can hold a token. It never reaches a card, the lookup (R2),
+    the audit log or the terminal."""
+    image = "postgres:" + TOKEN
+    agent, _, _, world, answers = _neo(settings, asks=[_pull_request(image)])
+    looked = _lookups(agent)
+    done, cards = _decide(agent, [("allow", None), ("allow", PULL_DIGEST)])
+    result = agent.send("terminal", "Make it pass.")
+    done.set()
+    assert answers[0]["ok"] is False and "private" in _said(answers[0])
+    assert cards == [] and looked == [] and not world.rows
+    assert TOKEN not in settings.audit_log.read_text()
+    assert not any(TOKEN in line for line in result["output"])
+    agent.stop("terminal")
