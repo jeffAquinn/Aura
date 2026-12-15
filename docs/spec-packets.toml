@@ -376,3 +376,51 @@ path = "tests/test_skill_container_run.py"
 start = "def test_a_vault_read_skill_whose_workspace_is_a_link_never_starts(env, tmp_path):"
 lines = 12
 about = "The `run_checked` caller: a linked workspace raises before the sandbox runs."
+
+[disk-cleanup-rules]
+title = "Disk cleanup: what may be removed from /private/tmp, and the clear that removes only what was shown"
+spec = "disk-cleanup.md"
+note = "Tickets T1 and T2 (the user, 2026-12-15), with the code review (high) and security review fixes. The lock sweep moved from conftest unchanged is left out (lines 121 to 247). The review packet is disk-cleanup-review.md; T5 is in disk-cleanup-quit-code.md."
+
+[[disk-cleanup-rules.cite]]
+path = "src/aura/temp_cleanup.py"
+start = "\"\"\"Old, unused entries in /private/tmp (disk-cleanup.md, the user, 2026-12-15)."
+lines = 120
+about = "T1: the rules in brief, and the in-use reading (lsof, ps -E environments, running containers' mounts)."
+
+[[disk-cleanup-rules.cite]]
+path = "src/aura/temp_cleanup.py"
+start = "# --- what the disk menu lists and removes ---"
+lines = 164
+about = "T1: the age rule (mtime or ctime), the owner and mode check, candidates() and remove() with its fresh recheck and the link check."
+
+[[disk-cleanup-rules.cite]]
+path = "src/aura/disk_caches.py"
+start = "def _tmp_listing(refresh: bool = False) -> tuple[list[temp_cleanup.Item], str]:"
+lines = 24
+about = "T2: the listing reused for a minute, and the token naming it."
+
+[[disk-cleanup-rules.cite]]
+path = "src/aura/disk_caches.py"
+start = "def _clear_tmp(ids: list[str], listing: str | None, freed: dict[str, int], report: dict[str, Any]) -> None:"
+lines = 21
+about = "T2: a clear removes only what the confirmed listing named; an unknown listing removes nothing."
+
+[disk-cleanup-quit]
+title = "Disk cleanup: uv's prune at quit, and the tests of the removal rules"
+spec = "disk-cleanup.md"
+note = "Ticket T5 (the user, 2026-12-15), with its code review (medium) fixes, and T1's tests. The review packet is disk-cleanup-review.md; the rules are in disk-cleanup-rules-code.md."
+
+[[disk-cleanup-quit.cite]]
+path = "app/Sources/AuraKit/UVCache.swift"
+about = "T5, whole: uv's size, the prune (never --force, stopped after two minutes) and the quit question."
+
+[[disk-cleanup-quit.cite]]
+path = "app/Sources/Aura/AuraApp.swift"
+start = "    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {"
+lines = 71
+about = "T5: the quit window only when ticked, never for a logout, restart or shutdown; the server stops before the prune."
+
+[[disk-cleanup-quit.cite]]
+path = "tests/test_temp_cleanup.py"
+about = "T1's tests, with the review rounds' tests (in use, ctime, Claude Code running, links)."

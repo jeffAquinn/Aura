@@ -65,12 +65,37 @@ struct DiskCacheTests {
         let ask = DiskCleanupConfirmation(caches: [tmp])
         #expect(ask.title == "Clear \(DiskCaches.size(9_000))?")
         #expect(ask.message.contains("Old test runs and Aura scratch: \(DiskCaches.size(9_000)), 2 items"))
-        #expect(ask.message.contains("/private/tmp/aura-old (\(DiskCaches.size(8_000)))"))
-        #expect(ask.message.contains("~/Library/x"))
+        #expect(ask.message.contains("  In /private/tmp:\n    aura-old (\(DiskCaches.size(8_000)))"))
+        #expect(ask.message.contains("  In ~/Library:\n    x (\(DiskCaches.size(1_000)))"))
         #expect(ask.message.contains("Anything in use or changed in the last day is kept."))
         #expect(ask.message.contains("Your models stay."))
         let one = DiskCleanupConfirmation(caches: [DiskCacheInfo(id: "omlx", label: "oMLX prompt cache", bytes: 5_000)])
         #expect(one.title == "Clear \(DiskCaches.size(5_000))?" && !one.message.contains("last day"))
+    }
+
+    @Test func aLongFolderIsNamedOnceAndShortened() {
+        // The live check of 2026-12-15: full /var/folders/... paths wrapped badly in the narrow dialog.
+        let root = "/var/folders/k3/3crd-ngld0w753h5xmkpvz12w0000gn/C/com.apple.dt.Instruments"
+        let instruments = DiskCacheInfo(id: "instruments", label: "Xcode Instruments cache", bytes: 9_000, files: 190,
+                                        items: [DiskCacheItem(path: root + "/path_manager", bytes: 8_000),
+                                                DiskCacheItem(path: root + "/com.apple.metal", bytes: 1_000)],
+                                        itemCount: 3)
+        let message = DiskCleanupConfirmation(caches: [instruments]).message
+        #expect(message.contains("  In …/com.apple.dt.Instruments:\n    path_manager (\(DiskCaches.size(8_000)))\n"
+                                 + "    com.apple.metal (\(DiskCaches.size(1_000)))\n  and 1 more"))
+        #expect(!message.contains("/var/folders") && message.contains("Xcode Instruments cache: \(DiskCaches.size(9_000)), 3 items"))
+        // `files` counts every file inside the folders: "and N more" counts items, never files (code review).
+        let whole = DiskCacheInfo(id: "instruments", label: "Xcode Instruments cache", bytes: 9_000, files: 190,
+                                  items: [DiskCacheItem(path: root + "/path_manager", bytes: 9_000)], itemCount: 1)
+        #expect(!DiskCleanupConfirmation(caches: [whole]).message.contains("more"))
+        // Sorted by size, one folder's items can be apart: the folder is still named once.
+        let claude = DiskCacheInfo(id: "claude-temp", label: "Old Claude Code temp", bytes: 6, files: 3,
+                                   items: [DiskCacheItem(path: "/private/tmp/claude-501/s/a", bytes: 3),
+                                           DiskCacheItem(path: "/private/tmp/claude-501/-Users-me-Proj/b", bytes: 2),
+                                           DiskCacheItem(path: "/private/tmp/claude-501/s/c", bytes: 1)])
+        let grouped = DiskCleanupConfirmation(caches: [claude]).message
+        #expect(grouped.components(separatedBy: "In /private/tmp/claude-501/s:").count == 2)
+        #expect(grouped.contains("  In /private/tmp/claude-501/s:\n    a (\(DiskCaches.size(3)))\n    c (\(DiskCaches.size(1)))"))
     }
 
     @Test func pickingAnEntryOnlyAsksAndCancelClearsNothing() async {

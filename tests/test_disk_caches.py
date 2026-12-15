@@ -312,6 +312,7 @@ def test_old_scratch_and_claude_temp_are_two_entries_with_their_items(settings, 
     scratch, claude = found["tmp"], found["claude-temp"]
     assert [i["path"] for i in scratch["items"]] == [str(tmp / "aura-reason-focus")]
     assert scratch["bytes"] >= 5000 and scratch["files"] == 1 and "a day" in scratch["detail"]
+    assert scratch["item_count"] == 1 and claude["item_count"] == 1
     assert [i["path"] for i in claude["items"]] == [str(tmp / f"claude-{os.getuid()}" / "s" / "111")]
 
 
@@ -363,6 +364,11 @@ def test_instruments_cache_is_cleared_only_when_instruments_is_not_running(setti
     assert (cache / "sub" / "trace.cache").exists()
 
     monkeypatch.setattr(disk_caches, "_instruments_running", lambda: False)
+    (cache / "sub" / "second.cache").write_bytes(b"s" * 10)
+    [entry] = [c for c in disk_caches.measure(settings) if c["id"] == "instruments"]
+    # Two files in one folder: the confirmation counts the one item it lists (code review, 2026-12-15).
+    assert entry["files"] == 2 and entry["item_count"] == 1 and len(entry["items"]) == 1
+    (cache / "sub" / "second.cache").unlink()
     on_disk = (cache / "sub" / "trace.cache").lstat().st_blocks * 512  # space freed, not length: traces are sparse
     assert disk_caches.clear(settings, ["instruments"]) == {"instruments": on_disk} and on_disk > 0
     assert (cache / "sub").is_dir() and not (cache / "sub" / "trace.cache").exists()

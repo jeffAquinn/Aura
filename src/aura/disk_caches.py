@@ -194,11 +194,13 @@ def _tmp_entries(found: list[temp_cleanup.Item]) -> list[dict[str, Any]]:
         {"id": TMP_ID, "label": "Old test runs and Aura scratch",
          "detail": "Folders and logs in /private/tmp that nothing is using and that haven't changed in a day "
                    "(a stopped test run's folder: half an hour). Anything newer or in use stays.",
-         "limit": None, "bytes": sum(i.bytes for i in scratch), "files": len(scratch), "items": _items(scratch)},
+         "limit": None, "bytes": sum(i.bytes for i in scratch), "files": len(scratch), "items": _items(scratch),
+         "item_count": len(scratch)},
         {"id": CLAUDE_ID, "label": "Old Claude Code temp",
          "detail": "Finished Claude Code sessions' folders in /private/tmp, untouched for a day. "
                    "A session still running stays.",
-         "limit": None, "bytes": sum(i.bytes for i in claude), "files": len(claude), "items": _items(claude)},
+         "limit": None, "bytes": sum(i.bytes for i in claude), "files": len(claude), "items": _items(claude),
+         "item_count": len(claude)},
     ]
     return [e for e in entries if e["files"]]
 
@@ -242,7 +244,10 @@ def _instruments_entry() -> dict[str, Any] | None:
     return {"id": INSTRUMENTS_ID, "label": "Xcode Instruments cache",
             "detail": ("Instruments is running, so its cache stays." if running else
                        "Files Xcode's Instruments cached; it makes them again when needed. Its folders stay."),
-            "limit": None, "bytes": sum(_on_disk(f) for f in files), "files": len(files), "items": shown}
+            "limit": None, "bytes": sum(_on_disk(f) for f in files), "files": len(files), "items": shown,
+            # The folders and files directly in the cache: what `items` lists, and what "and N more" counts
+            # (code review, 2026-12-15: `files` counts every file inside them).
+            "item_count": len(children)}
 
 
 def _tmp_listing(refresh: bool = False) -> tuple[list[temp_cleanup.Item], str]:

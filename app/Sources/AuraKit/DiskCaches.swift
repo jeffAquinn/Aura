@@ -15,6 +15,16 @@ public struct DiskCacheItem: Decodable, Sendable, Equatable {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return path == home || path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
+
+    /// The item's own name, shown under its folder in the confirmation.
+    public var name: String { (path as NSString).lastPathComponent }
+
+    /// The folder the item is in, with "~" for home, and shortened to "…/<last part>" when it is long
+    /// (the confirmation is narrow: full /var/folders/... paths wrapped badly, live check 2026-12-15).
+    public var shownFolder: String {
+        let folder = DiskCacheItem(path: (path as NSString).deletingLastPathComponent, bytes: 0).shownPath
+        return folder.count > 40 ? "…/" + (folder as NSString).lastPathComponent : folder
+    }
 }
 
 /// One disk cache (GET /v1/disk-caches): what it is, and how much it takes. A model runtime's cache
@@ -30,9 +40,12 @@ public struct DiskCacheInfo: Decodable, Sendable, Equatable, Identifiable {
     public var limit: String? = nil
     public var total: Int64? = nil
     public var items: [DiskCacheItem] = []
+    /// How many items the entry would remove (`items` lists the largest of them); `files` when not sent.
+    public var itemCount: Int? = nil
 
     public init(id: String, label: String, detail: String = "", bytes: Int64, files: Int = 0, limit: String? = nil,
-                total: Int64? = nil, items: [DiskCacheItem] = []) {
+                total: Int64? = nil, items: [DiskCacheItem] = [],
+                itemCount: Int? = nil) {
         self.id = id
         self.label = label
         self.detail = detail
@@ -41,9 +54,10 @@ public struct DiskCacheInfo: Decodable, Sendable, Equatable, Identifiable {
         self.limit = limit
         self.total = total
         self.items = items
+        self.itemCount = itemCount
     }
 
-    private enum CodingKeys: String, CodingKey { case id, label, detail, bytes, files, limit, total, items }
+    private enum CodingKeys: String, CodingKey { case id, label, detail, bytes, files, limit, total, items, itemCount }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -55,6 +69,7 @@ public struct DiskCacheInfo: Decodable, Sendable, Equatable, Identifiable {
         limit = try c.decodeIfPresent(String.self, forKey: .limit)
         total = try c.decodeIfPresent(Int64.self, forKey: .total)
         items = try c.decodeIfPresent([DiskCacheItem].self, forKey: .items) ?? []
+        itemCount = try c.decodeIfPresent(Int.self, forKey: .itemCount)
     }
 
     /// Whether the entry has anything to clear.
@@ -115,13 +130,21 @@ public struct DiskCleanupConfirmation: Sendable, Equatable {
     public var message: String {
         var lines: [String] = []
         for cache in caches {
-            let count = cache.items.isEmpty ? "" : ", \(cache.files) item\(cache.files == 1 ? "" : "s")"
+            let total = cache.itemCount ?? cache.files
+            let count = cache.items.isEmpty ? "" : ", \(total) item\(total == 1 ? "" : "s")"
             lines.append("\(cache.label): \(DiskCaches.size(cache.bytes))\(count)")
-            for item in cache.items.prefix(Self.shownItems) {
-                lines.append("  \(item.shownPath) (\(DiskCaches.size(item.bytes)))")
+            // Each folder is named once (in the order it first appears), then its items by name.
+            let shown = Array(cache.items.prefix(Self.shownItems))
+            var folders: [String] = []
+            for item in shown where !folders.contains(item.shownFolder) { folders.append(item.shownFolder) }
+            for folder in folders {
+                lines.append("  In \(folder):")
+                for item in shown where item.shownFolder == folder {
+                    lines.append("    \(item.name) (\(DiskCaches.size(item.bytes)))")
+                }
             }
-            if cache.files > Self.shownItems, !cache.items.isEmpty {
-                lines.append("  and \(cache.files - min(cache.items.count, Self.shownItems)) more")
+            if !cache.items.isEmpty, total > min(cache.items.count, Self.shownItems) {
+                lines.append("  and \(total - min(cache.items.count, Self.shownItems)) more")
             }
         }
         lines.append("")
