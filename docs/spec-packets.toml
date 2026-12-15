@@ -31,8 +31,8 @@ note = "Tickets T1 and T2. Nothing calls them until T5. The rule, log and refere
 [[docker-sandboxes-s5-adapter.cite]]
 path = "src/aura/developer/microvm.py"
 start = "# ── S5: the pull window (docker-sandboxes-s5.md, ticket T1)"
-lines = 175
-about = "T1: the reference grammar, the window's command lines, require_pull_window and the policy log's difference."
+lines = 189
+about = "T1: the reference grammar, the window's command lines, require_pull_window and the policy log's difference; tag_argv (code review, finding 1)."
 
 [[docker-sandboxes-s5-adapter.cite]]
 path = "src/aura/developer/registry_lookup.py"
@@ -52,8 +52,8 @@ about = "T3: what a call is given to pull, pinned to the digest the user allowed
 [[docker-sandboxes-s5-window.cite]]
 path = "src/aura/developer/microvm_call.py"
 start = "    # ── S5: the pull window ──"
-lines = 89
-about = "T3: open, prove, pull, close and prove; the unproved window; the network record."
+lines = 97
+about = "T3: open, prove, pull, close and prove; the unproved window; the network record; then the tag, after the window (code review, finding 1)."
 
 [[docker-sandboxes-s5-window.cite]]
 path = "src/aura/developer/microvm_call.py"
@@ -64,6 +64,41 @@ about = "T3: cleanup and recovery prove the namespace offline for a journal that
 [[docker-sandboxes-s5-window.cite]]
 path = "src/aura/sandbox_pulls.py"
 about = "T4, whole: a request waits for its card; Deny by default; a pull Allow names the exact digest."
+
+[docker-sandboxes-s5-neo]
+title = "Docker Sandboxes S5: Neo's image field, the two cards and their endpoints"
+spec = "docker-sandboxes-s5.md"
+note = "Tickets T5 to T7, with the code review's fixes 1 and 2. The tool stays off; T8's text for Neo awaits the user. The tests are tests/test_sandbox_tool.py (-k pull), tests/test_sandbox_pulls.py (-k t6) and swift test --filter 'SandboxPull|PullRequestCard|aPullCard'."
+
+[[docker-sandboxes-s5-neo.cite]]
+path = "src/aura/sandbox_tool.py"
+start = "MAX_IMAGE = 255"
+lines = 25
+about = "T5: the envelope with an image, Neo's bridge only, and the first line of his answer after a pull."
+
+[[docker-sandboxes-s5-neo.cite]]
+path = "src/aura/sandbox_tool.py"
+start = "        if self.pull is None:"
+lines = 5
+about = "T5: a bridge without `pull` (Trinity's, the reviewers') reads S3's envelope, where image is an unknown field."
+
+[[docker-sandboxes-s5-neo.cite]]
+path = "src/aura/sandbox_tool.py"
+start = "        pull: mc.Pull | None = None"
+lines = 12
+about = "T5: the cards come first; S2 is called with a pull only after both Allows."
+
+[[docker-sandboxes-s5-neo.cite]]
+path = "src/aura/hol_agent.py"
+start = "    def _sandbox_pull("
+lines = 41
+about = "T5: the reference, the private-text refusal (finding 2), the lookup card, the lookup, the pull card."
+
+[[docker-sandboxes-s5-neo.cite]]
+path = "src/aura/server.py"
+start = "    # ── S5: Neo's image pulls"
+lines = 11
+about = "T6: the two endpoints. Neo's marked requests are refused on the POST by the allowlist (neo_belief.NEO_MAY)."
 
 [create-full-cycle-2026-12-09]
 title = "The full Create cycle, 2026-12-09: the code that part cites"
