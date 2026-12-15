@@ -57,3 +57,55 @@ def test_readme_keeps_the_sandbox_tool_out_of_auras_own_tools():
     note_text = " ".join(note[0].split())
     assert "off by default" in note_text and "no approval card" in note_text
     assert "build turns" in note_text and "reviewer" in note_text
+
+
+# ── S5 T8: what Neo is told about `image`, and what the docs say (the user approved the text, 2026-12-15) ──
+
+def _tool(pulls: bool):
+    """sandbox_mcp.py's one tool as the agent's engine lists it, loaded from its path (no `aura` import)."""
+    import importlib.util
+    import os
+
+    before = os.environ.pop("AURA_SANDBOX_PULLS", None)
+    if pulls:
+        os.environ["AURA_SANDBOX_PULLS"] = "1"
+    try:
+        spec = importlib.util.spec_from_file_location("sandbox_mcp_t8", ROOT / "src/aura/developer/sandbox_mcp.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.TOOLS[0]
+    finally:
+        os.environ.pop("AURA_SANDBOX_PULLS", None)
+        if before is not None:
+            os.environ["AURA_SANDBOX_PULLS"] = before
+
+
+def test_s5_pull_neo_is_told_docker_comes_only_with_an_image_and_the_others_keep_todays_text():
+    neo, others = _tool(True), _tool(False)
+    assert "no root, no sudo and no Docker unless you name an image" in neo["description"]
+    assert "no root, no sudo and no Docker." in others["description"]
+    assert "image" not in others["inputSchema"]["properties"]
+
+
+def test_s5_pull_the_image_field_says_two_cards_the_name_and_one_command():
+    text = " ".join(_tool(True)["inputSchema"]["properties"]["image"]["description"].split())
+    for clause in ("One Docker Hub image your command needs, such as postgres:16",
+                   "the lookup of its digest, then the pull",
+                   "denied or not answered within 2 minutes, nothing runs",
+                   "still offline and without sudo", "`docker run postgres:16` works",
+                   "put the whole test in one command"):
+        assert clause in text, clause
+
+
+def test_s5_pull_hol_workflow_says_what_an_image_is_for_and_what_it_isnt():
+    part = _section(_read("docs/HOL_WORKFLOW.md"), "## The sandbox tool")
+    assert "Not included." not in part  # S5 was the open item
+    for clause in ("**Images (S5).**", "Docker Hub", "two cards", "digest", "Neo alone",
+                   "offline", "pulls the image again"):
+        assert clause in part, clause
+
+
+def test_s5_pull_readme_says_an_image_asks_first():
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    note = " ".join(next(p for p in text.split("\n\n") if p.startswith("**The sandbox tool**")).split())
+    assert "Neo may name one Docker Hub image" in note and "two cards" in note

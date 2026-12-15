@@ -35,11 +35,18 @@ TOOLS = [
 ]
 # S5: Neo's run alone (AURA_SANDBOX_PULLS=1) may name one Docker Hub image. The user allows it on two
 # cards, and Aura's server pulls it by digest before the command runs; his bridge alone accepts the field.
+# The text is the one the user approved for T8 (2026-12-15).
 if os.environ.get("AURA_SANDBOX_PULLS") == "1":
+    TOOLS[0]["description"] = TOOLS[0]["description"].replace(
+        "no root, no sudo and no Docker.", "no root, no sudo and no Docker unless you name an image.")
     TOOLS[0]["inputSchema"]["properties"]["image"] = {
         "type": "string",
-        "description": ("One Docker Hub image the command needs, such as postgres:16 or a name with @sha256:digest. "
-                        "The user must allow it first; the command then runs with Docker inside, still offline."),
+        "description": ("One Docker Hub image your command needs, such as postgres:16, or a name with "
+                        "@sha256:digest. The user must allow it on two cards: the lookup of its digest, then the "
+                        "pull. If either is denied or not answered within 2 minutes, nothing runs. With an image, "
+                        "the command runs with Docker inside the microVM, still offline and without sudo, and the "
+                        "image is there under the name you gave, so `docker run postgres:16` works. Every call "
+                        "starts fresh, so each one asks and pulls again: put the whole test in one command."),
     }
 
 

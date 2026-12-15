@@ -229,8 +229,14 @@ becomes a request file, and Aura's server reads the page with the Web Reader
 - **When cleanup is unconfirmed.** If Aura can't confirm a microVM was removed, the HOL Terminal shows
   the sandbox notice, and the tool stays closed for every session. Check again, the user's button in
   the notice, runs the removal check once more. Agents are told to leave it to the user.
-- **Not included.** Docker or services inside the sandbox are separate future work (S5). Until then a
-  test that needs a container or a service can't be planned.
+- **Images (S5).** Neo alone may name one Docker Hub image with a command, such as `postgres:16`, for
+  a test that needs a service. The user is asked first on two cards, each Deny by default: the lookup sends
+  the image's name to Docker Hub for its digest, then the pull card shows that exact digest. Only
+  then does Aura's server open the network to Docker Hub's three hosts, pull the image by digest,
+  close the network again and prove it offline. The command then runs with Docker inside, still
+  offline and without sudo, and can run the image by the name Neo gave. Nothing is kept between
+  calls, so each call asks again and pulls the image again. Trinity and the reviewers can't name an image, and
+  other registries are refused.
 
 ## Choice 6: Neo's computer use
 
