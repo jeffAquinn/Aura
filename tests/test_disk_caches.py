@@ -389,6 +389,18 @@ def test_neo_reads_sizes_and_counts_but_never_temp_names_or_the_listing(settings
     [tmp] = [c for c in seen.json()["caches"] if c["id"] == "tmp"]
     assert tmp["bytes"] > 0 and tmp["files"] == 1 and "items" not in tmp
     assert "aura-secret-project" in client.get("/v1/disk-caches", headers=USER).text
+    # By a list of allowed fields (Aura's round 2): a field added to an entry later stays hidden.
+    allowed = {"id", "label", "detail", "limit", "bytes", "total", "files", "item_count"}
+    assert all(set(c) <= allowed for c in seen.json()["caches"])
+    real = disk_caches.measure
+
+    def with_new_field(s):
+        return [{**c, "where": "/private/tmp/aura-secret-project"} for c in real(s)]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(disk_caches, "measure", with_new_field)
+        again = client.get("/v1/disk-caches", headers={**USER, "X-Aura-Actor": "neo"})
+    assert "aura-secret-project" not in again.text
 
 
 def test_a_path_whose_entry_was_replaced_after_the_dialog_is_kept(settings, cleanup_places):

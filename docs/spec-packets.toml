@@ -385,13 +385,13 @@ note = "Tickets T1 and T2 (the user, 2026-12-15), with the code review (high), t
 [[disk-cleanup-rules.cite]]
 path = "src/aura/temp_cleanup.py"
 start = "\"\"\"Old, unused entries in /private/tmp (disk-cleanup.md, the user, 2026-12-15)."
-lines = 155
+lines = 159
 about = "The rules in brief, the listed identity, and the in-use reading (lsof whole or for this user, ps -E, running containers' mounts; Docker idle only when no daemon listens)."
 
 [[disk-cleanup-rules.cite]]
 path = "src/aura/temp_cleanup.py"
 start = "# --- what the disk menu lists and removes ---"
-lines = 291
+lines = 319
 about = "The age rule (mtime or ctime), the owner and mode check, candidates(), and remove(): a fresh reading and the identity before each item, then _remove_one through a folder opened without links."
 
 [disk-cleanup-menu]
@@ -414,13 +414,13 @@ about = "A clear removes only what the confirmed listing named; the Instruments 
 [[disk-cleanup-menu.cite]]
 path = "src/aura/server.py"
 start = "    # ── The models' disk caches (2026-12-04): the chat header's disk icon. Reading is open to the app;"
-lines = 36
+lines = 39
 about = "The routes: Neo's read without names or the listing; the clear (a POST, refused to Neo by the Guard) and its audit."
 
 [[disk-cleanup-menu.cite]]
 path = "tests/test_disk_caches.py"
 start = "def test_neo_reads_sizes_and_counts_but_never_temp_names_or_the_listing(settings, cleanup_places):"
-lines = 49
+lines = 61
 about = "Tests: Neo's read, a replaced entry after the dialog, and Instruments starting before or during a clear."
 
 [[disk-cleanup-menu.cite]]
@@ -449,4 +449,17 @@ note = "T1's tests with every review round's. The server-side tests Aura's HOLD 
 
 [[disk-cleanup-tests.cite]]
 path = "tests/test_temp_cleanup.py"
-about = "Whole: in use, age, owner, links, the listing's identity, the per-item reading, an unreadable scan."
+start = "\"\"\"temp_cleanup (disk-cleanup.md T1): old, unused /private/tmp entries are listed and removed;"
+lines = 276
+about = "Part 1: in use, age, owner, links, Claude Code temp, the listing's identity. Part 2 is in disk-cleanup-tests-removal-code.md."
+
+[disk-cleanup-tests-removal]
+title = "Disk cleanup: the tests of the removal guards, part 2"
+spec = "disk-cleanup.md"
+note = "The scans that can't be read, the per-item reading, the set-aside and deletion identity, the lock, the budget."
+
+[[disk-cleanup-tests-removal.cite]]
+path = "tests/test_temp_cleanup.py"
+start = "def test_lsof_that_fails_partway_counts_as_unreadable(monkeypatch):"
+lines = 287
+about = "Part 2, to the end of the file."

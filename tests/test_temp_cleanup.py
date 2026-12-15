@@ -287,8 +287,16 @@ def test_docker_is_read_as_idle_only_when_its_daemon_is_not_there(monkeypatch):
     assert tc.InUse.read(run=_reader(docker_ps=(1, "", down))) is not None
     refused = "Cannot connect to the Docker daemon at unix:///x.sock: connect: connection refused"
     assert tc.InUse.read(run=_reader(docker_ps=(1, "", refused))) is not None
-    older = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
-    assert tc.InUse.read(run=_reader(docker_ps=(1, "", older))) is not None  # older CLIs (code review)
+    # The generic prefix alone says nothing about why (Aura's HOLD, round 2): unreadable.
+    generic = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
+    assert tc.InUse.read(run=_reader(docker_ps=(1, "", generic))) is None
+    prefix = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock: "
+    for why in ("dial unix /var/run/docker.sock: connect: permission denied",
+                "dial unix /var/run/docker.sock: i/o timeout",
+                "context deadline exceeded",
+                "connect: no such file or directory (permission denied on the context)",
+                "connect: connection refused after timeout"):
+        assert tc.InUse.read(run=_reader(docker_ps=(1, "", prefix + why))) is None, why
     # Any other failure (permission, a timeout inside docker, a broken context) is unreadable.
     assert tc.InUse.read(run=_reader(docker_ps=(1, "", "permission denied while trying to connect"))) is None
     assert tc.InUse.read(run=_reader(docker_ps=(125, "", "error during connect: context deadline exceeded"))) is None
@@ -497,10 +505,10 @@ def test_deleting_what_was_set_aside_never_holds_up_the_answer(tmp, monkeypatch)
     release = threading.Event()
     real = tc._delete_aside
 
-    def slow(fd, aside):
+    def slow(fd, aside, ident):
         started.set()
         release.wait(5)
-        real(fd, aside)
+        real(fd, aside, ident)
 
     monkeypatch.setattr(tc, "_delete_aside", slow)
     removed, _ = tc.remove(tc.candidates(tmp, usage=_idle()), tmp, read=_idle)
@@ -513,6 +521,39 @@ def test_deleting_what_was_set_aside_never_holds_up_the_answer(tmp, monkeypatch)
             break
         time.sleep(0.05)
     assert not [p for p in tmp.iterdir() if p.name.startswith(tc.ASIDE)]
+
+
+def test_an_entry_replacing_the_set_aside_one_before_deletion_survives(tmp):
+    # Aura's HOLD, round 2: the deletion must remove only the entry verified at the set-aside name.
+    _folder(tmp, "aura-old", 30 * 3600)
+    [listed] = tc.candidates(tmp, usage=_idle())
+    fd, aside, ident = tc._set_aside(listed)
+    (tmp / aside).rename(tmp / "aura-original-moved")
+    (tmp / aside).mkdir()
+    (tmp / aside / "someone-else.txt").write_text("keep me")
+    tc._delete_aside(fd, aside, ident)
+    assert (tmp / aside / "someone-else.txt").read_text() == "keep me"
+
+    _folder(tmp, "aura-file-case", 30 * 3600)
+    [listed] = [i for i in tc.candidates(tmp, usage=_idle()) if i.path.name == "aura-file-case"]
+    fd, aside, ident = tc._set_aside(listed)
+    (tmp / aside).rename(tmp / "aura-file-case-moved")
+    (tmp / aside).write_text("a file put in its place")
+    tc._delete_aside(fd, aside, ident)
+    assert (tmp / aside).read_text() == "a file put in its place"
+
+
+def test_the_verified_entry_is_deleted_whole(tmp):
+    old = _folder(tmp, "aura-old", 30 * 3600)
+    (old / "sub").mkdir()
+    (old / "sub" / "deep.bin").write_bytes(b"x")
+    os.symlink(tmp / "outside", old / "link")
+    (tmp / "outside").write_text("not ours")
+    _age(old, 30 * 3600)
+    [listed] = tc.candidates(tmp, usage=_idle())
+    fd, aside, ident = tc._set_aside(listed)
+    tc._delete_aside(fd, aside, ident)
+    assert not (tmp / aside).exists() and (tmp / "outside").read_text() == "not ours"
 
 
 def test_the_conftest_sweep_is_the_shared_one():

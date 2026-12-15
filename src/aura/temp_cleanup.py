@@ -61,8 +61,11 @@ def _ident(path: Path) -> tuple[int, int]:
 
 # Docker's own words when no daemon listens on its socket: then no container can be running.
 # Any other failure means the containers couldn't be read (Aura's HOLD, 2026-12-15).
-DOCKER_ABSENT = ("connect: no such file or directory", "connect: connection refused",
-                 "cannot connect to the docker daemon", "is the docker daemon running")
+# Docker counts as having no containers only on a diagnostic that names why the connection failed:
+# no socket, or nothing listening on it. "Cannot connect to the Docker daemon" alone doesn't say why,
+# and a permission error or a timeout can carry it too (Aura's HOLD, round 2): those keep everything.
+DOCKER_ABSENT = ("connect: no such file or directory", "connect: connection refused")
+DOCKER_UNCLEAR = ("permission denied", "timeout", "timed out", "deadline exceeded")
 REMOVE_BUDGET_S = 120.0  # a clear stops here and keeps the rest, well inside the app's 300 s request
 ASIDE = "aura-removing-"  # an entry set aside to be removed; a leftover is listed and judged again
 KEPT = "aura-kept-"  # (hidden, with a leading dot) a swapped-in entry whose name was taken again: never removed
@@ -80,7 +83,8 @@ def _docker_mounts(run, left=lambda cap: cap) -> list[str] | None:
         ids = run([docker, "ps", "-q"], capture_output=True, text=True, timeout=left(20), check=False)
         if ids.returncode != 0:
             said = f"{ids.stdout}\n{ids.stderr}".lower()
-            return [] if any(words in said for words in DOCKER_ABSENT) else None
+            absent = any(w in said for w in DOCKER_ABSENT) and not any(w in said for w in DOCKER_UNCLEAR)
+            return [] if absent else None
         if not ids.stdout.split():
             return []
         seen = run([docker, "inspect", "-f", "{{range .Mounts}}{{.Source}}\n{{end}}", *ids.stdout.split()],
@@ -439,11 +443,11 @@ def _rename_exclusive(fd: int, src: str, dst: str) -> None:
         raise OSError(err, os.strerror(err), dst)
 
 
-def _set_aside(item: Item) -> tuple[int, str] | None:
+def _set_aside(item: Item) -> tuple[int, str, tuple[int, int] | None] | None:
     """Move the listed entry aside under a random `aura-removing-` name in its folder (opened part by
     part without following links), and check that what moved is the listed entry. An entry swapped in
     meanwhile is put back, or, if its name was taken again, kept under a hidden name and never
-    removed. Returns the folder's descriptor and the new name, for `_delete_aside`; None if nothing
+    removed. Returns the folder's descriptor, the new name and the verified identity, for `_delete_aside`; None if nothing
     of ours was moved (Aura's HOLD and code review, 2026-12-15)."""
     fd = _open_folder(item.path.parent)
     try:
@@ -464,19 +468,46 @@ def _set_aside(item: Item) -> tuple[int, str] | None:
     except BaseException:
         os.close(fd)
         raise
-    return fd, aside
+    return fd, aside, item.ident
 
 
-def _delete_aside(fd: int, aside: str) -> None:
-    """Remove what `_set_aside` moved, through the folder's descriptor, and close it. A leftover
-    (a file that can't be removed, or a stop midway) keeps its `aura-removing-` name, so it is
-    listed again and judged by the same rules."""
+def _same(st: os.stat_result, ident: tuple[int, int] | None) -> bool:
+    return (st.st_dev, st.st_ino) == ident
+
+
+def _delete_aside(fd: int, aside: str, ident: tuple[int, int] | None) -> None:
+    """Remove what `_set_aside` moved, through the folder's descriptor, and close it. The entry at the
+    set-aside name must still be the one verified there (`ident`), or nothing is removed (Aura's HOLD,
+    round 2). A folder is opened without following links and checked on that descriptor, and its
+    contents are removed through it, so only what is inside the verified folder goes; the empty
+    folder's name is removed last, after one more check. A leftover (a file that can't be removed,
+    a stop midway) keeps its `aura-removing-` name, so it is listed again and judged by the same rules."""
     try:
-        st = os.stat(aside, dir_fd=fd, follow_symlinks=False)
-        if stat.S_ISDIR(st.st_mode):
-            shutil.rmtree(aside, dir_fd=fd, ignore_errors=True)  # through descriptors, never following links
-        else:
-            os.unlink(aside, dir_fd=fd)  # a link itself, never what it points to
+        if not _same(os.stat(aside, dir_fd=fd, follow_symlinks=False), ident):
+            return  # replaced since it was set aside: not ours
+        try:
+            inner = os.open(aside, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        except OSError:
+            inner = None  # not a folder (a file or a link): removed by name below
+        if inner is not None:
+            try:
+                if not _same(os.fstat(inner), ident):
+                    return
+                for name in os.listdir(inner):
+                    try:
+                        if stat.S_ISDIR(os.stat(name, dir_fd=inner, follow_symlinks=False).st_mode):
+                            shutil.rmtree(name, dir_fd=inner, ignore_errors=True)  # never follows links
+                        else:
+                            os.unlink(name, dir_fd=inner)
+                    except OSError:
+                        pass
+            finally:
+                os.close(inner)
+        if _same(os.stat(aside, dir_fd=fd, follow_symlinks=False), ident):
+            if inner is not None:
+                os.rmdir(aside, dir_fd=fd)  # only ever an empty folder
+            else:
+                os.unlink(aside, dir_fd=fd)  # a link itself, never what it points to
     except OSError:
         pass
     finally:
@@ -492,7 +523,8 @@ def _remove_one(item: Item) -> bool:
     return True
 
 
-def _set_aside_test_run(item: Item, now: float, uid: int, read, deadline: float) -> tuple[int, str] | None:
+def _set_aside_test_run(item: Item, now: float, uid: int, read,
+                        deadline: float) -> tuple[int, str, tuple[int, int] | None] | None:
     """A stopped test run's folder, set aside the way the sweep does it: its lock is held only for
     the quick checks and the move, never during the walk, the reading or the removal, so a run
     waiting for that lock never waits long (code review, 2026-12-15)."""
@@ -547,7 +579,7 @@ def remove(items: list[Item], tmp: Path = TMP, now: float | None = None, uid: in
     places = dict(_places(tmp, uid))
     removed: list[Item] = []
     kept: list[Item] = []
-    aside: list[tuple[int, str]] = []
+    aside: list[tuple[int, str, tuple[int, int] | None]] = []
     for item in items:
         kind = places.get(item.path)
         moved = None

@@ -2455,13 +2455,16 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         caches = disk_caches.measure(aura.settings)
         return {"caches": caches, "total": sum(c["bytes"] for c in caches), "listing": disk_caches.listing_token()}
 
+    NEO_CACHE_FIELDS = ("id", "label", "detail", "limit", "bytes", "total", "files", "item_count")
+
     @app.get("/v1/disk-caches")
     def disk_caches_list(request: Request) -> dict:
         view = disk_cache_view()
         if is_neo(request.headers):
-            # Sizes and counts only: temp names can show project names and session ids, and Neo has
-            # no need for them; nor for the listing, which only the user's clear uses (Aura's HOLD).
-            return {"caches": [{k: v for k, v in c.items() if k != "items"} for c in view["caches"]],
+            # Sizes and counts only, by a list of allowed fields: temp names can show project names and
+            # session ids, and Neo has no need for them; nor for the listing, which only the user's
+            # clear uses (Aura's HOLD; the allowlist, her round 2).
+            return {"caches": [{k: c[k] for k in NEO_CACHE_FIELDS if k in c} for c in view["caches"]],
                     "total": view["total"]}
         return view
 
