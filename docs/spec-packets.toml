@@ -380,19 +380,30 @@ about = "The `run_checked` caller: a linked workspace raises before the sandbox 
 [disk-cleanup-rules]
 title = "Disk cleanup: what may be removed from /private/tmp, and how each removal is checked"
 spec = "disk-cleanup.md"
-note = "Tickets T1 and T2 (the user, 2026-12-15), with the code review (high), the security review and Aura's HOLD fixes: an unreadable scan never counts as idle, what is in use is read before each removal, a replaced entry is kept, and the removal opens its folder without following links. The lock sweep moved from conftest unchanged is left out (its section, between the two quotes). The review packet is disk-cleanup-review.md."
+note = "Tickets T1 and T2 (the user, 2026-12-15), with the code review (high), the security review and Aura's HOLD fixes: an unreadable scan never counts as idle, and a container mount at, inside or above an item keeps it. The lock sweep moved from conftest unchanged is left out (its section, between the two quotes). The removal is in disk-cleanup-removal-code.md; the review packet is disk-cleanup-review.md."
 
 [[disk-cleanup-rules.cite]]
 path = "src/aura/temp_cleanup.py"
 start = "\"\"\"Old, unused entries in /private/tmp (disk-cleanup.md, the user, 2026-12-15)."
-lines = 159
-about = "The rules in brief, the listed identity, and the in-use reading (lsof whole or for this user, ps -E, running containers' mounts; Docker idle only when no daemon listens)."
+lines = 184
+about = "The rules in brief, the listed identity, and the in-use reading: lsof whole, ps -E, and running containers' mounts, which keep an item when they are at, inside or above it; Docker idle only on a no-socket or refused diagnostic."
 
 [[disk-cleanup-rules.cite]]
 path = "src/aura/temp_cleanup.py"
 start = "# --- what the disk menu lists and removes ---"
-lines = 319
-about = "The age rule (mtime or ctime), the owner and mode check, candidates(), and remove(): a fresh reading and the identity before each item, then _remove_one through a folder opened without links."
+lines = 133
+about = "The age rule (mtime or ctime), the owner and mode check, and candidates(). The removal is in disk-cleanup-removal-code.md."
+
+[disk-cleanup-removal]
+title = "Disk cleanup: how each removal is checked and done"
+spec = "disk-cleanup.md"
+note = "Aura's HOLD fixes (2026-12-15): a fresh reading and the identity before each item, the set-aside through a folder opened without links, an exclusive rename and its put-back, a stopped test run under its own lock, the time budget, and the deletion after the answer carrying the verified identity. The rules are in disk-cleanup-rules-code.md; the review packet is disk-cleanup-review.md."
+
+[[disk-cleanup-removal.cite]]
+path = "src/aura/temp_cleanup.py"
+start = "def _open_folder(folder: Path) -> int:"
+lines = 186
+about = "From the folder opened part by part to remove(), the end of the file."
 
 [disk-cleanup-menu]
 title = "Disk cleanup: the listing, the clear, the Instruments cache, the routes and the confirmation"
@@ -456,10 +467,10 @@ about = "Part 1: in use, age, owner, links, Claude Code temp, the listing's iden
 [disk-cleanup-tests-removal]
 title = "Disk cleanup: the tests of the removal guards, part 2"
 spec = "disk-cleanup.md"
-note = "The scans that can't be read, the per-item reading, the set-aside and deletion identity, the lock, the budget."
+note = "Container mounts above an item, the scans that can't be read, the per-item reading, the set-aside and deletion identity, the lock, the budget."
 
 [[disk-cleanup-tests-removal.cite]]
 path = "tests/test_temp_cleanup.py"
-start = "def test_lsof_that_fails_partway_counts_as_unreadable(monkeypatch):"
-lines = 287
+start = "def test_a_container_mounting_a_folder_above_an_item_keeps_it(tmp, monkeypatch):"
+lines = 329
 about = "Part 2, to the end of the file."

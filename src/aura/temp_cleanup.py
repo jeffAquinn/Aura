@@ -34,7 +34,7 @@ import subprocess
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 TMP = Path("/private/tmp")
@@ -96,13 +96,28 @@ def _docker_mounts(run, left=lambda cap: cap) -> list[str] | None:
     return [line.strip() for line in seen.stdout.splitlines() if line.strip().startswith("/")]
 
 
+HOST_SHARE_PREFIXES = ("/host_mnt",)  # where Docker Desktop's VM shows host folders
+
+
+def _mount_names(mount: str) -> set[str]:
+    """The names a container's mount source may stand for on this Mac, case-folded: as given, without
+    a host-share prefix, and with links resolved (a link to /private/tmp is /private/tmp)."""
+    given = os.path.normpath(mount)
+    plain = {given}
+    for prefix in HOST_SHARE_PREFIXES:
+        if given == prefix or given.startswith(prefix + "/"):
+            plain.add(given[len(prefix):] or "/")
+    return {n.casefold() for n in plain} | {os.path.realpath(n).casefold() for n in plain}
+
+
 @dataclass
 class InUse:
-    """What running processes use: the paths they have open (or a container mounts), and their
-    command lines with their environments."""
+    """What running processes use: the paths they have open, their command lines with their
+    environments, and the host folders running containers mount."""
 
     open_paths: list[str]
     commands: list[str]
+    mounts: list[str] = field(default_factory=list)
 
     @classmethod
     def read(cls, run=subprocess.run, timeout: float = READ_TIMEOUT) -> InUse | None:
@@ -135,8 +150,8 @@ class InUse:
             return None
         if mounts is None:
             return None
-        return cls(open_paths=[line[1:] for line in files.stdout.splitlines() if line.startswith("n/")] + mounts,
-                   commands=procs.stdout.splitlines())
+        return cls(open_paths=[line[1:] for line in files.stdout.splitlines() if line.startswith("n/")],
+                   commands=procs.stdout.splitlines(), mounts=mounts)
 
     @property
     def claude_running(self) -> bool:
@@ -154,6 +169,16 @@ class InUse:
             named = re.compile(re.escape(form) + r"(?![\w.-])")
             if any(named.search(c) for c in self.commands):
                 return True
+        # A container sees everything under the folder it mounts: a mount of the item, of anything
+        # inside it, or of any folder above it (/private/tmp, /private, /) keeps it (Aura's HOLD,
+        # round 3). Compared by every name the path may go by (code review, 2026-12-15): with links
+        # resolved, without Docker Desktop's /host_mnt prefix, and ignoring case, as APFS does.
+        if self.mounts:
+            mine = {f.casefold() for f in forms} | {os.path.realpath(f).casefold() for f in forms}
+            for mount in self.mounts:
+                for m in _mount_names(mount):
+                    if any(m == "/" or m == f or f.startswith(m + "/") or m.startswith(f + "/") for f in mine):
+                        return True
         return False
 
 

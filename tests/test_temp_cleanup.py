@@ -274,6 +274,48 @@ def _reader(lsof=(0, "p1\nn/private/tmp/aura-open/f\n"), docker_ps=(0, "", "")):
     return run
 
 
+def test_a_container_mounting_a_folder_above_an_item_keeps_it(tmp, monkeypatch):
+    # Aura's HOLD, round 3: a container mounting /private/tmp can use /private/tmp/aura-old.
+    item = Path("/private/tmp/aura-old")
+    for mount in ("/private/tmp", "/tmp", "/private/tmp/", "/private", "/", "/private/tmp/aura-old",
+                  "/private/tmp/aura-old/inner", "/tmp/aura-old/inner"):
+        assert tc.InUse([], [], mounts=[mount]).touches(item), mount
+    for mount in ("/private/tmp/aura-older", "/private/tmp/other", "/Users/me/project", "/private/var"):
+        assert not tc.InUse([], [], mounts=[mount]).touches(item), mount
+    # Every name the mount may go by (code review): Docker Desktop's VM prefix, another case (APFS
+    # ignores case), and a link that leads to the item or above it.
+    for mount in ("/host_mnt/private/tmp", "/host_mnt/tmp/aura-old", "/Private/Tmp", "/TMP", "/private/TMP/aura-old"):
+        assert tc.InUse([], [], mounts=[mount]).touches(item), mount
+    _folder(tmp, "aura-linked", 30 * 3600)
+    os.symlink(tmp / "aura-linked", tmp / "scratch-link")
+    os.symlink(tmp, tmp.parent / "tmp-link")
+    for mount in (tmp / "scratch-link", tmp.parent / "tmp-link"):
+        assert tc.InUse([], [], mounts=[str(mount)]).touches(tmp / "aura-linked"), mount
+    assert not tc.InUse([], [], mounts=[str(tmp / "scratch-link")]).touches(tmp / "aura-other")
+    (tmp / "scratch-link").unlink()
+    (tmp.parent / "tmp-link").unlink()
+
+    # Read from docker, through to a clear: a container mounting the item's parent keeps it.
+    old = _folder(tmp, "aura-old", 30 * 3600)
+    [listed] = [i for i in tc.candidates(tmp, usage=_idle()) if i.path == old]
+    parent = tc.InUse(open_paths=[], commands=[], mounts=[str(tmp)])
+    assert tc.candidates(tmp, usage=parent) == []
+    assert tc.remove([listed], tmp, read=lambda: parent)[0] == [] and old.exists()
+
+    def run(argv, **kw):
+        name = os.path.basename(argv[0])
+        if name == "lsof":
+            return tc.subprocess.CompletedProcess(argv, 0, "p1\nn/dev/null\n", "")
+        if name == "ps":
+            return tc.subprocess.CompletedProcess(argv, 0, "zsh\n", "")
+        out = "abc\n" if argv[1] == "ps" else "/tmp\n"
+        return tc.subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(tc.shutil, "which", lambda name: "/fake/docker" if name == "docker" else None)
+    usage = tc.InUse.read(run=run)
+    assert usage is not None and usage.mounts == ["/tmp"] and usage.touches(item)
+
+
 def test_lsof_that_fails_partway_counts_as_unreadable(monkeypatch):
     monkeypatch.setattr(tc.shutil, "which", lambda name: None)
     assert tc.InUse.read(run=_reader()) is not None
