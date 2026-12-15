@@ -91,7 +91,7 @@ about = "T5: the cards come first; S2 is called with a pull only after both Allo
 [[docker-sandboxes-s5-neo.cite]]
 path = "src/aura/hol_agent.py"
 start = "    def _sandbox_pull("
-lines = 41
+lines = 43
 about = "T5: the reference, the private-text refusal (finding 2), the lookup card, the lookup, the pull card."
 
 [[docker-sandboxes-s5-neo.cite]]
