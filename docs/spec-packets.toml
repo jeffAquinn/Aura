@@ -13,13 +13,57 @@ note = "The adapter builds `sbx` command lines and reads what comes back. Nothin
 
 [[docker-sandboxes.cite]]
 path = "src/aura/developer/microvm.py"
-about = "The adapter, whole: tickets S1, S1b, S1c and S1d."
+start = "The `sbx` command lines for a session's microVM"
+lines = 351
+about = "The adapter of tickets S1, S1b, S1c and S1d, up to S5's section (in the S5 packets)."
 
 [[docker-sandboxes.cite]]
 path = "src/aura/developer/engines.py"
 start = "class _MailboxTool:"
 lines = 54
 about = "The wrapper the consult tool and the sandbox tool (ticket S3, built in a6ef70f) share: a script mounted read-only, a request folder the container writes and a response folder it can only read."
+
+[docker-sandboxes-s5-adapter]
+title = "Docker Sandboxes S5: the adapter for the pull window and the digest lookup"
+spec = "docker-sandboxes-s5.md"
+note = "Tickets T1 and T2. Nothing calls them until T5. The rule, log and reference shapes were measured on 2026-12-15 (M1 to M6, docker-sandboxes-s5-measured.md); the tests are tests/test_microvm.py (-k \"reference or window or policy_log\") and tests/test_registry_lookup.py."
+
+[[docker-sandboxes-s5-adapter.cite]]
+path = "src/aura/developer/microvm.py"
+start = "# ── S5: the pull window (docker-sandboxes-s5.md, ticket T1)"
+lines = 175
+about = "T1: the reference grammar, the window's command lines, require_pull_window and the policy log's difference."
+
+[[docker-sandboxes-s5-adapter.cite]]
+path = "src/aura/developer/registry_lookup.py"
+about = "T2, whole: the fixed two-host lookup of a tag's digest."
+
+[docker-sandboxes-s5-window]
+title = "Docker Sandboxes S5: the pull window in S2's call, and the pull requests"
+spec = "docker-sandboxes-s5.md"
+note = "Tickets T3 and T4. Aura's three conditions on revision 1 are met here: the finally covers the allow, an unproved window removes the sandbox, the network record is a difference from a baseline. The tests are tests/test_microvm_call.py (-k \"pull or window\"), the budget tests in tests/test_sandbox_tool.py and tests/test_sandbox_pulls.py."
+
+[[docker-sandboxes-s5-window.cite]]
+path = "src/aura/developer/microvm_call.py"
+start = "class Pull:"
+lines = 9
+about = "T3: what a call is given to pull, pinned to the digest the user allowed."
+
+[[docker-sandboxes-s5-window.cite]]
+path = "src/aura/developer/microvm_call.py"
+start = "    # ── S5: the pull window ──"
+lines = 89
+about = "T3: open, prove, pull, close and prove; the unproved window; the network record."
+
+[[docker-sandboxes-s5-window.cite]]
+path = "src/aura/developer/microvm_call.py"
+start = "        if journal.get(\"window\"):  # S5:"
+lines = 5
+about = "T3: cleanup and recovery prove the namespace offline for a journal that had a window."
+
+[[docker-sandboxes-s5-window.cite]]
+path = "src/aura/sandbox_pulls.py"
+about = "T4, whole: a request waits for its card; Deny by default; a pull Allow names the exact digest."
 
 [create-full-cycle-2026-12-09]
 title = "The full Create cycle, 2026-12-09: the code that part cites"
