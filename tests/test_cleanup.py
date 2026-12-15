@@ -253,7 +253,7 @@ def test_a_run_starting_during_the_quiet_check_keeps_its_folder(tmp_path, monkey
     def walk_while_a_run_starts(path):
         held.append(conftest.hold_run_lock(path, wait_s=1))
         return real(path)
-    monkeypatch.setattr(conftest, "_newest_change", walk_while_a_run_starts)
+    monkeypatch.setattr("aura.temp_cleanup._newest_change", walk_while_a_run_starts)  # the sweep lives there (disk-cleanup T1)
     try:
         assert held == [] and conftest.sweep_stale_basetemps(tmp_path) == []
         assert held[0] is not None and folder.exists()

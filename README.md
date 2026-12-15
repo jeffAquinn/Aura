@@ -245,6 +245,24 @@ loaded, so a 24 GB Mac may be tight during an active turn. For more headroom, in
 smaller Ollama model with `AURA_MODEL`, and set Ollama's `OLLAMA_CONTEXT_LENGTH` lower before
 starting Ollama; `ollama ps` shows the active context allocation.
 
+### Disk space
+
+The disk icon in the chat header shows what can be cleared, and clears only what you pick:
+- the models' caches: oMLX's prompt cache, Hugging Face's download cache and Docker's build cache;
+- old test runs and Aura scratch in `/private/tmp`;
+- old Claude Code temp folders, offered only while no Claude Code session is running;
+- Xcode Instruments' cache, while Instruments isn't running.
+
+A folder or log counts as old only when nothing is using it and it hasn't changed in a day. "Using"
+means a process has it open, names it on its command line or in its environment, or a running
+container mounts it. A stopped test run's folder counts after half an hour, once no test holds its
+lock. Each clear first lists what will go and its size, with Cancel as the default, and removes only
+what that list showed. Just before removing, Aura checks every item again and keeps anything that
+became busy or changed. Your models and Docker images are never removed.
+
+uv's cache isn't offered: `uv cache prune` waits while any uv process uses the cache, and Aura's own
+server runs under `uv run`. Run it from a terminal while Aura is quit.
+
 ## What Aura can do
 
 | Tool | Group | Approval |

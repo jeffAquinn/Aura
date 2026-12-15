@@ -388,7 +388,9 @@ struct HeaderIcon: View {
 
 /// The models' disk caches (2026-12-04): hovering shows how much space they take; the menu clears the
 /// ones the user picks. Models are never removed, and nothing is compressed (the runtimes read these
-/// files as they are; oMLX's limit keeps its cache small).
+/// files as they are; oMLX's limit keeps its cache small). Since 2026-12-15 (disk-cleanup.md) it also
+/// lists old test runs and scratch, old Claude Code temp and Instruments' cache, and every clear asks
+/// first, with Cancel the default.
 struct DiskCacheMenu: View {
     let store: ChatStore
 
@@ -398,17 +400,17 @@ struct DiskCacheMenu: View {
             Text("Disk caches: \(DiskCaches.size(caches.total)) can be cleared")
             ForEach(caches.caches) { cache in
                 Button(cache.menuLabel) {
-                    Task { await store.clearDiskCaches([cache.id]) }
+                    store.askToClear([cache.id])
                 }
-                .disabled(cache.bytes == 0)
+                .disabled(!cache.canClear)
                 .help(cache.detail)
             }
             if caches.caches.count > 1 {
                 Divider()
                 Button("Clear All (\(DiskCaches.size(caches.total)))") {
-                    Task { await store.clearDiskCaches(caches.caches.map(\.id)) }
+                    store.askToClear(caches.caches.map(\.id))
                 }
-                .disabled(caches.total == 0)
+                .disabled(!caches.caches.contains(where: \.canClear))
             }
             Divider()
             Text("Your models are never removed.")
@@ -432,6 +434,20 @@ struct DiskCacheMenu: View {
         .task { await store.refreshDiskCaches() }
         .disabled(store.transport == nil || store.isClearingCaches)
         .accessibilityLabel("Disk caches, \(DiskCaches.size(caches.total)) can be cleared")
+        .alert(store.pendingClear?.title ?? "", isPresented: Binding(
+            get: { store.pendingClear != nil },
+            // Each button settles the question itself (Escape runs Cancel's action): clearing it here
+            // could run before Clear's Task and silently cancel the user's Clear.
+            set: { _ in })) {
+            Button("Cancel", role: .cancel) { store.cancelClear() }
+                .keyboardShortcut(.defaultAction)
+            Button("Clear", role: .destructive) {
+                guard let asked = store.takeConfirmedClear() else { return }
+                Task { await store.clearDiskCaches(asked.ids, listing: asked.listing) }
+            }
+        } message: {
+            Text(store.pendingClear?.message ?? "")
+        }
     }
 }
 

@@ -84,13 +84,16 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
     // The disk caches (DiskCacheTests).
     var cacheState = DiskCaches(caches: [], total: 0)
     private(set) var clearedCaches: [[String]] = []
+    private(set) var clearedListings: [String?] = []
+    var keptOnClear: Int? = nil  // items the server kept because they became busy (disk-cleanup T3)
     func diskCaches() async throws -> DiskCaches { cacheState }
-    func clearDiskCaches(_ ids: [String]) async throws -> DiskCaches {
+    func clearDiskCaches(_ ids: [String], listing: String?) async throws -> DiskCaches {
         clearedCaches.append(ids)
+        clearedListings.append(listing)
         let kept = cacheState.caches.filter { !ids.contains($0.id) }
         let freed = cacheState.total - kept.reduce(0) { $0 + $1.bytes }
         cacheState = DiskCaches(caches: kept, total: cacheState.total - freed)
-        return DiskCaches(caches: kept, total: cacheState.total, freed: freed)
+        return DiskCaches(caches: kept, total: cacheState.total, freed: freed, kept: keptOnClear)
     }
 
     // The Trust Ledger (ChangesTests): the Changes view's calls.

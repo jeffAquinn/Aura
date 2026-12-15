@@ -39,7 +39,7 @@ import openai
 import uvicorn
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from aura import changes, disk_caches
 from aura.display_names import names
@@ -1015,7 +1015,11 @@ class CorrectionUpdateIn(BaseModel):
 
 
 class DiskCachesIn(BaseModel):
+    # Ids only: the app never names a path (disk-cleanup.md); the server lists again what may go.
+    model_config = ConfigDict(extra="forbid")
+
     ids: list[str] = Field(min_length=1, max_length=10)
+    listing: str | None = Field(None, max_length=64)  # the /private/tmp listing the user confirmed
 
 
 class FlagIn(BaseModel):
@@ -2449,7 +2453,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     def disk_cache_view() -> dict:
         caches = disk_caches.measure(aura.settings)
-        return {"caches": caches, "total": sum(c["bytes"] for c in caches)}
+        return {"caches": caches, "total": sum(c["bytes"] for c in caches), "listing": disk_caches.listing_token()}
 
     @app.get("/v1/disk-caches")
     def disk_caches_list() -> dict:
@@ -2457,16 +2461,23 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     @app.post("/v1/disk-caches/clear")
     def disk_caches_clear(body: DiskCachesIn) -> Any:
+        report: dict[str, Any] = {}
+
+        def record(freed: dict[str, int]) -> None:
+            for cache, size in freed.items():
+                counts = ({"removed": report["removed"][cache], "kept": report["kept"][cache]}
+                          if cache in report.get("removed", {}) else {})
+                aura.toolbox.audit.record("disk_cache_cleared", cache=cache, bytes=size, **counts)
+
         try:
-            freed = disk_caches.clear(aura.settings, body.ids)
+            freed = disk_caches.clear(aura.settings, body.ids, report=report, listing=body.listing)
         except disk_caches.DiskCacheError as error:  # Docker's prune failed: said, never shown as cleared
-            for cache, size in error.freed.items():
-                aura.toolbox.audit.record("disk_cache_cleared", cache=cache, bytes=size)
+            record(error.freed)
             aura.toolbox.audit.record("disk_cache_clear_failed", cache=disk_caches.DOCKER_ID, error=str(error)[:300])
             return JSONResponse({"error": str(error)}, status_code=409)
-        for cache, size in freed.items():
-            aura.toolbox.audit.record("disk_cache_cleared", cache=cache, bytes=size)
-        return {**disk_cache_view(), "freed": sum(freed.values()), "cleared": freed}
+        record(freed)
+        kept = sum(report.get("kept", {}).values())
+        return {**disk_cache_view(), "freed": sum(freed.values()), "cleared": freed, "kept": kept}
 
     @app.post("/v1/models/pull")
     def pull_local_model(body: LocalModelPullIn) -> Response:

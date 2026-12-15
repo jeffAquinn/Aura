@@ -16,6 +16,14 @@ image builds. It is shared by every project that builds with Docker on this Mac,
 and cleared only when the user asks, never by Aura on its own (`cleanup_aura_docker` never prunes).
 Clearing runs `docker builder prune -f`, which removes only build cache no image uses; images, Aura's
 included, stay, and the next build of one may take longer.
+
+Three more entries since 2026-12-15 (disk-cleanup.md): old test runs and Aura scratch in /private/tmp,
+old Claude Code temp folders (both by `temp_cleanup`'s rules: unused, and untouched for a day), and Xcode
+Instruments' cache (only while Instruments isn't running). uv's cache isn't offered: `uv cache prune`
+waits while any uv process holds the cache, and Aura's own server runs under `uv run` (code review,
+2026-12-15). The app never sends a path: a clear names the listing the user confirmed, and removes
+only what was on it and may still go. The /private/tmp listing is reused for a minute, since the menu
+measures on every hover.
 """
 
 from __future__ import annotations
@@ -29,6 +37,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from aura import temp_cleanup
+
 DOCKER_ID = "docker"
 DOCKER_SEEN_FOR = 30.0  # seconds a measurement is reused: the menu asks on every hover
 DOCKER_WAIT = 2.0  # seconds the menu waits for Docker before showing the last answer
@@ -36,6 +46,13 @@ DOCKER_TIMEOUT = 60  # seconds `docker system df` may take (it runs in the backg
 _docker_seen: dict[str, Any] = {}  # "at": monotonic time, "cache": the entry or None
 _docker_lock = threading.Lock()
 _UNITS = {"": 1, "k": 10**3, "m": 10**6, "g": 10**9, "t": 10**12, "p": 10**15}
+TMP_DIR = temp_cleanup.TMP
+TMP_ID, CLAUDE_ID, INSTRUMENTS_ID = "tmp", "claude-temp", "instruments"
+SHOWN_ITEMS = 20  # the largest items each entry lists for the confirmation dialog
+TMP_SEEN_FOR = 60.0  # seconds a /private/tmp listing is reused (the menu measures on every hover)
+_tmp_seen: dict[str, Any] = {}  # "at", "items", "token"; and the listings the user may confirm, by token
+_listings: dict[str, dict[str, set[Path]]] = {}
+_tmp_lock = threading.Lock()
 
 
 def _docker() -> str | None:
@@ -161,6 +178,97 @@ def _size(path: Path) -> int:
         return 0  # removed meanwhile
 
 
+def _shown(path: Path) -> str:
+    return str(path)
+
+
+def _items(items: list[temp_cleanup.Item]) -> list[dict[str, Any]]:
+    return [{"path": _shown(i.path), "bytes": i.bytes} for i in items[:SHOWN_ITEMS]]
+
+
+def _tmp_entries(found: list[temp_cleanup.Item]) -> list[dict[str, Any]]:
+    """The two /private/tmp entries, each only when it has something to clear."""
+    scratch = [i for i in found if i.kind in ("tests", "scratch")]
+    claude = [i for i in found if i.kind == "claude"]
+    entries = [
+        {"id": TMP_ID, "label": "Old test runs and Aura scratch",
+         "detail": "Folders and logs in /private/tmp that nothing is using and that haven't changed in a day "
+                   "(a stopped test run's folder: half an hour). Anything newer or in use stays.",
+         "limit": None, "bytes": sum(i.bytes for i in scratch), "files": len(scratch), "items": _items(scratch)},
+        {"id": CLAUDE_ID, "label": "Old Claude Code temp",
+         "detail": "Finished Claude Code sessions' folders in /private/tmp, untouched for a day. "
+                   "A session still running stays.",
+         "limit": None, "bytes": sum(i.bytes for i in claude), "files": len(claude), "items": _items(claude)},
+    ]
+    return [e for e in entries if e["files"]]
+
+
+def _on_disk(path: Path) -> int:
+    """Space a file takes on disk. Instruments' traces are sparse: their length is about twice that."""
+    try:
+        return 0 if path.is_symlink() else path.lstat().st_blocks * 512
+    except OSError:
+        return 0
+
+
+def _instruments_dir() -> Path | None:
+    """Xcode Instruments' cache in this user's cache folder, if it exists."""
+    try:
+        base = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_CACHE_DIR"], capture_output=True, text=True,
+                              timeout=5, check=False).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    path = Path(base) / "com.apple.dt.Instruments" if base else None
+    return path if path is not None and path.is_dir() and not path.is_symlink() else None
+
+
+def _instruments_running() -> bool:
+    try:
+        return subprocess.run(["/usr/bin/pgrep", "-x", "Instruments"], capture_output=True, timeout=5,
+                              check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return True  # unknown: treated as running, so nothing is removed
+
+
+def _instruments_entry() -> dict[str, Any] | None:
+    root = _instruments_dir()
+    if root is None:
+        return None
+    running = _instruments_running()
+    files = [] if running else list(_files(root))
+    children = [] if running else sorted(root.iterdir())
+    shown = sorted(({"path": _shown(c), "bytes": temp_cleanup._bytes(c)} for c in children),
+                   key=lambda i: -i["bytes"])[:SHOWN_ITEMS]
+    return {"id": INSTRUMENTS_ID, "label": "Xcode Instruments cache",
+            "detail": ("Instruments is running, so its cache stays." if running else
+                       "Files Xcode's Instruments cached; it makes them again when needed. Its folders stay."),
+            "limit": None, "bytes": sum(_on_disk(f) for f in files), "files": len(files), "items": shown}
+
+
+def _tmp_listing(refresh: bool = False) -> tuple[list[temp_cleanup.Item], str]:
+    """The /private/tmp items that may go now, and the token naming this listing. Reused for
+    TMP_SEEN_FOR seconds; one reading at a time."""
+    import uuid
+
+    with _tmp_lock:
+        fresh = "at" in _tmp_seen and time.monotonic() - _tmp_seen["at"] < TMP_SEEN_FOR
+        if refresh or not fresh:
+            items = temp_cleanup.candidates(TMP_DIR)
+            token = uuid.uuid4().hex
+            _listings[token] = {TMP_ID: {i.path for i in items if i.kind in ("tests", "scratch")},
+                                CLAUDE_ID: {i.path for i in items if i.kind == "claude"}}
+            while len(_listings) > 8:  # only the last few listings can be confirmed
+                _listings.pop(next(iter(_listings)))
+            _tmp_seen.update(at=time.monotonic(), items=items, token=token)
+        return _tmp_seen["items"], _tmp_seen["token"]
+
+
+def listing_token() -> str | None:
+    """The token of the latest /private/tmp listing, for the app to send back with a clear."""
+    with _tmp_lock:
+        return _tmp_seen.get("token")
+
+
 def measure(settings: Any) -> list[dict[str, Any]]:
     """Each cache that exists, with its size in bytes and its number of files."""
     out = []
@@ -172,13 +280,62 @@ def measure(settings: Any) -> list[dict[str, Any]]:
         out.append({**cache, "bytes": sum(_size(f) for f in files), "files": len(files)})
     if (docker := _docker_cache()) is not None:
         out.append(dict(docker))
+    out += _tmp_entries(_tmp_listing()[0])
+    if (instruments := _instruments_entry()) is not None:
+        out.append(instruments)
     return out
 
 
-def clear(settings: Any, ids: list[str]) -> dict[str, int]:
+def _clear_tmp(ids: list[str], listing: str | None, freed: dict[str, int], report: dict[str, Any]) -> None:
+    """Remove what the confirmed listing named and may still go: `remove` reads what is in use
+    afresh and checks each item again, keeping what changed or became busy. Nothing that wasn't on
+    the listing is removed (code review, 2026-12-15); an unknown listing removes nothing."""
+    kinds = {TMP_ID: ("tests", "scratch"), CLAUDE_ID: ("claude",)}
+    chosen = [cid for cid in (TMP_ID, CLAUDE_ID) if cid in ids]
+    if not chosen:
+        return
+    with _tmp_lock:
+        shown = _listings.get(listing or "", {})
+    for cid in chosen:
+        allowed = shown.get(cid, set())
+        mine = [temp_cleanup.Item(path, temp_cleanup._bytes(path), kind)
+                for path, kind in temp_cleanup._places(TMP_DIR, os.getuid())
+                if path in allowed and kind in kinds[cid]]
+        removed, kept = temp_cleanup.remove(mine, TMP_DIR) if mine else ([], [])
+        freed[cid] = sum(i.bytes for i in removed)
+        report.setdefault("removed", {})[cid] = len(removed)
+        report.setdefault("kept", {})[cid] = len(kept)
+
+
+def _clear_instruments(freed: dict[str, int]) -> None:
+    root = _instruments_dir()
+    if root is None or _instruments_running():
+        freed[INSTRUMENTS_ID] = 0
+        return
+    total = 0
+    for path in _files(root):
+        size = _on_disk(path)
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        total += size
+    freed[INSTRUMENTS_ID] = total
+
+
+def clear(settings: Any, ids: list[str], report: dict[str, Any] | None = None,
+          listing: str | None = None) -> dict[str, int]:
     """Remove the files of the chosen caches, keeping their folders. Returns the bytes freed by each;
-    an unknown id is ignored."""
+    an unknown id is ignored. `listing` names the /private/tmp listing the user confirmed; `report`
+    gets how many of its items each entry removed and kept. Docker's prune, the one clear that can
+    fail, runs last, so its failure never skips the others."""
     freed: dict[str, int] = {}
+    report = {} if report is None else report
+    _clear_tmp(ids, listing, freed, report)
+    if TMP_ID in ids or CLAUDE_ID in ids:
+        _tmp_listing(refresh=True)  # the next menu shows what is left
+    if INSTRUMENTS_ID in ids:
+        _clear_instruments(freed)
     for cache in _known(settings):
         root = cache["path"]
         if cache["id"] not in ids or not root.is_dir() or root.is_symlink():

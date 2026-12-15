@@ -1155,17 +1155,48 @@ public final class ChatStore {
         if let found = try? await transport?.diskCaches() { diskCaches = found }
     }
 
+    /// The clear waiting for the user's answer (disk-cleanup.md): picking an entry only asks.
+    public private(set) var pendingClear: DiskCleanupConfirmation?
+
+    /// Ask before clearing the chosen entries that have something to clear; nothing runs yet.
+    public func askToClear(_ ids: [String]) {
+        let chosen = diskCaches.caches.filter { ids.contains($0.id) && $0.canClear }
+        pendingClear = chosen.isEmpty ? nil : DiskCleanupConfirmation(caches: chosen, listing: diskCaches.listing)
+    }
+
+    /// Cancel, the dialog's default: nothing is cleared.
+    public func cancelClear() {
+        pendingClear = nil
+    }
+
+    /// The user confirmed: clear what the dialog listed (the server lists again and keeps anything
+    /// that became busy or changed since).
+    public func confirmClear() async {
+        guard let asked = takeConfirmedClear() else { return }
+        await clearDiskCaches(asked.ids, listing: asked.listing)
+    }
+
+    /// The confirmed question, taken at once (in the button's action, before the dialog goes), so it
+    /// never shows again while the clear starts.
+    public func takeConfirmedClear() -> DiskCleanupConfirmation? {
+        defer { pendingClear = nil }
+        return pendingClear
+    }
+
     /// Clear the chosen caches and say in the chat how much was freed. Models are never removed.
-    public func clearDiskCaches(_ ids: [String]) async {
+    public func clearDiskCaches(_ ids: [String], listing: String? = nil) async {
         guard let transport, !isClearingCaches, !ids.isEmpty else { return }
         isClearingCaches = true
         defer { isClearingCaches = false }
         let names = diskCaches.caches.filter { ids.contains($0.id) }.map(\.label)
         do {
-            let after = try await transport.clearDiskCaches(ids)
+            let after = try await transport.clearDiskCaches(ids, listing: listing)
             diskCaches = after
             let what = names.isEmpty ? "the disk cache" : names.joined(separator: " and ")
-            items.append(Item(role: .status, text: "Cleared \(what): freed \(DiskCaches.size(after.freed ?? 0)). Your models stay."))
+            let kept = after.kept ?? 0
+            let keptText = kept == 0 ? "" : " \(kept) item\(kept == 1 ? " was" : "s were") kept: "
+                + "they were in use or changed since the list was made."
+            items.append(Item(role: .status, text: "Cleared \(what): freed \(DiskCaches.size(after.freed ?? 0)).\(keptText) Your models stay."))
         } catch let AuraClientError.http(_, message) {
             items.append(Item(role: .error, text: message))
         } catch {
