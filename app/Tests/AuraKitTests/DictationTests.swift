@@ -168,6 +168,36 @@ struct DictationTests {
         #expect(try await silence.push(samples: [0.1], finalize: true) == nil)
     }
 
+    // Aura's round-2 HOLD, 2026-12-15: the filter took any uppercase bracketed text, so "[API]" or
+    // "[TODO]" vanished from what the user said. Only recognised non-speech markers go, in either case,
+    // for chat dictation and the HOL Terminal alike.
+    @Test(arguments: ["Check the [API] docs", "[TODO] call Sam", "Ship [V2] today", "Add [WIP] to the title",
+                      "Keep [these] words", "Read [README] first"])
+    func bracketedWordsThatAreNotMarkersStay(_ said: String) async throws {
+        #expect(Dictation.spoken(said) == said)
+        let speech = WhisperStreamingEngine(configuration: .medium(modelURL: URL(fileURLWithPath: #filePath)),
+                                            binding: DictationRecognizer("[BLANK_AUDIO] \(said) [silence]", pause: 0))
+        #expect(try await speech.push(samples: [0.1], finalize: true)?.text == said)
+        let (input, capture) = fixture("[MUSIC] \(said)")
+        var draft = ""
+        input.startDictation { draft = Dictation.appending($0, to: draft) }
+        try await wait { capture.frame != nil }
+        capture.frame?(DictationCapture.sample())
+        input.stop()
+        try await wait { !input.isActive }
+        #expect(draft == said)
+    }
+
+    @Test(arguments: ["[BLANK_AUDIO]", "[ Silence ]", "[MUSIC]", "[Music]", "(music)", "[NOISE]", "[INAUDIBLE]",
+                      "[LAUGHTER]", "(laughs)", "[APPLAUSE]", "[no speech]", "[SOUND]", "[typing]",
+                      "[BACKGROUND NOISE]", "[SPEAKING FOREIGN LANGUAGE]", "(coughs)", "[sighs]", "[breathing]",
+                      // code review, 2026-12-15: modifiers and plurals Whisper writes around the same words
+                      "[MUSIC PLAYING]", "[PAUSE]", "[ Pause ]", "[CLICKING]", "[BELL RINGING]", "(upbeat music)",
+                      "(clapping)", "(speaking in foreign language)", "[noises]", "(sounds)", "[Laughing]"])
+    func recognisedMarkersStillGo(_ marker: String) {
+        #expect(Dictation.spoken("Hello \(marker) there") == "Hello there")
+    }
+
     @Test func aMarkerInsideSpeechIsDropped() async throws {
         let (input, capture) = fixture("[BLANK_AUDIO] Ask Aura about Friday. [silence]")
         var draft = "Agenda"

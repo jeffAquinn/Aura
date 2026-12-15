@@ -11,8 +11,20 @@ public enum Dictation {
 
     /// Whisper writes markers like "[BLANK_AUDIO]" or "[silence]" for audio without words. They are not
     /// dictation: they leave the text, and a take holding nothing else is no speech (trial of 2026-12-14).
+    /// A bracket goes when it holds one of these non-speech words, in any case, with or without other
+    /// words around it ("[MUSIC PLAYING]", "(speaking in foreign language)"). Other bracketed words the
+    /// user says ("[API]", "[TODO]") stay (Aura's round-2 review, 2026-12-15).
+    static let nonSpeechWords = [
+        "blank[ _]audio", "silen(?:ce|t)", "music(?:al)?", "inaudible", "unintelligible", "indistinct",
+        "noises?", "sounds?", "no speech", "pause", "laugh(?:s|ing|ter)?", "chuckl(?:es?|ing)", "applause",
+        "clapping", "typing", "cough(?:s|ing)?", "sigh(?:s|ing)?", "breath(?:s|ing)?", "clicking",
+        "ringing", "beeping", "buzzing", "static", "crosstalk", "whispering", "humming", "footsteps",
+        "foreign language",
+    ]
+
     public static func spoken(_ text: String) -> String {
-        let markers = #"\[[A-Z_ ]+\]|[\[(](?i:silence|music|inaudible|noise|blank[ _]audio|no speech|laughs?|laughter|applause)[\])]"#
+        let word = "(?:" + nonSpeechWords.joined(separator: "|") + ")"
+        let markers = #"(?i)[\[(][^\[\]()\n]*?\b"# + word + #"\b[^\[\]()\n]*[\])]"#
         return text.replacingOccurrences(of: markers, with: " ", options: .regularExpression)
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
