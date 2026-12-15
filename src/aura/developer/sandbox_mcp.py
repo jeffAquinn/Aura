@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 
 MAILBOX = Path(os.environ.get("AURA_SANDBOX_MAILBOX", "/aura-sandbox"))
-WAIT = float(os.environ.get("AURA_SANDBOX_WAIT") or 974)  # seconds: the server's whole call budget, and more
+WAIT = float(os.environ.get("AURA_SANDBOX_WAIT") or 1336)  # seconds: the server's whole call budget, and more
 TOOLS = [
     {"name": "run_in_sandbox",
      "description": ("Run one shell command in a fresh, offline microVM on the user's Mac, as an ordinary user: "

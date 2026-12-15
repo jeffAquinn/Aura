@@ -213,8 +213,8 @@ def test_s3b_the_client_waits_longer_than_the_mailbox_whichever_wrapper_is_outsi
 
     engine = WithWebTools(WithSandboxTool(ClaudeCode())) if outside else WithSandboxTool(WithWebTools(ClaudeCode()))
     values = engine.env_values(Secrets())
-    assert values["MCP_TOOL_TIMEOUT"] == str(int(st.CLIENT_TIMEOUT * 1000)) == "1034000"
-    assert values["AURA_SANDBOX_WAIT"] == str(int(st.MAILBOX_WAIT)) == "974"
+    assert values["MCP_TOOL_TIMEOUT"] == str(int(st.CLIENT_TIMEOUT * 1000)) == "1396000"
+    assert values["AURA_SANDBOX_WAIT"] == str(int(st.MAILBOX_WAIT)) == "1336"
     assert {"MCP_TOOL_TIMEOUT", "AURA_SANDBOX_WAIT"} <= set(engine.env_names())
 
 
@@ -263,6 +263,38 @@ def test_s3b_the_budget_covers_s2s_longest_removal_path_step_for_step(tmp_path):
     world.hooks.update(rm=rm, ls=ls)
     result = calls.call(S1, tmp_path / "work", "make test")
     assert result.outcome.ran and result.cleanup.startswith("kept: the removal couldn't be confirmed; stopped")
+    parts = [p for p in st.LONGEST_PATH if not p[0].startswith(("scratch cleanup", "the pull window"))]
+    lock = _part("the namespace lock")[0]
+    assert sum(t for _, t in seen) + sum(clock.slept) + lock == sum(s for _, s, _ in parts)
+    assert len(seen) == sum(n for _, _, n in parts)
+
+
+def test_s5_the_budget_covers_a_pull_calls_longest_removal_path_step_for_step(tmp_path):
+    """S5: the pull window's steps, counted like the rest (Aura's finding 1 on S3)."""
+    from test_microvm_call import S1
+
+    from aura.developer import microvm
+
+    calls, world, clock, seen = _budget_world(tmp_path)
+    removed: dict = {}
+
+    def rm(args, stdin, stop):
+        removed.update(world.rows)
+        world.rows.clear()
+        return mc.Ran(0, "", "")
+
+    listings = {"n": 0}
+
+    def ls(args, stdin, stop):
+        if removed:
+            listings["n"] += 1
+            if listings["n"] == 2:
+                world.rows.update(removed)
+
+    world.hooks.update(rm=rm, ls=ls)
+    pull = mc.Pull(microvm.image_reference("postgres:16"), "sha256:" + "c" * 64)
+    result = calls.call(S1, tmp_path / "work", "make test", pull=pull)
+    assert result.outcome.ran and result.cleanup.startswith("kept: the removal couldn't be confirmed; stopped")
     parts = [p for p in st.LONGEST_PATH if not p[0].startswith("scratch cleanup")]
     lock = _part("the namespace lock")[0]
     assert sum(t for _, t in seen) + sum(clock.slept) + lock == sum(s for _, s, _ in parts)
@@ -281,10 +313,23 @@ def test_s3b_the_budget_covers_s2s_longest_scratch_cleanup_step_for_step(tmp_pat
     assert (sum(scratch), len(scratch)) == _part("scratch cleanup")
 
 
+def test_s5_the_tool_scripts_fallback_wait_is_the_mailbox_budget():
+    """The script waits AURA_SANDBOX_WAIT, or its own fallback when the variable is missing: the budget
+    grew with the pull window (S5), and the fallback must grow with it."""
+    import re
+    from pathlib import Path
+
+    from aura.developer import sandbox_mcp
+
+    source = Path(sandbox_mcp.__file__).read_text()
+    fallback = re.search(r'AURA_SANDBOX_WAIT"\) or (\d+)\)', source)
+    assert fallback and int(fallback[1]) == int(st.MAILBOX_WAIT)
+
+
 def test_s3b_the_budget_is_the_sum_of_its_parts_with_a_drain_for_each_process():
     seconds = sum(s for _, s, _ in st.LONGEST_PATH)
     processes = sum(n for _, _, n in st.LONGEST_PATH)
-    assert (seconds, processes) == (882, 31) and st.CALL_BUDGET == seconds + mc.DRAIN * processes == 944
+    assert (seconds, processes) == (1222, 42) and st.CALL_BUDGET == seconds + mc.DRAIN * processes == 1306
 
 
 def _script(tmp_path, monkeypatch, wait):
@@ -1519,9 +1564,9 @@ def test_s4a_codex_gets_the_server_with_the_budgets_timeout_and_wait_before_the_
     assert argv[:len(plain) - 1] == plain[:-1] and argv[-1] == "-"
     assert added == ["-c", 'mcp_servers.aura-sandbox.command="python3"',
                      "-c", 'mcp_servers.aura-sandbox.args=["/opt/aura-sandbox/sandbox_mcp.py"]',
-                     "-c", "mcp_servers.aura-sandbox.tool_timeout_sec=1034",
-                     "-c", 'mcp_servers.aura-sandbox.env={AURA_SANDBOX_WAIT="974"}']
-    assert (int(st.CLIENT_TIMEOUT), int(st.MAILBOX_WAIT)) == (1034, 974)
+                     "-c", "mcp_servers.aura-sandbox.tool_timeout_sec=1396",
+                     "-c", 'mcp_servers.aura-sandbox.env={AURA_SANDBOX_WAIT="1336"}']
+    assert (int(st.CLIENT_TIMEOUT), int(st.MAILBOX_WAIT)) == (1396, 1336)
 
 
 def test_s4a_neo_on_codex_gets_the_tool_in_a_build_turn_only(settings):

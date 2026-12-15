@@ -324,3 +324,196 @@ def test_only_a_default_deny_preset_counts_as_offline():
     assert not microvm.denies_by_default(deny.replace("deny when no rule decides", "allow when no rule decides"))
     assert not microvm.denies_by_default("error: global network policy has not been initialized")
     assert not microvm.denies_by_default("")
+
+
+# ── S5: the pull window (docker-sandboxes-s5.md, ticket T1) ──────────────────────────────────────
+
+DIGEST = "sha256:" + "ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
+IDS = {"registry-1.docker.io": "02c0ca9f-c135-44ad-8e33-5221c5447849",
+       "auth.docker.io": "888444d2-7e07-49d3-9513-cc361dc3b160",
+       "production.cloudfront.docker.com": "0334216b-8259-4e59-93b8-d437d74046ae"}
+
+
+def _window_rule(host, name=NAME, **changes):
+    """One of the three rules `sbx policy allow network --sandbox NAME …` added, as measured (M1)."""
+    rule = {"id": IDS[host], "name": IDS[host], "policy_id": "9aaa6ba6-4307-4255-a4dc-3c30ecd2cc53",
+            "scope": f"sandbox:{name}", "applies_to": f"sandbox:{name}", "resource_type": "network",
+            "decision": "allow", "resources": [host], "origin": "scoped", "layer": "local", "status": "active",
+            "editable": True, "sandbox_id": name, "provenance": {"created_via": "added"},
+            "actions": ["net:connect:tcp"]}
+    rule.update(changes)
+    return rule
+
+
+WINDOW = [_window_rule(host) for host in IDS]
+
+
+@pytest.mark.parametrize("text, repository, tag, digest", [
+    ("postgres:16", "library/postgres", "16", None),
+    ("docker.io/library/postgres:16", "library/postgres", "16", None),
+    ("bitnami/redis:7.2.4-debian-12-r0", "bitnami/redis", "7.2.4-debian-12-r0", None),
+    ("postgres@" + DIGEST, "library/postgres", None, DIGEST),
+    ("docker.io/my-org/sub.path/app_x:v1", "my-org/sub.path/app_x", "v1", None),
+])
+def test_an_image_reference_is_read_as_a_docker_hub_repository_with_a_tag_or_a_digest(text, repository, tag, digest):
+    ref = microvm.image_reference(text)
+    assert (ref.repository, ref.tag, ref.digest) == (repository, tag, digest)
+    assert microvm.image_reference(ref.shown).repository == repository  # what the card shows reads back the same
+
+
+@pytest.mark.parametrize("text", [
+    "postgres",                                   # no tag or digest: nothing is assumed
+    "ghcr.io/owner/app:1",                        # another registry's host
+    "registry-1.docker.io/library/postgres:16",   # even Docker's own, spelt as a host
+    "localhost:5000/app:1", "index.docker.io/library/postgres:16", "quay.io/x/y:1",
+    "Postgres:16",                                # upper case in the repository
+    "postgres:16@" + DIGEST,                      # both a tag and a digest
+    "postgres:-16", "postgres:" + "a" * 129,      # a tag Docker wouldn't take
+    "postgres@sha256:abc", "postgres@sha512:" + "a" * 128, "postgres@" + DIGEST.upper(),
+    "postgres:16\n", " postgres:16", "postgres:16 ", "post\u200bgres:16", "postgrés:16",  # hidden or non-ASCII
+    "library//postgres:16", "/postgres:16", "postgres/:16", "a..b:1", "-x:1",
+    "x/" * 130 + "y:1",                           # over 255 characters
+    "", ":16", "@" + DIGEST,
+])
+def test_any_other_image_reference_is_refused_before_a_card(text):
+    with pytest.raises(microvm.MicroVMError):
+        microvm.image_reference(text)
+
+
+def test_a_reference_is_pinned_to_a_digest_and_only_to_one():
+    ref = microvm.image_reference("postgres:16")
+    assert ref.shown == "docker.io/library/postgres:16"
+    assert ref.pinned(DIGEST) == f"docker.io/library/postgres@{DIGEST}"
+    pinned = microvm.image_reference("postgres@" + DIGEST)
+    assert pinned.pinned() == f"docker.io/library/postgres@{DIGEST}"
+    with pytest.raises(microvm.MicroVMError):
+        ref.pinned()  # a tag alone is never pulled
+    with pytest.raises(microvm.MicroVMError):
+        pinned.pinned("sha256:" + "0" * 64)  # a digest given with the request can't be swapped
+    with pytest.raises(microvm.MicroVMError):
+        ref.pinned("sha256:abc")
+
+
+def test_the_window_lines_name_only_this_sandbox_and_docker_hubs_three_hosts():
+    """M1 and M2: one allow names the three hosts; each rule is removed by its id, with --force,
+    since --no-input refuses the confirmation otherwise and the rule stays."""
+    assert microvm.PULL_HOSTS == ("registry-1.docker.io", "auth.docker.io", "production.cloudfront.docker.com")
+    assert microvm.pull_window_argv("/bin/sbx", NAME) == [
+        "/bin/sbx", "--no-input", "policy", "allow", "network", "--sandbox", NAME,
+        "registry-1.docker.io,auth.docker.io,production.cloudfront.docker.com"]
+    rule = IDS["auth.docker.io"]
+    assert microvm.close_window_argv("/bin/sbx", NAME, rule) == [
+        "/bin/sbx", "--no-input", "policy", "rm", "network", "--sandbox", NAME, "--id", rule, "--force"]
+    for bad in ("", "default-net-deny", "0334216b; rm -rf /", "--all", rule.upper()):
+        with pytest.raises(microvm.MicroVMError):
+            microvm.close_window_argv("/bin/sbx", NAME, bad)
+    for line in (microvm.pull_window_argv, microvm.policy_log_argv):
+        with pytest.raises(microvm.MicroVMError):
+            line("/bin/sbx", "claude-mine")
+
+
+def test_the_pull_runs_the_servers_own_line_on_the_elevated_profile():
+    ref = microvm.image_reference("postgres:16")
+    argv = microvm.pull_argv("/bin/sbx", NAME, ref, DIGEST)
+    assert argv == ["/bin/sbx", "--no-input", "exec", NAME, "--", "docker", "pull", f"docker.io/library/postgres@{DIGEST}"]
+    assert "-u" not in argv  # Docker inside: the kit's docker group stays
+    with pytest.raises(microvm.MicroVMError):
+        microvm.pull_argv("/bin/sbx", NAME, ref, None)
+
+
+def test_a_window_is_proved_only_when_it_is_the_offline_three_and_exactly_the_three_scoped_allows():
+    """Both reads during the window (M1: the namespace's listing shows the scoped rules too)."""
+    for rules in (RULES + WINDOW, list(reversed(RULES + WINDOW)), WINDOW[1:] + RULES + WINDOW[:1]):
+        assert microvm.require_pull_window(json.dumps({"rules": rules}), NAME) == IDS
+
+
+@pytest.mark.parametrize("rules", [
+    RULES,                                                                         # no window at all
+    RULES + WINDOW[:2],                                                            # a partial window
+    RULES + WINDOW + [WINDOW[0]],                                                  # a rule twice
+    RULES + WINDOW + [{**ALLOW, "resources": ["pypi.org"]}],                       # a fourth host
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com", resources=["pypi.org"])],
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com", resources=["*.docker.com"])],
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com", resources=["production.cloudfront.docker.com:443"])],
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com",
+                                       resources=["production.cloudfront.docker.com", "pypi.org"])],
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com", scope="global", applies_to="all")],
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com", name="aura-h-0000ffff")],  # another sandbox's
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com", sandbox_id="aura-h-0000ffff")],
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com", status="pending")],
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com", decision="deny")],
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com", resource_type="network:udp")],
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com", actions=["net:connect:tcp", "net:connect:udp"])],
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com", id="not-a-uuid")],
+    RULES + WINDOW[:2] + [_window_rule("production.cloudfront.docker.com", id=IDS["auth.docker.io"])],  # two rules, one id
+    RULES[:2] + WINDOW,                                                            # the default deny gone
+    RULES + [{**RULES[2], "status": "disabled"}] + WINDOW,
+    RULES + [{**ALLOW, "scope": "global", "applies_to": "all", "resources": ["**"]}] + WINDOW,
+    RULES + WINDOW + ["odd"],
+])
+def test_anything_else_is_not_a_window(rules):
+    with pytest.raises(microvm.MicroVMError):
+        microvm.require_pull_window(json.dumps({"rules": rules}), NAME)
+
+
+@pytest.mark.parametrize("answer", ["", "[]", "{}", "null", '{"rules": []}', "error: daemon not running"])
+def test_a_window_read_that_cannot_be_read_is_not_a_window(answer):
+    with pytest.raises(microvm.MicroVMError):
+        microvm.require_pull_window(answer, NAME)
+
+
+LOG = {  # `sbx policy log NAME --json --limit 0`, as measured (M4), cut to the fields read
+    "allowed": [
+        {"sandbox_id": NAME, "host": "production.cloudfront.docker.com:443", "proxy_type": "forward-bypass", "count": 2},
+        {"sandbox_id": NAME, "host": "registry-1.docker.io:443", "proxy_type": "forward", "count": 2},
+        {"sandbox_id": NAME, "host": "auth.docker.io:443", "proxy_type": "forward", "count": 1},
+    ],
+    "blocked": [
+        {"sandbox_id": NAME, "host": "registry-1.docker.io:443", "proxy_type": "forward", "count": 2,
+         "rule": "no applicable policies", "reason": "No matching allow rule (default deny)"},
+    ],
+}
+
+
+def test_the_policy_log_is_read_as_counts_per_host():
+    assert microvm.policy_log_argv("/bin/sbx", NAME) == ["/bin/sbx", "--no-input", "policy", "log", NAME, "--json",
+                                                         "--limit", "0"]
+    counts = microvm.policy_log_counts(json.dumps(LOG), NAME)
+    assert counts == {("allowed", "production.cloudfront.docker.com:443"): 2, ("allowed", "registry-1.docker.io:443"): 2,
+                      ("allowed", "auth.docker.io:443"): 1, ("blocked", "registry-1.docker.io:443"): 2}
+    twice = {"allowed": LOG["allowed"] + [{**LOG["allowed"][0], "proxy_type": "forward"}], "blocked": []}
+    assert microvm.policy_log_counts(json.dumps(twice), NAME)[("allowed", "production.cloudfront.docker.com:443")] == 4
+    for empty in ('{"allowed": [], "blocked": []}', '{"allowed": null, "blocked": null}', "{}"):
+        assert microvm.policy_log_counts(empty, NAME) == {}
+
+
+@pytest.mark.parametrize("answer", [
+    "", "[]", "null", "error: daemon not running", '{"allowed": "x"}', '{"allowed": [7]}',
+    json.dumps({"allowed": [{**LOG["allowed"][0], "count": -1}]}),
+    json.dumps({"allowed": [{**LOG["allowed"][0], "count": "2"}]}),
+    json.dumps({"allowed": [{**LOG["allowed"][0], "count": True}]}),
+    json.dumps({"allowed": [{k: v for k, v in LOG["allowed"][0].items() if k != "host"}]}),
+    json.dumps({"blocked": [{**LOG["blocked"][0], "sandbox_id": "aura-h-0000ffff"}]}),  # another sandbox's entry
+])
+def test_a_policy_log_that_cannot_be_read_is_refused(answer):
+    with pytest.raises(microvm.MicroVMError):
+        microvm.policy_log_counts(answer, NAME)
+
+
+def test_the_windows_record_is_the_policy_logs_difference_from_its_baseline():
+    """Aura's condition 2: the log is kept per sandbox name and outlives the sandbox (M4), so one
+    window is what the counts gained since the baseline; with no baseline the record says cumulative."""
+    before = microvm.policy_log_counts(json.dumps(LOG), NAME)
+    after = dict(before)
+    after[("allowed", "registry-1.docker.io:443")] += 2
+    after[("allowed", "production.cloudfront.docker.com:443")] += 6
+    after[("blocked", "pypi.org:443")] = 1
+    record = microvm.policy_log_difference(before, after)
+    assert record == {"cumulative": False,
+                      "allowed": {"production.cloudfront.docker.com:443": 6, "registry-1.docker.io:443": 2},
+                      "blocked": {"pypi.org:443": 1}}
+    assert microvm.policy_log_difference(before, before) == {"cumulative": False, "allowed": {}, "blocked": {}}
+    whole = microvm.policy_log_difference(None, after)
+    assert whole["cumulative"] is True and whole["blocked"] == {"pypi.org:443": 1, "registry-1.docker.io:443": 2}
+    shrunk = {key: 0 for key in before}  # a log that went backwards isn't a difference: it is said whole
+    assert microvm.policy_log_difference(before, shrunk)["cumulative"] is True

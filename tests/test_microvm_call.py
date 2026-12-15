@@ -22,6 +22,13 @@ SBX, HDI = "/fake/sbx", "/fake/hdiutil"
 S1, S2 = "h-0000000a", "h-0000000b"
 OFFLINE = {"rules": [{"resource_type": kind, "decision": decision, "resources": list(res), "status": "active",
                       "scope": "global"} for kind, decision, res in sorted(microvm.OFFLINE_RULES)]}
+def window_rule(name, host, rule_id):
+    """One rule of a pull window, as `sbx policy ls --json` printed it (S5, M1)."""
+    return {"id": rule_id, "name": rule_id, "scope": f"sandbox:{name}", "applies_to": f"sandbox:{name}",
+            "resource_type": "network", "decision": "allow", "resources": [host], "origin": "scoped",
+            "status": "active", "sandbox_id": name, "actions": ["net:connect:tcp"]}
+
+
 NO_SECRETS = {"secrets": [], "custom_secrets": [], "shadowed_services": [], "env_only_count": 0}
 
 
@@ -52,6 +59,13 @@ class Audit:
     def events(self):
         return [event for event, _ in self.rows]
 
+    def all(self):
+        return list(self.rows)
+
+    def fields(self, event):
+        """The fields of the last record of `event`."""
+        return [fields for name, fields in self.rows if name == event][-1]
+
 
 class World:
     """sbx and hdiutil as one fake machine. `hooks[verb]` may change a reply; `log` keeps every argv."""
@@ -65,6 +79,13 @@ class World:
         self.hooks: dict[str, object] = {}
         self.listing_broken = 0  # this many next listings are unreadable
         self.ids = 0
+        # S5 (M1 to M5): rules scoped to a sandbox show in its read and in the namespace's; they go with the
+        # sandbox; the policy log is kept per name and outlives it; each new sandbox starts with no image.
+        self.window: dict[str, dict[str, str]] = {}  # name -> {host: rule id}
+        self.logs: dict[str, dict[tuple[str, str], int]] = {}  # name -> {(allowed|blocked, host): count}
+        self.images: dict[str, set[str]] = {}  # name -> references pulled into the sandbox of that name
+        self.window_survives_rm = False
+        self.rule_ids = 0
 
     # ── replies ──
     def __call__(self, argv, *, env, timeout, stdin=None, stop=None):
@@ -95,7 +116,36 @@ class World:
         rules = json.loads(json.dumps(OFFLINE))
         if self.extra_rule:
             rules["rules"].append(self.extra_rule)
+        asked = args[2] if len(args) > 2 and not args[2].startswith("--") else None
+        for name, hosts in self.window.items():
+            if asked is None or asked == name:
+                rules["rules"].extend(window_rule(name, host, rule_id) for host, rule_id in hosts.items())
         return mc.Ran(0, json.dumps(rules), "")
+
+    def do_policy_allow(self, args, stdin, stop):
+        name, hosts = args[args.index("--sandbox") + 1], args[-1].split(",")
+        for host in hosts:
+            self.rule_ids += 1
+            self.window.setdefault(name, {})[host] = f"{self.rule_ids:08x}-0000-4000-8000-000000000000"
+        return mc.Ran(0, "".join(f"Added rule {i} to policy local\n" for i in self.window[name].values()), "")
+
+    def do_policy_rm(self, args, stdin, stop):
+        if "--force" not in args:  # M2: --no-input refuses the confirmation and the rule stays
+            return mc.Ran(1, "", "error: prompts are disabled by --no-input; pass --force to skip the confirmation")
+        name, rule_id = args[args.index("--sandbox") + 1], args[args.index("--id") + 1]
+        hosts = self.window.get(name, {})
+        for host in [h for h, i in hosts.items() if i == rule_id]:
+            del hosts[host]
+        if not hosts:
+            self.window.pop(name, None)
+        return mc.Ran(0, f"Removed rule from policy local: id={rule_id}\n", "")
+
+    def do_policy_log(self, args, stdin, stop):
+        name = args[2]
+        log: dict[str, list] = {"allowed": [], "blocked": []}
+        for (kind, host), count in self.logs.get(name, {}).items():
+            log[kind].append({"sandbox_id": name, "host": host, "proxy_type": "forward", "count": count})
+        return mc.Ran(0, json.dumps(log), "")
 
     def do_ls(self, args, stdin, stop):
         if self.listing_broken:
@@ -111,6 +161,21 @@ class World:
         return mc.Ran(0, "", "")
 
     def do_exec(self, args, stdin, stop):
+        if args[-3:-1] == ["docker", "pull"]:  # the server's own pull, on the elevated profile
+            name = args[args.index("--") - 1]
+            if hook := self.hooks.get("pull"):
+                reply = hook(args, stdin, stop)
+                if reply is not None:
+                    return reply
+            open_hosts = self.window.get(name, {})
+            log = self.logs.setdefault(name, {})
+            for host in microvm.PULL_HOSTS:
+                kind = "allowed" if host in open_hosts else "blocked"
+                log[(kind, host + ":443")] = log.get((kind, host + ":443"), 0) + 1
+            if set(open_hosts) != set(microvm.PULL_HOSTS):
+                return mc.Ran(1, "", "Error response from daemon: 403 Forbidden")
+            self.images.setdefault(name, set()).add(args[-1])
+            return mc.Ran(0, f"Digest: {args[-1].split('@')[1]}\n", "")
         if "sudo" in args and "-i" not in args:
             return mc.Ran(0, "", "")  # setup
         mark = stdin.strip()
@@ -123,6 +188,9 @@ class World:
 
     def do_rm(self, args, stdin, stop):
         self.rows.pop(args[-1], None)
+        self.images.pop(args[-1], None)
+        if not self.window_survives_rm:
+            self.window.pop(args[-1], None)  # measured: the scoped rules go with the sandbox
         return mc.Ran(0, "", "")
 
     def do_stop(self, args, stdin, stop):
@@ -1135,3 +1203,216 @@ def test_a_sandbox_call_has_no_elevated_profile(env):
     calls.call(S1, work, "true")
     run = [argv for argv in world.log if argv[0] == SBX and "exec" in argv][-1]
     assert run[run.index("-u") + 1] == microvm.PLAIN_USER
+
+
+# ── S5: the pull window (docker-sandboxes-s5.md, ticket T3) ──────────────────────────────────────
+
+DIGEST = "sha256:" + "ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
+PINNED = f"docker.io/library/postgres@{DIGEST}"
+
+
+def _pull(text="postgres:16", digest=DIGEST):
+    return mc.Pull(microvm.image_reference(text), digest)
+
+
+def _offline(world):
+    return not world.window and microvm.require_offline(world.do_policy_ls(["policy", "ls"], None, None).stdout) is None
+
+
+def _sbx(world, *words):
+    return [argv for argv in world.log if argv[0] == SBX and all(w in argv for w in words)]
+
+
+def test_a_sandbox_pull_opens_proves_pulls_closes_and_proves_before_the_command_runs(env):
+    calls, world, audit, work = env
+    result = calls.call(S1, work, "pytest -q tests/integration", pull=_pull())
+    assert result.outcome.ran and result.cleanup == "removed" and _clean(calls, world) and _offline(world)
+    verbs = [v for v in world.verbs() if v.startswith(("policy", "exec"))]
+    pull_at = next(i for i, argv in enumerate(world.log) if argv[-3:-1] == ["docker", "pull"])
+    run_at = next(i for i, argv in enumerate(world.log) if "pytest -q tests/integration" in argv)
+    assert world.log[pull_at][-1] == PINNED and "-u" not in world.log[pull_at]
+    removals = _sbx(world, "policy", "rm")
+    assert len(removals) == 3 and all("--force" in argv for argv in removals)
+    assert all(world.log.index(argv) < run_at for argv in removals)  # closed before the command
+    assert "-u" not in world.log[run_at]  # the run has Docker inside: the pull was allowed
+    assert verbs.count("policy log") == 2  # the baseline, and the read after the window closed
+    events = audit.events()
+    assert ["microvm_window_opened", "microvm_pull", "microvm_window_closed", "microvm_network"] == [
+        e for e in events if e in ("microvm_window_opened", "microvm_pull", "microvm_window_closed", "microvm_network")]
+    opened = audit.fields("microvm_window_opened")
+    assert len(opened["rules"]) == 3  # all three rule ids recorded (condition 2)
+    assert audit.fields("microvm_window_closed")["proved"] is True
+    network = audit.fields("microvm_network")
+    assert network["cumulative"] is False and set(network["allowed"]) == {h + ":443" for h in microvm.PULL_HOSTS}
+
+
+def test_a_sandbox_call_without_a_pull_never_opens_a_window_and_runs_plain(env):
+    calls, world, _audit, work = env
+    calls.call(S1, work, "pytest -q")
+    assert not _sbx(world, "policy", "allow") and not _sbx(world, "policy", "log")
+    run = next(argv for argv in world.log if "pytest -q" in argv)
+    assert run[run.index("-u") + 1] == microvm.PLAIN_USER
+
+
+@pytest.mark.parametrize("trouble, said", [
+    (mc.Ran(1, "", "Error response from daemon: manifest unknown"), "failed"),
+    (mc.Ran(None, "", "", timed_out=True), "out of time"),
+    (mc.Ran(None, "", "", cancelled=True), "stopped"),
+])
+def test_a_sandbox_pull_that_fails_closes_the_window_and_runs_nothing(env, trouble, said):
+    calls, world, audit, work = env
+    world.hooks["pull"] = lambda args, stdin, stop: trouble
+    result = calls.call(S1, work, "pytest -q", pull=_pull())
+    assert result.outcome is None and said in result.message and "postgres" in result.message
+    assert not any("pytest -q" in argv for argv in world.log)
+    assert len(_sbx(world, "policy", "rm")) == 3 and _offline(world)
+    assert result.cleanup == "removed" and _clean(calls, world)
+    assert audit.fields("microvm_window_closed")["proved"] is True
+
+
+def test_a_sandbox_stop_pressed_during_the_pull_is_passed_to_it(env):
+    calls, world, _audit, work = env
+    stop = threading.Event()
+
+    def pull(args, stdin, given):
+        assert given is stop  # the pull watches the call's Stop
+        stop.set()
+        return mc.Ran(None, "", "", cancelled=True)
+
+    world.hooks["pull"] = pull
+    result = calls.call(S1, work, "pytest -q", stop=stop, pull=_pull())
+    assert result.outcome is None and _offline(world) and _clean(calls, world)
+
+
+@pytest.mark.parametrize("trouble", ["extra host", "timed out allow", "partial allow", "malformed read", "another sandbox"])
+def test_a_sandbox_window_that_isnt_proved_is_never_used_and_the_sandbox_goes(env, trouble):
+    """Aura's condition 1: without the three ids proved, no rule is removed by guess; the sandbox,
+    and with it every rule scoped to it, is removed, and the namespace is proved offline."""
+    calls, world, audit, work = env
+    name = microvm.name_for(S1)
+
+    def allow(args, stdin, stop):
+        if trouble == "extra host":
+            world.do_policy_allow(args[:-1] + [args[-1] + ",pypi.org"], stdin, stop)
+            return mc.Ran(0, "", "")
+        if trouble in ("timed out allow", "partial allow"):
+            world.do_policy_allow(args[:-1] + [",".join(microvm.PULL_HOSTS[:2])], stdin, stop)
+            return mc.Ran(None, "", "", timed_out=True) if trouble == "timed out allow" else mc.Ran(0, "", "")
+        if trouble == "another sandbox":
+            world.do_policy_allow(args[:-1] + [args[-1]], stdin, stop)
+            world.window["aura-h-0000ffff"] = {"pypi.org": "0000ffff-0000-4000-8000-000000000000"}
+            return mc.Ran(0, "", "")
+        return None
+
+    def ls(args, stdin, stop):
+        if trouble == "malformed read" and world.window.get(name):
+            return mc.Ran(0, "{not json", "")
+        return None
+
+    world.hooks.update({"policy allow": allow, "policy ls": ls})
+    result = calls.call(S1, work, "pytest -q", pull=_pull())
+    assert result.outcome is None
+    assert not any(argv[-3:-1] == ["docker", "pull"] for argv in world.log)
+    assert not _sbx(world, "policy", "rm")  # nothing removed by guess
+    assert not any("pytest -q" in argv for argv in world.log)
+    assert name not in world.rows and name not in world.window
+    assert audit.fields("microvm_window_closed")["proved"] is False
+    if trouble != "another sandbox":
+        assert result.cleanup == "removed" and _clean(calls, world) and _offline(world)
+    else:  # a rule not of this sandbox keeps the namespace closed until it is gone
+        assert result.cleanup.startswith("kept:") and _journal(calls)["state"] == "uncertain"
+
+
+def test_a_sandbox_window_rule_that_wont_go_stops_the_run_and_the_sandbox_takes_it(env):
+    calls, world, audit, work = env
+    first = {"n": 0}
+
+    def rm(args, stdin, stop):
+        first["n"] += 1
+        return mc.Ran(1, "", "error: rule busy") if first["n"] == 1 else None
+
+    world.hooks["policy rm"] = rm
+    result = calls.call(S1, work, "pytest -q", pull=_pull())
+    assert result.outcome is None and "closed" in result.message
+    assert not any("pytest -q" in argv for argv in world.log)
+    assert audit.fields("microvm_window_closed")["proved"] is False
+    assert result.cleanup == "removed" and _clean(calls, world) and _offline(world)
+
+
+def test_a_sandbox_window_rule_that_outlives_the_sandbox_keeps_every_session_out(env):
+    calls, world, _audit, work = env
+    world.window_survives_rm = True
+    world.hooks["policy rm"] = lambda args, stdin, stop: mc.Ran(1, "", "error")
+    result = calls.call(S1, work, "pytest -q", pull=_pull())
+    assert result.cleanup.startswith("kept:") and "outlive" in result.cleanup
+    assert _journal(calls)["state"] == "uncertain"
+    refused = calls.call(S2, work, "ls")
+    assert refused.outcome is None and "closed" in refused.message
+    world.window.clear()  # the user removes the rule; Check again proves it
+    assert calls.check_again(S1) == "removed" and _journal(calls) is None
+
+
+@pytest.mark.parametrize("survives", [False, True])
+def test_a_sandbox_pulling_journal_left_by_a_dead_server_is_recovered_and_the_namespace_proved(env, survives):
+    calls, world, _audit, work = env
+    def die(args, stdin, stop):  # a killed server runs no `finally`: the removal dies with it
+        raise SystemExit("the server died")
+
+    world.hooks.update({"pull": die, "policy rm": die})
+    with pytest.raises(SystemExit):
+        calls.call(S1, work, "pytest -q", pull=_pull())
+    journal = _journal(calls)
+    assert journal["state"] == "pulling" and journal["window"] is True and len(journal["rules"]) == 3
+    assert len(world.window[microvm.name_for(S1)]) == 3  # the window was left open
+    world.hooks.clear()
+    world.window_survives_rm = survives
+    report = calls.recover()[S1]
+    if survives:
+        assert report.startswith("kept:") and _journal(calls)["state"] == "uncertain"
+    else:
+        assert report == "removed" and _clean(calls, world) and _offline(world)
+
+
+def test_a_sandbox_windows_network_record_is_the_difference_from_its_baseline(env):
+    """Condition 2: the log outlives the sandbox and every call of a session reuses its name."""
+    calls, _world, audit, work = env
+    calls.call(S1, work, "pytest -q", pull=_pull())
+    calls.call(S1, work, "pytest -q", pull=_pull())
+    second = [f for e, f in audit.all() if e == "microvm_network"][-1]
+    assert second["cumulative"] is False
+    assert second["allowed"] == {h + ":443": 1 for h in microvm.PULL_HOSTS}  # this window's, not both calls'
+
+
+def test_a_sandbox_windows_network_record_without_a_baseline_says_cumulative(env):
+    calls, world, audit, work = env
+    reads = {"n": 0}
+
+    def log(args, stdin, stop):
+        reads["n"] += 1
+        return mc.Ran(1, "", "error: daemon busy") if reads["n"] == 1 else None
+
+    world.hooks["policy log"] = log
+    calls.call(S1, work, "pytest -q", pull=_pull())
+    assert audit.fields("microvm_network")["cumulative"] is True
+
+
+def test_a_sandbox_pulled_image_never_reaches_the_next_call(env):
+    """No cache (the user's decision): each call's sandbox is new, and a call without a pull runs plain."""
+    calls, world, _audit, work = env
+    calls.call(S1, work, "pytest -q", pull=_pull())
+    assert world.images == {}  # gone with its sandbox
+    world.log.clear()
+    calls.call(S1, work, "docker images")
+    run = next(argv for argv in world.log if "docker images" in argv)
+    assert "-u" in run and not world.images
+
+
+@pytest.mark.parametrize("pull", [
+    lambda: mc.Pull(microvm.image_reference("postgres:16"), None),                       # a tag and no digest
+    lambda: mc.Pull(microvm.image_reference("postgres@" + DIGEST), "sha256:" + "0" * 64),  # a digest swapped
+])
+def test_a_sandbox_pull_without_an_allowed_digest_makes_nothing(env, pull):
+    calls, world, _audit, work = env
+    result = calls.call(S1, work, "pytest -q", pull=pull())
+    assert result.outcome is None and result.cleanup == "nothing was made"
+    assert not world.log

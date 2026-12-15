@@ -59,8 +59,8 @@ KEYCHAIN_LINK = Path("Library/Preferences/com.apple.security.plist")
 PRESET_DONE = ".aura-preset-deny-all"  # in Aura's home, once `sbx policy init deny-all` succeeded
 HDIUTIL = "/usr/bin/hdiutil"
 SCRATCH_SIZE = "64m"  # a hard bound on the one writable mount (measured: a 200 MB write stopped at 64 MB)
-STATES = ("preparing", "attached", "creating", "created", "ready", "running", "removing", "uncertain")
-WITH_ID = ("created", "ready", "running", "removing")
+STATES = ("preparing", "attached", "creating", "created", "ready", "pulling", "running", "removing", "uncertain")
+WITH_ID = ("created", "ready", "pulling", "running", "removing")
 
 LOCK_WAIT = 60.0  # a second call waits this long for the namespace, then is refused
 GONE_GAP = 2.0  # "gone" is two readable listings this far apart, neither showing the name
@@ -72,6 +72,8 @@ READ_LIMIT = 10.0
 CREATE_LIMIT = 120.0
 SETUP_LIMIT = 60.0
 RESTART_LIMIT = 30.0
+WINDOW_LIMIT = 10.0  # S5: each allow, rule removal and policy-log read of the pull window
+PULL_LIMIT = 240.0  # S5: the server's own `docker pull`
 POLL = 0.05  # how often a running command's stop event is looked at
 DRAIN = 2.0  # how long output is still read once the command itself is gone
 _DISK = re.compile(r"/dev/disk\d+")
@@ -172,6 +174,18 @@ class CallResult:
     outcome: Outcome | None
     message: str
     cleanup: str
+
+
+@dataclass(frozen=True)
+class Pull:
+    """S5: one Docker Hub image for this call, and the digest the user allowed on the pull card
+    (None when the request named the digest itself). Only `pinned` is ever pulled."""
+    ref: microvm.ImageRef
+    digest: str | None
+
+    @property
+    def pinned(self) -> str:
+        return self.ref.pinned(self.digest)
 
 
 class _Stop(Exception):
@@ -436,10 +450,19 @@ class SandboxCalls:
 
     # ── one call ─────────────────────────────────────────────────────────────────────────────────
 
-    def call(self, session: str, workspace: Path, command: str, stop: threading.Event | None = None) -> CallResult:
+    def call(self, session: str, workspace: Path, command: str, stop: threading.Event | None = None,
+             pull: Pull | None = None) -> CallResult:
         """Create a sandbox, set it up, prove it, run one command in it as the plain user, and remove
-        it. Returns only when cleanup has ended. The Docker-group profile is S5's, not this ticket's."""
+        it. Returns only when cleanup has ended. With `pull` (S5), the server pulls that image by its
+        digest through a window it opens, proves, closes and proves again before the command runs, and
+        the command runs with Docker inside (the elevated profile, still without sudo)."""
         name = microvm.name_for(session)
+        if pull is not None:
+            try:
+                pull.pinned  # noqa: B018 — a tag with no allowed digest, or a digest swapped, makes nothing
+            except MicroVMError as error:
+                self._record("microvm_call_refused", session=session, reason=str(error)[:300])
+                return CallResult(None, str(error), "nothing was made")
         with self._held() as held:
             if not held:
                 self._record("microvm_call_refused", session=session, reason="namespace busy")
@@ -462,7 +485,7 @@ class SandboxCalls:
                                        "mount": str(self.scratch_root / session)}
             outcome, message = None, ""
             try:
-                outcome, message = self._steps(journal, workspace, command, stop)
+                outcome, message = self._steps(journal, workspace, command, stop, pull)
             except Exception as error:  # noqa: BLE001 — every way out of the steps ends in cleanup
                 message = f"The sandbox call stopped before the command ran: {error}"
                 self._record("microvm_call_failed", session=session, reason=str(error)[:300])
@@ -476,7 +499,7 @@ class SandboxCalls:
             return CallResult(outcome, message, report)
 
     def _steps(self, journal: dict[str, Any], workspace: Path, command: str,
-               stop: threading.Event | None) -> tuple[Outcome | None, str]:
+               stop: threading.Event | None, pull: Pull | None = None) -> tuple[Outcome | None, str]:
         name, image, mount = journal["name"], Path(journal["image"]), Path(journal["mount"])
 
         def halt() -> None:  # a Stop pressed before the run is seen between steps
@@ -536,12 +559,15 @@ class SandboxCalls:
         if not microvm.sudo_denied(probe):
             raise _Stop("the sandbox couldn't be shown to refuse sudo")
         self._write(journal, "ready")
+        # S5: the pull window, closed and proved closed before anything of the agent's runs.
+        if pull is not None and (failed := self._window(journal, pull, halt, stop)) is not None:
+            return None, failed
         # 5. Run.
         self._prove(name, row["id"])
         halt()
         self._write(journal, "running")
         mark = microvm.new_mark()
-        ran = self._run(microvm.exec_argv(self.sbx, name, workspace, command), RUN_LIMIT,
+        ran = self._run(microvm.exec_argv(self.sbx, name, workspace, command, elevated=pull is not None), RUN_LIMIT,
                         stdin=microvm.stdin_for(mark), stop=stop)
         result = microvm.outcome(ran.code, ran.stdout, ran.stderr, mark, ran.timed_out, ran.cancelled)
         # 6. After the run: both policies once more, or the result is withheld.
@@ -553,6 +579,96 @@ class SandboxCalls:
                           f"ran ({error}). Its result is withheld.")
         self._record("microvm_run", session=journal["session"], name=name, kind=result.kind, exit=result.exit_code)
         return result, result.kind
+
+    # ── S5: the pull window ──────────────────────────────────────────────────────────────────────
+
+    def _window(self, journal: dict[str, Any], pull: Pull, halt: Callable[[], None],
+                stop: threading.Event | None) -> str | None:
+        """Open the window, prove it, pull, and close it whatever happened, proving both reads offline
+        again. None when the image is in and the window is shown closed; otherwise why nothing runs. A
+        window not shown closed raises, so the call's cleanup removes the sandbox and, with it, every
+        rule scoped to it, and the namespace is proved offline before the journal goes (condition 1)."""
+        name, session = journal["name"], journal["session"]
+        self._write(journal, "pulling", digest=pull.pinned, window=True)  # before the allow: a crash recovers it
+        baseline = self._log_counts(name)
+        ids: dict[str, str] | None = None
+        pulled: Ran | None = None
+        try:
+            halt()
+            try:
+                opened = self._run(microvm.pull_window_argv(self.sbx, name), WINDOW_LIMIT)
+            except OSError as error:
+                raise _Stop(f"the pull window couldn't be opened: {error}") from error
+            if opened.code != 0:
+                raise _Stop("the pull window couldn't be opened" + (" (out of time)" if opened.timed_out else ""))
+            ids = self._prove_window(name)
+            self._write(journal, "pulling", rules=list(ids.values()))
+            self._record("microvm_window_opened", session=session, name=name, rules=list(ids.values()))
+            halt()
+            pulled = self._run(microvm.pull_argv(self.sbx, name, pull.ref, pull.digest), PULL_LIMIT, stop=stop)
+            self._record("microvm_pull", session=session, name=name, image=pull.pinned,
+                         outcome="pulled" if pulled.code == 0 else "timed out" if pulled.timed_out
+                         else "stopped" if pulled.cancelled else f"exit {pulled.code}")
+        finally:
+            closed = self._close_window(journal, ids)
+            self._record_network(journal, baseline)
+        if not closed:
+            raise _Stop("the pull window couldn't be shown closed, so nothing runs and the sandbox is removed")
+        self._write(journal, "ready", window=False)
+        if pulled is not None and pulled.code == 0:
+            return None
+        why = ("it ran out of time" if pulled is not None and pulled.timed_out else
+               "it was stopped" if pulled is not None and pulled.cancelled else
+               f"it failed: {(pulled.stderr.strip() or pulled.stdout.strip())[:200]}" if pulled is not None else
+               "it didn't start")
+        return f"The pull of {pull.pinned} didn't complete ({why}), so the command didn't run."
+
+    def _prove_window(self, name: str) -> dict[str, str]:
+        """The window's three rule ids, from both reads, which must agree (M1: the namespace's read
+        shows the scoped rules too)."""
+        inside = microvm.require_pull_window(self._out(microvm.policy_argv(self.sbx, name)), name)
+        whole = microvm.require_pull_window(self._out(microvm.policy_argv(self.sbx)), name)
+        if inside != whole:
+            raise MicroVMError("The sandbox's and the namespace's reads of the window disagree.")
+        return inside
+
+    def _close_window(self, journal: dict[str, Any], ids: dict[str, str] | None) -> bool:
+        """Remove each proved rule by its id (with --force, M2), then prove both reads offline. Never
+        raises. Without proved ids nothing is removed by guess: False, and the sandbox goes instead."""
+        name, session = journal["name"], journal["session"]
+        if ids is None:
+            self._record("microvm_window_closed", session=session, name=name, proved=False,
+                         reason="its rules weren't proved, so the sandbox is removed instead")
+            return False
+        try:
+            for rule_id in ids.values():
+                try:
+                    self._run(microvm.close_window_argv(self.sbx, name, rule_id), WINDOW_LIMIT)
+                except OSError:
+                    pass  # the proof below decides
+            self._policies(name, READ_LIMIT)
+        except Exception as error:  # noqa: BLE001 — any failure is an unproved close
+            self._record("microvm_window_closed", session=session, name=name, proved=False, reason=str(error)[:300])
+            return False
+        self._record("microvm_window_closed", session=session, name=name, proved=True)
+        return True
+
+    def _log_counts(self, name: str) -> dict[tuple[str, str], int] | None:
+        try:
+            return microvm.policy_log_counts(self._out(microvm.policy_log_argv(self.sbx, name), WINDOW_LIMIT), name)
+        except (MicroVMError, OSError):
+            return None
+
+    def _record_network(self, journal: dict[str, Any], baseline: dict[tuple[str, str], int] | None) -> None:
+        """What the window let through and blocked: the log's difference from the baseline, or the whole
+        log labelled cumulative (condition 2). Never raises."""
+        name = journal["name"]
+        after = self._log_counts(name)
+        if after is None:
+            self._record("microvm_network", session=journal["session"], name=name, unreadable=True)
+            return
+        self._record("microvm_network", session=journal["session"], name=name,
+                     **microvm.policy_log_difference(baseline, after))
 
     def _policies(self, name: str, timeout: float = READ_LIMIT) -> None:
         microvm.require_offline(self._out(microvm.policy_argv(self.sbx), timeout))
@@ -605,6 +721,11 @@ class SandboxCalls:
             kept = None
         if kept is not None:
             return kept
+        if journal.get("window"):  # S5: the sandbox took its scoped rules with it, or the namespace says not
+            try:
+                microvm.require_offline(self._out(microvm.policy_argv(self.sbx)))
+            except MicroVMError as error:
+                return self._uncertain(journal, f"the pull window's rules may outlive the sandbox ({error})")
         if (kept := self._clean_scratch(journal)) is not None:
             return kept
         try:

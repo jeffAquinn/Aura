@@ -24,6 +24,7 @@ import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 PREFIX = "aura-"
 SESSION = re.compile(r"h-[0-9a-f]{8}")  # a session folder's name (hol_agent.start)
@@ -350,3 +351,180 @@ def denies_by_default(policy: str) -> bool:
     """Whether the plain `sbx policy ls` table shows the machine's preset as default deny. A summary
     for a status line only: require_offline() is the check the server acts on."""
     return any("network:" in line and "deny when no rule decides" in line for line in policy.splitlines())
+
+
+# ── S5: the pull window (docker-sandboxes-s5.md, ticket T1) ──────────────────────────────────────
+# Measured on 2026-12-15 with sbx v0.55.0 (M1 to M6 in the spec). A Docker Hub pull needs exactly these
+# three hosts (S0). The allow adds one sandbox-scoped rule per host, each with its own id, and the
+# namespace's own listing shows them too (M1). Removing one under --no-input needs --force, or it exits 1
+# and the rule stays (M2). The policy log is kept per sandbox name and outlives the sandbox (M4).
+PULL_HOSTS = ("registry-1.docker.io", "auth.docker.io", "production.cloudfront.docker.com")
+REGISTRY = "docker.io"
+MAX_REFERENCE = 255
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
+RULE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.ASCII)
+_COMPONENT = re.compile(r"[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*", re.ASCII)  # Docker's path component
+_REFERENCE = re.compile(r"(?:docker\.io/)?(?P<path>[a-z0-9._/-]+?)"
+                        r"(?::(?P<tag>[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})|@(?P<digest>sha256:[0-9a-f]{64}))", re.ASCII)
+WINDOW_ACTIONS = ["net:connect:tcp"]  # what each measured rule allowed: TCP connections, nothing else
+
+
+@dataclass(frozen=True)
+class ImageRef:
+    """One Docker Hub image: `repository` with its namespace (`library/` for a one-part name), and
+    either the `tag` Neo asked by or the `digest` he gave. Only a digest is ever pulled."""
+    repository: str
+    tag: str | None
+    digest: str | None
+
+    @property
+    def shown(self) -> str:
+        """What the card shows, and what reads back as the same reference."""
+        return f"{REGISTRY}/{self.repository}" + (f":{self.tag}" if self.tag is not None else f"@{self.digest}")
+
+    def pinned(self, digest: str | None = None) -> str:
+        """The reference the server pulls: by digest, never by tag. A request that named a digest is
+        pulled at that digest alone; a tag needs the digest the user allowed."""
+        if self.digest is not None:
+            if digest is not None and digest != self.digest:
+                raise MicroVMError("The digest isn't the one the request named, so nothing is pulled.")
+            return f"{REGISTRY}/{self.repository}@{self.digest}"
+        if digest is None or not DIGEST.fullmatch(digest):
+            raise MicroVMError("An image is pulled only by a sha256 digest.")
+        return f"{REGISTRY}/{self.repository}@{digest}"
+
+
+def image_reference(text: str) -> ImageRef:
+    """Read a Docker Hub reference: an optional `docker.io/`, a repository in Docker's grammar, then
+    `:tag` or `@sha256:` and 64 hex digits, all ASCII and at most 255 characters. Another registry's host
+    (a first part with a dot or a colon, or `localhost`), a name with neither tag nor digest, and anything
+    with a character the card couldn't show plainly is refused before any card (the Egress Gatekeeper's rule)."""
+    refused = MicroVMError("The image must be a Docker Hub reference with a tag or a sha256 digest, such as "
+                           "postgres:16, in plain ASCII.")
+    if not isinstance(text, str) or not text or len(text) > MAX_REFERENCE:
+        raise refused
+    match = _REFERENCE.fullmatch(text)
+    if match is None:
+        raise refused
+    parts = match["path"].split("/")
+    if not all(_COMPONENT.fullmatch(part) for part in parts):
+        raise refused
+    if len(parts) > 1 and ("." in parts[0] or parts[0] == "localhost"):
+        raise MicroVMError(f"Only Docker Hub ({REGISTRY}) images can be pulled, not one from {parts[0]}.")
+    repository = "/".join(parts if len(parts) > 1 else ["library", *parts])
+    return ImageRef(repository, match["tag"], match["digest"])
+
+
+def pull_window_argv(sbx: str, name: str) -> list[str]:
+    """Open the window: one allow for the three hosts, scoped to this sandbox (three rules, M1)."""
+    return [sbx, "--no-input", "policy", "allow", "network", "--sandbox", _ours(name), ",".join(PULL_HOSTS)]
+
+
+def close_window_argv(sbx: str, name: str, rule_id: str) -> list[str]:
+    """Remove one of the window's rules by the id the read-back proved. --force: under --no-input the
+    removal otherwise asks, fails and leaves the rule (M2)."""
+    if not isinstance(rule_id, str) or not RULE_ID.fullmatch(rule_id):
+        raise MicroVMError("A window rule is removed only by the id its read-back showed.")
+    return [sbx, "--no-input", "policy", "rm", "network", "--sandbox", _ours(name), "--id", rule_id, "--force"]
+
+
+def policy_log_argv(sbx: str, name: str) -> list[str]:
+    return [sbx, "--no-input", "policy", "log", _ours(name), "--json", "--limit", "0"]
+
+
+def pull_argv(sbx: str, name: str, ref: ImageRef, digest: str | None) -> list[str]:
+    """The server's own pull, never an agent's text: on the elevated profile (no -u, so the kit's docker
+    group stays), by digest. Docker checks what it pulls against the digest."""
+    return [sbx, "--no-input", "exec", _ours(name), "--", "docker", "pull", ref.pinned(digest)]
+
+
+def require_pull_window(policy: str, name: str) -> dict[str, str]:
+    """The window's three rule ids by host, or raise. The rules `sbx policy ls [NAME] --json` printed must
+    be exactly the three offline defaults (each once, active, global) and exactly three more: allow,
+    network, TCP, active, scoped to this sandbox alone, one Docker Hub host each, together the three, each
+    with its own id. Both reads during the window take this check: the namespace's listing shows a
+    sandbox's scoped rules too (M1). Anything else, or an answer that can't be read, isn't a window."""
+    sandbox = _ours(name)
+    unreadable = MicroVMError("The sandbox's network policy couldn't be read, so no window is proved.")
+    try:
+        answer = json.loads(policy)
+    except ValueError as error:
+        raise unreadable from error
+    rules = answer.get("rules") if isinstance(answer, dict) else None
+    if not isinstance(rules, list) or not rules:
+        raise unreadable
+    defaults, window = [], {}
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise unreadable
+        kind, decision, resources = rule.get("resource_type"), rule.get("decision"), rule.get("resources")
+        if (not isinstance(kind, str) or not isinstance(decision, str) or not isinstance(resources, list)
+                or not all(isinstance(resource, str) for resource in resources)):
+            raise unreadable
+        form = (kind, decision, tuple(resources))
+        if form in OFFLINE_RULES and rule.get("status") == "active" and rule.get("scope") == "global":
+            defaults.append(form)
+            continue
+        host = resources[0] if len(resources) == 1 else None
+        rule_id = rule.get("id")
+        if (kind != "network" or decision != "allow" or rule.get("status") != "active" or host not in PULL_HOSTS
+                or rule.get("scope") != f"sandbox:{sandbox}" or rule.get("applies_to") != f"sandbox:{sandbox}"
+                or rule.get("sandbox_id") != sandbox or rule.get("actions") != WINDOW_ACTIONS
+                or not isinstance(rule_id, str) or not RULE_ID.fullmatch(rule_id)):
+            what = f"{decision} {kind} {', '.join(resources[:5])}".strip()
+            raise MicroVMError(f"The policy holds a rule that isn't the pull window's ({what}, {rule.get('scope')}, "
+                               f"{rule.get('status')}), so the window isn't proved.")
+        if host in window:
+            raise MicroVMError(f"The window holds two rules for {host}, so it isn't proved.")
+        window[host] = rule_id
+    if sorted(defaults) != sorted(OFFLINE_RULES):
+        raise MicroVMError("The policy isn't the three offline defaults beside the window (one is missing or "
+                           "repeated), so the window isn't proved.")
+    if set(window) != set(PULL_HOSTS) or len(set(window.values())) != len(PULL_HOSTS):
+        raise MicroVMError("The window isn't exactly three rules, one per Docker Hub host, each with its own id.")
+    return {host: window[host] for host in PULL_HOSTS}
+
+
+def policy_log_counts(log: str, name: str) -> dict[tuple[str, str], int]:
+    """`sbx policy log NAME --json --limit 0` as counts per (allowed or blocked, host with port). An
+    empty or absent list counts nothing; an entry of another sandbox, or one that can't be read, refuses."""
+    sandbox = _ours(name)
+    unreadable = MicroVMError("The sandbox's policy log couldn't be read.")
+    try:
+        answer = json.loads(log)
+    except ValueError as error:
+        raise unreadable from error
+    if not isinstance(answer, dict):
+        raise unreadable
+    counts: dict[tuple[str, str], int] = {}
+    for kind in ("allowed", "blocked"):
+        entries = answer.get(kind)
+        if entries is None:
+            continue
+        if not isinstance(entries, list):
+            raise unreadable
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise unreadable
+            host, count = entry.get("host"), entry.get("count")
+            if (not isinstance(host, str) or not host or type(count) is not int or count < 0
+                    or entry.get("sandbox_id") != sandbox):
+                raise unreadable
+            counts[(kind, host)] = counts.get((kind, host), 0) + count
+    return counts
+
+
+def policy_log_difference(before: dict[tuple[str, str], int] | None,
+                          after: dict[tuple[str, str], int]) -> dict[str, Any]:
+    """What one window added to the log (Aura's condition 2 on S5): the counts gained since the baseline,
+    per host. With no baseline, or a log that went backwards, the record is the whole log, labelled
+    cumulative, since the log is kept per sandbox name and outlives the sandbox (M4)."""
+    gained = None
+    if before is not None and all(after.get(key, -1) >= count for key, count in before.items()):
+        gained = {key: count - before.get(key, 0) for key, count in after.items()}
+    shown = gained if gained is not None else after
+    record: dict[str, Any] = {"cumulative": gained is None, "allowed": {}, "blocked": {}}
+    for (kind, host), count in sorted(shown.items()):
+        if count > 0:
+            record[kind][host] = count
+    return record

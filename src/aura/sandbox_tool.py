@@ -54,6 +54,8 @@ LONGEST_PATH = (
     ("create: listing, create, listing", mc.READ_LIMIT + mc.CREATE_LIMIT + mc.READ_LIMIT, 3),
     ("two proofs: listing and two policy reads each", 2 * 3 * mc.READ_LIMIT, 6),
     ("setup and the sudo probe", 2 * mc.SETUP_LIMIT, 2),
+    ("the pull window (S5): log, allow, two reads, the pull, three removals, two reads, log",
+     6 * mc.WINDOW_LIMIT + 4 * mc.READ_LIMIT + mc.PULL_LIMIT, 11),
     ("the run", mc.RUN_LIMIT, 1),
     ("the policy reads after the run", 2 * mc.POLICY_LIMIT, 2),
     ("cleanup: listing, remove, two listings apart, then listing, stop, listing",
