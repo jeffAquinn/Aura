@@ -2524,6 +2524,8 @@ class HolAgent:
         if digest is None:
             if not card("lookup", None):
                 return None, f"the user didn't allow looking up {ref.shown} on Docker Hub"
+            if stop.is_set():  # Aura's post-build HOLD: a Stop after the Allow still sends nothing
+                return None, "stopped before the lookup"
             try:
                 digest = self.registry_lookup(ref)
             except registry_lookup.LookupFailed as error:

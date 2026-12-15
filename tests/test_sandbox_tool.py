@@ -2609,3 +2609,88 @@ def test_s5_pull_an_image_name_holding_private_text_is_refused_before_any_card_o
     assert TOKEN not in settings.audit_log.read_text()
     assert not any(TOKEN in line for line in result["output"])
     agent.stop("terminal")
+
+
+def _pull_on_thread(agent, session, stop):
+    """Neo's real card flow (`_sandbox_pull`) on its own thread, as his bridge runs it."""
+    import threading
+
+    got: dict = {}
+    thread = threading.Thread(target=lambda: got.setdefault(
+        "pull", agent._sandbox_pull(session, lambda line, said: None, "postgres:16", stop)))
+    thread.start()
+    return thread, got
+
+
+def _waiting_card(agent, stage):
+    assert _wait_for(lambda: any(r["stage"] == stage for r in agent.sandbox_pulls.pending()))
+    return next(r for r in agent.sandbox_pulls.pending() if r["stage"] == stage)
+
+
+@pytest.mark.parametrize("race", ["stop", "deadline"])
+def test_s5_pull_an_allow_racing_stop_or_expiry_on_the_lookup_card_sends_nothing(settings, race):
+    """Aura's post-build HOLD: neither race may reach Docker Hub, a pull or a run."""
+    import threading
+
+    agent, _, session, world, _ = _neo(settings)
+    looked = _lookups(agent)
+    now = {"t": 1000.0}
+    agent.sandbox_pulls._clock = lambda: now["t"]
+    stop = threading.Event()
+    thread, got = _pull_on_thread(agent, session, stop)
+    card = _waiting_card(agent, "lookup")
+    if race == "stop":
+        stop.set()
+    else:
+        now["t"] += agent.sandbox_pulls_wait + 1
+    assert agent.sandbox_pulls.decide(card["id"], allow=True) is False
+    thread.join(5)
+    pull, why = got["pull"]
+    assert pull is None and why and looked == [] and not world.rows and not world.log
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("race", ["stop", "deadline"])
+def test_s5_pull_an_allow_racing_stop_or_expiry_on_the_pull_card_pulls_nothing(settings, race):
+    import threading
+
+    agent, _, session, world, _ = _neo(settings)
+    looked = _lookups(agent)
+    now = {"t": 1000.0}
+    agent.sandbox_pulls._clock = lambda: now["t"]
+    stop = threading.Event()
+    thread, got = _pull_on_thread(agent, session, stop)
+    assert agent.sandbox_pulls.decide(_waiting_card(agent, "lookup")["id"], allow=True)
+    card = _waiting_card(agent, "pull")
+    if race == "stop":
+        stop.set()
+    else:
+        now["t"] += agent.sandbox_pulls_wait + 1
+    assert agent.sandbox_pulls.decide(card["id"], allow=True, digest=PULL_DIGEST) is False
+    thread.join(5)
+    pull, why = got["pull"]
+    assert pull is None and why and looked == ["docker.io/library/postgres:16"] and not world.log
+    agent.stop("terminal")
+
+
+def test_s5_pull_stop_after_the_lookup_allow_sends_nothing(settings):
+    """A Stop that lands between the lookup card's Allow and the lookup itself: still no request."""
+    import threading
+
+    agent, _, session, _, _ = _neo(settings)
+    stop = threading.Event()
+    looked: list = []
+    real_ask = agent.sandbox_pulls.ask
+
+    def ask(**kwargs):
+        outcome = real_ask(**kwargs)
+        stop.set()  # Stop pressed just after the Allow was read
+        return outcome
+
+    agent.sandbox_pulls.ask = ask
+    agent.registry_lookup = lambda ref: looked.append(ref.shown) or PULL_DIGEST
+    thread, got = _pull_on_thread(agent, session, stop)
+    assert agent.sandbox_pulls.decide(_waiting_card(agent, "lookup")["id"], allow=True)
+    thread.join(5)
+    assert got["pull"][0] is None and looked == []
+    agent.stop("terminal")

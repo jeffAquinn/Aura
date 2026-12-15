@@ -35,11 +35,16 @@ class Stop(Protocol):
 class PullRequests:
     """Every waiting pull request of the server. In memory only: a restart drops them, which is a Deny."""
 
-    def __init__(self, record: Callable[..., None] = lambda *a, **k: None) -> None:
+    def __init__(self, record: Callable[..., None] = lambda *a, **k: None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self._record = record
+        self._clock = clock
         self._decided = threading.Condition(threading.Lock())
         self._requests: dict[str, dict[str, Any]] = {}
         self._answers: dict[str, bool] = {}
+        # Aura's post-build HOLD: each request's deadline and Stop, which decide() checks too, so an
+        # answer that arrives after either never wins, however late the waiting thread wakes.
+        self._limits: dict[str, tuple[float, Stop]] = {}
 
     def ask(self, *, stage: str, who: str, session: str, image: str, digest: str | None, timeout: float,
             stop: Stop) -> str:
@@ -54,11 +59,12 @@ class PullRequests:
         request_id = uuid.uuid4().hex[:12]
         request = {"id": request_id, "stage": stage, "who": who[:40], "session": session[:40], "image": image[:300],
                    "digest": digest, "profile": PULL_PROFILE if stage == "pull" else LOOKUP_PROFILE}
+        deadline = self._clock() + timeout
         with self._decided:
             self._requests[request_id] = request
+            self._limits[request_id] = (deadline, stop)
         self._record("sandbox_pull_requested", id=request_id, stage=stage, who=request["who"], session=request["session"],
                      image=request["image"], digest=digest)
-        deadline = time.monotonic() + timeout
         outcome = "timed out"
         try:
             with self._decided:
@@ -66,16 +72,17 @@ class PullRequests:
                     if stop.is_set():
                         outcome = "stopped"
                         break
-                    left = deadline - time.monotonic()
+                    left = deadline - self._clock()
                     if left <= 0:
                         break
                     self._decided.wait(min(left, 0.25))
-                else:
-                    outcome = "allowed" if self._answers[request_id] else "denied"
+                else:  # a Stop that landed after the answer still wins
+                    outcome = "stopped" if stop.is_set() else "allowed" if self._answers[request_id] else "denied"
         finally:
             with self._decided:
                 self._requests.pop(request_id, None)
                 self._answers.pop(request_id, None)
+                self._limits.pop(request_id, None)
         self._record("sandbox_pull_decided", id=request_id, stage=stage, outcome=outcome, digest=digest)
         return outcome
 
@@ -85,10 +92,14 @@ class PullRequests:
 
     def decide(self, request_id: str, allow: bool, digest: str | None = None) -> bool:
         """The user's answer. False, and nothing changes, when the request isn't waiting, or when an
-        Allow doesn't name exactly what its card showed: the pull card's digest, or none on the lookup card."""
+        Allow doesn't name exactly what its card showed: the pull card's digest, or none on the lookup card.
+        Also False after the request's Stop or deadline, even before its waiting thread has woken."""
         with self._decided:
             request = self._requests.get(request_id)
             if request is None or request_id in self._answers:
+                return False
+            deadline, stop = self._limits[request_id]
+            if stop.is_set() or self._clock() >= deadline:
                 return False
             if allow and digest != request["digest"]:
                 return False

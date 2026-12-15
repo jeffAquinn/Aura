@@ -416,7 +416,7 @@ def image_reference(text: str) -> ImageRef:
     if not all(_COMPONENT.fullmatch(part) for part in parts):
         raise refused
     if len(parts) > 1 and ("." in parts[0] or parts[0] == "localhost"):
-        raise MicroVMError(f"Only Docker Hub ({REGISTRY}) images can be pulled, not one from {parts[0]}.")
+        raise MicroVMError(f"Only Docker Hub ({REGISTRY}) images can be pulled.")  # none of his text: unmasked here
     repository = "/".join(parts if len(parts) > 1 else ["library", *parts])
     return ImageRef(repository, match["tag"], match["digest"])
 

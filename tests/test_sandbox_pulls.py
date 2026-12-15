@@ -210,3 +210,41 @@ def test_t6_neo_can_never_answer_a_pull_card():
     from aura.neo_belief import neo_refusal
 
     assert neo_refusal("POST", "/v1/sandbox/pulls/requests/r1")
+
+
+# ── Aura's post-build HOLD (2026-12-15): an answer after Stop or after the deadline never wins ──────
+
+def _clock():
+    return {"t": 1000.0}
+
+
+@pytest.mark.parametrize("stage, digest", [("lookup", None), ("pull", DIGEST)])
+def test_an_allow_after_the_deadline_is_refused_before_the_waiter_wakes(stage, digest):
+    now = _clock()
+    pulls = sandbox_pulls.PullRequests(clock=lambda: now["t"])
+    asking = Asking(pulls, stage=stage, digest=digest, timeout=10)
+    [request] = pulls.pending()
+    now["t"] += 11  # the card expired; the waiter hasn't looked at the clock yet
+    assert pulls.decide(request["id"], allow=True, digest=digest) is False
+    assert asking.done() == "timed out"
+
+
+@pytest.mark.parametrize("stage, digest", [("lookup", None), ("pull", DIGEST)])
+def test_an_allow_after_stop_is_refused_before_the_waiter_wakes(stage, digest):
+    pulls = sandbox_pulls.PullRequests()
+    asking = Asking(pulls, stage=stage, digest=digest, timeout=30)
+    [request] = pulls.pending()
+    asking.stop.set()  # Stop first; the waiter hasn't seen it yet
+    assert pulls.decide(request["id"], allow=True, digest=digest) is False
+    assert asking.done() == "stopped"
+
+
+def test_a_stop_that_lands_after_an_accepted_allow_still_wins():
+    pulls = sandbox_pulls.PullRequests()
+    asking = Asking(pulls, stage="lookup", digest=None, timeout=30)
+    [request] = pulls.pending()
+    with pulls._decided:  # the Allow is in, and Stop lands before the waiter wakes to read it
+        pulls._answers[request["id"]] = True
+        asking.stop.set()
+        pulls._decided.notify_all()
+    assert asking.done() == "stopped"

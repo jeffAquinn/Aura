@@ -531,3 +531,10 @@ def test_s5_tag_argv_names_the_pinned_image_by_the_tag_neo_asked_for():
     assert microvm.image_reference("postgres@" + digest).tagged is None  # by digest: nothing to name
     with pytest.raises(microvm.MicroVMError):
         microvm.tag_argv("/usr/local/bin/sbx", "someone-else", ref, digest)
+
+
+def test_s5_a_foreign_registry_is_refused_without_quoting_neos_text():
+    """Aura's post-build review: the refusal came before masking, so it names nothing of his."""
+    with pytest.raises(microvm.MicroVMError) as refused:
+        microvm.image_reference("ghcr.io/owner/app:1")
+    assert "ghcr" not in str(refused.value) and "Docker Hub" in str(refused.value)
