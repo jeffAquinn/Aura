@@ -428,8 +428,8 @@ about = "read_file is the only tool that honours a grant; list_vault, search_vau
 [[chatview-dropped-files.cite]]
 path = "src/aura/brain.py"
 start = "        # Dropped files read where they are (T2): granted per conversation, each read an R2 private read."
-lines = 5
-about = "Grants follow the Mac panel's conversation, and each read is recorded as an R2 private read."
+lines = 7
+about = "Grants follow the Mac panel's conversation, only the Mac panel's turns use them (origin), and each read is recorded as an R2 private read."
 
 [[chatview-dropped-files.cite]]
 path = "src/aura/brain.py"

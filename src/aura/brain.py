@@ -1115,6 +1115,8 @@ class Aura:
         # Only the Mac panel's Aura: the Slack chat shares this toolbox and must not take them over.
         if primary:
             self.toolbox.vault.dropped.thread = lambda: getattr(self, "thread_id", None)
+            # The Slack chat's turns run here too (origin "slack"): a Mac grant is the Mac's alone.
+            self.toolbox.vault.dropped.origin = lambda: self.origin
             self.toolbox.vault.dropped.on_read = self._private_read
         self.reload_tools()
         if primary:
