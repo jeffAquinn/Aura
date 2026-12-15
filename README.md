@@ -260,8 +260,11 @@ lock. Each clear first lists what will go and its size, with Cancel as the defau
 what that list showed. Just before removing, Aura checks every item again and keeps anything that
 became busy or changed. Your models and Docker images are never removed.
 
-uv's cache isn't offered: `uv cache prune` waits while any uv process uses the cache, and Aura's own
-server runs under `uv run`. Run it from a terminal while Aura is quit.
+uv's cache is pruned only when Aura quits: `uv cache prune` waits while any uv process uses the
+cache, and Aura's own server runs under `uv run`. Tick "Prune uv's cache when Aura quits" in the menu
+(off at every launch). Quitting then shows the cache's size, with Prune and Quit or Quit Without
+Pruning (the default). Aura stops its server first, then prunes, and stops a prune still running after
+two minutes. Unticked, or when the Mac logs out, restarts or shuts down, quitting asks nothing.
 
 ## What Aura can do
 

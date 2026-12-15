@@ -413,6 +413,12 @@ struct DiskCacheMenu: View {
                 .disabled(!caches.caches.contains(where: \.canClear))
             }
             Divider()
+            // uv's prune waits while Aura's own `uv run` holds the cache, so it runs only at quit,
+            // after the user confirms there (disk-cleanup.md T5).
+            Toggle("Prune uv's cache when Aura quits", isOn: Binding(
+                get: { store.pruneUVOnQuit }, set: { store.pruneUVOnQuit = $0 }))
+                .help("When you quit, Aura shows uv's cache size and asks before pruning. Off at every launch.")
+            Divider()
             Text("Your models are never removed.")
             if caches.caches.contains(where: { $0.id == "docker" }) {
                 Text("Docker's build cache is shared by every project; its images stay.")

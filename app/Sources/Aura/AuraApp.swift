@@ -207,14 +207,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let server else { return .terminateNow }
-        // Wait briefly for the server's shutdown handler to stop Aura-owned Docker resources.
-        // It does not stop unrelated Docker containers or Docker Desktop itself.
+        // uv's prune at quit (disk-cleanup.md T5): asked only when the user ticked it in the disk menu.
+        // Never for a logout, restart or shutdown: a window or a two-minute prune would hold them up.
+        let askAboutUV = store.asksAboutUVAtQuit && !Self.systemIsQuittingUs()
+        guard server != nil || askAboutUV else { return .terminateNow }
         Task {
-            _ = await server.stop()
+            let uv = askAboutUV ? UVCache.locate() : nil
+            var prune = false
+            if let uv {
+                prune = askToPruneUV(UVCache.QuitQuestion(cacheBytes: await UVCache.size(uv: uv)))
+            }
+            // Wait briefly for the server's shutdown handler to stop Aura-owned Docker resources.
+            // It does not stop unrelated Docker containers or Docker Desktop itself. The server
+            // stops before any prune, so Aura's own `uv run` no longer holds uv's cache.
+            if let server { _ = await server.stop() }
+            if prune, let uv {
+                let working = Self.pruningWindow()
+                let result = await UVCache.prune(uv: uv)
+                working.close()
+                AppLog.write("uv prune at quit: \(result.summary) (exit \(result.status))")
+                await notifier.postNow(title: "Aura quit", body: result.summary)
+            }
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    /// Whether macOS is quitting the app for a logout, restart or shutdown: such a quit event carries
+    /// a reason; Cmd-Q, the menu and the Dock's Quit don't.
+    private static func systemIsQuittingUs() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              event.eventClass == kCoreEventClass, event.eventID == kAEQuitApplication,
+              let reason = event.attributeDescriptor(forKeyword: kAEQuitReason) else { return false }
+        return reason.enumCodeValue != 0
+    }
+
+    /// A small window saying the prune is running, so a quit that takes a while isn't mistaken for a hang.
+    private static func pruningWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 84), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.title = "Aura"
+        let text = NSTextField(labelWithString: "Pruning uv's cache, then quitting (up to two minutes)…")
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.startAnimation(nil)
+        let row = NSStackView(views: [spinner, text])
+        row.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        window.contentView = row
+        window.center()
+        window.level = .floating
+        window.isReleasedWhenClosed = false
+        window.makeKeyAndOrderFront(nil)
+        return window
+    }
+
+    /// The quit window: uv's cache size, Prune and Quit, or Quit Without Pruning (the default).
+    private func askToPruneUV(_ question: UVCache.QuitQuestion) -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = question.title
+        alert.informativeText = question.message
+        alert.alertStyle = .warning
+        let quit = alert.addButton(withTitle: question.quitButton)  // first button: Return answers it
+        let prune = alert.addButton(withTitle: question.pruneButton)
+        prune.keyEquivalent = ""
+        quit.keyEquivalent = "\r"
+        let answer = alert.runModal() == .alertSecondButtonReturn
+        AppLog.write("uv prune at quit: \(answer ? "pruning" : "skipped")")
+        return answer
     }
 
     func applicationWillTerminate(_ notification: Notification) {

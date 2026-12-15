@@ -394,5 +394,6 @@ def test_readme_describes_the_disk_menu_and_its_safety_rules():
     text = Path(__file__).resolve().parents[1].joinpath("README.md").read_text()
     section = " ".join(text[text.index("### Disk space"):text.index("## What Aura can do")].split())
     for phrase in ("/private/tmp", "Claude Code", "Instruments", "uv cache prune", "hasn't changed in a day",
-                   "Cancel as the default", "only what that list showed", "never removed"):
+                   "Cancel as the default", "only what that list showed", "Prune uv's cache when Aura quits",
+                   "Quit Without Pruning", "never removed"):
         assert phrase in section, phrase

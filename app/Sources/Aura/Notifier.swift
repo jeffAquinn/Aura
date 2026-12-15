@@ -36,6 +36,20 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// A one-line notice, sent before returning (the uv prune at quit, disk-cleanup.md T5: the app
+    /// quits right after, so this waits for the notification to be handed over). Posted only if
+    /// notifications are already allowed: asking now would hold the quit on macOS's prompt.
+    func postNow(title: String, body: String) async {
+        guard let center else { return }
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        try? await center.add(UNNotificationRequest(identifier: "aura-notice-\(UUID().uuidString)",
+                                                    content: content, trigger: nil))
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
         [.banner, .sound, .list]  // show it even while Aura is the active app

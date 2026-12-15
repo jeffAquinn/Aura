@@ -1155,6 +1155,13 @@ public final class ChatStore {
         if let found = try? await transport?.diskCaches() { diskCaches = found }
     }
 
+    /// Whether the user ticked "Prune uv's cache when Aura quits" in the disk menu (disk-cleanup.md
+    /// T5). Off at every launch; it lasts only for this run of the app.
+    public var pruneUVOnQuit = false
+
+    /// Whether quitting asks about uv's cache first: only when the user ticked the prune.
+    public var asksAboutUVAtQuit: Bool { pruneUVOnQuit }
+
     /// The clear waiting for the user's answer (disk-cleanup.md): picking an entry only asks.
     public private(set) var pendingClear: DiskCleanupConfirmation?
 
