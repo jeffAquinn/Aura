@@ -509,3 +509,26 @@ about = "The four ChatStore drop tests."
 [[chatview-dropped-files-tests.cite]]
 path = "app/Tests/AuraUITests/ApprovalTextTests.swift"
 about = "Approval cards show the approved text verbatim (2b9cb2a)."
+
+[chatview-dropped-files-reopen]
+title = "ChatView dropped files: opening a saved chat, and its test"
+spec = "chatview-dropped-files-review-round3.md"
+note = "Aura's round-2 HOLD asked for the saved-chat endpoint's source and an integration test through it. Removing `aura.new_conversation()` from the endpoint makes the test fail (the grant stays live)."
+
+[[chatview-dropped-files-reopen.cite]]
+path = "src/aura/server.py"
+start = "    @app.post(\"/v1/chats/open\")"
+lines = 22
+about = "POST /v1/chats/open: the conversation being left is saved, then new_conversation() starts a fresh thread and the opened chat's messages are seeded into it."
+
+[[chatview-dropped-files-reopen.cite]]
+path = "src/aura/brain.py"
+start = "    def new_conversation(self, end_plan: bool = False) -> None:"
+lines = 23
+about = "new_conversation(): the old thread's grants are cleared (dropped.clear(old)) and a new thread id is made."
+
+[[chatview-dropped-files-reopen.cite]]
+path = "tests/test_chats.py"
+start = "def test_a_dropped_file_grant_ends_when_another_saved_chat_is_opened_and_stays_ended(settings, tmp_path):"
+lines = 33
+about = "The integration test: grant in chat A, open saved chat B straight from A, open A again; refused each time, through read_file too."

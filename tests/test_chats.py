@@ -129,3 +129,38 @@ def test_leaving_the_conversation_forgets_the_create_chat_kept_for_trinity(setti
     kept.write_text("{}")
     assert client.post("/v1/chats/delete", json={"id": first}, headers=AUTH).status_code == 200
     assert not kept.exists()  # the open chat was deleted: a fresh conversation
+
+
+def test_a_dropped_file_grant_ends_when_another_saved_chat_is_opened_and_stays_ended(settings, tmp_path):
+    """Aura's review of ChatView dropped files, round 2 (2026-12-15): through the real endpoints, a
+    grant given in one chat is refused after another saved chat is opened from it, and still refused
+    when the first chat is opened again, through the read_file tool itself."""
+    outside = tmp_path / "Downloads"
+    outside.mkdir()
+    report = outside / "report.md"
+    report.write_text("The outside file's text.")
+    aura, _model = make_aura(settings, AIMessage("Chat B."), AIMessage("Chat A."))
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1")
+    dropped = aura.toolbox.vault.dropped
+
+    client.post("/v1/chat", json={"text": "Chat B."}, headers=AUTH)
+    chat_b = client.get("/v1/chats", headers=AUTH).json()["current"]
+    client.post("/v1/conversation/new", headers=AUTH)
+    client.post("/v1/chat", json={"text": "Chat A."}, headers=AUTH)
+    chat_a = client.get("/v1/chats", headers=AUTH).json()["current"]
+    granted = client.post("/v1/chat/attach", json={"paths": [str(report)], "mode": "read"}, headers=AUTH).json()
+    assert granted["files"][0]["status"] == "granted"
+    assert dropped.covers(str(report)) is not None  # granted in chat A, on the Mac
+    thread_a = aura.thread_id
+
+    assert client.post("/v1/chats/open", json={"id": chat_b}, headers=AUTH).status_code == 200  # straight from A
+    assert dropped.covers(str(report)) is None
+    assert thread_a not in dropped._grants  # the grant itself is gone, not only out of sight
+    assert client.post("/v1/chats/open", json={"id": chat_a}, headers=AUTH).status_code == 200  # A again
+    assert dropped.covers(str(report)) is None
+    assert aura.thread_id != thread_a and not any(dropped._grants.values())  # nothing granted anywhere
+
+    assert aura.origin == "mac"  # a Mac turn, where a live grant would be honoured
+    read_file = {tool.name: tool for tool in aura.toolbox.all_tools()}["read_file"]
+    result = read_file.invoke({"path": str(report)})  # the same tool a model's read_file call runs
+    assert result.startswith("Blocked:") and "The outside file's text." not in result
