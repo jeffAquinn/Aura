@@ -409,3 +409,103 @@ path = "app/Tests/AuraKitTests/RecoveryTests.swift"
 start = "    @Test func aRestoreEndsTheDictationContext() async {"
 lines = 11
 about = "Aura's round-1 ruling: a reconnect restore ends the dictation context."
+
+[chatview-dropped-files]
+title = "ChatView dropped files and tool reach: the code the review packet cites"
+spec = "chatview-dropped-files-review.md"
+note = "Built in a3009db (tool cues), 56900d3 (dropped files) and 2b9cb2a (approval cards verbatim). The dropped-file code is unchanged since 2b9cb2a; this packet quotes it at the commit it names. Its tests are in chatview-dropped-files-tests-code.md."
+
+[[chatview-dropped-files.cite]]
+path = "src/aura/dropped_files.py"
+about = "The module, whole: refusals, Copy into Vault, the per-conversation read grant, and the framed read."
+
+[[chatview-dropped-files.cite]]
+path = "src/aura/tools/vault.py"
+start = "        if (dropped := vault.dropped.covers(path)) is not None:"
+lines = 2
+about = "read_file is the only tool that honours a grant; list_vault, search_vault and writes still refuse paths outside the Vault."
+
+[[chatview-dropped-files.cite]]
+path = "src/aura/brain.py"
+start = "        # Dropped files read where they are (T2): granted per conversation, each read an R2 private read."
+lines = 5
+about = "Grants follow the Mac panel's conversation, and each read is recorded as an R2 private read."
+
+[[chatview-dropped-files.cite]]
+path = "src/aura/brain.py"
+start = "            self.toolbox.vault.dropped.clear(old)  # a dropped file's grant ends with its conversation (T2)"
+lines = 1
+about = "A new conversation ends the old one's grants."
+
+[[chatview-dropped-files.cite]]
+path = "src/aura/server.py"
+start = "class AttachIn(BaseModel):"
+lines = 4
+about = "The endpoint's body: 1 to 20 paths, mode copy or read."
+
+[[chatview-dropped-files.cite]]
+path = "src/aura/server.py"
+start = "    @app.post(\"/v1/chat/attach\")"
+lines = 23
+about = "POST /v1/chat/attach, behind the server's token and Host guard."
+
+[[chatview-dropped-files.cite]]
+path = "src/aura/capabilities.py"
+start = "def names_a_file(text: str) -> bool:"
+lines = 4
+about = "A file name or path shows the Files family; web addresses are removed first."
+
+[[chatview-dropped-files.cite]]
+path = "src/aura/capabilities.py"
+start = "FILES_CUES = ("
+lines = 5
+about = "The cue lists, with the words added on 2026-12-13."
+
+[[chatview-dropped-files.cite]]
+path = "app/Sources/AuraUI/ChatView.swift"
+start = "        // T4: files dropped anywhere on ChatView. Vault files attach at once; others ask first."
+lines = 4
+about = "The whole of ChatView is the drop target."
+
+[[chatview-dropped-files.cite]]
+path = "app/Sources/AuraUI/ChatView.swift"
+start = "struct DropCard: View {"
+lines = 36
+about = "The drop card: Copy into Vault, Read where it is, Cancel as the default button."
+
+[[chatview-dropped-files.cite]]
+path = "app/Sources/AuraKit/ChatStore.swift"
+start = "    public func filesDropped(_ urls: [URL], vaultRoot: String? = nil) {"
+lines = 43
+about = "Vault files attach at once; others wait for the card. Cancel (nil) sends nothing."
+
+[chatview-dropped-files-tests]
+title = "ChatView dropped files and tool reach: the tests"
+spec = "chatview-dropped-files-review.md"
+note = "Each check failed first, for the expected reason, then passed."
+
+[[chatview-dropped-files-tests.cite]]
+path = "tests/test_dropped_files.py"
+about = "The module's tests, whole."
+
+[[chatview-dropped-files-tests.cite]]
+path = "tests/test_server.py"
+start = "def test_attach_copies_dropped_files_into_the_vault_by_date(settings, tmp_path):"
+lines = 49
+about = "The endpoint: copy by date, grant for this conversation, refusals, and bad bodies."
+
+[[chatview-dropped-files-tests.cite]]
+path = "tests/test_capability_selection.py"
+start = "# \"look up\" / \"google\" show web_search. Bare \"check\" and \"open\" stay out (the user's call)."
+lines = 30
+about = "The cue cases."
+
+[[chatview-dropped-files-tests.cite]]
+path = "app/Tests/AuraKitTests/ChatStoreTests.swift"
+start = "    // T4 (2026-12-13): files dropped anywhere on ChatView."
+lines = 45
+about = "The four ChatStore drop tests."
+
+[[chatview-dropped-files-tests.cite]]
+path = "app/Tests/AuraUITests/ApprovalTextTests.swift"
+about = "Approval cards show the approved text verbatim (2b9cb2a)."
