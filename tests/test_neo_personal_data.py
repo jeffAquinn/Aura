@@ -45,7 +45,10 @@ def test_neos_turn_cant_read_list_or_search_personal_files(vault):
         assert "Knowledge/tides.md" in knowledge and "cards.md" not in knowledge and "4539" not in knowledge
     refused = [e for e in audit.entries() if e["event"] == "personal_data_refused"]
     assert {e["path"] for e in refused} >= {"Finance/statement.csv", "notes.md"}
-    assert all("4539" not in str(e) and "1200" not in str(e) for e in refused)  # the reason, never the data
+    # The reason, never the data. `prev` (the hash chain) and `ts` are left out: a random hash holds
+    # "4539" or "1200" about once in 500 entries, which made this test fail by chance (verify, 2026-12-15).
+    said = [str({k: v for k, v in e.items() if k not in ("prev", "ts")}) for e in refused]
+    assert all("4539" not in s and "1200" not in s for s in said)
 
 
 def test_the_users_own_turn_reads_everything(vault):
