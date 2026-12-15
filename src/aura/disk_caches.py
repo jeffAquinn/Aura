@@ -49,9 +49,10 @@ _UNITS = {"": 1, "k": 10**3, "m": 10**6, "g": 10**9, "t": 10**12, "p": 10**15}
 TMP_DIR = temp_cleanup.TMP
 TMP_ID, CLAUDE_ID, INSTRUMENTS_ID = "tmp", "claude-temp", "instruments"
 SHOWN_ITEMS = 20  # the largest items each entry lists for the confirmation dialog
+INSTRUMENTS_RECHECK_S = 0.5  # how often a clear asks again whether Instruments started
 TMP_SEEN_FOR = 60.0  # seconds a /private/tmp listing is reused (the menu measures on every hover)
 _tmp_seen: dict[str, Any] = {}  # "at", "items", "token"; and the listings the user may confirm, by token
-_listings: dict[str, dict[str, set[Path]]] = {}
+_listings: dict[str, dict[str, dict[Path, temp_cleanup.Item]]] = {}  # entry id -> path -> the listed item
 _tmp_lock = threading.Lock()
 
 
@@ -260,8 +261,9 @@ def _tmp_listing(refresh: bool = False) -> tuple[list[temp_cleanup.Item], str]:
         if refresh or not fresh:
             items = temp_cleanup.candidates(TMP_DIR)
             token = uuid.uuid4().hex
-            _listings[token] = {TMP_ID: {i.path for i in items if i.kind in ("tests", "scratch")},
-                                CLAUDE_ID: {i.path for i in items if i.kind == "claude"}}
+            # Each path with the entry it named, so one put in its place later is kept (Aura's HOLD).
+            _listings[token] = {TMP_ID: {i.path: i for i in items if i.kind in ("tests", "scratch")},
+                                CLAUDE_ID: {i.path: i for i in items if i.kind == "claude"}}
             while len(_listings) > 8:  # only the last few listings can be confirmed
                 _listings.pop(next(iter(_listings)))
             _tmp_seen.update(at=time.monotonic(), items=items, token=token)
@@ -293,8 +295,9 @@ def measure(settings: Any) -> list[dict[str, Any]]:
 
 def _clear_tmp(ids: list[str], listing: str | None, freed: dict[str, int], report: dict[str, Any]) -> None:
     """Remove what the confirmed listing named and may still go: `remove` reads what is in use
-    afresh and checks each item again, keeping what changed or became busy. Nothing that wasn't on
-    the listing is removed (code review, 2026-12-15); an unknown listing removes nothing."""
+    afresh before each item and checks it again, keeping what changed, became busy or was replaced.
+    Nothing that wasn't on the listing is removed (code review, 2026-12-15); an unknown listing
+    removes nothing."""
     kinds = {TMP_ID: ("tests", "scratch"), CLAUDE_ID: ("claude",)}
     chosen = [cid for cid in (TMP_ID, CLAUDE_ID) if cid in ids]
     if not chosen:
@@ -302,10 +305,9 @@ def _clear_tmp(ids: list[str], listing: str | None, freed: dict[str, int], repor
     with _tmp_lock:
         shown = _listings.get(listing or "", {})
     for cid in chosen:
-        allowed = shown.get(cid, set())
-        mine = [temp_cleanup.Item(path, temp_cleanup._bytes(path), kind)
-                for path, kind in temp_cleanup._places(TMP_DIR, os.getuid())
-                if path in allowed and kind in kinds[cid]]
+        allowed = shown.get(cid, {})
+        # The listed items as listed (identity and size): no second walk before the clear's budget.
+        mine = [item for item in allowed.values() if item.kind in kinds[cid]]
         removed, kept = temp_cleanup.remove(mine, TMP_DIR) if mine else ([], [])
         freed[cid] = sum(i.bytes for i in removed)
         report.setdefault("removed", {})[cid] = len(removed)
@@ -313,12 +315,18 @@ def _clear_tmp(ids: list[str], listing: str | None, freed: dict[str, int], repor
 
 
 def _clear_instruments(freed: dict[str, int]) -> None:
+    """Remove the cache's files, keeping its folders, while Instruments isn't running: checked again
+    before each file, so an Instruments that starts during the clear stops it (Aura's HOLD)."""
     root = _instruments_dir()
-    if root is None or _instruments_running():
-        freed[INSTRUMENTS_ID] = 0
-        return
     total = 0
-    for path in _files(root):
+    checked = None
+    for path in _files(root) if root is not None else ():
+        # Before the first file, then at most every INSTRUMENTS_RECHECK_S: one pgrep per file could
+        # outlast the app's request on a big cache (code review, 2026-12-15).
+        if checked is None or time.monotonic() - checked >= INSTRUMENTS_RECHECK_S:
+            if _instruments_running():
+                break
+            checked = time.monotonic()
         size = _on_disk(path)
         try:
             path.unlink()

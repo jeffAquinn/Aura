@@ -2456,8 +2456,14 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         return {"caches": caches, "total": sum(c["bytes"] for c in caches), "listing": disk_caches.listing_token()}
 
     @app.get("/v1/disk-caches")
-    def disk_caches_list() -> dict:
-        return disk_cache_view()
+    def disk_caches_list(request: Request) -> dict:
+        view = disk_cache_view()
+        if is_neo(request.headers):
+            # Sizes and counts only: temp names can show project names and session ids, and Neo has
+            # no need for them; nor for the listing, which only the user's clear uses (Aura's HOLD).
+            return {"caches": [{k: v for k, v in c.items() if k != "items"} for c in view["caches"]],
+                    "total": view["total"]}
+        return view
 
     @app.post("/v1/disk-caches/clear")
     def disk_caches_clear(body: DiskCachesIn) -> Any:

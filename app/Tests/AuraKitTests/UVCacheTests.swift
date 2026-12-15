@@ -60,6 +60,43 @@ struct UVCacheTests {
         #expect(result.status == 0 && result.summary == "uv's cache was pruned: freed \(DiskCaches.size(2_097_152)).")
     }
 
+    @Test func aPruneThatIgnoresTheStopSignalIsStillEndedInBoundedTime() async throws {
+        // Aura's HOLD, 2026-12-15: waitUntilExit() after terminate() could wait forever.
+        let script = FileManager.default.temporaryDirectory.appending(path: "stubborn-uv-\(UUID().uuidString)")
+        try "#!/bin/sh\ntrap '' TERM\necho 'Pruning cache at: /x'\nexec sleep 60\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        defer { try? FileManager.default.removeItem(at: script) }
+        let started = Date()
+        let result = await UVCache.prune(uv: script, timeout: .milliseconds(300))
+        #expect(result.timedOut && Date().timeIntervalSince(started) < 15)
+        #expect(result.summary == "uv's cache prune was stopped after two minutes; some unused entries may already be gone.")
+    }
+
+    @Test func aChildHoldingUvsOutputOpenNeverHoldsUpTheQuit() async throws {
+        // Code review, 2026-12-15: uv exits, but a helper it started keeps the pipe open.
+        let script = FileManager.default.temporaryDirectory.appending(path: "forking-uv-\(UUID().uuidString)")
+        try "#!/bin/sh\necho 'Removed 1 files (1.0KiB)'\nsleep 20 &\nexit 0\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        defer { try? FileManager.default.removeItem(at: script) }
+        let started = Date()
+        let result = await UVCache.prune(uv: script, timeout: .seconds(10))
+        #expect(Date().timeIntervalSince(started) < 8)
+        #expect(result.status == 0 && result.summary == "uv's cache was pruned: freed \(DiskCaches.size(1024)).")
+    }
+
+    @Test func aHelperStillWritingWhenTheReadEndsNeverCrashesTheQuit() async throws {
+        // Code review, 2026-12-15: a close racing the pipe's handler must not raise.
+        let script = FileManager.default.temporaryDirectory.appending(path: "chatty-uv-\(UUID().uuidString)")
+        try "#!/bin/sh\necho 'Removed 1 files (1.0KiB)'\n(i=0; while [ $i -lt 400 ]; do echo x; sleep 0.01; i=$((i+1)); done) &\nexit 0\n"
+            .write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        defer { try? FileManager.default.removeItem(at: script) }
+        for _ in 0..<3 {
+            let result = await UVCache.prune(uv: script, timeout: .seconds(10))
+            #expect(result.status == 0 && result.output.hasPrefix("Removed 1 files"))
+        }
+    }
+
     @Test func aPruneThatWaitsTooLongIsStopped() async throws {
         let script = FileManager.default.temporaryDirectory.appending(path: "slow-uv-\(UUID().uuidString)")
         try "#!/bin/sh\necho 'Cache is currently in-use, waiting for other uv processes to finish'\nexec sleep 30\n"

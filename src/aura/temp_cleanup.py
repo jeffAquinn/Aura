@@ -17,18 +17,21 @@ Nothing is listed that a running process has open, names on its command line or 
 or that a running container mounts; nor anything another user owns. If what is in use can't be read,
 nothing is listed. "Changed" is the later of a file's modified and changed times: `tar` or `touch`
 can set the first back, never the second. `remove` reads what is in use afresh and checks every item
-again just before removing it, keeping anything that changed or became busy since it was listed. Links
-are removed, never followed, and an item is removed only through a path with no link in it.
+again just before removing each item, keeping anything that changed, became busy, or was replaced (a
+different entry at the same path) since it was listed. Links are removed, never followed, and an item
+is removed through its folder opened part by part without following links.
 """
 
 from __future__ import annotations
 
+import ctypes
 import fcntl
 import os
 import re
 import shutil
 import stat
 import subprocess
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -48,23 +51,40 @@ class Item:
     path: Path
     bytes: int
     kind: str  # "tests", "scratch" or "claude"
+    ident: tuple[int, int] | None = None  # (device, inode) when listed: an entry put in its place is kept
 
 
-def _docker_mounts(run) -> list[str] | None:
-    """The host folders running containers mount: [] when Docker isn't installed or isn't running
-    (then no container runs), None when it answered but couldn't be read."""
+def _ident(path: Path) -> tuple[int, int]:
+    st = path.lstat()
+    return st.st_dev, st.st_ino
+
+
+# Docker's own words when no daemon listens on its socket: then no container can be running.
+# Any other failure means the containers couldn't be read (Aura's HOLD, 2026-12-15).
+DOCKER_ABSENT = ("connect: no such file or directory", "connect: connection refused",
+                 "cannot connect to the docker daemon", "is the docker daemon running")
+REMOVE_BUDGET_S = 120.0  # a clear stops here and keeps the rest, well inside the app's 300 s request
+ASIDE = "aura-removing-"  # an entry set aside to be removed; a leftover is listed and judged again
+KEPT = "aura-kept-"  # (hidden, with a leading dot) a swapped-in entry whose name was taken again: never removed
+RENAME_EXCL = 0x00000004  # renameatx_np: fail if the destination exists
+
+
+def _docker_mounts(run, left=lambda cap: cap) -> list[str] | None:
+    """The host folders running containers mount: [] when Docker isn't installed or no daemon
+    listens on its socket (then no container runs), None when it couldn't be read."""
     docker = shutil.which("docker") or next((d for d in ("/usr/local/bin/docker", "/opt/homebrew/bin/docker")
                                              if os.path.isfile(d)), None)
     if docker is None:
         return []
     try:
-        ids = run([docker, "ps", "-q"], capture_output=True, text=True, timeout=20, check=False)
+        ids = run([docker, "ps", "-q"], capture_output=True, text=True, timeout=left(20), check=False)
         if ids.returncode != 0:
-            return []  # the daemon isn't running: no container is
+            said = f"{ids.stdout}\n{ids.stderr}".lower()
+            return [] if any(words in said for words in DOCKER_ABSENT) else None
         if not ids.stdout.split():
             return []
         seen = run([docker, "inspect", "-f", "{{range .Mounts}}{{.Source}}\n{{end}}", *ids.stdout.split()],
-                   capture_output=True, text=True, timeout=READ_TIMEOUT, check=False)
+                   capture_output=True, text=True, timeout=left(READ_TIMEOUT), check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if seen.returncode != 0:
@@ -81,19 +101,34 @@ class InUse:
     commands: list[str]
 
     @classmethod
-    def read(cls, run=subprocess.run) -> InUse | None:
-        """Read now; None if any reading fails (then nothing may be removed)."""
+    def read(cls, run=subprocess.run, timeout: float = READ_TIMEOUT) -> InUse | None:
+        """Read now; None if any reading fails or is incomplete (then nothing may be removed). The
+        whole reading, every command in it, ends within `timeout` seconds (code review, 2026-12-15)."""
+        end = time.monotonic() + timeout
+
+        def left(cap: float) -> float:
+            rest = end - time.monotonic()
+            if rest <= 0:
+                raise subprocess.TimeoutExpired("in-use reading", timeout)
+            return min(cap, rest)
+
         try:
+            # lsof exits 1 when it couldn't read some process; its list is then partial, and nothing
+            # may be removed on it (Aura's HOLD, 2026-12-15). A non-root reading never shows another
+            # user's processes, root's included: the one gap left, stated in the review packet.
             files = run(["/usr/sbin/lsof", "-n", "-P", "-w", "-Fn"], capture_output=True, text=True,
-                        timeout=READ_TIMEOUT, check=False)
+                        timeout=left(READ_TIMEOUT), check=False)
             # -E adds each process's environment, so AURA_DATA_DIR=/private/tmp/aura-x counts as in use
             procs = run(["/bin/ps", "-axwwE", "-o", "command="], capture_output=True, text=True,
-                        timeout=READ_TIMEOUT, check=False)
+                        timeout=left(READ_TIMEOUT), check=False)
         except (OSError, subprocess.SubprocessError):
             return None
-        if procs.returncode != 0 or not files.stdout:  # lsof exits 1 when some process can't be read
+        if procs.returncode != 0 or files.returncode != 0 or not files.stdout:
             return None
-        mounts = _docker_mounts(run)
+        try:
+            mounts = _docker_mounts(run, left)
+        except subprocess.TimeoutExpired:
+            return None
         if mounts is None:
             return None
         return cls(open_paths=[line[1:] for line in files.stdout.splitlines() if line.startswith("n/")] + mounts,
@@ -267,10 +302,11 @@ def _changed(st: os.stat_result) -> float:
     return max(st.st_mtime, st.st_ctime)
 
 
-def changed_since(path: Path, cutoff: float) -> bool:
+def changed_since(path: Path, cutoff: float, deadline: float | None = None) -> bool:
     """Whether anything under `path` (itself included) changed after `cutoff`, by the later of its
     modified and changed times. Stops at the first such entry; anything that can't be read counts
-    as a change, since something may still be at work there."""
+    as a change, since something may still be at work there, and so does a walk still going at
+    `deadline` (a time.monotonic() value): unfinished means not shown to be old."""
     try:
         if _changed(path.lstat()) > cutoff:
             return True
@@ -278,6 +314,8 @@ def changed_since(path: Path, cutoff: float) -> bool:
         return True
     pending = [path] if path.is_dir() and not path.is_symlink() else []
     while pending:
+        if deadline is not None and time.monotonic() >= deadline:
+            return True
         try:
             with os.scandir(pending.pop()) as found:
                 for item in found:
@@ -342,7 +380,7 @@ def _places(tmp: Path, uid: int) -> list[tuple[Path, str]]:
     return out
 
 
-def _eligible(path: Path, kind: str, usage: InUse, now: float, uid: int) -> bool:
+def _eligible(path: Path, kind: str, usage: InUse, now: float, uid: int, deadline: float | None = None) -> bool:
     try:
         if path.lstat().st_uid != uid:
             return False
@@ -351,8 +389,8 @@ def _eligible(path: Path, kind: str, usage: InUse, now: float, uid: int) -> bool
         if kind == "claude" and usage.claude_running:
             return False
         if kind == "tests":
-            return path.is_dir() and _lock_free(path) and not changed_since(path, now - STALE_AFTER_S)
-        return not changed_since(path, now - OLD_AFTER_S)
+            return path.is_dir() and _lock_free(path) and not changed_since(path, now - STALE_AFTER_S, deadline)
+        return not changed_since(path, now - OLD_AFTER_S, deadline)
     except OSError:
         return False
 
@@ -365,47 +403,171 @@ def candidates(tmp: Path = TMP, now: float | None = None, usage: InUse | None = 
     usage = InUse.read() if usage is None else usage
     if usage is None:
         return []
-    found = [Item(path, _bytes(path), kind) for path, kind in _places(tmp, uid)
-             if _eligible(path, kind, usage, now, uid)]
+    found = []
+    for path, kind in _places(tmp, uid):
+        if _eligible(path, kind, usage, now, uid):
+            try:
+                found.append(Item(path, _bytes(path), kind, _ident(path)))
+            except OSError:
+                continue
     return sorted(found, key=lambda i: -i.bytes)
 
 
-def _no_link_above(path: Path) -> bool:
-    """Whether the folders above `path` are real folders all the way up (no link to elsewhere)."""
+def _open_folder(folder: Path) -> int:
+    """A descriptor for `folder`, opened one part at a time from / without following any link, so
+    nothing above an item can be swapped for a link between the check and the removal."""
+    if not folder.is_absolute():
+        raise OSError(f"not an absolute path: {folder}")
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
     try:
-        return os.path.realpath(path.parent) == str(path.parent)
+        for part in folder.parts[1:]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
     except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _rename_exclusive(fd: int, src: str, dst: str) -> None:
+    """Rename within the opened folder, failing if `dst` exists: never replaces anything (macOS
+    renameatx_np with RENAME_EXCL)."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameatx_np(fd, os.fsencode(src), fd, os.fsencode(dst), RENAME_EXCL) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), dst)
+
+
+def _set_aside(item: Item) -> tuple[int, str] | None:
+    """Move the listed entry aside under a random `aura-removing-` name in its folder (opened part by
+    part without following links), and check that what moved is the listed entry. An entry swapped in
+    meanwhile is put back, or, if its name was taken again, kept under a hidden name and never
+    removed. Returns the folder's descriptor and the new name, for `_delete_aside`; None if nothing
+    of ours was moved (Aura's HOLD and code review, 2026-12-15)."""
+    fd = _open_folder(item.path.parent)
+    try:
+        st = os.stat(item.path.name, dir_fd=fd, follow_symlinks=False)
+        if (st.st_dev, st.st_ino) != item.ident:
+            os.close(fd)
+            return None  # replaced since it was listed
+        aside = f"{ASIDE}{uuid.uuid4().hex}"
+        _rename_exclusive(fd, item.path.name, aside)
+        moved = os.stat(aside, dir_fd=fd, follow_symlinks=False)
+        if (moved.st_dev, moved.st_ino) != item.ident:  # swapped in between the check and the move
+            try:
+                _rename_exclusive(fd, aside, item.path.name)
+            except OSError:
+                _rename_exclusive(fd, aside, f".{KEPT}{uuid.uuid4().hex}")  # hidden, never removed
+            os.close(fd)
+            return None
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, aside
+
+
+def _delete_aside(fd: int, aside: str) -> None:
+    """Remove what `_set_aside` moved, through the folder's descriptor, and close it. A leftover
+    (a file that can't be removed, or a stop midway) keeps its `aura-removing-` name, so it is
+    listed again and judged by the same rules."""
+    try:
+        st = os.stat(aside, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISDIR(st.st_mode):
+            shutil.rmtree(aside, dir_fd=fd, ignore_errors=True)  # through descriptors, never following links
+        else:
+            os.unlink(aside, dir_fd=fd)  # a link itself, never what it points to
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _remove_one(item: Item) -> bool:
+    """Set the item aside and remove it now."""
+    moved = _set_aside(item)
+    if moved is None:
         return False
+    _delete_aside(*moved)
+    return True
 
 
-def remove(items: list[Item], tmp: Path = TMP, now: float | None = None, usage: InUse | None = None,
-           uid: int | None = None) -> tuple[list[Item], list[Item]]:
-    """Remove the listed items that may still be removed: (removed, kept). What is in use is read
-    afresh (unless given), and each item is checked again first; one this module wouldn't list now
-    (changed, busy, moved, or not one of its places) is kept."""
+def _set_aside_test_run(item: Item, now: float, uid: int, read, deadline: float) -> tuple[int, str] | None:
+    """A stopped test run's folder, set aside the way the sweep does it: its lock is held only for
+    the quick checks and the move, never during the walk, the reading or the removal, so a run
+    waiting for that lock never waits long (code review, 2026-12-15)."""
+    lock = lock_path(item.path)
+    try:
+        fd = os.open(lock, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return None  # a run holds it
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        if item.path.lstat().st_uid != uid or changed_since(item.path, now - STALE_AFTER_S, deadline):
+            return None
+        usage = read()
+        if usage is None or usage.touches(item.path):
+            return None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return None  # a run took it during the walk
+        if not _is_file_at(fd, lock):
+            return None
+        moved = _set_aside(item)
+        if moved is not None:
+            lock.unlink(missing_ok=True)  # safe: we hold the lock on the file at this path
+        return moved
+    finally:
+        os.close(fd)
+
+
+def remove(items: list[Item], tmp: Path = TMP, now: float | None = None, uid: int | None = None,
+           read=None, budget_s: float = REMOVE_BUDGET_S) -> tuple[list[Item], list[Item]]:
+    """Remove the listed items that may still be removed: (removed, kept). Just before each one,
+    what is in use is read afresh (`read`, default `InUse.read`), and the item is checked again; one
+    this module wouldn't list now (changed, busy, replaced, moved, or not one of its places), or any
+    item while the reading fails, is kept. Each item that passes is set aside at once: moved to an
+    `aura-removing-` name, where nothing can find it by its old path. "Removed" means set aside; the
+    slow part, deleting it, runs on a background thread after the answer, and anything that thread
+    leaves (a file it can't remove, a quit midway) keeps its `aura-removing-` name and is listed
+    again. Every check is bounded by `budget_s`, the reading included: past it the rest is kept
+    (code review, 2026-12-15)."""
     now = _now() if now is None else now
     uid = os.getuid() if uid is None else uid
-    usage = InUse.read() if usage is None else usage
-    if usage is None:
-        return [], list(items)
+    stop_at = time.monotonic() + budget_s
+    if read is None:
+        def read() -> InUse | None:
+            left = stop_at - time.monotonic()
+            return InUse.read(timeout=min(READ_TIMEOUT, left)) if left > 1 else None
     places = dict(_places(tmp, uid))
     removed: list[Item] = []
     kept: list[Item] = []
+    aside: list[tuple[int, str]] = []
     for item in items:
         kind = places.get(item.path)
-        if kind != item.kind or not _no_link_above(item.path) or not _eligible(item.path, kind, usage, now, uid):
+        moved = None
+        if time.monotonic() < stop_at and kind == item.kind and item.ident is not None:
+            try:
+                if kind == "tests":
+                    moved = _set_aside_test_run(item, now, uid, read, stop_at)
+                else:
+                    usage = read()
+                    if (usage is not None and _ident(item.path) == item.ident
+                            and _eligible(item.path, kind, usage, now, uid, stop_at)):
+                        moved = _set_aside(item)
+            except (OSError, ValueError):  # ValueError: a name the system can't take back
+                moved = None
+        if moved is None:
             kept.append(item)
-            continue
-        try:
-            if kind == "tests":
-                done = bool(sweep_stale_basetemps(tmp, now=now, only={item.path}))
-            elif item.path.is_symlink() or not item.path.is_dir():
-                item.path.unlink()
-                done = True
-            else:
-                shutil.rmtree(item.path)
-                done = True
-        except OSError:
-            done = not os.path.lexists(item.path)
-        (removed if done else kept).append(item)
+        else:
+            aside.append(moved)
+            removed.append(item)
+    if aside:  # set aside already, so nothing can use them: deleted after the answer
+        threading.Thread(target=lambda: [_delete_aside(*a) for a in aside], daemon=True,
+                         name="temp-cleanup-delete").start()
     return removed, kept

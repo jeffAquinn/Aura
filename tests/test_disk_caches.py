@@ -299,7 +299,7 @@ def cleanup_places(tmp_path, monkeypatch):
     monkeypatch.setattr(disk_caches, "_tmp_seen", {})
     monkeypatch.setattr(disk_caches, "_listings", {})
     monkeypatch.setattr(temp_cleanup, "_now", lambda: NOW)
-    monkeypatch.setattr(temp_cleanup.InUse, "read", classmethod(lambda cls, run=None: cls([], [])))
+    monkeypatch.setattr(temp_cleanup.InUse, "read", classmethod(lambda cls, run=None, timeout=None: cls([], [])))
     return places
 
 
@@ -377,6 +377,55 @@ def test_instruments_cache_is_cleared_only_when_instruments_is_not_running(setti
 def test_uv_is_not_offered(settings):
     # `uv cache prune` waits while any uv process holds the cache, Aura's own server included.
     assert "uv" not in [c["id"] for c in disk_caches.measure(settings)]
+
+
+def test_neo_reads_sizes_and_counts_but_never_temp_names_or_the_listing(settings, cleanup_places):
+    # Aura's HOLD, 2026-12-15: temp names can show project names and session ids.
+    _old(cleanup_places["tmp"] / "aura-secret-project")
+    aura, _ = make_aura(settings)
+    client = TestClient(create_app(aura, TOKEN, None), base_url="http://127.0.0.1")
+    seen = client.get("/v1/disk-caches", headers={**USER, "X-Aura-Actor": "neo"})
+    assert seen.status_code == 200 and "aura-secret-project" not in seen.text and "listing" not in seen.json()
+    [tmp] = [c for c in seen.json()["caches"] if c["id"] == "tmp"]
+    assert tmp["bytes"] > 0 and tmp["files"] == 1 and "items" not in tmp
+    assert "aura-secret-project" in client.get("/v1/disk-caches", headers=USER).text
+
+
+def test_a_path_whose_entry_was_replaced_after_the_dialog_is_kept(settings, cleanup_places):
+    tmp = cleanup_places["tmp"]
+    shown = _old(tmp / "aura-shown")
+    disk_caches.measure(settings)
+    token = disk_caches.listing_token()
+    shown.rename(tmp / "aura-elsewhere")
+    _old(tmp / "aura-shown")  # another folder, old too, now at the confirmed path
+    report = {}
+    disk_caches.clear(settings, ["tmp"], report=report, listing=token)
+    assert (tmp / "aura-shown" / "data.bin").exists() and report["kept"]["tmp"] == 1
+
+
+def test_instruments_starting_during_a_clear_stops_it(settings, cleanup_places, monkeypatch):
+    cache = cleanup_places["instruments"]
+    cache.mkdir(parents=True)
+    for n in range(3):
+        (cache / f"t{n}.trace").write_bytes(b"t" * 100)
+    monkeypatch.setattr(disk_caches, "_instruments_dir", lambda: cache)
+    monkeypatch.setattr(disk_caches, "INSTRUMENTS_RECHECK_S", 0)  # ask before every file
+    answers = iter([False, True, True, True])  # not running for the first file, then started
+    monkeypatch.setattr(disk_caches, "_instruments_running", lambda: next(answers))
+    disk_caches.clear(settings, ["instruments"])
+    assert len(list(cache.iterdir())) == 2
+
+
+def test_instruments_started_after_the_dialog_keeps_everything(settings, cleanup_places, monkeypatch):
+    cache = cleanup_places["instruments"]
+    cache.mkdir(parents=True)
+    (cache / "t.trace").write_bytes(b"t" * 100)
+    monkeypatch.setattr(disk_caches, "_instruments_dir", lambda: cache)
+    monkeypatch.setattr(disk_caches, "_instruments_running", lambda: False)
+    [entry] = [c for c in disk_caches.measure(settings) if c["id"] == "instruments"]
+    assert entry["bytes"] > 0  # what the dialog showed
+    monkeypatch.setattr(disk_caches, "_instruments_running", lambda: True)  # then Instruments opened
+    assert disk_caches.clear(settings, ["instruments"]) == {"instruments": 0} and (cache / "t.trace").exists()
 
 
 def test_the_server_lists_the_new_entries_audits_a_clear_and_never_takes_a_path(settings, cleanup_places):

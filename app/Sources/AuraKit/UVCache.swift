@@ -87,6 +87,33 @@ public enum UVCache {
 
     // MARK: - running uv
 
+    /// What uv wrote, gathered by the pipe's handler. Reads use read(2), which never throws, and
+    /// happen under the same lock as the close, so a read can't meet a closed descriptor (code
+    /// review, 2026-12-15: `availableData` on a closed handle raises and would end the app).
+    final class Gathered: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bytes = Data()
+        private var ended = false
+        private var closed = false
+
+        func readAvailable(from fd: Int32) {
+            lock.lock(); defer { lock.unlock() }
+            guard !closed, !ended else { return }
+            var buffer = [UInt8](repeating: 0, count: 65_536)
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            if count > 0 { bytes.append(contentsOf: buffer[0..<count]) } else if count == 0 { ended = true }
+        }
+
+        func close(_ handle: FileHandle) {
+            lock.lock(); defer { lock.unlock() }
+            closed = true
+            try? handle.close()
+        }
+
+        var data: Data { lock.lock(); defer { lock.unlock() }; return bytes }
+        var atEnd: Bool { lock.lock(); defer { lock.unlock() }; return ended }
+    }
+
     struct Run: Sendable {
         let status: Int32
         let output: String
@@ -107,7 +134,11 @@ public enum UVCache {
         } catch {
             return Run(status: -1, output: error.localizedDescription, timedOut: false)
         }
-        let reading = Task.detached { pipe.fileHandleForReading.readDataToEndOfFile() }
+        // Output is gathered as it arrives, never by a blocking read: a helper uv started may keep the
+        // pipe open after uv is gone (code review, 2026-12-15).
+        let gathered = Gathered()
+        let reader = pipe.fileHandleForReading
+        reader.readabilityHandler = { _ in gathered.readAvailable(from: reader.fileDescriptor) }
         let deadline = ContinuousClock.now + timeout
         var timedOut = false
         while process.isRunning {
@@ -118,8 +149,21 @@ public enum UVCache {
             }
             try? await Task.sleep(for: .milliseconds(50))
         }
+        // Every wait is bounded (Aura's HOLD, 2026-12-15): a uv that ignores SIGTERM gets SIGKILL after
+        // three seconds, and output still held open by a child is given up after two more.
+        let grace = ContinuousClock.now + .seconds(3)
+        while process.isRunning, ContinuousClock.now < grace {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         process.waitUntilExit()
-        let output = String(decoding: await reading.value, as: UTF8.self)
-        return Run(status: process.terminationStatus, output: output, timedOut: timedOut)
+        let ended = ContinuousClock.now + .seconds(2)
+        while !gathered.atEnd, ContinuousClock.now < ended {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        reader.readabilityHandler = nil
+        gathered.close(reader)
+        return Run(status: process.terminationStatus, output: String(decoding: gathered.data, as: UTF8.self),
+                   timedOut: timedOut)
     }
 }
