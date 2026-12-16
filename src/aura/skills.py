@@ -66,7 +66,8 @@ for name in sorted(n for n in dir(mod) if n.startswith("test_")):
         results.append({"name": name, "status": "passed", "detail": ""})
     except Exception:
         results.append({"name": name, "status": "failed", "detail": traceback.format_exc(limit=3)[-800:]})
-print("AURA_TESTS " + json.dumps(results))
+# A fresh line: an unfinished print from the tests can't swallow it (Aura's HOLD on 9cc4d41).
+print("\\nAURA_TESTS " + json.dumps(results))
 """
 
 

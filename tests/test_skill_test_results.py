@@ -88,3 +88,39 @@ def test_run_tests_reads_with_this_rule(tmp_path: Path):
     manager = SkillManager(tmp_path / "skills", tmp_path, FakeSandbox(run(line([OK]), exit_code=None, timed_out=True)), audit)
     checks = manager.run_tests(tmp_path, "aura-skill-demo:1", vault=False)
     assert checks and not all(c["status"] == "passed" for c in checks)  # the post-deploy check now fails it
+
+
+# --- Aura's HOLD on 9cc4d41: an unterminated print hid the harness's own line ---
+
+def harness_run(tmp_path: Path, test_skill: str) -> RunResult:
+    """The real harness (skills.TESTS) over a fixture this test writes, in its own isolated Python,
+    pointed at the fixture instead of /skill. The fixture is test data, not a skill."""
+    import subprocess
+    import sys
+
+    from aura.skills import TESTS
+
+    folder = tmp_path / "fixture"
+    folder.mkdir()
+    (folder / "test_skill.py").write_text(test_skill)
+    code = TESTS.replace('"/skill"', repr(str(folder)))
+    assert code != TESTS
+    done = subprocess.run([sys.executable, "-I", "-"], input=code, capture_output=True, text=True, timeout=30, check=False)
+    return run(done.stdout, done.returncode, False, done.stderr)
+
+
+def test_a_fake_line_then_an_unfinished_line_cannot_hide_the_real_result(tmp_path):
+    """Aura's reproduction: a fake passing line, then `print("progress: ", end="")`, so the harness's
+    line was glued to "progress: " and only the fake one was read: a pass, with a failing test."""
+    fixture = (
+        "print('AURA_TESTS ' + '[{\"name\": \"test_ok\", \"status\": \"passed\", \"detail\": \"\"}]')\n"
+        "print('progress: ', end='')\n"
+        "def test_bad():\n    assert False\n"
+    )
+    results = read_test_results(harness_run(tmp_path, fixture))
+    assert failed_with(results, "more than one result line")
+
+
+def test_an_unfinished_line_alone_does_not_hide_an_honest_result(tmp_path):
+    fixture = "print('progress: ', end='')\ndef test_ok():\n    assert True\n"
+    assert read_test_results(harness_run(tmp_path, fixture)) == [{"name": "test_ok", "status": "passed", "detail": ""}]
