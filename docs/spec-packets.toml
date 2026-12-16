@@ -4,7 +4,8 @@
 # A quote is a whole file, or `lines` lines from the one line that holds `start`.
 # When the work a packet serves is approved and tagged, its entry leaves this list and its files go to the
 # Vault's `archive/` (2026-12-14: S2 to S4 of Docker Sandboxes, Singularity of Purpose, Wisdom retrieval;
-# 2026-12-15: Chat dictation, tagged chat-dictation, and ChatView dropped files, tagged chatview-dropped-files).
+# 2026-12-15: Chat dictation, tagged chat-dictation, ChatView dropped files, tagged chatview-dropped-files,
+# and Disk cleanup, tagged disk-cleanup).
 
 [docker-sandboxes]
 title = "Docker Sandboxes: the code the spec cites"
@@ -377,100 +378,46 @@ start = "def test_a_vault_read_skill_whose_workspace_is_a_link_never_starts(env,
 lines = 12
 about = "The `run_checked` caller: a linked workspace raises before the sandbox runs."
 
-[disk-cleanup-rules]
-title = "Disk cleanup: what may be removed from /private/tmp, and how each removal is checked"
-spec = "disk-cleanup.md"
-note = "Tickets T1 and T2 (the user, 2026-12-15), with the code review (high), the security review and Aura's HOLD fixes: an unreadable scan never counts as idle, and a container mount at, inside or above an item keeps it. The lock sweep moved from conftest unchanged is left out (its section, between the two quotes). The removal is in disk-cleanup-removal-code.md; the review packet is disk-cleanup-review.md."
+[knowledge-search]
+title = "Knowledge search reads whole files: the code"
+spec = "knowledge-search-review.md"
+note = "The user's request for the best-practices shelf (2026-12-15), the code review's fixes, and Aura's first review conditions: a 3 s time budget, a 2,048-token answer, a coherent passage before scattered words, whole words before word starts, and the privacy check on the whole text read. Tests are in knowledge-search-tests-code.md; the design is quoted at the end."
 
-[[disk-cleanup-rules.cite]]
-path = "src/aura/temp_cleanup.py"
-start = "\"\"\"Old, unused entries in /private/tmp (disk-cleanup.md, the user, 2026-12-15)."
-lines = 236
-about = "The rules in brief, the listed identity, and the in-use reading: lsof whole, ps -E, and running containers' mounts, which keep an item when they are at, inside or above it; Docker idle only on a no-socket or refused diagnostic."
+[[knowledge-search.cite]]
+path = "src/aura/tools/vault.py"
+start = "# How deep search_knowledge reads (the user, 2026-12-15: \"push it as far as we can\"). Measured on this"
+lines = 20
+about = "The limits: read depth, budgets, passages, the time and token budgets, the common words."
 
-[[disk-cleanup-rules.cite]]
-path = "src/aura/temp_cleanup.py"
-start = "# --- what the disk menu lists and removes ---"
-lines = 133
-about = "The age rule (mtime or ctime), the owner and mode check, and candidates(). The removal is in disk-cleanup-removal-code.md."
+[[knowledge-search.cite]]
+path = "src/aura/tools/vault.py"
+start = "class _KnowledgeSection:"
+lines = 113
+about = "A section and its score, the passage it shows, the query as repeated, the lazy folder walk, the token estimate, the table-of-contents test, and the cut into sections."
 
-[disk-cleanup-removal]
-title = "Disk cleanup: how each removal is checked and done"
-spec = "disk-cleanup.md"
-note = "Aura's HOLD fixes (2026-12-15): a fresh reading and the identity before each item, the set-aside through a folder opened without links, an exclusive rename and its put-back, a stopped test run under its own lock, the time budget, and the deletion after the answer carrying the verified identity. The rules are in disk-cleanup-rules-code.md; the review packet is disk-cleanup-review.md."
+[[knowledge-search.cite]]
+path = "src/aura/tools/vault.py"
+start = "    def search_knowledge(self, query: str, limit: int = 5) -> str:"
+lines = 130
+about = "The search: the reads and their budgets, the privacy check, the tiers, and the answer within its token budget."
 
-[[disk-cleanup-removal.cite]]
-path = "src/aura/temp_cleanup.py"
-start = "def _open_folder(folder: Path) -> int:"
-lines = 186
-about = "From the folder opened part by part to remove(), the end of the file."
+[[knowledge-search.cite]]
+path = "src/aura/tools/vault.py"
+start = "    def search_knowledge(query: str, limit: int = 5) -> str:"
+lines = 7
+about = "The tool's description, which asks for specific words."
 
-[disk-cleanup-menu]
-title = "Disk cleanup: the listing, the clear, the Instruments cache, the routes and the confirmation"
-spec = "disk-cleanup.md"
-note = "Ticket T2 and T3, the path display (a9ebac5), and Aura's HOLD fixes: the listing binds each path to its entry, Instruments is checked before each file, and Neo reads sizes and counts only."
+[[knowledge-search.cite]]
+path = "docs/retrieval.md"
+start = "## Knowledge search reads whole files (2026-12-15)"
+lines = 20
+about = "The design."
 
-[[disk-cleanup-menu.cite]]
-path = "src/aura/disk_caches.py"
-start = "def _tmp_listing(refresh: bool = False) -> tuple[list[temp_cleanup.Item], str]:"
-lines = 24
-about = "The listing, reused for a minute, binding each path to the entry it named, and the token naming it."
+[knowledge-search-tests]
+title = "Knowledge search reads whole files: the tests"
+spec = "knowledge-search-review.md"
+note = "Each test failed before its change. The last section holds Aura's conditions, one test each. The code is in knowledge-search-code.md."
 
-[[disk-cleanup-menu.cite]]
-path = "src/aura/disk_caches.py"
-start = "def _clear_tmp(ids: list[str], listing: str | None, freed: dict[str, int], report: dict[str, Any]) -> None:"
-lines = 43
-about = "A clear removes only what the confirmed listing named; the Instruments clear stops when Instruments runs."
-
-[[disk-cleanup-menu.cite]]
-path = "src/aura/server.py"
-start = "    # ── The models' disk caches (2026-12-04): the chat header's disk icon. Reading is open to the app;"
-lines = 39
-about = "The routes: Neo's read without names or the listing; the clear (a POST, refused to Neo by the Guard) and its audit."
-
-[[disk-cleanup-menu.cite]]
-path = "tests/test_disk_caches.py"
-start = "def test_neo_reads_sizes_and_counts_but_never_temp_names_or_the_listing(settings, cleanup_places):"
-lines = 61
-about = "Tests: Neo's read, a replaced entry after the dialog, and Instruments starting before or during a clear."
-
-[[disk-cleanup-menu.cite]]
-path = "app/Sources/AuraKit/DiskCaches.swift"
-about = "The app's model and the confirmation: each folder named once, item counts, Cancel the default (in ChatView)."
-
-[disk-cleanup-quit]
-title = "Disk cleanup: uv's prune at quit"
-spec = "disk-cleanup.md"
-note = "Ticket T5 (the user, 2026-12-15), with its code review (medium) fixes and Aura's HOLD fix: every wait after the time limit is bounded (SIGKILL after three seconds)."
-
-[[disk-cleanup-quit.cite]]
-path = "app/Sources/AuraKit/UVCache.swift"
-about = "Whole: uv's size, the prune (never --force, stopped after two minutes, bounded after that) and the quit question."
-
-[[disk-cleanup-quit.cite]]
-path = "app/Sources/Aura/AuraApp.swift"
-start = "    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {"
-lines = 71
-about = "The quit window only when ticked, never for a logout, restart or shutdown; the server stops before the prune."
-
-[disk-cleanup-tests]
-title = "Disk cleanup: the tests of the removal guards"
-spec = "disk-cleanup.md"
-note = "T1's tests with every review round's. The server-side tests Aura's HOLD asked for are in disk-cleanup-menu-code.md."
-
-[[disk-cleanup-tests.cite]]
-path = "tests/test_temp_cleanup.py"
-start = "\"\"\"temp_cleanup (disk-cleanup.md T1): old, unused /private/tmp entries are listed and removed;"
-lines = 284
-about = "Part 1: in use, age, owner, links, Claude Code temp, the listing's identity. Part 2 is in disk-cleanup-tests-removal-code.md."
-
-[disk-cleanup-tests-removal]
-title = "Disk cleanup: the tests of the removal guards, part 2"
-spec = "disk-cleanup.md"
-note = "Container mounts above an item, the scans that can't be read, the per-item reading, the set-aside and deletion identity, the lock, the budget."
-
-[[disk-cleanup-tests-removal.cite]]
-path = "tests/test_temp_cleanup.py"
-start = "def test_a_container_mounting_a_folder_above_an_item_keeps_it(tmp, monkeypatch):"
-lines = 402
-about = "Part 2, to the end of the file."
+[[knowledge-search-tests.cite]]
+path = "tests/test_knowledge_search.py"
+about = "The whole file."

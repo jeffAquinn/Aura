@@ -4,6 +4,8 @@ fixed tiers of evidence, a stable tie-break, and the reason each result ranks wh
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 import aura.tools.vault as V
@@ -200,3 +202,127 @@ def test_only_the_files_shown_get_a_snippet(library, monkeypatch):
     vault.search_knowledge("rust", limit=2)
 
     assert len(made) <= 2 * V.KNOWLEDGE_SECTIONS
+
+
+# --- Aura's review (2026-12-15): her conditions, each a regression test ---
+
+def test_rust_outranks_rusty(library):
+    vault, kb = library
+    # "Rusty" sits in the shorter section (the stronger one by length) and first by path: only the
+    # whole-word tier puts "Rust" first.
+    (kb / "a-java.md").write_text("## Java\nRusty Harold.\n")
+    (kb / "b-langs.md").write_text("## Systems\n* Programming Rust, a practical guide - Jim Blandy and Jason Orendorff\n")
+
+    result = vault.search_knowledge("rust")
+
+    assert entries(result) == ["Knowledge/b-langs.md", "Knowledge/a-java.md"]
+    assert "word starts only" in result.splitlines()[2]
+
+
+def test_a_coherent_passage_outranks_words_scattered_across_sections(library):
+    vault, kb = library
+    (kb / "a-scattered.md").write_text("## Rust\nRust Rust Rust Rust.\n\n## Memory\nOwnership ownership ownership.\n")
+    (kb / "b-coherent.md").write_text("## Notes\nIn Rust, ownership decides who frees memory.\n")
+
+    assert entries(vault.search_knowledge("rust ownership")) == ["Knowledge/b-coherent.md", "Knowledge/a-scattered.md"]
+
+
+def test_a_file_matching_only_in_its_table_of_contents_isnt_found(library):
+    vault, kb = library
+    (kb / "contents.md").write_text("* [Rust](#rust)\n* [Go](#go)\n\n## Go\n* [Go Book](https://x.org/go)\n")
+
+    assert "No Knowledge sources matched" in vault.search_knowledge("rust")
+
+
+def test_neo_never_sees_a_file_whose_personal_data_sits_past_the_old_128_kb(library):
+    from aura.audit import asked_by_actor
+    vault, kb = library
+    card = "4539 5787 6362 1486"  # made up: passes Luhn, as in test_neo_personal_data.py
+    (kb / "deep.md").write_text("## Tides\nTide tables.\n" + "filler line\n" * 20_000 + f"card {card}\n")
+    assert (kb / "deep.md").stat().st_size > 128_000
+
+    with asked_by_actor("neo"):
+        hidden = vault.search_knowledge("tide")
+    assert "deep.md" not in hidden and card not in hidden and "hit(s)" not in hidden
+    assert "Knowledge/deep.md" in vault.search_knowledge("tide")  # the user's own search still finds it
+
+
+def test_a_search_ends_itself_at_its_time_budget(library, monkeypatch):
+    vault, kb = library
+    (kb / "a.md").write_text("needle")
+    monkeypatch.setattr(V, "KNOWLEDGE_SEARCH_SECONDS", 0.0)
+
+    assert "[search stopped after 0 s: narrow the search]" in vault.search_knowledge("needle")
+    assert not vault.search_knowledge("needle").startswith("No Knowledge sources matched")
+
+
+def test_the_answer_stays_within_its_token_budget_even_in_wide_scripts(library):
+    vault, kb = library
+    for i in range(20):
+        (kb / f"zh{i:02}.md").write_text("## Rust\n" + "".join(f"* Rust 语言圣经 第{j}章 所有权与借用\n" for j in range(80)))
+
+    result = vault.search_knowledge("rust", limit=20)
+
+    assert V._estimated_tokens(result) <= V.KNOWLEDGE_RESULT_TOKENS
+    assert "more file(s), not shown to keep this answer short" in result
+    assert len(entries(result)) >= 2
+
+
+def test_the_token_budget_is_an_eighth_of_the_smallest_working_window():
+    from aura.context_capacity import MIN_WORKING_WINDOW
+    assert V.KNOWLEDGE_RESULT_TOKENS * 8 == MIN_WORKING_WINDOW
+
+
+def test_the_line_naming_left_out_files_counts_against_the_budget(library, monkeypatch):
+    vault, kb = library
+    for i in range(20):
+        (kb / f"python-guide-with-a-long-file-name-{i:02}.md").write_text("## Python\n" + "Python tips. " * 30)
+    monkeypatch.setattr(V, "KNOWLEDGE_RESULT_TOKENS", 400)
+
+    result = vault.search_knowledge("python", limit=20)
+
+    assert V._estimated_tokens(result) <= 400 and "more file(s)" in result
+
+
+# --- the code review of Aura's conditions (2026-12-15) ---
+
+def test_a_long_query_or_wide_passage_never_breaks_the_token_budget(library, monkeypatch):
+    vault, kb = library
+    (kb / "语言圣经-所有权与借用-深入理解.md").write_text("## Rust\n" + "Rust 所有权与借用 " * 200)
+    (kb / "b.md").write_text("## Rust\nRust notes.")
+    monkeypatch.setattr(V, "KNOWLEDGE_RESULT_TOKENS", 300)
+
+    result = vault.search_knowledge("rust " + "x" * 3_000)
+
+    assert V._estimated_tokens(result) <= 300
+    assert "[Source: Knowledge/语言圣经-所有权与借用-深入理解.md]" in result  # the path is never cut
+
+
+def test_the_walk_stops_at_the_deadline_instead_of_listing_everything_first(library, monkeypatch):
+    vault, kb = library
+    for i in range(50):
+        (kb / f"d{i:02}").mkdir()
+        (kb / f"d{i:02}" / "a.md").write_text("nothing here")
+    clock = iter(range(10**6))  # each look at the clock is a second later
+    monkeypatch.setattr(V.time, "monotonic", lambda: next(clock))
+    listed = []
+    real_scandir = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda path=".": listed.append(path) or real_scandir(path))
+
+    vault.search_knowledge("needle")
+
+    assert len(listed) < 10  # folders listed: the walk ended near the deadline, not after all 51
+
+
+def test_a_search_stopped_before_any_match_isnt_read_as_no_match(library, monkeypatch):
+    from aura.middleware import _no_progress
+    vault, kb = library
+    (kb / "a.md").write_text("needle")
+    monkeypatch.setattr(V, "KNOWLEDGE_SEARCH_SECONDS", 0.0)
+
+    result = vault.search_knowledge("needle")
+
+    assert "stopped before it found a match" in result
+    assert not _no_progress("search_knowledge", result)  # the loop breaker doesn't count it as empty
+    monkeypatch.setattr(V, "KNOWLEDGE_SEARCH_SECONDS", 3.0)
+    assert _no_progress("search_knowledge", vault.search_knowledge("zebra"))  # a real miss still counts
