@@ -381,7 +381,7 @@ about = "The `run_checked` caller: a linked workspace raises before the sandbox 
 [knowledge-search]
 title = "Knowledge search reads whole files: the code"
 spec = "knowledge-search-review.md"
-note = "The user's request for the best-practices shelf (2026-12-15), the code review's fixes, and Aura's first review conditions: a 3 s time budget, a 2,048-token answer, a coherent passage before scattered words, whole words before word starts, and the privacy check on the whole text read. Tests are in knowledge-search-tests-code.md; the design is quoted at the end."
+note = "The user's request for the best-practices shelf (2026-12-15), the code review's fixes, and Aura's first review conditions: a 3 s time budget, a 2,048-token answer, a coherent passage before scattered words, whole words before word starts, and the privacy check on the whole text read. The tests and the design (docs/retrieval.md) are in knowledge-search-tests-code.md."
 
 [[knowledge-search.cite]]
 path = "src/aura/tools/vault.py"
@@ -392,13 +392,13 @@ about = "The limits: read depth, budgets, passages, the time and token budgets, 
 [[knowledge-search.cite]]
 path = "src/aura/tools/vault.py"
 start = "class _KnowledgeSection:"
-lines = 113
-about = "A section and its score, the passage it shows, the query as repeated, the lazy folder walk, the token estimate, the table-of-contents test, and the cut into sections."
+lines = 143
+about = "A section and its score, the passage it shows, the query as repeated, the lazy folder walk, the budget's last cut, the token estimate, the table-of-contents test, and the cut into sections."
 
 [[knowledge-search.cite]]
 path = "src/aura/tools/vault.py"
 start = "    def search_knowledge(self, query: str, limit: int = 5) -> str:"
-lines = 130
+lines = 140
 about = "The search: the reads and their budgets, the privacy check, the tiers, and the answer within its token budget."
 
 [[knowledge-search.cite]]
@@ -407,17 +407,17 @@ start = "    def search_knowledge(query: str, limit: int = 5) -> str:"
 lines = 7
 about = "The tool's description, which asks for specific words."
 
-[[knowledge-search.cite]]
-path = "docs/retrieval.md"
-start = "## Knowledge search reads whole files (2026-12-15)"
-lines = 20
-about = "The design."
-
 [knowledge-search-tests]
 title = "Knowledge search reads whole files: the tests"
 spec = "knowledge-search-review.md"
-note = "Each test failed before its change. The last section holds Aura's conditions, one test each. The code is in knowledge-search-code.md."
+note = "Each test failed before its change. The later sections hold Aura's conditions and the review rounds, one test each. The design from docs/retrieval.md is quoted at the end. The code is in knowledge-search-code.md."
 
 [[knowledge-search-tests.cite]]
 path = "tests/test_knowledge_search.py"
 about = "The whole file."
+
+[[knowledge-search-tests.cite]]
+path = "docs/retrieval.md"
+start = "## Knowledge search reads whole files (2026-12-15)"
+lines = 20
+about = "The design."

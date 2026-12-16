@@ -237,7 +237,9 @@ def test_a_file_matching_only_in_its_table_of_contents_isnt_found(library):
 def test_neo_never_sees_a_file_whose_personal_data_sits_past_the_old_128_kb(library):
     from aura.audit import asked_by_actor
     vault, kb = library
-    card = "4539 5787 6362 1486"  # made up: passes Luhn, as in test_neo_personal_data.py
+    # Made up: passes Luhn, as in test_neo_personal_data.py. Built from parts, so this file (and its
+    # review packet) never holds it whole: the privacy filter would keep the packet from Aura's copy.
+    card = "4539 5787" + " 6362 1486"
     (kb / "deep.md").write_text("## Tides\nTide tables.\n" + "filler line\n" * 20_000 + f"card {card}\n")
     assert (kb / "deep.md").stat().st_size > 128_000
 
@@ -326,3 +328,112 @@ def test_a_search_stopped_before_any_match_isnt_read_as_no_match(library, monkey
     assert not _no_progress("search_knowledge", result)  # the loop breaker doesn't count it as empty
     monkeypatch.setattr(V, "KNOWLEDGE_SEARCH_SECONDS", 3.0)
     assert _no_progress("search_knowledge", vault.search_knowledge("zebra"))  # a real miss still counts
+
+
+# --- Aura's round 2 review (2026-12-15) ---
+
+def test_a_walk_that_ends_at_the_deadline_still_says_the_search_stopped(library, monkeypatch):
+    from aura.middleware import _no_progress
+    vault, kb = library
+    for i in range(3):
+        (kb / f"d{i}").mkdir()
+        (kb / f"d{i}" / "a.md").write_text("nothing here")
+    # The deadline is set at 0; every later look at the clock is past it, so the walk ends after the top
+    # folder (it holds no files) before the search loop ever sees a file or the clock.
+    clock = iter([0.0])
+    monkeypatch.setattr(V.time, "monotonic", lambda: next(clock, 100.0))
+
+    result = vault.search_knowledge("needle")
+
+    assert "search stopped after" in result and not _no_progress("search_knowledge", result)
+
+
+def test_a_large_file_cant_carry_the_search_far_past_its_deadline(library, monkeypatch):
+    vault, kb = library
+    (kb / "big.md").write_text("".join(f"## Part {i}\nneedle {i}\n" for i in range(20_000)))
+    ticks = iter(range(10**7))  # each look at the clock is a millisecond later
+    monkeypatch.setattr(V.time, "monotonic", lambda: next(ticks) / 1_000)
+    monkeypatch.setattr(V, "KNOWLEDGE_SEARCH_SECONDS", 0.005)
+    cut = V._knowledge_sections
+
+    looks = []
+    def counted(*args):
+        result = cut(*args)
+        looks.append(result)
+        return result
+    monkeypatch.setattr(V, "_knowledge_sections", counted)
+
+    result = vault.search_knowledge("needle")
+
+    assert looks == [None]  # the cut gave up inside the file, at the deadline
+    assert "search stopped after" in result
+
+
+def test_a_contents_heading_names_nothing(library):
+    vault, kb = library
+    (kb / "toc.md").write_text("## [Rust](#rust)\n\n## Go\n* [Go Book](https://x.org/go)\n")
+    (kb / "real.md").write_text("## Rust\nThe Rust book.\n")
+
+    result = vault.search_knowledge("rust")
+
+    assert entries(result) == ["Knowledge/real.md"]
+    assert "[Rust](#rust)" not in result
+
+
+def test_an_answer_whose_path_alone_is_over_the_budget_is_still_cut_to_it(library, monkeypatch):
+    vault, kb = library
+    deep = kb.joinpath(*["很长的文件夹名称" * 4] * 6)
+    deep.mkdir(parents=True)
+    (deep / "rust.md").write_text("## Rust\nRust notes.")
+    monkeypatch.setattr(V, "KNOWLEDGE_RESULT_TOKENS", 120)
+
+    result = vault.search_knowledge("rust")
+
+    assert V._estimated_tokens(result) <= 120 and "cut to fit" in result
+
+
+# --- the code review of the round 2 fixes (2026-12-15) ---
+
+def test_many_query_words_over_one_huge_section_stop_at_the_deadline(monkeypatch):
+    calls = iter(range(1, 10**6))  # each look at the clock is a second later
+    monkeypatch.setattr(V.time, "monotonic", lambda: next(calls))
+    patterns = {f"w{i}": V.re.compile(f"(?<!\\w)w{i}") for i in range(40)}
+
+    assert V._knowledge_sections("## One section\n" + "w1 w2 w3\n" * 100, patterns, None, deadline=5) is None
+
+
+def test_the_last_cut_keeps_the_stop_line():
+    stop = "[search stopped after 3 s: narrow the search]"
+
+    result = V._within_budget("- [Source: " + "很长" * 5_000 + "]", [stop])
+
+    assert result.endswith(stop) and "cut to fit" in result
+    assert V._estimated_tokens(result) <= V.KNOWLEDGE_RESULT_TOKENS
+
+
+def test_a_search_that_read_everything_just_past_the_deadline_is_a_real_miss(library, monkeypatch):
+    from aura.middleware import _no_progress
+    vault, kb = library
+    (kb / "a.md").write_text("## Hay\nhaystackneedle\n")  # passes the quick test, matches no word start
+    now = [0.0]
+    monkeypatch.setattr(V.time, "monotonic", lambda: now[0])
+    cut = V._knowledge_sections
+    def slow(*args):
+        result = cut(*args)
+        now[0] = 100.0  # the deadline passes while the last file is read
+        return result
+    monkeypatch.setattr(V, "_knowledge_sections", slow)
+
+    result = vault.search_knowledge("needle")
+
+    assert result.startswith("No Knowledge sources matched") and _no_progress("search_knowledge", result)
+
+
+def test_a_self_linked_heading_with_content_under_it_keeps_its_heading(library):
+    vault, kb = library
+    (kb / "readme.md").write_text("## [Rust](#rust)\n* The Rust Programming Language\n")
+
+    result = vault.search_knowledge("rust")
+
+    assert entries(result) == ["Knowledge/readme.md"]
+    assert 'heading "## [Rust](#rust)"' in result

@@ -127,17 +127,35 @@ def _shown_query(query: str) -> str:
     return query if len(query) <= 200 else query[:200] + "…"
 
 
-def _walk_files(directories: list[Path], deadline: float) -> Iterator[Path]:
+def _walk_files(directories: list[Path], deadline: float) -> Iterator[Path | None]:
     """The files under `directories`, each folder's entries in name order, listed lazily: a huge or
-    slow tree stops at the search's deadline instead of being listed whole first. Links to folders
-    aren't followed; a link to a file is yielded, and the caller resolves it inside the Vault."""
+    slow tree stops at the search's deadline instead of being listed whole first, and yields None
+    when it does, so the search knows it ended early. Links to folders aren't followed; a link to a
+    file is yielded, and the caller resolves it inside the Vault."""
     for directory in directories:
         for folder, folders, files in os.walk(directory):
+            if time.monotonic() >= deadline:  # a folder is left unread: the walk ended early
+                yield None
+                return
             folders.sort()
             for name in sorted(files):
                 yield Path(folder) / name
-            if time.monotonic() >= deadline:
-                return
+
+
+def _within_budget(body: str, tail: list[str]) -> str:
+    """The last guarantee of a search's token budget: an answer still over it (a path too long to
+    fit even with no passage) has its body cut, and says so. The `tail` (the line naming left-out
+    files, the stop line) is kept whole: the model must still learn the search was incomplete."""
+    whole = "\n".join([body, *tail])
+    if _estimated_tokens(whole) <= KNOWLEDGE_RESULT_TOKENS:
+        return whole
+    mark = " … [cut to fit the answer's token budget]"
+    while body:
+        body = body[:len(body) * 3 // 4]
+        cut = "\n".join([body + mark, *tail])
+        if _estimated_tokens(cut) <= KNOWLEDGE_RESULT_TOKENS:
+            return cut
+    return "\n".join(tail)[:KNOWLEDGE_RESULT_TOKENS]
 
 
 def _estimated_tokens(text: str) -> int:
@@ -171,25 +189,37 @@ def _contents_line(line: str) -> bool:
 
 
 def _knowledge_sections(text: str, patterns: dict[str, re.Pattern[str]],
-                        phrase: re.Pattern[str] | None = None) -> list[_KnowledgeSection]:
+                        phrase: re.Pattern[str] | None = None,
+                        deadline: float | None = None) -> list[_KnowledgeSection] | None:
     """`text` cut at its Markdown headings (not inside fenced code), each section scored against the
-    query's words and phrase. Contents lines are left out, so a table of contents never matches."""
-    raw: list[tuple[str, list[str]]] = [("", [])]
+    query's words and phrase. Contents lines are left out, and so is a heading made only of in-page links
+    ("## [Rust](#rust)") with nothing under it, so a table of contents never matches; one with content
+    under it is a real section and keeps its heading. None if `deadline`
+    passes on the way: a large file can't carry a search far past its time budget."""
+    raw: list[tuple[str, list[str], bool]] = [("", [], False)]
     fenced = False
-    for line in text.splitlines():
+    for number, line in enumerate(text.splitlines()):
+        if deadline is not None and number % 2048 == 0 and time.monotonic() >= deadline:
+            return None
         if line.lstrip().startswith(("```", "~~~")):
             fenced = not fenced
         if not fenced and _HEADING.match(line):
-            raw.append((line.strip(), []))
+            raw.append((line.strip(), [], _contents_line(line)))
         elif not _contents_line(line):
             raw[-1][1].append(line)
     sections = []
-    for heading, lines in raw:
+    for heading, lines, contents in raw:
         body = "\n".join(lines).strip()
+        if contents and not body:
+            continue  # a contents entry written as a heading: it names nothing
         if not heading and not body:
             continue
         head, folded = heading.casefold(), body.casefold()
-        counts = {term: len(pattern.findall(head)) + len(pattern.findall(folded)) for term, pattern in patterns.items()}
+        counts = {}
+        for term, pattern in patterns.items():  # each word is a pass over the section: one huge section
+            if deadline is not None and time.monotonic() >= deadline:  # can't run far past the deadline
+                return None
+            counts[term] = len(pattern.findall(head)) + len(pattern.findall(folded))
         held = frozenset(t for t, n in counts.items() if n)
         whole = sum(1 for t in held if re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)", f"{head}\n{folded}"))
         sections.append(_KnowledgeSection(
@@ -789,9 +819,10 @@ class Vault:
         scanned = budget = 0
         stopped = ""
         deadline = time.monotonic() + KNOWLEDGE_SEARCH_SECONDS
+        timed_out = f"[search stopped after {KNOWLEDGE_SEARCH_SECONDS:g} s: narrow the search]"
         for candidate in _walk_files(directories, deadline):
-            if time.monotonic() >= deadline:
-                stopped = f"[search stopped after {KNOWLEDGE_SEARCH_SECONDS:g} s: narrow the search]"
+            if candidate is None or time.monotonic() >= deadline:  # files are left unread
+                stopped = timed_out
                 break
             if scanned >= KNOWLEDGE_FILE_LIMIT:
                 stopped = f"[search stopped after {KNOWLEDGE_FILE_LIMIT} text sources]"
@@ -818,7 +849,14 @@ class Vault:
             folded = text.casefold()
             if not any(term in folded for term in terms):
                 continue  # the quick test; the sections below match at word starts only
-            sections = [s for s in _knowledge_sections(text, patterns, phrase) if s.held]
+            cut = _knowledge_sections(text, patterns, phrase, deadline)
+            if cut is None:  # the deadline passed inside this file
+                stopped = timed_out
+                break
+            sections = [s for s in cut if s.held]
+            if sections and time.monotonic() >= deadline:  # this file's privacy check is left undone
+                stopped = timed_out
+                break
             if not sections or personal_data.hidden_from_neo(self.rel(source), text):
                 continue
             name = _name_words(source.stem)
@@ -880,7 +918,9 @@ class Vault:
         names = min(len(rest), SEARCH_NAMED)
         while names and not fits(answer(lines, rest, names)):
             names -= 1
-        return answer(lines, rest, names)
+        if fits(answer(lines, rest, names)):
+            return answer(lines, rest, names)
+        return _within_budget("\n".join(lines), answer([], rest, names).splitlines())
 
     def fence_problem(self, rel: str, actor: str | None = None) -> str | None:
         """Why the user's corrections refuse this agent's write to `rel` (recorded as `correction_held`),
