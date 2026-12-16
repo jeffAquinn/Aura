@@ -1,0 +1,15 @@
+# What was imported into the best-practices shelf (Aura_Vault/Knowledge/Best_Practices), and from where.
+# Each folder's FILES.sha256 lists its files' hashes; `files_sha256` is the hash of that list, kept here,
+# outside the Vault, so a file and its list changed together are still noticed. `source_sha256` is its SOURCE.md's. scripts/shelf-integrity.py
+# compares them, and verify.sh runs it. Change an entry only with a refresh the user approved: the new
+# commit is scanned first, then `scripts/shelf-integrity.py --fetch` must pass.
+
+# `paths` are the repository folders whose Markdown files were imported; --fetch names any that were left out.
+
+[[source]]
+folder = "Library"
+repository = "https://github.com/EbookFoundation/free-programming-books"
+commit = "782c910b6950a8b97931ad351f11bf166cb7aeca"
+paths = ["books", "courses", "casts", "more"]
+source_sha256 = "9361118e2c954472a7885ae33916b8c223e5057673834805524db4bc43480e9f"
+files_sha256 = "4f48eda4b579f50686e50f922c6b08dc92900d307cfcf560035a906ff67612a7"

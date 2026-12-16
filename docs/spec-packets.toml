@@ -5,7 +5,9 @@
 # When the work a packet serves is approved and tagged, its entry leaves this list and its files go to the
 # Vault's `archive/` (2026-12-14: S2 to S4 of Docker Sandboxes, Singularity of Purpose, Wisdom retrieval;
 # 2026-12-15: Chat dictation, tagged chat-dictation, ChatView dropped files, tagged chatview-dropped-files,
-# Disk cleanup, tagged disk-cleanup, and Knowledge search, tagged knowledge-search).
+# Disk cleanup, tagged disk-cleanup, and Knowledge search, tagged knowledge-search;
+# 2026-12-16: the audit test reading and Trinity's current copy, tagged audit-test-reading and
+# trinity-current-copy, whose files are still beside the specs).
 
 [docker-sandboxes]
 title = "Docker Sandboxes: the code the spec cites"
@@ -378,92 +380,35 @@ start = "def test_a_vault_read_skill_whose_workspace_is_a_link_never_starts(env,
 lines = 12
 about = "The `run_checked` caller: a linked workspace raises before the sandbox runs."
 
-[audit-test-reading]
-title = "The Workshop's audit reads a skill's test run strictly"
-spec = "audit-test-reading-review.md"
-note = "Found by the code review of best-practices ticket T1 (2026-12-15) and fixed at the user's request before T2 adds a skill that goes through this audit. Tests: tests/test_skill_test_results.py, the new test at the end of tests/test_governor.py, and tests/test_skill_tests_script.py (the developer runner, which uses the same reader)."
+[skill-provenance]
+title = "The audit's evidence, and one check from review to shipped commit"
+spec = "skill-provenance-review.md"
+note = "Ticket T1c of best-practices-tickets.md. Tests: tests/test_skill_provenance.py. The review document lists them."
 
-[[audit-test-reading.cite]]
-path = "src/aura/skills.py"
-start = "TESTS = \"\"\""
-lines = 56
-about = "The test harness that runs inside the sandbox (unchanged), then the new reader of its output."
+[[skill-provenance.cite]]
+path = "src/aura/governor/evidence.py"
+about = "The digest, the counts and the compressed report."
 
-[[audit-test-reading.cite]]
-path = "src/aura/skills.py"
-start = "    def run_tests(self, folder: Path, image: str, vault: bool) -> list[dict[str, str]]:"
-lines = 4
-about = "SkillManager.run_tests: the audit (workshop.py, the tests stage) and both post-deploy checks call it."
-
-[[audit-test-reading.cite]]
+[[skill-provenance.cite]]
 path = "src/aura/governor/workshop.py"
-start = "    def _deploy(self, task: Task) -> None:"
-lines = 62
-about = "The deploy and its two post-deploy checks, which now mount the Vault only when the manifest reads it."
+start = "    def _evidence(self, task: Task)"
+lines = 15
+about = "What the skill_audited entry gains. A failed write is named, and the audit stands."
 
-[[audit-test-reading.cite]]
-path = "tests/test_skill_test_results.py"
-about = "The reader's tests."
-
-[[audit-test-reading.cite]]
-path = "tests/test_governor.py"
-start = "@pytest.mark.parametrize(\"access\", [\"none\", \"read\"])"
-lines = 16
-about = "The post-deploy Vault mount follows the manifest, in both deploy branches."
-
-[[audit-test-reading.cite]]
-path = "scripts/skill-tests.py"
-about = "The developer runner of T1 (pushed in 91807f1), now reading runs with the same function."
-
-[trinity-current-copy]
-title = "Trinity reads the current version of files changed in the Vault"
-spec = "trinity-current-copy-review.md"
-note = "Asked by the user on 2026-12-15, after Aura (as Trinity) reviewed a stale packet twice. Tests: the sections from \"Trinity reads current files\" to the end of tests/test_trinity_agent.py, and test_public_copy_files_refuses_paths_that_leave_its_folder and test_a_pipe_swapped_in_for_a_file_is_unreadable_never_waited_on in tests/test_personal_data.py. The review document lists the rest of the evidence."
-
-[[trinity-current-copy.cite]]
-path = "src/aura/developer/vault_tasks.py"
-start = "def vault_changes("
-lines = 24
-about = "The comparison: baseline_drift's, unbounded, files only; a file that moves mid-walk counts as changed."
-
-[[trinity-current-copy.cite]]
-path = "src/aura/developer/vault_tasks.py"
-start = "def _sha(path: Path)"
+[[skill-provenance.cite]]
+path = "src/aura/governor/workshop.py"
+start = "        # Before any gate can stop it"
 lines = 2
-about = "The hash the comparison uses (round 2: a pipe swapped in raises, never blocks)."
+about = "The early digest, so a rejected audit names its content."
 
-[[trinity-current-copy.cite]]
-path = "src/aura/personal_data.py"
-start = "def open_plain("
-lines = 25
-about = "Round 2: the read that never waits, used by the hash and by the personal-data screen before it."
+[[skill-provenance.cite]]
+path = "src/aura/governor/workshop.py"
+start = "        # Again, now that the scan and the dependency checks are done"
+lines = 2
+about = "The digest that is approved, taken where it was before this change."
 
-[[trinity-current-copy.cite]]
-path = "src/aura/personal_data.py"
-start = "def public_copy_files("
-lines = 71
-about = "The copy: public_copy's descriptor walk for named files; the copy's own bytes screened; size checked before and after."
-
-[[trinity-current-copy.cite]]
-path = "src/aura/trinity_agent.py"
-start = "        # A turn's copy of current Vault files outlives it"
-lines = 9
-about = "The startup sweep: only copies older than any turn."
-
-[[trinity-current-copy.cite]]
-path = "src/aura/trinity_agent.py"
-start = "    def _current_files(self"
-lines = 82
-about = "What a turn copies, what it leaves out, and what she and the user are told; Neo's own changes."
-
-[[trinity-current-copy.cite]]
-path = "src/aura/trinity_agent.py"
-start = "    def _run(self"
-lines = 62
-about = "Where the turn makes the copy: inside the try whose finally removes it; Stop honoured after the comparison."
-
-[[trinity-current-copy.cite]]
-path = "tests/test_trinity_agent.py"
-start = "# --- Trinity reads current files"
-lines = 64
-about = "The helper and the first tests; every test is named in the review document."
+[[skill-provenance.cite]]
+path = "scripts/skill-provenance.py"
+start = "def digest_of(folder: Path)"
+lines = 127
+about = "The read-only check."

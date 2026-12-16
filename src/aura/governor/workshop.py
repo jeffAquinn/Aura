@@ -32,7 +32,7 @@ from typing import Any
 from aura.audit import AuditLog
 from aura.agents import AgentError, AgentRegistry, load_manifest as load_agent_manifest
 from aura.config import Settings
-from aura.governor import AuditReport, Finding, field_notes
+from aura.governor import AuditReport, Finding, evidence, field_notes
 from aura.governor.provenance import check_package, resolve
 from aura.governor.mechanics import compare as compare_mechanics
 from aura.governor.scan import FileUse, scan_skill
@@ -116,6 +116,8 @@ class Task:
     branch: str = ""
     base: str = ""
     digest: str = ""
+    digest_missing: str = ""  # why the digest is empty: "link", "size" or "empty" (evidence.digest)
+    digest_exact: bool = False  # no staged file holds NUL, which content_hash can't tell from its own separators
     pins: list[tuple[str, str]] = field(default_factory=list)  # every package in the image
     source: Path | None = None  # where the skill comes from (default: the Skills Inbox)
     sandbox_skill: Path | None = None  # short-lived visible Docker mount used only for skill tests
@@ -579,7 +581,8 @@ class Workshop:
                                 else "Ready for your review.")  # fmt: skip
                 event = "agent_audited" if task.kind == "agent" else "skill_audited"
                 self.audit.record(event, **({"agent": task.skill} if task.kind == "agent" else {"skill": task.skill}),
-                                  task=task.id, risk=task.report.risk, blocked=task.report.blocked)
+                                  task=task.id, risk=task.report.risk, blocked=task.report.blocked,
+                                  **self._evidence(task))
             except AuditCancelled:
                 task.stage, task.phase = "cancelled", "Cancelled"
                 task.message = "Cancelled. Nothing was installed."
@@ -597,6 +600,22 @@ class Workshop:
                                   error=task.error, progress=task.progress)
                 self._cleanup(task)
                 self._drop_test_image(task)
+
+    def _evidence(self, task: Task) -> dict[str, Any]:
+        """What the audit log keeps of an audit beside its verdict: the digest, the counts, and the hash of
+        the whole report, which goes into one compressed file (T1c). It changes no decision: evidence
+        that can't be written is named in the entry, and the audit stands."""
+        assert task.report is not None
+        found = evidence.summary(task.report, task.digest) | {"digest_exact": task.digest_exact}
+        if task.digest_missing:
+            found["digest_missing"] = task.digest_missing
+        try:
+            record = {"task": task.id, "kind": task.kind, **found, "report": task.report.to_dict()}
+            return found | evidence.write(self.settings.audit_log.parent / evidence.FOLDER,
+                                          f"{task.skill}-{task.id}", self.audit.masker.mask_value(record))
+        except (OSError, ValueError, TypeError) as error:
+            log.warning("an audit's evidence couldn't be written: %s", type(error).__name__)
+            return found | {"evidence_error": type(error).__name__}
 
     def _stage(self, task: Task) -> None:
         self._checkpoint(task, 5, "Creating an isolated shadow project…")
@@ -618,6 +637,8 @@ class Workshop:
         assert wt is not None
         report = AuditReport(skill=name)
         add = report.findings.append
+        # Before any gate can stop it, so a rejected or red audit names its content too (T1c).
+        task.digest, task.digest_exact, task.digest_missing = evidence.digest(wt / "skills" / name)
 
         self._checkpoint(task, 20, "Checking the proposed change's scope…")
         changed = [p.relative_to(wt).as_posix() for p in wt.rglob("*") if p.is_file() or p.is_symlink()]
@@ -689,7 +710,8 @@ class Workshop:
         if report.risk == "red":
             return report  # never build or run code the rules have already rejected
 
-        task.digest = content_hash(folder)
+        # Again, now that the scan and the dependency checks are done: what is approved is what is tested next.
+        task.digest, task.digest_exact, task.digest_missing = evidence.digest(folder)
         # The image contains the audited package set, not the skill's source.  Source mounts
         # read-only at runtime, so skills with an identical package resolution share one image.
         image = dependency_image_for(pins)

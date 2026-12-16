@@ -1,0 +1,467 @@
+"""The audit's evidence (governor/evidence.py) and scripts/skill-provenance.py: the content that was
+reviewed is what was audited, approved, deployed and shipped (ticket T1c of best-practices-tickets.md)."""
+
+from __future__ import annotations
+
+import gzip
+import importlib.util
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from test_governor import env, offline_provenance  # noqa: F401 (fixtures)
+
+from aura.audit import AuditLog
+from aura.governor import AuditReport, evidence
+from aura.skills import content_hash
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "skill-provenance.py"
+SUITE = {"passed": 3, "failed": 0, "summary": "3 passed", "exit_code": 0}
+
+
+@pytest.fixture
+def script():
+    spec = importlib.util.spec_from_file_location("skill_provenance", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def entries(settings, event="skill_audited"):
+    return [e for e in map(json.loads, settings.audit_log.read_text().splitlines()) if e["event"] == event]
+
+
+def audit(env, suite=SUITE):  # noqa: F811
+    _, workshop, _, _ = env
+    workshop.run_suite = suite is not None
+    workshop._suite = lambda worktree, cancel=None: suite
+    return workshop.propose("pdf_text", wait=True)
+
+
+@pytest.fixture
+def deployed(env):  # noqa: F811
+    """The example skill, audited with a passing suite, approved and live. Its digest is the reviewed one."""
+    task = audit(env)
+    env[1].decide(task.id, approve=True)
+    return env[0], task.digest, env
+
+
+# --- the evidence ---
+
+def test_an_audit_records_its_digest_counts_and_compressed_report(env):  # noqa: F811
+    settings = env[0]
+    task = audit(env)
+    (entry,) = entries(settings)
+    assert entry["digest"] == task.digest and len(entry["digest"]) == 64 and entry["version"] == task.report.version
+    assert (entry["tests_passed"], entry["tests_failed"]) == (1, 0)
+    assert (entry["suite_passed"], entry["suite_failed"], entry["suite_exit"]) == (3, 0, 0)
+    file = settings.audit_log.parent / "audit-evidence" / entry["evidence"]
+    assert file.name.endswith(".json.gz") and file.stat().st_mode & 0o777 == 0o600
+    assert file.read_bytes()[:2] == b"\x1f\x8b" and file.stat().st_size < len(gzip.decompress(file.read_bytes()))
+    kept = evidence.read(file.parent, entry)
+    assert kept["task"] == task.id and kept["report"]["findings"] == task.report.to_dict()["findings"]
+
+
+def test_a_suite_that_never_ran_is_told_apart_from_one_that_passed(env):  # noqa: F811
+    audit(env, suite=None)
+    (entry,) = entries(env[0])
+    assert entry["suite_exit"] is None and entry["blocked"] is False  # what blocks an audit hasn't changed
+
+
+def test_evidence_that_cant_be_written_is_named_and_changes_no_decision(env, monkeypatch):  # noqa: F811
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(evidence, "write", full)
+    task = audit(env)
+    (entry,) = entries(env[0])
+    assert task.stage == "awaiting" and entry["evidence_error"] == "OSError" and "evidence" not in entry
+
+
+def test_evidence_is_masked_like_the_log(env):  # noqa: F811
+    secret = "xoxb-" + "123456789012-abcdefghijklmnop"
+    audit(env, suite={**SUITE, "summary": f"leaked {secret}"})
+    (entry,) = entries(env[0])
+    assert secret not in json.dumps(evidence.read(env[0].audit_log.parent / "audit-evidence", entry))
+
+
+@pytest.mark.parametrize("name", ["../x.json.gz", "/etc/hosts", "", None, 7])
+def test_evidence_is_read_only_from_its_own_folder(tmp_path, name):
+    with pytest.raises(ValueError):
+        evidence.read(tmp_path, {"evidence": name, "evidence_sha256": "0" * 64})
+
+
+# --- the check ---
+
+def run(script, settings, digest, *more, repo=None):
+    return script.main(["pdf_text", "--reviewed", digest, *more], settings=settings, **({"repo": repo} if repo else {}))
+
+
+def test_the_same_content_all_the_way_passes(script, deployed, capsys):
+    settings, digest, _ = deployed
+    assert run(script, settings, digest) == 0, capsys.readouterr().out
+
+
+def rewrite(settings, event, **changes):
+    """Change the newest such entry and link the log again, as if it had been recorded that way."""
+    rows = [json.loads(line) for line in settings.audit_log.read_text().splitlines()]
+    target = [row for row in rows if row["event"] == event][-1]
+    target.update(changes)
+    settings.audit_log.unlink()
+    settings.audit_log.with_name(settings.audit_log.name + ".head").unlink()
+    log = AuditLog(settings.audit_log)
+    for row in rows:
+        log.record(row.pop("event"), **{k: v for k, v in row.items() if k not in ("ts", "prev")})
+
+
+@pytest.mark.parametrize("changes, why", [
+    ({"blocked": True}, "was blocked"), ({"blocked": None}, "was blocked"),
+    ({"tests_passed": 0}, "skill tests"), ({"tests_failed": 1}, "skill tests"), ({"tests_passed": True}, "skill tests"),
+    ({"suite_exit": None}, "suite"), ({"suite_exit": 1}, "suite"), ({"suite_passed": 0}, "suite"), ({"suite_failed": 2}, "suite"),
+    ({"digest": "0" * 64}, "no audit recorded this digest"),
+    ({"evidence_sha256": "0" * 64}, "evidence can't be read"), ({"evidence": None}, "evidence can't be read"),
+    ({"task": "another"}, "of another audit"),
+])
+def test_each_thing_wrong_with_the_audit_fails_it(script, deployed, capsys, changes, why):
+    settings, digest, _ = deployed
+    rewrite(settings, "skill_audited", **changes)
+    assert run(script, settings, digest) == 1
+    assert why in capsys.readouterr().out
+
+
+def test_an_audit_from_before_this_was_recorded_is_no_proof(script, deployed, capsys):
+    settings, digest, _ = deployed
+    rewrite(settings, "skill_audited", digest=None)
+    assert run(script, settings, digest) == 1
+
+
+def test_the_newest_audit_of_the_content_counts(script, deployed, capsys):
+    settings, digest, _ = deployed
+    old = entries(settings)[-1]
+    AuditLog(settings.audit_log).record("skill_audited", **{k: v for k, v in old.items() if k not in ("ts", "event", "prev", "blocked")},
+                                        blocked=True)
+    assert run(script, settings, digest) == 1
+    assert "was blocked" in capsys.readouterr().out
+
+
+def test_a_deploy_that_isnt_this_audits_or_failed_its_tests_fails(script, deployed, capsys):
+    settings, digest, _ = deployed
+    for changes in ({"verified": False}, {"verified": True, "task": "another"}):
+        rewrite(settings, "skill_deployed", **changes)
+        assert run(script, settings, digest) == 1
+        assert "newest deploy" in capsys.readouterr().out
+
+
+def test_an_approval_of_other_content_off_or_flagged_fails(script, deployed, capsys):
+    settings, digest, _ = deployed
+    path = settings.data_dir / "skills.json"
+    good = json.loads(path.read_text())
+    for changes, why in (({"digest": "0" * 64}, "approval"), ({"enabled": False}, "enabled"),
+                         ({"flag": {"kind": "x"}}, "flagged"), (None, "approval")):
+        path.write_text(json.dumps({"pdf_text": {**good["pdf_text"], **changes}} if changes else {}))
+        assert run(script, settings, digest) == 1
+        assert why in capsys.readouterr().out
+
+
+def test_live_files_that_changed_or_went_fail(script, deployed, capsys):
+    settings, digest, _ = deployed
+    live = settings.skills_dir / "pdf_text"
+    (live / "extra.txt").write_text("x")
+    assert run(script, settings, digest) == 1
+    assert "live skill's files" in capsys.readouterr().out
+    shutil.rmtree(live)
+    assert run(script, settings, digest) == 1
+    assert "can't be read" in capsys.readouterr().out
+
+
+def test_a_changed_log_is_no_proof(script, deployed, capsys):
+    settings, digest, _ = deployed
+    text = settings.audit_log.read_text()
+    settings.audit_log.write_text(text.replace('"risk": "green"', '"risk": "yellow"', 1))
+    assert text != settings.audit_log.read_text()
+    assert run(script, settings, digest) == 1
+    assert "chain is broken" in capsys.readouterr().out
+
+
+# --- the shipped commit ---
+
+@pytest.fixture
+def pushed(deployed, tmp_path, script, monkeypatch):
+    """The deployed skill committed and pushed to a remote, with verify's pass recorded."""
+    settings, digest, _ = deployed
+    repo, remote = tmp_path / "ship", tmp_path / "remote.git"
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.com", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    shutil.copytree(settings.skills_dir / "pdf_text", repo / "skills" / "pdf_text", ignore=shutil.ignore_patterns("__pycache__"))
+    git("add", "-A")
+    git("commit", "-q", "-m", "ship")
+    git("remote", "add", "origin", str(remote))
+    git("push", "-q", "origin", "main")
+    stamped = {git("rev-parse", "HEAD")}
+    monkeypatch.setattr(script, "verified", lambda repo, sha: sha in stamped)
+    return settings, digest, repo, git, stamped
+
+
+def test_the_shipped_commit_passes(script, pushed, capsys):
+    settings, digest, repo, *_ = pushed
+    assert run(script, settings, digest, "--commit", "origin/main", repo=repo) == 0, capsys.readouterr().out
+
+
+def test_a_commit_verify_didnt_pass_on_fails(script, pushed, capsys):
+    settings, digest, repo, _, stamped = pushed
+    stamped.clear()
+    assert run(script, settings, digest, "--commit", "origin/main", repo=repo) == 1
+    assert "no recorded pass" in capsys.readouterr().out
+
+
+def test_an_older_or_altered_commit_fails(script, pushed, capsys):  # Aura, round 2: an older revision would pass
+    settings, digest, repo, git, stamped = pushed
+    first = git("rev-parse", "HEAD")
+    (repo / "skills" / "pdf_text" / "skill.py").write_text("def run(args):\n    return 1\n")
+    git("commit", "-qam", "changed")
+    stamped.add(git("rev-parse", "HEAD"))
+    assert run(script, settings, digest, "--commit", "HEAD", repo=repo) == 1  # not pushed, and other content
+    out = capsys.readouterr().out
+    assert "isn't what origin/main is now" in out and "isn't this digest" in out
+    git("push", "-q", "origin", "main")
+    assert run(script, settings, digest, "--commit", first, repo=repo) == 1
+    out = capsys.readouterr().out
+    assert "isn't what origin/main is now" in out and "isn't this digest" not in out
+
+
+def test_a_commit_without_the_skill_or_with_a_link_in_it_fails(script, pushed):
+    settings, digest, repo, git, stamped = pushed
+    (repo / "skills" / "pdf_text" / "link").symlink_to("skill.py")
+    git("add", "-A")
+    git("commit", "-qm", "link")
+    git("push", "-q", "origin", "main")
+    stamped.add(git("rev-parse", "HEAD"))
+    assert run(script, settings, digest, "--commit", "origin/main", repo=repo) == 1
+    git("rm", "-rq", "skills")
+    git("commit", "-qm", "gone")
+    git("push", "-q", "origin", "main")
+    stamped.add(git("rev-parse", "HEAD"))
+    assert run(script, settings, digest, "--commit", "origin/main", repo=repo) == 1
+
+
+def test_a_commit_that_doesnt_exist_cant_be_asked(script, pushed):
+    settings, digest, repo, *_ = pushed
+    assert run(script, settings, digest, "--commit", "no-such-branch", repo=repo) == 2
+
+
+@pytest.mark.parametrize("argv", [[], ["pdf_text"], ["pdf_text", "--reviewed", "abc123"], ["../x", "--reviewed", "0" * 64]])
+def test_it_asks_for_a_name_and_a_whole_digest(script, argv):
+    with pytest.raises(SystemExit) as stopped:
+        script.main(argv)
+    assert stopped.value.code == 2
+
+
+def test_it_prints_a_folders_digest(script, deployed, capsys):
+    settings, digest, _ = deployed
+    assert script.main(["--digest", str(settings.skills_dir / "pdf_text")]) == 0
+    assert capsys.readouterr().out.strip() == digest == content_hash(settings.skills_dir / "pdf_text")
+
+
+def test_summary_of_an_empty_report_claims_nothing():
+    found = evidence.summary(AuditReport(skill="x"), "")
+    assert found["tests_passed"] == 0 and found["suite_passed"] == 0 and found["suite_exit"] is None
+
+
+# --- the code review of T1c ---
+
+def test_the_same_content_audited_red_later_is_not_hidden_by_the_older_pass(script, deployed, monkeypatch, capsys):
+    from aura.governor import Finding
+    from aura.governor import workshop as ws
+    settings, digest, env_ = deployed
+    monkeypatch.setattr(ws, "scan_skill", lambda folder, uses: [Finding("static-scan", "red", "found since")])
+    again = env_[1].propose("pdf_text", wait=True, source=settings.skills_dir / "pdf_text")
+    assert again.report.blocked and entries(settings)[-1]["digest"] == digest  # stopped early, and still named
+    assert run(script, settings, digest) == 1
+    assert "was blocked" in capsys.readouterr().out
+
+
+def test_a_newer_blocked_audit_with_no_digest_is_never_passed_over(script, deployed, capsys):
+    settings, digest, _ = deployed
+    AuditLog(settings.audit_log).record("skill_audited", skill="pdf_text", task="later", risk="red", blocked=True, digest="")
+    assert run(script, settings, digest) == 1
+    assert "newer audit" in capsys.readouterr().out
+
+
+def test_a_cache_folder_in_the_shipped_commit_fails(script, pushed, capsys):
+    settings, digest, repo, git, stamped = pushed
+    cache = repo / "skills" / "pdf_text" / "__pycache__"
+    cache.mkdir()
+    (cache / "skill.cpython-313.pyc").write_bytes(b"not what was reviewed")
+    git("add", "-Af")
+    git("commit", "-qm", "cache")
+    git("push", "-q", "origin", "main")
+    stamped.add(git("rev-parse", "HEAD"))
+    assert run(script, settings, digest, "--commit", "origin/main", repo=repo) == 1
+    assert "__pycache__" in capsys.readouterr().out
+
+
+def test_the_printed_digest_is_the_one_the_audit_will_record(script, tmp_path, deployed, capsys):
+    settings, digest, _ = deployed
+    folder = tmp_path / "copy" / "pdf_text"
+    shutil.copytree(settings.skills_dir / "pdf_text", folder)
+    (folder / ".DS_Store").write_bytes(b"Finder's")  # the Workshop's staging leaves it out, and so does git
+    assert script.main(["--digest", str(folder)]) == 0
+    assert capsys.readouterr().out.strip() == digest
+
+
+def test_a_file_with_nul_bytes_could_stand_for_several_and_is_refused(script, tmp_path, deployed, capsys):
+    """content_hash joins names and bytes with NUL and no lengths, so such a file can share another set's digest."""
+    settings, _, _ = deployed
+    live = settings.skills_dir / "pdf_text"
+    (live / "a.txt").write_bytes(b"x\0b.py\0code")
+    joined = content_hash(live)
+    (live / "a.txt").write_bytes(b"x")
+    (live / "b.py").write_bytes(b"code")
+    assert content_hash(live) == joined  # the weakness itself
+    (live / "b.py").unlink()
+    (live / "a.txt").write_bytes(b"x\0b.py\0code")
+    assert run(script, settings, joined) == 1
+    assert "NUL" in capsys.readouterr().out
+    assert script.main(["--digest", str(live)]) == 2
+
+
+# --- the code review of that fix round ---
+
+def test_bytecode_planted_in_the_live_skill_fails(script, deployed, capsys):
+    settings, digest, _ = deployed
+    cache = settings.skills_dir / "pdf_text" / "__pycache__"
+    cache.mkdir(exist_ok=True)
+    (cache / "skill.cpython-313.pyc").write_bytes(b"planted")  # Python would load it instead of skill.py
+    assert run(script, settings, digest) == 1
+    assert "__pycache__" in capsys.readouterr().out
+
+
+def test_an_audit_of_files_with_nul_bytes_vouches_for_nothing(script, deployed, env, capsys):  # noqa: F811
+    settings, digest, _ = deployed
+    assert entries(settings)[-1]["digest_exact"] is True
+    for value in (False, None):
+        rewrite(settings, "skill_audited", digest_exact=value)
+        assert run(script, settings, digest) == 1
+        assert "NUL" in capsys.readouterr().out
+
+
+def test_the_audit_itself_notices_nul_bytes_and_decides_as_before(env):  # noqa: F811
+    settings = env[0]
+    (settings.skills_inbox / "pdf_text" / "a.txt").write_bytes(b"x\0b.py\0code")
+    task = audit(env)
+    assert entries(settings)[-1]["digest_exact"] is False and task.stage == "awaiting" and not task.report.blocked
+
+
+def test_two_names_that_differ_by_case_in_the_shipped_commit_fail(script, pushed, capsys):
+    """On a Mac's disk the second would take the first one's place, and hide what it said."""
+    settings, digest, repo, git, stamped = pushed
+    for data, path in ((b"altered", "skills/pdf_text/skill.toml"), (None, "skills/pdf_text/SKILL.toml"), (b"x", "skills/pdf_text/Sub/a"),
+                       (b"y", "skills/pdf_text/sub/b")):
+        blob = (repo / ".git" / "blob")
+        blob.write_bytes(data if data is not None else (settings.skills_dir / "pdf_text" / "skill.toml").read_bytes())
+        sha = git("hash-object", "-w", str(blob))
+        git("update-index", "--add", "--cacheinfo", f"100644,{sha},{path}")
+    git("commit", "-qm", "case")
+    git("push", "-q", "origin", "main")
+    stamped.add(git("rev-parse", "HEAD"))
+    assert run(script, settings, digest, "--commit", "origin/main", repo=repo) == 1
+    assert "differ only by case" in capsys.readouterr().out
+
+
+def test_a_loose_bytecode_file_is_refused_not_left_out_of_the_digest(script, deployed, tmp_path, capsys):
+    folder = tmp_path / "copy" / "pdf_text"
+    shutil.copytree(deployed[0].skills_dir / "pdf_text", folder)
+    (folder / "helper.pyc").write_bytes(b"x")  # the audit would stage it
+    assert script.main(["--digest", str(folder)]) == 2
+    assert "helper.pyc" in capsys.readouterr().err
+
+
+def test_a_rejected_draft_names_its_own_content_and_not_the_live_skills(script, deployed, capsys):
+    settings, digest, env_ = deployed
+    draft = settings.skills_inbox / "pdf_text"
+    shutil.copytree(settings.skills_dir / "pdf_text", draft)
+    (draft / "skill.toml").write_text("not = [toml")
+    assert env_[1].propose("pdf_text", wait=True).report.blocked
+    assert entries(settings)[-1]["digest"] not in ("", digest)
+    assert run(script, settings, digest) == 0, capsys.readouterr().out
+
+
+def test_a_draft_with_a_link_is_never_read_through_it(env, tmp_path):  # noqa: F811
+    (env[0].skills_inbox / "pdf_text" / "link").symlink_to(tmp_path / "outside")
+    (tmp_path / "outside").write_text("the host's")
+    task = audit(env)
+    assert task.stage != "awaiting" or (task.report.blocked and entries(env[0])[-1]["digest"] == "")
+
+
+def test_evidence_keeps_text_that_isnt_utf8(tmp_path):
+    entry = evidence.write(tmp_path, "x-1", {"detail": "file \udcff"})
+    assert evidence.read(tmp_path, entry) == {"detail": "file \udcff"}
+
+
+# --- the last code review ---
+
+def test_a_rejected_draft_that_cant_be_hashed_casts_no_doubt_on_the_live_skill(script, deployed, tmp_path, capsys):
+    settings, digest, env_ = deployed
+    draft = settings.skills_inbox / "pdf_text"
+    for spoil, why in ((lambda: (draft / "link").symlink_to(tmp_path), "link"),
+                       (lambda: (draft / "big.txt").write_bytes(b"x" * 300_000), "size")):
+        shutil.rmtree(draft, ignore_errors=True)
+        shutil.copytree(settings.skills_dir / "pdf_text", draft)
+        spoil()
+        task = env_[1].propose("pdf_text", wait=True)
+        assert task.report.blocked
+        env_[1].decide(task.id, approve=False)
+        last = entries(settings)[-1]
+        assert (last["digest"], last["digest_missing"]) == ("", why)  # neither can be the reviewed content
+        assert run(script, settings, digest) == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("more", [["pdf_text"], ["--reviewed", "0" * 64], ["--commit", "HEAD"]])
+def test_printing_a_digest_is_never_mistaken_for_the_check(script, deployed, more):
+    with pytest.raises(SystemExit) as stopped:
+        script.main(["--digest", str(deployed[0].skills_dir / "pdf_text"), *more])
+    assert stopped.value.code == 2
+
+
+def test_a_staged_file_changed_before_the_tests_is_in_the_approved_digest(env, monkeypatch):  # noqa: F811
+    """The staging folder is in the Vault, where Finder may write a .DS_Store during the dependency checks."""
+    from aura.governor import workshop as ws
+    settings, workshop, manager, _ = env
+    real = ws.resolve
+
+    def meanwhile(requirements):
+        (next(settings.staging_dir.glob("*/skills/pdf_text")) / ".DS_Store").write_bytes(b"x")
+        return real(requirements)
+    monkeypatch.setattr(ws, "resolve", meanwhile)
+    task = audit(env)
+    workshop.decide(task.id, approve=True)
+    assert task.digest == content_hash(settings.skills_dir / "pdf_text") and manager.scan()[0].status == "approved"
+
+
+# --- the security review ---
+
+def test_the_skills_folder_under_another_spelling_in_the_shipped_commit_fails(script, pushed, capsys):
+    """Git keeps Skills/ beside skills/; a Mac's disk merges them, so its files would land in the skill."""
+    settings, digest, repo, git, stamped = pushed
+    (repo / ".git" / "blob").write_bytes(b"extra")
+    sha = git("hash-object", "-w", str(repo / ".git" / "blob"))
+    for path in ("Skills/pdf_text/extra.py", "skills/PDF_text/extra.py"):
+        git("update-index", "--add", "--cacheinfo", f"100644,{sha},{path}")
+        git("commit", "-qm", "alias")
+        git("push", "-q", "origin", "main")
+        stamped.add(git("rev-parse", "HEAD"))
+        assert run(script, settings, digest, "--commit", "origin/main", repo=repo) == 1, path
+        assert "another spelling" in capsys.readouterr().out
+        git("update-index", "--force-remove", path)
+
+
+@pytest.mark.parametrize("name", ["../x", "a/b", "", ".hidden", "/tmp/x"])
+def test_evidence_is_written_only_in_its_own_folder(tmp_path, name):
+    with pytest.raises(ValueError):
+        evidence.write(tmp_path / "kept", name, {})
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]

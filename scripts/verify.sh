@@ -29,6 +29,10 @@ if [[ -d "$HOME/Documents/Aura_Vault/Aura/docs/specs" ]]; then
   # (scripts/after-commit.sh). A missing mirror fails too: a write that died may have left none.
   echo "== source mirror (Aura_Vault/Aura_Source)"
   uv run python scripts/source-mirror.py --check
+  # The best-practices shelf (ticket T2a, 2026-12-16): its imported files are still what came from their
+  # pinned commits, by a record kept in git. Offline; a refresh also runs it with --fetch.
+  echo "== best-practices shelf (docs/shelf-sources.toml)"
+  uv run python scripts/shelf-integrity.py
 fi
 
 # Field notes in the Claude Code skill ports (F7; Aura's ruling, 2026-12-09): each port's section must
