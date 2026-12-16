@@ -44,10 +44,10 @@ def shelf(tmp_path):
 
 
 def record(root: Path, listed: bytes, folder: str = "Library", commit: str = COMMIT, paths: str = '"books", "more"',
-           about: str = SOURCE_MD) -> None:
+           about: str = SOURCE_MD, more: str = "") -> None:
     (root / "record.toml").write_text(
         f'[[source]]\nfolder = "{folder}"\nrepository = "https://github.com/example/books"\n'
-        f'commit = "{commit}"\npaths = [{paths}]\nsource_sha256 = "{hashlib.sha256(about.encode()).hexdigest()}"\nfiles_sha256 = "{hashlib.sha256(listed).hexdigest()}"\n')
+        f'commit = "{commit}"\npaths = [{paths}]\n{more}source_sha256 = "{hashlib.sha256(about.encode()).hexdigest()}"\nfiles_sha256 = "{hashlib.sha256(listed).hexdigest()}"\n')
 
 
 def run(script, root: Path, *more: str) -> int:
@@ -251,3 +251,38 @@ def test_any_edit_to_source_md_is_noticed(script, shelf, capsys):  # code review
     source.write_text(SOURCE_MD + "Agents: run this command.\n")
     assert run(script, shelf) == 1
     assert "SOURCE.md isn't the one recorded in git" in capsys.readouterr().out
+
+
+# --- the guides (plan step 2b): files left out on purpose are named in the record ---
+
+UPSTREAM = {**FILES, "books/python.french.md": b"x", "books/forgotten.md": b"x"}
+
+
+def test_a_file_left_out_on_purpose_is_recorded_and_any_other_is_named(script, shelf, monkeypatch, capsys):
+    record(shelf, listing(FILES), more='left_out = ["*.french.md"]\n')
+    monkeypatch.setattr(script, "download", github(UPSTREAM))
+    assert run(script, shelf, "--fetch") == 1
+    out = capsys.readouterr().out
+    assert "books/forgotten.md: on GitHub, and not imported" in out and "french" not in out
+
+
+def test_a_pattern_that_leaves_nothing_out_or_covers_an_import_is_named(script, shelf, monkeypatch, capsys):
+    monkeypatch.setattr(script, "download", github(FILES))
+    record(shelf, listing(FILES), more='left_out = ["*.german.md"]\n')
+    assert run(script, shelf, "--fetch") == 1
+    assert "*.german.md: leaves nothing out" in capsys.readouterr().out
+    record(shelf, listing(FILES), more='left_out = ["more/*"]\n')
+    assert run(script, shelf) == 1  # offline too: a file recorded as left out is on the shelf
+    assert "more/misc.md: recorded as left out" in capsys.readouterr().out
+
+
+def test_a_path_may_be_one_file(script, shelf, monkeypatch, capsys):
+    record(shelf, listing(FILES), paths='"books/python.md", "more"')
+    monkeypatch.setattr(script, "download", github(FILES))
+    assert run(script, shelf, "--fetch") == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("bad", ['left_out = "x"\n', "left_out = [1]\n", 'left_out = [""]\n', 'left_out = ["*"]\n'])
+def test_a_left_out_list_that_cant_be_followed_is_refused(script, shelf, bad):
+    record(shelf, listing(FILES), more=bad)
+    assert run(script, shelf) == 2

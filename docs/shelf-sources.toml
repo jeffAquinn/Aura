@@ -4,7 +4,8 @@
 # compares them, and verify.sh runs it. Change an entry only with a refresh the user approved: the new
 # commit is scanned first, then `scripts/shelf-integrity.py --fetch` must pass.
 
-# `paths` are the repository folders whose Markdown files were imported; --fetch names any that were left out.
+# `paths` are the repository folders whose Markdown files were imported; --fetch names any that
+# are missing, unless a `left_out` pattern covers them (translations, and one OWASP sheet of attack phrases).
 
 [[source]]
 folder = "Library"
@@ -13,3 +14,80 @@ commit = "782c910b6950a8b97931ad351f11bf166cb7aeca"
 paths = ["books", "courses", "casts", "more"]
 source_sha256 = "9361118e2c954472a7885ae33916b8c223e5057673834805524db4bc43480e9f"
 files_sha256 = "4f48eda4b579f50686e50f922c6b08dc92900d307cfcf560035a906ff67612a7"
+
+[[source]]
+folder = "Guides/owasp-cheat-sheets"
+repository = "https://github.com/OWASP/CheatSheetSeries"
+commit = "b21ad045cb12db58263b577b65c0ea9beb7d6527"
+paths = ["cheatsheets"]
+left_out = ["cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.md"]
+source_sha256 = "5771a7925ef1a2244448fa9871286e6194d5669855536916779c4d6daac5e52f"
+files_sha256 = "eeb85d8e7f24fd3d9b7529649e09cacd3ad64c22a53d681bb623d3cf013da314"
+
+[[source]]
+folder = "Guides/node-best-practices"
+repository = "https://github.com/goldbergyoni/nodebestpractices"
+commit = "dc3d60c29d5483d9ea99cf261bbd6203516a2ba7"
+paths = ["README.md", "sections"]
+left_out = ["*.basque.md", "*.brazilian-portuguese.md", "*.chinese.md", "*.french.md", "*.japanese.md", "*.korean.md", "*.polish.md", "*.russian.md"]
+source_sha256 = "ae11bd2b76366296faba043e5454e1c6db4e4382c79521aa07eaf18f2e44eab9"
+files_sha256 = "b5832b76a685c7f1bf32daad5b85bfa755c071317d6d5cf75809e51aeb6c96f0"
+
+[[source]]
+folder = "Guides/google-style-guides"
+repository = "https://github.com/google/styleguide"
+commit = "55537ce487ed0b4a2c05217ba46476269b3eac7f"
+paths = ["."]
+left_out = [".github/*"]
+source_sha256 = "68d94249329876e01cdca1931ad80895da32935cb367cdc9139882912deadb8c"
+files_sha256 = "48dde2c536574e2af1e359e0a5c2e0b6ab136f0fbe9a5d95e457c72e81ec23c4"
+
+[[source]]
+folder = "Guides/uber-go-guide"
+repository = "https://github.com/uber-go/guide"
+commit = "1d60a91aa5e87d443002e23c21903c49489dbde5"
+paths = ["style.md"]
+source_sha256 = "8ccc6e76659b7cf597523dfa3584f8302cdf27c2c8ff0640cc225c3c9d8345dc"
+files_sha256 = "7ceb627ea5fc9bc92346600e97527a5bb248fdf49abebbeb33951ef5da122e6e"
+
+[[source]]
+folder = "Guides/rust-patterns"
+repository = "https://github.com/rust-unofficial/patterns"
+commit = "36fdd17cdebfffd7af94479a4caa9375e40bde80"
+paths = ["src"]
+source_sha256 = "9b06df3743060b6b5822941d295536bc5d25c546b61fe09120ef6d1c3518617e"
+files_sha256 = "2a430767b83bd7f7715f33cd933f6cc1c72a9c53a238fd35ad30d8c0b2e85f96"
+
+[[source]]
+folder = "Guides/rust-api-guidelines"
+repository = "https://github.com/rust-lang/api-guidelines"
+commit = "97a0969cb07fe4cabb0eed8a56234053f47d83dc"
+paths = ["src"]
+source_sha256 = "1b794e5b953b890ecd92cea150d42134560932c08e0c928e34c816cf84c5ec92"
+files_sha256 = "97022cccb7d2b0564e1e6b21d78cb3a7c90ae64cd612d2342e40be832b70220c"
+
+[[source]]
+folder = "Guides/system-design-primer"
+repository = "https://github.com/donnemartin/system-design-primer"
+commit = "ae9bbd7b02d90b9866215de185217d33f39ab733"
+paths = ["."]
+left_out = [".github/*", "*-ja.md", "*-zh-Hans.md", "*-zh-TW.md"]
+source_sha256 = "6a4e8612bfcc643afc19e106e91106c71f7b206c54d7f53156fedf52d4bcca45"
+files_sha256 = "933027583fe38bcb42a488cdbb43902fa0e4a494cf3f81f1811ff073504357fb"
+
+[[source]]
+folder = "Guides/microsoft-engineering-playbook"
+repository = "https://github.com/microsoft/code-with-engineering-playbook"
+commit = "0bf3f2ca72e4524238958a0c325bb4170642acad"
+paths = ["docs"]
+source_sha256 = "ab63fb52c006a6c7ea00bdd0a29bb3c865b645652b60fa167349408f1ceb6b23"
+files_sha256 = "0a53b1f62c1ea4bbd2ebb5238f8e932ebcd332cba54f9fa1a462c67285370210"
+
+[[source]]
+folder = "Guides/learn-x-in-y-minutes"
+repository = "https://github.com/adambard/learnxinyminutes-docs"
+commit = "78548dd09e4e5e9bd9ee235e3d59b43dfeccea05"
+paths = ["."]
+left_out = ["*/*"]
+source_sha256 = "75a52ca52147f63c0428c94a0c340776f9b62bbb0f6648bcbf95d2172345e187"
+files_sha256 = "02c3f79ed1793f881bdc003e237f4a84a6da82e6791bed6d1742fae586767da6"

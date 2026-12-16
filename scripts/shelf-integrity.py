@@ -15,6 +15,7 @@ before an import, and the rule that the shelf is data, never instructions.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
@@ -66,6 +67,9 @@ def load(path: Path) -> list[dict]:
         paths = source.get("paths")
         if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and _PATH.fullmatch(p) for p in paths):
             raise RecordError(f"{path.name}: paths {paths!r} isn't valid.")
+        left_out = source.setdefault("left_out", [])
+        if not isinstance(left_out, list) or not all(isinstance(p, str) and p.strip("*/ ") or p == "*/*" for p in left_out):
+            raise RecordError(f"{path.name}: left_out {left_out!r} isn't valid.")
     if len({source["folder"] for source in sources}) != len(sources):
         raise RecordError(f"{path.name} records a folder twice.")
     return sources
@@ -108,6 +112,11 @@ def walk(folder: Path) -> tuple[dict[str, Path], list[str]]:
     return found, unread
 
 
+def left_out(rel: str, source: dict) -> bool:
+    """Whether the record says this file was left out on purpose (a translation, say). `*` crosses folders."""
+    return any(fnmatch.fnmatchcase(rel, pattern) for pattern in source["left_out"])
+
+
 def compare(shelf: Path, source: dict) -> tuple[list[str], dict[str, bytes]]:
     """What differs from the record in one folder, and the bytes of the files that match it."""
     folder = shelf / source["folder"]
@@ -135,7 +144,7 @@ def compare(shelf: Path, source: dict) -> tuple[list[str], dict[str, bytes]]:
     except ValueError as error:
         return [*problems, f"{LIST} can't be used: {error}"], {}
     found, unread = walk(folder)
-    problems += unread
+    problems += unread + [f"{rel}: recorded as left out, and listed" for rel in wanted if left_out(rel, source)]
     matching: dict[str, bytes] = {}
     for rel in sorted(wanted.keys() | found.keys()):
         if rel not in found:
@@ -194,14 +203,17 @@ def against_github(source: dict, files: dict[str, bytes]) -> list[str]:
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         return [f"couldn't be compared with GitHub: {shown(str(error)[:200])}"]
     def under(rel: str, path: str) -> bool:
-        return rel.endswith(".md") and (path == "." or rel.startswith(f"{path}/"))
+        return rel.endswith(".md") and (path == "." or rel == path or rel.startswith(f"{path}/"))
 
     problems = [f"{path}: no Markdown there on GitHub" for path in source["paths"] if not any(under(r, path) for r in theirs)]
     problems += [f"{rel}: outside the recorded paths" for rel in files if not any(under(rel, p) for p in source["paths"])]
+    skipped = [rel for rel in theirs if any(under(rel, p) for p in source["paths"]) and left_out(rel, source)]
+    problems += [f"{pattern}: leaves nothing out" for pattern in source["left_out"]
+                 if not any(fnmatch.fnmatchcase(rel, pattern) for rel in skipped)]
     return problems + [f"{rel}: differs from GitHub" for rel, data in files.items()
             if theirs.get(rel) != hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()] + [
                 f"{rel}: on GitHub, and not imported" for rel in sorted(theirs.keys() - files.keys())
-                if any(under(rel, path) for path in source["paths"])]
+                if any(under(rel, path) for path in source["paths"]) and not left_out(rel, source)]
 
 
 def main(argv: list[str] | None = None) -> int:
