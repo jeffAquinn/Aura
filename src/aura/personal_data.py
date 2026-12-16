@@ -309,6 +309,79 @@ def _copy_folder(source_dir: int, target_dir: int, rel_dir: PurePosixPath, targe
         # links and anything else are never copied
 
 
+def public_copy_files(root: Path, rels: list[str], destination: Path, max_files: int, max_total: int,
+                      max_bytes: int = 2_000_000) -> tuple[list[str], list[str]]:
+    """Copy the named files of `root` into `destination` at the same relative paths, the way
+    public_copy does: each folder opened without following a link, each file opened once and cloned or
+    copied from that descriptor (no link, no file with other names), and the copy's own bytes screened,
+    so what is screened is what is mounted. Hidden names are never copied. Stops adding files at
+    `max_files` or `max_total` bytes, counted from what was written. Returns (copied, left out).
+
+    For Trinity's current files (2026-12-15): a few changed files, not a tree."""
+    copied: list[str] = []
+    left_out: list[str] = []
+    total = 0
+    source = os.open(root, _DIR)
+    try:
+        destination.mkdir(parents=True, exist_ok=True)
+        target = os.open(destination, _DIR)
+        try:
+            for rel in rels:
+                path = PurePosixPath(rel)
+                parts = path.parts
+                if (len(copied) >= max_files or not parts or path.is_absolute()  # dir_fd ignores an absolute path
+                        or any(part.startswith(".") or part == ".." for part in parts)
+                        or len(parts) > MAX_DEPTH or personal_path(rel)):
+                    left_out.append(rel)
+                    continue
+                opened: list[int] = []
+                try:
+                    src, dst, skip = source, target, False
+                    for index, part in enumerate(parts[:-1]):
+                        if personal_path("/".join(parts[: index + 1]), is_dir=True):
+                            skip = True
+                            break
+                        try:
+                            src = os.open(part, _DIR, dir_fd=src)  # a link swapped in since is never followed
+                        except OSError:
+                            skip = True
+                            break
+                        opened.append(src)
+                        try:
+                            os.mkdir(part, 0o755, dir_fd=dst)
+                        except FileExistsError:
+                            pass
+                        dst = os.open(part, _DIR, dir_fd=dst)
+                        opened.append(dst)
+                    name = parts[-1]
+                    if not skip:  # its size before a byte is written: a huge file is never copied to be deleted
+                        try:
+                            ahead = os.stat(name, dir_fd=src, follow_symlinks=False).st_size
+                        except OSError:
+                            ahead = None
+                        skip = ahead is None or total + ahead > max_total
+                    # A copy that can't be removed raises out of here (_snapshot_file, or the unlink below):
+                    # the caller then mounts nothing, as public_copy fails whole (code review, 2026-12-15).
+                    if skip or not _snapshot_file(src, dst, name):
+                        left_out.append(rel)
+                        continue
+                    size = os.stat(name, dir_fd=dst, follow_symlinks=False).st_size
+                    if total + size > max_total or personal_file(destination / rel, rel, max_bytes):
+                        os.unlink(name, dir_fd=dst)  # the copy's own bytes: over the limit, or personal
+                        left_out.append(rel)
+                        continue
+                    total += size
+                    copied.append(rel)
+                finally:
+                    for fd in reversed(opened):
+                        os.close(fd)
+        finally:
+            os.close(target)
+    finally:
+        os.close(source)
+    return copied, left_out
+
+
 def public_copy(root: Path, destination: Path, skip_dirs: frozenset[str] | set[str] = frozenset(),
                 max_bytes: int = 2_000_000) -> list[str]:
     """Copy `root` into `destination` without its personal files, for a sandbox Neo started or a

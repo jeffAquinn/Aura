@@ -414,3 +414,44 @@ about = "The post-deploy Vault mount follows the manifest, in both deploy branch
 [[audit-test-reading.cite]]
 path = "scripts/skill-tests.py"
 about = "The developer runner of T1 (pushed in 91807f1), now reading runs with the same function."
+
+[trinity-current-copy]
+title = "Trinity reads the current version of files changed in the Vault"
+spec = "trinity-current-copy-review.md"
+note = "Asked by the user on 2026-12-15, after Aura (as Trinity) reviewed a stale packet twice. Tests: the sections from \"Trinity reads current files\" to the end of tests/test_trinity_agent.py, and test_public_copy_files_refuses_paths_that_leave_its_folder in tests/test_personal_data.py; the HOL, Trinity, Neo, Create, ChatView, workflow, crew, intent, vault-task, Developer and personal-data suites pass."
+
+[[trinity-current-copy.cite]]
+path = "src/aura/developer/vault_tasks.py"
+start = "def vault_changes("
+lines = 24
+about = "The comparison: baseline_drift's, unbounded, files only; a file that moves mid-walk counts as changed."
+
+[[trinity-current-copy.cite]]
+path = "src/aura/personal_data.py"
+start = "def public_copy_files("
+lines = 71
+about = "The copy: public_copy's descriptor walk for named files; the copy's own bytes screened; size checked before and after."
+
+[[trinity-current-copy.cite]]
+path = "src/aura/trinity_agent.py"
+start = "        # A turn's copy of current Vault files outlives it"
+lines = 9
+about = "The startup sweep: only copies older than any turn."
+
+[[trinity-current-copy.cite]]
+path = "src/aura/trinity_agent.py"
+start = "    def _current_files(self"
+lines = 79
+about = "What a turn copies, what it leaves out, and what she and the user are told; Neo's own changes."
+
+[[trinity-current-copy.cite]]
+path = "src/aura/trinity_agent.py"
+start = "    def _run(self"
+lines = 62
+about = "Where the turn makes the copy: inside the try whose finally removes it; Stop honoured after the comparison."
+
+[[trinity-current-copy.cite]]
+path = "tests/test_trinity_agent.py"
+start = "# --- Trinity reads current files"
+lines = 74
+about = "The helper and the first tests; every test is named in the review document."

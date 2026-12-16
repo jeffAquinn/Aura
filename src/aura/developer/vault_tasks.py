@@ -224,6 +224,32 @@ def prepare(vault: Vault, folder: str, work: Path) -> Copy:
     return copy
 
 
+def vault_changes(vault: Vault, copy: Copy, walk=None) -> tuple[list[tuple[str, Path]], list[str]]:
+    """Every file of a copy's source that changed or appeared since the copy was made, with its path
+    in the Vault, and every file of the copy that is gone. baseline_drift's comparison, unbounded and
+    files only: Trinity reads the current versions without the copy being touched (2026-12-15)."""
+    _, origin = source_folder(vault, copy.folder)
+    files, _ = walk(origin) if walk else _walk(origin, copy.profile)
+    current = {path.relative_to(origin).as_posix(): path for path in files}
+    def differs(rel: str) -> bool:
+        try:
+            return rel not in copy.files or _sha(current[rel]) != copy.files[rel]
+        except OSError:  # moved or unreadable since the walk: changed, and the copy step decides (code review)
+            return True
+
+    changed = [(rel, current[rel]) for rel in sorted(current) if differs(rel)]
+    gone = []
+    for rel in sorted(set(copy.files) - set(current)):
+        try:  # still there, only left out by the walk now (personal, unreadable): changed, never "gone"
+            (origin / rel).lstat()
+            changed.append((rel, origin / rel))
+        except FileNotFoundError:
+            gone.append(rel)
+        except OSError:
+            changed.append((rel, origin / rel))
+    return sorted(changed), gone
+
+
 def baseline_drift(vault: Vault, copy: Copy, walk=None) -> list[str]:
     """Bounded, synchronous differences between a session's copy and its Vault source.
 

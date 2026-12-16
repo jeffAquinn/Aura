@@ -420,3 +420,13 @@ def test_a_partial_copy_that_cant_be_removed_fails_closed(tmp_path, monkeypatch)
         public_copy(root, tmp_path / "copy")
     monkeypatch.undo()
     del real_unlink
+
+
+def test_public_copy_files_refuses_paths_that_leave_its_folder(tmp_path):
+    from aura.personal_data import public_copy_files
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.md").write_text("a")
+    copied, left_out = public_copy_files(tmp_path / "src", ["/etc/hosts", "../a.md", ".hidden/a.md", "a.md"],
+                                         tmp_path / "dst", 10, 100)
+    assert copied == ["a.md"] and left_out == ["/etc/hosts", "../a.md", ".hidden/a.md"]
+    assert sorted(p.name for p in (tmp_path / "dst").iterdir()) == ["a.md"]
