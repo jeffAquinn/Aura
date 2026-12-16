@@ -102,11 +102,16 @@ def _docker_mounts(run, left=lambda cap: cap) -> list[str] | None:
     return _mount_sources(seen.stdout, len(wanted))
 
 
+HOSTLESS_MOUNTS = frozenset({"tmpfs"})  # the only mounts skipped for having no host path
+
+
 def _mount_sources(inspected: str, containers: int) -> list[str] | None:
     """The host paths in `docker inspect -f '{{json .Mounts}}'` output, exactly as given. None,
     so nothing may be removed, unless there is one JSON list of mounts for each of the `containers`
     asked about, every mount is an object, and every host path is absolute (code review,
-    2026-12-15: a partial answer, an odd entry or a relative path is never read as "no mounts")."""
+    2026-12-15: a partial answer, an odd entry or a relative path is never read as "no mounts").
+    Only a tmpfs may have no host path; any other mount without one is incomplete, never skipped
+    (Aura's HOLD, round 5)."""
     lines = inspected.splitlines()
     if len(lines) != containers:
         return None
@@ -125,7 +130,10 @@ def _mount_sources(inspected: str, containers: int) -> list[str] | None:
                 return None
             source = mount.get("Source")
             if source is None or source == "":
-                continue  # a tmpfs or other mount with no host side
+                kind = mount.get("Type")
+                if isinstance(kind, str) and kind in HOSTLESS_MOUNTS:
+                    continue  # a mount Docker documents as having no host folder
+                return None  # a bind or volume without its path: incomplete (Aura's HOLD, round 5)
             if not isinstance(source, str) or not source.startswith("/"):
                 return None
             sources.append(source)

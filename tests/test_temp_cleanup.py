@@ -354,6 +354,38 @@ def test_a_mounted_folder_is_named_exactly_as_docker_has_it(tmp, monkeypatch):
         assert tc._mount_sources(bad, asked) is None, (bad, asked)
 
 
+def test_a_bind_mount_without_its_path_keeps_everything(tmp, monkeypatch):
+    # Aura's HOLD, round 5: only a mount with no host side by its nature (a tmpfs) is skipped; a bind
+    # mount without its path is an incomplete answer, never "no mount".
+    for answer, expected in (('[{"Type":"bind"}]', None), ('[{"Type":"bind","Source":null}]', None),
+                             ('[{"Type":"bind","Source":""}]', None), ('[{"Type":"volume","Source":""}]', None),
+                             ('[{"Source":""}]', None), ('[{"Type":"tmpfs","Source":""}]', []),
+                             ('[{"Type":"tmpfs"}]', []), ('[{"Type":["tmpfs"],"Source":""}]', None),
+                             ('[{"Type":{"t":"tmpfs"},"Source":""}]', None)):
+        assert tc._mount_sources(answer + "\n", 1) == expected, answer
+
+    old = _folder(tmp, "aura-old", 30 * 3600)
+    [listed] = tc.candidates(tmp, usage=_idle())
+
+    def run(argv, **kw):
+        name = os.path.basename(argv[0])
+        if name == "lsof":
+            return tc.subprocess.CompletedProcess(argv, 0, "p1\nn/dev/null\n", "")
+        if name == "ps":
+            return tc.subprocess.CompletedProcess(argv, 0, "zsh\n", "")
+        out = "abc\n" if argv[1] == "ps" else '[{"Type":"bind","Source":null,"Destination":"/data"}]\n'
+        return tc.subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(tc.shutil, "which", lambda name: "/fake/docker" if name == "docker" else None)
+    assert tc.InUse.read(run=run) is None
+    # The listing and the clear take their own readings: both see this Docker answer.
+    real_read = tc.InUse.read
+    monkeypatch.setattr(tc.InUse, "read", lambda run=None, timeout=60: real_read(run=fake_run, timeout=timeout))
+    fake_run = run
+    assert tc.candidates(tmp) == []  # not listed
+    assert tc.remove([listed], tmp)[0] == [] and old.exists()  # nor removed after it was listed
+
+
 def test_lsof_that_fails_partway_counts_as_unreadable(monkeypatch):
     monkeypatch.setattr(tc.shutil, "which", lambda name: None)
     assert tc.InUse.read(run=_reader()) is not None

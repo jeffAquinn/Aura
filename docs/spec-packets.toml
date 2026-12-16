@@ -385,7 +385,7 @@ note = "Tickets T1 and T2 (the user, 2026-12-15), with the code review (high), t
 [[disk-cleanup-rules.cite]]
 path = "src/aura/temp_cleanup.py"
 start = "\"\"\"Old, unused entries in /private/tmp (disk-cleanup.md, the user, 2026-12-15)."
-lines = 220
+lines = 228
 about = "The rules in brief, the listed identity, and the in-use reading: lsof whole, ps -E, and running containers' mounts, which keep an item when they are at, inside or above it; Docker idle only on a no-socket or refused diagnostic."
 
 [[disk-cleanup-rules.cite]]
@@ -472,5 +472,5 @@ note = "Container mounts above an item, the scans that can't be read, the per-it
 [[disk-cleanup-tests-removal.cite]]
 path = "tests/test_temp_cleanup.py"
 start = "def test_a_container_mounting_a_folder_above_an_item_keeps_it(tmp, monkeypatch):"
-lines = 359
+lines = 391
 about = "Part 2, to the end of the file."
