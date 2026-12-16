@@ -122,3 +122,34 @@ def test_a_quote_whose_range_ends_on_blank_lines_checks_out():
     assert "lines 1 to 2 at" in text
     assert spec_packets.check(text, lambda _commit, path: source[path]) == []
     assert spec_packets.stale(packet, text, lambda path: source[path]) == []
+
+
+def test_a_packet_still_true_of_the_code_keeps_its_commit():  # Aura's HOLD on ff58cdd: re-stamped by a later commit
+    (packet,) = spec_packets.load(MANIFEST)
+    landed = {"abc1234"}.__contains__  # the commits in HEAD's history
+    old = spec_packets.render(packet, _read, "abc1234")
+    assert spec_packets.keeps(packet, old, lambda commit, path: SOURCE[path], "def5678", landed)
+    changed = {**SOURCE, "src/b.py": "x = 1\ny = 3\n"}  # cited code moved on at HEAD
+    assert not spec_packets.keeps(packet, old, lambda commit, path: (SOURCE if commit == "abc1234" else changed)[path],
+                                  "def5678", landed)
+    (renamed,) = spec_packets.load(MANIFEST.replace("Nothing calls it yet.", "The tool calls it."))
+    assert not spec_packets.keeps(renamed, old, lambda commit, path: SOURCE[path], "def5678", landed)  # the manifest did
+    assert not spec_packets.keeps(packet, old.replace("return 1", "return 2"), lambda commit, path: SOURCE[path],
+                                  "def5678", landed)  # edited by hand
+    assert not spec_packets.keeps(packet, "", lambda commit, path: SOURCE[path], "def5678", landed)
+    assert not spec_packets.keeps(packet, old, lambda commit, path: SOURCE[path], "def5678",
+                                  lambda commit: False)  # readable, but never landed (code review)
+
+
+def test_a_packet_cut_mid_character_is_written_again(tmp_path):  # code review: it stopped every ship
+    import subprocess
+    import sys
+    from pathlib import Path
+    repo = Path(__file__).parents[1]
+    (packet, *_) = spec_packets.load(subprocess.run(["git", "-C", str(repo), "show", "HEAD:docs/spec-packets.toml"],
+                                                    capture_output=True, text=True, check=True).stdout)
+    (tmp_path / packet.file).write_bytes("# cut é".encode()[:-1])
+    done = subprocess.run([sys.executable, str(repo / "scripts/spec-packets.py"), "--specs", str(tmp_path),
+                           "--copy-to", str(tmp_path / "none")], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr[-400:]
+    assert f"wrote {packet.file}" in done.stdout and "Status: generated packet" in (tmp_path / packet.file).read_text()

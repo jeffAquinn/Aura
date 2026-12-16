@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from aura.moral_code import with_code
+from aura.personal_data import read_plain
 from aura.tools.vault import BUILD_OUTPUT, SOURCE_MIRROR, Vault, VaultError, human_size
 
 MAX_FILES = 10_000  # files copied into a task's workspace
@@ -119,7 +120,7 @@ def unified(vault: Vault, copy: Copy, work: Path, changes: list[Change]) -> str:
 
 
 def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(read_plain(path)).hexdigest()  # a pipe swapped in raises, never blocks
 
 
 def _excluded(root: Path, folder: Path, name: str, profile: str) -> bool:

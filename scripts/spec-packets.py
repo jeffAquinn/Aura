@@ -1,6 +1,6 @@
 """Write or check the code packets for specs in the Vault (ticket F3 of sop-md-audit.md).
 
-    uv run python scripts/spec-packets.py            # write every packet from the commit at HEAD
+    uv run python scripts/spec-packets.py            # write the packets whose quotes changed, from HEAD
     uv run python scripts/spec-packets.py --check    # compare each packet's quotes with its own commit
 
 A packet quotes committed code only: it is read with `git show <commit>:<path>`, never from the
@@ -28,6 +28,12 @@ def git(*args: str) -> str:
     if done.returncode != 0:
         raise OSError(done.stderr.strip()[:200])
     return done.stdout
+
+
+def in_history(commit: str, head: str) -> bool:
+    """Whether `commit` is `head` or behind it: git still reads a commit that never landed."""
+    return subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", commit, head],
+                          capture_output=True, check=False).returncode == 0
 
 
 def main() -> int:
@@ -60,11 +66,16 @@ def main() -> int:
             else:
                 print(f"{'ok' if not problems else 'WRONG'}: {packet.file}")
             continue
-        text = spec_packets.render(packet, lambda path: git("show", f"{head}:{path}"), head)
+        # A packet cut mid-character reads as changed, so it is written again, never a crash here.
+        old = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
+        kept = spec_packets.keeps(packet, old, lambda commit, path: git("show", f"{commit}:{path}"), head,
+                                  lambda commit: in_history(commit, head))
+        text = old if kept else spec_packets.render(packet, lambda path: git("show", f"{head}:{path}"), head)
         for folder in (args.specs, args.copy_to):
             if folder.is_dir():
                 (folder / packet.file).write_text(text, encoding="utf-8")
-        print(f"wrote {packet.file} at {head} ({len(text):,} characters)")
+        print(f"kept {packet.file}: its quotes haven't changed" if kept
+              else f"wrote {packet.file} at {head} ({len(text):,} characters)")
     return 1 if failed else 0
 
 

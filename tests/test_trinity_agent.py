@@ -445,11 +445,14 @@ def test_files_changed_in_the_vault_reach_trinity_at_vault_now_and_neos_copy_is_
     hol_agent.stop("terminal")
 
 
-def test_an_unchanged_vault_adds_no_mount_and_no_note(settings):
+def test_an_unchanged_vault_adds_no_mount_and_says_the_copy_is_current(settings):
     developer, hol_agent, audit = live_neo(settings)
     seen = reading_current(developer)
     list(TrinityAgent(developer, hol_agent, audit).turn("Review it.", "codex", threading.Event()))
-    assert seen[0]["mount"] is None and "/vault-now" not in seen[0]["prompt"]
+    assert seen[0]["mount"] is None  # and she is told why (Aura, 2026-12-16: freshness she couldn't confirm)
+    prompt = seen[0]["prompt"]
+    assert "no file it was made from has changed, so there is no /vault-now this turn" in prompt
+    assert "weren't compared" in prompt and ".claude/skills" in prompt  # what it can't vouch for (code review)
     hol_agent.stop("terminal")
 
 
@@ -698,4 +701,28 @@ def test_a_file_that_moves_during_the_comparison_counts_as_changed(settings, mon
     list(TrinityAgent(developer, hol_agent, audit).turn("Review it.", "codex", threading.Event()))
     assert "couldn't compare" not in seen[0]["prompt"] and seen[0]["now"]["Aura/new.md"] == "added"
     monkeypatch.undo()
+    hol_agent.stop("terminal")
+
+
+def test_a_file_swapped_for_a_pipe_after_the_walk_never_blocks_the_comparison(settings):  # Aura's HOLD on d3f9b72
+    import os
+
+    from aura.developer import vault_tasks as vt
+    _, hol_agent, _ = live_neo(settings)
+    answer = settings.vault_dir / "Aura" / "answer.txt"
+
+    def walk(source):
+        found = hol_agent._snapshot(source)
+        answer.unlink()
+        os.mkfifo(answer)  # between the walk and the hash
+        return found
+
+    box = []
+    copy = hol_agent.sessions["terminal"].copy
+    thread = threading.Thread(target=lambda: box.append(vt.vault_changes(hol_agent.vault, copy, walk)), daemon=True)
+    thread.start()
+    thread.join(5)
+    assert box, "the comparison blocked on the pipe"
+    assert "Aura/answer.txt" in [rel for rel, _ in box[0][0]]  # changed: the copy step then refuses it
+    answer.unlink()
     hol_agent.stop("terminal")

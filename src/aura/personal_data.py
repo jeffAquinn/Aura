@@ -17,6 +17,7 @@ never the data. Pure functions, apart from `public_copy`.
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import re
 import stat
@@ -24,6 +25,7 @@ import unicodedata
 from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 
 from aura.audit import asked_by
 from aura.corrections import _fold
@@ -182,11 +184,28 @@ def hidden_from_neo(rel: str, text: str | None = None, is_dir: bool = False) -> 
     return personal(rel, text, is_dir) if for_neo() else None
 
 
+def open_plain(path: Path) -> BinaryIO:
+    """Open a file to read, never waiting on it: what a walk saw as a plain file may be a pipe by the
+    time it is read, and opening a pipe by name blocks until someone writes to it (Aura's HOLD on
+    d3f9b72). Anything but a plain file, a link included, raises OSError."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(errno.EINVAL, "not a plain file", str(path))
+    return os.fdopen(fd, "rb")
+
+
+def read_plain(path: Path) -> bytes:
+    """The whole of a plain file, through open_plain."""
+    with open_plain(path) as handle:
+        return handle.read()
+
+
 def personal_file(path: Path, rel: str, max_bytes: int = 2_000_000) -> str | None:
     """Why the file at `path` (vault-relative `rel`) is personal, by its name or its first
     `max_bytes` of text, or None. A file that can't be read counts as personal: it is left out."""
     try:
-        with path.open("rb") as handle:
+        with open_plain(path) as handle:
             head = handle.read(8192)
             text = None if b"\x00" in head else (head + handle.read(max_bytes - 8192)).decode("utf-8", errors="replace")
     except OSError:

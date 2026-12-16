@@ -1,7 +1,6 @@
 """Personal data Neo is always refused (the user, 2026-12-04): "Make any bank statements / passwords /
 keychains / personal data refused by default no matter what belief Neo is in." Names and contents."""
 
-from pathlib import Path
 
 import pytest
 
@@ -107,12 +106,13 @@ def test_a_file_that_vanishes_is_left_out_not_a_failure(tmp_path, monkeypatch):
     root.mkdir()
     (root / "a.md").write_text("fine")
     (root / "gone.md").write_text("fine")
-    real_open = Path.open
-    def flaky(self, *args, **kwargs):
-        if self.name == "gone.md":
-            raise FileNotFoundError(self)
-        return real_open(self, *args, **kwargs)
-    monkeypatch.setattr(Path, "open", flaky)
+    from aura import personal_data
+    real_open = personal_data.open_plain
+    def flaky(path):
+        if path.name == "gone.md":
+            raise FileNotFoundError(path)
+        return real_open(path)
+    monkeypatch.setattr(personal_data, "open_plain", flaky)
     assert public_copy(root, tmp_path / "copy") == ["gone.md"]
     assert (tmp_path / "copy/a.md").exists()
 
@@ -430,3 +430,33 @@ def test_public_copy_files_refuses_paths_that_leave_its_folder(tmp_path):
                                          tmp_path / "dst", 10, 100)
     assert copied == ["a.md"] and left_out == ["/etc/hosts", "../a.md", ".hidden/a.md"]
     assert sorted(p.name for p in (tmp_path / "dst").iterdir()) == ["a.md"]
+
+
+def _within(seconds, call):
+    """What `call` returned or raised, or "blocked": a read of a pipe nobody writes to never returns."""
+    import threading
+    box = []
+
+    def run():
+        try:
+            box.append(call())
+        except OSError as error:
+            box.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return box[0] if box else "blocked"
+
+
+def test_a_pipe_swapped_in_for_a_file_is_unreadable_never_waited_on(tmp_path):  # Aura's HOLD on d3f9b72
+    import os
+
+    from aura.personal_data import personal_file, read_plain
+    os.mkfifo(tmp_path / "note.md")
+    assert _within(5, lambda: personal_file(tmp_path / "note.md", "note.md")) == "a file that couldn't be read"
+    assert isinstance(_within(5, lambda: read_plain(tmp_path / "note.md")), OSError)
+    (tmp_path / "plain.md").write_bytes(b"plain")
+    (tmp_path / "link.md").symlink_to("plain.md")  # nor is a link swapped in read through to its target
+    assert personal_file(tmp_path / "link.md", "link.md") == "a file that couldn't be read"
+    assert read_plain(tmp_path / "plain.md") == b"plain"

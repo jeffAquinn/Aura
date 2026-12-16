@@ -139,8 +139,11 @@ class TrinityAgent:
             return False, ("\nAura couldn't compare Neo's copy (/work) with Aura_Vault this turn "
                            f"({type(error).__name__}), so files you read may be out of date: say so before "
                            "relying on one."), "Couldn't compare Neo's copy with the Vault; files may be out of date."
-        if not changed and not gone:
-            return False, "", ""
+        if not changed and not gone:  # said, so she can vouch for what she read (Aura, 2026-12-16)
+            return False, ("\nAura compared Neo's copy (/work) with the Vault at the start of this turn: no file it was "
+                           f"made from has changed, so there is no {CURRENT} this turn. Files and folders left out of "
+                           "his copy (personal files, Aura's skills, chats) weren't compared. /work may also hold "
+                           "Neo's unreviewed changes, and skills Aura installed in .claude/skills."), ""
         try:
             _, origin = vt.source_folder(self.hol_agent.vault, session.copy.folder)
             copied, skipped = personal_data.public_copy_files(origin, [rel for rel, _ in changed], folder,

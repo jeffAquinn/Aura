@@ -173,6 +173,21 @@ def check(text: str, read_at: Callable[[str, str], str]) -> list[str]:
     return problems
 
 
+def keeps(packet: Packet, text: str, read_at: Callable[[str, str], str], head: str,
+          landed: Callable[[str], bool]) -> bool:
+    """Whether a written packet can stay as it is: exactly what the manifest renders at the commit it
+    names, that commit in `head`'s history (`landed`), and no quoted line changed at `head`. Writing it again would only move its commit, and a
+    review of one commit would then name a later one (Aura's HOLD on ff58cdd, 2026-12-16)."""
+    named = re.search(r"at commit `([0-9a-f]+)`", text)
+    if named is None or not landed(named[1]):
+        return False
+    try:
+        same = render(packet, lambda path: read_at(named[1], path), named[1]) == text
+    except (PacketError, OSError, KeyError):
+        return False
+    return same and not stale(packet, text, lambda path: read_at(head, path))
+
+
 def stale(packet: Packet, text: str, read: Callable[[str], str]) -> list[str]:
     """The files whose quoted lines read differently now (`read(path)`, the current content) than in
     the packet. Not an error: the packet is still true of its commit. It says the packet is behind."""
