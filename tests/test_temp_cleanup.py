@@ -4,6 +4,7 @@ anything in use, changed recently, or not ours stays."""
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import threading
 import time
@@ -236,12 +237,19 @@ def test_remove_refuses_a_path_reached_through_a_link(tmp, tmp_path):
     assert removed == [] and kept == [via_link] and item.exists()
 
 
+def _inspected(*sources: str) -> str:
+    """What `docker inspect -f '{{json .Mounts}}'` prints for one container with these bind mounts
+    (and a tmpfs): one line of JSON."""
+    mounts = [{"Type": "bind", "Source": s, "Destination": f"/m{i}", "RW": True} for i, s in enumerate(sources)]
+    return json.dumps(mounts + [{"Type": "tmpfs", "Source": "", "Destination": "/run"}]) + "\n"
+
+
 def test_in_use_is_read_from_open_files_environments_and_container_mounts(monkeypatch):
     def run(argv, **kw):
         out = {"lsof": "p1\nn/private/tmp/aura-open/f\n", "ps": "claude\nAURA_DATA_DIR=/private/tmp/aura-env x\n"}
         name = os.path.basename(argv[0])
         if name == "docker":
-            out = "abc\n" if argv[1] == "ps" else "/private/tmp/aura-mounted\n"
+            out = "abc\n" if argv[1] == "ps" else _inspected("/private/tmp/aura-mounted")
             return tc.subprocess.CompletedProcess(argv, 0, out, "")
         return tc.subprocess.CompletedProcess(argv, 0, out[name], "")
 
@@ -308,12 +316,42 @@ def test_a_container_mounting_a_folder_above_an_item_keeps_it(tmp, monkeypatch):
             return tc.subprocess.CompletedProcess(argv, 0, "p1\nn/dev/null\n", "")
         if name == "ps":
             return tc.subprocess.CompletedProcess(argv, 0, "zsh\n", "")
-        out = "abc\n" if argv[1] == "ps" else "/tmp\n"
+        out = "abc\n" if argv[1] == "ps" else _inspected("/tmp")
         return tc.subprocess.CompletedProcess(argv, 0, out, "")
 
     monkeypatch.setattr(tc.shutil, "which", lambda name: "/fake/docker" if name == "docker" else None)
     usage = tc.InUse.read(run=run)
     assert usage is not None and usage.mounts == ["/tmp"] and usage.touches(item)
+
+
+def test_a_mounted_folder_is_named_exactly_as_docker_has_it(tmp, monkeypatch):
+    # Aura's HOLD, round 4: a mounted folder named "aura-old " (a trailing space) was read as
+    # "aura-old" and its own folder counted as unused.
+    spaced = _folder(tmp, "aura-old ", 30 * 3600)
+    [listed] = tc.candidates(tmp, usage=_idle())
+    assert listed.path == spaced
+
+    def run(argv, **kw):
+        name = os.path.basename(argv[0])
+        if name == "lsof":
+            return tc.subprocess.CompletedProcess(argv, 0, "p1\nn/dev/null\n", "")
+        if name == "ps":
+            return tc.subprocess.CompletedProcess(argv, 0, "zsh\n", "")
+        out = "abc\n" if argv[1] == "ps" else _inspected(str(spaced), "/private/tmp/two\nlines")
+        return tc.subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(tc.shutil, "which", lambda name: "/fake/docker" if name == "docker" else None)
+    usage = tc.InUse.read(run=run)
+    assert usage is not None and usage.mounts == [str(spaced), "/private/tmp/two\nlines"]
+    assert tc.candidates(tmp, usage=usage) == []  # not listed
+    assert tc.remove([listed], tmp, read=lambda: usage)[0] == [] and spaced.exists()  # nor removed after
+    assert not usage.touches(tmp / "aura-old")  # a folder without the space isn't the mounted one
+    assert tc._mount_sources("null\n", 1) == []  # a container with no mounts
+    # Anything else isn't Docker's answer, and can't be read: nothing may be removed (code review).
+    for bad, asked in (("/private/tmp/x\n", 1), ("{}\n", 1), ('["/private/tmp/x"]\n', 1),
+                       ('[{"Source": 5}]\n', 1), ('[{"Source": " /private/tmp/lead"}]\n', 1),
+                       ('[{"Source": "private/tmp/x"}]\n', 1), ("", 1), ("[]\n", 2), ("[]\n[]\n", 1)):
+        assert tc._mount_sources(bad, asked) is None, (bad, asked)
 
 
 def test_lsof_that_fails_partway_counts_as_unreadable(monkeypatch):

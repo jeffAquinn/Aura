@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ctypes
 import fcntl
+import json
 import os
 import re
 import shutil
@@ -87,13 +88,48 @@ def _docker_mounts(run, left=lambda cap: cap) -> list[str] | None:
             return [] if absent else None
         if not ids.stdout.split():
             return []
-        seen = run([docker, "inspect", "-f", "{{range .Mounts}}{{.Source}}\n{{end}}", *ids.stdout.split()],
+        # Each container's mounts as Docker's own JSON, one line per container, never a trimmed text
+        # template: a mount path is kept exactly as Docker has it, with spaces at either end or a line
+        # break inside (Aura's HOLD, round 4: trimming each line missed a folder named "aura-old ").
+        # Only the mounts are asked for, never the rest (environments can hold secrets).
+        wanted = ids.stdout.split()
+        seen = run([docker, "inspect", "--type", "container", "-f", "{{json .Mounts}}", *wanted],
                    capture_output=True, text=True, timeout=left(READ_TIMEOUT), check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if seen.returncode != 0:
         return None
-    return [line.strip() for line in seen.stdout.splitlines() if line.strip().startswith("/")]
+    return _mount_sources(seen.stdout, len(wanted))
+
+
+def _mount_sources(inspected: str, containers: int) -> list[str] | None:
+    """The host paths in `docker inspect -f '{{json .Mounts}}'` output, exactly as given. None,
+    so nothing may be removed, unless there is one JSON list of mounts for each of the `containers`
+    asked about, every mount is an object, and every host path is absolute (code review,
+    2026-12-15: a partial answer, an odd entry or a relative path is never read as "no mounts")."""
+    lines = inspected.splitlines()
+    if len(lines) != containers:
+        return None
+    sources: list[str] = []
+    for line in lines:
+        try:
+            mounts = json.loads(line)
+        except ValueError:
+            return None
+        if mounts is None:
+            mounts = []  # a container with no mounts at all
+        if not isinstance(mounts, list):
+            return None
+        for mount in mounts:
+            if not isinstance(mount, dict):
+                return None
+            source = mount.get("Source")
+            if source is None or source == "":
+                continue  # a tmpfs or other mount with no host side
+            if not isinstance(source, str) or not source.startswith("/"):
+                return None
+            sources.append(source)
+    return sources
 
 
 HOST_SHARE_PREFIXES = ("/host_mnt",)  # where Docker Desktop's VM shows host folders
