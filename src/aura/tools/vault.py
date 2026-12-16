@@ -104,11 +104,16 @@ class _KnowledgeSection:
     def key(self) -> tuple:
         return (len(self.held), self.titled, self.whole, self.strength)
 
-    def snippet(self, patterns: dict[str, re.Pattern[str]], phrase: re.Pattern[str] | None) -> str:
+    def snippet(self, patterns: dict[str, re.Pattern[str]], phrase: re.Pattern[str] | None,
+                deadline: float | None = None) -> str:
         """The section under its heading, from its first line holding the most query words (the phrase
-        breaking a tie), a little before that line's first match. Built only for the results shown."""
+        breaking a tie), a little before that line's first match. Built only for the results shown.
+        Past `deadline` it stops looking and uses the best line found so far: the search itself is
+        done, so this never marks it stopped."""
         start, most, offset = 0, (0, False), 0
         for line in self.body.split("\n"):
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             folded = line.casefold()
             if starts := [m.start() for pattern in patterns.values() if (m := pattern.search(folded))]:
                 score = (len(starts), bool(phrase and phrase.search(folded)))
@@ -221,7 +226,11 @@ def _knowledge_sections(text: str, patterns: dict[str, re.Pattern[str]],
                 return None
             counts[term] = len(pattern.findall(head)) + len(pattern.findall(folded))
         held = frozenset(t for t, n in counts.items() if n)
-        whole = sum(1 for t in held if re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)", f"{head}\n{folded}"))
+        whole = 0
+        for term in held:  # another pass over the section for each word it holds
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
+            whole += bool(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", f"{head}\n{folded}"))
         sections.append(_KnowledgeSection(
             heading, body, held, bool(held) and any(pattern.search(head) for pattern in patterns.values()),
             sum(counts.values()), bool(held and phrase and (phrase.search(head) or phrase.search(folded))), whole))
@@ -847,8 +856,18 @@ class Vault:
                 continue
             text = data.decode("utf-8", errors="replace")
             folded = text.casefold()
-            if not any(term in folded for term in terms):
-                continue  # the quick test; the sections below match at word starts only
+            present = False
+            for term in terms:  # the quick test, a pass over the file for each word
+                if time.monotonic() >= deadline:
+                    break
+                if term in folded:
+                    present = True
+                    break
+            else:
+                continue  # no word is here; the sections below match at word starts only
+            if not present:  # the deadline passed during the quick test: this file is left unread
+                stopped = timed_out
+                break
             cut = _knowledge_sections(text, patterns, phrase, deadline)
             if cut is None:  # the deadline passed inside this file
                 stopped = timed_out
@@ -900,7 +919,7 @@ class Vault:
         rest: list[str] = []
         for place, (_, path, how, shown) in enumerate(chosen):
             sections = shown if place < KNOWLEDGE_SECTIONS_TOP else shown[:1]
-            snippets = [section.snippet(patterns, phrase) for section in sections]
+            snippets = [section.snippet(patterns, phrase, deadline) for section in sections]
             entry = [f"- [Source: {path}] ({how}) {snippets[0]}"] + [f"  · {more}" for more in snippets[1:]]
             after = [p for _, p, _, _ in chosen[place + 1:]]
             while len(entry) > 1 and not fits(answer(lines + entry, after)):

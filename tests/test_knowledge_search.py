@@ -437,3 +437,56 @@ def test_a_self_linked_heading_with_content_under_it_keeps_its_heading(library):
 
     assert entries(result) == ["Knowledge/readme.md"]
     assert 'heading "## [Rust](#rust)"' in result
+
+
+# --- Aura's round 3 review (2026-12-15): the remaining passes check the clock ---
+
+def test_the_deadline_stops_whole_word_scoring_after_counting_succeeds(monkeypatch):
+    looks = []
+    def clock():
+        looks.append(None)
+        return len(looks)  # each look at the clock is a second later
+    monkeypatch.setattr(V.time, "monotonic", clock)
+    patterns = {w: V.re.compile(f"(?<!\\w){w}") for w in ("rust", "error", "handling")}
+    # One section: 1 look before its first line, 3 while counting (all pass: 2, 3, 4 < 5), then the
+    # first whole-word pass looks at 5 and must give up.
+    result = V._knowledge_sections("## Rust\nrust error handling\n", patterns, None, deadline=5)
+
+    assert result is None and len(looks) == 5
+
+
+def test_the_deadline_stops_the_quick_test(library, monkeypatch):
+    from aura.middleware import _no_progress
+    vault, kb = library
+    (kb / "a.md").write_text("## Notes\nnothing to see\n")
+    looks = iter([0.0, 0.0, 0.0])  # the deadline is set, the walk and the loop look; then it has passed
+    monkeypatch.setattr(V.time, "monotonic", lambda: next(looks, 100.0))
+
+    result = vault.search_knowledge("alpha beta gamma")
+
+    assert "stopped before it found a match" in result and not _no_progress("search_knowledge", result)
+
+
+def test_a_snippet_past_the_deadline_stops_looking_and_still_shows_its_section():
+    section = V._KnowledgeSection("## Rust", "first line\n" * 1_000 + "rust here", frozenset({"rust"}), True, 1, False, 1)
+    patterns = {"rust": V.re.compile(r"(?<!\w)rust")}
+
+    assert section.snippet(patterns, None, deadline=float("-inf")).startswith("## Rust first line")
+    assert "rust here" in section.snippet(patterns, None)  # with time left it finds the matching line
+
+
+def test_snippets_built_past_the_deadline_never_mark_a_finished_search_stopped(library, monkeypatch):
+    vault, kb = library
+    (kb / "a.md").write_text("## Rust\nrust notes\n")
+    now = [0.0]
+    monkeypatch.setattr(V.time, "monotonic", lambda: now[0])
+    check = V.personal_data.hidden_from_neo
+    def slow(*args):
+        result = check(*args)
+        now[0] = 100.0  # the deadline passes after the only file is read and checked, before its snippet
+        return result
+    monkeypatch.setattr(V.personal_data, "hidden_from_neo", slow)
+
+    result = vault.search_knowledge("rust")
+
+    assert entries(result) == ["Knowledge/a.md"] and "stopped" not in result

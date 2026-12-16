@@ -381,7 +381,7 @@ about = "The `run_checked` caller: a linked workspace raises before the sandbox 
 [knowledge-search]
 title = "Knowledge search reads whole files: the code"
 spec = "knowledge-search-review.md"
-note = "The user's request for the best-practices shelf (2026-12-15), the code review's fixes, and Aura's first review conditions: a 3 s time budget, a 2,048-token answer, a coherent passage before scattered words, whole words before word starts, and the privacy check on the whole text read. The tests and the design (docs/retrieval.md) are in knowledge-search-tests-code.md."
+note = "The user's request for the best-practices shelf (2026-12-15), the code review's fixes, and Aura's first review conditions: a 3 s time budget, a 2,048-token answer, a coherent passage before scattered words, whole words before word starts, and the privacy check on the whole text read. The tests are in knowledge-search-tests-code.md and knowledge-search-tests-review-code.md, with the design from docs/retrieval.md."
 
 [[knowledge-search.cite]]
 path = "src/aura/tools/vault.py"
@@ -392,13 +392,13 @@ about = "The limits: read depth, budgets, passages, the time and token budgets, 
 [[knowledge-search.cite]]
 path = "src/aura/tools/vault.py"
 start = "class _KnowledgeSection:"
-lines = 143
+lines = 152
 about = "A section and its score, the passage it shows, the query as repeated, the lazy folder walk, the budget's last cut, the token estimate, the table-of-contents test, and the cut into sections."
 
 [[knowledge-search.cite]]
 path = "src/aura/tools/vault.py"
 start = "    def search_knowledge(self, query: str, limit: int = 5) -> str:"
-lines = 140
+lines = 150
 about = "The search: the reads and their budgets, the privacy check, the tiers, and the answer within its token budget."
 
 [[knowledge-search.cite]]
@@ -410,13 +410,26 @@ about = "The tool's description, which asks for specific words."
 [knowledge-search-tests]
 title = "Knowledge search reads whole files: the tests"
 spec = "knowledge-search-review.md"
-note = "Each test failed before its change. The later sections hold Aura's conditions and the review rounds, one test each. The design from docs/retrieval.md is quoted at the end. The code is in knowledge-search-code.md."
+note = "Each test failed before its change. This packet holds the first round's tests; Aura's conditions and the review rounds' tests, and the design, are in knowledge-search-tests-review-code.md. The code is in knowledge-search-code.md."
 
 [[knowledge-search-tests.cite]]
 path = "tests/test_knowledge_search.py"
-about = "The whole file."
+start = "\"\"\"Knowledge search reads whole files, shows the section that matches and ranks fairly"
+lines = 206
+about = "The first round: whole files, sections, words and the ranking tiers."
 
-[[knowledge-search-tests.cite]]
+[knowledge-search-tests-review]
+title = "Knowledge search reads whole files: the review rounds' tests and the design"
+spec = "knowledge-search-review.md"
+note = "Aura's conditions and the review rounds, one test each; each failed on the version before its fix, except the last, which guards the behaviour Aura asked to keep. The design from docs/retrieval.md is quoted at the end."
+
+[[knowledge-search-tests-review.cite]]
+path = "tests/test_knowledge_search.py"
+start = "# --- Aura's review (2026-12-15): her conditions, each a regression test ---"
+lines = 286
+about = "Aura's conditions, then each review round's tests, to the end of the file."
+
+[[knowledge-search-tests-review.cite]]
 path = "docs/retrieval.md"
 start = "## Knowledge search reads whole files (2026-12-15)"
 lines = 20
