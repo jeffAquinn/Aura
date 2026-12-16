@@ -10,9 +10,13 @@ trap 'rm -rf "$base"' EXIT
 trap 'exit 130' INT TERM HUP  # a stopped run removes its folder too (the user, 2026-12-13); a kill -9 is swept by the next run
 # The commit this run vouches for, and whether the tree held exactly it when the run began: only then
 # does a pass write the stamp the pre-push hook asks for (scripts/verify-stamp.sh, the user, 2026-12-15).
+# A stamp comes only from the private clone ship-from-clone.sh makes (AURA_SHIP_CLONE names it): no one
+# else edits that tree while the tests run, as they can in the shared one (code review, 2026-12-15).
 head="$(git rev-parse HEAD 2>/dev/null || true)"
 clean_at_start=0
-[[ -n "$head" ]] && scripts/verify-stamp.sh clean 2>/dev/null && clean_at_start=1
+if [[ -n "$head" && "${AURA_SHIP_CLONE:-}" == "$(pwd -P)" ]]; then
+  scripts/verify-stamp.sh clean 2>/dev/null && clean_at_start=1
+fi
 
 # The code packets Aura reviews from (F3; her ruling, 2026-12-09): every quote must be what the
 # repository held at the commit it names, and no packet may be behind the code it cites at HEAD. After a
@@ -59,5 +63,5 @@ echo "verify: all checks passed"
 if (( clean_at_start )) && scripts/verify-stamp.sh write "$head"; then
   echo "verify: push stamp written for ${head:0:7}"
 else
-  echo "verify: no push stamp: the working tree wasn't exactly HEAD. Ship with scripts/ship-from-clone.sh"
+  echo "verify: no push stamp (only a clean ship-from-clone.sh clone gets one). Ship with scripts/ship-from-clone.sh"
 fi

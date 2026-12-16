@@ -15,7 +15,9 @@ set -eu
 stamps="${AURA_VERIFY_STAMPS:-$HOME/Library/Caches/aura-verify}"
 
 clean() {
-  [[ -z "$(git status --porcelain --untracked-files=all)" ]]
+  local changes
+  changes="$(git status --porcelain --untracked-files=all)" || return 1  # a git that fails proves nothing
+  [[ -z "$changes" ]]
 }
 
 full_sha() {

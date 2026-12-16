@@ -27,6 +27,10 @@ if [[ -z "$message" || ${#paths} -eq 0 ]]; then
   exit 2
 fi
 
+if [[ ! -x "$repo/.git/hooks/pre-push" ]]; then
+  echo "ship: the push gate isn't installed: ln -s ../../scripts/pre-push.sh .git/hooks/pre-push" >&2
+  exit 1
+fi
 branch="$(git -C "$repo" symbolic-ref --short HEAD)"
 start="$(git -C "$repo" rev-parse HEAD)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/aura-ship.XXXXXX")"
@@ -39,7 +43,8 @@ mkdir -p "$logs"
 git clone -q "$repo" "$clone"
 git -C "$clone" checkout -q "$start"
 git -C "$clone" checkout -q -B "$branch"
-git -C "$clone" remote set-url origin "$(git -C "$repo" remote get-url origin)"
+git -C "$clone" remote set-url origin "$(git -C "$repo" remote get-url origin)"  # tests read the URL
+git -C "$clone" remote set-url --push origin "no-push:ship-from-the-main-checkout"  # the clone never pushes
 
 # The named paths: changes to tracked files as one patch, then new files copied as they are.
 git -C "$repo" diff --binary HEAD -- "${paths[@]}" > "$work/changes.patch"
@@ -59,23 +64,35 @@ git -C "$clone" -c core.hooksPath=/dev/null commit -q -m "$message"
 sha="$(git -C "$clone" rev-parse HEAD)"
 echo "ship: committed ${sha:0:7} in a clean clone; bringing the Vault level and running verify"
 
+# From here, the Vault describes the clone's commit. If the ship stops, it goes back to this tree's HEAD.
+level_again() {
+  echo "ship: putting the Vault back at ${start:0:7}" >&2
+  (cd "$repo" && scripts/after-commit.sh) >/dev/null 2>&1 || echo "ship: run scripts/after-commit.sh here" >&2
+}
+trap 'level_again' ZERR
 (cd "$clone" && scripts/after-commit.sh)
+trap - ZERR
 log="$logs/$sha.log"
-if ! (cd "$clone" && scripts/verify.sh) > "$log" 2>&1; then
+if ! (cd "$clone" && AURA_SHIP_CLONE="$(pwd -P)" scripts/verify.sh) > "$log" 2>&1; then
+  level_again
   echo "ship: verify FAILED on ${sha:0:7}; nothing was pushed. Log: $log" >&2
   tail -20 "$log" >&2
   exit 1
 fi
 if ! "$repo/scripts/verify-stamp.sh" check "$sha"; then
   echo "ship: verify passed but wrote no stamp for ${sha:0:7}; nothing was pushed. Log: $log" >&2
+  level_again
   exit 1
 fi
 
 git -C "$repo" fetch -q "$clone" "refs/heads/$branch"
 if [[ "$(git -C "$repo" rev-parse HEAD)" != "$start" ]]; then
   echo "ship: $branch moved during verify; nothing was pushed. ${sha:0:7} is verified: merge or redo." >&2
+  level_again
   exit 1
 fi
-git -C "$repo" reset -q --mixed "$sha"  # the working tree, others' changes included, stays as it is
+# Move the branch, then set only the shipped paths' index entries: others' staged and unstaged work stays.
+git -C "$repo" update-ref "refs/heads/$branch" "$sha" "$start"
+git -C "$repo" reset -q "$sha" -- "${paths[@]}"
 git -C "$repo" push -q origin "$branch"
 echo "ship: pushed ${sha:0:7} to origin/$branch (verify passed; log: $log)"

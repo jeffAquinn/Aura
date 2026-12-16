@@ -18,6 +18,9 @@ FAKE_VERIFY = """#!/bin/zsh
 set -eu
 cd "${0:A:h}/.."
 [[ -n "${AURA_TEST_MOVE_REPO:-}" ]] && git -C "$AURA_TEST_MOVE_REPO" commit -q --allow-empty -m "someone else"
+if [[ -n "${AURA_TEST_PUSH_FROM_CLONE:-}" ]]; then
+  git push -q origin HEAD:refs/heads/main 2>/dev/null && echo pushed > "$AURA_TEST_PUSH_FROM_CLONE" || echo refused > "$AURA_TEST_PUSH_FROM_CLONE"
+fi
 [[ -n "${AURA_TEST_VERIFY_FAILS:-}" ]] && { echo "a test failed"; exit 1 }
 head="$(git rev-parse HEAD)"
 scripts/verify-stamp.sh clean && scripts/verify-stamp.sh write "$head"
@@ -42,7 +45,9 @@ def env(tmp_path, monkeypatch):
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("AURA_TEST_VERIFY_FAILS", raising=False)
-    monkeypatch.delenv("AURA_TEST_MOVE_REPO", raising=False)
+    for key in ("AURA_TEST_MOVE_REPO", "AURA_TEST_PUSH_FROM_CLONE", "AURA_SHIP_CLONE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("AURA_TEST_LEVEL", str(tmp_path / "level"))
     return tmp_path
 
 
@@ -56,7 +61,9 @@ def repo(env):
     for name in ("verify-stamp.sh", "pre-push.sh", "ship-from-clone.sh"):
         shutil.copy2(SCRIPTS / name, root / "scripts" / name)
     (root / "scripts" / "verify.sh").write_text(FAKE_VERIFY)
-    (root / "scripts" / "after-commit.sh").write_text("#!/bin/zsh\nexit 0\n")
+    # Records the commit the Vault was last brought level with, the way scripts/after-commit.sh writes it.
+    (root / "scripts" / "after-commit.sh").write_text(
+        '#!/bin/zsh\ncd "${0:A:h}/.."\n[[ -n "${AURA_TEST_LEVEL:-}" ]] && git rev-parse HEAD > "$AURA_TEST_LEVEL"\nexit 0\n')
     for script in (root / "scripts").iterdir():
         script.chmod(0o755)
     (root / "a.txt").write_text("one\n")
@@ -190,5 +197,54 @@ def test_ship_with_nothing_changed_ships_nothing(repo, env):
 def test_the_real_verify_writes_a_stamp_only_from_a_clean_tree():
     text = (SCRIPTS / "verify.sh").read_text()
     assert 'scripts/verify-stamp.sh clean' in text and 'scripts/verify-stamp.sh write "$head"' in text
+    assert '"${AURA_SHIP_CLONE:-}" == "$(pwd -P)"' in text  # only in the clone ship-from-clone.sh made
     assert text.index("verify-stamp.sh clean") < text.index("== pytest")  # judged before the run, not after
     assert os.access(SCRIPTS / "pre-push.sh", os.X_OK) and os.access(SCRIPTS / "ship-from-clone.sh", os.X_OK)
+
+
+# --- the code review (2026-12-15) ---
+
+def test_a_failing_git_status_is_never_clean(env):
+    outside = env / "not-a-repo"
+    outside.mkdir()
+    run = subprocess.run([str(SCRIPTS / "verify-stamp.sh"), "clean"], cwd=outside, capture_output=True, text=True, check=False)
+    assert run.returncode != 0
+
+
+def test_ship_leaves_others_staged_work_staged(repo, env):
+    (repo / "other.txt").write_text("staged by someone else\n")
+    (repo / "theirs.txt").write_text("a new file they staged\n")
+    git(repo, "add", "other.txt", "theirs.txt")
+    (repo / "a.txt").write_text("two\n")
+
+    assert ship(repo, "a.txt").returncode == 0
+    assert git(repo, "show", "--name-only", "--format=", "HEAD").stdout.split() == ["a.txt"]
+    assert sorted(git(repo, "diff", "--cached", "--name-only").stdout.split()) == ["other.txt", "theirs.txt"]
+    assert git(repo, "diff", "--name-only").stdout.strip() == ""  # a.txt now matches the commit
+
+
+def test_a_failed_ship_puts_the_vault_back_at_head(repo, env, monkeypatch):
+    start = head(repo)
+    (repo / "a.txt").write_text("two\n")
+    monkeypatch.setenv("AURA_TEST_VERIFY_FAILS", "1")
+
+    assert ship(repo, "a.txt").returncode == 1
+    assert (env / "level").read_text().strip() == start  # not the clone's commit, which never shipped
+
+
+def test_ship_refuses_without_the_push_gate_installed(repo, env):
+    (repo / ".git" / "hooks" / "pre-push").unlink()
+    (repo / "a.txt").write_text("two\n")
+    run = ship(repo, "a.txt")
+    assert run.returncode == 1 and "push gate isn't installed" in run.stderr
+
+
+def test_the_ship_clone_cannot_push(repo, env, monkeypatch):
+    before = origin_main(env)
+    (repo / "a.txt").write_text("two\n")
+    monkeypatch.setenv("AURA_TEST_PUSH_FROM_CLONE", str(env / "pushed"))
+    monkeypatch.setenv("AURA_TEST_VERIFY_FAILS", "1")
+
+    ship(repo, "a.txt")
+
+    assert (env / "pushed").read_text().strip() == "refused" and origin_main(env) == before
