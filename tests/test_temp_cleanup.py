@@ -347,6 +347,9 @@ def test_a_mounted_folder_is_named_exactly_as_docker_has_it(tmp, monkeypatch):
     assert tc.remove([listed], tmp, read=lambda: usage)[0] == [] and spaced.exists()  # nor removed after
     assert not usage.touches(tmp / "aura-old")  # a folder without the space isn't the mounted one
     assert tc._mount_sources("null\n", 1) == []  # a container with no mounts
+    # Lines end only at "\n": a name holding U+0085 or U+2028, which JSON may leave as they are, is one path.
+    odd = "/private/tmp/aura-\u0085x\u2028y"
+    assert tc._mount_sources(json.dumps([{"Type": "bind", "Source": odd}], ensure_ascii=False) + "\n", 1) == [odd]
     # Anything else isn't Docker's answer, and can't be read: nothing may be removed (code review).
     for bad, asked in (("/private/tmp/x\n", 1), ("{}\n", 1), ('["/private/tmp/x"]\n', 1),
                        ('[{"Source": 5}]\n', 1), ('[{"Source": " /private/tmp/lead"}]\n', 1),
@@ -365,6 +368,9 @@ def test_a_bind_mount_without_its_path_keeps_everything(tmp, monkeypatch):
                              # Aura's round 6: a Type that isn't a string is unreadable with a path too.
                              ('[{"Type":["tmpfs"],"Source":"/private/tmp/aura-old"}]', None),
                              ('[{"Type":5,"Source":"/private/tmp/aura-old"}]', None),
+                             # Aura's round 7: an explicit null Type isn't a missing one.
+                             ('[{"Type":null,"Source":"/private/tmp/aura-old"}]', None),
+                             ('[{"Type":null,"Source":""}]', None),
                              ('[{"Type":"bind","Source":"/private/tmp/aura-old"}]', ["/private/tmp/aura-old"]),
                              ('[{"Source":"/private/tmp/aura-old"}]', ["/private/tmp/aura-old"])):
         assert tc._mount_sources(answer + "\n", 1) == expected, answer

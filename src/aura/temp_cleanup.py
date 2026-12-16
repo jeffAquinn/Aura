@@ -112,7 +112,11 @@ def _mount_sources(inspected: str, containers: int) -> list[str] | None:
     2026-12-15: a partial answer, an odd entry or a relative path is never read as "no mounts").
     Only a tmpfs may have no host path; any other mount without one is incomplete, never skipped
     (Aura's HOLD, round 5)."""
-    lines = inspected.splitlines()
+    # Docker ends each container's line with "\n" and escapes it inside JSON strings; splitlines()
+    # would also split on characters JSON leaves as they are (U+0085, U+001C...).
+    lines = inspected.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
     if len(lines) != containers:
         return None
     sources: list[str] = []
@@ -129,8 +133,10 @@ def _mount_sources(inspected: str, containers: int) -> list[str] | None:
             if not isinstance(mount, dict):
                 return None
             kind = mount.get("Type")
-            if kind is not None and not isinstance(kind, str):
-                return None  # a Type Docker never prints, whatever the Source (Aura's HOLD, round 6)
+            if "Type" in mount and not isinstance(kind, str):
+                # A Type Docker never prints, whatever the Source: a list, a number, or an explicit
+                # null, which isn't a missing key (Aura's HOLD, rounds 6 and 7).
+                return None
             source = mount.get("Source")
             if source is None or source == "":
                 if kind in HOSTLESS_MOUNTS:
