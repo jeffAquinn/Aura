@@ -38,12 +38,15 @@ from aura.governor.mechanics import compare as compare_mechanics
 from aura.governor.scan import FileUse, scan_skill
 from aura.skills import (
     HOL_RUNNER,
+    LIVE_SKILLS,
+    NAME,
     SkillError,
     SkillManager,
     content_hash,
     dependency_image_for,
     dockerfile,
     load_manifest,
+    real_folder,
 )
 from aura.tools.sandbox import BUILD_TIMEOUT, INSPECT_TIMEOUT, Sandbox, SandboxUnavailable
 
@@ -145,7 +148,7 @@ class Workshop:
         self.manager = manager
         self.sandbox = sandbox
         self.audit = audit
-        self.agents = AgentRegistry(settings.agents_dir, settings.agents_inbox, audit)
+        self.agents = AgentRegistry(settings.agents_dir, settings.agents_inbox, audit, vault_dir=settings.vault_dir)
         self.run_suite = run_suite
         self.on_deployed: Callable[[], None] = lambda: None
         self.tasks: dict[str, Task] = {}
@@ -159,6 +162,7 @@ class Workshop:
         self._run_fd: int | None = None
         self._mine: dict[str, dict[str, str]] = {}
         self._changed_audited: dict[str, str] = {}
+        self._link_refused: dict[str, str] = {}
         self._changed_reconcile = threading.Lock()
         self._cleanup_orphaned_staging()
         self._remove_images_left_by_a_restart()
@@ -172,7 +176,8 @@ class Workshop:
 
         Nothing is approved or loaded here: the Inbox is where the user starts the audit. A skill
         already live or already in the Inbox is left alone, and a version offered before (one the
-        user returned, say) is not offered again."""
+        user returned, say) is not offered again. One exception: an approved skill whose live folder is gone
+        was lost, so it is offered once more for each loss."""
         import hashlib
         import json
 
@@ -183,9 +188,19 @@ class Workshop:
         except (OSError, ValueError):
             offered = {}
         added: list[str] = []
-        if not source.is_dir():
+        if not source.is_dir() or source.is_symlink():
             return added
-        for folder in sorted(p for p in source.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))):
+        try:
+            real_folder(self.settings.vault_dir, self.settings.skills_inbox)
+        except SkillError as error:
+            self.audit.record("skill_offer_refused", reason=str(error))
+            return added
+        changed = False
+        approved = self.manager.approvals()  # approved and gone from the Vault: lost, not returned by the user
+        for folder in sorted(p for p in source.iterdir() if p.is_dir() and not p.is_symlink() and not p.name.startswith((".", "_"))):
+            lost = f"{folder.name}#lost"  # not a skill's name, so never mistaken for one
+            if (self.settings.skills_dir / folder.name).exists():
+                changed = offered.pop(lost, None) is not None or changed
             try:
                 load_manifest(folder)
                 digest = hashlib.sha256(b"".join((folder / f).read_bytes()
@@ -194,14 +209,17 @@ class Workshop:
                 continue
             name = folder.name
             target = self.settings.skills_inbox / name
-            if (self.settings.skills_dir / name).exists() or target.exists() or offered.get(name) == digest:
+            if (self.settings.skills_dir / name).exists() or target.exists() or (
+                    offered.get(name) == digest and (name not in approved or lost in offered)):
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(folder, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+            if name in approved:
+                offered[lost] = digest
             offered[name] = digest
             added.append(name)
             self.audit.record("skill_offered_from_repo", skill=name)
-        if added:
+        if added or changed:
             record.parent.mkdir(parents=True, exist_ok=True)
             record.write_text(json.dumps(offered, indent=1, sort_keys=True), encoding="utf-8")
         return added
@@ -223,6 +241,25 @@ class Workshop:
         """Manifest-only candidates awaiting the same Governor process as skills."""
         return self.agents.pending()
 
+    def _unlinked(self, source: Path) -> None:
+        """Refuse a candidate reached through a link. Asked before anything is written, and again when the
+        copy is made, which may be long after: audits run one at a time."""
+        if source.is_symlink():
+            raise WorkshopError(f"'{source.name}' is a link, and a candidate must be a real folder")
+        if source.is_relative_to(self.settings.vault_dir):
+            try:
+                real_folder(self.settings.vault_dir, source)
+            except SkillError as error:
+                raise WorkshopError(str(error)) from error
+
+    def _plain_candidate(self, inbox: Path, name: str, kind: str) -> None:
+        """Refuse anything but a plain name directly in the inbox, before a file is copied: a path could
+        bring a folder from anywhere on the Mac into the Vault, and so could a link (2026-12-16)."""
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise WorkshopError(f"that isn't {'an' if kind == 'agent' else 'a'} {kind}'s name: use its folder's name, "
+                                "in lowercase letters, digits and underscores")
+        self._unlinked(inbox / name)
+
     # ── propose -> stage -> audit ──────────────────────────────────────────────────────────
 
     def propose(self, name: str, wait: bool = False, source: Path | None = None,
@@ -234,6 +271,7 @@ class Workshop:
         audit source and therefore cannot be changed by a build before human approval.
         """
         inbox = self.settings.skills_inbox
+        self._plain_candidate(inbox, name, "skill")
         if source is None:
             source = inbox / name
             if not source.is_dir():
@@ -241,6 +279,7 @@ class Workshop:
         elif not source.is_dir():
             raise WorkshopError(f"there is no skill at {source}")
         else:
+            self._unlinked(source)
             source = self._stage_developer_source(name, source, origin)
         if any(t.skill == name and t.stage in ("staging", "auditing", "awaiting") for t in self.tasks.values()):
             raise WorkshopError(f"'{name}' is already being reviewed")
@@ -480,6 +519,13 @@ class Workshop:
                     continue
                 candidate = self.settings.skills_inbox / skill.name
                 try:
+                    self._unlinked(candidate)
+                except WorkshopError as e:  # recorded once for this content, and tried again at each refresh
+                    if self._link_refused.get(skill.name) != skill.digest:
+                        self._link_refused[skill.name] = skill.digest
+                        self.audit.record("skill_changed_candidate_failed", skill=skill.name, error=str(e)[:300])
+                    continue
+                try:
                     if not candidate.is_dir():
                         candidate = self._stage_developer_source(skill.name, skill.path, {"improve": True})
                     task = self.propose(skill.name, source=candidate, kind="skill_edit")
@@ -506,10 +552,13 @@ class Workshop:
 
         inbox = self.settings.skills_inbox
         destination = inbox / name
+        self._unlinked(destination)
         if source.resolve() == destination.resolve():
             return source
         if source.is_symlink():
             raise WorkshopError("Developer skill output cannot be a symbolic link")
+        if any(path.is_symlink() for path in source.rglob("*")):  # the copy below would read through it
+            raise WorkshopError("Developer skill output can't hold a link")
         if destination.exists():
             raise WorkshopError(f"the Skills Inbox already contains a candidate for '{name}'")
         inbox.mkdir(parents=True, exist_ok=True)
@@ -550,6 +599,7 @@ class Workshop:
 
     def propose_agent(self, name: str, wait: bool = False) -> Task:
         """Stage a Workstation agent manifest.  It never imports executable agent state."""
+        self._plain_candidate(self.settings.agents_inbox, name, "agent")
         source = self.settings.agents_inbox / name
         if not source.is_dir():
             raise WorkshopError(f"there is no agent called '{name}' in the Agent Inbox")
@@ -626,6 +676,7 @@ class Workshop:
         folder = "agents" if task.kind == "agent" else "skills"
         inbox = self.settings.agents_inbox if task.kind == "agent" else self.settings.skills_inbox
         dest = task.worktree / folder / name
+        self._unlinked(task.source or inbox / name)
         shutil.copytree(task.source or inbox / name, dest, symlinks=True,
                         ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))  # fmt: skip
         self._checkpoint(task, 12, "Recording the proposed skill for review…")
@@ -1003,6 +1054,7 @@ class Workshop:
         assert task.worktree is not None and task.report is not None
         old_image = (self.manager.approvals().get(name) or {}).get("image")
         live = self.settings.skills_dir / name
+        self._unlinked(live)
         # A user can audit a skill again after it was installed (or restore a saved Audit Card).
         # If its exact audited content is already live, there is no Git change to commit. Treat
         # approval as idempotent instead of leaving the card stuck on a failed empty commit.
@@ -1024,11 +1076,12 @@ class Workshop:
                 self.on_deployed()
             self.audit.record("skill_deployed", skill=name, task=task.id, verified=ok, existing=True)
             return
-        if live.exists():
-            shutil.rmtree(live)
-        shutil.copytree(task.worktree / "skills" / name, live)
-        self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins,
-                             image_id=self._approved_image_id(task))
+        with LIVE_SKILLS:
+            if live.exists():
+                shutil.rmtree(live)
+            shutil.copytree(task.worktree / "skills" / name, live)
+            self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins,
+                                 image_id=self._approved_image_id(task))
         self._record_deploy(name, task.report.version)
         self._clear_inbox_source(task)
         # A replacement can make Aura's previous bundle unreachable.  Delete only that exact,
@@ -1091,6 +1144,7 @@ class Workshop:
         assert task.worktree is not None and task.report is not None
         new = task.worktree / "agents" / name
         live = self.settings.agents_dir / name
+        self._unlinked(live)
         if live.exists():
             shutil.rmtree(live)
         live.parent.mkdir(parents=True, exist_ok=True)
@@ -1112,8 +1166,9 @@ class Workshop:
             raise WorkshopError(f"'{name}' is not an installed skill")
         image = (self.manager.approvals().get(name) or {}).get("image")
         try:
-            shutil.rmtree(live)
-            self.manager.forget(name)
+            with LIVE_SKILLS:
+                shutil.rmtree(live)
+                self.manager.forget(name)
             if image:
                 self._remove_or_remember(image)
             try:

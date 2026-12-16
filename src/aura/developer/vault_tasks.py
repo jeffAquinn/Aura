@@ -25,7 +25,15 @@ from typing import Any
 
 from aura.moral_code import with_code
 from aura.personal_data import read_plain
-from aura.tools.vault import BUILD_OUTPUT, SOURCE_MIRROR, Vault, VaultError, human_size
+from aura.tools.vault import (
+    BUILD_OUTPUT,
+    SOURCE_MIRROR,
+    Vault,
+    VaultError,
+    folded_parts,
+    human_size,
+    within,
+)
 
 MAX_FILES = 10_000  # files copied into a task's workspace
 MAX_BYTES = 300 * 1024 * 1024  # ... and their total size (the user's choice, 2026-11-27)
@@ -133,8 +141,34 @@ def _excluded(root: Path, folder: Path, name: str, profile: str) -> bool:
     return folder == root and (name in SYSTEM_ROOTS or name.startswith("."))
 
 
-def _walk(root: Path, profile: str = "task") -> tuple[list[Path], list[Path]]:
-    """Regular files and folders under root. Links are skipped, never followed."""
+def _guarded(vault: Vault, folder: str) -> frozenset[tuple[str, ...]]:
+    """The skill folders inside a vault folder, relative to it. Only the Workshop changes them, so a copy
+    never holds one: the user would be asked to approve a change that can't be applied."""
+    return frozenset(rest for guarded in vault.skill_folders if (rest := within(folder, guarded)))
+
+
+def _left_out(vault: Vault, copy: Copy) -> frozenset[tuple[str, ...]]:
+    """What a copy was made without. A Neo session's leaves out HOL_EXCLUDED_PATHS instead (_excluded), so
+    comparing it any other way would show files as deleted that he never touched."""
+    return frozenset() if copy.profile == "hol" else _guarded(vault, copy.folder)
+
+
+def left_behind(vault: Vault, copy: Copy, work: Path) -> str:
+    """What to tell the user about work in a skill folder, which is never brought back. Empty when none."""
+    def has_files(folder: Path) -> bool:  # on the host, in what a container left: no link is followed
+        if any(path.is_symlink() for path in (folder, *folder.parents) if path != work and path.is_relative_to(work)):
+            return False
+        return any(names for _, _, names in os.walk(folder))
+
+    held = sorted("/".join(rest) for rest in _left_out(vault, copy) if has_files(work.joinpath(*rest)))
+    return "" if not held else ("Not brought back: files in " + ", ".join(f"'{name}/'" for name in held)
+                                + ". Only the Workshop changes Aura's skills.")
+
+
+def _walk(root: Path, profile: str = "task",
+          leave_out: frozenset[tuple[str, ...]] = frozenset()) -> tuple[list[Path], list[Path]]:
+    """Regular files and folders under root, without the folders named in `leave_out` (_guarded). Links are
+    skipped, never followed."""
     if profile not in PROFILES:
         raise ValueError(f"unknown copy profile: {profile}")
     files, folders = [], []
@@ -142,7 +176,8 @@ def _walk(root: Path, profile: str = "task") -> tuple[list[Path], list[Path]]:
         base = Path(dirpath)
         for d in list(dirnames):
             # .git (Aura/'s Neo Protocol history, vault_git.py) is never copied, compared or written.
-            if (base / d).is_symlink() or d in GENERATED or d == ".git" or _excluded(root, base, d, profile):
+            if (base / d).is_symlink() or d in GENERATED or d == ".git" or _excluded(root, base, d, profile) \
+                    or (leave_out and folded_parts((base / d).relative_to(root).parts) in leave_out):
                 dirnames.remove(d)
             else:
                 folders.append(base / d)
@@ -189,13 +224,15 @@ def source_folder(vault: Vault, folder: str) -> tuple[str, Path]:
     if not path.is_dir():
         raise VaultTaskError(f"'{folder}' is not a folder in the vault")
     rel = path.relative_to(vault.root).as_posix()
+    if any(within(rel, guarded) == () for guarded in vault.skill_folders):
+        raise VaultTaskError(f"'{rel}' holds Aura's skills or their audits, which only the Workshop changes")
     return ("." if rel in ("", ".") else rel), path
 
 
 def measure(vault: Vault, folder: str) -> tuple[str, int, int]:
     """(folder, files, bytes) of what a task would copy, refused beyond the limits."""
     name, path = source_folder(vault, folder)
-    files, _ = _walk(path)
+    files, _ = _walk(path, leave_out=_guarded(vault, name))
     size = sum(f.stat().st_size for f in files)
     if len(files) > MAX_FILES or size > MAX_BYTES:
         raise VaultTaskError(f"'{name}' is too large to hand over ({len(files)} files, {human_size(size)}; the limit is "
@@ -210,7 +247,7 @@ def prepare(vault: Vault, folder: str, work: Path) -> Copy:
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
-    files, folders = _walk(path)
+    files, folders = _walk(path, leave_out=_guarded(vault, name))
     copy = Copy(name, {}, set(), 0)
     for d in folders:
         rel = d.relative_to(path).as_posix()
@@ -230,7 +267,7 @@ def vault_changes(vault: Vault, copy: Copy, walk=None) -> tuple[list[tuple[str, 
     in the Vault, and every file of the copy that is gone. baseline_drift's comparison, unbounded and
     files only: Trinity reads the current versions without the copy being touched (2026-12-15)."""
     _, origin = source_folder(vault, copy.folder)
-    files, _ = walk(origin) if walk else _walk(origin, copy.profile)
+    files, _ = walk(origin) if walk else _walk(origin, copy.profile, _left_out(vault, copy))
     current = {path.relative_to(origin).as_posix(): path for path in files}
     def differs(rel: str) -> bool:
         try:
@@ -264,7 +301,7 @@ def baseline_drift(vault: Vault, copy: Copy, walk=None) -> list[str]:
         _, origin = source_folder(vault, copy.folder)
     except VaultTaskError as error:
         return [str(error)]
-    files, folders = walk(origin) if walk else _walk(origin, copy.profile)
+    files, folders = walk(origin) if walk else _walk(origin, copy.profile, _left_out(vault, copy))
     current = {path.relative_to(origin).as_posix(): path for path in files}
     current_folders = {path.relative_to(origin).as_posix() for path in folders}
     changed = [rel for rel in sorted(set(copy.files) & set(current)) if _sha(current[rel]) != copy.files[rel]]
@@ -280,7 +317,7 @@ def baseline_drift(vault: Vault, copy: Copy, walk=None) -> list[str]:
     return findings[:8]
 
 
-def prompt(task: str, folder: str = ".") -> str:
+def prompt(task: str, folder: str = ".", vault: Vault | None = None) -> str:
     """The Developer's brief. `folder`: the vault folder copied as the current directory, so a
     vault path in the task ("The_Interface_Many/models/") lands where it belongs instead of one
     level too deep (seen 2026-11-27: The_Interface_Many/The_Interface_Many/models)."""
@@ -289,11 +326,14 @@ def prompt(task: str, folder: str = ".") -> str:
              f"It is the current directory, and it is the vault folder '{folder}'. A path in the task that starts "
              f"with '{folder}/' means the same place here without that prefix: for '{folder}/notes/a.md', write "
              "'notes/a.md'. Never create a folder of that name inside this one")
+    limits = sorted("/".join(rest) for rest in _guarded(vault, folder)) if vault and folder not in ("", ".") else []
+    limit = (f"Never put anything in {', '.join(f"'{name}/'" for name in limits)}: Aura's skills change only through "
+             "her Workshop, and files there are not brought back.\n\n") if limits else ""
     return with_code(
         "You are working for Aura, the user's personal AI agent, on a copy of a folder from the user's notes "
         f"vault. {where}; nothing else on the user's computer is available to you.\n\n"
         "The task, written by Aura from the user's request:\n"
-        f"{task.strip()}\n\n"
+        f"{task.strip()}\n\n{limit}"
         "Put a temporary file (a plan, notes, a scratch script) in this folder's `_scratch/` folder: Aura "
         "clears it a week after it was last changed. Make the changes directly in the files here. Afterwards the user sees every file you created, changed "
         "or deleted, with its diff, and allows or denies each one, so change only what the task needs. Don't "
@@ -332,7 +372,7 @@ def _vault_path(copy: Copy, rel: str) -> str:
 def collect(vault: Vault, copy: Copy, work: Path) -> list[Change]:
     """What the Developer changed in the workspace, compared with what was copied."""
     _, origin = source_folder(vault, copy.folder)
-    files, folders = _walk(work, copy.profile)
+    files, folders = _walk(work, copy.profile, _left_out(vault, copy))
     now = {f.relative_to(work).as_posix(): f for f in files}
     changes: list[Change] = []
     for rel, f in now.items():

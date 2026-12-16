@@ -144,8 +144,9 @@ def find(audit: AuditLog, change_id: str) -> dict[str, Any] | None:
     return next((e for e in audit.scan() if e.get("event") == "agent_change" and e.get("id") == change_id), None)
 
 
-def _current(vault: Any, path: str) -> tuple[bytes | None, str | None]:
-    target = vault.writable(path)
+def _current(vault: Any, path: str, reading: bool = False) -> tuple[bytes | None, str | None]:
+    """The file now. `reading` only to show it: a change in a folder no tool may write can still be seen."""
+    target = vault.resolve(path) if reading else vault.writable(path)
     data = target.read_bytes() if target.is_file() else None
     return data, hashlib.sha256(data).hexdigest() if data is not None else None
 
@@ -164,7 +165,7 @@ def describe(vault: Any, record: dict[str, Any]) -> dict[str, Any]:
     """A change with its earlier content and the content now (text, or None when binary or absent)."""
     store: ChangeStore = vault.changes
     earlier = store.content(record.get("before_sha256"))
-    data, digest = _current(vault, record["path"])
+    data, digest = _current(vault, record["path"], reading=True)
     return {"change": record, "earlier": _text(earlier),
             "earlier_expired": record.get("before_sha256") is not None and earlier is None,
             "current": _text(data), "current_sha256": digest}

@@ -15,7 +15,7 @@ A Technical Specification for a Developer build must have a **Mechanics** sectio
 In scope: Developer builds (`develop_skill`, and the Specification Approval card).
 
 Not in scope:
-- Skills proposed from the Skills Inbox (`propose_skill`). Their audit is unchanged.
+- Skills the user proposes from the Skills Inbox, in the Workshop. Their audit is unchanged.
 - The skill format (`skill.toml`, `skill.py`).
 - Installed skills. Nothing is re-audited.
 - New checks in the static scan itself. The comparison uses what the scan and `skill.toml` already report.

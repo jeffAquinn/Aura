@@ -288,3 +288,106 @@ def test_the_builtin_session_text_is_pinned_to_its_version():
         "manifest under tests/fixtures/manifests/, and pin the new version and digest here.")
     released = {path.name.split("-")[1] for path in (Path(__file__).parent / "fixtures" / "manifests").glob("builtin-*")}
     assert released - {version} <= STOCK_VERSIONS  # every earlier release can still be upgraded
+
+
+@pytest.mark.parametrize("restore", ["savepoint", "original"])
+def test_a_restore_keeps_the_live_skills_and_brings_none_in(settings, tmp_path, restore):  # the user's rule, 2026-12-16
+    source = tmp_path / "source"
+    (source / "skills" / "from_git").mkdir(parents=True)
+    (source / "skills" / "from_git" / "skill.py").write_text("unaudited")
+    (source / "notes.md").write_text("source")
+    for command in (["init", "-q"], ["add", "-A"], ["-c", "user.name=A", "-c", "user.email=a@example.test", "commit", "-qm", "x"]):
+        subprocess.run(["git", *command], cwd=source, check=True)
+    object.__setattr__(settings, "project_dir", source)
+    manager, _ = hol(settings)
+    project = manager._project()
+    (project / "skills" / "mine").mkdir(parents=True)
+    (project / "skills" / "mine" / "skill.py").write_text("approved")
+    (project / "notes.md").write_text("then")
+    point = manager.create_savepoint("before")
+    saved = manager.savepoints_dir / point["id"]
+    assert not (saved / "skills").exists()  # a savepoint holds no skill
+    (saved / "skills" / "planted").mkdir(parents=True)  # one from before this rule, or a forged one
+    (saved / "skills" / "planted" / "skill.py").write_text("unaudited")
+    (project / "notes.md").write_text("now")
+    if restore == "savepoint":
+        manager.restore_savepoint(point["id"])
+    else:
+        manager.restore_original()
+    assert (project / "notes.md").read_text() == ("then" if restore == "savepoint" else "source")
+    assert [p.relative_to(project / "skills").as_posix() for p in sorted((project / "skills").rglob("*.py"))] == ["mine/skill.py"]
+
+
+def test_a_failed_restore_leaves_the_live_skills_where_they_were(settings, monkeypatch):
+    manager, _ = hol(settings)
+    project = manager._project()
+    (project / "skills" / "mine").mkdir(parents=True)
+    (project / "skills" / "mine" / "skill.py").write_text("approved")
+    point = manager.create_savepoint("before")
+    real = Path.replace
+
+    def fails(self, target):
+        if Path(target) == project and ".restore-" in str(self):
+            raise OSError("no")
+        return real(self, target)
+    monkeypatch.setattr(Path, "replace", fails)
+    with pytest.raises(OSError):
+        manager.restore_savepoint(point["id"])
+    assert (project / "skills" / "mine" / "skill.py").read_text() == "approved"
+
+
+def test_a_linked_skills_folder_stops_a_savepoint_and_a_restore(settings, tmp_path):  # code review
+    manager, _ = hol(settings)
+    project = manager._project()
+    point = manager.create_savepoint("before")
+    (tmp_path / "elsewhere" / "mine").mkdir(parents=True)
+    (project / "skills").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(HolError, match="[Ll]ink"):
+        manager.create_savepoint("linked")
+    with pytest.raises(HolError, match="[Ll]ink"):
+        manager.restore_savepoint(point["id"])
+    assert (project / "skills").is_symlink() and (tmp_path / "elsewhere" / "mine").is_dir()
+
+
+def test_the_live_skills_never_leave_the_project_during_a_restore(settings, monkeypatch):  # code review
+    """Stopped at any moment, the project still has them or its whole retired folder does."""
+    manager, _ = hol(settings)
+    project = manager._project()
+    (project / "skills" / "mine").mkdir(parents=True)
+    (project / "skills" / "mine" / "skill.py").write_text("approved")
+    point = manager.create_savepoint("before")
+    real, seen = Path.replace, []
+
+    def watched(self, target):
+        seen.append(any((folder / "skills" / "mine" / "skill.py").is_file()
+                        for folder in [project, *project.parent.glob(f".{project.name}.retired-*")]))
+        return real(self, target)
+    monkeypatch.setattr(Path, "replace", watched)
+    manager.restore_savepoint(point["id"])
+    assert seen and all(seen) and (project / "skills" / "mine" / "skill.py").read_text() == "approved"
+
+
+def test_a_restore_and_a_deploy_never_overlap(settings, monkeypatch):  # code review
+    import threading
+
+    from aura.skills import LIVE_SKILLS
+    manager, _ = hol(settings)
+    (manager._project() / "skills" / "mine").mkdir(parents=True)
+    point = manager.create_savepoint("before")
+    real, free = shutil.copytree, []
+
+    def watched(*args, **kwargs):
+        other = threading.Thread(target=lambda: free.append(LIVE_SKILLS.acquire(blocking=False)))
+        other.start()
+        other.join()
+        return real(*args, **kwargs)
+    monkeypatch.setattr(hol_module.shutil, "copytree", watched)
+    manager.restore_savepoint(point["id"])
+    assert free and not any(free)  # once for each folder copied
+
+
+def test_a_skills_inbox_that_links_to_itself_doesnt_stop_aura(settings):  # code review
+    manager, _ = hol(settings)
+    settings.skills_inbox.symlink_to(settings.skills_inbox)
+    manager.ensure_builtin_candidate()
+    assert "hol_session_offer_refused" in settings.audit_log.read_text()

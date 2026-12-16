@@ -49,7 +49,7 @@ def plan_turns(*rest):
 
 def test_the_tools_r2_covers_are_exactly_the_uncarded_ones_that_leave_the_mac():
     # 2026-12-03: the Web Reader's reads (a page address could carry private data to an approved host).
-    assert set(R2_TOOLS) == {"check_library", "propose_skill", "gmail_read", "calendar_read", "drive_read",
+    assert set(R2_TOOLS) == {"check_library", "gmail_read", "calendar_read", "drive_read",
                              "slack_read", "discord_read", "read_page", "map_site", "crawl_site"}
 
 

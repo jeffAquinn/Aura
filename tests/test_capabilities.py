@@ -63,7 +63,6 @@ GROUP_TODAY = {
     "list_voices": "Voice_Tool",
     "new_messages": "Connections",
     "propose_agent": "Workshop",
-    "propose_skill": "Workshop",
     "read_file": "File_System_Tool",
     "run_python": "Code_Interpreter_Tool",
     "search_knowledge": "Knowledge",
@@ -97,7 +96,6 @@ STATUS_TODAY = {
     "list_voices": "[Tool: Voice_Tool] Looking through my voices...",
     "new_messages": "[Tool: Connections] Checking new Slack and Discord messages...",
     "propose_agent": "[Tool: Workshop] Staging the 'n' agent manifest for audit...",
-    "propose_skill": "[Tool: Workshop] Staging the 'n' skill for audit...",
     "read_file": "[Tool: File_System_Tool] Reading 'a.txt'...",
     "run_python": "[Tool: Code_Interpreter_Tool] Running Python in the sandbox...",
     "search_knowledge": "[Tool: Knowledge] Searching Knowledge for 'q'...",
@@ -131,7 +129,6 @@ STATUS_EMPTY_TODAY = {
     "list_voices": "[Tool: Voice_Tool] Looking through my voices...",
     "new_messages": "[Tool: Connections] Checking new Slack and Discord messages...",
     "propose_agent": "[Tool: Workshop] Staging the 'None' agent manifest for audit...",
-    "propose_skill": "[Tool: Workshop] Staging the 'None' skill for audit...",
     "read_file": "[Tool: File_System_Tool] Reading 'None'...",
     "run_python": "[Tool: Code_Interpreter_Tool] Running Python in the sandbox...",
     "search_knowledge": "[Tool: Knowledge] Searching Knowledge for 'None'...",
@@ -276,7 +273,7 @@ def test_the_rendering_lists_every_family_with_floor_egress_and_source(env):  # 
     assert "| `gmail_read` | no | to your connected account or the model provider | connection | not connected |" in text
     assert "| `check_library` | no | to the internet | core | available |" in text
     assert "- `check_library`: Sends only a package name to PyPI and OSV, with no approval card" in text  # documented
-    assert "| `propose_skill` | no | to the internet | core | available |" in text and "The Developer: hand a job" in text
+    assert "propose_skill" not in text and "The Developer: hand a job" in text  # a person starts each audit (2026-12-16)
     for family in ("## Files", "## Web", "## Google", "## Slack", "## Capabilities"):
         assert family in text
 

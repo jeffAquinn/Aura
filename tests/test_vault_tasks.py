@@ -451,3 +451,54 @@ def test_the_card_says_a_misscoped_review_will_be_refused(tmp_path):
     vault.ensure_exists()
     card = describe_task({"task": "Review Aura/docs/specs/plan.md.", "engine": "codex", "folder": "."}, None, vault)
     assert "This will be refused" in card and "set the folder to 'Aura'" in card
+
+
+def test_a_developers_copy_never_holds_the_skill_folders(settings, tmp_path):  # the user's rule, 2026-12-16; code review
+    from aura.audit import AuditLog
+    from aura.developer import vault_tasks as vt
+    from aura.tools.vault import Vault
+    vault = Vault(settings.vault_dir, AuditLog(tmp_path / "log.jsonl"))
+    for path in ("Aura/skills/x/skill.py", "Aura/docs/skills/guide.md", "Skills Inbox/y/skill.py"):
+        (vault.root / path).parent.mkdir(parents=True)
+        (vault.root / path).write_text("x")
+    copy = vt.prepare(vault, "Aura", tmp_path / "work")
+    assert set(copy.files) == {"docs/skills/guide.md"} and "skills" not in copy.folders
+    (tmp_path / "work" / "skills").mkdir()
+    (tmp_path / "work" / "skills" / "new.py").write_text("x")
+    assert vt.collect(vault, copy, tmp_path / "work") == [] and vt.vault_changes(vault, copy) == ([], [])
+    assert vt.baseline_drift(vault, copy) == []
+    for folder in ("Aura/skills", "aura/Skills/x", "Skills Inbox", "Skills Inbox/y"):
+        with pytest.raises(vt.VaultTaskError, match="Workshop"):
+            vt.measure(vault, folder)
+
+
+def test_work_in_a_skill_folder_is_reported_not_dropped_in_silence(settings, tmp_path):  # code review
+    from aura.audit import AuditLog
+    from aura.developer import vault_tasks as vt
+    from aura.tools.vault import Vault
+    vault = Vault(settings.vault_dir, AuditLog(tmp_path / "log.jsonl"))
+    (vault.root / "Aura" / "docs").mkdir(parents=True)
+    copy = vt.prepare(vault, "Aura", tmp_path / "work")
+    assert vt.left_behind(vault, copy, tmp_path / "work") == ""
+    (tmp_path / "work" / "skills" / "new").mkdir(parents=True)
+    (tmp_path / "work" / "skills" / "new" / "skill.py").write_text("x")
+    assert "'skills/'" in vt.left_behind(vault, copy, tmp_path / "work")
+    (tmp_path / "work" / "skills").rename(tmp_path / "outside")
+    (tmp_path / "work" / "skills").symlink_to(tmp_path / "outside")  # never followed on the host (code review)
+    assert vt.left_behind(vault, copy, tmp_path / "work") == ""
+    assert "'skills/'" in vt.prompt("Tidy the docs.", "Aura", vault) and "'skills/'" not in vt.prompt("Tidy.", "Wisdom", vault)
+
+
+def test_neos_copy_and_its_comparison_leave_out_the_same_folders(settings, tmp_path):  # code review
+    """With a project not called Aura, one of them left the live skills out and the other didn't: every
+    skill then looked deleted by Neo."""
+    from aura.audit import AuditLog
+    from aura.developer import vault_tasks as vt
+    from aura.tools.vault import Vault
+    vault = Vault(settings.vault_dir, AuditLog(tmp_path / "log.jsonl"), project="aura-dev")
+    (vault.root / "aura-dev" / "skills" / "x").mkdir(parents=True)
+    (vault.root / "aura-dev" / "skills" / "x" / "skill.py").write_text("x")
+    files, folders = vt._walk(vault.root, "hol")
+    copy = vt.Copy(".", {f.relative_to(vault.root).as_posix(): vt._sha(f) for f in files},
+                   {f.relative_to(vault.root).as_posix() for f in folders}, 0, "hol")
+    assert vt.collect(vault, copy, vault.root) == [] and vt.baseline_drift(vault, copy) == []

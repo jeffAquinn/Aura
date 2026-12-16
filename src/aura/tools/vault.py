@@ -6,26 +6,25 @@ symlinks, and refuses anything that does not land inside the vault root.
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
+import math
+import os
+import re
+import shutil
+import tempfile
+import time
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-import fcntl
-import hashlib
-import os
-from pathlib import Path
-import math
-import re
-import time
-import shutil
-import tempfile
+from pathlib import Path, PurePosixPath
 
 from langchain_core.tools import BaseTool, tool
 
 from aura import personal_data
+from aura.audit import AuditLog, acting_as, asked_by, current_actor
 from aura.capabilities import GENERATED_MARK, RENDERED
-
-from aura.audit import AuditLog
-from aura.audit import acting_as, asked_by, current_actor
 from aura.changes import ChangeStore
 from aura.corrections import CorrectionStore
 
@@ -41,6 +40,36 @@ SOURCE_MIRROR = "Aura_Source"
 OUTCOME_LOG = "Neo_Logs/outcomes.log"
 # Files Aura generates from code (the Capability Registry): readable, never changed by a tool.
 GENERATED = frozenset({RENDERED})
+
+
+def folded_parts(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """Path parts as the vault's volume compares them: letter case and accent encoding don't tell two apart."""
+    return tuple(unicodedata.normalize("NFD", unicodedata.normalize("NFD", part).casefold()) for part in parts)
+
+
+# Only the Workshop and the server's own start-up write here (the user, 2026-12-16): the live skills, the
+# skills waiting for the user to start their audit, the folders an audit works in, and the savepoints, which
+# the user may restore later.
+def skill_folders(project: str) -> tuple[tuple[str, ...], ...]:
+    """`project`: the Vault's project copy, named as the source checkout is (Settings.skills_dir)."""
+    return tuple(dict.fromkeys(folded_parts(PurePosixPath(path).parts) for path in (
+        f"{project}/skills", "Aura/skills", "Skills Inbox", "Audit_Staging", "Audit_Temp", ".aura-hol")))
+
+
+def within(folder: str, guarded: tuple[str, ...]) -> tuple[str, ...] | None:
+    """Where a guarded folder lies under a vault folder: () when that folder is in it, None when apart."""
+    parts = folded_parts(tuple(p for p in PurePosixPath(folder).parts if p != "."))
+    if parts[: len(guarded)] == guarded:
+        return ()
+    return guarded[len(parts):] if guarded[: len(parts)] == parts else None
+
+
+def _parts_inside(root: Path, path: Path) -> tuple[str, ...]:
+    """Where a path points in the vault as written, `..` worked out and no link followed."""
+    try:
+        return folded_parts(Path(os.path.normpath(path)).relative_to(root).parts)
+    except ValueError:
+        return ()
 # Where reference material lives: the Knowledge library, and the Workstation's knowledge base
 # (ticket F8 of sop-md-audit.md). search_knowledge reads both, in this order, under one file limit.
 KNOWLEDGE_SOURCES = (KNOWLEDGE, "Workstation/knowledge_base")
@@ -449,7 +478,8 @@ def human_size(n: int) -> str:
 
 
 class Vault:
-    def __init__(self, root: Path, audit: AuditLog):
+    def __init__(self, root: Path, audit: AuditLog, project: str = "Aura"):
+        self.skill_folders = skill_folders(project)
         # The change store (Trust Ledger B1): set by the Toolbox. Each write keeps the earlier content.
         self.changes: ChangeStore | None = None
         # The user's corrections (Trust Ledger B3): their fences refuse an agent's write. Set by the Toolbox.
@@ -523,7 +553,9 @@ class Vault:
                 destination.mkdir(exist_ok=True)
                 for name in list(names):
                     entry = current / name
-                    if name in PROJECT_COPY_SKIP or entry.is_symlink():
+                    # The skills stay out: approved ones are brought by migrate_skill_registry, and the rest
+                    # wait in the Skills Inbox for the user's audit (the user, 2026-12-16).
+                    if name in PROJECT_COPY_SKIP or entry.is_symlink() or (current == source and name.casefold() == "skills"):
                         names.remove(name)
                         continue
                     folders += 1
@@ -544,15 +576,19 @@ class Vault:
         )
         return ProjectCopy(target, copied=True, files=files, folders=folders)
 
-    def migrate_skill_registry(self, source: Path, approved: set[str] | None = None) -> list[str]:
+    def migrate_skill_registry(self, source: Path, approved: dict[str, str | None]) -> list[str]:
         """Copy only missing legacy skills into the Vault's live registry.
 
         Before the registry moved into the Vault, approved skills lived in the source checkout.
-        This one-way migration preserves them without altering that checkout. When an approval
-        set is supplied, only those approved skills migrate; unaudited code remains exclusively
-        in the Skills Inbox. An existing Vault skill always wins: it may be user work and must be
+        This one-way migration preserves them without altering that checkout. `approved` is
+        each approved skill's content digest: only the exact content the user approved migrates (the
+        user, 2026-12-16); anything else goes through the Skills Inbox and an audit. An existing Vault skill always wins: it may be user work and must be
         re-audited if its digest differs from the old approval rather than silently overwritten.
         """
+        from aura.skills import (
+            content_hash,  # here: skills.py imports the tools package
+        )
+
         source = source.expanduser().resolve()
         legacy = source / "skills"
         target = self.root / source.name / "skills"
@@ -560,13 +596,24 @@ class Vault:
             return []
         target.mkdir(parents=True, exist_ok=True)
         migrated: list[str] = []
+        differ: list[str] = []
         for folder in sorted(legacy.iterdir()):
             if (not folder.is_dir() or folder.is_symlink() or folder.name.startswith((".", "_"))
-                    or (approved is not None and folder.name not in approved) or (target / folder.name).exists()):
+                    or not approved.get(folder.name) or (target / folder.name).exists()):
                 continue
-            shutil.copytree(folder, target / folder.name, symlinks=False,
-                            ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
-            migrated.append(folder.name)
+            staging = Path(tempfile.mkdtemp(prefix=".migrate-", dir=target))  # what is compared is what is installed
+            try:
+                copy = staging / folder.name
+                shutil.copytree(folder, copy, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
+                if not any(p.is_symlink() for p in copy.rglob("*")) and content_hash(copy) == approved[folder.name]:
+                    copy.rename(target / folder.name)
+                    migrated.append(folder.name)
+                else:
+                    differ.append(folder.name)
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
+        if differ:  # the Workshop offers these again, for a new audit
+            self.audit.record("skill_registry_mismatch", skills=differ)
         if migrated:
             self.audit.record("skill_registry_migrated", source=str(legacy),
                               path=(target.relative_to(self.root)).as_posix(), skills=migrated)
@@ -614,17 +661,28 @@ class Vault:
         if same or (named and candidate.parent.resolve() == self.root):
             raise VaultError(f"'{candidate.name}' is generated by Aura from its code and is read-only.")
         try:
-            inside = candidate.resolve().relative_to(self.root).parts
+            inside = folded_parts(candidate.resolve().relative_to(self.root).parts)
         except (OSError, RuntimeError, ValueError):
             inside = ()
         # The outcome log: the server's own file (F6).
-        if "/".join(inside).casefold() == OUTCOME_LOG.casefold():
+        if inside == folded_parts(PurePosixPath(OUTCOME_LOG).parts):
             raise VaultError(f"'{OUTCOME_LOG}' is the outcome log: only Aura's server writes it. "
                              "An agent may propose an entry; it can't write one.")
         # The source mirror, whole: the folder and everything under it, in any letter case.
-        if inside and inside[0].casefold() == SOURCE_MIRROR.casefold():
+        if inside[:1] == folded_parts((SOURCE_MIRROR,)):
             raise VaultError(f"'{SOURCE_MIRROR}' is a read-only mirror of Aura's source, written from the "
                              "repository after each commit. Nothing is written or deleted there.")
+        # Where skills live, wait and are audited: named directly, or reached through a link or "..".
+        for parts in (inside, _parts_inside(self.root, candidate)):
+            if self._guards(parts):
+                raise VaultError("Only the Workshop changes Aura's skills, the Skills Inbox, the audit folders and "
+                                 "savepoints. "
+                                 "A skill gets in when the user puts it in the Skills Inbox, starts its audit in the "
+                                 "Workshop and approves it there.")
+
+    def _guards(self, parts: tuple[str, ...]) -> bool:
+        """Whether these folded parts, inside the vault, are in a folder only the Workshop changes."""
+        return any(parts[: len(folder)] == folder for folder in self.skill_folders)
 
     def writable(self, path: str, personal: bool = True) -> Path:
         """resolve(), refusing the files Aura generates from code (GENERATED), whether named
@@ -1091,6 +1149,9 @@ class Vault:
 
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             base = Path(dirpath)
+            if self._guards(_parts_inside(self.root, base)):  # tidy_vault would be refused there
+                dirnames.clear()
+                continue
             for d in list(dirnames):
                 if d in BUILD_OUTPUT and not (base / d).is_symlink():
                     found.append({"path": self.rel(base / d), "bytes": size(base / d), "why": "build output or cache"})
@@ -1150,7 +1211,8 @@ class Vault:
         now = time.time() if now is None else now
         stale = []
         for folder in sorted(self.root.rglob(SCRATCH)):
-            if not folder.is_dir() or folder.is_symlink() or any(p.name in BUILD_OUTPUT for p in folder.parents):
+            if not folder.is_dir() or folder.is_symlink() or any(p.name in BUILD_OUTPUT for p in folder.parents) \
+                    or self._guards(_parts_inside(self.root, folder)):
                 continue
             for item in sorted(folder.iterdir()):
                 if item.is_symlink():
@@ -1162,6 +1224,8 @@ class Vault:
         if stale:
             with acting_as("user"):  # the user chose this cleanup (2026-11-27): their fences don't hold them
                 self.trash(stale, trash_dir)
+            stale = [path for path in stale if not (self.root / path).exists()]  # only what moved is recorded
+        if stale:
             self.audit.record("scratch_swept", items=len(stale), paths=stale[:50])
         return stale
 

@@ -41,7 +41,7 @@ from aura.tools.sandbox import (
 )
 from aura.tools.vault import BUILD_OUTPUT
 
-NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
+NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}\Z")  # \Z: `$` would also let a final newline through
 PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9.+!-]+$")
 MAX_BYTES = 256 * 1024
 BASE_IMAGE = "aura-sandbox:1"
@@ -173,6 +173,23 @@ def checked_copy(folder: Path, destination: Path) -> None:
 # sessions 1.0.0-1.3.0, restore points, older Inbox copies; tests/test_manifest_compat.py).
 HOL_RUNNER = "neo_session_protocol"
 HOL_RUNNERS = {HOL_RUNNER: HOL_RUNNER, "aura_session_review": HOL_RUNNER}
+
+
+# Held while the live registry's folder is swapped or written: a restore of the project, a deploy and an
+# uninstall each touch it, from different threads of the one server.
+LIVE_SKILLS = threading.RLock()
+
+
+def real_folder(vault_dir: Path, folder: Path) -> Path:
+    """`folder`, which is inside the Vault, unless any level of it is a link: a candidate reached through one
+    could be a folder from anywhere on the Mac, and a write through one would leave the Vault."""
+    try:
+        real = folder.resolve() == vault_dir.resolve() / folder.relative_to(vault_dir)
+    except (OSError, RuntimeError):  # a link that leads back to itself
+        real = False
+    if not real:
+        raise SkillError(f"'{folder.name}' is reached through a link, and it must be a real folder in the Vault")
+    return folder
 
 
 def load_manifest(folder: Path) -> dict[str, Any]:

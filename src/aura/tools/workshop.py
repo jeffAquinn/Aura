@@ -1,9 +1,9 @@
-"""Evolution tools: inquire about libraries, see skills, propose a skill for audit, and have a
-Developer (Claude Code or Codex) build or improve one.
+"""Evolution tools: inquire about libraries, see skills, and have a Developer (Claude Code or Codex)
+build or improve one.
 
-None of these changes Aura: proposing only starts an audit in a shadow project, and a build only
-produces a candidate that must pass the Security Governor. Installing needs the user's Approve &
-Deploy on the Audit Card in the Workshop.
+None of these changes Aura. A skill enters only through a person in the Workshop, who starts its
+audit and then decides on the Audit Card (the user, 2026-12-16): the model has no tool that starts
+one. A build, which the user approves first, only produces a candidate for the same audit and card.
 """
 
 from __future__ import annotations
@@ -40,21 +40,9 @@ def workshop_tools(workshop: Workshop, developer: Developer | None = None) -> li
         waiting = workshop.inbox()
         lines = ["Installed:"] + [f"- {s['name']} {s['version']} ({s['status']}, {'on' if s['enabled'] else 'off'}): {s['purpose']}"
                                    for s in installed] or ["- none"]  # fmt: skip
-        lines += ["In the Skills Inbox (can be proposed):"]
+        lines += ["In the Skills Inbox (the user starts each one's audit in the Workshop; you can't):"]
         lines += [f"- {s['name']} {s['version']}: {s['purpose'] or 'invalid: ' + str(s['error'])}" for s in waiting] or ["- none"]
         return "\n".join(lines)
-
-    @tool
-    def propose_skill(name: str) -> str:
-        """Propose a skill from the Skills Inbox for installation. This only starts the Security
-        Governor's audit in a shadow project; the user decides on the Audit Card in the Workshop."""
-        try:
-            task = workshop.propose(name)
-        except WorkshopError as e:
-            return f"Not proposed: {e}."
-        emit({"task": task.public()})
-        return (f"The '{name}' skill is being audited in a shadow project (task {task.id}). "
-                "The user will review the results and decide in the Workshop.")
 
     @tool
     def list_agents() -> str:
@@ -136,6 +124,6 @@ def workshop_tools(workshop: Workshop, developer: Developer | None = None) -> li
         return (f"{developer.engines[engine].label} is now building '{name}' (build {build.id}). It will be "
                 "audited by the Security Governor, and the user reviews the result in the Workshop.")
 
-    tools = [check_library, list_skills, propose_skill, list_agents, create_agent_candidate,
+    tools = [check_library, list_skills, list_agents, create_agent_candidate,
              import_agent_candidate, propose_agent]
     return tools + ([develop_skill] if developer is not None else [])

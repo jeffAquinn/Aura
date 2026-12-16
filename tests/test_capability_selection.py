@@ -25,7 +25,7 @@ OLD_FAMILIES = (
     ({"run_python"}, re.compile(r"\b(python|calculate|compute|dataframe|chart|plot|dataset|spreadsheet)\b", re.I)),
     ({"list_voices", "set_voice"}, re.compile(r"\b(voice|speak|speech|audio|read aloud)\b", re.I)),
     ({"view_persona", "update_persona"}, re.compile(r"\b(persona|tone|brevity|formality|backstory|call yourself)\b", re.I)),
-    ({"check_library", "list_skills", "propose_skill", "list_agents", "create_agent_candidate", "import_agent_candidate",
+    ({"check_library", "list_skills", "list_agents", "create_agent_candidate", "import_agent_candidate",
       "propose_agent", "develop_skill"}, re.compile(r"\b(skill|workshop|agent candidate|package|library|dependency|provenance)\b", re.I)),
     ({"ask_developer", "develop_skill"}, re.compile(r"\b(claude code|codex|codebase|repository|repo|git|implement|bug|test suite|developer)\b", re.I)),
     ({"list_connections", "gmail_read", "gmail_draft", "calendar_read", "calendar_add", "drive_read", "slack_read",

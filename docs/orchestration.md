@@ -415,8 +415,8 @@ security or architecture.
   still stops.
 - Non-goal: changing R2 within a single turn.
 - **Done (6476041); approved by Aura, 2026-11-27.** Aura agreed the single-turn gap below belongs to Sprint 7 with D4, and that conversation-level taint is the safer choice meanwhile. What it covers: the calls that leave this Mac with no
-  card of their own (`R2_TOOLS`, derived from the Registry: `check_library`, `propose_skill` and the
-  connection reads). Web searches, sends, writes and Developer jobs always ask already.
+  card of their own (`R2_TOOLS`, derived from the Registry: `check_library` and the
+  connection reads; until 2026-12-16 also `propose_skill`, which Aura no longer has). Web searches, sends, writes and Developer jobs always ask already.
   - **The taint belongs to the conversation, not to a plan.** The private data stays in the
     conversation when a plan ends, fails or is replaced, so the taint does too, until a new
     conversation. (Both reviews found the first version, which kept it on the plan record, could be

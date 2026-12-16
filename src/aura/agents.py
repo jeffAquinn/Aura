@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from aura.audit import AuditLog
+from aura.skills import SkillError, real_folder
 
 
 class AgentError(ValueError):
@@ -66,12 +67,21 @@ class AgentRegistry:
     REASONS = {"audit_failure", "suspected_breach", "expiry", "user_retirement", "superseded"}
 
     def __init__(self, live: Path, inbox: Path, audit: AuditLog,
-                 clock: Callable[[], datetime] | None = None):
+                 clock: Callable[[], datetime] | None = None, vault_dir: Path | None = None):
+        self.vault_dir = vault_dir
         self.live, self.inbox, self.audit = live, inbox, audit
         self.workstation = live.parent
         self.retired = self.workstation / "Retired Agents"
         self.lifecycle_log = self.workstation / "Agent_Lifecycle.jsonl"
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def _unlinked(self, folder: Path) -> None:
+        """Refuse to write through a link: it would land outside the Vault."""
+        if self.vault_dir is not None:
+            try:
+                real_folder(self.vault_dir, folder)
+            except SkillError as error:
+                raise AgentError(str(error)) from error
 
     def _now(self) -> datetime:
         """The injectable clock keeps expiry evidence deterministic in tests."""
@@ -214,6 +224,7 @@ class AgentRegistry:
         if origin not in {"created", "imported"}:
             raise AgentError("agent origin must be created or imported")
         folder = self.inbox / name
+        self._unlinked(folder)
         if folder.exists() or (self.live / name).exists():
             raise AgentError(f"an agent called '{name}' already exists")
         folder.mkdir(parents=True)
@@ -251,6 +262,10 @@ class AgentRegistry:
     def prepare_revalidation(self, name: str) -> dict[str, Any]:
         """Return a suspended or expired record to quarantine for a new full audit."""
         source, target = self.live / name, self.inbox / name
+        self._unlinked(source)
+        self._unlinked(target)
+        if source.is_dir() and any(path.is_symlink() for path in source.rglob("*")):  # the copy would read through it
+            raise AgentError(f"'{name}' holds a link")
         state = self.lifecycle(name)["state"]
         if not source.is_dir():
             raise AgentError(f"'{name}' is not a recognized agent")
@@ -267,6 +282,8 @@ class AgentRegistry:
         if reason not in {"user_retirement", "superseded"}:
             raise AgentError("retirement requires user_retirement or superseded")
         source, target = self.live / name, self.retired / name
+        self._unlinked(source)
+        self._unlinked(target)
         if not source.is_dir():
             raise AgentError(f"'{name}' is not a recognized agent")
         if target.exists():

@@ -150,7 +150,7 @@ class Toolbox:
         secrets = secrets or Secrets(audit_record=audit.record)
         masker = audit.masker = Masker.for_secrets(secrets)
         state = StateStore(settings.data_dir / "state.sqlite")
-        vault = Vault(settings.vault_dir, audit)
+        vault = Vault(settings.vault_dir, audit, project=settings.project_sandbox_dir.name)
         vault.own_traces = lambda: _open_chat_file(vault, state)
         vault.dropped.private_dirs = (settings.data_dir,)  # a dropped file there is refused (T2)
         vault.changes = ChangeStore(settings.data_dir / CHANGES_FOLDER, audit)  # Trust Ledger B1
@@ -188,9 +188,9 @@ class Toolbox:
 
         skills = SkillManager(settings.skills_dir, settings.data_dir, sandbox, audit)
         # Older Aura versions kept the live registry beside the source checkout. Bring only
-        # previously approved, missing skills forward into the Vault; never overwrite a user's
+        # missing skills whose exact content was approved into the Vault; never overwrite a user's
         # Vault-local version or copy unaudited code out of the pending Inbox workflow.
-        vault.migrate_skill_registry(settings.project_dir, approved=set(skills.approvals()))
+        vault.migrate_skill_registry(settings.project_dir, {name: entry.get("digest") for name, entry in skills.approvals().items()})
         workshop = Workshop(settings, skills, sandbox, audit, run_suite=run_suite)
         continuous = ContinuousAudit(skills, audit, settings.data_dir / "continuous_audit.json")
         dev_container = container or DevContainer(sandbox, secrets, audit)

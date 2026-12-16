@@ -278,7 +278,7 @@ two minutes. Unticked, or when the Mac logs out, restarts or shuts down, quittin
 | `list_voices`, `set_voice` | Voice_Tool | — (instant, reversible) |
 | `view_persona`, `update_persona` (one field at a time) | Persona_Tool | asked first, with a diff |
 | `check_library` (PyPI + OSV facts; sends the package name) | Governor | — |
-| `list_skills`, `propose_skill` | Workshop | — (deploying is your decision in the Workshop) |
+| `list_skills` | Workshop | — (only you can start a skill's audit and deploy it, in the Workshop) |
 | `develop_skill` (Claude Code or Codex builds or improves a skill) | Developer | asked first: the Specification Approval card |
 | `ask_developer` (Claude Code or Codex does a job in the vault) | Developer | asked first (what it gets), then each file it changed |
 | `skill_<name>` (each installed skill) | Skill_Tool | — (approved once, at install) |

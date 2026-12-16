@@ -28,7 +28,7 @@ from aura.audit import AuditLog
 from aura.vault_git import VaultRepo
 from aura.config import Settings
 from aura.tools.vault import BUILD_OUTPUT
-from aura.skills import HOL_RUNNER, HOL_RUNNERS, SkillManager, content_hash, load_manifest
+from aura.skills import HOL_RUNNER, HOL_RUNNERS, LIVE_SKILLS, SkillError, SkillManager, content_hash, load_manifest, real_folder
 
 MAX_SAVEPOINTS = 3
 SAVEPOINT_ID = re.compile(r"^\d{8}T\d{6}Z-[a-f0-9]{8}$")
@@ -108,6 +108,11 @@ class HolManager:
         with self._lock:
             live = self.settings.skills_dir / BUILTIN_NAME
             inbox = self.settings.skills_inbox / BUILTIN_NAME
+            try:
+                real_folder(self.settings.vault_dir, inbox)
+            except SkillError as error:  # never written through a link, and no reason to stop Aura's start
+                self.audit.record("hol_session_offer_refused", reason=str(error))
+                return
             # A stock, older built-in needs a new Workshop candidate so users can review the
             # workflow update.  Never replace an approved live skill, and never overwrite an
             # Inbox skill that could have been edited by the user.
@@ -183,6 +188,10 @@ class HolManager:
             if isinstance(manifest.get("hol"), dict):
                 raise HolError("This skill already has a HOL session declaration.")
             inbox = self.settings.skills_inbox / name
+            try:
+                real_folder(self.settings.vault_dir, inbox)
+            except SkillError as error:
+                raise HolError(f"{str(error)[:1].upper()}{str(error)[1:]}.") from error
             if inbox.exists():
                 raise HolError("This skill already has a candidate in the Skills Inbox; audit that candidate first.")
 
@@ -333,6 +342,10 @@ class HolManager:
         return root
 
     def _replace_project(self, source: Path, permitted_parent: Path | None = None) -> None:
+        with LIVE_SKILLS:  # a skill deployed or uninstalled meanwhile would be lost with the old folder
+            self._swap_project(source, permitted_parent)
+
+    def _swap_project(self, source: Path, permitted_parent: Path | None) -> None:
         source = source.resolve()
         permitted_parent = permitted_parent or self.savepoints_dir
         if source.parent.resolve() != permitted_parent.resolve() or not source.is_dir() or source.is_symlink():
@@ -342,9 +355,16 @@ class HolManager:
         staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=parent))
         replacement = staging / project.name
         history = project / ".git"  # the Neo Protocol history survives a restore
+        # So do the live skills, which only the Workshop changes (the user, 2026-12-16): a savepoint holds
+        # none (_copy_tree). Copied, not moved, so a restore cut short at any point can't lose them.
+        skills = project / "skills"
         moved = False
         try:
+            if skills.is_symlink():
+                raise HolError("The Vault's skills folder is a link, and a restore would lose it.")
             self._copy_tree(source, replacement)
+            if skills.is_dir():
+                shutil.copytree(skills, replacement / "skills", symlinks=True)
             if history.is_dir() and not history.is_symlink():
                 history.replace(replacement / ".git")
                 moved = True
@@ -382,6 +402,8 @@ class HolManager:
             for name in dirs + files:
                 if (current_path / name).is_symlink():
                     raise HolError("Symbolic links are not allowed in a HOL project snapshot.")
+            if current_path == source:  # no skill goes in or out this way: an old or forged savepoint may hold one
+                dirs[:] = [name for name in dirs if name.casefold() != "skills"]
             for name in files:
                 shutil.copy2(current_path / name, dest / name)
 

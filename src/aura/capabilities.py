@@ -191,9 +191,6 @@ CAPABILITIES: tuple[Capability, ...] = (
        egress="internet", note="Sends only a package name to PyPI and OSV, with no approval card: "
                                "the Governor's provenance and vulnerability check (Aura's review, 2026-11-26)."),
     _c("list_skills", "Workshop", "Workshop", lambda a: "Looking through my skills..."),
-    _c("propose_skill", "Workshop", "Workshop", lambda a: f"Staging the '{a.get('name')}' skill for audit...",
-       egress="internet", note="Its audit looks up the skill's dependencies on PyPI and OSV and builds its image "
-                               "from PyPI, with no approval card: only package names leave this Mac."),
     _c("list_agents", "Workshop", "Workshop", lambda a: "Checking the Workstation agent registry..."),
     _c("create_agent_candidate", "Workshop", "Workshop",
        lambda a: f"Creating the '{a.get('name')}' agent candidate...", floor="ask"),

@@ -412,3 +412,56 @@ path = "scripts/skill-provenance.py"
 start = "def digest_of(folder: Path)"
 lines = 127
 about = "The read-only check."
+
+[skill-entry]
+title = "A skill enters the Vault only through the Workshop and the audit"
+spec = "skill-entry-review.md"
+note = "The user's rule of 2026-12-16. The review document lists the tests."
+
+[[skill-entry.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def _unlinked(self"
+lines = 18
+about = "The candidate checks: a plain name, and no link at any level."
+
+[[skill-entry.cite]]
+path = "src/aura/skills.py"
+start = "def real_folder("
+lines = 10
+about = "The link check every inbox reader and writer uses."
+
+[[skill-entry.cite]]
+path = "src/aura/tools/vault.py"
+start = "def skill_folders("
+lines = 12
+about = "The guarded folders."
+
+[[skill-entry.cite]]
+path = "src/aura/tools/vault.py"
+start = "    def _refuse_generated(self"
+lines = 35
+about = "The guard every tool write, folder and delete passes."
+
+[[skill-entry.cite]]
+path = "src/aura/tools/vault.py"
+start = "    def migrate_skill_registry(self"
+lines = 42
+about = "The start-up copy: only the exact approved content."
+
+[[skill-entry.cite]]
+path = "src/aura/hol.py"
+start = "    def _swap_project(self"
+lines = 39
+about = "A restore keeps the live skills and brings none in."
+
+[[skill-entry.cite]]
+path = "src/aura/developer/vault_tasks.py"
+start = "def _guarded("
+lines = 42
+about = "A Developer's copy never holds a skill folder."
+
+[[skill-entry.cite]]
+path = "src/aura/tools/workshop.py"
+start = "    tools = [check_library"
+lines = 3
+about = "Aura's Workshop tools: none starts a skill's audit."

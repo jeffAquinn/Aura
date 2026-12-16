@@ -994,8 +994,8 @@ class Aura:
                                                                            self.toolbox.registered,
                                                                            request.tool_call["args"].get("criteria"))))  # fmt: skip
         # R2 across a plan (docs/orchestration.md T8): once the running plan has read private data, a
-        # call that sends data off this Mac without a card of its own (a connection read, check_library,
-        # propose_skill) gets one, in any of the plan's turns. Sticky: a call given this card keeps it
+        # call that sends data off this Mac without a card of its own (a connection read,
+        # check_library) gets one, in any of the plan's turns. Sticky: a call given this card keeps it
         # (recorded by call ID), so the condition can't turn False on resume and skip a Deny.
         r2 = InterruptOnConfig(allowed_decisions=["approve", "reject"], description=describe,
                                when=sticky(lambda request: self._r2_card(request.tool_call["id"],

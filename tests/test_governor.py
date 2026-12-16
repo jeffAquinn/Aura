@@ -1650,3 +1650,221 @@ def test_the_live_checks_mount_the_vault_only_when_the_manifest_reads_it(env, ac
 
     assert first.stage == repeat.stage == "deployed", (first.message, repeat.message)
     assert sandbox.test_vaults == [access == "read"] * 4  # audit, deploy check, audit again, idempotent check
+
+
+# ── the only way in: a person in the Workshop, then the audit (the user, 2026-12-16) ───────────
+
+@pytest.mark.parametrize("name", ["../outside", "./../../outside", "pdf_text/../../../outside", "..", ".", "", "/etc", "PDF_TEXT",
+                                  "pdf_text\n", "pdf text", "a/b"])
+def test_only_a_plain_name_is_staged(env, tmp_path, name):
+    settings, workshop, _, _ = env
+    (settings.vault_dir.parent / "outside").mkdir(exist_ok=True)
+    (settings.vault_dir.parent / "outside" / "private.txt").write_text("the host's")
+    before = sorted(p for p in settings.vault_dir.rglob("*"))
+    for propose in (workshop.propose, workshop.propose_agent):
+        with pytest.raises(WorkshopError):
+            propose(name, wait=True)
+    assert sorted(p for p in settings.vault_dir.rglob("*")) == before and workshop.tasks == {}
+
+
+def test_a_linked_candidate_or_inbox_is_never_staged(env, tmp_path):
+    settings, workshop, _, _ = env
+    outside = tmp_path / "outside"
+    shutil.copytree(EXAMPLE, outside)
+    (settings.skills_inbox / "linked_skill").symlink_to(outside)
+    with pytest.raises(WorkshopError, match="link"):
+        workshop.propose("linked_skill", wait=True)
+    real = settings.skills_inbox.rename(tmp_path / "elsewhere")
+    settings.skills_inbox.symlink_to(real)
+    with pytest.raises(WorkshopError, match="link"):
+        workshop.propose("pdf_text", wait=True)
+    assert workshop.tasks == {} and not settings.staging_dir.exists()
+
+
+def test_the_model_has_no_tool_that_starts_a_skills_audit(env):
+    from aura.tools.workshop import workshop_tools
+    tools = {tool.name: tool for tool in workshop_tools(env[1])}
+    assert "propose_skill" not in tools
+    assert "the user starts each one's audit in the Workshop" in tools["list_skills"].invoke({})
+
+
+def test_a_link_at_any_level_is_refused_again_when_the_copy_is_made(env, tmp_path):  # code review
+    settings, workshop, _, _ = env
+    outside = tmp_path / "outside"
+    shutil.copytree(EXAMPLE, outside / "Agent Inbox" / "pdf_text")
+    settings.workstation_dir.symlink_to(outside)  # one level above the Agent Inbox
+    with pytest.raises(WorkshopError, match="link"):
+        workshop.propose_agent("pdf_text", wait=True)
+    candidate = settings.skills_inbox / "pdf_text"
+    task = ws.Task(id="late", skill="pdf_text", source=candidate)
+    shutil.rmtree(candidate)
+    candidate.symlink_to(outside / "Agent Inbox" / "pdf_text")  # swapped while another audit ran
+    with pytest.raises(WorkshopError, match="link"):
+        workshop._stage(task)
+    assert not settings.staging_dir.exists()
+
+
+@pytest.mark.parametrize("origin", [{"build": "b-1"}, {"build": "b-1", "improve": True}])
+def test_a_developer_build_that_is_a_link_is_refused(env, tmp_path, origin):  # code review
+    settings, workshop, _, _ = env
+    shutil.copytree(EXAMPLE, tmp_path / "outside")
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "skill").symlink_to(tmp_path / "outside")
+    with pytest.raises(WorkshopError, match="link"):
+        workshop.propose("new_skill", wait=True, source=tmp_path / "work" / "skill", origin=origin)
+    assert not (settings.skills_inbox / "new_skill").exists() and not settings.staging_dir.exists()
+
+
+def test_nothing_is_written_through_a_linked_inbox(env, tmp_path):  # code review
+    from aura.hol import HolManager
+    settings, workshop, manager, _ = env
+    shutil.copytree(EXAMPLE, settings.project_dir / "skills" / "pdf_text")
+    shutil.rmtree(settings.skills_inbox)
+    (tmp_path / "elsewhere").mkdir()
+    settings.skills_inbox.symlink_to(tmp_path / "elsewhere")
+    assert workshop.offer_repo_skills() == []
+    HolManager(settings, manager, workshop.audit).ensure_builtin_candidate()
+    with pytest.raises(WorkshopError, match="link"):
+        workshop._stage_developer_source("pdf_text", EXAMPLE, {"improve": True})
+    assert list((tmp_path / "elsewhere").iterdir()) == []
+
+
+def test_an_approved_skill_lost_from_the_vault_is_offered_again(env):  # code review: it disappeared without a trace
+    settings, workshop, _, _ = env
+    shutil.rmtree(settings.skills_inbox / "pdf_text")
+    shutil.copytree(EXAMPLE, settings.project_dir / "skills" / "pdf_text")
+    assert workshop.offer_repo_skills() == ["pdf_text"]
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    assert workshop.offer_repo_skills() == []
+    shutil.rmtree(settings.skills_dir / "pdf_text")
+    assert workshop.offer_repo_skills() == ["pdf_text"]
+
+
+def test_a_lost_skill_the_user_sends_away_is_not_offered_again(env):  # code review: it came back at every start
+    settings, workshop, _, _ = env
+    shutil.rmtree(settings.skills_inbox / "pdf_text")
+    shutil.copytree(EXAMPLE, settings.project_dir / "skills" / "pdf_text")
+    live = settings.skills_dir / "pdf_text"
+
+    def offer_and_deploy():
+        workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    assert workshop.offer_repo_skills() == ["pdf_text"]
+    offer_and_deploy()
+    for _ in range(2):  # each loss is offered once
+        shutil.rmtree(live)
+        assert workshop.offer_repo_skills() == ["pdf_text"]
+        shutil.rmtree(settings.skills_inbox / "pdf_text")
+        assert workshop.offer_repo_skills() == []
+        shutil.copytree(EXAMPLE, live)
+        assert workshop.offer_repo_skills() == []
+
+
+def test_a_linked_candidate_is_refused_once_not_at_every_refresh(env, tmp_path):  # code review
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    live = settings.skills_dir / "pdf_text" / "skill.py"
+    live.write_text(live.read_text() + "\n# edited\n")
+    shutil.copytree(EXAMPLE, tmp_path / "outside")
+    (settings.skills_inbox / "pdf_text").symlink_to(tmp_path / "outside")
+    for _ in range(3):
+        workshop.reconcile_changed_skills()
+    assert [e["event"] for e in workshop.audit.entries()].count("skill_changed_candidate_failed") == 1
+
+
+def test_a_link_inside_a_developers_improvement_is_never_followed(env, tmp_path):  # code review
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    work = tmp_path / "work" / "skill"
+    shutil.copytree(EXAMPLE, work)
+    (tmp_path / "private.txt").write_text("the user's")
+    (work / "data.txt").symlink_to(tmp_path / "private.txt")
+    with pytest.raises(WorkshopError, match="link"):
+        workshop.propose("pdf_text", wait=True, source=work, origin={"improve": True})
+    assert not (settings.skills_inbox / "pdf_text").exists()
+
+
+def test_a_linked_folder_in_the_repository_is_not_offered(env, tmp_path):  # code review
+    settings, workshop, _, _ = env
+    shutil.rmtree(settings.skills_inbox / "pdf_text")
+    shutil.copytree(EXAMPLE, tmp_path / "pdf_text")
+    (settings.project_dir / "skills" / "pdf_text").symlink_to(tmp_path / "pdf_text")
+    assert workshop.offer_repo_skills() == [] and workshop.inbox() == []
+
+
+def test_the_workshop_never_writes_through_a_link(env, tmp_path):  # code review
+    settings, workshop, _, _ = env
+    (tmp_path / "elsewhere").mkdir()
+    task = workshop.propose("pdf_text", wait=True)
+    settings.skills_dir.parent.mkdir(parents=True, exist_ok=True)
+    settings.skills_dir.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(WorkshopError, match="link"):
+        workshop.decide(task.id, approve=True)
+    settings.workstation_dir.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(AgentError, match="link"):
+        workshop.agents.create("scout", "Summarize public sources.", origin="created", provenance="Here.")
+    assert list((tmp_path / "elsewhere").iterdir()) == []
+
+
+def test_a_deploy_holds_the_live_skills_lock(env, monkeypatch):  # code review
+    from aura.skills import LIVE_SKILLS
+    settings, workshop, _, _ = env
+    task = workshop.propose("pdf_text", wait=True)
+    real, free = shutil.copytree, []
+
+    def watched(source, target, *args, **kwargs):
+        if Path(target) == settings.skills_dir / "pdf_text":
+            other = threading.Thread(target=lambda: free.append(LIVE_SKILLS.acquire(blocking=False)))
+            other.start()
+            other.join()
+        return real(source, target, *args, **kwargs)
+    monkeypatch.setattr(ws.shutil, "copytree", watched)
+    workshop.decide(task.id, approve=True)
+    assert free == [False] and task.stage == "deployed"
+
+
+def test_a_loss_is_offered_once_even_with_no_record_of_an_earlier_offer(env):  # code review
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)  # put in the Inbox by hand: never offered
+    shutil.copytree(EXAMPLE, settings.project_dir / "skills" / "pdf_text")
+    shutil.rmtree(settings.skills_dir / "pdf_text")
+    assert workshop.offer_repo_skills() == ["pdf_text"]
+    shutil.rmtree(settings.skills_inbox / "pdf_text")
+    assert workshop.offer_repo_skills() == []
+
+
+def test_an_edited_skill_is_audited_once_its_linked_candidate_is_gone(env, tmp_path):  # code review
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    live = settings.skills_dir / "pdf_text" / "skill.py"
+    live.write_text(live.read_text() + "\n# edited\n")
+    link = settings.skills_inbox / "pdf_text"
+    link.symlink_to(tmp_path)
+    workshop.reconcile_changed_skills()
+    link.unlink()
+    workshop.reconcile_changed_skills()
+    assert "skill_changed_candidate_staged" in [e["event"] for e in workshop.audit.entries()]
+
+
+def test_a_linked_agent_record_is_never_copied_or_moved(env, tmp_path):  # code review
+    settings, workshop, _, _ = env
+    workshop.agents.create("scout", "Summarize public sources.", origin="created", provenance="Here.")
+    workshop.decide(workshop.propose_agent("scout", wait=True).id, True)
+    workshop.agents.suspend("scout", "audit_failure")
+    live = settings.agents_dir / "scout"
+    (live / "extra.md").symlink_to(tmp_path / "private.txt")
+    (tmp_path / "private.txt").write_text("the user's")
+    with pytest.raises(AgentError, match="link"):
+        workshop.agents.prepare_revalidation("scout")
+    (live / "extra.md").unlink()
+    live.rename(tmp_path / "scout")
+    live.symlink_to(tmp_path / "scout")
+    with pytest.raises(AgentError, match="link"):
+        workshop.agents.prepare_revalidation("scout")
+    assert not (settings.agents_inbox / "scout").exists()
+    live.unlink()
+    (tmp_path / "scout").rename(live)
+    (tmp_path / "elsewhere").mkdir()
+    settings.retired_agents_dir.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(AgentError, match="link"):
+        workshop.agents.retire("scout", "user_retirement")
+    assert live.is_dir() and list((tmp_path / "elsewhere").iterdir()) == []

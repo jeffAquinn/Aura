@@ -5,11 +5,12 @@ from __future__ import annotations
 import os
 import re
 import threading
+import time
 
 import pytest
 
 from aura.audit import AuditLog
-from aura.tools.vault import READ_LIMIT, Vault, vault_tools
+from aura.tools.vault import READ_LIMIT, Vault, VaultError, vault_tools
 
 
 @pytest.fixture
@@ -307,7 +308,9 @@ def test_missing_legacy_skills_are_copied_to_the_vault_registry_without_overwrit
     (legacy / "already_local").mkdir()
     (legacy / "already_local" / "skill.py").write_text("root version\n")
 
-    migrated = vault.migrate_skill_registry(source)
+    from aura.skills import content_hash
+    approved = {name: content_hash(legacy / name) for name in ("from_root", "already_local")}
+    migrated = vault.migrate_skill_registry(source, approved)
 
     assert migrated == ["from_root"]
     assert (root / "Aura" / "skills" / "from_root" / "skill.py").read_text() == "root version\n"
@@ -315,19 +318,22 @@ def test_missing_legacy_skills_are_copied_to_the_vault_registry_without_overwrit
     assert audit.entries()[-1]["event"] == "skill_registry_migrated"
 
 
-def test_only_approved_legacy_skills_migrate_when_an_approval_set_is_supplied(env):
+def test_only_the_exact_content_the_user_approved_migrates(env):  # the user, 2026-12-16
     vault, _, root, _, _ = env
     source = root.parent / "Aura"
     legacy = source / "skills"
-    for name in ("approved", "pending"):
+    from aura.skills import content_hash
+    for name in ("approved", "pending", "changed", "undated"):
         (legacy / name).mkdir(parents=True, exist_ok=True)
         (legacy / name / "skill.py").write_text(name)
 
-    migrated = vault.migrate_skill_registry(source, approved={"approved"})
+    approved = {"approved": content_hash(legacy / "approved"), "changed": content_hash(legacy / "changed"), "undated": None}
+    (legacy / "changed" / "skill.py").write_text("edited since the approval")
+    migrated = vault.migrate_skill_registry(source, approved)
 
     assert migrated == ["approved"]
     assert (root / "Aura" / "skills" / "approved").is_dir()
-    assert not (root / "Aura" / "skills" / "pending").exists()
+    assert sorted(p.name for p in (root / "Aura" / "skills").iterdir()) == ["approved"]  # no staging copy left either
 
 
 # ── approval prompt text: honest about what will happen ────────────────────────────────────
@@ -515,3 +521,82 @@ def test_public_checkout_metadata_is_outside_file_tools(env):
             vault.writable(name)
     assert vault.resolve("aura-synthesis/recipes") == repo / "recipes"
     assert config.read_text() == "managed by git"
+
+
+@pytest.mark.parametrize("folder", ["Aura/skills", "aura/SKILLS", "Skills Inbox", "skills inbox", "Audit_Staging", "Audit_Temp"])
+def test_no_tool_puts_anything_where_skills_live_wait_or_are_audited(env, folder):  # the user, 2026-12-16
+    vault, tools, root, _, _ = env
+    for real in ("Aura/skills", "Skills Inbox", "Audit_Staging", "Audit_Temp"):
+        (root / real).mkdir(parents=True)
+    (root / "Skills Inbox" / "waiting").mkdir()
+    (root / "notes").mkdir()
+    (root / "notes" / "way_in").symlink_to(root / folder)
+    before = sorted(root.rglob("*"))
+    for path in (f"{folder}/new/skill.py", f"notes/../{folder}/new/skill.py", "notes/way_in/skill.py"):
+        assert "Workshop" in use(tools, "write_file", path=path, content="x"), path
+        assert "Workshop" in use(tools, "create_folder", path=path), path
+        with pytest.raises(VaultError):
+            vault.write_atomic(path, "x")
+    assert "Workshop" in use(tools, "delete_path", path="Skills Inbox/waiting")
+    assert sorted(root.rglob("*")) == before
+    assert "Workshop" not in use(tools, "write_file", path="Aura/skills.md", content="a note beside it")  # only the folder
+
+
+def test_the_live_skills_are_guarded_whatever_the_project_is_called(tmp_path):  # code review
+    vault = Vault(tmp_path / "vault", AuditLog(tmp_path / "audit.jsonl"), project="aura-dev")
+    vault.root.mkdir()
+    for path in ("aura-dev/skills/x/skill.py", "Aura/skills/x/skill.py"):
+        with pytest.raises(VaultError, match="Workshop"):
+            vault.write(path, "x")
+    vault.write("aura-dev/notes.md", "x")
+
+
+def test_a_copy_that_isnt_what_was_approved_is_named_in_the_log(env):  # code review
+    vault, _, root, _, audit = env
+    (root.parent / "Aura" / "skills" / "edited").mkdir(parents=True)
+    (root.parent / "Aura" / "skills" / "edited" / "skill.py").write_text("x")
+    assert vault.migrate_skill_registry(root.parent / "Aura", {"edited": "0" * 64}) == []
+    assert audit.entries()[-1]["event"] == "skill_registry_mismatch" and audit.entries()[-1]["skills"] == ["edited"]
+
+
+def test_an_earlier_change_to_a_skill_can_be_read_and_only_the_workshop_changes_it(env, tmp_path):  # code review
+    from aura import changes
+    vault, _, root, _, audit = env
+    vault.changes = changes.ChangeStore(tmp_path / "changes", audit)
+    (root / "Skills Inbox" / "foo").mkdir(parents=True)
+    (root / "Skills Inbox" / "foo" / "skill.py").write_text("now")
+    record = {"id": "c1", "path": "Skills Inbox/foo/skill.py", "before_sha256": None, "after_sha256": None}
+    assert changes.describe(vault, record)["current"] == "now"
+    with pytest.raises(VaultError, match="Workshop"):
+        changes.undo(vault, record)
+
+
+def test_the_project_copy_brings_no_skills_into_the_vault(env):  # the user's rule, 2026-12-16; security review
+    vault, _, root, _, _ = env
+    source = root.parent / "Aura"
+    for path in ("skills/x/skill.py", "src/skills/kept.py"):
+        (source / path).parent.mkdir(parents=True)
+        (source / path).write_text("x")
+    vault.seed_project_copy(source)
+    assert not (root / "Aura" / "skills").exists() and (root / "Aura" / "src" / "skills" / "kept.py").is_file()
+
+
+def test_no_tool_writes_a_savepoint(env):  # one the user restores later could carry anything in
+    vault, _, _, _, _ = env
+    with pytest.raises(VaultError, match="Workshop"):
+        vault.write(".aura-hol/savepoints/20261216T000000Z-aaaaaaaa/skills/x/skill.py", "x")
+
+
+def test_tidying_passes_over_the_guarded_folders_and_records_what_it_moved(env, tmp_path):  # code review
+    vault, _, root, _, audit = env
+    old = time.time() - 30 * 86400
+    for path in (".aura-hol/savepoints/a/_scratch/x.txt", "Aura/skills/y/_scratch/z.txt", "_scratch/mine.txt"):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text("x")
+        os.utime(root / path, (old, old))
+    (root / "Aura" / "skills" / "y" / "__pycache__").mkdir()
+    assert [item["path"] for item in vault.find_clutter()] == ["_scratch/mine.txt"]
+    (tmp_path / "trash").mkdir()
+    assert vault.sweep_scratch(trash_dir=tmp_path / "trash") == ["_scratch/mine.txt"]
+    assert audit.entries()[-1]["paths"] == ["_scratch/mine.txt"]
+    assert vault.sweep_scratch(trash_dir=tmp_path / "trash") == []
