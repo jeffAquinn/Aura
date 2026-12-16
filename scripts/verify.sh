@@ -8,6 +8,11 @@ cd "${0:A:h}/.."
 base="/private/tmp/aura-pytest-verify-$$"
 trap 'rm -rf "$base"' EXIT
 trap 'exit 130' INT TERM HUP  # a stopped run removes its folder too (the user, 2026-12-13); a kill -9 is swept by the next run
+# The commit this run vouches for, and whether the tree held exactly it when the run began: only then
+# does a pass write the stamp the pre-push hook asks for (scripts/verify-stamp.sh, the user, 2026-12-15).
+head="$(git rev-parse HEAD 2>/dev/null || true)"
+clean_at_start=0
+[[ -n "$head" ]] && scripts/verify-stamp.sh clean 2>/dev/null && clean_at_start=1
 
 # The code packets Aura reviews from (F3; her ruling, 2026-12-09): every quote must be what the
 # repository held at the commit it names, and no packet may be behind the code it cites at HEAD. After a
@@ -49,3 +54,10 @@ echo "ruff: $count errors (baseline $baseline)"
 echo "== swift test"
 (cd app && swift test)
 echo "verify: all checks passed"
+# A stamp only if the tree held exactly HEAD from start to end; its absence fails nothing here, it only
+# keeps this commit from being pushed to main.
+if (( clean_at_start )) && scripts/verify-stamp.sh write "$head"; then
+  echo "verify: push stamp written for ${head:0:7}"
+else
+  echo "verify: no push stamp: the working tree wasn't exactly HEAD. Ship with scripts/ship-from-clone.sh"
+fi

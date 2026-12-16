@@ -1,0 +1,81 @@
+#!/bin/zsh
+# Ships named changes from this shared working tree (other agents' uncommitted work stays where it
+# is) through a clean clone: commit there, bring the Vault level (scripts/after-commit.sh), run
+# scripts/verify.sh, and only when it passes move this tree's branch to that commit and push it.
+# Nothing is pushed after a failed verify: there is no step to skip (the user, 2026-12-15).
+#
+#   scripts/ship-from-clone.sh -m "message" -- path ...
+#   scripts/ship-from-clone.sh -F message-file -- path ...
+#
+# Each path's changes against HEAD go in, new files too; nothing else does. The verify log is kept
+# in AURA_SHIP_LOGS (or ~/Library/Logs/aura-ship), named by the commit. The clone is removed at the end.
+set -eu
+set -o pipefail
+repo="${0:A:h:h}"
+message=""
+while (( $# )); do
+  case "$1" in
+    -m) message="$2"; shift 2 ;;
+    -F) message="$(<"$2")"; shift 2 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+paths=("$@")
+if [[ -z "$message" || ${#paths} -eq 0 ]]; then
+  echo "usage: ship-from-clone.sh -m message | -F file -- path ..." >&2
+  exit 2
+fi
+
+branch="$(git -C "$repo" symbolic-ref --short HEAD)"
+start="$(git -C "$repo" rev-parse HEAD)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/aura-ship.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT TERM HUP
+clone="$work/Aura"  # the name matters: tests and packets expect a checkout called Aura
+logs="${AURA_SHIP_LOGS:-$HOME/Library/Logs/aura-ship}"
+mkdir -p "$logs"
+
+git clone -q "$repo" "$clone"
+git -C "$clone" checkout -q "$start"
+git -C "$clone" checkout -q -B "$branch"
+git -C "$clone" remote set-url origin "$(git -C "$repo" remote get-url origin)"
+
+# The named paths: changes to tracked files as one patch, then new files copied as they are.
+git -C "$repo" diff --binary HEAD -- "${paths[@]}" > "$work/changes.patch"
+if [[ -s "$work/changes.patch" ]]; then
+  git -C "$clone" apply --index "$work/changes.patch"
+fi
+git -C "$repo" ls-files --others --exclude-standard -z -- "${paths[@]}" | while IFS= read -r -d '' file; do
+  mkdir -p "$clone/${file:h}"
+  cp -p "$repo/$file" "$clone/$file"
+  git -C "$clone" add -- "$file"
+done
+if git -C "$clone" diff --cached --quiet; then
+  echo "ship: nothing to ship in ${paths[*]}" >&2
+  exit 1
+fi
+git -C "$clone" -c core.hooksPath=/dev/null commit -q -m "$message"
+sha="$(git -C "$clone" rev-parse HEAD)"
+echo "ship: committed ${sha:0:7} in a clean clone; bringing the Vault level and running verify"
+
+(cd "$clone" && scripts/after-commit.sh)
+log="$logs/$sha.log"
+if ! (cd "$clone" && scripts/verify.sh) > "$log" 2>&1; then
+  echo "ship: verify FAILED on ${sha:0:7}; nothing was pushed. Log: $log" >&2
+  tail -20 "$log" >&2
+  exit 1
+fi
+if ! "$repo/scripts/verify-stamp.sh" check "$sha"; then
+  echo "ship: verify passed but wrote no stamp for ${sha:0:7}; nothing was pushed. Log: $log" >&2
+  exit 1
+fi
+
+git -C "$repo" fetch -q "$clone" "refs/heads/$branch"
+if [[ "$(git -C "$repo" rev-parse HEAD)" != "$start" ]]; then
+  echo "ship: $branch moved during verify; nothing was pushed. ${sha:0:7} is verified: merge or redo." >&2
+  exit 1
+fi
+git -C "$repo" reset -q --mixed "$sha"  # the working tree, others' changes included, stays as it is
+git -C "$repo" push -q origin "$branch"
+echo "ship: pushed ${sha:0:7} to origin/$branch (verify passed; log: $log)"

@@ -1,0 +1,194 @@
+"""The push gate (the user, 2026-12-15): a push to main needs a stamp that scripts/verify.sh passed on
+that exact commit in a clean tree, and scripts/ship-from-clone.sh pushes only after verify passes.
+
+Each test runs the real scripts in a throwaway repository with a local bare origin. Only verify is a
+stand-in: it writes the stamp the way scripts/verify.sh does, or fails when told to."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+FAKE_VERIFY = """#!/bin/zsh
+set -eu
+cd "${0:A:h}/.."
+[[ -n "${AURA_TEST_MOVE_REPO:-}" ]] && git -C "$AURA_TEST_MOVE_REPO" commit -q --allow-empty -m "someone else"
+[[ -n "${AURA_TEST_VERIFY_FAILS:-}" ]] && { echo "a test failed"; exit 1 }
+head="$(git rev-parse HEAD)"
+scripts/verify-stamp.sh clean && scripts/verify-stamp.sh write "$head"
+echo "verify: all checks passed"
+"""
+
+
+def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=check)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (tmp_path / "t").mkdir()
+    home.mkdir()
+    for key, value in {
+        "HOME": str(home), "TMPDIR": str(tmp_path / "t"), "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        "AURA_VERIFY_STAMPS": str(tmp_path / "stamps"), "AURA_SHIP_LOGS": str(tmp_path / "logs"),
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("AURA_TEST_VERIFY_FAILS", raising=False)
+    monkeypatch.delenv("AURA_TEST_MOVE_REPO", raising=False)
+    return tmp_path
+
+
+@pytest.fixture
+def repo(env):
+    origin = env / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    root = env / "work"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    (root / "scripts").mkdir()
+    for name in ("verify-stamp.sh", "pre-push.sh", "ship-from-clone.sh"):
+        shutil.copy2(SCRIPTS / name, root / "scripts" / name)
+    (root / "scripts" / "verify.sh").write_text(FAKE_VERIFY)
+    (root / "scripts" / "after-commit.sh").write_text("#!/bin/zsh\nexit 0\n")
+    for script in (root / "scripts").iterdir():
+        script.chmod(0o755)
+    (root / "a.txt").write_text("one\n")
+    (root / "other.txt").write_text("theirs\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "start")
+    git(root, "remote", "add", "origin", str(origin))
+    git(root, "push", "-q", "origin", "main")
+    (root / ".git" / "hooks" / "pre-push").symlink_to("../../scripts/pre-push.sh")
+    return root
+
+
+def origin_main(env) -> str:
+    return git(env / "origin.git", "rev-parse", "main").stdout.strip()
+
+
+def head(root: Path) -> str:
+    return git(root, "rev-parse", "HEAD").stdout.strip()
+
+
+def stamp(root: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["scripts/verify-stamp.sh", "write", head(root)], cwd=root, capture_output=True, text=True, check=False)
+
+
+def ship(root: Path, *paths: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["scripts/ship-from-clone.sh", "-m", "the change", "--", *paths],
+                          cwd=root, capture_output=True, text=True, check=False)
+
+
+# --- the stamp ---
+
+def test_a_stamp_is_written_only_from_a_tree_that_holds_exactly_head(repo, env):
+    (repo / "other.txt").write_text("someone's work in progress\n")
+    refused = stamp(repo)
+    assert refused.returncode == 1 and "differs" in refused.stderr
+    assert not (env / "stamps" / head(repo)).exists()
+
+    git(repo, "checkout", "-q", "--", "other.txt")
+    (repo / "new.txt").write_text("an untracked file counts too\n")
+    assert stamp(repo).returncode == 1
+
+    (repo / "new.txt").unlink()
+    assert stamp(repo).returncode == 0 and (env / "stamps" / head(repo)).is_file()
+
+
+def test_a_stamp_names_a_full_commit_and_only_head(repo):
+    run = subprocess.run(["scripts/verify-stamp.sh", "write", head(repo)[:7]], cwd=repo, capture_output=True, text=True, check=False)
+    assert run.returncode == 2
+    run = subprocess.run(["scripts/verify-stamp.sh", "write", "0" * 40], cwd=repo, capture_output=True, text=True, check=False)
+    assert run.returncode == 1 and "HEAD is not" in run.stderr
+
+
+# --- the pre-push hook ---
+
+def test_a_push_to_main_without_a_stamp_is_refused(repo, env):
+    before = origin_main(env)
+    (repo / "a.txt").write_text("two\n")
+    git(repo, "commit", "-q", "-am", "unverified")
+
+    push = git(repo, "push", "-q", "origin", "main", check=False)
+
+    assert push.returncode != 0 and "push refused" in push.stderr
+    assert origin_main(env) == before
+
+
+def test_a_push_to_main_with_a_stamp_goes_through(repo, env):
+    (repo / "a.txt").write_text("two\n")
+    git(repo, "commit", "-q", "-am", "verified")
+    assert stamp(repo).returncode == 0
+
+    assert git(repo, "push", "-q", "origin", "main", check=False).returncode == 0
+    assert origin_main(env) == head(repo)
+
+
+def test_other_branches_and_tags_pass_unchecked(repo, env):
+    (repo / "a.txt").write_text("staging\n")
+    git(repo, "commit", "-q", "-am", "a staging branch")
+    git(repo, "tag", "-a", "t1", "-m", "a tag")
+
+    assert git(repo, "push", "-q", "origin", "HEAD:refs/heads/aura/skill-x", check=False).returncode == 0
+    assert git(repo, "push", "-q", "origin", "t1", check=False).returncode == 0
+
+
+# --- the ship script ---
+
+def test_ship_commits_only_the_named_paths_and_pushes_after_verify_passes(repo, env):
+    (repo / "a.txt").write_text("two\n")
+    (repo / "b.txt").write_text("new\n")
+    (repo / "other.txt").write_text("someone's work in progress\n")
+
+    run = ship(repo, "a.txt", "b.txt")
+
+    assert run.returncode == 0, run.stderr
+    assert origin_main(env) == head(repo)
+    assert git(repo, "show", "--name-only", "--format=", "HEAD").stdout.split() == ["a.txt", "b.txt"]
+    assert (repo / "other.txt").read_text() == "someone's work in progress\n"  # left as it was, uncommitted
+    assert git(repo, "status", "--porcelain").stdout.strip() == "M other.txt"
+    assert (env / "logs" / f"{head(repo)}.log").is_file()
+    assert not list((env / "t").iterdir())  # the clone is removed
+
+
+def test_ship_pushes_nothing_when_verify_fails(repo, env, monkeypatch):
+    before, start = origin_main(env), head(repo)
+    (repo / "a.txt").write_text("two\n")
+    monkeypatch.setenv("AURA_TEST_VERIFY_FAILS", "1")
+
+    run = ship(repo, "a.txt")
+
+    assert run.returncode == 1 and "verify FAILED" in run.stderr and "nothing was pushed" in run.stderr
+    assert origin_main(env) == before and head(repo) == start
+    assert (repo / "a.txt").read_text() == "two\n"  # the change is still here to fix
+    assert not list((env / "t").iterdir())
+
+
+def test_ship_pushes_nothing_when_the_branch_moved_during_verify(repo, env, monkeypatch):
+    before = origin_main(env)
+    (repo / "a.txt").write_text("two\n")
+    monkeypatch.setenv("AURA_TEST_MOVE_REPO", str(repo))
+
+    run = ship(repo, "a.txt")
+
+    assert run.returncode == 1 and "moved during verify" in run.stderr
+    assert origin_main(env) == before
+
+
+def test_ship_with_nothing_changed_ships_nothing(repo, env):
+    run = ship(repo, "a.txt")
+    assert run.returncode == 1 and "nothing to ship" in run.stderr
+
+
+def test_the_real_verify_writes_a_stamp_only_from_a_clean_tree():
+    text = (SCRIPTS / "verify.sh").read_text()
+    assert 'scripts/verify-stamp.sh clean' in text and 'scripts/verify-stamp.sh write "$head"' in text
+    assert text.index("verify-stamp.sh clean") < text.index("== pytest")  # judged before the run, not after
+    assert os.access(SCRIPTS / "pre-push.sh", os.X_OK) and os.access(SCRIPTS / "ship-from-clone.sh", os.X_OK)
