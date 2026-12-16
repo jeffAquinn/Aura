@@ -361,7 +361,12 @@ def test_a_bind_mount_without_its_path_keeps_everything(tmp, monkeypatch):
                              ('[{"Type":"bind","Source":""}]', None), ('[{"Type":"volume","Source":""}]', None),
                              ('[{"Source":""}]', None), ('[{"Type":"tmpfs","Source":""}]', []),
                              ('[{"Type":"tmpfs"}]', []), ('[{"Type":["tmpfs"],"Source":""}]', None),
-                             ('[{"Type":{"t":"tmpfs"},"Source":""}]', None)):
+                             ('[{"Type":{"t":"tmpfs"},"Source":""}]', None),
+                             # Aura's round 6: a Type that isn't a string is unreadable with a path too.
+                             ('[{"Type":["tmpfs"],"Source":"/private/tmp/aura-old"}]', None),
+                             ('[{"Type":5,"Source":"/private/tmp/aura-old"}]', None),
+                             ('[{"Type":"bind","Source":"/private/tmp/aura-old"}]', ["/private/tmp/aura-old"]),
+                             ('[{"Source":"/private/tmp/aura-old"}]', ["/private/tmp/aura-old"])):
         assert tc._mount_sources(answer + "\n", 1) == expected, answer
 
     old = _folder(tmp, "aura-old", 30 * 3600)

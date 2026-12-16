@@ -128,10 +128,12 @@ def _mount_sources(inspected: str, containers: int) -> list[str] | None:
         for mount in mounts:
             if not isinstance(mount, dict):
                 return None
+            kind = mount.get("Type")
+            if kind is not None and not isinstance(kind, str):
+                return None  # a Type Docker never prints, whatever the Source (Aura's HOLD, round 6)
             source = mount.get("Source")
             if source is None or source == "":
-                kind = mount.get("Type")
-                if isinstance(kind, str) and kind in HOSTLESS_MOUNTS:
+                if kind in HOSTLESS_MOUNTS:
                     continue  # a mount Docker documents as having no host folder
                 return None  # a bind or volume without its path: incomplete (Aura's HOLD, round 5)
             if not isinstance(source, str) or not source.startswith("/"):
