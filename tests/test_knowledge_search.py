@@ -490,3 +490,48 @@ def test_snippets_built_past_the_deadline_never_mark_a_finished_search_stopped(l
     result = vault.search_knowledge("rust")
 
     assert entries(result) == ["Knowledge/a.md"] and "stopped" not in result
+
+
+# --- Aura's round 4 review (2026-12-15): a snippet checks the clock before each word ---
+
+def test_a_snippet_expiring_between_two_words_on_one_line_keeps_the_best_line_so_far(monkeypatch):
+    looks = []
+    def clock():
+        looks.append(None)
+        return len(looks)  # each look at the clock is a second later
+    monkeypatch.setattr(V.time, "monotonic", clock)
+    section = V._KnowledgeSection("## Notes", "intro\nrust basics\nrust error handling", frozenset({"rust", "error"}),
+                                  False, 3, False, 2)
+    patterns = {w: V.re.compile(f"(?<!\\w){w}") for w in ("rust", "error")}
+    # Two looks per line: "intro" (1, 2), "rust basics" (3, 4: the best so far), then "rust error
+    # handling" looks at 5 for "rust" and at 6, the deadline, before "error".
+    result = section.snippet(patterns, None, deadline=6)
+
+    assert len(looks) == 6
+    assert result == "## Notes … rust basics rust error handling"  # from the best line before the deadline
+    assert section.snippet(patterns, None).startswith("## Notes … rust error handling")  # with time: the better line
+
+
+def test_a_snippet_expiring_inside_a_line_leaves_the_finished_search_unmarked(library, monkeypatch):
+    # Guards what Aura asked to keep (it passes before this round's fix too): the search is done.
+    vault, kb = library
+    (kb / "a.md").write_text("## Rust\nrust error handling on one long line\n")
+    now = [0.0]
+    monkeypatch.setattr(V.time, "monotonic", lambda: now[0])
+    real = V._KnowledgeSection.snippet
+    def snippet(self, patterns, phrase, deadline=None):
+        now[0] = deadline - 1  # time left at the line's first word ...
+        original = dict(patterns)
+        class Late(dict):
+            def values(self):
+                for i, pattern in enumerate(original.values()):
+                    if i == 1:
+                        now[0] = deadline + 1  # ... and gone before its second
+                    yield pattern
+        return real(self, Late(original), phrase, deadline)
+    monkeypatch.setattr(V._KnowledgeSection, "snippet", snippet)
+
+    result = vault.search_knowledge("rust error")
+
+    assert entries(result) == ["Knowledge/a.md"] and "stopped" not in result
+    assert "## Rust" in result  # the passage is still shown

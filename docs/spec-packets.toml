@@ -392,7 +392,7 @@ about = "The limits: read depth, budgets, passages, the time and token budgets, 
 [[knowledge-search.cite]]
 path = "src/aura/tools/vault.py"
 start = "class _KnowledgeSection:"
-lines = 152
+lines = 165
 about = "A section and its score, the passage it shows, the query as repeated, the lazy folder walk, the budget's last cut, the token estimate, the table-of-contents test, and the cut into sections."
 
 [[knowledge-search.cite]]
@@ -426,7 +426,7 @@ note = "Aura's conditions and the review rounds, one test each; each failed on t
 [[knowledge-search-tests-review.cite]]
 path = "tests/test_knowledge_search.py"
 start = "# --- Aura's review (2026-12-15): her conditions, each a regression test ---"
-lines = 286
+lines = 331
 about = "Aura's conditions, then each review round's tests, to the end of the file."
 
 [[knowledge-search-tests-review.cite]]

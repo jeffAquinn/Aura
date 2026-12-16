@@ -110,18 +110,31 @@ class _KnowledgeSection:
         breaking a tie), a little before that line's first match. Built only for the results shown.
         Past `deadline` it stops looking and uses the best line found so far: the search itself is
         done, so this never marks it stopped."""
+        def late() -> bool:
+            return deadline is not None and time.monotonic() >= deadline
+
         start, most, offset = 0, (0, False), 0
         for line in self.body.split("\n"):
-            if deadline is not None and time.monotonic() >= deadline:
-                break
             folded = line.casefold()
-            if starts := [m.start() for pattern in patterns.values() if (m := pattern.search(folded))]:
+            starts = []
+            for pattern in patterns.values():  # a search of the whole line for each word
+                if late():
+                    return self._passage(start)  # the best line before this one
+                if m := pattern.search(folded):
+                    starts.append(m.start())
+            if starts:
+                if phrase and late():
+                    return self._passage(start)
                 score = (len(starts), bool(phrase and phrase.search(folded)))
                 if score > most:
                     start, most = offset + _unfolded_index(line, max(0, min(starts) - 100)), score
                     if score == (len(patterns), phrase is not None):
                         break  # nothing can beat it
             offset += len(line) + 1
+        return self._passage(start)
+
+    def _passage(self, start: int) -> str:
+        """The section under its heading, from `start` in its body."""
         body = ("… " if start else "") + self.body[start:start + 4 * KNOWLEDGE_SNIPPET]
         return " ".join(f"{self.heading}\n{body}".split())[:KNOWLEDGE_SNIPPET]
 
