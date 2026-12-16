@@ -56,3 +56,21 @@ don't change. F4 (`read_file` hidden by tool selection) gets its own diagnosis.
 - A timed real-app rerun of the same tides and moon-phase plans on gemma4:26b, before and after:
   for each step, the number of model calls (counted from the conversation) and the time (from the
   audit log).
+
+## Knowledge search reads whole files (2026-12-15)
+
+Asked by the user for the best-practices shelf (`Aura/docs/specs/best-practices-plan.md`). The Free Programming Books lists in `Knowledge/Best_Practices/Library/` run to 203 KB. `search_knowledge` read only the first 128 KB of a file, so the languages after Perl were never found.
+
+- **Depth.** Each file is read to 16 MB, at most 512 MB in one search, across at most 20,000 files. Past a limit the search stops and says so. A file is read from its start, never whole into memory. Measured on this Mac: 50 to 65 ms on today's library (1.6 MB); one 16 MB file in 0.2 to 1 s; a search that reads the full 512 MB, with a match in every file, in about 7 s. What reaches the model stays bounded: at most 20 files, each with one 400-character passage, and up to two more for the first three files.
+- **Sections.** A file is cut at its Markdown headings (not inside fenced code). Lines whose links all point inside the page, a table of contents, are never matched or shown. The passage shown is the section that matched, under its heading, from its line holding the most query words; the exact phrase decides a tie between lines. Passages are built only for the files shown, and positions are taken from the original text, not its case-folded copy.
+- **Words.** A query word matches at the start of a word: "tide" finds "tides", "rust" doesn't find "trust". Common words ("how", "to", "use"…) are left out unless the query has nothing else.
+- **Ranking.** On the Slime Mold principle of `intent_routing.rank`: fixed tiers of evidence, the most decisive first, then a stable tie-break by path, and each result states how it matched. The tiers:
+  1. how many of the query's words the file holds;
+  2. whether a heading or the file's name names them;
+  3. the exact phrase, in a section (never from a table of contents);
+  4. the best section's strength: matches over the square root of its length, so a long list that only mentions a word doesn't beat a focused note, and a thorough list still beats a thin one.
+
+  A heading with nothing under it names the file and isn't shown as its passage. Extra passages come only from sections in the best one's tier.
+- **Unchanged.** The `[Source: …]` citation format, the folders searched, the privacy check for Neo (it now sees the whole text read), no index and no background service.
+
+Tests: `tests/test_knowledge_search.py`.

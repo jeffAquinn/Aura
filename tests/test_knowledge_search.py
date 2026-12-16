@@ -1,0 +1,202 @@
+"""Knowledge search reads whole files, shows the section that matches and ranks fairly
+(the user, 2026-12-15: best-practices shelf; ranking on the Slime Mold principle of intent_routing:
+fixed tiers of evidence, a stable tie-break, and the reason each result ranks where it does)."""
+
+from __future__ import annotations
+
+import pytest
+
+import aura.tools.vault as V
+from aura.audit import AuditLog
+from aura.tools.vault import Vault
+
+
+@pytest.fixture
+def library(tmp_path):
+    root = tmp_path / "vault"
+    (root / "Knowledge").mkdir(parents=True)
+    return Vault(root, AuditLog(tmp_path / "audit.jsonl")), root / "Knowledge"
+
+
+def entries(result: str) -> list[str]:
+    """The cited paths, in the order the search ranked them."""
+    return [line.split("]")[0].removeprefix("- [Source: ") for line in result.splitlines() if line.startswith("- [Source:")]
+
+
+def test_a_section_past_the_old_128_kb_limit_is_found(library):
+    vault, kb = library
+    filler = "".join(f"### Lang{i}\n* [Book {i}](https://example.org/{i}) - Author\n" for i in range(3000))
+    assert len(filler.encode()) > 128_000
+    (kb / "langs.md").write_text(filler + "### Rust\n* [The Rust Programming Language](https://doc.rust-lang.org/book/) - Klabnik\n")
+
+    result = vault.search_knowledge("rust")
+
+    assert "[Source: Knowledge/langs.md]" in result
+    assert "The Rust Programming Language" in result
+
+
+def test_the_snippet_is_the_matching_section_not_the_table_of_contents(library):
+    vault, kb = library
+    contents = "## Index\n" + "".join(f"* [{n}](#{n.lower()})\n" for n in ("Python", "Ruby", "Rust", "Scala"))
+    (kb / "langs.md").write_text(contents + "\n### Python\n* [Think Python](https://example.org/tp)\n"
+                                 "\n### Rust\n* [Rust by Example](https://example.org/rbe)\n")
+
+    result = vault.search_knowledge("rust")
+
+    assert "### Rust" in result and "Rust by Example" in result
+    assert "(#rust)" not in result  # the contents line is never the snippet
+
+
+def test_a_note_titled_for_the_query_outranks_a_long_list_that_only_mentions_it(library):
+    vault, kb = library
+    (kb / "list.md").write_text("".join(f"* Rust crate {i}, rust tooling, rust again\n" for i in range(40)))
+    (kb / "notes.md").write_text("# Rust\nOwnership: one owner, many borrows.")
+
+    assert entries(vault.search_knowledge("rust"))[:2] == ["Knowledge/notes.md", "Knowledge/list.md"]
+
+
+def test_a_file_holding_more_of_the_query_ranks_first_and_says_why(library):
+    vault, kb = library
+    (kb / "a.md").write_text("Rust rust rust rust rust rust rust.")
+    (kb / "b.md").write_text("Rust ownership explained.")
+
+    result = vault.search_knowledge("rust ownership")
+
+    assert entries(result) == ["Knowledge/b.md", "Knowledge/a.md"]
+    assert "all words" in result.splitlines()[1] and "1 of 2 words" in result
+
+
+def test_words_match_at_the_start_of_a_word_only(library):
+    vault, kb = library
+    (kb / "trust.md").write_text("Building trust with your team.")
+    (kb / "tides.md").write_text("Tides rise twice a day.")
+
+    assert "No Knowledge sources matched" in vault.search_knowledge("rust")
+    assert entries(vault.search_knowledge("tide")) == ["Knowledge/tides.md"]  # "tide" starts "tides"
+
+
+def test_common_words_dont_decide_the_ranking(library):
+    vault, kb = library
+    (kb / "howto.md").write_text("How to use the tools in the shop, and how to use them well.")
+    (kb / "rust.md").write_text("Rust error handling with Result.")
+
+    assert entries(vault.search_knowledge("how to use rust")) == ["Knowledge/rust.md"]
+
+
+def test_the_top_files_show_up_to_three_matching_sections(library):
+    vault, kb = library
+    (kb / "langs.md").write_text("### Rust\n* [Rust Book](https://x.org/1)\n\n### Go\n* [Go Book](https://x.org/2)\n"
+                                 "\n### Rust tools\n* [Cargo Guide](https://x.org/3)\n")
+
+    result = vault.search_knowledge("rust")
+
+    assert "Rust Book" in result and "Cargo Guide" in result and "Go Book" not in result
+
+
+def test_reading_stops_at_the_per_file_cap_and_the_search_budget(library, monkeypatch):
+    vault, kb = library
+    (kb / "a.md").write_text("x " * 600 + "needle")  # the word sits past a 1 KB cap
+    (kb / "b.md").write_text("needle here")
+    monkeypatch.setattr(V, "KNOWLEDGE_READ_BYTES", 1_000)
+    assert entries(vault.search_knowledge("needle")) == ["Knowledge/b.md"]
+
+    monkeypatch.setattr(V, "KNOWLEDGE_READ_BYTES", 16 * 2**20)
+    monkeypatch.setattr(V, "KNOWLEDGE_SEARCH_BYTES", 1_000)  # a.md alone uses the whole budget
+    result = vault.search_knowledge("needle")
+    assert "[search stopped after reading" in result
+
+
+def test_a_large_file_is_never_read_whole_into_memory(library, monkeypatch):
+    vault, kb = library
+    (kb / "big.md").write_text("needle " + "y" * 5_000)
+    monkeypatch.setattr(V, "KNOWLEDGE_READ_BYTES", 100)
+    monkeypatch.setattr(type(kb), "read_bytes", lambda self: pytest.fail("read_bytes reads the whole file"))
+    assert "Knowledge/big.md" in vault.search_knowledge("needle")
+
+
+def test_the_limits_are_the_users_choice():
+    assert V.KNOWLEDGE_READ_BYTES == 16 * 2**20
+    assert V.KNOWLEDGE_SEARCH_BYTES == 512 * 2**20
+    assert V.KNOWLEDGE_FILE_LIMIT == 20_000
+
+
+def test_a_snippet_starts_near_its_first_whole_word_match_under_its_heading(library):
+    vault, kb = library
+    (kb / "team.md").write_text("## Practices\n" + "Trust the process. " * 20 + "Then use Rust for the parser.")
+
+    result = vault.search_knowledge("rust")
+
+    assert "## Practices … " in result and "Rust for the parser" in result
+
+
+def test_the_snippet_starts_at_the_line_holding_the_most_query_words(library):
+    vault, kb = library
+    books = "".join(f"* [Python Book {i}](https://x.org/{i})\n" for i in range(30))
+    (kb / "langs.md").write_text("### Python\n" + books + "* [Think Python](https://greenteapress.com/thinkpython)\n")
+
+    result = vault.search_knowledge("think python")
+
+    assert "### Python … * [Think Python]" in result
+
+
+def test_a_thorough_list_outranks_a_thin_one_on_the_same_heading(library):
+    vault, kb = library
+    (kb / "thin.md").write_text("### Python\n* [Python Book](https://x.org/1)\n")
+    (kb / "thorough.md").write_text("### Python\n" + "".join(f"* [Python Guide {i}](https://x.org/{i}) - Python\n" for i in range(80)))
+
+    assert entries(vault.search_knowledge("python"))[:2] == ["Knowledge/thorough.md", "Knowledge/thin.md"]
+
+
+def test_extra_sections_are_shown_only_when_as_strong_as_the_best(library):
+    vault, kb = library
+    (kb / "langs.md").write_text("### Python\n* [Think Python](https://x.org/1)\n\n### Java\n* [Thinking in Java](https://x.org/2)\n")
+
+    assert "Thinking in Java" not in vault.search_knowledge("think python")
+
+
+def test_a_title_with_nothing_under_it_names_the_file_but_the_snippet_is_a_passage(library):
+    vault, kb = library
+    (kb / "notes.md").write_text("# Database Design\n\n## Keys\nGive every table a primary key; design the schema first.\n")
+
+    result = vault.search_knowledge("database design")
+
+    assert "## Keys … " in result or "## Keys Give every table" in result
+    assert "title" in result.splitlines()[1]
+
+
+def test_an_extra_section_under_another_heading_isnt_shown_when_the_best_is_titled(library):
+    vault, kb = library
+    (kb / "langs.md").write_text("### Rust\n* [Rust Book](https://x.org/1)\n\n### Java\n* [XML and Java](https://x.org/2) - Elliotte Rusty Harold\n")
+
+    assert "Rusty" not in vault.search_knowledge("rust")
+
+
+def test_a_snippet_finds_its_match_in_text_that_folds_longer(library):
+    vault, kb = library
+    (kb / "de.md").write_text("## Notizen\n" + "ß" * 300 + " Rust ist schnell.")  # each "ß" folds to "ss"
+
+    assert "Rust ist schnell" in vault.search_knowledge("rust")
+
+
+def test_a_phrase_in_a_table_of_contents_doesnt_lift_a_file(library):
+    vault, kb = library
+    (kb / "a.md").write_text("* [Rust error handling](#rust-error-handling)\n\n## Notes\nRust: error values, careful handling.\n")
+    (kb / "b.md").write_text("## Notes\nRust error handling with Result.\n")
+
+    result = vault.search_knowledge("rust error handling")
+
+    assert entries(result) == ["Knowledge/b.md", "Knowledge/a.md"]
+    assert "phrase" not in result.splitlines()[2]
+
+
+def test_only_the_files_shown_get_a_snippet(library, monkeypatch):
+    vault, kb = library
+    for i in range(30):
+        (kb / f"n{i:02}.md").write_text(f"## Rust {i}\nRust note {i}.")
+    made = []
+    real = V._KnowledgeSection.snippet
+    monkeypatch.setattr(V._KnowledgeSection, "snippet", lambda self, *a: made.append(1) or real(self, *a))
+
+    vault.search_knowledge("rust", limit=2)
+
+    assert len(made) <= 2 * V.KNOWLEDGE_SECTIONS
