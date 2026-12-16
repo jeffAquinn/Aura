@@ -44,8 +44,9 @@ GENERATED = frozenset({RENDERED})
 # (ticket F8 of sop-md-audit.md). search_knowledge reads both, in this order, under one file limit.
 KNOWLEDGE_SOURCES = (KNOWLEDGE, "Workstation/knowledge_base")
 KNOWLEDGE_EXTENSIONS = {".md", ".txt"}
-# How deep search_knowledge reads (the user, 2026-12-15: "push it as far as we can"). Reading costs
-# about 1 ms per MB on this Mac; what reaches the model stays bounded by the snippets below.
+# How deep search_knowledge reads (the user, 2026-12-15: "push it as far as we can"). Measured on this
+# Mac: 50-65 ms on a 1.6 MB library, about 7 s at the full budget with a match in every file
+# (docs/retrieval.md). What reaches the model stays bounded by the snippets below.
 KNOWLEDGE_FILE_LIMIT = 20_000
 KNOWLEDGE_READ_BYTES = 16 * 2**20  # read of each file, from its start
 KNOWLEDGE_SEARCH_BYTES = 512 * 2**20  # read across one search; past it the search stops and says so
