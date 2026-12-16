@@ -70,6 +70,46 @@ print("AURA_TESTS " + json.dumps(results))
 """
 
 
+RESULT_MARK = "AURA_TESTS "
+RESULT_LIMIT = 1_000_000  # characters: far above any real run (Aura's skills: under 4,000)
+
+
+def read_test_results(result: RunResult) -> list[dict[str, str]]:
+    """A skill's test run, read strictly: its results only from a run that exited 0 in time and printed
+    exactly one well-formed, non-empty result line; anything else is one failed result saying why.
+
+    A timeout, a crash, a second result line (the skill printed one, before or after the harness), a
+    malformed line or no tests at all never reads as a pass (code review, 2026-12-15). The tests run in
+    the harness's own process, so code written to forge a result can still do it: the risk scan and
+    the sandbox remain the defences against hostile code."""
+
+    def failed(detail: str) -> list[dict[str, str]]:
+        return [{"name": "test_skill.py", "status": "failed", "detail": detail}]
+
+    if result.timed_out:
+        return failed("timed out")
+    lines = [line for line in result.stdout.splitlines() if line.startswith(RESULT_MARK)]
+    if result.exit_code != 0 or not lines:
+        output = (result.stderr or result.stdout)[-800:]
+        return failed(output or f"no result line (exit {result.exit_code})")
+    if len(lines) > 1:
+        return failed(f"more than one result line ({len(lines)}): only the test harness may print one")
+    if len(lines[0]) > RESULT_LIMIT:
+        return failed(f"the result line is over {RESULT_LIMIT:,} characters")
+    try:
+        results = json.loads(lines[0][len(RESULT_MARK):])
+    except (ValueError, RecursionError, MemoryError):  # RecursionError: a deeply nested line (code review)
+        return failed("the result line isn't JSON")
+    if not isinstance(results, list) or not all(
+        isinstance(r, dict) and isinstance(r.get("name"), str) and isinstance(r.get("status"), str)
+        and isinstance(r.get("detail", ""), str) for r in results
+    ):
+        return failed("the result line isn't a list of test results")
+    if not results:
+        return failed("no test_* functions found in test_skill.py (module-level functions only)")
+    return results
+
+
 class SkillError(ValueError):
     pass
 
@@ -518,8 +558,4 @@ class SkillManager:
     def run_tests(self, folder: Path, image: str, vault: bool) -> list[dict[str, str]]:
         """The skill's own tests, inside its own image."""
         result = self.sandbox.run(TESTS, image=image, mounts=((folder, "/skill"),), vault=vault)
-        for line in result.stdout.splitlines():
-            if line.startswith("AURA_TESTS "):
-                return json.loads(line[len("AURA_TESTS "):])
-        detail = (result.stderr or result.stdout or "no output")[-800:]
-        return [{"name": "test_skill.py", "status": "failed", "detail": "timed out" if result.timed_out else detail}]
+        return read_test_results(result)

@@ -377,3 +377,40 @@ path = "tests/test_skill_container_run.py"
 start = "def test_a_vault_read_skill_whose_workspace_is_a_link_never_starts(env, tmp_path):"
 lines = 12
 about = "The `run_checked` caller: a linked workspace raises before the sandbox runs."
+
+[audit-test-reading]
+title = "The Workshop's audit reads a skill's test run strictly"
+spec = "audit-test-reading-review.md"
+note = "Found by the code review of best-practices ticket T1 (2026-12-15) and fixed at the user's request before T2 adds a skill that goes through this audit. Tests: tests/test_skill_test_results.py, the new test at the end of tests/test_governor.py, and tests/test_skill_tests_script.py (the developer runner, which uses the same reader)."
+
+[[audit-test-reading.cite]]
+path = "src/aura/skills.py"
+start = "TESTS = \"\"\""
+lines = 55
+about = "The test harness that runs inside the sandbox (unchanged), then the new reader of its output."
+
+[[audit-test-reading.cite]]
+path = "src/aura/skills.py"
+start = "    def run_tests(self, folder: Path, image: str, vault: bool) -> list[dict[str, str]]:"
+lines = 4
+about = "SkillManager.run_tests: the audit (workshop.py, the tests stage) and both post-deploy checks call it."
+
+[[audit-test-reading.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def _deploy(self, task: Task) -> None:"
+lines = 62
+about = "The deploy and its two post-deploy checks, which now mount the Vault only when the manifest reads it."
+
+[[audit-test-reading.cite]]
+path = "tests/test_skill_test_results.py"
+about = "The reader's tests."
+
+[[audit-test-reading.cite]]
+path = "tests/test_governor.py"
+start = "@pytest.mark.parametrize(\"access\", [\"none\", \"read\"])"
+lines = 16
+about = "The post-deploy Vault mount follows the manifest, in both deploy branches."
+
+[[audit-test-reading.cite]]
+path = "scripts/skill-tests.py"
+about = "The developer runner of T1 (pushed in 91807f1), now reading runs with the same function."

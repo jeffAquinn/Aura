@@ -97,3 +97,56 @@ def test_a_skill_with_dependencies_is_left_to_the_workshop(script, tmp_path, cal
 
     assert script.main([str(folder)]) == 2
     assert not calls and "Workshop" in capsys.readouterr().err
+
+
+# --- the code review (2026-12-15): a run is read strictly ---
+
+def run_with(monkeypatch, stdout: str, exit_code: int | None = 0, timed_out: bool = False, stderr: str = ""):
+    monkeypatch.setattr(Sandbox, "run", lambda self, code, **kw: RunResult(
+        stdout=stdout, stderr=stderr, exit_code=exit_code, timed_out=timed_out, seconds=0.1, container="aura-run-test"))
+
+
+PASS = 'AURA_TESTS [{"name": "test_ok", "status": "passed", "detail": ""}]'
+FAIL = 'AURA_TESTS [{"name": "test_ok", "status": "failed", "detail": "AssertionError"}]'
+
+
+def test_no_tests_found_is_a_failure(script, tmp_path, monkeypatch, capsys):
+    run_with(monkeypatch, "AURA_TESTS []")
+    assert script.main([str(make_skill(tmp_path))]) == 1
+    assert "no test_* functions" in capsys.readouterr().out
+
+
+def test_a_run_that_timed_out_after_printing_a_pass_is_a_failure(script, tmp_path, monkeypatch):
+    run_with(monkeypatch, PASS, exit_code=None, timed_out=True)
+    assert script.main([str(make_skill(tmp_path))]) == 1
+
+
+def test_a_run_that_exited_non_zero_is_a_failure_even_with_a_pass_line(script, tmp_path, monkeypatch):
+    run_with(monkeypatch, PASS, exit_code=1)
+    assert script.main([str(make_skill(tmp_path))]) == 1
+
+
+def test_a_result_line_the_skill_printed_itself_is_never_a_pass(script, tmp_path, monkeypatch, capsys):
+    run_with(monkeypatch, PASS + "\n" + FAIL)  # the skill printed a pass at import; the harness's line is last
+    assert script.main([str(make_skill(tmp_path))]) == 1
+    assert "more than one result line" in capsys.readouterr().out
+
+
+def test_a_skill_file_that_isnt_utf8_is_refused(script, tmp_path, calls, capsys):
+    folder = make_skill(tmp_path)
+    (folder / "skill.toml").write_bytes(b'name = "demo"\npurpose = "caf\xe9 au lait for the runner tests"\n')
+    assert script.main([str(folder)]) == 2 and not calls
+
+
+def test_control_characters_from_the_container_are_escaped(script, tmp_path, monkeypatch, capsys):
+    run_with(monkeypatch, 'AURA_TESTS [{"name": "test_\\u001b]52;c;eA==\\u0007x", "status": "failed", "detail": "\\u001b[2K"}]')
+    assert script.main([str(make_skill(tmp_path))]) == 1
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out and "\\x1b" in out
+
+
+def test_invisible_formatting_characters_from_the_container_are_escaped(script, tmp_path, monkeypatch, capsys):
+    run_with(monkeypatch, 'AURA_TESTS [{"name": "test_\\u202edeliaf\\u200b", "status": "failed", "detail": "a\\u2028b\\u2066"}]')
+    assert script.main([str(make_skill(tmp_path))]) == 1
+    out = capsys.readouterr().out
+    assert not any(c in out for c in "\u202e\u200b\u2028\u2066") and "\\u202e" in out

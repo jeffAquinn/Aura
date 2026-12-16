@@ -68,6 +68,7 @@ class FakeSandbox:
         self.removed: list[str] = []
         self.tests_pass = True
         self.calls: list[str] = []
+        self.test_vaults: list[bool] = []  # the vault flag of each test run
 
     def remove_image(self, tag):
         self.removed.append(tag)
@@ -81,6 +82,7 @@ class FakeSandbox:
     def run(self, code, on_status=lambda s: None, image=None, mounts=(), vault=True):
         self.calls.append(code)
         if "AURA_TESTS" in code:
+            self.test_vaults.append(vault)
             status = "passed" if self.tests_pass else "failed"
             return RunResult(f"AURA_TESTS {json.dumps([{'name': 'test_x', 'status': status, 'detail': ''}])}\n", "", 0, False, 0.2, "c")
         return RunResult("--- page 1 ---\nHello Aura\n", "", 0, False, 0.2, "c")
@@ -1630,3 +1632,21 @@ def test_a_folder_that_cant_lock_never_makes_an_audit_wait(env, monkeypatch):
     task = workshop.propose("pdf_text", wait=True)
     assert time.monotonic() - began < 3.0 and task.report.blocked and _no_lock_finding(task)
     assert sandbox.built == []
+
+
+@pytest.mark.parametrize("access", ["none", "read"])
+def test_the_live_checks_mount_the_vault_only_when_the_manifest_reads_it(env, access):
+    """Code review, 2026-12-15: both post-deploy checks ran every skill's tests with the Vault mounted,
+    while the audit honours the manifest. A skill's tests get no more access than the skill."""
+    settings, workshop, _, sandbox = env
+    toml = settings.skills_inbox / "pdf_text" / "skill.toml"
+    toml.write_text(toml.read_text().replace('vault = "read"', f'vault = "{access}"'))
+    shutil.copytree(settings.skills_inbox / "pdf_text", settings.data_dir / "resubmit")
+    first = workshop.propose("pdf_text", wait=True)
+    workshop.decide(first.id, approve=True)
+    shutil.copytree(settings.data_dir / "resubmit", settings.skills_inbox / "pdf_text")
+    repeat = workshop.propose("pdf_text", wait=True)
+    workshop.decide(repeat.id, approve=True)  # the already-installed branch
+
+    assert first.stage == repeat.stage == "deployed", (first.message, repeat.message)
+    assert sandbox.test_vaults == [access == "read"] * 4  # audit, deploy check, audit again, idempotent check

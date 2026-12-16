@@ -991,7 +991,7 @@ class Workshop:
             self._clear_inbox_source(task)
             self._cleanup(task)
             self.on_deployed()
-            checks = self.manager.run_tests(live, task.report.image, vault=True)
+            checks = self.manager.run_tests(live, task.report.image, vault=self._reads_vault(live))
             ok = all(c["status"] == "passed" for c in checks)
             task.stage = "deployed"
             self._drop_test_image(task)  # approved: the image is in use, so this only ends its record
@@ -1015,7 +1015,7 @@ class Workshop:
             self._remove_or_remember(old_image)
         self._cleanup(task)
         self.on_deployed()  # hot reload: the new tool is available on the next turn
-        checks = self.manager.run_tests(live, task.report.image, vault=True)
+        checks = self.manager.run_tests(live, task.report.image, vault=self._reads_vault(live))
         ok = all(c["status"] == "passed" for c in checks)
         task.stage = "deployed"
         self._drop_test_image(task)  # approved: the image is in use, so this only ends its record
@@ -1025,6 +1025,15 @@ class Workshop:
             self.manager.set_enabled(name, False)
             self.on_deployed()
         self.audit.record("skill_deployed", skill=name, task=task.id, verified=ok)
+
+    @staticmethod
+    def _reads_vault(live: Path) -> bool:
+        """Whether a live skill's manifest grants Vault read. Its tests get no more than the skill, as in
+        the audit (code review, 2026-12-15: both post-deploy checks mounted the Vault for every skill)."""
+        try:
+            return load_manifest(live)["permissions"]["vault"] == "read"
+        except (SkillError, OSError, SyntaxError, ValueError, RecursionError):
+            return False
 
     def _record_deploy(self, name: str, version: str) -> None:
         """A local commit in Aura_Vault/Aura's history, when it has one (vault_git.py). Never pushed;
