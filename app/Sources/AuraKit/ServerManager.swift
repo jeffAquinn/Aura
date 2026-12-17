@@ -26,6 +26,7 @@ public final class ServerManager {
     private var process: Process?
     private var stdin: FileHandle?
     private var stopping = false
+    private var stopTask: Task<Int32?, Never>?
     private var restarts = 0
 
     public init(projectDir: URL) throws {
@@ -59,6 +60,14 @@ public final class ServerManager {
     /// Ask the server to exit (close its stdin), then make sure it has. Returns its exit status.
     @discardableResult
     public func stop() async -> Int32? {
+        if let stopTask { return await stopTask.value }  // a second request waits on the first, never on what came after
+        let task = Task { await stopOnce() }
+        stopTask = task
+        defer { stopTask = nil }
+        return await task.value
+    }
+
+    private func stopOnce() async -> Int32? {
         stopping = true
         try? stdin?.close()
         stdin = nil
@@ -67,10 +76,12 @@ public final class ServerManager {
             try? await Task.sleep(for: .milliseconds(100))
         }
         if process.isRunning { process.terminate() }
-        process.waitUntilExit()
+        // Bounded: this runs at every quit, and a server that ignores the request can't keep Aura open. Long
+        // enough for it to stop the containers it owns.
+        let status = await process.endedOrKilled(after: .seconds(30))
         self.process = nil
         state = .stopped
-        return process.terminationStatus
+        return status
     }
 
     // MARK: - launching

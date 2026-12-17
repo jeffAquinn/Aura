@@ -107,4 +107,46 @@ struct UVCacheTests {
         let result = await UVCache.prune(uv: script, timeout: .milliseconds(500))
         #expect(result.timedOut && Date().timeIntervalSince(started) < 10)
     }
+
+    /// The wait for a process that had already ended sometimes never returned, at full CPU, and Aura could not
+    /// quit (2026-12-16). With 6,000 runs at once it hung two times in three; that many slows the other tests, so
+    /// few run here, and the code that runs at quit is also read for the call.
+    @Test func aUvThatHasEndedIsNeverWaitedForAgain() async throws {
+        let started = Date()
+        let statuses = await withTaskGroup(of: Int32.self) { group in
+            for n in 0..<200 {
+                group.addTask {
+                    try? await Task.sleep(for: .milliseconds(n * 2))
+                    return await UVCache.run(URL(fileURLWithPath: "/bin/sleep"), ["0.\(String(format: "%03d", 30 + n % 60))"], timeout: .seconds(20)).status
+                }
+            }
+            var all: [Int32] = []
+            for await status in group { all.append(status) }
+            return all
+        }
+        #expect(statuses.count == 200 && statuses.allSatisfy { $0 == 0 })
+        #expect(Date().timeIntervalSince(started) < 60)
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../Sources/AuraKit")
+        for name in ["UVCache.swift", "ServerManager.swift"] {
+            let source = try String(contentsOf: sources.appending(path: name), encoding: .utf8)
+            #expect(!source.contains("waitUntilExit()"), "\(name): use endedOrKilled(after:)")
+        }
+    }
+
+    /// What the server's stop and the prune both rest on, at every quit.
+    @Test func aProcessThatIgnoresTheRequestToStopIsKilledInBoundedTime() async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "trap '' TERM; /bin/sleep 97 & while :; do sleep 0.1; done"]
+        try process.run()
+        try await Task.sleep(for: .milliseconds(300))
+        let children = process.children
+        #expect(!children.isEmpty)
+        process.terminate()
+        let started = Date()
+        #expect(await process.endedOrKilled(after: .milliseconds(500)) == SIGKILL)
+        #expect(Date().timeIntervalSince(started) < 5 && !process.isRunning)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(children.allSatisfy { kill($0, 0) != 0 })  // what it started is gone too
+    }
 }

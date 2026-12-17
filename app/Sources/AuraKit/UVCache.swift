@@ -151,19 +151,14 @@ public enum UVCache {
         }
         // Every wait is bounded (Aura's HOLD, 2026-12-15): a uv that ignores SIGTERM gets SIGKILL after
         // three seconds, and output still held open by a child is given up after two more.
-        let grace = ContinuousClock.now + .seconds(3)
-        while process.isRunning, ContinuousClock.now < grace {
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        process.waitUntilExit()
+        let status = await process.endedOrKilled(after: .seconds(3))
         let ended = ContinuousClock.now + .seconds(2)
         while !gathered.atEnd, ContinuousClock.now < ended {
             try? await Task.sleep(for: .milliseconds(20))
         }
         reader.readabilityHandler = nil
         gathered.close(reader)
-        return Run(status: process.terminationStatus, output: String(decoding: gathered.data, as: UTF8.self),
+        return Run(status: status ?? -1, output: String(decoding: gathered.data, as: UTF8.self),
                    timedOut: timedOut)
     }
 }
