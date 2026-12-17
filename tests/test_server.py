@@ -428,7 +428,7 @@ def test_health_reports_state(settings):
         "runtime_health": {"state": "idle", "provider": "ollama", "model": "gemma4:26b",
                            "detail": "Model will load on the next turn."},
         "governance_health": {"state": "healthy", "agent": {"state": "healthy",
-                               "agents": {"active": 0, "suspended": 0, "expired": 0, "due": 0},
+                               "agents": {"active": 0, "suspended": 0, "expired": 0, "due": 0, "unaudited": 0},
                                "detail": "No agent lifecycle action is due."},
                               "optional_connection_attention": []},
     }

@@ -49,11 +49,12 @@ def folded_parts(parts: tuple[str, ...]) -> tuple[str, ...]:
 
 # Only the Workshop and the server's own start-up write here (the user, 2026-12-16): the live skills, the
 # skills waiting for the user to start their audit, the folders an audit works in, and the savepoints, which
-# the user may restore later.
+# the user may restore later. The agents' records and their history too (T7a).
 def skill_folders(project: str) -> tuple[tuple[str, ...], ...]:
     """`project`: the Vault's project copy, named as the source checkout is (Settings.skills_dir)."""
     return tuple(dict.fromkeys(folded_parts(PurePosixPath(path).parts) for path in (
-        f"{project}/skills", "Aura/skills", "Skills Inbox", "Audit_Staging", "Audit_Temp", ".aura-hol")))
+        f"{project}/skills", "Aura/skills", "Skills Inbox", "Audit_Staging", "Audit_Temp", ".aura-hol",
+        "Workstation/Agents", "Workstation/Agent Inbox", "Workstation/Retired Agents", "Workstation/Agent_Lifecycle.jsonl")))
 
 
 def within(folder: str, guarded: tuple[str, ...]) -> tuple[str, ...] | None:
@@ -675,9 +676,8 @@ class Vault:
         # Where skills live, wait and are audited: named directly, or reached through a link or "..".
         for parts in (inside, _parts_inside(self.root, candidate)):
             if self._guards(parts):
-                raise VaultError("Only the Workshop changes Aura's skills, the Skills Inbox, the audit folders and "
-                                 "savepoints. "
-                                 "A skill gets in when the user puts it in the Skills Inbox, starts its audit in the "
+                raise VaultError("Only the Workshop changes Aura's skills and agents, their inboxes, the audit "
+                                 "folders and savepoints. A skill gets in when the user puts it in the Skills Inbox, starts its audit in the "
                                  "Workshop and approves it there.")
 
     def _guards(self, parts: tuple[str, ...]) -> bool:

@@ -7,15 +7,19 @@ Workstation inbox, passes the Governor's review, and only then becomes a recogni
 from __future__ import annotations
 
 import json
+import os
 import re
-import tomllib
 import shutil
+import threading
+import tomllib
+import uuid
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 from aura.audit import AuditLog
-from aura.skills import SkillError, real_folder
+from aura.skills import SkillError, content_hash, real_folder
 
 
 class AgentError(ValueError):
@@ -31,7 +35,7 @@ def load_manifest(folder: Path) -> dict[str, Any]:
     path = folder / "agent.toml"
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # not TOML, or not UTF-8
         raise AgentError(f"invalid agent manifest: {exc}") from exc
     if set(data) - {"agent", "permissions", "recognition"}:
         raise AgentError("agent manifest has unknown top-level sections")
@@ -62,13 +66,30 @@ def load_manifest(folder: Path) -> dict[str, Any]:
             "recognition": recognition, "permissions": permissions}
 
 
+def without_finders_files(folder: Path) -> None:
+    """Take every .DS_Store out of a skill's or agent's folder. Finder leaves one wherever the user looks, and
+    approved content would count as edited. It is removed, never passed over: a file that the digest left out
+    could hold code nobody approved (code review, 2026-12-16)."""
+    if folder.is_dir() and not folder.is_symlink():
+        for path in folder.rglob(".DS_Store"):
+            if path.is_file() and not path.is_symlink():
+                with suppress(OSError):  # it stays, and counts as a change like any other
+                    path.unlink()
+
+
 class AgentRegistry:
     REVIEW_DAYS = 90
     REASONS = {"audit_failure", "suspected_breach", "expiry", "user_retirement", "superseded"}
 
     def __init__(self, live: Path, inbox: Path, audit: AuditLog,
-                 clock: Callable[[], datetime] | None = None, vault_dir: Path | None = None):
+                 clock: Callable[[], datetime] | None = None, vault_dir: Path | None = None,
+                 approvals: Path | None = None):
         self.vault_dir = vault_dir
+        # What the user approved, by content, outside the Vault as a skill's approval is (T7a): a record
+        # the Vault holds, or a history line written there, never makes an agent recognized by itself.
+        self.approvals_path = approvals
+        self._lock = threading.RLock()  # an approval and a retirement may be decided at the same moment
+        self.trash_dir = Path.home() / ".Trash"  # where an unaudited record goes when its name is archived already
         self.live, self.inbox, self.audit = live, inbox, audit
         self.workstation = live.parent
         self.retired = self.workstation / "Retired Agents"
@@ -82,6 +103,51 @@ class AgentRegistry:
                 real_folder(self.vault_dir, folder)
             except SkillError as error:
                 raise AgentError(str(error)) from error
+
+    def approvals(self) -> dict[str, dict[str, Any]]:
+        try:
+            found = json.loads(self.approvals_path.read_text(encoding="utf-8")) if self.approvals_path else {}
+        except (OSError, ValueError):
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    def _approve(self, name: str, digest: str | None) -> None:
+        """Keep the approval of this content, or end it (None). Written whole, as the skills' file is."""
+        if self.approvals_path is None:
+            raise AgentError("there is nowhere to keep an agent's approval")
+        with self._lock:
+            kept = {key: value for key, value in self.approvals().items() if key != name}
+            if digest is not None:
+                kept[name] = {"digest": digest, "approved_at": self._now().isoformat(timespec="seconds")}
+            self._save(kept)
+
+    def flag(self, name: str, findings: list[dict[str, str]]) -> None:
+        """Suspend a recognized agent for what a later check found, and keep the reasons for the user (T7e)."""
+        with self._lock:
+            kept = self.approvals()
+            if name in kept:
+                kept[name]["findings"] = findings
+                self._save(kept)
+        self.suspend(name, "audit_failure")
+
+    def _save(self, kept: dict[str, dict[str, Any]]) -> None:
+        assert self.approvals_path is not None
+        self.approvals_path.parent.mkdir(parents=True, exist_ok=True)
+        part = self.approvals_path.with_suffix(".json.tmp")
+        part.write_text(json.dumps(kept, indent=2) + "\n", encoding="utf-8")
+        os.replace(part, self.approvals_path)
+
+    def _standing(self, name: str) -> str:
+        """"approved" only when the record is exactly what the user approved; else "unaudited" or "changed"."""
+        approval = self.approvals().get(name)
+        if not isinstance(approval, dict) or not approval.get("digest"):
+            return "unaudited"
+        try:
+            same = not any(p.is_symlink() for p in (self.live / name).rglob("*")) and (
+                content_hash(self.live / name) == approval["digest"])
+        except OSError:
+            same = False
+        return "approved" if same else "changed"
 
     def _now(self) -> datetime:
         """The injectable clock keeps expiry evidence deterministic in tests."""
@@ -113,6 +179,8 @@ class AgentRegistry:
         self.audit.record("agent_lifecycle", **entry)
 
     def lifecycle(self, name: str) -> dict[str, str]:
+        if (self.live / name).is_dir() and (standing := self._standing(name)) != "approved":
+            return {"state": standing, "review_by": ""}
         events = self._events(name)
         if not events:
             return {"state": "active", "review_by": ""}
@@ -134,12 +202,14 @@ class AgentRegistry:
             try:
                 state = ({"state": "candidate", "review_by": ""} if root == self.inbox
                          else self.lifecycle(folder.name))
-                result.append({**load_manifest(folder), **state, "error": None})
+                found = self.approvals().get(folder.name, {}).get("findings") if state["state"] == "suspended" else None
+                result.append({**load_manifest(folder), **state, "error": None, **({"findings": found} if found else {})})
             except AgentError as exc:
                 result.append({"name": folder.name, "version": "", "purpose": "", "origin": "", "error": str(exc)})
         return result
 
     def installed(self) -> list[dict[str, Any]]:
+        without_finders_files(self.live)
         return self.entries(self.live)
 
     def pending(self) -> list[dict[str, Any]]:
@@ -182,7 +252,7 @@ class AgentRegistry:
 
     def health(self) -> dict[str, Any]:
         """Governance evidence only; it makes no claim about runtime availability."""
-        counts: dict[str, int] = {"active": 0, "suspended": 0, "expired": 0, "due": 0}
+        counts: dict[str, int] = {"active": 0, "suspended": 0, "expired": 0, "due": 0, "unaudited": 0}
         try:
             entries = self.installed()
         except (AgentError, OSError) as exc:
@@ -194,6 +264,9 @@ class AgentRegistry:
         soon = self._now() + timedelta(days=14)
         for entry in entries:
             state = str(entry.get("state", "active"))
+            if state in {"unaudited", "changed"}:
+                counts["unaudited"] += 1
+                continue
             if state not in {"active", "suspended", "expired"}:
                 return {"state": "unknown", "agents": counts,
                         "detail": f"The Workstation registry has an unknown lifecycle state: {state}."}
@@ -213,7 +286,7 @@ class AgentRegistry:
                         "detail": f"Recognized agent '{entry['name']}' has an invalid review deadline."}
             if state == "active" and deadline <= soon:
                 counts["due"] += 1
-        attention = counts["suspended"] + counts["expired"] + counts["due"]
+        attention = counts["suspended"] + counts["expired"] + counts["due"] + counts["unaudited"]
         return {"state": "attention" if attention else "healthy", "agents": counts,
                 "detail": (f"{attention} agent record(s) need review" if attention else "No agent lifecycle action is due.")}
 
@@ -246,8 +319,9 @@ class AgentRegistry:
         self.audit.record("agent_candidate_created", agent=name, origin=origin)
         return entry
 
-    def recognize(self, name: str) -> None:
-        """Start the bounded recognition period after an approved audit."""
+    def recognize(self, name: str, digest: str) -> None:
+        """Start the bounded recognition period of the exact content an approved audit covered."""
+        self._approve(name, digest)
         review_by = (self._now() + timedelta(days=self.REVIEW_DAYS)).isoformat(timespec="seconds")
         self._record_lifecycle(name, "active", "approved", review_by=review_by)
 
@@ -266,11 +340,12 @@ class AgentRegistry:
         self._unlinked(target)
         if source.is_dir() and any(path.is_symlink() for path in source.rglob("*")):  # the copy would read through it
             raise AgentError(f"'{name}' holds a link")
+        without_finders_files(source)
         state = self.lifecycle(name)["state"]
         if not source.is_dir():
             raise AgentError(f"'{name}' is not a recognized agent")
-        if state not in {"suspended", "expired"}:
-            raise AgentError("only suspended or expired agents require revalidation")
+        if state not in {"suspended", "expired", "unaudited", "changed"}:
+            raise AgentError("only suspended, expired, unaudited or changed agents require revalidation")
         if target.exists():
             raise AgentError(f"'{name}' is already in the Agent Inbox")
         shutil.copytree(source, target, symlinks=False)
@@ -286,9 +361,19 @@ class AgentRegistry:
         self._unlinked(target)
         if not source.is_dir():
             raise AgentError(f"'{name}' is not a recognized agent")
+        without_finders_files(source)
+        if self._standing(name) != "approved":  # never audited as it is: it leaves the Vault, and no archive keeps its words
+            place = self.trash_dir / f"{name} (removed by Aura {uuid.uuid4().hex[:8]})"
+            shutil.move(str(source), str(place))
+            if name in self.approvals():
+                self._approve(name, None)
+            self.audit.record("agent_record_removed", agent=name, reason="unaudited")
+            return {"name": name, "version": "", "purpose": "", "origin": "", "state": "removed", "error": None}
         if target.exists():
             raise AgentError(f"a retired archive already exists for '{name}'")
         self.retired.mkdir(parents=True, exist_ok=True)
         shutil.move(str(source), str(target))
+        if name in self.approvals():
+            self._approve(name, None)
         self._record_lifecycle(name, "retired", reason)
         return {**load_manifest(target), **self.lifecycle(name), "error": None}

@@ -465,3 +465,64 @@ path = "src/aura/tools/workshop.py"
 start = "    tools = [check_library"
 lines = 3
 about = "Aura's Workshop tools: none starts a skill's audit."
+
+[quarantine]
+title = "The quarantine: the scanner"
+spec = "quarantine-review.md"
+note = "Tickets T7b to T7e. quarantine-entry-code.md has the agents' approval, the clean copy and the daily check; quarantine-scan-code.md has the Python scan."
+
+[[quarantine.cite]]
+path = "src/aura/governor/quarantine.py"
+about = "Every file of a candidate, read before anything else runs; the clean copy; the brief."
+
+
+[quarantine-entry]
+title = "The quarantine: agents, the clean copy and the daily check"
+spec = "quarantine-review.md"
+note = "Tickets T7a, T7d and T7e."
+
+[[quarantine-entry.cite]]
+path = "src/aura/agents.py"
+start = "    def approvals(self)"
+lines = 44
+about = "An agent's approval, by content, outside the Vault."
+
+[[quarantine-entry.cite]]
+path = "src/aura/agents.py"
+start = "    def retire("
+lines = 25
+about = "Removing a record: an unaudited one leaves the Vault."
+
+[[quarantine-entry.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def _replace_with_clean("
+lines = 58
+about = "The clean copy, and the flagged original's way out."
+
+[[quarantine-entry.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def _settle_installed("
+lines = 59
+about = "What happens to the installed copy."
+
+[[quarantine-entry.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def _open_task("
+lines = 83
+about = "An edit of an installed skill: its audit, and what makes way for it."
+
+[[quarantine-entry.cite]]
+path = "src/aura/governor/continuous.py"
+start = "    def _unchanged("
+lines = 42
+about = "The check after approval."
+
+
+[quarantine-scan]
+title = "The quarantine: the Python scan"
+spec = "quarantine-review.md"
+note = "Ticket T7b: what the scan of a skill's Python looks for, and the names a module may stand for."
+
+[[quarantine-scan.cite]]
+path = "src/aura/governor/scan.py"
+about = "The Python scan, whole."

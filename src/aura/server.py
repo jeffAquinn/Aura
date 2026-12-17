@@ -3626,6 +3626,26 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             turn.release()
         return JSONResponse(t.public())
 
+    @app.post("/v1/tasks/{task_id}/clean")
+    def clean_task(task_id: str) -> Response:
+        """Make a clean copy of a blocked candidate (T7d). It waits in the inbox for a new audit."""
+        if not turn.acquire(blocking=False):  # it can take a live skill out, which swaps the agent's tools
+            return busy()
+        try:
+            result = workshop.clean_copy(task_id)
+            developer.task_decided(task_id, "rejected")
+            return JSONResponse(result)
+        except DecisionNotRecorded as e:  # it took effect; only its audit entry is missing
+            try:
+                developer.task_decided(task_id, "rejected")
+            except Exception:
+                log.exception("couldn't note the clean copy of %s on its build", task_id)
+            return _error(507, str(e))
+        except WorkshopError as e:
+            return _error(409, str(e))
+        finally:
+            turn.release()
+
     @app.post("/v1/tasks/{task_id}/cancel")
     def cancel_task(task_id: str) -> Response:
         try:

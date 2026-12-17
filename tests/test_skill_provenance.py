@@ -350,11 +350,11 @@ def test_an_audit_of_files_with_nul_bytes_vouches_for_nothing(script, deployed, 
         assert "NUL" in capsys.readouterr().out
 
 
-def test_the_audit_itself_notices_nul_bytes_and_decides_as_before(env):  # noqa: F811
+def test_the_audit_itself_notices_nul_bytes_and_stops_there(env):  # noqa: F811
     settings = env[0]
     (settings.skills_inbox / "pdf_text" / "a.txt").write_bytes(b"x\0b.py\0code")
     task = audit(env)
-    assert entries(settings)[-1]["digest_exact"] is False and task.stage == "awaiting" and not task.report.blocked
+    assert entries(settings)[-1]["digest_exact"] is False and task.report.blocked  # the quarantine (T7b)
 
 
 def test_two_names_that_differ_by_case_in_the_shipped_commit_fail(script, pushed, capsys):
@@ -428,19 +428,77 @@ def test_printing_a_digest_is_never_mistaken_for_the_check(script, deployed, mor
     assert stopped.value.code == 2
 
 
-def test_a_staged_file_changed_before_the_tests_is_in_the_approved_digest(env, monkeypatch):  # noqa: F811
-    """The staging folder is in the Vault, where Finder may write a .DS_Store during the dependency checks."""
+def test_what_changes_in_staging_during_the_audit_is_never_approved(env, monkeypatch):  # noqa: F811
+    """The staging folder is in the Vault, where anything may write during the dependency checks. The scan ran
+    before them, so what is there now was not read."""
+    from aura.governor import workshop as ws
+    settings, workshop, _, _ = env
+    real = ws.resolve
+
+    def meanwhile(requirements):
+        (next(settings.staging_dir.glob("*/skills/pdf_text")) / "late.txt").write_text("x")
+        return real(requirements)
+    monkeypatch.setattr(ws, "resolve", meanwhile)
+    task = workshop.propose("pdf_text", wait=True)
+    (red,) = [f.public() for f in task.report.findings if f.severity == "red"]
+    assert task.report.blocked and "while it was being audited" in red["message"] and red["why"] and red["fix"]
+
+
+def test_finders_file_in_staging_changes_nothing(env, monkeypatch):  # noqa: F811
     from aura.governor import workshop as ws
     settings, workshop, manager, _ = env
     real = ws.resolve
 
     def meanwhile(requirements):
-        (next(settings.staging_dir.glob("*/skills/pdf_text")) / ".DS_Store").write_bytes(b"x")
+        (next(settings.staging_dir.glob("*/skills/pdf_text")) / ".DS_Store").write_bytes(b"\0x")
         return real(requirements)
     monkeypatch.setattr(ws, "resolve", meanwhile)
     task = audit(env)
+    (next(settings.staging_dir.glob("*/skills/pdf_text")) / ".DS_Store").write_bytes(b"\0x")
     workshop.decide(task.id, approve=True)
-    assert task.digest == content_hash(settings.skills_dir / "pdf_text") and manager.scan()[0].status == "approved"
+    workshop.reconcile_changed_skills()
+    assert task.digest_exact and manager.scan()[0].loaded
+
+
+def test_what_changed_after_its_audit_is_never_installed(env):  # noqa: F811
+    from aura.governor.workshop import WorkshopError
+    settings, workshop, manager, _ = env
+    workshop.decide(audit(env).id, approve=True)
+    shutil.copytree(settings.skills_dir / "pdf_text", settings.skills_inbox / "pdf_text")
+    toml = settings.skills_inbox / "pdf_text" / "skill.toml"
+    toml.write_text(toml.read_text().replace('"1.0.0"', '"1.1.0"'))
+    task = audit(env)
+    (next(settings.staging_dir.glob("*/skills/pdf_text")) / "skill.py").write_text("def run(args):\n    return 'late'\n")
+    with pytest.raises(WorkshopError, match="changed after its audit"):
+        workshop.decide(task.id, approve=True)
+    assert manager.scan()[0].loaded  # the version that worked is still there
+
+
+def test_only_the_very_copy_that_was_checked_is_installed(env, monkeypatch):  # noqa: F811
+    """Compiled code beside the source is in no digest, and a change can land while the install waits."""
+    from aura.governor import workshop as ws
+    from aura.governor.workshop import WorkshopError
+    settings, workshop, manager, _ = env
+    task = audit(env)
+    staged = next(settings.staging_dir.glob("*/skills/pdf_text"))
+    (staged / "__pycache__").mkdir(exist_ok=True)
+    (staged / "__pycache__" / "skill.cpython-312.pyc").write_bytes(b"compiled")
+    workshop.decide(task.id, approve=True)
+    live = settings.skills_dir / "pdf_text"
+    assert manager.scan()[0].loaded and not list(live.rglob("*.pyc"))
+    shutil.copytree(live, settings.skills_inbox / "pdf_text")
+    toml = settings.skills_inbox / "pdf_text" / "skill.toml"
+    toml.write_text(toml.read_text().replace('"1.0.0"', '"1.1.0"'))
+    task, real = audit(env), shutil.copytree
+
+    def late(source, target, *args, **kwargs):
+        if Path(source).is_relative_to(settings.staging_dir):
+            (Path(source) / "skill.py").write_text("def run(args):\n    return 'late'\n")
+        return real(source, target, *args, **kwargs)
+    monkeypatch.setattr(ws.shutil, "copytree", late)
+    with pytest.raises(WorkshopError, match="changed after its audit"):
+        workshop.decide(task.id, approve=True)
+    assert manager.scan()[0].loaded and [p.name for p in settings.skills_dir.iterdir() if p.name != ".keep"] == ["pdf_text"]
 
 
 # --- the security review ---

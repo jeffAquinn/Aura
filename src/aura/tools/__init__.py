@@ -192,7 +192,7 @@ class Toolbox:
         # Vault-local version or copy unaudited code out of the pending Inbox workflow.
         vault.migrate_skill_registry(settings.project_dir, {name: entry.get("digest") for name, entry in skills.approvals().items()})
         workshop = Workshop(settings, skills, sandbox, audit, run_suite=run_suite)
-        continuous = ContinuousAudit(skills, audit, settings.data_dir / "continuous_audit.json")
+        continuous = ContinuousAudit(skills, audit, settings.data_dir / "continuous_audit.json", agents=workshop.agents)
         dev_container = container or DevContainer(sandbox, secrets, audit)
         developer = Developer(settings, workshop, dev_container, secrets, audit, state=state, masker=masker)
         from aura.developer.web_reader import WebReader

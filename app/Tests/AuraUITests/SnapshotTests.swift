@@ -463,8 +463,12 @@ struct SnapshotTests {
         let red = AuditReportInfo(
             skill: "yaml_tool", version: "0.1.0", purpose: "Parse YAML files.",
             findings: [Finding(check: "provenance", severity: "red", message: "4 known vulnerabilities in pyyaml 5.3",
-                               detail: "GHSA-6757-jp84-gxfx, GHSA-8q59-q68h-6hv4, PYSEC-2020-96"),
-                       Finding(check: "static-scan", severity: "red", message: "uses the network (requests)", detail: "skills/yaml_tool/skill.py:3")],
+                               detail: "GHSA-6757-jp84-gxfx, GHSA-8q59-q68h-6hv4, PYSEC-2020-96",
+                               why: "This version has published security holes.",
+                               fix: "Use a version where they are fixed. The advisories listed name it."),
+                       Finding(check: "static-scan", severity: "red", message: "uses the network (requests)", detail: "skills/yaml_tool/skill.py:3",
+                               why: "A skill with network access could fetch code, or send your files and keys to someone. They could leave your Mac without you being asked.",
+                               fix: "Have Aura fetch the page with her own web tools, which ask you first, and give the result to the skill as an input.")],
             tests: [], suite: SuiteResult(passed: nil, failed: nil, summary: nil), risk: "red", blocked: true)
         let diff = FileDiff(file: "skill.py", status: "modified", rows: [
             DiffRow(left: "def run(args: dict) -> str:", right: "def run(args: dict) -> str:", kind: "same"),

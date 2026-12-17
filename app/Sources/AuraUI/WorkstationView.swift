@@ -95,7 +95,10 @@ public struct WorkstationView: View {
                 if let task = selectedAgentAudit {
                     AuditCardView(task: task,
                                   onDecide: { approve in Task { await store.decide(approve: approve) } },
-                                  onCancel: { Task { await store.cancelAudit(task.id) } })
+                                  onCancel: { Task { await store.cancelAudit(task.id) } },
+                                  onClean: { Task { await store.cleanCopy(task.id) } }, isCleaning: store.isCleaning)
+                } else if let cleaned = store.cleaned {
+                    CleanCopyCard(cleaned: cleaned, onClose: { store.closeCleaned() })
                 } else {
                     WorkstationWelcome(health: store.agentHealth)
                 }
@@ -154,7 +157,9 @@ private struct WorkstationHealthRow: View {
                 let suspended = counts["suspended", default: 0]
                 let expired = counts["expired", default: 0]
                 let due = counts["due", default: 0]
-                Text("Active \(active) · Suspended \(suspended) · Expired \(expired) · Review due \(due)")
+                let unaudited = counts["unaudited", default: 0]
+                Text("Active \(active) · Suspended \(suspended) · Expired \(expired) · Review due \(due)"
+                     + (unaudited > 0 ? " · Unaudited \(unaudited)" : ""))
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
@@ -190,7 +195,7 @@ private struct CandidateRow: View {
         HStack(alignment: .top) {
             AgentDescription(agent: candidate, prefix: "quarantined candidate")
             Spacer()
-            Button("Audit", action: audit).controlSize(.small).disabled(candidate.error != nil)
+            Button("Audit", action: audit).controlSize(.small)  // an invalid one too: its card says what is wrong
         }
     }
 }
@@ -201,11 +206,19 @@ private struct RecognizedAgentRow: View {
 
     var body: some View {
         HStack(alignment: .top) {
-            AgentDescription(agent: agent, prefix: "\(agent.state ?? "active") · \(agent.origin)")
+            VStack(alignment: .leading, spacing: 8) {
+                AgentDescription(agent: agent, prefix: "\(agent.state ?? "active") · \(agent.origin)")
+                ForEach(agent.findings ?? [], id: \.self) { FlagRow(finding: $0) }
+            }
             Spacer()
-            if ["suspended", "expired"].contains(agent.state) {
+            if ["suspended", "expired", "unaudited", "changed"].contains(agent.state) {
                 Button("Revalidate") { Task { await store.revalidateAgent(agent.name) } }
                     .controlSize(.small)
+                if ["unaudited", "changed"].contains(agent.state) {
+                    Button("Retire", role: .destructive) { Task { await store.retireAgent(agent.name) } }
+                        .controlSize(.small)
+                        .help("Take this record out of the recognized agents. It was never audited as it is now.")
+                }
             } else {
                 Menu {
                     Button("Suspend", role: .destructive) { Task { await store.suspendAgent(agent.name) } }

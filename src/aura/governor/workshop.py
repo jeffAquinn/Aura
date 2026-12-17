@@ -19,20 +19,21 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from aura.audit import AuditLog
-from aura.agents import AgentError, AgentRegistry, load_manifest as load_agent_manifest
+from aura.agents import AgentError, AgentRegistry, load_manifest as load_agent_manifest, without_finders_files
 from aura.config import Settings
-from aura.governor import AuditReport, Finding, evidence, field_notes
+from aura.governor import AuditReport, Finding, evidence, field_notes, quarantine
 from aura.governor.provenance import check_package, resolve
 from aura.governor.mechanics import compare as compare_mechanics
 from aura.governor.scan import FileUse, scan_skill
@@ -58,6 +59,19 @@ PROTECTED = [
     "src/aura/server.py", "src/aura/middleware.py", "src/aura/skills.py", "src/aura/governor/",
     "src/aura/tools/", "src/aura/config.py", "tests/", "pyproject.toml", "uv.lock",
 ]  # fmt: skip
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+def _next_patch(manifest: str, installed: str = "0.0.0") -> str:
+    """The manifest with the last part of its version raised by one, from the installed version when that is
+    the newer; as it was when there is no such line."""
+    def raised(found: re.Match[str]) -> str:
+        major, minor, patch = max(_version(found[2]), _version(installed))
+        return f"{found[1]}{major}.{minor}.{patch + 1}{found[3]}"
+    return re.sub(r'(?m)^(\s*version\s*=\s*["\'])(\d+\.\d+\.\d+)(["\'])', raised, manifest, count=1)
 
 
 class WorkshopError(RuntimeError):
@@ -92,11 +106,13 @@ SUITE_MAX_SECONDS = 120
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 
+OPEN = frozenset({"staging", "auditing", "awaiting", "cleaning"})  # nothing else may start on that skill meanwhile
 ENDED = frozenset({"deployed", "rejected", "failed", "cancelled", "discarded"})  # a task's final stages
 # In Aura's data folder: one file per running Aura process (`<run>.json`), locked by it while it runs,
 # listing the test images it hasn't settled: {key: {"image", "state"}}, state "open" (an audit is using
 # it) or "unsettled" (its removal is still to do). A file nobody holds belongs to a process that stopped.
 TEST_IMAGE_RUNS = "workshop_test_images"
+OWN_COPIES = "staged_edits.json"  # in Aura's data folder too: the copies of edited skills that Aura staged
 # One lock file per test image (`<hash>.lock` in that folder), held by any Aura process from checking
 # whether the image exists through building it, and while removing it: two processes never build the
 # same image at once, and a removal never overlaps another's check or build (the user, 2026-12-12).
@@ -148,7 +164,8 @@ class Workshop:
         self.manager = manager
         self.sandbox = sandbox
         self.audit = audit
-        self.agents = AgentRegistry(settings.agents_dir, settings.agents_inbox, audit, vault_dir=settings.vault_dir)
+        self.agents = AgentRegistry(settings.agents_dir, settings.agents_inbox, audit, vault_dir=settings.vault_dir,
+                                    approvals=settings.data_dir / "agents.json")
         self.run_suite = run_suite
         self.on_deployed: Callable[[], None] = lambda: None
         self.tasks: dict[str, Task] = {}
@@ -163,6 +180,9 @@ class Workshop:
         self._mine: dict[str, dict[str, str]] = {}
         self._changed_audited: dict[str, str] = {}
         self._link_refused: dict[str, str] = {}
+        self._changed_waiting: dict[str, str] = {}
+        self.trash_dir = Path.home() / ".Trash"  # where a flagged original goes (clean_copy)
+        self._cleaning = threading.Lock()
         self._changed_reconcile = threading.Lock()
         self._cleanup_orphaned_staging()
         self._remove_images_left_by_a_restart()
@@ -235,6 +255,12 @@ class Workshop:
                 items.append({"name": folder.name, "version": m["version"], "purpose": m["purpose"], "error": None})
             except (SkillError, OSError, SyntaxError) as e:
                 items.append({"name": folder.name, "version": "", "purpose": "", "error": str(e)})
+            if folder.name in self._changed_waiting:
+                steps = ["reject its card"] if self._open_task(folder.name) else []
+                if quarantine.fingerprint(folder) != self._own_copies().get(folder.name):  # her own copy makes way by itself
+                    steps.append("take it out of the Skills Inbox folder")
+                items[-1]["note"] = ("You also edited the installed copy. To have that edit audited instead of this one, "
+                                     f"{' and '.join(steps) or 'wait for the next refresh'}. Approving this one moves your edit to the Trash.")
         return items
 
     def agent_inbox(self) -> list[dict[str, Any]]:
@@ -281,7 +307,7 @@ class Workshop:
         else:
             self._unlinked(source)
             source = self._stage_developer_source(name, source, origin)
-        if any(t.skill == name and t.stage in ("staging", "auditing", "awaiting") for t in self.tasks.values()):
+        if self._open_task(name) is not None:
             raise WorkshopError(f"'{name}' is already being reviewed")
         task = Task(id=uuid.uuid4().hex[:8], skill=name, kind=kind, source=source, origin=origin)
         self.tasks[task.id] = task
@@ -502,20 +528,33 @@ class Workshop:
             return
         task.source = None
 
+    def _open_task(self, name: str, agent: bool = False) -> Task | None:
+        """The audit or decision still open on this skill, or on the agent of that name."""
+        kinds = ("agent",) if agent else ("skill", "skill_edit")
+        return next((t for t in self.tasks.values() if t.skill == name and t.kind in kinds and t.stage in OPEN), None)
+
     def reconcile_changed_skills(self) -> None:
         """Move externally edited live skills into the governed audit queue.
 
         The live folder is copied, never modified.  The copy is versioned as an improvement and
         audited like any other candidate.  A digest is remembered for this server lifetime so a
         rejected or failed card does not recreate itself on every Workshop refresh; a later edit
-        produces a new digest and a new audit card.
+        produces a new digest and a new audit card. While a candidate that isn't Aura's own copy of an
+        edit waits in the inbox, the edit waits too, and the inbox says so.
         """
         with self._changed_reconcile:
+            waited, self._changed_waiting = self._changed_waiting, {}
+            with LIVE_SKILLS:  # never while a savepoint copies that folder
+                without_finders_files(self.settings.skills_dir)
+            without_finders_files(self.settings.agents_dir)
             for skill in self.manager.scan():
                 if skill.status != "changed" or self._changed_audited.get(skill.name) == skill.digest:
                     continue
-                if any(t.skill == skill.name and t.stage in ("staging", "auditing", "awaiting")
-                       for t in self.tasks.values()):
+                if task := self._open_task(skill.name):
+                    staged = task.worktree / "skills" / skill.name if task.worktree else None
+                    if skill.name in waited or (task.stage == "awaiting" and staged is not None and staged.is_dir()
+                                                and not quarantine.same(staged, skill.path, but_version="skill.toml")):
+                        self._changed_waiting[skill.name] = skill.digest
                     continue
                 candidate = self.settings.skills_inbox / skill.name
                 try:
@@ -525,15 +564,53 @@ class Workshop:
                         self._link_refused[skill.name] = skill.digest
                         self.audit.record("skill_changed_candidate_failed", skill=skill.name, error=str(e)[:300])
                     continue
+                if (candidate.is_dir() and not quarantine.same(candidate, skill.path, but_version="skill.toml")
+                        and not self._put_away_own_copy(skill.name, candidate)):
+                    # Another candidate waits, such as a clean copy: auditing it here would pass over this edit.
+                    self._changed_waiting[skill.name] = skill.digest
+                    if waited.get(skill.name) != skill.digest:
+                        self.audit.record("skill_changed_waiting", skill=skill.name, digest=skill.digest[:12])
+                    continue
                 try:
                     if not candidate.is_dir():
                         candidate = self._stage_developer_source(skill.name, skill.path, {"improve": True})
+                        self._remember_own_copy(skill.name, candidate)
                     task = self.propose(skill.name, source=candidate, kind="skill_edit")
                     self._changed_audited[skill.name] = skill.digest
                     self.audit.record("skill_changed_candidate_staged", skill=skill.name,
                                       digest=skill.digest[:12], task=task.id)
                 except (OSError, SkillError, WorkshopError) as e:
                     self.audit.record("skill_changed_candidate_failed", skill=skill.name, error=str(e)[:300])
+
+    def _put_away_own_copy(self, name: str, candidate: Path) -> bool:
+        """Move the copy Aura staged of an earlier edit out of a later edit's way, into the Trash. Nothing
+        else in the inbox is ever moved: a candidate the user put there, or a clean copy, is theirs."""
+        try:
+            if quarantine.fingerprint(candidate) != self._own_copies().get(name):
+                return False
+            shutil.move(str(candidate), str(self._trash_place(name, "replaced")))
+        except OSError:
+            return False  # it stays, and the edit waits
+        return True
+
+    def _own_copies(self) -> dict[str, str]:
+        """The copies Aura staged of edited skills, by fingerprint: {skill: fingerprint}."""
+        try:
+            found = json.loads((self.settings.data_dir / OWN_COPIES).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    def _remember_own_copy(self, name: str, candidate: Path) -> None:
+        path = self.settings.data_dir / OWN_COPIES
+        try:
+            found = self._own_copies() | {name: quarantine.fingerprint(candidate)}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            part = path.with_suffix(".tmp")
+            part.write_text(json.dumps(found, indent=1) + "\n", encoding="utf-8")
+            os.replace(part, path)
+        except OSError:  # it only means that a later edit waits, and the inbox says so
+            log.warning("the copy of an edited skill couldn't be remembered: %s", name)
 
     def _stage_developer_source(self, name: str, source: Path,
                                 origin: dict[str, Any] | None) -> Path:
@@ -605,8 +682,7 @@ class Workshop:
             raise WorkshopError(f"there is no agent called '{name}' in the Agent Inbox")
         if source.is_symlink():
             raise WorkshopError("agent candidates cannot be symbolic links")
-        if any(t.skill == name and t.kind == "agent" and t.stage in ("staging", "auditing", "awaiting")
-               for t in self.tasks.values()):
+        if self._open_task(name, agent=True) is not None:
             raise WorkshopError(f"agent '{name}' is already being reviewed")
         task = Task(id=uuid.uuid4().hex[:8], skill=name, kind="agent", source=source)
         self.tasks[task.id] = task
@@ -689,6 +765,7 @@ class Workshop:
         report = AuditReport(skill=name)
         add = report.findings.append
         # Before any gate can stop it, so a rejected or red audit names its content too (T1c).
+        without_finders_files(wt)  # Finder may have written one into the staging folder, which is in the Vault
         task.digest, task.digest_exact, task.digest_missing = evidence.digest(wt / "skills" / name)
 
         self._checkpoint(task, 20, "Checking the proposed change's scope…")
@@ -705,11 +782,14 @@ class Workshop:
         add(Finding("write-scope", "pass", f"only skills/{name}/ are staged ({len(changed)} files)"))
         add(Finding("protected", "pass", "the read-only source checkout is untouched"))
 
-        self._checkpoint(task, 32, "Validating the skill manifest…")
         folder = wt / "skills" / name
+        self._checkpoint(task, 28, "Reading every file in quarantine…")
+        report.findings += quarantine.scan(folder)
+
+        self._checkpoint(task, 32, "Validating the skill manifest…")
         try:
             manifest = load_manifest(folder)
-        except (SkillError, SyntaxError) as e:
+        except (SkillError, SyntaxError, ValueError, OSError, RecursionError) as e:
             add(Finding("manifest", "reject", f"invalid skill: {e}"))
             return report
         report.version, report.purpose = manifest["version"], manifest["purpose"]
@@ -742,6 +822,9 @@ class Workshop:
             scanned = marked + declared
         report.findings += scanned
 
+        if report.risk == "red":
+            return report  # flagged: nothing is looked up, built or run until it is clean (T7b)
+
         self._checkpoint(task, 52, "Resolving pinned dependencies…")
         try:
             pins = resolve(manifest["dependencies"])
@@ -762,7 +845,12 @@ class Workshop:
             return report  # never build or run code the rules have already rejected
 
         # Again, now that the scan and the dependency checks are done: what is approved is what is tested next.
+        without_finders_files(folder)
+        read = task.digest
         task.digest, task.digest_exact, task.digest_missing = evidence.digest(folder)
+        if task.digest != read:  # the staging folder is in the Vault: what is there now was never scanned
+            add(Finding("write-scope", "red", "its files changed while it was being audited"))
+            return report
         # The image contains the audited package set, not the skill's source.  Source mounts
         # read-only at runtime, so skills with an identical package resolution share one image.
         image = dependency_image_for(pins)
@@ -818,6 +906,8 @@ class Workshop:
         assert wt is not None
         report = AuditReport(skill=name)
         add = report.findings.append
+        without_finders_files(wt)
+        task.digest, task.digest_exact, task.digest_missing = evidence.digest(wt / "agents" / name)
         self._checkpoint(task, 20, "Checking the proposed agent's scope…")
         changed = [p.relative_to(wt).as_posix() for p in wt.rglob("*") if p.is_file() or p.is_symlink()]
         outside = [p for p in changed if not p.startswith(f"agents/{name}/")]
@@ -826,6 +916,8 @@ class Workshop:
             return report
         add(Finding("write-scope", "pass", f"only agents/{name}/ are staged ({len(changed)} files)"))
         add(Finding("protected", "pass", "the read-only source checkout is untouched"))
+        self._checkpoint(task, 30, "Reading every file in quarantine…")
+        report.findings += quarantine.scan(wt / "agents" / name)
         self._checkpoint(task, 40, "Validating the recognition manifest…")
         try:
             manifest = load_agent_manifest(wt / "agents" / name)
@@ -836,6 +928,8 @@ class Workshop:
         add(Finding("manifest", "pass", "non-executable manifest; vault, network, and execution are denied"))
         delta = manifest["recognition"]["intent_delta"]
         add(Finding("intent-delta", "info", delta))
+        if report.risk == "red":
+            return report  # flagged: it goes no further until it is clean (T7b)
         self._checkpoint(task, 70, "Checking the agent has no executable surface…")
         report.tests = [{"name": "manifest-only agent surface", "status": "passed",
                          "detail": "No code, dependencies, connectors, routines, or credentials were admitted."}]
@@ -1000,6 +1094,169 @@ class Workshop:
         # the durable history across restarts.
         return task
 
+    def clean_copy(self, task_id: str) -> dict[str, Any]:
+        """Replace a blocked candidate with a copy that has what a rule can remove taken out (T7d, the user's
+        choice on the card). The copy waits in the inbox for a new audit, which the user starts: it is not
+        approved by being clean. The flagged original goes to the Trash, out of the Vault and recoverable."""
+        task = self.tasks.get(task_id)
+        if task is None or task.kind == "field_note":
+            raise WorkshopError("no such task")
+        with self._cleaning:  # claimed before any work, so a second click finds nothing to do
+            if task.stage != "awaiting" or task.report is None or not task.report.blocked or task.worktree is None:
+                raise WorkshopError("there is nothing to clean: this card isn't a blocked one that is waiting for you")
+            task.stage = "cleaning"
+        try:
+            with self._changed_reconcile:  # a refresh must not stage anything in that place meanwhile
+                removed, left, manifest, trashed = self._replace_with_clean(task)
+        except OSError as error:
+            task.stage = "awaiting"
+            raise WorkshopError(f"the clean copy couldn't be made, and nothing was changed: {error.strerror or type(error).__name__}") from error
+        except Exception:
+            task.stage = "awaiting"
+            raise
+        # The copy is in place, so from here on it is done: a live one that can't be moved is said, not undone.
+        original = ("The flagged original is in the Trash." if trashed else
+                    "The flagged original wasn't in the inbox any more, so it wasn't moved: it is wherever you put it.")
+        agent = task.kind == "agent"
+        brief = quarantine.brief(task.skill, task.kind, left, manifest) if left else ""
+        task.stage = "rejected"  # before the images are looked at: an open task keeps its own
+        installed = self._settle_installed(task, agent)
+        self._cleanup(task)
+        self._drop_test_image(task)
+        task.message = (f"Replaced by a clean copy in the inbox: {len(removed)} things removed. "
+                        + ("Start its audit when you're ready." if not left else "Some flags need a repair first.")
+                        + (f" The installed copy: {installed}" if installed else ""))
+        try:
+            self.audit.record("agent_cleaned" if agent else "skill_cleaned", **({"agent": task.skill} if agent else {"skill": task.skill}),
+                              task=task.id, removed=removed[:50], remaining=len(left), installed=installed)
+        except OSError as e:
+            raise _not_recorded(f"The clean copy of {task.skill} is in the inbox. {original}", e) from e
+        return {"name": task.skill, "removed": removed, "remaining": [f.public() for f in left],
+                "brief": brief, "installed": installed, "original": original}
+
+    def _replace_with_clean(self, task: Task) -> tuple[list[str], list[Finding], dict[str, Any] | None, bool]:
+        """Put the clean copy in the inbox in the original's place. Until the last step, nothing has changed."""
+        assert task.worktree is not None and task.report is not None
+        agent = task.kind == "agent"
+        inbox = self.settings.agents_inbox if agent else self.settings.skills_inbox
+        original, staged = inbox / task.skill, task.worktree / ("agents" if agent else "skills") / task.skill
+        self._unlinked(original)
+        ours = task.source is None or task.source == original
+        if original.exists() and not ours:
+            raise WorkshopError(f"another candidate called '{task.skill}' is already in the inbox")
+        if original.exists() and not quarantine.same(original, staged):
+            raise WorkshopError(f"'{task.skill}' changed since its audit, so it was left as it is; reject this card and audit it again")
+        inbox.mkdir(parents=True, exist_ok=True)
+        making = Path(tempfile.mkdtemp(prefix=".clean-", dir=inbox))
+        try:
+            copy = making / task.skill
+            removed = quarantine.clean(staged, copy)
+            manifest = copy / ("agent.toml" if agent else "skill.toml")
+            if manifest.is_file():
+                newer_than = "0.0.0"
+                if not agent:
+                    with suppress(SkillError, OSError, SyntaxError, ValueError):  # none installed, or not a valid one
+                        newer_than = load_manifest(self.settings.skills_dir / task.skill)["version"]
+                manifest.write_text(_next_patch(manifest.read_text(encoding="utf-8"), newer_than), encoding="utf-8")
+            found = quarantine.scan(copy) + ([] if agent else scan_skill(copy))
+            parsed: dict[str, Any] | None = None
+            try:
+                parsed = load_agent_manifest(copy) if agent else load_manifest(copy)
+            except (SkillError, AgentError, SyntaxError, ValueError, OSError, RecursionError) as error:
+                found.append(Finding("manifest", "reject", f"invalid {task.kind if agent else 'skill'}: {error}"))
+            # What the audit found beyond the files themselves is still true of the copy.
+            found += [f for f in task.report.findings if f.check not in ("quarantine", "static-scan", "manifest", "version")]
+            found += [Finding("tests", "red", "a test failed", str(t["name"])[:120]) for t in task.report.tests if t["status"] != "passed"]
+            if task.report.suite.get("failed", 0) > 0:
+                found.append(Finding("tests", "red", "Aura's own tests failed with it", str(task.report.suite.get("summary") or "")[:200]))
+            left = [f for f in found if f.severity in ("red", "reject")]
+            aside = self._trash_place(task.skill) if original.exists() else None
+            if aside is not None:
+                if not self.trash_dir.is_dir():
+                    raise WorkshopError("the Trash can't be reached, so nothing was changed")
+                shutil.move(str(original), str(aside))
+            try:
+                copy.rename(original)
+            except OSError as error:
+                if original.exists():  # something else stands there now: to move it back would put one in the other
+                    raise WorkshopError(f"another '{task.skill}' appeared in the inbox, so no clean copy was made"
+                                        + ("; the flagged one is in the Trash" if aside else "")) from error
+                if aside is not None:
+                    try:
+                        shutil.move(str(aside), str(original))
+                    except OSError:
+                        raise WorkshopError(f"no clean copy was made, and the flagged one couldn't be put back: it is in the Trash as '{aside.name}'") from error
+                raise
+            if any(f.check == "quarantine" and manifest.name in f.detail for f in left):
+                parsed = None  # its own words are what was flagged: none of them goes into a brief
+            return removed, left, parsed, aside is not None
+        finally:
+            shutil.rmtree(making, ignore_errors=True)
+
+    def _settle_installed(self, task: Task, agent: bool) -> str:
+        """What happens to the installed copy, in words for the user ("" when nothing does). When it holds what
+        was flagged and isn't an approved skill (one edited there, an agent being audited again), it goes to
+        the Trash and its approval ends. An approved skill is switched off, when the reason is in the skill
+        itself. Anything else that is live stays as it is. Never raises: the clean copy is made."""
+        assert task.worktree is not None and task.report is not None
+        staged = task.worktree / ("agents" if agent else "skills") / task.skill
+        live = (self.settings.agents_dir if agent else self.settings.skills_dir) / task.skill
+        step = "It couldn't be compared with what was flagged, so it was left as it is"
+        try:
+            if not live.is_dir() or live.is_symlink():
+                return ""
+            with LIVE_SKILLS:
+                without_finders_files(live)
+            standing = None if agent else next((s for s in self.manager.scan() if s.name == task.skill), None)
+            status = standing.status if standing else ""
+            # An edited live skill is staged with a raised version number, so that line alone may differ.
+            if not quarantine.same(live, staged, but_version="" if agent else "skill.toml"):
+                if agent or status == "approved":
+                    return ""
+                if status != "changed":
+                    more = "It was never approved as it is."
+                elif standing and self._changed_audited.get(task.skill) == standing.digest:
+                    more = "You changed it after it was approved, and that change was already audited. Approving the clean copy moves it to the Trash."
+                else:
+                    more = ("You changed it after it was approved. Its own audit starts once the clean copy is out of the Skills Inbox folder, "
+                            "and approving the clean copy moves it to the Trash.")
+                return "Left as it is, because it isn't what was flagged. It isn't in use. " + more
+            if status == "approved":
+                red = [f.public() for f in task.report.findings if f.severity in ("red", "reject") and f.check in ("quarantine", "static-scan")]
+                step = "It holds the same as what was flagged, and it couldn't be switched off. Uninstall it, or switch it off, in the Workshop"
+                if red:
+                    self.manager.flag(task.skill, "deep", red)  # only a whole check of its files lifts this
+                elif any(t["status"] != "passed" for t in task.report.tests):
+                    self.manager.set_enabled(task.skill, False)
+                else:
+                    return ""  # a package, a version number or Aura's own tests: nothing in the skill was found wrong
+                self.on_deployed()
+                return "Switched off, because it holds the same as what was flagged. Uninstall it, or approve a repaired version, which replaces it."
+            step = "It holds the same as what was flagged, and it couldn't be moved to the Trash. It isn't in use. Remove it yourself"
+            image = None if agent else (self.manager.approvals().get(task.skill) or {}).get("image")
+            with LIVE_SKILLS:
+                shutil.move(str(live), str(self._trash_place(task.skill)))
+                step = "Moved to the Trash, because it holds the same as what was flagged. A later step failed, so restart Aura"
+                if not agent:
+                    self.manager.forget(task.skill)
+                elif task.skill in self.agents.approvals():
+                    self.agents._approve(task.skill, None)
+            if image:
+                self._remove_or_remember(image)
+            if not agent:
+                self.on_deployed()
+            return "Moved to the Trash, because it holds the same as what was flagged."
+        except Exception as error:
+            log.exception("the installed copy of %s couldn't be dealt with", task.skill)
+            if not agent:  # Aura's tools reload even when a step failed, as an uninstall has it
+                with suppress(Exception):
+                    self.on_deployed()
+            return f"{step} ({getattr(error, 'strerror', None) or type(error).__name__})."
+
+    def _trash_place(self, name: str, what: str = "flagged") -> Path:
+        """A free name in the Trash. No `.py` or other ending: what is there is a folder, flagged by name."""
+        return self.trash_dir / f"{name} ({what} by Aura {datetime.now().strftime('%Y-%m-%d %H.%M.%S')} {uuid.uuid4().hex[:4]})"
+
     def cancel(self, task_id: str) -> Task:
         """Request safe cancellation of a staging/auditing task. Nothing is installed."""
         task = self.tasks.get(task_id)
@@ -1055,6 +1312,8 @@ class Workshop:
         old_image = (self.manager.approvals().get(name) or {}).get("image")
         live = self.settings.skills_dir / name
         self._unlinked(live)
+        with LIVE_SKILLS:  # never while a savepoint copies that folder
+            without_finders_files(live)
         # A user can audit a skill again after it was installed (or restore a saved Audit Card).
         # If its exact audited content is already live, there is no Git change to commit. Treat
         # approval as idempotent instead of leaving the card stuck on a failed empty commit.
@@ -1076,12 +1335,33 @@ class Workshop:
                 self.on_deployed()
             self.audit.record("skill_deployed", skill=name, task=task.id, verified=ok, existing=True)
             return
-        with LIVE_SKILLS:
-            if live.exists():
-                shutil.rmtree(live)
-            shutil.copytree(task.worktree / "skills" / name, live)
-            self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins,
-                                 image_id=self._approved_image_id(task))
+        staged = task.worktree / "skills" / name
+        # Not what was approved there (edited, perhaps into something invalid), nor what this deploys.
+        edited = any(s.name == name and s.status != "approved" for s in self.manager.scan()) and not quarantine.same(
+            live, staged, but_version="skill.toml")
+        # Copied first, and the copy is what is checked: nothing that lands in the staging folder since can be
+        # installed, nor compiled code beside the source, which no digest covers.
+        live.parent.mkdir(parents=True, exist_ok=True)
+        making = Path(tempfile.mkdtemp(prefix=".installing-", dir=live.parent))
+        try:
+            ready = making / name
+            shutil.copytree(staged, ready, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
+            if not task.digest or evidence.digest(ready)[0] != task.digest:
+                raise WorkshopError(f"'{name}' changed after its audit, so it wasn't installed; audit it again")
+            with LIVE_SKILLS:
+                if edited:  # the user's own edit, which this replaces: it stays recoverable
+                    try:
+                        shutil.move(str(live), str(self._trash_place(name, "replaced")))
+                    except OSError as error:
+                        raise WorkshopError("your edit of the installed copy couldn't be moved to the Trash, so nothing was "
+                                            f"changed: {error.strerror or type(error).__name__}") from error
+                elif live.exists():
+                    shutil.rmtree(live)
+                ready.rename(live)
+                self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins,
+                                     image_id=self._approved_image_id(task))
+        finally:
+            shutil.rmtree(making, ignore_errors=True)
         self._record_deploy(name, task.report.version)
         self._clear_inbox_source(task)
         # A replacement can make Aura's previous bundle unreachable.  Delete only that exact,
@@ -1096,6 +1376,8 @@ class Workshop:
         self._drop_test_image(task)  # approved: the image is in use, so this only ends its record
         task.message = f"Deployed. The skill's tests pass in the live registry ({len(checks)}/{len(checks)})." if ok else (
             "Deployed, but its tests failed in the live registry; it has been disabled.")
+        if edited:
+            task.message += " The installed copy you had edited is in the Trash."
         if not ok:
             self.manager.set_enabled(name, False)
             self.on_deployed()
@@ -1145,11 +1427,14 @@ class Workshop:
         new = task.worktree / "agents" / name
         live = self.settings.agents_dir / name
         self._unlinked(live)
+        without_finders_files(new)
+        if not task.digest or evidence.digest(new)[0] != task.digest:
+            raise WorkshopError(f"'{name}' changed after its audit, so it wasn't installed; audit it again")
         if live.exists():
             shutil.rmtree(live)
         live.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(new, live)
-        self.agents.recognize(name)
+        self.agents.recognize(name, task.digest)
         self._clear_inbox_source(task)
         self._cleanup(task)
         task.stage = "deployed"

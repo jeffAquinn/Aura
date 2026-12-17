@@ -196,7 +196,6 @@ CAPABILITIES: tuple[Capability, ...] = (
        lambda a: f"Creating the '{a.get('name')}' agent candidate...", floor="ask"),
     _c("import_agent_candidate", "Workshop", "Workshop",
        lambda a: f"Quarantining the '{a.get('name')}' agent import...", floor="ask"),
-    _c("propose_agent", "Workshop", "Workshop", lambda a: f"Staging the '{a.get('name')}' agent manifest for audit..."),
     # Developer: Claude Code or Codex in the Developer container (it reaches the model provider)
     _c("develop_skill", "Developer", "Developer",
        lambda a: f"Starting {'Codex' if a.get('engine') == 'codex' else 'Claude Code'} on the '{a.get('name')}' skill...",

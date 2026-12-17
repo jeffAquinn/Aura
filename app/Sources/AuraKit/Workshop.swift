@@ -100,6 +100,8 @@ public struct InboxItem: Codable, Sendable, Equatable, Identifiable {
     public let version: String
     public let purpose: String
     public let error: String?
+    /// What else the user should know before deciding on it: an edit of the installed copy that waits.
+    public var note: String? = nil
 }
 
 public struct SkillsOverview: Codable, Sendable, Equatable {
@@ -117,9 +119,12 @@ public struct AgentInfo: Codable, Sendable, Equatable, Identifiable {
     public let error: String?
     public let state: String?
     public let reviewBy: String?
+    /// Why a later check suspended it, with the solutions (T7e). Nil when there is nothing to say.
+    public let findings: [Finding]?
 
     public init(name: String, version: String, purpose: String, origin: String, error: String?,
-                state: String? = nil, reviewBy: String? = nil) {
+                state: String? = nil, reviewBy: String? = nil, findings: [Finding]? = nil) {
+        self.findings = findings
         self.name = name
         self.version = version
         self.purpose = purpose
@@ -167,12 +172,43 @@ public struct Finding: Codable, Sendable, Equatable, Hashable {
     public let severity: String  // pass | info | yellow | red | reject
     public let message: String
     public let detail: String
+    /// Why it can't be used, and what would make it usable (T7c). Nil from an older server; empty on a pass.
+    public let why: String?
+    public let fix: String?
 
-    public init(check: String, severity: String, message: String, detail: String = "") {
+    public init(check: String, severity: String, message: String, detail: String = "", why: String? = nil, fix: String? = nil) {
         self.check = check
         self.severity = severity
         self.message = message
         self.detail = detail
+        self.why = why
+        self.fix = fix
+    }
+
+    /// Something the user has to look at: shown first, with its reason and its solution.
+    public var isFlag: Bool { ["yellow", "red", "reject"].contains(severity) }
+    public var blocks: Bool { ["red", "reject"].contains(severity) }
+}
+
+/// What **Make a clean copy** did (T7d): what was removed, what still needs a repair, and the brief for it.
+public struct CleanCopyInfo: Codable, Sendable, Equatable {
+    public let name: String
+    public let removed: [String]
+    public let remaining: [Finding]
+    public let brief: String
+    /// What happened to the installed copy, in words. Empty when nothing did.
+    public let installed: String?
+    /// Where the flagged original is now, in words.
+    public let original: String?
+
+    public init(name: String, removed: [String], remaining: [Finding] = [], brief: String = "", installed: String? = nil,
+                original: String? = nil) {
+        self.original = original
+        self.installed = installed
+        self.name = name
+        self.removed = removed
+        self.remaining = remaining
+        self.brief = brief
     }
 }
 
@@ -389,6 +425,9 @@ public final class WorkshopStore {
     /// until the next decision: refresh(), which polls every second during an audit, never clears it
     /// (Aura's condition, 2026-12-13: the user must see it).
     public private(set) var unrecordedDecision: String?
+    /// The last clean copy made, shown until the user closes it.
+    public private(set) var cleaned: CleanCopyInfo?
+    public private(set) var isCleaning = false
     /// Why the last build couldn't start (shown in the New Skill sheet).
     public private(set) var buildError: String?
 
@@ -641,6 +680,28 @@ public final class WorkshopStore {
     }
 
     /// Requests cancellation. The server stops at the next safe checkpoint and never installs a skill.
+    /// Replace a blocked candidate with a clean copy. It waits in the inbox: the user starts its audit.
+    public func cleanCopy(_ id: String) async {
+        guard let t = transport(), !isCleaning else { return }
+        isCleaning = true
+        defer { isCleaning = false }
+        do {
+            cleaned = try await t.cleanCopy(id)
+            selectedTaskID = nil
+            selected = nil
+            await refresh()
+        } catch where Self.tookEffect(error) {  // done, only unrecorded: the card closes and the server's text is shown
+            selectedTaskID = nil
+            selected = nil
+            await refresh()
+            unrecordedDecision = FriendlyMessage.describe(error)
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+        }
+    }
+
+    public func closeCleaned() { cleaned = nil }
+
     public func cancelAudit(_ id: String) async {
         await act { _ = try await $0.cancelAudit(id) }
     }

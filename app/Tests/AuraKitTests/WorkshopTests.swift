@@ -60,6 +60,12 @@ final class FakeWorkshop: AuraTransport, @unchecked Sendable {
         return taskList[0]
     }
 
+    func cleanCopy(_ id: String) async throws -> CleanCopyInfo {
+        actions.append("clean \(id)")
+        taskList = []
+        return CleanCopyInfo(name: "pdf_text", removed: ["README.md: 1 hidden characters"])
+    }
+
     static let report = AuditReportInfo(
         skill: "pdf_text", version: "1.0.0", purpose: "Extract PDF text.",
         findings: [Finding(check: "write-scope", severity: "pass", message: "only skills/pdf_text/ changed")],
@@ -132,6 +138,32 @@ struct WorkshopStoreTests {
         await store.cancelAudit("t1")
         #expect(fake.actions == ["cancel t1"])
         #expect(store.tasks.first?.stage == "cancelled")
+    }
+
+    @Test func aCleanCopyClosesTheCardAndIsShownUntilClosed() async {
+        let fake = FakeWorkshop()
+        let store = WorkshopStore { fake }
+        await store.cleanCopy("t1")
+        #expect(fake.actions == ["clean t1"])
+        #expect(store.selected == nil && store.cleaned?.removed.count == 1)
+        store.closeCleaned()
+        #expect(store.cleaned == nil)
+    }
+
+    @Test func theInstalledCopysOutcomeAndAWaitingEditAreReadAndMayBeMissing() throws {
+        let copy = try JSONDecoder().decode(CleanCopyInfo.self, from: Data(#"{"name": "a", "removed": [], "remaining": [], "brief": "", "installed": "Switched off.", "original": "It is in the Trash."}"#.utf8))
+        #expect(copy.installed == "Switched off." && copy.original == "It is in the Trash.")
+        let item = try JSONDecoder().decode(InboxItem.self, from: Data(#"{"name": "a", "version": "1.0.0", "purpose": "p", "error": null, "note": "You also edited it."}"#.utf8))
+        #expect(item.note == "You also edited it.")
+        let older = try JSONDecoder().decode(InboxItem.self, from: Data(#"{"name": "a", "version": "1.0.0", "purpose": "p", "error": null}"#.utf8))
+        #expect(older.note == nil)
+    }
+
+    @Test func aFlagCarriesItsReasonAndSolutionAndAnOlderServersHasNone() throws {
+        let new = try JSONDecoder().decode(Finding.self, from: Data(#"{"check": "quarantine", "severity": "red", "message": "is a Mac program", "detail": "x/tool", "why": "It can't be read.", "fix": "Remove it."}"#.utf8))
+        #expect(new.why == "It can't be read." && new.fix == "Remove it." && new.isFlag && new.blocks)
+        let old = try JSONDecoder().decode(Finding.self, from: Data(#"{"check": "manifest", "severity": "pass", "message": "valid", "detail": ""}"#.utf8))
+        #expect(old.why == nil && !old.isFlag)
     }
 
     @Test func decodesTheServersJSON() throws {

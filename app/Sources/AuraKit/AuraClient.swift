@@ -61,6 +61,7 @@ public protocol AuraTransport: ComputerChannel {
     func task(_ id: String) async throws -> TaskInfo
     func decide(_ id: String, approve: Bool) async throws -> TaskInfo
     func cancelAudit(_ id: String) async throws -> TaskInfo
+    func cleanCopy(_ id: String) async throws -> CleanCopyInfo
     func status() async throws -> SystemStatus
     func alerts() async throws -> AlertsInfo
     func uninstall(_ skill: String) async throws
@@ -270,6 +271,7 @@ extension AuraTransport {
     public func task(_ id: String) async throws -> TaskInfo { throw AuraClientError.badResponse }
     public func decide(_ id: String, approve: Bool) async throws -> TaskInfo { throw AuraClientError.badResponse }
     public func cancelAudit(_ id: String) async throws -> TaskInfo { throw AuraClientError.badResponse }
+    public func cleanCopy(_ id: String) async throws -> CleanCopyInfo { throw AuraClientError.badResponse }
     public func status() async throws -> SystemStatus { throw AuraClientError.badResponse }
     public func alerts() async throws -> AlertsInfo { AlertsInfo(alerts: [], continuousAudit: AuditClock()) }
     public func uninstall(_ skill: String) async throws {}
@@ -980,6 +982,10 @@ public final class AuraClient: AuraTransport {
 
     public func decide(_ id: String, approve: Bool) async throws -> TaskInfo {
         try Self.decoder.decode(TaskInfo.self, from: await send(request("/v1/tasks/\(id)/decision", body: ["approve": approve])))
+    }
+
+    public func cleanCopy(_ id: String) async throws -> CleanCopyInfo {
+        try Self.decoder.decode(CleanCopyInfo.self, from: await send(request("/v1/tasks/\(id)/clean", body: [String: String]())))
     }
 
     public func cancelAudit(_ id: String) async throws -> TaskInfo {

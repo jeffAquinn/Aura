@@ -18,6 +18,13 @@ class Finding:
     message: str
     detail: str = ""
 
+    def public(self) -> dict[str, str]:
+        """As the user is shown it: with why it can't be used and what would make it usable (T7c)."""
+        from aura.governor.reasons import explain
+
+        why, fix = explain(self.check, self.message) if self.severity in ("yellow", "red", "reject") else ("", "")
+        return {**asdict(self), "why": why, "fix": fix}
+
 
 @dataclass
 class AuditReport:
@@ -41,4 +48,4 @@ class AuditReport:
         return self.risk == "red" or tests_failed or not self.tests
 
     def to_dict(self) -> dict:
-        return {**asdict(self), "risk": self.risk, "blocked": self.blocked}
+        return {**asdict(self), "findings": [f.public() for f in self.findings], "risk": self.risk, "blocked": self.blocked}

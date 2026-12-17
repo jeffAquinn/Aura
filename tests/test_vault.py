@@ -523,10 +523,12 @@ def test_public_checkout_metadata_is_outside_file_tools(env):
     assert config.read_text() == "managed by git"
 
 
-@pytest.mark.parametrize("folder", ["Aura/skills", "aura/SKILLS", "Skills Inbox", "skills inbox", "Audit_Staging", "Audit_Temp"])
+@pytest.mark.parametrize("folder", ["Aura/skills", "aura/SKILLS", "Skills Inbox", "skills inbox", "Audit_Staging", "Audit_Temp",
+                                    "Workstation/Agents", "workstation/agent inbox", "Workstation/Retired Agents"])
 def test_no_tool_puts_anything_where_skills_live_wait_or_are_audited(env, folder):  # the user, 2026-12-16
     vault, tools, root, _, _ = env
-    for real in ("Aura/skills", "Skills Inbox", "Audit_Staging", "Audit_Temp"):
+    for real in ("Aura/skills", "Skills Inbox", "Audit_Staging", "Audit_Temp", "Workstation/Agents", "Workstation/Agent Inbox",
+                 "Workstation/Retired Agents"):
         (root / real).mkdir(parents=True)
     (root / "Skills Inbox" / "waiting").mkdir()
     (root / "notes").mkdir()
@@ -600,3 +602,10 @@ def test_tidying_passes_over_the_guarded_folders_and_records_what_it_moved(env, 
     assert vault.sweep_scratch(trash_dir=tmp_path / "trash") == ["_scratch/mine.txt"]
     assert audit.entries()[-1]["paths"] == ["_scratch/mine.txt"]
     assert vault.sweep_scratch(trash_dir=tmp_path / "trash") == []
+
+
+def test_no_tool_writes_the_agents_history_in_the_workstation(env):
+    vault, _, _, _, _ = env
+    with pytest.raises(VaultError, match="Workshop"):
+        vault.write("Workstation/Agent_Lifecycle.jsonl", "{}")
+    vault.write("Workstation/projects/plan.md", "x")  # the rest of the Workstation stays the user's workspace

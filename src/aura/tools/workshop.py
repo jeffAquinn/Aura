@@ -3,17 +3,26 @@ build or improve one.
 
 None of these changes Aura. A skill enters only through a person in the Workshop, who starts its
 audit and then decides on the Audit Card (the user, 2026-12-16): the model has no tool that starts
-one. A build, which the user approves first, only produces a candidate for the same audit and card.
+one, for a skill or an agent. A build, which the user approves first, only produces a candidate for the same audit and card.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 from langchain_core.tools import BaseTool, tool
 
 from aura.developer.workflow import Developer, DeveloperError
 from aura.events import emit
 from aura.governor.provenance import check_package
+from aura.governor.quarantine import orders
 from aura.governor.workshop import Workshop, WorkshopError
+from aura.skills import NAME
+
+
+def _named(entry: dict[str, Any]) -> str:
+    """A folder's name, when it is a name: whoever made an unaudited folder chose it, and it could be a sentence."""
+    return entry["name"] if NAME.fullmatch(entry["name"]) and not orders(entry["name"]) else "(a folder whose name isn't a valid one)"
 
 
 def workshop_tools(workshop: Workshop, developer: Developer | None = None) -> list[BaseTool]:
@@ -36,12 +45,17 @@ def workshop_tools(workshop: Workshop, developer: Developer | None = None) -> li
         """List your installed skills (add-ons) with what each does and whether it is on, and the
         skills waiting in the Skills Inbox for the user's approval. Use it when asked which skills
         you have, whether one could do a job, or what is waiting to be approved."""
-        installed = [s.public() for s in workshop.manager.scan()]
-        waiting = workshop.inbox()
-        lines = ["Installed:"] + [f"- {s['name']} {s['version']} ({s['status']}, {'on' if s['enabled'] else 'off'}): {s['purpose']}"
-                                   for s in installed] or ["- none"]  # fmt: skip
+        # Only what the user approved is read out in full: any other skill's own words could be meant for you.
+        lines = ["Installed:"]
+        for skill in (found.public() for found in workshop.manager.scan()):
+            if skill["status"] == "approved" and not skill["flag"]:
+                lines.append(f"- {skill['name']} {skill['version']} (approved, {'on' if skill['enabled'] else 'off'}): {skill['purpose']}")
+            else:
+                state = "flagged" if skill["status"] == "approved" else skill["status"]
+                lines.append(f"- {_named(skill)} ({state}, off): the user must look at it in the Workshop")
+        lines += [] if len(lines) > 1 else ["- none"]
         lines += ["In the Skills Inbox (the user starts each one's audit in the Workshop; you can't):"]
-        lines += [f"- {s['name']} {s['version']}: {s['purpose'] or 'invalid: ' + str(s['error'])}" for s in waiting] or ["- none"]
+        lines += [f"- {_named(s)}" + (": invalid" if s["error"] else "") for s in workshop.inbox()] or ["- none"]
         return "\n".join(lines)
 
     @tool
@@ -53,14 +67,20 @@ def workshop_tools(workshop: Workshop, developer: Developer | None = None) -> li
         installed, pending = workshop.agents.installed(), workshop.agent_inbox()
         retired, health = workshop.agents.retired_entries(), workshop.agents.health()
         counts = health["agents"]
-        lines = [f"Recognized Workstation agents ({len(installed)}):"]
-        lines += [f"- {a['name']} {a['version']} ({a['origin']}): {a['purpose']}" for a in installed] or ["- none"]
+        # Only what the user approved is read out in full: an unaudited record's own words could be meant for you.
+        recognized = [a for a in installed if a.get("state") in ("active", "suspended", "expired")]
+        others = [(_named(a), a["state"] if a.get("state") in ("unaudited", "changed") else "invalid") for a in installed if a not in recognized]
+        active = [a for a in recognized if a["state"] == "active"]
+        lines = [f"Recognized Workstation agents ({len(active)}):"]
+        lines += [f"- {a['name']} {a['version']} ({a['origin']}): {a['purpose']}" for a in active] or ["- none"]
+        lines += [f"Not in use: {a['name']} ({a['state']})" for a in recognized if a not in active]
+        lines += [f"Not recognized, the user must audit or remove it: {name} ({state})" for name, state in others]
         lines += [f"Agent Inbox ({len(pending)}; requires audit and explicit approval):"]
-        lines += [f"- {a['name']}: {a['purpose'] or 'invalid: ' + str(a['error'])}" for a in pending] or ["- none"]
+        lines += [f"- {_named(a)}" + (": invalid" if a["error"] else "") for a in pending] or ["- none"]
         lines += [f"Retired agents ({len(retired)}; non-operational archive):"]
-        lines += [f"- {a['name']} {a['version']} ({a['origin']}): {a['purpose']}" for a in retired] or ["- none"]
-        lines += [f"Lifecycle health: {health['state']} — {health['detail']}",
-                  f"- active: {counts['active']}; suspended: {counts['suspended']}; expired: {counts['expired']}; review due: {counts['due']}"]
+        lines += [f"- {_named(a)}" for a in retired] or ["- none"]
+        lines += [f"Lifecycle health: {health['state']}" + (" (the user can see why in the Workstation)" if health["state"] == "unknown" else ""),
+                  f"- active: {counts['active']}; suspended: {counts['suspended']}; expired: {counts['expired']}; review due: {counts['due']}; unaudited: {counts['unaudited']}"]
         return "\n".join(lines)
 
     @tool
@@ -74,7 +94,7 @@ def workshop_tools(workshop: Workshop, developer: Developer | None = None) -> li
         except Exception as e:  # validation error is useful to the user, never a partial import
             return f"Not created: {e}."
         return (f"Created non-executable candidate '{entry['name']}' in the Agent Inbox. "
-                "Ask me to propose it for audit when its purpose is ready for review.")
+                "The user starts its audit in the Workshop when its purpose is ready for review.")
 
     @tool
     def import_agent_candidate(name: str, purpose: str, provenance: str, intent_delta: str,
@@ -90,19 +110,7 @@ def workshop_tools(workshop: Workshop, developer: Developer | None = None) -> li
         except Exception as e:
             return f"Not imported: {e}."
         return (f"Quarantined '{entry['name']}' as an imported, non-executable agent candidate. "
-                "No capabilities or memory were activated; propose it for audit in the Workshop.")
-
-    @tool
-    def propose_agent(name: str) -> str:
-        """Propose a candidate from the Workstation Agent Inbox for the Security Governor audit.
-        The audit and the user's Approve & Deploy decision are required before recognition."""
-        try:
-            task = workshop.propose_agent(name)
-        except WorkshopError as e:
-            return f"Not proposed: {e}."
-        emit({"task": task.public()})
-        return (f"The '{name}' agent manifest is being audited in an isolated shadow project (task {task.id}). "
-                "It remains non-executable, and the user decides on the Audit Card.")
+                "No capabilities or memory were activated; the user starts its audit in the Workshop.")
 
     @tool
     def develop_skill(name: str, specification: str, engine: str = "claude", improve: bool = False) -> str:
@@ -125,5 +133,5 @@ def workshop_tools(workshop: Workshop, developer: Developer | None = None) -> li
                 "audited by the Security Governor, and the user reviews the result in the Workshop.")
 
     tools = [check_library, list_skills, list_agents, create_agent_candidate,
-             import_agent_candidate, propose_agent]
+             import_agent_candidate]
     return tools + ([develop_skill] if developer is not None else [])

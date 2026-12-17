@@ -56,7 +56,8 @@ SYSTEM_ROOTS = {"Aura", "Audit_Staging", "Audit_Temp", "Skills Inbox", "Neo_Logs
 # and so every check's copy of his workspace, never holds it.
 HOL_EXCLUDED_ROOTS = {"Audit_Staging", "Audit_Temp", "Skills Inbox", "Chats", "Conversations", "Neo_Logs",
                       SOURCE_MIRROR}
-HOL_EXCLUDED_PATHS = {"Aura/skills", "The_Interface_Many/Neo/Incoming"}
+HOL_EXCLUDED_PATHS = {"Aura/skills", "Workstation/Agents", "Workstation/Agent Inbox", "Workstation/Retired Agents",
+                      "Workstation/Agent_Lifecycle.jsonl", "The_Interface_Many/Neo/Incoming"}
 PROFILES = ("task", "hol")
 TASK_LIMITS = (10, 20_000)  # characters
 
@@ -181,7 +182,9 @@ def _walk(root: Path, profile: str = "task",
                 dirnames.remove(d)
             else:
                 folders.append(base / d)
-        files += [base / f for f in filenames if f not in SKIP and not (base / f).is_symlink() and (base / f).is_file()]
+        files += [base / f for f in filenames if f not in SKIP and not (base / f).is_symlink() and (base / f).is_file()
+                  and not (profile == "hol" and (base / f).relative_to(root).as_posix() in HOL_EXCLUDED_PATHS)
+                  and not (leave_out and folded_parts((base / f).relative_to(root).parts) in leave_out)]
     return sorted(files), sorted(folders)
 
 

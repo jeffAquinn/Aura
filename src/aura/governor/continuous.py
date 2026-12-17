@@ -18,16 +18,17 @@ import os
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from aura.agents import AgentRegistry
 from aura.audit import AuditLog
-from aura.governor import Finding
+from aura.governor import Finding, quarantine
 from aura.governor.provenance import check_package, normalize, resolve
+from aura.governor.scan import scan_skill
 from aura.skills import Skill, SkillManager
 
 log = logging.getLogger(__name__)
@@ -63,8 +64,10 @@ class ContinuousAudit:
         state_path: Path,
         client: Callable[[], httpx.Client] = lambda: httpx.Client(timeout=20),
         clock: Callable[[], float] = time.time,
+        agents: AgentRegistry | None = None,
     ):
         self.manager = manager
+        self.agents = agents
         self.audit = audit
         self.state_path = state_path
         self.client = client
@@ -113,6 +116,20 @@ class ContinuousAudit:
     def _run(self, kind: str) -> dict[str, Any]:
         installed = [s for s in self.manager.scan() if s.status == "approved"]
         now = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat(timespec="seconds")
+        # What can be read here is read first, so being offline never puts it off (T7e).
+        read: dict[str, list[Finding]] = {}
+        changed = False
+        if kind == DEEP:
+            for skill in installed:
+                try:
+                    read[skill.name] = quarantine.scan(skill.path) + scan_skill(skill.path)
+                except Exception as e:  # noqa: BLE001 - one that can't be read never stops the others' check
+                    self._unread("skill", skill.name, e)
+            changed = self._flag(self._unchanged(installed), read, kind, checked=set())
+            try:
+                self._read_agents()
+            except Exception as e:  # noqa: BLE001 - nor do the agents' records stop the packages' check
+                self._unread("agent", "", e)
         try:
             packages = {s.name: self._packages(s) for s in installed}
             verdicts = self._quick(packages) if kind == QUICK else self._deep(packages)
@@ -121,28 +138,63 @@ class ContinuousAudit:
             log.warning("continuous audit (%s) couldn't finish: %s", kind, error)
             self.audit.record("continuous_audit_failed", kind=kind, error=error)
             self._save(last_error=error)
+            if changed:
+                self.on_change()
             return self.state()
 
-        changed = False
-        for skill in installed:
-            red = [asdict(f) for f in verdicts[skill.name] if f.severity in ("red", "reject")]
-            if red:
-                if not skill.flag or skill.flag.get("findings") != red:
-                    self.manager.flag(skill.name, kind, red)
-                    self.audit.record("skill_flagged", skill=skill.name, kind=kind,
-                                      findings=[f["message"] for f in red])  # fmt: skip
-                    changed = True
-            elif skill.flag and (kind == DEEP or skill.flag.get("kind") == QUICK):
-                # A quick pass sees only OSV, so it can clear only what a quick pass raised.
-                self.manager.clear_flag(skill.name)
-                self.audit.record("skill_flag_cleared", skill=skill.name, kind=kind)
-                changed = True
+        installed = self._unchanged(installed)  # with the flags just set
+        checked = {name for name in verdicts if kind == QUICK or name in read}
+        changed = self._flag(installed, {s.name: read.get(s.name, []) + verdicts.get(s.name, []) for s in installed},
+                             kind, checked) or changed
         self._save(**{f"last_{kind}": now, "last_error": None})
         self.audit.record("continuous_audit", kind=kind, skills=len(installed),
                           packages=sum(len(p) for p in packages.values()))  # fmt: skip
         if changed:
             self.on_change()
         return self.state()
+
+    def _unchanged(self, before: list[Skill]) -> list[Skill]:
+        """The skills as they are now, without any whose content was replaced since: what was read or looked
+        up is not about a version approved meanwhile."""
+        digests = {s.name: s.digest for s in before}
+        return [s for s in self.manager.scan() if s.status == "approved" and digests.get(s.name) == s.digest]
+
+    def _unread(self, kind: str, name: str, error: Exception) -> None:
+        log.warning("continuous audit couldn't read %s %s: %s", kind, name, type(error).__name__)
+        self.audit.record("continuous_audit_failed", kind=kind, skill=name, error=type(error).__name__)
+
+    def _read_agents(self) -> None:
+        """Suspend a recognized agent whose record is flagged: the way back is a new audit."""
+        for entry in self.agents.installed() if self.agents else []:
+            if entry.get("state") != "active":
+                continue
+            red = [f.public() for f in quarantine.scan(self.agents.live / entry["name"]) if f.severity in ("red", "reject")]
+            if red:
+                self.agents.flag(entry["name"], red)
+                self.audit.record("agent_flagged", agent=entry["name"], findings=[f"{f['detail']}: {f['message']}" for f in red])
+
+    def _flag(self, installed: list[Skill], verdicts: dict[str, list[Finding]], kind: str, checked: set[str]) -> bool:
+        """Switch off what is flagged. Only a skill in `checked` (its files and its packages were both looked
+        at) can lose a finding or its flag: for any other, what is found now is added to what was."""
+        changed = False
+        for skill in installed:
+            red = [f.public() for f in verdicts.get(skill.name, []) if f.severity in ("red", "reject")]
+            kept = (skill.flag or {}).get("findings") or []
+            # A quick pass sees only OSV: it adds to what a deep one found, and never replaces it.
+            whole = skill.name in checked and not (kind == QUICK and skill.flag and skill.flag.get("kind") == DEEP)
+            if not whole:
+                red = kept + [f for f in red if f not in kept]
+            if red:
+                if not skill.flag or kept != red:
+                    self.manager.flag(skill.name, kind if whole or not skill.flag else DEEP, red)
+                    self.audit.record("skill_flagged", skill=skill.name, kind=kind,
+                                      findings=[f["message"] for f in red])  # fmt: skip
+                    changed = True
+            elif whole and skill.flag:
+                self.manager.clear_flag(skill.name)
+                self.audit.record("skill_flag_cleared", skill=skill.name, kind=kind)
+                changed = True
+        return changed
 
     def _packages(self, skill: Skill) -> list[tuple[str, str]]:
         recorded = (self.manager.approvals().get(skill.name) or {}).get("packages")

@@ -33,7 +33,10 @@ public struct WorkshopView: View {
                 } else if let task = store.selected {
                     AuditCardView(task: task,
                                   onDecide: { approve in Task { await store.decide(approve: approve) } },
-                                  onCancel: { Task { await store.cancelAudit(task.id) } })
+                                  onCancel: { Task { await store.cancelAudit(task.id) } },
+                                  onClean: { Task { await store.cleanCopy(task.id) } }, isCleaning: store.isCleaning)
+                } else if let cleaned = store.cleaned {
+                    CleanCopyCard(cleaned: cleaned, onClose: { store.closeCleaned() })
                 } else {
                     ContentUnavailableView(
                         "Nothing selected",
@@ -153,11 +156,11 @@ struct WorkshopSidebar: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.name)
                             Text(item.error ?? item.purpose).font(.caption).foregroundStyle(item.error == nil ? Color.secondary : Color.orange).lineLimit(2)
+                            if let note = item.note { Text(note).font(.caption).foregroundStyle(.orange) }
                         }
                         Spacer()
                         Button("Audit") { Task { await store.propose(item.name) } }
-                            .controlSize(.small)
-                            .disabled(item.error != nil)
+                            .controlSize(.small)  // an invalid one too: its card says what is wrong
                     }
                 }
             }
@@ -327,10 +330,7 @@ struct AlertBanner: View {
             Image(systemName: "exclamationmark.shield.fill").font(.title2).foregroundStyle(.red)
             VStack(alignment: .leading, spacing: 4) {
                 Text(alert.message).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                ForEach(alert.findings, id: \.self) { f in
-                    Text(f.detail.isEmpty ? f.message : "\(f.message): \(f.detail)")
-                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                }
+                ForEach(alert.findings, id: \.self) { FlagRow(finding: $0) }
                 Text("It's switched off until you decide.").font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 12)
@@ -398,9 +398,14 @@ struct AuditCardView: View {
     let task: TaskInfo
     let onDecide: (Bool) -> Void
     let onCancel: () -> Void
+    let onClean: () -> Void
+    let isCleaning: Bool
     @State private var file = 0
 
-    init(task: TaskInfo, onDecide: @escaping (Bool) -> Void, onCancel: @escaping () -> Void = {}) {
+    init(task: TaskInfo, onDecide: @escaping (Bool) -> Void, onCancel: @escaping () -> Void = {},
+         onClean: @escaping () -> Void = {}, isCleaning: Bool = false) {
+        self.onClean = onClean
+        self.isCleaning = isCleaning
         self.task = task
         self.onDecide = onDecide
         self.onCancel = onCancel
@@ -478,6 +483,11 @@ struct AuditCardView: View {
                 Text(WorkshopWording.waiting(kind: task.kind)).font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
+            if task.report?.blocked == true, task.kind != "field_note" {
+                Button(isCleaning ? "Cleaning…" : "Make a Clean Copy", action: onClean)
+                    .disabled(isCleaning)
+                    .help("Remove what can be removed safely, put the copy in the inbox for a new audit, and move the flagged one to the Trash.")
+            }
             Button(WorkshopWording.approve(kind: task.kind)) { onDecide(true) }
                 .disabled(task.report?.blocked != false)
             Button("Reject", role: .destructive) { onDecide(false) }
@@ -492,23 +502,36 @@ struct AuditFindings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Card {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(report.findings, id: \.self) { f in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Image(systemName: icon(f.severity)).foregroundStyle(color(f.severity)).frame(width: 16)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(f.message).font(.callout)
-                                if !f.detail.isEmpty {
-                                    Text(f.detail).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            if report.findings.contains(where: \.isFlag) {
+                Card {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(report.findings.filter(\.isFlag), id: \.self) { FlagRow(finding: $0) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } title: {
+                    Label(report.findings.contains(where: \.blocks) ? "Why this can't be used yet" : "Look at this before you approve",
+                          systemImage: "flag.fill").font(.headline)
+                }
+            }
+            if report.findings.contains(where: { !$0.isFlag }) {
+                Card {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(report.findings.filter { !$0.isFlag }, id: \.self) { f in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Image(systemName: icon(f.severity)).foregroundStyle(color(f.severity)).frame(width: 16)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(f.message).font(.callout)
+                                    if !f.detail.isEmpty {
+                                        Text(f.detail).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                    }
                                 }
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } title: {
+                    Label("Verified by rules", systemImage: "checkmark.seal").font(.headline)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } title: {
-                Label("Verified by rules", systemImage: "checkmark.seal").font(.headline)
             }
             Card {
                 VStack(alignment: .leading, spacing: 6) {
@@ -548,6 +571,81 @@ struct AuditFindings: View {
 
     private func color(_ severity: String) -> Color {
         severity == "pass" ? .green : severity == "yellow" ? .orange : ["red", "reject"].contains(severity) ? .red : .secondary
+    }
+}
+
+/// One flag: what was found and where, why it can't be used, and how to fix it.
+struct FlagRow: View {
+    let finding: Finding
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: finding.blocks ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(finding.blocks ? Color.red : Color.orange).frame(width: 16)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(finding.message.prefix(1).uppercased() + finding.message.dropFirst()).font(.callout.weight(.semibold))
+                if !finding.detail.isEmpty {
+                    Text(finding.detail).font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                if let why = finding.why, !why.isEmpty { Text("**Why:** \(why)").font(.callout) }
+                if let fix = finding.fix, !fix.isEmpty { Text("**To fix it:** \(fix)").font(.callout) }
+            }
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// What a clean copy changed, and what is left for a person or a Developer to repair.
+struct CleanCopyCard: View {
+    let cleaned: CleanCopyInfo
+    let onClose: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Label("Clean copy of \(cleaned.name)", systemImage: "sparkles").font(.title3.weight(.semibold))
+                Text(cleaned.remaining.isEmpty
+                     ? "It is in the inbox. It isn't approved: start its audit when you're ready. \(cleaned.original ?? "")"
+                     : "It is in the inbox, and still needs the repairs below before it can pass. \(cleaned.original ?? "")")
+                    .font(.callout).foregroundStyle(.secondary)
+                Card {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(cleaned.removed, id: \.self) { Text($0).font(.callout).textSelection(.enabled) }
+                        if cleaned.removed.isEmpty { Text("Nothing could be removed by rule.").font(.callout) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } title: {
+                    Label("Removed", systemImage: "trash").font(.headline)
+                }
+                if let installed = cleaned.installed, !installed.isEmpty {
+                    Card {
+                        Text(installed).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    } title: {
+                        Label("The installed copy", systemImage: "shippingbox").font(.headline)
+                    }
+                }
+                if !cleaned.remaining.isEmpty {
+                    Card {
+                        VStack(alignment: .leading, spacing: 14) {
+                            ForEach(cleaned.remaining, id: \.self) { FlagRow(finding: $0) }
+                            Button("Copy Repair Brief") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(cleaned.brief, forType: .string)
+                            }
+                            .help("For a skill: paste it into New Skill, and Claude Code or Codex writes it again without what was flagged. "
+                                  + "For an agent: it says what to change in its file.")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } title: {
+                        Label("Still to repair", systemImage: "wrench.and.screwdriver").font(.headline)
+                    }
+                }
+                Button("Done", action: onClose).keyboardShortcut(.defaultAction)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
