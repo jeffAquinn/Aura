@@ -336,6 +336,31 @@ def test_only_the_exact_content_the_user_approved_migrates(env):  # the user, 20
     assert sorted(p.name for p in (root / "Aura" / "skills").iterdir()) == ["approved"]  # no staging copy left either
 
 
+def test_nothing_migrates_through_a_linked_project_folder(env, tmp_path):  # Aura's review of the entry rule
+    from aura.skills import content_hash
+    vault, _, root, _, _ = env
+    source = root.parent / "Aura"
+    (source / "skills" / "approved").mkdir(parents=True)
+    (source / "skills" / "approved" / "skill.py").write_text("x")
+    (tmp_path / "elsewhere").mkdir()
+    (root / "Aura").symlink_to(tmp_path / "elsewhere")
+    assert vault.migrate_skill_registry(source, {"approved": content_hash(source / "skills" / "approved")}) == []
+    assert list((tmp_path / "elsewhere").iterdir()) == []
+
+
+def test_content_whose_digest_others_could_share_never_migrates(env):  # Aura's review of the entry rule
+    from aura.skills import content_hash
+    vault, _, root, _, _ = env
+    source = root.parent / "Aura"
+    for name, files in (("one", {"a": b"1\0b\x002"}), ("two", {"a": b"1", "b": b"2"})):
+        (source / "skills" / name).mkdir(parents=True)
+        for file, data in files.items():
+            (source / "skills" / name / file).write_bytes(data)
+    digest = content_hash(source / "skills" / "two")
+    assert content_hash(source / "skills" / "one") == digest  # different files, one digest
+    assert vault.migrate_skill_registry(source, {"one": digest, "two": digest}) == ["two"]
+
+
 # ── approval prompt text: honest about what will happen ────────────────────────────────────
 
 

@@ -63,7 +63,7 @@ def audited(entries: list[dict[str, Any]], name: str, reviewed: str, folder: Pat
            for e in audits[audits.index(entry) + 1:]):
         problems.append("a newer audit of this skill was blocked, and names no content")
     if entry.get("digest_exact") is not True:
-        problems.append("the audited files held NUL bytes, or weren't checked for them")
+        problems.append("the audited files held NUL bytes or a __pycache__, or weren't checked for them")
     if entry.get("blocked") is not False:
         problems.append("the audit was blocked")
 
@@ -78,6 +78,8 @@ def audited(entries: list[dict[str, Any]], name: str, reviewed: str, folder: Pat
         kept = evidence.read(folder, entry)
         if kept.get("digest") != reviewed or kept.get("task") != entry.get("task"):
             problems.append("the evidence file is of another audit")
+        elif wrong := evidence.contradicts(entry, kept):
+            problems.append(f"the audit's evidence contradicts its log entry: {', '.join(wrong)}")
     except (OSError, ValueError, EOFError) as error:
         problems.append(f"the audit's evidence can't be read: {error}")
     return problems, str(entry.get("task") or "")

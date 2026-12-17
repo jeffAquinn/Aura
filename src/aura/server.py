@@ -3582,7 +3582,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     @app.post("/v1/tasks", status_code=202)
     def propose(body: ProposeIn) -> Response:
         try:
-            task = workshop.propose(body.skill)
+            task = workshop.start_audit(body.skill)
         except WorkshopError as e:
             return _error(409, str(e))
         return JSONResponse(task.public(), status_code=202)

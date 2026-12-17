@@ -136,7 +136,7 @@ class Task:
     base: str = ""
     digest: str = ""
     digest_missing: str = ""  # why the digest is empty: "link", "size" or "empty" (evidence.digest)
-    digest_exact: bool = False  # no staged file holds NUL, which content_hash can't tell from its own separators
+    digest_exact: bool = False  # the digest can only be this content's: no NUL in a file, no __pycache__ beside it
     pins: list[tuple[str, str]] = field(default_factory=list)  # every package in the image
     source: Path | None = None  # where the skill comes from (default: the Skills Inbox)
     sandbox_skill: Path | None = None  # short-lived visible Docker mount used only for skill tests
@@ -179,7 +179,6 @@ class Workshop:
         self._run_fd: int | None = None
         self._mine: dict[str, dict[str, str]] = {}
         self._changed_audited: dict[str, str] = {}
-        self._link_refused: dict[str, str] = {}
         self._changed_waiting: dict[str, str] = {}
         self.trash_dir = Path.home() / ".Trash"  # where a flagged original goes (clean_copy)
         self._cleaning = threading.Lock()
@@ -246,22 +245,34 @@ class Workshop:
 
     def inbox(self) -> list[dict[str, Any]]:
         inbox = self.settings.skills_inbox
-        if not inbox.is_dir():
-            return []
-        items = []
-        for folder in sorted(p for p in inbox.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        items, edits = [], self._changed_waiting  # one reading of it: a refresh replaces it whole
+        for folder in sorted(p for p in inbox.iterdir() if p.is_dir() and not p.name.startswith(".")) if inbox.is_dir() else []:
             try:
                 m = load_manifest(folder)
                 items.append({"name": folder.name, "version": m["version"], "purpose": m["purpose"], "error": None})
             except (SkillError, OSError, SyntaxError) as e:
                 items.append({"name": folder.name, "version": "", "purpose": "", "error": str(e)})
-            if folder.name in self._changed_waiting:
-                steps = ["reject its card"] if self._open_task(folder.name) else []
-                if quarantine.fingerprint(folder) != self._own_copies().get(folder.name):  # her own copy makes way by itself
-                    steps.append("take it out of the Skills Inbox folder")
-                items[-1]["note"] = ("You also edited the installed copy. To have that edit audited instead of this one, "
-                                     f"{' and '.join(steps) or 'wait for the next refresh'}. Approving this one moves your edit to the Trash.")
+            if folder.name in edits:
+                items[-1]["note"] = self._edit_note(folder.name)
+        listed = {item["name"] for item in items}
+        for skill in self.manager.scan() if set(edits) - listed else []:
+            if skill.name in edits and skill.name not in listed and skill.status == "changed" and skill.manifest:  # undone since?
+                items.append({"name": skill.name, "version": skill.manifest["version"], "purpose": skill.manifest["purpose"],
+                              "error": None, "note": self._edit_note(skill.name)})
         return items
+
+    def _edit_note(self, name: str) -> str:
+        """What an edit of the installed copy that waits for its audit needs from the user."""
+        steps = ["reject its card"] if self._open_task(name) else []
+        candidate = self.settings.skills_inbox / name
+        theirs = candidate.is_symlink() or candidate.is_dir() and (
+            not self._in_inbox(name) or quarantine.fingerprint(candidate) != self._own_copies().get(name))
+        if theirs:  # Aura's own copy of an earlier edit makes way by itself
+            steps.append("take it out of the Skills Inbox folder")
+        if not steps:
+            return "You edited the installed copy, so it isn't in use. Press Audit to have your edit checked."
+        return (f"You also edited the installed copy. To have that edit audited instead of this one, {', '.join(steps)} and press "
+                "Audit. Approving this one moves your edit to the Trash.")
 
     def agent_inbox(self) -> list[dict[str, Any]]:
         """Manifest-only candidates awaiting the same Governor process as skills."""
@@ -534,63 +545,87 @@ class Workshop:
         return next((t for t in self.tasks.values() if t.skill == name and t.kind in kinds and t.stage in OPEN), None)
 
     def reconcile_changed_skills(self) -> None:
-        """Move externally edited live skills into the governed audit queue.
-
-        The live folder is copied, never modified.  The copy is versioned as an improvement and
-        audited like any other candidate.  A digest is remembered for this server lifetime so a
-        rejected or failed card does not recreate itself on every Workshop refresh; a later edit
-        produces a new digest and a new audit card. While a candidate that isn't Aura's own copy of an
-        edit waits in the inbox, the edit waits too, and the inbox says so.
-        """
+        """Notice the installed skills edited outside Aura, for the inbox to show. Each is already out of use,
+        because it isn't what was approved. Nothing is copied and no audit starts here: opening the Workshop
+        isn't a decision, pressing Audit is (the user, 2026-12-16; Aura's review)."""
         with self._changed_reconcile:
-            waited, self._changed_waiting = self._changed_waiting, {}
-            with LIVE_SKILLS:  # never while a savepoint copies that folder
-                without_finders_files(self.settings.skills_dir)
-            without_finders_files(self.settings.agents_dir)
-            for skill in self.manager.scan():
-                if skill.status != "changed" or self._changed_audited.get(skill.name) == skill.digest:
-                    continue
-                if task := self._open_task(skill.name):
-                    staged = task.worktree / "skills" / skill.name if task.worktree else None
-                    if skill.name in waited or (task.stage == "awaiting" and staged is not None and staged.is_dir()
-                                                and not quarantine.same(staged, skill.path, but_version="skill.toml")):
-                        self._changed_waiting[skill.name] = skill.digest
-                    continue
-                candidate = self.settings.skills_inbox / skill.name
+            self._notice_edits()
+
+    def _notice_edits(self) -> None:
+        """With `_changed_reconcile` held."""
+        noticed, waiting = self._changed_waiting, {}
+        with LIVE_SKILLS:  # never while a savepoint copies that folder
+            without_finders_files(self.settings.skills_dir)
+        without_finders_files(self.settings.agents_dir)
+        for skill in self.manager.scan():
+            if skill.status != "changed":
+                continue
+            if task := self._open_task(skill.name):
+                staged = task.worktree / "skills" / skill.name if task.worktree else None
+                if skill.name not in noticed and (task.stage != "awaiting" or staged is None or not staged.is_dir()
+                                                  or quarantine.same(staged, skill.path, but_version="skill.toml")):
+                    continue  # its card is about this edit, or is still being made
+            elif self._in_inbox(skill.name) and quarantine.same(self.settings.skills_inbox / skill.name, skill.path,
+                                                               but_version="skill.toml"):
+                continue  # the copy of this edit is there, as after a rejected card
+            waiting[skill.name] = skill.digest
+            if noticed.get(skill.name) != skill.digest:
+                self.audit.record("skill_changed_waiting", skill=skill.name, digest=skill.digest[:12])
+        self._changed_waiting = waiting  # at once: the inbox is read without the lock
+
+    def _in_inbox(self, name: str) -> bool:
+        """Whether a real folder of that name waits in the inbox: one reached through a link is never read."""
+        candidate = self.settings.skills_inbox / name
+        try:
+            self._unlinked(candidate)
+        except WorkshopError:
+            return False
+        return candidate.is_dir()
+
+    def start_audit(self, name: str, wait: bool = False) -> Task:
+        """The user pressed Audit on a row of the Skills Inbox. An edit of the installed copy is copied into the
+        inbox now, with a higher version, unless another candidate waits there: then that one is audited."""
+        with self._changed_reconcile:
+            self._plain_candidate(self.settings.skills_inbox, name, "skill")
+            try:
+                self._notice_edits()
+            except OSError as error:
+                raise WorkshopError(f"the installed skills couldn't be looked at, so no audit was started: {error.strerror or error}") from error
+            candidate = self.settings.skills_inbox / name
+            if (name in self._changed_waiting and self._open_task(name) is None
+                    and (not candidate.is_dir() or self._put_away_own_copy(name, candidate))):
+                live = self.settings.skills_dir / name
                 try:
-                    self._unlinked(candidate)
-                except WorkshopError as e:  # recorded once for this content, and tried again at each refresh
-                    if self._link_refused.get(skill.name) != skill.digest:
-                        self._link_refused[skill.name] = skill.digest
-                        self.audit.record("skill_changed_candidate_failed", skill=skill.name, error=str(e)[:300])
-                    continue
-                if (candidate.is_dir() and not quarantine.same(candidate, skill.path, but_version="skill.toml")
-                        and not self._put_away_own_copy(skill.name, candidate)):
-                    # Another candidate waits, such as a clean copy: auditing it here would pass over this edit.
-                    self._changed_waiting[skill.name] = skill.digest
-                    if waited.get(skill.name) != skill.digest:
-                        self.audit.record("skill_changed_waiting", skill=skill.name, digest=skill.digest[:12])
-                    continue
-                try:
-                    if not candidate.is_dir():
-                        candidate = self._stage_developer_source(skill.name, skill.path, {"improve": True})
-                        self._remember_own_copy(skill.name, candidate)
-                    task = self.propose(skill.name, source=candidate, kind="skill_edit")
-                    self._changed_audited[skill.name] = skill.digest
-                    self.audit.record("skill_changed_candidate_staged", skill=skill.name,
-                                      digest=skill.digest[:12], task=task.id)
-                except (OSError, SkillError, WorkshopError) as e:
-                    self.audit.record("skill_changed_candidate_failed", skill=skill.name, error=str(e)[:300])
+                    self._unlinked(live)
+                    candidate = self._stage_developer_source(name, live, {"improve": True})
+                    self._remember_own_copy(name, candidate)
+                    task = self.propose(name, wait=wait, source=candidate, kind="skill_edit")
+                except (OSError, SkillError, WorkshopError) as error:
+                    with suppress(OSError):  # a full drive fails this too, and the reason matters more
+                        self.audit.record("skill_changed_candidate_failed", skill=name, error=str(error)[:300])
+                    raise WorkshopError(f"your edit of '{name}' couldn't be audited: {error}") from error
+                self._changed_audited[name] = self._changed_waiting[name]
+                self._changed_waiting = {k: v for k, v in self._changed_waiting.items() if k != name}
+                with suppress(OSError):  # the audit has started, and has its own entries
+                    self.audit.record("skill_changed_candidate_staged", skill=name,
+                                      digest=self._changed_audited[name][:12], task=task.id)
+                return task
+            return self.propose(name, wait=wait)
 
     def _put_away_own_copy(self, name: str, candidate: Path) -> bool:
         """Move the copy Aura staged of an earlier edit out of a later edit's way, into the Trash. Nothing
-        else in the inbox is ever moved: a candidate the user put there, or a clean copy, is theirs."""
+        else in the inbox is ever moved: a candidate the user put there, or a clean copy, is theirs, and the
+        answer is False. WorkshopError when Aura's own can't be moved: auditing it would pass over the edit."""
         try:
             if quarantine.fingerprint(candidate) != self._own_copies().get(name):
                 return False
-            shutil.move(str(candidate), str(self._trash_place(name, "replaced")))
         except OSError:
-            return False  # it stays, and the edit waits
+            return False
+        try:
+            shutil.move(str(candidate), str(self._trash_place(name, "replaced")))
+        except OSError as error:
+            raise WorkshopError(f"the copy of your earlier edit of '{name}' couldn't be moved from the Skills Inbox to the Trash, so "
+                                f"no audit was started: {error.strerror or type(error).__name__}") from error
         return True
 
     def _own_copies(self) -> dict[str, str]:
@@ -1218,8 +1253,8 @@ class Workshop:
                 elif standing and self._changed_audited.get(task.skill) == standing.digest:
                     more = "You changed it after it was approved, and that change was already audited. Approving the clean copy moves it to the Trash."
                 else:
-                    more = ("You changed it after it was approved. Its own audit starts once the clean copy is out of the Skills Inbox folder, "
-                            "and approving the clean copy moves it to the Trash.")
+                    more = ("You changed it after it was approved. To have that change audited, take the clean copy out of the Skills Inbox "
+                            "folder and press Audit. Approving the clean copy moves it to the Trash.")
                 return "Left as it is, because it isn't what was flagged. It isn't in use. " + more
             if status == "approved":
                 red = [f.public() for f in task.report.findings if f.severity in ("red", "reject") and f.check in ("quarantine", "static-scan")]

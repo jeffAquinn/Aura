@@ -1166,7 +1166,7 @@ def test_workshop_api_from_inbox_to_deployed_tool(env):
     assert status["skills"] == {"enabled": 0, "installed": 1} and status["tasks_running"] == 0
 
 
-def test_changed_installed_skill_is_hidden_and_auto_audited(env):
+def test_an_edited_installed_skill_is_out_of_use_and_audited_when_the_user_asks(env):
     import time
 
     settings, workshop, _manager, _sandbox = env
@@ -1186,9 +1186,14 @@ def test_changed_installed_skill_is_hidden_and_auto_audited(env):
     live.write_text(live.read_text() + "\n# edited outside the governed workflow\n", encoding="utf-8")
     overview = client.get("/v1/skills", headers=auth).json()
     assert overview["installed"] == []
-    assert overview["inbox"] == [{"name": "pdf_text", "version": "1.1.0",
-                                  "purpose": "Extract the text of a PDF file in the vault, page by page.",
-                                  "error": None}]
+    # Opening the Workshop shows the edit and starts nothing (the user, 2026-12-16).
+    (item,) = overview["inbox"]
+    assert (item["name"], item["version"], item["error"]) == ("pdf_text", "1.0.0", None) and "Press Audit" in item["note"]
+    assert not (settings.skills_inbox / "pdf_text").exists()
+    assert not [t for t in client.get("/v1/tasks", headers=auth).json() if t["kind"] == "skill_edit"]
+    assert client.post("/v1/tasks", json={"skill": "pdf_text"}, headers=auth).json()["kind"] == "skill_edit"
+    (item,) = client.get("/v1/skills", headers=auth).json()["inbox"]
+    assert item["version"] == "1.1.0" and "note" not in item
 
     edit_tasks = client.get("/v1/tasks", headers=auth).json()
     edit = next(task for task in edit_tasks if task["kind"] == "skill_edit")
@@ -1762,7 +1767,8 @@ def test_a_lost_skill_the_user_sends_away_is_not_offered_again(env):  # code rev
         assert workshop.offer_repo_skills() == []
 
 
-def test_a_linked_candidate_is_refused_once_not_at_every_refresh(env, tmp_path):  # code review
+def test_a_linked_candidate_never_stands_in_for_an_edit(env, tmp_path):  # code review
+    from aura.governor.workshop import WorkshopError
     settings, workshop, _, _ = env
     workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
     live = settings.skills_dir / "pdf_text" / "skill.py"
@@ -1771,7 +1777,12 @@ def test_a_linked_candidate_is_refused_once_not_at_every_refresh(env, tmp_path):
     (settings.skills_inbox / "pdf_text").symlink_to(tmp_path / "outside")
     for _ in range(3):
         workshop.reconcile_changed_skills()
-    assert [e["event"] for e in workshop.audit.entries()].count("skill_changed_candidate_failed") == 1
+    assert [e["event"] for e in workshop.audit.entries()].count("skill_changed_waiting") == 1  # logged once, not at every refresh
+    (item,) = workshop.inbox()
+    assert "take it out" in item["note"]
+    with pytest.raises(WorkshopError, match="link"):
+        workshop.start_audit("pdf_text")
+    assert (tmp_path / "outside" / "skill.py").is_file()
 
 
 def test_a_link_inside_a_developers_improvement_is_never_followed(env, tmp_path):  # code review
@@ -1844,7 +1855,7 @@ def test_an_edited_skill_is_audited_once_its_linked_candidate_is_gone(env, tmp_p
     link.symlink_to(tmp_path)
     workshop.reconcile_changed_skills()
     link.unlink()
-    workshop.reconcile_changed_skills()
+    assert workshop.start_audit("pdf_text", wait=True).kind == "skill_edit"
     assert "skill_changed_candidate_staged" in [e["event"] for e in workshop.audit.entries()]
 
 

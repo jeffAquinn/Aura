@@ -11,7 +11,6 @@ import os
 import re
 import shutil
 import tempfile
-import time
 from pathlib import Path
 
 import pytest
@@ -862,7 +861,7 @@ def test_a_users_repair_is_never_passed_over_for_the_clean_copy(env, tmp_path): 
     workshop, live, task = deployed_then_edited(env, tmp_path)
     (live / "README.md").write_text("Hello, repaired by me")
     result = workshop.clean_copy(task.id)
-    assert "Its own audit starts" in result["installed"]
+    assert "press Audit" in result["installed"]
     before = len(workshop.tasks)
     workshop.reconcile_changed_skills()
     workshop.reconcile_changed_skills()
@@ -871,7 +870,8 @@ def test_a_users_repair_is_never_passed_over_for_the_clean_copy(env, tmp_path): 
     assert "You also edited" in workshop.inbox()[0]["note"]  # and the user is told where the copy waits
     shutil.rmtree(env[0].skills_inbox / "pdf_text")
     workshop.reconcile_changed_skills()
-    assert len(workshop.tasks) == before + 1  # then the repair gets its own audit
+    assert len(workshop.tasks) == before and "Press Audit" in workshop.inbox()[0]["note"]  # nothing starts by itself
+    assert workshop.start_audit("pdf_text", wait=True).kind == "skill_edit"  # then the repair gets its own audit
 
 
 def test_a_new_version_isnt_flagged_for_what_the_old_one_held(env, monkeypatch):  # noqa: F811
@@ -959,13 +959,8 @@ def test_each_later_edit_gets_its_own_audit_after_a_rejection(env):  # noqa: F81
     readme = settings.skills_dir / "pdf_text" / "README.md"
     for text in ("Edit one", "Edit two, the repair"):
         readme.write_text(text)
-        before = set(workshop.tasks)
         workshop.reconcile_changed_skills()
-        (new,) = set(workshop.tasks) - before
-        for _ in range(500):
-            if workshop.tasks[new].stage == "awaiting":
-                break
-            time.sleep(0.01)
+        new = workshop.start_audit("pdf_text", wait=True).id
         assert (settings.skills_inbox / "pdf_text" / "README.md").read_text() == text
         workshop.decide(new, approve=False)
     assert readme.read_text() == "Edit two, the repair"
@@ -1106,8 +1101,7 @@ def test_a_later_edit_replaces_only_auras_own_copy_of_the_earlier_one(env, resta
     workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
     waiting, readme = settings.skills_inbox / "pdf_text", settings.skills_dir / "pdf_text" / "README.md"
     readme.write_text("Edit one.")
-    workshop.reconcile_changed_skills()
-    settle(workshop)
+    workshop.start_audit("pdf_text", wait=True)
     workshop.decide(workshop._open_task("pdf_text").id, approve=False)
     (waiting / ".DS_Store").write_bytes(b"\0")
     readme.write_text("Edit two.")
@@ -1115,16 +1109,10 @@ def test_a_later_edit_replaces_only_auras_own_copy_of_the_earlier_one(env, resta
         workshop = Workshop(settings, manager, sandbox, workshop.audit, run_suite=False)
         workshop.trash_dir = settings.vault_dir.parent / "bin"
     workshop.reconcile_changed_skills()
-    settle(workshop)
+    assert (waiting / "README.md").read_text() == "Edit one." and "Press Audit" in workshop.inbox()[0]["note"]
+    workshop.start_audit("pdf_text", wait=True)
     assert (waiting / "README.md").read_text() == "Edit two."
     assert [(kept / "README.md").read_text() for kept in workshop.trash_dir.iterdir()] == ["Edit one."]
-
-
-def settle(workshop):
-    for _ in range(500):
-        if not any(t.stage in ("staging", "auditing") for t in workshop.tasks.values()):
-            return
-        time.sleep(0.01)
 
 
 @pytest.mark.parametrize("end", ["rejected", "failed", "cancelled"])
@@ -1149,9 +1137,9 @@ def test_an_agent_of_the_same_name_never_holds_up_a_skills_edit(env):  # noqa: F
     workshop.agents.create("pdf_text", "Summarize public sources.", origin="created", provenance="Here.")
     workshop.propose_agent("pdf_text", wait=True)
     (settings.skills_dir / "pdf_text" / "README.md").write_text("My edit.")
-    for _ in range(3):
-        workshop.reconcile_changed_skills()
-        settle(workshop)
+    workshop.reconcile_changed_skills()
+    assert "reject" not in workshop.inbox()[0]["note"]
+    workshop.start_audit("pdf_text", wait=True)
     events = [entry["event"] for entry in workshop.audit.entries()]
     assert events.count("skill_changed_candidate_staged") == 1 and "skill_changed_candidate_failed" not in events
 
@@ -1271,17 +1259,16 @@ def digest_without(folder):
     return content_hash(copy)
 
 
-def test_a_rejected_edit_beside_finders_file_makes_one_card(env):  # noqa: F811
+def test_a_rejected_edit_beside_finders_file_isnt_announced_again(env):  # noqa: F811
     settings, workshop, _, _ = env
     workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
     live = settings.skills_dir / "pdf_text"
     (live / "README.md").write_text("My edit.")
+    workshop.decide(workshop.start_audit("pdf_text", wait=True).id, approve=False)
     for _ in range(3):
         (live / ".DS_Store").write_bytes(b"\0Bud1")
         workshop.reconcile_changed_skills()
-        settle(workshop)
-        if task := workshop._open_task("pdf_text"):
-            workshop.decide(task.id, approve=False)
+        assert [set(item) for item in workshop.inbox()] == [{"name", "version", "purpose", "error"}]  # the copy, with no note
     assert [t.kind for t in workshop.tasks.values()].count("skill_edit") == 1
 
 
@@ -1333,8 +1320,7 @@ def test_the_note_says_how_the_edit_gets_its_audit_while_a_card_is_open(env):  #
     assert "reject its card" in note and "take it out" in note
     workshop.decide(task.id, approve=False)
     shutil.rmtree(waiting)
-    workshop.reconcile_changed_skills()
-    settle(workshop)
+    workshop.start_audit("pdf_text", wait=True)
     assert (waiting / "README.md").read_text() == "My edit."
     (settings.skills_dir / "pdf_text" / "README.md").write_text("My second edit.")
     workshop.reconcile_changed_skills()
@@ -1411,3 +1397,106 @@ def test_the_live_skills_are_tidied_only_under_their_lock(env):  # noqa: F811
         assert finders.exists()
     refresh.join()
     assert not finders.exists()
+
+
+def test_audit_takes_the_waiting_candidate_before_an_edit(env):  # noqa: F811
+    """What waits in the inbox is audited as it is: an edit is copied there only when the place is free."""
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    waiting = settings.skills_inbox / "pdf_text"
+    shutil.copytree(EXAMPLE, waiting, ignore=shutil.ignore_patterns("__pycache__"))
+    (settings.skills_dir / "pdf_text" / "README.md").write_text("My edit.")
+    assert workshop.start_audit("pdf_text", wait=True).kind == "skill"
+    assert not (waiting / "README.md").exists() or (waiting / "README.md").read_text() != "My edit."
+
+
+def test_an_edit_that_cant_be_copied_says_so_and_leaves_it(env):  # noqa: F811
+    from aura.governor.workshop import WorkshopError
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    toml = settings.skills_dir / "pdf_text" / "skill.toml"
+    toml.write_text(toml.read_text().replace("version = ", "version  =  ").replace('"1.0.0"', '"""1.0.0"""'))
+    edited = toml.read_text()
+    with pytest.raises(WorkshopError, match="your edit of 'pdf_text' couldn't be audited"):
+        workshop.start_audit("pdf_text", wait=True)
+    assert toml.read_text() == edited and not (settings.skills_inbox / "pdf_text").exists()
+
+
+def test_an_older_edit_is_never_audited_in_the_place_of_a_newer_one(env, monkeypatch):  # noqa: F811
+    """Aura's own copy of the first edit can't be moved away: saying so beats a card about the wrong edit."""
+    from aura.governor import workshop as ws
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    readme = settings.skills_dir / "pdf_text" / "README.md"
+    readme.write_text("Edit one.")
+    workshop.decide(workshop.start_audit("pdf_text", wait=True).id, approve=False)
+    readme.write_text("Edit two.")
+    before = len(workshop.tasks)
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(ws.shutil, "move", full)
+    with pytest.raises(ws.WorkshopError, match="Trash"):
+        workshop.start_audit("pdf_text", wait=True)
+    assert len(workshop.tasks) == before and (settings.skills_inbox / "pdf_text" / "README.md").read_text() == "Edit one."
+
+
+def test_an_edit_is_listed_when_the_inbox_folder_is_gone(env):  # noqa: F811
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    (settings.skills_dir / "pdf_text" / "README.md").write_text("My edit.")
+    shutil.rmtree(settings.skills_inbox)
+    workshop.reconcile_changed_skills()
+    assert "Press Audit" in workshop.inbox()[0]["note"]
+    assert workshop.start_audit("pdf_text", wait=True).kind == "skill_edit"
+
+
+def test_an_edit_stays_listed_while_another_refresh_runs(env, monkeypatch):  # noqa: F811
+    settings, workshop, manager, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    (settings.skills_dir / "pdf_text" / "README.md").write_text("My edit.")
+    workshop.reconcile_changed_skills()
+    real, seen = manager.scan, []
+
+    def scan():  # the refresh is part way: what another request would list now
+        monkeypatch.setattr(manager, "scan", real)
+        seen.extend(workshop.inbox())
+        return real()
+    monkeypatch.setattr(manager, "scan", scan)
+    workshop.reconcile_changed_skills()
+    assert [item["name"] for item in seen] == ["pdf_text"]
+
+
+def test_an_edit_that_was_undone_isnt_listed_before_the_next_refresh(env):  # noqa: F811
+    settings, workshop, manager, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    edit = settings.skills_dir / "pdf_text" / "extra.txt"
+    edit.write_text("My edit.")
+    workshop.reconcile_changed_skills()
+    assert [item["name"] for item in workshop.inbox()] == ["pdf_text"]
+    edit.unlink()
+    assert manager.scan()[0].loaded and workshop.inbox() == []
+
+
+def test_an_audit_that_cant_be_recorded_still_gives_its_reason(env, monkeypatch):  # noqa: F811
+    """A full drive fails the copy and the log entry about it alike."""
+    from aura.governor import workshop as ws
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    (settings.skills_dir / "pdf_text" / "README.md").write_text("My edit.")
+    real = workshop.audit.record
+
+    def full(event, **fields):
+        if event in failing:
+            raise OSError(28, "No space left on device")
+        return real(event, **fields)
+    monkeypatch.setattr(workshop.audit, "record", full)
+    failing = {"skill_changed_waiting"}
+    with pytest.raises(ws.WorkshopError, match="No space left"):
+        workshop.start_audit("pdf_text", wait=True)
+    failing = {"skill_candidate_staged", "skill_changed_candidate_failed"}
+    with pytest.raises(ws.WorkshopError, match="No space left"):
+        workshop.start_audit("pdf_text", wait=True)
+    shutil.rmtree(settings.skills_inbox / "pdf_text", ignore_errors=True)
+    failing = {"skill_changed_candidate_staged"}
+    assert workshop.start_audit("pdf_text", wait=True).stage == "awaiting"  # it ran, so it isn't called an error

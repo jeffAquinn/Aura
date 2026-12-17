@@ -583,17 +583,22 @@ class Vault:
         Before the registry moved into the Vault, approved skills lived in the source checkout.
         This one-way migration preserves them without altering that checkout. `approved` is
         each approved skill's content digest: only the exact content the user approved migrates (the
-        user, 2026-12-16); anything else goes through the Skills Inbox and an audit. An existing Vault skill always wins: it may be user work and must be
-        re-audited if its digest differs from the old approval rather than silently overwritten.
+        user, 2026-12-16); anything else goes through the Skills Inbox and an audit. An existing
+        Vault skill always wins: it may be user work and must be re-audited if its digest differs from the old
+        approval rather than silently overwritten.
         """
-        from aura.skills import (
-            content_hash,  # here: skills.py imports the tools package
-        )
+        from aura.governor import evidence  # here: skills.py imports the tools package
+        from aura.skills import SkillError, real_folder
 
         source = source.expanduser().resolve()
         legacy = source / "skills"
         target = self.root / source.name / "skills"
-        if not legacy.is_dir() or target.is_symlink():
+        if not legacy.is_dir():
+            return []
+        try:
+            real_folder(self.root, target)  # no level of it: a linked project folder would put skills outside the Vault
+        except SkillError as error:
+            self.audit.record("skill_registry_refused", reason=str(error))
             return []
         target.mkdir(parents=True, exist_ok=True)
         migrated: list[str] = []
@@ -606,7 +611,8 @@ class Vault:
             try:
                 copy = staging / folder.name
                 shutil.copytree(folder, copy, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
-                if not any(p.is_symlink() for p in copy.rglob("*")) and content_hash(copy) == approved[folder.name]:
+                # Exact: a digest that several sets of files could share proves nothing (Aura's review).
+                if evidence.digest(copy)[:2] == (approved[folder.name], True):
                     copy.rename(target / folder.name)
                     migrated.append(folder.name)
                 else:

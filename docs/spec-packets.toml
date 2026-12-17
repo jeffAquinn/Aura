@@ -396,21 +396,9 @@ lines = 15
 about = "What the skill_audited entry gains. A failed write is named, and the audit stands."
 
 [[skill-provenance.cite]]
-path = "src/aura/governor/workshop.py"
-start = "        # Before any gate can stop it"
-lines = 2
-about = "The early digest, so a rejected audit names its content."
-
-[[skill-provenance.cite]]
-path = "src/aura/governor/workshop.py"
-start = "        # Again, now that the scan and the dependency checks are done"
-lines = 2
-about = "The digest that is approved, taken where it was before this change."
-
-[[skill-provenance.cite]]
 path = "scripts/skill-provenance.py"
 start = "def digest_of(folder: Path)"
-lines = 127
+lines = 129
 about = "The read-only check."
 
 [skill-entry]
@@ -445,7 +433,7 @@ about = "The guard every tool write, folder and delete passes."
 [[skill-entry.cite]]
 path = "src/aura/tools/vault.py"
 start = "    def migrate_skill_registry(self"
-lines = 42
+lines = 48
 about = "The start-up copy: only the exact approved content."
 
 [[skill-entry.cite]]
@@ -465,6 +453,277 @@ path = "src/aura/tools/workshop.py"
 start = "    tools = [check_library"
 lines = 3
 about = "Aura's Workshop tools: none starts a skill's audit."
+
+[skill-provenance-workshop]
+title = "The audit and the deploy, whole"
+spec = "skill-provenance-review.md"
+note = "For Aura's HOLD of 2026-12-16 on T1c: her snapshot had an older workshop.py. The two later safeguards are here: `_audit` stops when the staged files changed while it ran, and `_deploy` installs only the copy it checked."
+
+[[skill-provenance-workshop.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def _run(self, task: Task)"
+lines = 33
+about = "One audit, from staging to its log entry."
+
+[[skill-provenance-workshop.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def _audit(self, task: Task)"
+lines = 138
+about = "The gates in order. The digest is taken before the first and again before the tests; a difference is red."
+
+[[skill-provenance-workshop.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def decide(self, task_id: str"
+lines = 25
+about = "The user's decision: a blocked audit can't be deployed."
+
+[[skill-provenance-workshop.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def _deploy(self, task: Task)"
+lines = 79
+about = "The deploy: copied beside the live folder first, checked against the audited digest, and that copy is what goes live."
+
+[skill-provenance-tests]
+title = "The tests of the evidence and the provenance check"
+spec = "skill-provenance-review.md"
+note = "The tests that answer Aura's findings of 2026-12-16, and those of the two later safeguards. The rest are in the same file."
+
+[[skill-provenance-tests.cite]]
+path = "tests/test_skill_provenance.py"
+start = "def rewrite(settings, event"
+lines = 10
+about = "The helper: a log entry changed, with the chain made whole again."
+
+[[skill-provenance-tests.cite]]
+path = "tests/test_skill_provenance.py"
+start = "def test_each_thing_wrong_with_the_audit_fails_it"
+lines = 5
+about = "Each condition of the audit failing alone (its cases are above it in the file)."
+
+[[skill-provenance-tests.cite]]
+path = "tests/test_skill_provenance.py"
+start = "def test_what_changes_in_staging_during_the_audit_is_never_approved"
+lines = 14
+about = "Her first blocker: `_audit` notices a change."
+
+[[skill-provenance-tests.cite]]
+path = "tests/test_skill_provenance.py"
+start = "def test_what_changed_after_its_audit_is_never_installed"
+lines = 12
+about = "Her second blocker: `_deploy` refuses what changed."
+
+[[skill-provenance-tests.cite]]
+path = "tests/test_skill_provenance.py"
+start = "def test_only_the_very_copy_that_was_checked_is_installed"
+lines = 28
+about = "Her second blocker: only the checked copy goes live."
+
+[[skill-provenance-tests.cite]]
+path = "tests/test_skill_provenance.py"
+start = "def kept_as(settings, change)"
+lines = 10
+about = "The helper: an evidence file changed, with the log naming it by its new hash."
+
+[[skill-provenance-tests.cite]]
+path = "tests/test_skill_provenance.py"
+start = "@pytest.mark.parametrize(\"change\", ["
+lines = 16
+about = "Her High finding: a report that contradicts the log."
+
+[[skill-provenance-tests.cite]]
+path = "tests/test_skill_provenance.py"
+start = "def test_a_kept_report_is_judged_by_the_governors_own_rule"
+lines = 8
+about = "Her High finding: the verdict is worked out again."
+
+[[skill-provenance-tests.cite]]
+path = "tests/test_skill_provenance.py"
+start = "def test_a_cache_beside_the_source_is_never_called_exact"
+lines = 8
+about = "Her Medium finding."
+
+[[skill-provenance-tests.cite]]
+path = "tests/test_skill_provenance.py"
+start = "def test_a_cache_planted_during_the_audit"
+lines = 17
+about = "Her Medium finding, through a whole audit."
+
+[skill-entry-paths]
+title = "Every way into the Skills Inbox and the live skills"
+spec = "skill-entry-review.md"
+note = "For Aura's HOLD of 2026-12-16: the paths her packet didn't quote. The audit and the deploy are in skill-provenance-workshop-code.md."
+
+[[skill-entry-paths.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def offer_repo_skills(self)"
+lines = 54
+about = "The start-up offer. The user allowed it on 2026-12-16: the copy only waits in the inbox."
+
+[[skill-entry-paths.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def _plain_candidate(self"
+lines = 9
+about = "The check on the name, called by `propose` and `start_audit`."
+
+[[skill-entry-paths.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def propose(self, name: str"
+lines = 33
+about = "The one way into an audit."
+
+[[skill-entry-paths.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def reconcile_changed_skills(self)"
+lines = 67
+about = "An edit of an installed skill is noticed, and copied and audited only when the user presses Audit (the user, 2026-12-16)."
+
+[[skill-entry-paths.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def _stage_developer_source(self"
+lines = 42
+about = "An improvement's copy, and an edit's: no link, and never over another candidate."
+
+[[skill-entry-paths.cite]]
+path = "src/aura/governor/workshop.py"
+start = "    def _stage(self, task: Task)"
+lines = 13
+about = "The copy that is audited: the link check again, at copy time."
+
+[skill-entry-checks]
+title = "Approval, loading, restore and the first copy"
+spec = "skill-entry-review.md"
+note = "For Aura's HOLD of 2026-12-16: the approval's digest, what is loaded, the lock and the copies."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/skills.py"
+start = "NAME = re.compile("
+lines = 1
+about = "A skill's name."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/skills.py"
+start = "def content_hash(folder: Path)"
+lines = 5
+about = "The approval's digest. Its ambiguity with NUL has its own ticket; the migration and the provenance check refuse such files."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/skills.py"
+start = "LIVE_SKILLS = "
+lines = 1
+about = "The lock a restore and a deploy share."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/skills.py"
+start = "    def approve(self, name: str"
+lines = 13
+about = "The approval is bound to the audited digest."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/skills.py"
+start = "    def scan(self) -> list[Skill]"
+lines = 21
+about = "Loading: the files on disk must give the approved digest, every time."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/hol.py"
+start = "    def _copy_tree(source"
+lines = 20
+about = "A restore's copy leaves the skills out."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/tools/vault.py"
+start = "            for directory, names, filenames in os.walk(source, followlinks=False):"
+lines = 22
+about = "The first project copy leaves the skills out."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/tools/vault.py"
+start = "def folded_parts("
+lines = 8
+about = "How two spellings of one path are told to be the same."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/tools/vault.py"
+start = "def within("
+lines = 6
+about = "Whether a path is in a guarded folder, or holds one."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/developer/workflow.py"
+start = "        task = self.workshop.propose(build.skill"
+lines = 1
+about = "A Developer's build enters the same audit, after the user approved its specification."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/brain.py"
+start = "        interrupt_on = {**{name: editable"
+lines = 4
+about = "The tools that wait for a card, or that R2 and the egress rules can stop for one."
+
+[skill-entry-tests]
+title = "The tests of the entry rule"
+spec = "skill-entry-review.md"
+note = "The tests behind the rule and Aura's findings of 2026-12-16."
+
+[[skill-entry-tests.cite]]
+path = "tests/test_governor.py"
+start = "def test_only_a_plain_name_is_staged"
+lines = 9
+about = "The original traversal (its names are above it in the file)."
+
+[[skill-entry-tests.cite]]
+path = "tests/test_governor.py"
+start = "def test_a_linked_candidate_or_inbox_is_never_staged"
+lines = 12
+about = "No link, at the candidate or the inbox."
+
+[[skill-entry-tests.cite]]
+path = "tests/test_governor.py"
+start = "def test_the_model_has_no_tool_that_starts_a_skills_audit"
+lines = 5
+about = "No tool starts an audit."
+
+[[skill-entry-tests.cite]]
+path = "tests/test_governor.py"
+start = "def test_a_link_at_any_level_is_refused_again_when_the_copy_is_made"
+lines = 14
+about = "The same check again at copy time."
+
+[[skill-entry-tests.cite]]
+path = "tests/test_governor.py"
+start = "def test_an_edited_installed_skill_is_out_of_use_and_audited_when_the_user_asks"
+lines = 44
+about = "Opening the Workshop starts nothing; pressing Audit does."
+
+[[skill-entry-tests.cite]]
+path = "tests/test_governor.py"
+start = "def test_a_linked_candidate_never_stands_in_for_an_edit"
+lines = 16
+about = "A linked candidate and an edit."
+
+[[skill-entry-tests.cite]]
+path = "tests/test_quarantine.py"
+start = "def test_audit_takes_the_waiting_candidate_before_an_edit"
+lines = 9
+about = "What waits in the inbox is audited as it is."
+
+[[skill-entry-tests.cite]]
+path = "tests/test_vault.py"
+start = "def test_only_the_exact_content_the_user_approved_migrates"
+lines = 16
+about = "The start-up migration: approved content only."
+
+[[skill-entry-tests.cite]]
+path = "tests/test_vault.py"
+start = "def test_nothing_migrates_through_a_linked_project_folder"
+lines = 10
+about = "Her first High finding."
+
+[[skill-entry-tests.cite]]
+path = "tests/test_vault.py"
+start = "def test_content_whose_digest_others_could_share_never_migrates"
+lines = 11
+about = "Her second High finding."
 
 [quarantine]
 title = "The quarantine: the scanner"
@@ -508,7 +767,7 @@ about = "What happens to the installed copy."
 [[quarantine-entry.cite]]
 path = "src/aura/governor/workshop.py"
 start = "    def _open_task("
-lines = 83
+lines = 107
 about = "An edit of an installed skill: its audit, and what makes way for it."
 
 [[quarantine-entry.cite]]

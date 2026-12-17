@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from aura.governor import AuditReport
+from aura.governor import AuditReport, Finding
 from aura.personal_data import open_plain
 from aura.skills import MAX_BYTES as MAX_SKILL
 from aura.skills import content_hash
@@ -30,16 +30,19 @@ MAX_BYTES = 16 * 1024 * 1024  # unpacked: far over any report, so a damaged file
 def digest(folder: Path) -> tuple[str, bool, str]:
     """The staged content's digest, whether it can only be this content's, and why it is empty when it is.
     content_hash joins names and bytes with NUL and no lengths, so a file holding NUL could stand for
-    several files. Empty for what the manifest gate refuses unread: a link, which would be read through,
-    or a folder over its size."""
-    files = [p for p in folder.rglob("*") if "__pycache__" not in p.parts] if folder.is_dir() else []
+    several files; and it passes over a __pycache__, so it can't stand for a folder that holds one. The
+    digest is empty for what the manifest gate refuses unread: a link, which would be read through, or a
+    folder over its size."""
+    everything = list(folder.rglob("*")) if folder.is_dir() else []
+    files = [p for p in everything if "__pycache__" not in p.parts]
     if not files:
         return "", False, "empty"
     if any(p.is_symlink() for p in files):
         return "", False, "link"
     if sum(p.stat().st_size for p in files if p.is_file()) > MAX_SKILL:
         return "", False, "size"
-    return content_hash(folder), not any(b"\0" in p.read_bytes() for p in files if p.is_file()), ""
+    exact = len(files) == len(everything) and not any(b"\0" in p.read_bytes() for p in files if p.is_file())
+    return content_hash(folder), exact, ""
 
 
 def summary(report: AuditReport, digest: str) -> dict[str, Any]:
@@ -48,6 +51,24 @@ def summary(report: AuditReport, digest: str) -> dict[str, Any]:
     return {"digest": digest, "version": report.version, "tests_passed": passed, "tests_failed": len(report.tests) - passed,
             "suite_passed": report.suite.get("passed", 0), "suite_failed": report.suite.get("failed", 0),
             "suite_exit": report.suite.get("exit_code")}
+
+
+def contradicts(entry: dict[str, Any], record: dict[str, Any]) -> list[str]:
+    """What the kept evidence and its log entry disagree on, by name. The verdict and the counts are worked
+    out again from the report's own findings and tests, by the rule that decided the audit, so neither is
+    taken from a stored flag. ValueError when the report can't be read as one."""
+    try:
+        kept = record["report"]
+        report = AuditReport(skill=kept["skill"], version=kept["version"], tests=kept["tests"], suite=kept["suite"],
+                             findings=[Finding(check=f["check"], severity=f["severity"], message=f["message"])  # recorded, not raised
+                                       for f in kept["findings"]])
+        found = summary(report, entry.get("digest") or "") | {
+            "task": entry.get("task"), "digest_exact": entry.get("digest_exact"), "blocked": report.blocked, "risk": report.risk}
+    except (KeyError, TypeError, AttributeError, ValueError) as error:
+        raise ValueError(f"its report can't be read: {type(error).__name__}") from error
+    wrong = {key for key, value in found.items() if entry.get(key) != value}
+    wrong |= {key for key, value in found.items() if (kept if key in ("blocked", "risk") else record).get(key) != value}
+    return sorted(wrong | ({"skill"} if report.skill != entry.get("skill") else set()))
 
 
 def write(folder: Path, name: str, record: dict[str, Any]) -> dict[str, str]:

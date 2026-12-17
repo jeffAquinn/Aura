@@ -523,3 +523,72 @@ def test_evidence_is_written_only_in_its_own_folder(tmp_path, name):
     with pytest.raises(ValueError):
         evidence.write(tmp_path / "kept", name, {})
     assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+
+def kept_as(settings, change):
+    """Change the newest audit's evidence file, and have the log name the changed file by its hash."""
+    entry = entries(settings)[-1]
+    folder = settings.audit_log.parent / evidence.FOLDER
+    record = evidence.read(folder, entry)
+    change(record)
+    rewrite(settings, "skill_audited", **evidence.write(folder, entry["evidence"].removesuffix(".json.gz"), record))
+
+
+FAILED = {"name": "test_x", "status": "failed"}
+
+
+@pytest.mark.parametrize("change", [
+    lambda r: r["report"].update(blocked=True), lambda r: r["report"].update(risk="red"),
+    lambda r: r["report"]["findings"].append({"check": "code", "severity": "red", "message": "x", "detail": ""}),
+    lambda r: r["report"]["findings"].append({"check": "code", "severity": "yellow", "message": "x", "detail": ""}),
+    lambda r: r["report"]["tests"].append(FAILED), lambda r: r["report"].update(tests=[]),
+    lambda r: r["report"]["suite"].update(failed=2), lambda r: r["report"]["suite"].update(exit_code=1),
+    lambda r: r["report"].update(suite={}), lambda r: r["report"].update(version="9.9.9"),
+    lambda r: r["report"].update(skill="another"), lambda r: r.update(tests_passed=7), lambda r: r.update(digest_exact=False),
+    lambda r: r.pop("report"), lambda r: r["report"].update(findings="none"), lambda r: r["report"].update(tests=[7]),
+    lambda r: r["report"]["findings"].append({"check": "code", "severity": "unheard of", "message": "x", "detail": ""}),
+])
+def test_a_kept_report_that_contradicts_the_log_is_no_proof(script, deployed, capsys, change):  # Aura, T1c: High
+    settings, digest, _ = deployed
+    kept_as(settings, change)
+    assert run(script, settings, digest) == 1
+    assert "evidence" in capsys.readouterr().out
+
+
+def test_a_kept_report_is_judged_by_the_governors_own_rule(script, deployed, capsys):
+    """The log and the file can agree on a verdict that the findings in the file don't support."""
+    settings, digest, _ = deployed
+    kept_as(settings, lambda r: None)  # written again, unchanged
+    assert run(script, settings, digest) == 0, capsys.readouterr().out
+    kept_as(settings, lambda r: r["report"]["findings"].append(
+        {"check": "code", "severity": "reject", "message": "x", "detail": ""}))
+    assert run(script, settings, digest) == 1
+
+
+def test_a_cache_beside_the_source_is_never_called_exact(tmp_path):  # Aura, T1c: Medium
+    """The digest passes over a __pycache__, so it can't stand for a folder that holds one."""
+    (tmp_path / "skill.py").write_text("def run(args):\n    return 'ok'\n")
+    found, exact, _ = evidence.digest(tmp_path)
+    assert exact
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "skill.cpython-313.pyc").write_bytes(b"planted")
+    assert evidence.digest(tmp_path) == (found, False, "")  # the digest itself, which approvals use, is as before
+
+
+def test_a_cache_planted_during_the_audit_is_recorded_and_decides_nothing(script, env, monkeypatch, capsys):  # noqa: F811
+    from aura.governor import workshop as ws
+    settings, _, _, _ = env
+    real = ws.resolve
+
+    def meanwhile(requirements):
+        cache = next(settings.staging_dir.glob("*/skills/pdf_text")) / "__pycache__"
+        cache.mkdir()
+        (cache / "skill.cpython-313.pyc").write_bytes(b"planted")
+        return real(requirements)
+    monkeypatch.setattr(ws, "resolve", meanwhile)
+    task = audit(env)
+    assert not task.report.blocked and entries(settings)[-1]["digest_exact"] is False
+    env[1].decide(task.id, approve=True)
+    assert not list((settings.skills_dir / "pdf_text").rglob("*.pyc"))  # it is never installed
+    assert run(script, settings, task.digest) == 1
+    assert "__pycache__" in capsys.readouterr().out
