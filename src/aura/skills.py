@@ -266,6 +266,34 @@ def content_hash(folder: Path) -> str:
     return h.hexdigest()
 
 
+def content_digest(folder: Path) -> tuple[str, bool, str]:
+    """A skill's or agent's digest, whether it can only be this content's, and why it is empty when it is.
+    content_hash joins names and bytes with NUL and no lengths, so a file holding NUL could stand for
+    several files; and it passes over a __pycache__, so it can't stand for a folder that holds one. The
+    digest is empty for what the manifest gate refuses unread: a link, which would be read through, or a
+    folder over its size."""
+    everything = list(folder.rglob("*")) if folder.is_dir() else []
+    files = [p for p in everything if "__pycache__" not in p.parts]
+    if not files:
+        return "", False, "empty"
+    if any(p.is_symlink() for p in files):
+        return "", False, "link"
+    if sum(p.stat().st_size for p in files if p.is_file()) > MAX_BYTES:
+        return "", False, "size"
+    exact = len(files) == len(everything) and not any(b"\0" in p.read_bytes() for p in files if p.is_file())
+    return content_hash(folder), exact, ""
+
+
+def is_approved(folder: Path, digest: str | None) -> bool:
+    """Whether a live folder holds what was approved under this digest, and nothing else could. An approval from
+    before 2026-12-16 doesn't say that its digest was exact; the live content then has to be exact by itself,
+    so compiled code or a file that could stand for several is never loaded on the strength of one."""
+    try:
+        return bool(digest) and content_digest(folder)[:2] == (digest, True)
+    except OSError:
+        return False
+
+
 def image_for(name: str, digest: str) -> str:
     """Legacy per-skill image tag for approvals created before shared dependency bundles."""
     return f"aura-skill-{name.replace('_', '-')}:{digest[:12]}"
@@ -344,10 +372,11 @@ class SkillManager:
         tmp.write_text(json.dumps(approvals, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, self.approvals_path)  # atomic: never a half-written approvals file
 
-    def _update(self, name: str, change: Callable[[dict[str, Any]], None]) -> bool:
+    def _update(self, name: str, change: Callable[[dict[str, Any]], None], digest: str | None = None) -> bool:
+        """`digest`: only while this is the approved content. `approve` holds the same lock."""
         with self._lock:
             approvals = self.approvals()
-            if name not in approvals:
+            if name not in approvals or (digest is not None and approvals[name].get("digest") != digest):
                 return False
             change(approvals[name])
             self._save(approvals)
@@ -376,8 +405,9 @@ class SkillManager:
         self.audit.record("skill_enabled" if enabled else "skill_disabled", skill=name)
         return True
 
-    def flag(self, name: str, kind: str, findings: list[dict[str, Any]]) -> None:
-        """Red at a re-check: unloaded at once (red blocks, no override) until it's cleared or removed."""
+    def flag(self, name: str, kind: str, findings: list[dict[str, Any]], digest: str) -> bool:
+        """Red at a re-check: unloaded at once (red blocks, no override) until it's cleared or removed. False, and
+        nothing changes, when `digest`, the content it is about, isn't what is approved now."""
         since = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
         def change(a: dict[str, Any]) -> None:
@@ -385,10 +415,10 @@ class SkillManager:
             a["flag"] = {"since": old.get("since", since), "kind": kind, "findings": findings,
                          "acknowledged": old.get("acknowledged", False) and old.get("findings") == findings}  # fmt: skip
 
-        self._update(name, change)
+        return self._update(name, change, digest)
 
-    def clear_flag(self, name: str) -> None:
-        self._update(name, lambda a: a.pop("flag", None))
+    def clear_flag(self, name: str, digest: str) -> bool:
+        return self._update(name, lambda a: a.pop("flag", None), digest)
 
     def acknowledge(self, name: str) -> bool:
         """The user chose to keep a flagged skill (disabled): stop alerting about it."""
@@ -439,7 +469,7 @@ class SkillManager:
             approved = approvals.get(folder.name)
             if approved is None:
                 status = "unapproved"
-            elif approved["digest"] != digest:
+            elif not is_approved(folder, approved["digest"]):
                 status = "changed"  # edited after approval: not loaded until re-audited
             else:
                 status = "approved"
@@ -557,7 +587,7 @@ class SkillManager:
             copy = Path(scratch) / "skill"
             checked_copy(skill.path, copy)
             digest = content_hash(copy)
-            if digest != approval.get("digest"):
+            if not is_approved(copy, approval.get("digest")):
                 raise SkillRefused("changed", f"{name} changed after its approval")
             found = self.sandbox.image_id(str(approval.get("image") or ""))
             if not found:

@@ -239,8 +239,11 @@ class Workshop:
             if (self.settings.skills_dir / name).exists() or target.exists() or (
                     offered.get(name) == digest and (name not in approved or lost in offered)):
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(folder, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+            try:
+                self._into_inbox(folder, target, "__pycache__", "*.pyc", ".DS_Store")
+            except WorkshopError as error:
+                self.audit.record("skill_offer_refused", skill=name, reason=str(error))
+                continue
             if name in approved:
                 offered[lost] = digest
             offered[name] = digest
@@ -659,6 +662,33 @@ class Workshop:
         except OSError:  # it only means that a later edit waits, and the inbox says so
             log.warning("the copy of an edited skill couldn't be remembered: %s", name)
 
+    def _into_inbox(self, source: Path, place: Path, *leave_out: str, finish: Callable[[Path], None] = lambda copy: None) -> None:
+        """Copy a skill to its place in the Skills Inbox, whole or not at all. It is made in a hidden folder of
+        Aura's own, and only that is ever removed: a candidate that arrives meanwhile is never touched. Links
+        aren't followed, and a folder that holds one is refused (Aura, entry round 3)."""
+        taken = f"the Skills Inbox already contains a candidate for '{place.name}'"
+        if any(path.is_symlink() for path in source.rglob("*")):
+            raise WorkshopError(f"'{place.name}' can't hold a link")
+        place.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".offering-", dir=place.parent) as making:
+            copy = Path(making) / place.name  # by its own name, which its manifest must match
+            shutil.copytree(source, copy, symlinks=True, ignore=shutil.ignore_patterns(*leave_out))
+            if any(path.is_symlink() for path in copy.rglob("*")):  # one that appeared since
+                raise WorkshopError(f"'{place.name}' can't hold a link")
+            finish(copy)
+            try:
+                place.mkdir()  # claims the name, or finds it taken
+            except FileExistsError as error:
+                raise WorkshopError(taken) from error
+            try:
+                copy.rename(place)  # replaces the empty folder made just now, and never one that holds anything
+            except OSError as error:
+                with suppress(OSError):
+                    place.rmdir()  # only while it is still empty
+                if place.exists():
+                    raise WorkshopError(taken) from error
+                raise
+
     def _stage_developer_source(self, name: str, source: Path,
                                 origin: dict[str, Any] | None) -> Path:
         """Copy Developer output to the Inbox and version an installed-skill replacement.
@@ -681,25 +711,19 @@ class Workshop:
             return source
         if source.is_symlink():
             raise WorkshopError("Developer skill output cannot be a symbolic link")
-        if any(path.is_symlink() for path in source.rglob("*")):  # the copy below would read through it
-            raise WorkshopError("Developer skill output can't hold a link")
         if destination.exists():
             raise WorkshopError(f"the Skills Inbox already contains a candidate for '{name}'")
-        inbox.mkdir(parents=True, exist_ok=True)
-        try:
-            shutil.copytree(source, destination, symlinks=False,
-                            ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
-            if origin and origin.get("improve"):
-                self._bump_improvement_version(name, destination)
+        version = ""
+
+        def finish(copy: Path) -> None:
+            nonlocal version
+            self._bump_improvement_version(name, copy)
             # Validate the copy before it can become an Inbox card.  The Governor repeats this
             # check in its isolated shadow project; this early check only prevents a malformed
             # hand-off from being mistaken for a pending candidate.
-            load_manifest(destination)
-        except Exception:
-            shutil.rmtree(destination, ignore_errors=True)
-            raise
-        self.audit.record("skill_candidate_staged", skill=name, improved=bool(origin and origin.get("improve")),
-                          version=load_manifest(destination)["version"])
+            version = load_manifest(copy)["version"]
+        self._into_inbox(source, destination, "__pycache__", ".DS_Store", finish=finish)
+        self.audit.record("skill_candidate_staged", skill=name, improved=True, version=version)
         return destination
 
     def _bump_improvement_version(self, name: str, candidate: Path) -> None:
@@ -809,14 +833,23 @@ class Workshop:
         self._checkpoint(task, 12, "Recording the proposed skill for review…")
 
     def _audit(self, task: Task) -> AuditReport:
-        if task.kind == "agent":
-            return self._audit_agent(task)
-        wt, name = task.worktree, task.skill
-        assert wt is not None
+        """Every check reads one private copy, outside the Vault and deleted when the audit ends. The staging
+        folder can change and change back between two checks, and no digest taken there would show it (Aura, T1c
+        round 3). An approval still installs from staging, and only what has this copy's digest."""
+        assert task.worktree is not None
+        without_finders_files(task.worktree)  # Finder may have written one into the staging folder, which is in the Vault
+        with tempfile.TemporaryDirectory(prefix="aura-audit-") as private:  # only the user can open it
+            copy = Path(private) / "shadow"
+            shutil.copytree(task.worktree, copy, symlinks=True)
+            return self._audit_agent(task, copy) if task.kind == "agent" else self._audit_skill(task, copy)
+
+    def _audit_skill(self, task: Task, wt: Path) -> AuditReport:
+        name = task.skill
+        assert task.worktree is not None
+        staged = task.worktree / "skills" / name
         report = AuditReport(skill=name)
         add = report.findings.append
         # Before any gate can stop it, so a rejected or red audit names its content too (T1c).
-        without_finders_files(wt)  # Finder may have written one into the staging folder, which is in the Vault
         task.digest, task.digest_exact, task.digest_missing = evidence.digest(wt / "skills" / name)
 
         self._checkpoint(task, 20, "Checking the proposed change's scope…")
@@ -895,9 +928,9 @@ class Workshop:
         if report.risk == "red":
             return report  # never build or run code the rules have already rejected
 
-        # Again, now that the scan and the dependency checks are done: what is approved is what is tested next.
-        without_finders_files(folder)
-        if not self._as_scanned(task, report, folder):
+        # What is installed comes from staging: if that changed meanwhile, say so now and not at the approval.
+        without_finders_files(staged)
+        if not self._as_scanned(task, report, staged):
             return report
         # The image contains the audited package set, not the skill's source.  Source mounts
         # read-only at runtime, so skills with an identical package resolution share one image.
@@ -936,21 +969,38 @@ class Workshop:
         report.image = image
         task.image_id = self._image_id(image)  # read before the tests run: the approval binds the image tested
         self._checkpoint(task, 84, "Running the skill's tests in the isolated sandbox…")
-        try:
-            copy = self._sandbox_skill_copy(task, folder)
-        except OSError:
-            if self._as_scanned(task, report, folder):
-                raise  # the files are as they were: the copy failed for another reason
+        without_finders_files(staged)
+        if not self._as_scanned(task, report, staged):  # building the image can take minutes
             return report
-        if not self._as_scanned(task, report, copy):  # building the image can take minutes
+        copy = self._sandbox_skill_copy(task, folder)
+        without_finders_files(copy)  # it is in a visible folder, where Finder may write
+        before = self._marks(copy)
+        if not self._as_scanned(task, report, copy):
             return report
         report.tests = self.manager.run_tests(copy, image,
                                               vault=manifest["permissions"]["vault"] == "read")
+        after = self._marks(copy)
+        without_finders_files(copy)
+        if not self._as_scanned(task, report, copy):
+            return report
+        if before.keys() != after.keys() or any(now and now != before[path] for path, now in after.items()):  # and changed back, meanwhile
+            report.findings.append(Finding("write-scope", "red", "its files changed while it was being audited"))
+            return report
         if self.run_suite:
             self._checkpoint(task, 92, "Running Aura's offline regression suite…")
             report.suite = self._suite(wt, task.cancel_requested)
         self._checkpoint(task, 98, "Finalizing the audit report…")
         return report
+
+    @staticmethod
+    def _marks(folder: Path) -> dict[str, tuple[int, int, int] | None]:
+        """What shows that a file or folder was written, even when its content is the same again. Docker needs the
+        tests' copy where others can write too. A program that also sets the old times back isn't noticed, and
+        neither is one that adds a file and removes it in a folder where Finder leaves its own (None)."""
+        paths = [folder, *folder.rglob("*")]
+        finders = {path.parent for path in paths if path.name == ".DS_Store"}
+        return {path.relative_to(folder).as_posix(): None if path in finders else (found.st_ino, found.st_size, found.st_mtime_ns)
+                for path in paths if path.name != ".DS_Store" for found in (path.lstat(),)}
 
     @staticmethod
     def _as_scanned(task: Task, report: AuditReport, folder: Path) -> bool:
@@ -968,17 +1018,15 @@ class Workshop:
         report.findings.append(Finding("write-scope", "red", "its files changed while it was being audited"))
         return False
 
-    def _audit_agent(self, task: Task) -> AuditReport:
+    def _audit_agent(self, task: Task, wt: Path) -> AuditReport:
         """Audit a declarative agent record with the same scope, suite, and approval gates.
 
         Imported agent runtimes, code, connectors, credentials, and routines are intentionally
         not representable in this format; each would need its own separately-audited artifact.
         """
-        wt, name = task.worktree, task.skill
-        assert wt is not None
+        name = task.skill
         report = AuditReport(skill=name)
         add = report.findings.append
-        without_finders_files(wt)
         task.digest, task.digest_exact, task.digest_missing = evidence.digest(wt / "agents" / name)
         self._checkpoint(task, 20, "Checking the proposed agent's scope…")
         changed = [p.relative_to(wt).as_posix() for p in wt.rglob("*") if p.is_file() or p.is_symlink()]
@@ -1308,7 +1356,8 @@ class Workshop:
                 red = [f.public() for f in task.report.findings if f.severity in ("red", "reject") and f.check in ("quarantine", "static-scan")]
                 step = "It holds the same as what was flagged, and it couldn't be switched off. Uninstall it, or switch it off, in the Workshop"
                 if red:
-                    self.manager.flag(task.skill, "deep", red)  # only a whole check of its files lifts this
+                    if not self.manager.flag(task.skill, "deep", red, standing.digest):  # only a whole check of its files lifts this
+                        return "Left as it is, because another version was approved just now."
                 elif any(t["status"] != "passed" for t in task.report.tests):
                     self.manager.set_enabled(task.skill, False)
                 else:
@@ -1475,11 +1524,12 @@ class Workshop:
                 live.rename(before)
             placed = False
             try:
+                without_finders_files(before)
+                # Compared with the copy that was checked: the staging folder may have changed since.
+                edited = before.exists() and not self._is_approved(before, approved) and (quarantine.passed_over(before) or not quarantine.same(
+                    before, ready, but_version="agent.toml" if task.kind == "agent" else "skill.toml"))
                 ready.rename(live)
                 placed = True
-                without_finders_files(before)
-                edited = before.exists() and not self._is_approved(before, approved) and not quarantine.same(
-                    before, staged, but_version="agent.toml" if task.kind == "agent" else "skill.toml")
                 if edited:
                     try:
                         shutil.move(str(before), str(self._trash_place(name, "replaced")))
@@ -1509,7 +1559,7 @@ class Workshop:
         for root in (self.settings.skills_dir, self.settings.agents_dir, self.settings.skills_inbox, self.settings.agents_inbox):
             if not self._really_ours(root):
                 continue
-            for making in (p for p in root.iterdir() if p.name.startswith((".installing-", ".clean-", ".removing-", ".clearing-"))):
+            for making in (p for p in root.iterdir() if p.name.startswith((".installing-", ".clean-", ".removing-", ".clearing-", ".offering-"))):
                 try:
                     if not self._really_ours(making) or time.time() - making.stat().st_mtime < 60:
                         continue
@@ -1589,7 +1639,16 @@ class Workshop:
         making = None
         try:  # only what was audited: an edit made since is the user's next version, and stays
             making = Path(tempfile.mkdtemp(prefix=".clearing-", dir=inbox))
-            shutil.rmtree(self._take_out(source, making, task.source_print))
+            out = self._take_out(source, making, task.source_print)
+            without_finders_files(out)
+            if quarantine.passed_over(out):  # nobody compared that, so it isn't deleted
+                try:
+                    shutil.move(str(out), str(self._trash_place(task.skill, "replaced")))
+                except OSError:
+                    self._put_back(out, source)
+                    raise
+            else:
+                shutil.rmtree(out)
         except (WorkshopError, OSError) as error:
             log.warning("the inbox's copy of %s was left there: %s", task.skill, type(error).__name__)
             return

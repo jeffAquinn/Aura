@@ -404,6 +404,7 @@ class HolManager:
                     raise HolError("Symbolic links are not allowed in a HOL project snapshot.")
             if current_path == source:  # no skill goes in or out this way: an old or forged savepoint may hold one
                 dirs[:] = [name for name in dirs if name.casefold() != "skills"]
+                files = [name for name in files if name.casefold() != "skills"]  # a file would stand in the registry's place
             for name in files:
                 shutil.copy2(current_path / name, dest / name)
 

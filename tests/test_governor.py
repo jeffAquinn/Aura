@@ -53,7 +53,7 @@ def env(tmp_path):
     sh(repo, "commit", "-q", "-m", "base")
     settings = Settings(project_dir=repo, vault_dir=tmp_path / "vault", data_dir=tmp_path / "data",
                         audit_log=tmp_path / "audit.jsonl", dev_dir=tmp_path / "dev")  # fmt: skip
-    shutil.copytree(EXAMPLE, settings.skills_inbox / "pdf_text")
+    shutil.copytree(EXAMPLE, settings.skills_inbox / "pdf_text", ignore=shutil.ignore_patterns("__pycache__"))
     audit = AuditLog(settings.audit_log)
     sandbox = FakeSandbox()
     manager = SkillManager(settings.skills_dir, settings.data_dir, sandbox, audit)
@@ -325,7 +325,7 @@ def test_invalid_manifests_are_refused(tmp_path, edit, error):
 
 def test_registry_loads_only_approved_unchanged_enabled_skills(env):
     settings, workshop, manager, sandbox = env
-    shutil.copytree(EXAMPLE, settings.skills_dir / "pdf_text")
+    shutil.copytree(EXAMPLE, settings.skills_dir / "pdf_text", ignore=shutil.ignore_patterns("__pycache__"))
     assert [s.status for s in manager.scan()] == ["unapproved"] and manager.tools() == []
 
     digest = content_hash(settings.skills_dir / "pdf_text")
@@ -1389,7 +1389,8 @@ def test_unknown_never_flags_or_clears(env):
     assert "ConnectError" in state["last_error"] and state["last_quick"] is None
     assert manager.scan()[0].loaded
 
-    manager.flag("pdf_text", QUICK, [{"check": "provenance", "severity": "red", "message": "1 known vulnerabilities", "detail": ""}])
+    manager.flag("pdf_text", QUICK, [{"check": "provenance", "severity": "red", "message": "1 known vulnerabilities", "detail": ""}],
+                 manager.approvals()["pdf_text"]["digest"])
     continuous(env, offline).run(DEEP)
     assert manager.scan()[0].flag  # still flagged: an outage proves nothing
 
@@ -1399,7 +1400,7 @@ def test_a_quick_pass_clears_only_what_a_quick_pass_raised(env, monkeypatch):
 
     manager = deployed(env)
     yanked = [{"check": "provenance", "severity": "red", "message": "pypdf 7.1.1 was withdrawn (yanked)", "detail": ""}]
-    manager.flag("pdf_text", cont.DEEP, yanked)
+    manager.flag("pdf_text", cont.DEEP, yanked, manager.approvals()["pdf_text"]["digest"])
     clean, _ = osv({})
     continuous(env, clean).run(cont.QUICK)
     assert manager.scan()[0].flag  # OSV can't see a yank, so it can't clear it
@@ -2021,3 +2022,123 @@ def test_a_clean_copy_never_moves_a_live_skill_through_a_link(env, tmp_path):  #
     theirs = linked(settings.skills_dir, tmp_path)
     workshop.clean_copy(task.id)
     assert (theirs / "pdf_text" / "README.md").is_file()
+
+
+# --- the entry rule, Aura's round 3 (2026-12-17) ---
+
+@pytest.mark.parametrize("what", ["file", "folder"])
+def test_a_start_up_offer_never_copies_through_a_link(env, tmp_path, what):  # F3
+    settings, workshop, _, _ = env
+    shutil.rmtree(settings.skills_inbox / "pdf_text")
+    theirs = tmp_path / "Desktop"
+    theirs.mkdir()
+    (theirs / "private.txt").write_text("mine")
+    source = settings.project_dir / "skills" / "pdf_text"
+    shutil.copytree(EXAMPLE, source, ignore=shutil.ignore_patterns("__pycache__"))
+    (source / "__pycache__").mkdir()  # passed over by the manifest's own rule about links
+    for place in (source / "extra", source / "__pycache__" / "extra"):
+        place.symlink_to(theirs / "private.txt" if what == "file" else theirs)
+        assert workshop.offer_repo_skills() == []
+        assert not (settings.skills_inbox / "pdf_text").exists() and "mine" not in "".join(
+            p.read_text(errors="replace") for p in settings.skills_inbox.rglob("*") if p.is_file())
+        place.unlink()
+    assert workshop.offer_repo_skills() == ["pdf_text"]
+
+
+def test_a_start_up_offer_never_copies_a_link_that_appears_at_the_last_moment(env, tmp_path, monkeypatch):  # F3
+    from aura.governor import workshop as ws
+    settings, workshop, _, _ = env
+    shutil.rmtree(settings.skills_inbox / "pdf_text")
+    (tmp_path / "private.txt").write_text("mine")
+    source = settings.project_dir / "skills" / "pdf_text"
+    shutil.copytree(EXAMPLE, source, ignore=shutil.ignore_patterns("__pycache__"))
+    real = shutil.copytree
+
+    def late(folder, *args, **kwargs):
+        (source / "extra.txt").symlink_to(tmp_path / "private.txt")
+        return real(folder, *args, **kwargs)
+    monkeypatch.setattr(ws.shutil, "copytree", late)
+    assert workshop.offer_repo_skills() == []
+    assert list(settings.skills_inbox.iterdir()) == [] and entries_of(workshop, "skill_offer_refused")
+
+
+def test_an_installed_skill_whose_digest_others_could_share_isnt_loaded(env):  # F4
+    settings, workshop, manager, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    live = settings.skills_dir / "pdf_text"
+    assert manager.scan()[0].loaded
+    code, tests = (live / "skill.py").read_bytes(), (live / "test_skill.py").read_bytes()
+    (live / "README.md").unlink(missing_ok=True)
+    from aura.skills import content_hash
+    manager.approve("pdf_text", content_hash(live), "1.0.0", manager.approvals()["pdf_text"]["image"])
+    assert manager.scan()[0].loaded  # an approval from before digests were known to be exact
+    (live / "skill.toml").write_bytes((live / "skill.toml").read_bytes())
+    (live / "notes.md").write_bytes(b"a\0notez.md\0b")  # reads as two files in the digest
+    both = content_hash(live)
+    manager.approve("pdf_text", both, "1.0.0", manager.approvals()["pdf_text"]["image"])
+    assert manager.scan()[0].status == "changed" and not manager.scan()[0].loaded
+    (live / "notes.md").write_bytes(b"a")
+    (live / "notez.md").write_bytes(b"b")
+    assert content_hash(live) == both and manager.scan()[0].loaded
+    (live / "__pycache__").mkdir()
+    (live / "__pycache__" / "skill.cpython-312.pyc").write_bytes(b"planted")  # in no digest, and Python would run it
+    assert manager.scan()[0].status == "changed"
+    assert (live / "skill.py").read_bytes() == code and (live / "test_skill.py").read_bytes() == tests
+
+
+def test_an_agent_record_whose_digest_others_could_share_isnt_approved(env):  # F4, the same rule
+    settings, workshop, _, _ = env
+    workshop.agents.create("scout", "Summarize public research sources.", origin="created", provenance="Created locally.",
+                           intent_delta="Unmeasured: it has not run in Aura.", memory="None.")
+    workshop.decide(workshop.propose_agent("scout", wait=True).id, True)
+    assert workshop.agents._standing("scout") == "approved"
+    (settings.agents_dir / "scout" / "__pycache__").mkdir()
+    (settings.agents_dir / "scout" / "__pycache__" / "x.pyc").write_bytes(b"planted")
+    assert workshop.agents._standing("scout") == "changed"
+
+
+@pytest.mark.parametrize("when", ["copy", "publish"])
+def test_a_candidate_that_arrives_meanwhile_is_never_removed(env, monkeypatch, when):  # F5
+    from aura.governor import workshop as ws
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    place = settings.skills_inbox / "pdf_text"
+    shutil.rmtree(place, ignore_errors=True)
+
+    def arrives():
+        if not place.exists():
+            place.mkdir(parents=True)
+            (place / "theirs.md").write_text("the user's own")
+    real_copy, real_check = shutil.copytree, ws.load_manifest
+
+    def copying(*args, **kwargs):
+        arrives()
+        return real_copy(*args, **kwargs)
+
+    def checking(folder, *args):
+        found = real_check(folder, *args)
+        if Path(folder).is_relative_to(settings.skills_inbox):
+            arrives()
+        return found
+    monkeypatch.setattr(ws.shutil, "copytree", copying) if when == "copy" else monkeypatch.setattr(ws, "load_manifest", checking)
+    with pytest.raises(ws.WorkshopError, match="already contains"):
+        workshop._stage_developer_source("pdf_text", settings.skills_dir / "pdf_text", {"improve": True})
+    assert (place / "theirs.md").read_text() == "the user's own"
+    assert [p.name for p in settings.skills_inbox.iterdir()] == ["pdf_text"]  # nothing half made is left
+
+
+def test_a_file_named_skills_is_left_out_too(env, tmp_path):  # F6
+    from aura.audit import AuditLog
+    from aura.hol import HolManager
+    from aura.tools.vault import Vault
+    source = tmp_path / "Other"
+    source.mkdir()
+    (source / "Skills").write_text("a file in the registry's place")
+    (source / "README.md").write_text("x")
+    (source / "docs").mkdir()
+    (source / "docs" / "skills").write_text("an ordinary file")
+    (tmp_path / "v2").mkdir()
+    copy = Vault(tmp_path / "v2", AuditLog(tmp_path / "a.jsonl")).seed_project_copy(source).path
+    assert not (copy / "Skills").exists() and (copy / "docs" / "skills").is_file() and (copy / "README.md").is_file()
+    HolManager._copy_tree(source, tmp_path / "snapshot")
+    assert sorted(p.name for p in (tmp_path / "snapshot").iterdir()) == ["README.md", "docs"]

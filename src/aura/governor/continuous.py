@@ -169,9 +169,12 @@ class ContinuousAudit:
         for entry in self.agents.installed() if self.agents else []:
             if entry.get("state") != "active":
                 continue
-            red = [f.public() for f in quarantine.scan(self.agents.live / entry["name"]) if f.severity in ("red", "reject")]
-            if red and self.agents.flag(entry["name"], red, (approved.get(entry["name"]) or {}).get("digest")):
-                self.audit.record("agent_flagged", agent=entry["name"], findings=[f"{f['detail']}: {f['message']}" for f in red])
+            try:
+                red = [f.public() for f in quarantine.scan(self.agents.live / entry["name"]) if f.severity in ("red", "reject")]
+                if red and self.agents.flag(entry["name"], red, (approved.get(entry["name"]) or {}).get("digest")):
+                    self.audit.record("agent_flagged", agent=entry["name"], findings=[f"{f['detail']}: {f['message']}" for f in red])
+            except Exception as e:  # noqa: BLE001 - one that can't be checked never stops the others' check
+                self._unread("agent", entry["name"], e)
 
     def _flag(self, installed: list[Skill], verdicts: dict[str, list[Finding]], kind: str, checked: set[str]) -> bool:
         """Switch off what is flagged. Only a skill in `checked` (its files and its packages were both looked
@@ -185,13 +188,12 @@ class ContinuousAudit:
             if not whole:
                 red = kept + [f for f in red if f not in kept]
             if red:
-                if not skill.flag or kept != red:
-                    self.manager.flag(skill.name, kind if whole or not skill.flag else DEEP, red)
+                # About the content that was read: a version approved meanwhile keeps what it has (Aura, F11).
+                if (not skill.flag or kept != red) and self.manager.flag(skill.name, kind if whole or not skill.flag else DEEP, red, skill.digest):
                     self.audit.record("skill_flagged", skill=skill.name, kind=kind,
                                       findings=[f["message"] for f in red])  # fmt: skip
                     changed = True
-            elif whole and skill.flag:
-                self.manager.clear_flag(skill.name)
+            elif whole and skill.flag and self.manager.clear_flag(skill.name, skill.digest):
                 self.audit.record("skill_flag_cleared", skill=skill.name, kind=kind)
                 changed = True
         return changed

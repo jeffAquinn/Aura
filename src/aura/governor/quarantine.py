@@ -18,6 +18,7 @@ import stat
 import tokenize
 import tomllib
 import unicodedata
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,7 @@ ORDERS = re.compile(
 MARKDOWN = {"comment": "has text in a comment, which may not be shown to a reader, that is aimed at an AI",
             "definition": "has text in a comment, written as a link nobody sees, that is aimed at an AI",
             "title": "has text in a link's title, seen only by pointing at the link, that is aimed at an AI",
+            "long": "has a link or footnote too long to follow to its end, so what it hides can't be told",
             "html": "has HTML that can hide text from a reader, or speaks to an AI where none is shown"}
 CODING = re.compile(r"(?:[ \t\f]*(?:#[^\r\n]*)?\r?\n)?[ \t\f]*#[^\r\n]*?coding[:=][ \t]*([-\w.]+)")  # line 1 or 2, as Python looks
 VERSION = re.compile(rb"""(?m)^[ \t]*version[ \t]*=[ \t]*["'][^"'\r\n]*["']""")  # in a manifest
@@ -129,7 +131,9 @@ def _parsed_flags(rel: str, text: str) -> list[Finding]:
 def _joined_flags(rel: str, text: str, tests: bool) -> list[Finding]:
     """What Python makes of a string's escapes, and of strings side by side: neither stands in the file as it reads."""
     try:
-        strings = [node for node in ast.walk(ast.parse(text)) if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))]
+        tree = ast.parse(text)
+        strings = [node for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))]
+        pieces = {id(part) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for part in node.values}
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return []  # not valid: the scan of the code names it
     found, severity = [], "yellow" if tests else "red"
@@ -139,7 +143,21 @@ def _joined_flags(rel: str, text: str, tests: bool) -> list[Finding]:
             found.append(Finding("quarantine", severity, "holds text that gives orders to an AI", f"{rel}:{node.lineno}: {' '.join(match[0].split())[:80]}"))
         if _credential(value) is not None and _credential(text) is None:
             found.append(Finding("quarantine", severity, "holds what looks like a credential, written as codes", f"{rel}:{node.lineno}"))
+        if marks := _made(node.value, piece=id(node) in pieces):
+            found.append(Finding("quarantine", severity, "has hidden characters, written as codes", f"{rel}:{node.lineno}: {marks[0][1]}"))
     return found
+
+
+def _made(value: str | bytes, piece: bool = False) -> list[tuple[int, str]]:
+    """The hidden characters Python makes of a string's codes, where they could hide a message. A string that is
+    one such character alone is what code looks for or splits on, unless it is a `piece` of an f-string; so is one
+    of spaces and line ends only. A NUL says nothing, and bytes often hold control characters that are no text."""
+    if isinstance(value, bytes):
+        text = value.decode("utf-8", "ignore")
+        return [(at, label) for at, label in _made(text) if unicodedata.category(text[at]) != "Cc"]
+    if not value.strip(" \t\r\n\x0b\x0c") or (len(value) == 1 and not piece):
+        return []
+    return [(at, label) for at, label in hidden(value) if value[at] != "\0"]
 
 
 def _credential(text: str) -> int | None:
@@ -339,8 +357,9 @@ def clean(folder: Path, destination: Path) -> list[str]:
 
 
 def same(one: Path, other: Path, but_version: str = "") -> bool:
-    """Whether two folders hold the same files, as an audit stages them. Links are compared, never followed.
-    `but_version`: a manifest whose version line may differ."""
+    """Whether two folders hold the same files, as an audit stages them. Links are compared, never followed, and
+    what can't be read is the same as nothing, itself included. `but_version`: a manifest whose own version may
+    differ. Compiled code and Finder's file are passed over: before a folder is deleted, ask `passed_over` too."""
     return _listing(one, but_version) == _listing(other, but_version)
 
 
@@ -349,9 +368,32 @@ def fingerprint(folder: Path) -> str:
     return hashlib.sha256(json.dumps(_listing(folder, ""), sort_keys=True).encode()).hexdigest()
 
 
+def passed_over(folder: Path) -> bool:
+    """Whether it holds something that `same` and `fingerprint` don't look at."""
+    return any(path.name in ("__pycache__", ".DS_Store") for path in folder.rglob("*"))
+
+
+def _own_version(data: bytes) -> bytes:
+    """A manifest without its own version, and nothing else of it: another line may look the same, in a longer
+    text or in a table. As it is when that can't be told."""
+    try:
+        whole = tomllib.loads(data.decode("utf-8"))
+        for line in VERSION.finditer(data):
+            other = data[: line.start()] + b'version = "another"' + data[line.end() :]
+            if "version" in whole and tomllib.loads(other.decode("utf-8")) == whole | {"version": "another"}:
+                return data[: line.start()] + data[line.end() :]
+    except (ValueError, RecursionError):
+        pass
+    return data
+
+
 def _listing(folder: Path, but_version: str) -> dict[str, str]:
     found = {}
-    for path in folder.rglob("*"):
+
+    def unread(error: OSError) -> None:
+        found[f"{error.filename}"] = f"unreadable {uuid.uuid4()}"  # never the same as anything
+
+    for path in (Path(base) / name for base, folders, names in os.walk(folder, onerror=unread) for name in (*folders, *names)):
         rel = path.relative_to(folder)
         if "__pycache__" in rel.parts or path.name == ".DS_Store" or (path.is_dir() and not path.is_symlink()):
             continue
@@ -362,10 +404,10 @@ def _listing(folder: Path, but_version: str) -> dict[str, str]:
                     continue
                 data = handle.read(MAX_BYTES + 1)
         except OSError:
-            found[rel.as_posix()] = "link " + os.readlink(path) if path.is_symlink() else "unreadable"
+            found[rel.as_posix()] = "link " + os.readlink(path) if path.is_symlink() else f"unreadable {uuid.uuid4()}"
             continue
         # Raising the version writes the manifest again, with ordinary line endings.
-        data = VERSION.sub(b"", data.replace(b"\r\n", b"\n").replace(b"\r", b"\n"), count=1)
+        data = _own_version(data.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
         found[rel.as_posix()] = hashlib.sha256(data).hexdigest()
     return found
 

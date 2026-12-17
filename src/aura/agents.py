@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from aura.audit import AuditLog
-from aura.skills import SkillError, content_hash, real_folder
+from aura.skills import SkillError, is_approved, real_folder
 
 
 class AgentError(ValueError):
@@ -145,12 +145,7 @@ class AgentRegistry:
         approval = self.approvals().get(name)
         if not isinstance(approval, dict) or not approval.get("digest"):
             return "unaudited"
-        try:
-            same = not any(p.is_symlink() for p in (self.live / name).rglob("*")) and (
-                content_hash(self.live / name) == approval["digest"])
-        except OSError:
-            same = False
-        return "approved" if same else "changed"
+        return "approved" if is_approved(self.live / name, approval["digest"]) else "changed"
 
     def _now(self) -> datetime:
         """The injectable clock keeps expiry evidence deterministic in tests."""

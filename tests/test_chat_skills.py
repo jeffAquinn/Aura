@@ -38,7 +38,7 @@ def test_multiple_intents_and_new_manifest():
 def install(aura, name):
     source = Path(__file__).resolve().parents[1] / "skills" / name
     path = aura.toolbox.skills.dir / name
-    shutil.copytree(source, path, dirs_exist_ok=True)
+    shutil.copytree(source, path, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     aura.toolbox.skills.approve(name, content_hash(path), "1.0.0", "aura-deps:test")
 
 

@@ -19,8 +19,7 @@ from typing import Any
 
 from aura.governor import AuditReport, Finding
 from aura.personal_data import open_plain
-from aura.skills import MAX_BYTES as MAX_SKILL
-from aura.skills import content_hash
+from aura.skills import content_digest
 
 FOLDER = "audit-evidence"  # beside the audit log
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
@@ -28,21 +27,8 @@ MAX_BYTES = 16 * 1024 * 1024  # unpacked: far over any report, so a damaged file
 
 
 def digest(folder: Path) -> tuple[str, bool, str]:
-    """The staged content's digest, whether it can only be this content's, and why it is empty when it is.
-    content_hash joins names and bytes with NUL and no lengths, so a file holding NUL could stand for
-    several files; and it passes over a __pycache__, so it can't stand for a folder that holds one. The
-    digest is empty for what the manifest gate refuses unread: a link, which would be read through, or a
-    folder over its size."""
-    everything = list(folder.rglob("*")) if folder.is_dir() else []
-    files = [p for p in everything if "__pycache__" not in p.parts]
-    if not files:
-        return "", False, "empty"
-    if any(p.is_symlink() for p in files):
-        return "", False, "link"
-    if sum(p.stat().st_size for p in files if p.is_file()) > MAX_SKILL:
-        return "", False, "size"
-    exact = len(files) == len(everything) and not any(b"\0" in p.read_bytes() for p in files if p.is_file())
-    return content_hash(folder), exact, ""
+    """The staged content's digest, whether it can only be this content's, and why it is empty when it is."""
+    return content_digest(folder)
 
 
 def summary(report: AuditReport, digest: str) -> dict[str, Any]:

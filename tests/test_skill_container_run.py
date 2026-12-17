@@ -139,7 +139,7 @@ def test_a_flagged_or_disabled_skill_is_refused_from_a_container(env):
         run(env)
     assert refused.value.reason == "disabled"
     env.manager.set_enabled("diff_tool", True)
-    env.manager.flag("diff_tool", "provenance", [{"message": "red"}])
+    env.manager.flag("diff_tool", "provenance", [{"message": "red"}], env.manager.approvals()["diff_tool"]["digest"])
     with pytest.raises(SkillRefused) as refused:
         run(env)
     assert refused.value.reason == "flagged"

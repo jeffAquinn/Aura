@@ -646,3 +646,90 @@ def test_an_audit_stopped_for_a_change_counts_against_what_it_began_with(script,
 def test_an_audit_that_ends_as_it_began_names_one_digest(env):  # noqa: F811
     audit(env)
     assert "digest_first" not in entries(env[0])[-1]
+
+
+# --- Aura's round 3, 2026-12-17 ---
+
+def test_a_change_that_is_taken_back_during_the_scan_hides_nothing(env, monkeypatch):  # noqa: F811
+    """F3: both digests agreed, and the scanner had read something else in between."""
+    from aura.governor import workshop as ws
+    settings, workshop, _, _ = env
+    code = settings.skills_inbox / "pdf_text" / "skill.py"
+    good = code.read_text()
+    bad = good + "\nimport subprocess\nsubprocess.run(['ls'])\n"
+    code.write_text(bad)
+
+    def swapped(real):
+        def scan(folder, *args):
+            staged = next(settings.staging_dir.glob("*/skills/pdf_text")) / "skill.py"
+            staged.write_text(good)
+            try:
+                return real(folder, *args)
+            finally:
+                staged.write_text(bad)
+        return scan
+    monkeypatch.setattr(ws, "scan_skill", swapped(ws.scan_skill))
+    monkeypatch.setattr(ws.quarantine, "scan", swapped(ws.quarantine.scan))
+    task = workshop.propose("pdf_text", wait=True)
+    assert task.report.blocked and any(f.check == "static-scan" and f.severity == "red" for f in task.report.findings)
+
+
+def test_a_change_that_is_taken_back_during_the_tests_is_noticed(env, monkeypatch):  # noqa: F811
+    """The copy Docker runs must be where Docker can see it, so it is watched instead."""
+    _, workshop, _, _ = env
+    real = workshop.manager.run_tests
+
+    def meanwhile(folder, *args, **kwargs):
+        code = folder / "test_skill.py"
+        kept = code.read_bytes()
+        code.write_text("def test_nothing():\n    pass\n")
+        try:
+            return real(folder, *args, **kwargs)
+        finally:
+            code.write_bytes(kept)
+    monkeypatch.setattr(workshop.manager, "run_tests", meanwhile)
+    task = audit(env)
+    assert task.report.blocked and any("while it was being audited" in f.message for f in task.report.findings)
+
+
+def test_no_check_reads_the_staging_folder(env, monkeypatch):  # noqa: F811
+    from aura.governor import workshop as ws
+    settings, workshop, _, _ = env
+    read = []
+
+    def watched(name, real):
+        def check(folder, *args, **kwargs):
+            read.append((name, Path(folder)))
+            return real(folder, *args, **kwargs)
+        return check
+    for where, name in ((ws, "load_manifest"), (ws, "scan_skill"), (ws, "load_agent_manifest"), (ws.quarantine, "scan")):
+        monkeypatch.setattr(where, name, watched(name, getattr(where, name)))
+    audit(env)
+    agent = settings.agents_inbox / "helper"
+    agent.mkdir(parents=True)
+    (agent / "agent.toml").write_text("name = 'helper'\n")
+    workshop.propose_agent("helper", wait=True)
+    assert len(read) >= 5 and not [name for name, folder in read if folder.is_relative_to(settings.vault_dir / "Audit_Staging")
+                                   or folder.is_relative_to(settings.staging_dir)]
+
+
+def test_an_edit_is_kept_even_when_staging_comes_to_match_it(env, monkeypatch):  # noqa: F811
+    """F4: what was replaced was compared with the staging folder, which can change after it was copied."""
+    from aura.governor import workshop as ws
+    settings, workshop, _, _ = env
+    workshop.decide(audit(env).id, approve=True)
+    live = settings.skills_dir / "pdf_text"
+    shutil.copytree(live, settings.skills_inbox / "pdf_text")
+    toml = settings.skills_inbox / "pdf_text" / "skill.toml"
+    toml.write_text(toml.read_text().replace('"1.0.0"', '"1.1.0"'))
+    task, real = audit(env), shutil.copytree
+    (live / "README.md").write_text("Edited by me")
+
+    def then_matches(source, target, *args, **kwargs):
+        done = real(source, target, *args, **kwargs)
+        if Path(target).parent.name.startswith(".installing-"):
+            (Path(source) / "README.md").write_text("Edited by me")
+        return done
+    monkeypatch.setattr(ws.shutil, "copytree", then_matches)
+    workshop.decide(task.id, approve=True)
+    assert [(kept / "README.md").read_text() for kept in workshop.trash_dir.glob("pdf_text*")] == ["Edited by me"]

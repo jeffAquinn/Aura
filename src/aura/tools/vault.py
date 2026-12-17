@@ -562,7 +562,8 @@ class Vault:
                     folders += 1
                 for name in filenames:
                     entry = current / name
-                    if name in PROJECT_COPY_SKIP or entry.is_symlink() or not entry.is_file():
+                    if (name in PROJECT_COPY_SKIP or entry.is_symlink() or not entry.is_file()
+                            or (current == source and name.casefold() == "skills")):  # it would stand in the registry's place
                         continue
                     shutil.copy2(entry, destination / name)
                     files += 1
