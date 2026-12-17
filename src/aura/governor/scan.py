@@ -25,7 +25,7 @@ SYSTEM_CALLS = {"system", "popen", "fork", "forkpty", "kill", "killpg", "startfi
 SYSTEM_STARTS = ("exec", "spawn", "posix_spawn")
 DYNAMIC = {"eval": "evaluates text as code", "exec": "runs text as code", "__import__": "imports by name at runtime",
            "compile": "turns text into code", "__builtins__": "reaches Python's built-in functions by another route",
-           "globals": "reaches a name by another route",
+           "globals": "reaches a name by another route", "locals": "reaches a name by another route",
            "breakpoint": "opens a debugger that runs other code"}  # fmt: skip
 ROUTES = {"__subclasses__", "__globals__", "__builtins__", "__bases__", "__base__", "__mro__", "__code__", "__loader__",
           "__self__", "__getattribute__", "__call__", "__import__", "__spec__", "f_builtins", "f_globals", "f_locals"}
@@ -266,10 +266,10 @@ def scan_file(path: Path, rel: str, uses: list[FileUse] | None = None) -> list[F
                 getter(node, getters[node.id])
             elif not node.id.isascii():
                 flag("yellow", "uses a look-alike letter in a name", node)
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.args:
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             if node.func.id == "vars":
                 flag("red", "reaches a module by another route (vars)", node)
-            elif node.func.id == "getattr":
+            elif node.func.id == "getattr" and node.args:
                 # A name that is put together, whatever it is taken from: what an object is can't be followed.
                 wanted = node.args[1].value if len(node.args) > 1 and isinstance(node.args[1], ast.Constant) else None
                 if not isinstance(wanted, str) or isinstance(node.args[0], ast.Starred) or wanted in GETTERS:

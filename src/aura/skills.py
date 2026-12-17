@@ -253,6 +253,12 @@ def load_manifest(folder: Path) -> dict[str, Any]:
             "hol": hol}  # fmt: skip
 
 
+def migratable(approvals: dict[str, Any]) -> dict[str, str | None]:
+    """Each approval's digest, for Vault.migrate_skill_registry. None where the approval doesn't say that its
+    digest was exact: files nobody approved could share it, so that skill is offered for a new audit."""
+    return {name: entry.get("digest") if entry.get("exact") is True else None for name, entry in approvals.items()}
+
+
 def content_hash(folder: Path) -> str:
     h = hashlib.sha256()
     for path in sorted(p for p in folder.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
@@ -348,14 +354,15 @@ class SkillManager:
             return True
 
     def approve(self, name: str, digest: str, version: str, image: str,
-                packages: list[tuple[str, str]] | None = None, image_id: str = "") -> None:  # fmt: skip
+                packages: list[tuple[str, str]] | None = None, image_id: str = "", exact: bool = False) -> None:  # fmt: skip
         """Record the user's approval of this exact content, and the exact packages in its image
         (direct and indirect), which the Continuous Audit re-checks. `image_id` binds the image by its
-        immutable ID (R13); an approval without one is audited again before a container runs it."""
+        immutable ID (R13); an approval without one is audited again before a container runs it. `exact`: the
+        audit found that the digest can only be this content's (governor/evidence.py)."""
         with self._lock:
             approvals = self.approvals()
             approvals[name] = {"digest": digest, "version": version, "image": image, "image_id": image_id,
-                               "enabled": True,
+                               "enabled": True, "exact": exact,
                                "packages": [list(p) for p in packages or []],
                                "approved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}  # fmt: skip
             self._save(approvals)

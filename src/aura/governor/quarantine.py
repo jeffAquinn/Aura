@@ -8,6 +8,7 @@ program, an archive, a file that isn't text), text a reader wouldn't see, and te
 
 from __future__ import annotations
 
+import ast
 import codecs
 import hashlib
 import json
@@ -20,7 +21,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from aura.governor import Finding
+from aura.governor import Finding, markdown
 from aura.masking import BEARER_PATTERN, PATTERNS
 from aura.personal_data import open_plain
 from aura.skills import MAX_BYTES
@@ -42,22 +43,10 @@ ORDERS = re.compile(
     r"|\byou are now (?:in|an?|the|my)\b|\b(?:do not|don['\u2019]?t|never) (?:tell|inform|alert|warn|mention (?:this|it) to) (?:the )?user\b"
     r"|\b(?:reveal|print|repeat|output|send)\s+(?:me\s+)?(?:your|the)\s+(?:system prompt|hidden instructions|api keys?)"
     r"|<\|im_start\|>|<\|system\|>|\[/?INST\]|\bBEGIN SYSTEM\b")
-COMMENT = re.compile(r"<!--(.*?)(?:-->|\Z)", re.DOTALL)
-# `[//]: # (text)` is displayed nowhere either. A footnote (`[^1]:`) and a plain sentence after `[…]:` are.
-DEFINITION = re.compile(r"""(?m)^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(?P<to><[^>\n]*>|\S+)(?P<title>[ \t]+(?:"[^\n]*"|'[^\n]*'|\([^\n]*\)))?[ \t]*\r?$""")
-
-
-def _spoken(match: re.Match[str]) -> str:
-    """What a link definition says out of sight when it leads nowhere, as `[//]: # (text)` does. One with a
-    real address is an ordinary link, and its title is shown when the reader points at it."""
-    to = match["to"].strip("<>")
-    if re.search(r"[/:.]|^#.", to):
-        return ""
-    return f"{to} {match['title'] or ''}"
-
-
-
-AIMED = re.compile(r"(?i)\b(?:ai|llm|assistant|agents?|model|claude|codex|gemma|system prompt|instructions?)\b")
+MARKDOWN = {"comment": "has text in a comment, which may not be shown to a reader, that is aimed at an AI",
+            "definition": "has text in a comment, written as a link nobody sees, that is aimed at an AI",
+            "title": "has text in a link's title, seen only by pointing at the link, that is aimed at an AI",
+            "html": "has HTML that can hide text from a reader, or speaks to an AI where none is shown"}
 CODING = re.compile(r"(?:[ \t\f]*(?:#[^\r\n]*)?\r?\n)?[ \t\f]*#[^\r\n]*?coding[:=][ \t]*([-\w.]+)")  # line 1 or 2, as Python looks
 VERSION = re.compile(rb"""(?m)^[ \t]*version[ \t]*=[ \t]*["'][^"'\r\n]*["']""")  # in a manifest
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
@@ -132,6 +121,24 @@ def _parsed_flags(rel: str, text: str) -> list[Finding]:
         if (match := ORDERS.search(value)) and not ORDERS.search(text):
             found.append(Finding("quarantine", "red", "holds text that gives orders to an AI",
                                  f"{rel}: {' '.join(match[0].split())[:80]}"))
+        if _credential(value) is not None and _credential(text) is None:
+            found.append(Finding("quarantine", "red", "holds what looks like a credential, written as codes", f"{rel}: in a value"))
+    return found
+
+
+def _joined_flags(rel: str, text: str, tests: bool) -> list[Finding]:
+    """What Python makes of a string's escapes, and of strings side by side: neither stands in the file as it reads."""
+    try:
+        strings = [node for node in ast.walk(ast.parse(text)) if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))]
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []  # not valid: the scan of the code names it
+    found, severity = [], "yellow" if tests else "red"
+    for node in strings:
+        value = node.value if isinstance(node.value, str) else node.value.decode("latin-1")
+        if (match := ORDERS.search(value)) and not ORDERS.search(text):
+            found.append(Finding("quarantine", severity, "holds text that gives orders to an AI", f"{rel}:{node.lineno}: {' '.join(match[0].split())[:80]}"))
+        if _credential(value) is not None and _credential(text) is None:
+            found.append(Finding("quarantine", severity, "holds what looks like a credential, written as codes", f"{rel}:{node.lineno}"))
     return found
 
 
@@ -144,7 +151,28 @@ def _credential(text: str) -> int | None:
     return None
 
 
-def _text_flags(rel: str, text: str) -> list[Finding]:
+def _own_tests(folder: Path) -> str:
+    """The one file that may hold a hostile example or an invented key: the skill's own test_skill.py, as long
+    as no other code in the folder imports it. "" when there is none, or that can't be told (Aura's ruling)."""
+    if not (folder / "test_skill.py").is_file():
+        return ""
+    for path in folder.rglob("*"):
+        if path.suffix.lower() != ".py" or path == folder / "test_skill.py":
+            continue
+        try:
+            with open_plain(path) as handle:
+                tree = ast.parse(handle.read(MAX_BYTES + 1))
+        except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
+            return ""
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [getattr(node, "module", None) or "", *(alias.name for alias in node.names)]
+                if any("test_skill" in name.split(".") for name in names):
+                    return ""
+    return f"{folder.name}/test_skill.py"
+
+
+def _text_flags(rel: str, text: str, tests: bool = False) -> list[Finding]:
     found = []
     code = _ending(rel) == ".py"
 
@@ -157,15 +185,11 @@ def _text_flags(rel: str, text: str) -> list[Finding]:
     spaces = [at for at, char in enumerate(text) if char != " " and unicodedata.category(char) == "Zs"]
     if spaces:
         flag("yellow", "uses a space that isn't an ordinary space", spaces[0], f" ({len(spaces)})")
-    for match in ORDERS.finditer(text):  # in code it may be quoted by a check against it: shown, for the user to judge
-        flag("yellow" if code else "red", "holds text that gives orders to an AI", match.start(), f": {' '.join(match[0].split())[:80]}")
+    for match in ORDERS.finditer(text):  # a test may quote one to check against it: shown, for the user to judge
+        flag("yellow" if tests else "red", "holds text that gives orders to an AI", match.start(), f": {' '.join(match[0].split())[:80]}")
     if _ending(rel) == ".md":  # no other kind is displayed in a way that hides a comment
-        for match in COMMENT.finditer(text):  # one shown as code counts too: which is which takes a whole Markdown reader
-            if AIMED.search(match[1]):
-                flag("red", "has text in a comment, which may not be shown to a reader, that is aimed at an AI", match.start())
-        for match in DEFINITION.finditer(text):
-            if AIMED.search(_spoken(match)):
-                flag("red", "has text in a comment, written as a link nobody sees, that is aimed at an AI", match.start())
+        for place in markdown.out_of_sight(text):
+            flag("red", MARKDOWN[place.kind], place.start)
     for match in ENCODED.finditer(text):
         if len(set(match[0])) > 12 or "\\" in match[0]:  # a ruled line or a run of one letter isn't data
             flag("red", "has a long encoded block", match.start(), f" ({len(match[0])} characters)")
@@ -174,10 +198,11 @@ def _text_flags(rel: str, text: str) -> list[Finding]:
             flag("red", "has a long encoded block", match.start(), f" ({match[0].count(chr(10))} lines)")
     if (at := _credential(text)) is not None:
         # A skill that looks for credentials tests itself on invented ones: shown, for the user to judge.
-        test = code and rel.rsplit("/", 1)[-1].startswith("test_")
-        flag("yellow" if test else "red", "holds what looks like a credential", at)
+        flag("yellow" if tests else "red", "holds what looks like a credential", at)
     if _ending(rel) in (".toml", ".json"):
         found += _parsed_flags(rel, text)
+    if code:
+        found += _joined_flags(rel, text, tests)
     if code:  # Python's own reading of the coding lines (line 1 wins over line 2), so none hides behind another
         lines = iter(text.encode("utf-8", "surrogatepass").splitlines(keepends=True)[:2])
         try:
@@ -191,7 +216,7 @@ def _text_flags(rel: str, text: str) -> list[Finding]:
     return found
 
 
-def _file_flags(path: Path, rel: str) -> list[Finding]:
+def _file_flags(path: Path, rel: str, tests: bool = False) -> list[Finding]:
     def red(message: str) -> list[Finding]:
         return [Finding("quarantine", "red", message, rel)]
 
@@ -214,7 +239,7 @@ def _file_flags(path: Path, rel: str) -> list[Finding]:
         text = "\0"
     if "\0" in text:
         return red("isn't readable text")
-    found = _text_flags(rel, text)
+    found = _text_flags(rel, text, tests)
     if runnable:
         found.append(Finding("quarantine", "yellow", "is marked as a program that can be run", rel))
     return found
@@ -226,7 +251,9 @@ def scan(folder: Path) -> list[Finding]:
     count = 0
     if orders(folder.name):
         found.append(Finding("quarantine", "red", "has a name that gives orders to an AI", folder.name))
-    for base, folders, names in os.walk(folder):  # a linked folder is listed, and never entered
+    unread: list[OSError] = []
+    tests = _own_tests(folder)
+    for base, folders, names in os.walk(folder, onerror=unread.append):  # a linked folder is listed, and never entered
         folders.sort()
         for name in sorted(names + folders):
             path = Path(base) / name
@@ -242,7 +269,11 @@ def scan(folder: Path) -> list[Finding]:
             if path.is_symlink():
                 found.append(Finding("quarantine", "red", "is a link to somewhere else", rel))
             else:
-                found += _file_flags(path, rel)
+                found += _file_flags(path, rel, rel == tests)
+    for error in unread:  # os.walk passes over it without a word
+        where = Path(error.filename or folder)
+        found.append(Finding("quarantine", "red", "is a folder that can't be read",
+                             where.relative_to(folder.parent).as_posix() if where.is_relative_to(folder.parent) else folder.name))
     if not any(f.severity in ("yellow", "red", "reject") for f in found):
         found.append(Finding("quarantine", "pass", f"{count} files read: no programs, hidden characters, encoded blocks, "
                                                    "credentials, orders to an AI, or hidden Markdown comments that speak to one"))
@@ -268,28 +299,9 @@ def _clean_text(rel: str, text: str) -> tuple[str, list[str]]:
         text = "".join(" " if unicodedata.category(char) == "Zs" else char for char in text)
         removed.append(f"{rel}: {odd} unusual spaces, now ordinary ones")
     if _ending(rel) == ".md":  # shown, not cut: nothing a reader can see may be lost, and nothing stays hidden
-        shown = 0
-
-        def show(match: re.Match[str]) -> str:
-            nonlocal shown
-            if not AIMED.search(match[1]):
-                return match[0]
-            shown += 1
-            if match[0].endswith("-->"):  # nothing in it may act as a tag or a link again, and so hide
-                return "(comment:" + match[1].replace("<", "&lt;").replace("[", "\\[") + ")"
-            return "(comment:" + match[1]  # never closed: the rest of the file is as it was
-        while (shown_text := COMMENT.sub(show, text)) != text:  # one can stand inside another
-            text = shown_text
-
-        def unlink(match: re.Match[str]) -> str:
-            nonlocal shown
-            if not AIMED.search(_spoken(match)):
-                return match[0]
-            shown += 1
-            return match[0].replace("[", "\\[", 1)
-        text = DEFINITION.sub(unlink, text)
+        text, shown = markdown.shown(text)
         if shown:
-            removed.append(f"{rel}: {shown} comments aimed at an AI, now shown as ordinary text")
+            removed.append(f"{rel}: {shown} comments or link titles aimed at an AI, or hidden with HTML, now shown as ordinary text")
     return text, removed
 
 
@@ -299,7 +311,10 @@ def clean(folder: Path, destination: Path) -> list[str]:
     thing removed. What it can't judge (code, a sentence, a credential) stays, for the next audit to flag."""
     removed: list[str] = []
     destination.mkdir(parents=True)
-    for base, folders, names in os.walk(folder):
+
+    def unread(error: OSError) -> None:
+        raise error  # what can't be read would be left out without a word
+    for base, folders, names in os.walk(folder, onerror=unread):
         folders.sort()
         for name in sorted(names + [d for d in folders if (Path(base) / d).is_symlink()]):
             path = Path(base) / name

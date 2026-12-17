@@ -359,6 +359,7 @@ def test_content_whose_digest_others_could_share_never_migrates(env):  # Aura's 
     digest = content_hash(source / "skills" / "two")
     assert content_hash(source / "skills" / "one") == digest  # different files, one digest
     assert vault.migrate_skill_registry(source, {"one": digest, "two": digest}) == ["two"]
+    assert vault.migrate_skill_registry(source, {"two": None}) == []  # an approval that can't say which of them it was
 
 
 # ── approval prompt text: honest about what will happen ────────────────────────────────────

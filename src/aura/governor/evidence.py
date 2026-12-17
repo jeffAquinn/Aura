@@ -63,7 +63,8 @@ def contradicts(entry: dict[str, Any], record: dict[str, Any]) -> list[str]:
                              findings=[Finding(check=f["check"], severity=f["severity"], message=f["message"])  # recorded, not raised
                                        for f in kept["findings"]])
         found = summary(report, entry.get("digest") or "") | {
-            "task": entry.get("task"), "digest_exact": entry.get("digest_exact"), "blocked": report.blocked, "risk": report.risk}
+            "task": entry.get("task"), "digest_exact": entry.get("digest_exact"), "digest_first": entry.get("digest_first"),
+            "blocked": report.blocked, "risk": report.risk}
     except (KeyError, TypeError, AttributeError, ValueError) as error:
         raise ValueError(f"its report can't be read: {type(error).__name__}") from error
     wrong = {key for key, value in found.items() if entry.get(key) != value}

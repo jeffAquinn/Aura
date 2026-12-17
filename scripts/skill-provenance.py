@@ -62,6 +62,8 @@ def audited(entries: list[dict[str, Any]], name: str, reviewed: str, folder: Pat
     if any(e.get("blocked") is not False and not e.get("digest") and e.get("digest_missing") not in ("link", "size")
            for e in audits[audits.index(entry) + 1:]):
         problems.append("a newer audit of this skill was blocked, and names no content")
+    if any(e.get("digest_first") == reviewed for e in audits[audits.index(entry) + 1:]):
+        problems.append("a newer audit began with this content and was stopped, because its files changed while it ran")
     if entry.get("digest_exact") is not True:
         problems.append("the audited files held NUL bytes or a __pycache__, or weren't checked for them")
     if entry.get("blocked") is not False:

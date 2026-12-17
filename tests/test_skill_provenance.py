@@ -575,20 +575,74 @@ def test_a_cache_beside_the_source_is_never_called_exact(tmp_path):  # Aura, T1c
     assert evidence.digest(tmp_path) == (found, False, "")  # the digest itself, which approvals use, is as before
 
 
-def test_a_cache_planted_during_the_audit_is_recorded_and_decides_nothing(script, env, monkeypatch, capsys):  # noqa: F811
+@pytest.mark.parametrize("late", ["cache", "same digest", "unreadable"])
+def test_a_change_the_digest_alone_wouldnt_show_stops_the_audit(script, env, monkeypatch, late):  # noqa: F811
+    """Code review, 2026-12-16: a cache, files that share the digest, and a file that can't be read again."""
     from aura.governor import workshop as ws
-    settings, _, _, _ = env
+    settings = env[0]
+    draft = settings.skills_inbox / "pdf_text"
+    (draft / "a.txt").write_text("1")
+    (draft / "b.txt").write_text("2")
     real = ws.resolve
 
     def meanwhile(requirements):
-        cache = next(settings.staging_dir.glob("*/skills/pdf_text")) / "__pycache__"
-        cache.mkdir()
-        (cache / "skill.cpython-313.pyc").write_bytes(b"planted")
+        staged = next(settings.staging_dir.glob("*/skills/pdf_text"))
+        if late == "cache":
+            (staged / "__pycache__").mkdir()
+            (staged / "__pycache__" / "skill.cpython-313.pyc").write_bytes(b"planted")
+        elif late == "unreadable":
+            (staged / "a.txt").chmod(0)
+        else:
+            (staged / "a.txt").write_bytes(b"1\0b.txt\x002")
+            (staged / "b.txt").unlink()
+            assert content_hash(staged) == content_hash(draft)
         return real(requirements)
     monkeypatch.setattr(ws, "resolve", meanwhile)
     task = audit(env)
-    assert not task.report.blocked and entries(settings)[-1]["digest_exact"] is False
-    env[1].decide(task.id, approve=True)
-    assert not list((settings.skills_dir / "pdf_text").rglob("*.pyc"))  # it is never installed
-    assert run(script, settings, task.digest) == 1
-    assert "__pycache__" in capsys.readouterr().out
+    entry = entries(settings)[-1]
+    assert task.stage == "awaiting" and task.report.blocked and entry["digest_first"] == content_hash(draft)
+    assert run(script, settings, content_hash(draft)) == 1
+
+
+def test_the_tests_run_only_on_what_was_scanned(env, monkeypatch):  # noqa: F811
+    """Code review, 2026-12-16: the image can take minutes to build, and the files were copied again after it."""
+    settings, workshop, _, sandbox = env
+    real, ran = sandbox.build_image, []
+
+    def build(*args, **kwargs):
+        (next(settings.staging_dir.glob("*/skills/pdf_text")) / "late.txt").write_text("x")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(sandbox, "build_image", build)
+    monkeypatch.setattr(workshop.manager, "run_tests", lambda *args, **kwargs: ran.append(1))
+    task = audit(env)
+    assert task.report.blocked and not ran and entries(settings)[-1]["digest_first"]
+
+
+@pytest.mark.parametrize("late", ["file", "link"])
+def test_an_audit_stopped_for_a_change_counts_against_what_it_began_with(script, deployed, monkeypatch, capsys, late):
+    """Aura, T1c round 2, F1: the entry named only the content it ended with, so an earlier pass hid it."""
+    from aura.governor import workshop as ws
+    settings, digest, env_ = deployed
+    shutil.copytree(settings.skills_dir / "pdf_text", settings.skills_inbox / "pdf_text")
+    real = ws.resolve
+
+    def meanwhile(requirements):
+        staged = next(settings.staging_dir.glob("*/skills/pdf_text")) / "late.txt"
+        staged.symlink_to("/etc/hosts") if late == "link" else staged.write_text("x")
+        return real(requirements)
+    monkeypatch.setattr(ws, "resolve", meanwhile)
+    stopped = audit(env_)
+    assert stopped.report.blocked
+    entry = entries(settings)[-1]
+    assert entry["digest_first"] == digest != entry["digest"]
+    assert run(script, settings, digest) == 1
+    assert "began with this content" in capsys.readouterr().out
+    monkeypatch.setattr(ws, "resolve", real)
+    env_[1].decide(stopped.id, approve=False)
+    env_[1].decide(audit(env_).id, approve=True)  # audited again, and whole: that answers it
+    assert run(script, settings, digest) == 0, capsys.readouterr().out
+
+
+def test_an_audit_that_ends_as_it_began_names_one_digest(env):  # noqa: F811
+    audit(env)
+    assert "digest_first" not in entries(env[0])[-1]

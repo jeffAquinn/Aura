@@ -181,7 +181,7 @@ class Toolbox:
         from aura.developer.workflow import Developer
         from aura.governor.continuous import ContinuousAudit
         from aura.governor.workshop import Workshop
-        from aura.skills import SkillManager
+        from aura.skills import SkillManager, migratable
         from aura.tools.chats import chat_tools
         from aura.tools.developer import developer_tools
         from aura.tools.workshop import workshop_tools
@@ -190,7 +190,7 @@ class Toolbox:
         # Older Aura versions kept the live registry beside the source checkout. Bring only
         # missing skills whose exact content was approved into the Vault; never overwrite a user's
         # Vault-local version or copy unaudited code out of the pending Inbox workflow.
-        vault.migrate_skill_registry(settings.project_dir, {name: entry.get("digest") for name, entry in skills.approvals().items()})
+        vault.migrate_skill_registry(settings.project_dir, migratable(skills.approvals()))
         workshop = Workshop(settings, skills, sandbox, audit, run_suite=run_suite)
         continuous = ContinuousAudit(skills, audit, settings.data_dir / "continuous_audit.json", agents=workshop.agents)
         dev_container = container or DevContainer(sandbox, secrets, audit)

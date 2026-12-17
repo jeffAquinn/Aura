@@ -30,12 +30,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from aura.agents import AgentError, AgentRegistry, without_finders_files
+from aura.agents import load_manifest as load_agent_manifest
 from aura.audit import AuditLog
-from aura.agents import AgentError, AgentRegistry, load_manifest as load_agent_manifest, without_finders_files
 from aura.config import Settings
 from aura.governor import AuditReport, Finding, evidence, field_notes, quarantine
-from aura.governor.provenance import check_package, resolve
 from aura.governor.mechanics import compare as compare_mechanics
+from aura.governor.provenance import check_package, resolve
 from aura.governor.scan import FileUse, scan_skill
 from aura.skills import (
     HOL_RUNNER,
@@ -49,7 +50,12 @@ from aura.skills import (
     load_manifest,
     real_folder,
 )
-from aura.tools.sandbox import BUILD_TIMEOUT, INSPECT_TIMEOUT, Sandbox, SandboxUnavailable
+from aura.tools.sandbox import (
+    BUILD_TIMEOUT,
+    INSPECT_TIMEOUT,
+    Sandbox,
+    SandboxUnavailable,
+)
 
 log = logging.getLogger(__name__)
 
@@ -137,6 +143,8 @@ class Task:
     digest: str = ""
     digest_missing: str = ""  # why the digest is empty: "link", "size" or "empty" (evidence.digest)
     digest_exact: bool = False  # the digest can only be this content's: no NUL in a file, no __pycache__ beside it
+    source_print: str = ""  # what was staged from its source, by quarantine.fingerprint
+    digest_first: str = ""  # what the audit began with, when the files changed while it ran (then `digest` is what it ended with)
     pins: list[tuple[str, str]] = field(default_factory=list)  # every package in the image
     source: Path | None = None  # where the skill comes from (default: the Skills Inbox)
     sandbox_skill: Path | None = None  # short-lived visible Docker mount used only for skill tests
@@ -321,6 +329,8 @@ class Workshop:
         if self._open_task(name) is not None:
             raise WorkshopError(f"'{name}' is already being reviewed")
         task = Task(id=uuid.uuid4().hex[:8], skill=name, kind=kind, source=source, origin=origin)
+        with suppress(OSError):  # taken here too: a copy that then fails to be staged still makes way for the next
+            task.source_print = quarantine.fingerprint(source)
         self.tasks[task.id] = task
         self.audit.record("skill_proposed", skill=name, task=task.id)
         if wait:
@@ -553,6 +563,8 @@ class Workshop:
 
     def _notice_edits(self) -> None:
         """With `_changed_reconcile` held."""
+        with LIVE_SKILLS:
+            self._recover_aside()
         noticed, waiting = self._changed_waiting, {}
         with LIVE_SKILLS:  # never while a savepoint copies that folder
             without_finders_files(self.settings.skills_dir)
@@ -770,6 +782,8 @@ class Workshop:
         found = evidence.summary(task.report, task.digest) | {"digest_exact": task.digest_exact}
         if task.digest_missing:
             found["digest_missing"] = task.digest_missing
+        if task.digest_first:
+            found["digest_first"] = task.digest_first
         try:
             record = {"task": task.id, "kind": task.kind, **found, "report": task.report.to_dict()}
             return found | evidence.write(self.settings.audit_log.parent / evidence.FOLDER,
@@ -782,6 +796,7 @@ class Workshop:
         self._checkpoint(task, 5, "Creating an isolated shadow project…")
         name = task.skill
         task.worktree = self.settings.staging_dir / task.id
+        self._unlinked(task.worktree)  # before anything there is removed or written
         if task.worktree.exists():
             shutil.rmtree(task.worktree)
         folder = "agents" if task.kind == "agent" else "skills"
@@ -790,6 +805,7 @@ class Workshop:
         self._unlinked(task.source or inbox / name)
         shutil.copytree(task.source or inbox / name, dest, symlinks=True,
                         ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))  # fmt: skip
+        task.source_print = quarantine.fingerprint(dest)
         self._checkpoint(task, 12, "Recording the proposed skill for review…")
 
     def _audit(self, task: Task) -> AuditReport:
@@ -881,10 +897,7 @@ class Workshop:
 
         # Again, now that the scan and the dependency checks are done: what is approved is what is tested next.
         without_finders_files(folder)
-        read = task.digest
-        task.digest, task.digest_exact, task.digest_missing = evidence.digest(folder)
-        if task.digest != read:  # the staging folder is in the Vault: what is there now was never scanned
-            add(Finding("write-scope", "red", "its files changed while it was being audited"))
+        if not self._as_scanned(task, report, folder):
             return report
         # The image contains the audited package set, not the skill's source.  Source mounts
         # read-only at runtime, so skills with an identical package resolution share one image.
@@ -923,13 +936,37 @@ class Workshop:
         report.image = image
         task.image_id = self._image_id(image)  # read before the tests run: the approval binds the image tested
         self._checkpoint(task, 84, "Running the skill's tests in the isolated sandbox…")
-        report.tests = self.manager.run_tests(self._sandbox_skill_copy(task, folder), image,
+        try:
+            copy = self._sandbox_skill_copy(task, folder)
+        except OSError:
+            if self._as_scanned(task, report, folder):
+                raise  # the files are as they were: the copy failed for another reason
+            return report
+        if not self._as_scanned(task, report, copy):  # building the image can take minutes
+            return report
+        report.tests = self.manager.run_tests(copy, image,
                                               vault=manifest["permissions"]["vault"] == "read")
         if self.run_suite:
             self._checkpoint(task, 92, "Running Aura's offline regression suite…")
             report.suite = self._suite(wt, task.cancel_requested)
         self._checkpoint(task, 98, "Finalizing the audit report…")
         return report
+
+    @staticmethod
+    def _as_scanned(task: Task, report: AuditReport, folder: Path) -> bool:
+        """Whether `folder` still holds exactly what was scanned. The staging folders are in the Vault, where
+        anything may write. If it doesn't, a red finding says so, and the audit's record names both contents."""
+        first = task.digest
+        try:
+            now = evidence.digest(folder)
+        except OSError:
+            now = ("", False, "unreadable")
+        if now[:2] == (first, task.digest_exact):  # exact too: other files can share a digest that isn't
+            return True
+        task.digest_first = first
+        task.digest, task.digest_exact, task.digest_missing = now
+        report.findings.append(Finding("write-scope", "red", "its files changed while it was being audited"))
+        return False
 
     def _audit_agent(self, task: Task) -> AuditReport:
         """Audit a declarative agent record with the same scope, suite, and approval gates.
@@ -984,6 +1021,7 @@ class Workshop:
         """
         root = self.settings.vault_dir / "Audit_Temp" / task.id
         target = root / task.skill
+        self._unlinked(root)
         if root.exists():
             shutil.rmtree(root)
         root.parent.mkdir(parents=True, exist_ok=True)
@@ -1205,28 +1243,38 @@ class Workshop:
             if task.report.suite.get("failed", 0) > 0:
                 found.append(Finding("tests", "red", "Aura's own tests failed with it", str(task.report.suite.get("summary") or "")[:200]))
             left = [f for f in found if f.severity in ("red", "reject")]
-            aside = self._trash_place(task.skill) if original.exists() else None
-            if aside is not None:
-                if not self.trash_dir.is_dir():
-                    raise WorkshopError("the Trash can't be reached, so nothing was changed")
-                shutil.move(str(original), str(aside))
+            if original.exists() and not self.trash_dir.is_dir():
+                raise WorkshopError("the Trash can't be reached, so nothing was changed")
+            out = self._take_out(original, making, staged) if original.exists() else None
             try:
                 copy.rename(original)
             except OSError as error:
                 if original.exists():  # something else stands there now: to move it back would put one in the other
+                    if out is not None:
+                        try:
+                            shutil.move(str(out), str(self._trash_place(task.skill)))
+                        except OSError:
+                            self._put_back(out, original)  # it can't be, and this says where it is
                     raise WorkshopError(f"another '{task.skill}' appeared in the inbox, so no clean copy was made"
-                                        + ("; the flagged one is in the Trash" if aside else "")) from error
-                if aside is not None:
-                    try:
-                        shutil.move(str(aside), str(original))
-                    except OSError:
-                        raise WorkshopError(f"no clean copy was made, and the flagged one couldn't be put back: it is in the Trash as '{aside.name}'") from error
+                                        + ("; the flagged one is in the Trash" if out else "")) from error
+                if out is not None:
+                    self._put_back(out, original)
                 raise
+            if out is not None:
+                try:
+                    shutil.move(str(out), str(self._trash_place(task.skill)))
+                except OSError as error:  # the flagged one may not stay here unseen, so all of it is undone
+                    with suppress(OSError):
+                        original.rename(copy)
+                    self._put_back(out, original)
+                    raise WorkshopError("the flagged one couldn't be moved to the Trash, so nothing was changed: "
+                                        f"{error.strerror or type(error).__name__}") from error
             if any(f.check == "quarantine" and manifest.name in f.detail for f in left):
                 parsed = None  # its own words are what was flagged: none of them goes into a brief
-            return removed, left, parsed, aside is not None
+            return removed, left, parsed, out is not None
         finally:
-            shutil.rmtree(making, ignore_errors=True)
+            if not any(making.glob("out/*")):  # never with the only copy of something still in it
+                shutil.rmtree(making, ignore_errors=True)
 
     def _settle_installed(self, task: Task, agent: bool) -> str:
         """What happens to the installed copy, in words for the user ("" when nothing does). When it holds what
@@ -1238,7 +1286,7 @@ class Workshop:
         live = (self.settings.agents_dir if agent else self.settings.skills_dir) / task.skill
         step = "It couldn't be compared with what was flagged, so it was left as it is"
         try:
-            if not live.is_dir() or live.is_symlink():
+            if not self._really_ours(live):
                 return ""
             with LIVE_SKILLS:
                 without_finders_files(live)
@@ -1270,7 +1318,19 @@ class Workshop:
             step = "It holds the same as what was flagged, and it couldn't be moved to the Trash. It isn't in use. Remove it yourself"
             image = None if agent else (self.manager.approvals().get(task.skill) or {}).get("image")
             with LIVE_SKILLS:
-                shutil.move(str(live), str(self._trash_place(task.skill)))
+                making = Path(tempfile.mkdtemp(prefix=".removing-", dir=live.parent))
+                try:
+                    out = self._take_out(live, making, staged, "" if agent else "skill.toml")
+                    try:
+                        shutil.move(str(out), str(self._trash_place(task.skill)))
+                    except OSError:
+                        self._put_back(out, live)
+                        raise
+                except WorkshopError as error:
+                    return ("Left as it is. " if live.exists() else "") + f"{str(error)[:1].upper()}{str(error)[1:]}."
+                finally:
+                    if not any(making.glob("out/*")):
+                        shutil.rmtree(making, ignore_errors=True)
                 step = "Moved to the Trash, because it holds the same as what was flagged. A later step failed, so restart Aura"
                 if not agent:
                     self.manager.forget(task.skill)
@@ -1310,9 +1370,9 @@ class Workshop:
         task = self.tasks.get(task_id)
         if task is None or task.stage not in ("awaiting", "failed"):
             return
-        self._cleanup(task)
         if task.origin:
-            self._clear_inbox_source(task)
+            self._clear_inbox_source(task)  # while what was audited is still there to compare with
+        self._cleanup(task)
         task.stage, task.message = "discarded", message
         self._drop_test_image(task)
         self.audit.record("skill_discarded", skill=task.skill, task=task.id)
@@ -1352,10 +1412,10 @@ class Workshop:
         # A user can audit a skill again after it was installed (or restore a saved Audit Card).
         # If its exact audited content is already live, there is no Git change to commit. Treat
         # approval as idempotent instead of leaving the card stuck on a failed empty commit.
-        already_live = live.is_dir() and content_hash(live) == task.digest
+        already_live = live.is_dir() and evidence.digest(live)[:2] == (task.digest, True)
         if already_live:
             self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins,
-                                 image_id=self._approved_image_id(task))
+                                 image_id=self._approved_image_id(task), exact=task.digest_exact)
             self._clear_inbox_source(task)
             self._cleanup(task)
             self.on_deployed()
@@ -1371,32 +1431,10 @@ class Workshop:
             self.audit.record("skill_deployed", skill=name, task=task.id, verified=ok, existing=True)
             return
         staged = task.worktree / "skills" / name
-        # Not what was approved there (edited, perhaps into something invalid), nor what this deploys.
-        edited = any(s.name == name and s.status != "approved" for s in self.manager.scan()) and not quarantine.same(
-            live, staged, but_version="skill.toml")
-        # Copied first, and the copy is what is checked: nothing that lands in the staging folder since can be
-        # installed, nor compiled code beside the source, which no digest covers.
-        live.parent.mkdir(parents=True, exist_ok=True)
-        making = Path(tempfile.mkdtemp(prefix=".installing-", dir=live.parent))
-        try:
-            ready = making / name
-            shutil.copytree(staged, ready, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
-            if not task.digest or evidence.digest(ready)[0] != task.digest:
-                raise WorkshopError(f"'{name}' changed after its audit, so it wasn't installed; audit it again")
-            with LIVE_SKILLS:
-                if edited:  # the user's own edit, which this replaces: it stays recoverable
-                    try:
-                        shutil.move(str(live), str(self._trash_place(name, "replaced")))
-                    except OSError as error:
-                        raise WorkshopError("your edit of the installed copy couldn't be moved to the Trash, so nothing was "
-                                            f"changed: {error.strerror or type(error).__name__}") from error
-                elif live.exists():
-                    shutil.rmtree(live)
-                ready.rename(live)
-                self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins,
-                                     image_id=self._approved_image_id(task))
-        finally:
-            shutil.rmtree(making, ignore_errors=True)
+        with LIVE_SKILLS:
+            edited = self._install(task, staged, live, (self.manager.approvals().get(name) or {}).get("digest"))
+            self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins,
+                                 image_id=self._approved_image_id(task), exact=task.digest_exact)
         self._record_deploy(name, task.report.version)
         self._clear_inbox_source(task)
         # A replacement can make Aura's previous bundle unreachable.  Delete only that exact,
@@ -1417,6 +1455,108 @@ class Workshop:
             self.manager.set_enabled(name, False)
             self.on_deployed()
         self.audit.record("skill_deployed", skill=name, task=task.id, verified=ok)
+
+    def _install(self, task: Task, staged: Path, live: Path, approved: str | None) -> bool:
+        """Put the audited content live, whole or not at all. What was there is first moved aside, and only then
+        judged: nothing can change it any more. The user's own edit (neither what was `approved` there nor what
+        this installs) goes to the Trash, and True is returned."""
+        name = task.skill
+        live.parent.mkdir(parents=True, exist_ok=True)
+        making = Path(tempfile.mkdtemp(prefix=".installing-", dir=live.parent))
+        ready, before = making / name, making / "before" / name  # by its own name, for _recover_aside
+        try:
+            # Copied first, and the copy is what is checked: nothing that lands in the staging folder since can be
+            # installed, nor compiled code beside the source, which no digest covers.
+            shutil.copytree(staged, ready, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
+            if not task.digest or evidence.digest(ready)[:2] != (task.digest, True):
+                raise WorkshopError(f"'{name}' changed after its audit, so it wasn't installed; audit it again")
+            if live.exists():
+                before.parent.mkdir()
+                live.rename(before)
+            placed = False
+            try:
+                ready.rename(live)
+                placed = True
+                without_finders_files(before)
+                edited = before.exists() and not self._is_approved(before, approved) and not quarantine.same(
+                    before, staged, but_version="agent.toml" if task.kind == "agent" else "skill.toml")
+                if edited:
+                    try:
+                        shutil.move(str(before), str(self._trash_place(name, "replaced")))
+                    except OSError as error:
+                        raise WorkshopError("your edit of the installed copy couldn't be moved to the Trash, so nothing was "
+                                            f"changed: {error.strerror or type(error).__name__}") from error
+            except BaseException:
+                if placed:  # only what was put there a moment ago makes way again; if it can't, _put_back says so
+                    with suppress(OSError):
+                        live.rename(making / "undone")
+                if before.exists():
+                    self._put_back(before, live)
+                raise
+            if before.exists():  # the version this replaces: what can't be removed never undoes the install
+                try:
+                    shutil.rmtree(before)
+                except OSError as error:
+                    log.warning("the replaced version of %s couldn't be removed from %s: %s", name, making.name, type(error).__name__)
+            return edited
+        finally:
+            if not before.exists():  # never with something of the user's still in it
+                shutil.rmtree(making, ignore_errors=True)
+
+    def _recover_aside(self) -> None:
+        """Put back a folder that a crash left set aside, or move it to the Trash when its place is taken. Asked
+        at every refresh, of what is older than a minute: a newer one may be an install that is running now."""
+        for root in (self.settings.skills_dir, self.settings.agents_dir, self.settings.skills_inbox, self.settings.agents_inbox):
+            if not self._really_ours(root):
+                continue
+            for making in (p for p in root.iterdir() if p.name.startswith((".installing-", ".clean-", ".removing-", ".clearing-"))):
+                try:
+                    if not self._really_ours(making) or time.time() - making.stat().st_mtime < 60:
+                        continue
+                    for aside in (*making.glob("before/*"), *making.glob("out/*")):
+                        place = root / aside.name
+                        where = "put back" if not place.exists() else "the Trash"
+                        if place.exists():
+                            shutil.move(str(aside), str(self._trash_place(aside.name, "found")))
+                        else:
+                            aside.rename(place)
+                        self.audit.record("skill_folder_recovered", name=aside.name, folder=root.name, where=where)
+                    shutil.rmtree(making)
+                except OSError as error:
+                    log.warning("%s in %s couldn't be dealt with: %s", making.name, root.name, type(error).__name__)
+
+    @staticmethod
+    def _put_back(aside: Path, folder: Path) -> None:
+        """Undo a move aside. If it can't be, say where the folder is: the hidden one it is in is kept."""
+        try:
+            if folder.exists():
+                raise FileExistsError(17, "something else stands in its place")
+            aside.rename(folder)
+        except OSError as error:
+            raise WorkshopError(f"'{folder.name}' couldn't be put back ({error.strerror or type(error).__name__}): it is in the hidden "
+                                f"folder '{aside.parents[1].name}' in '{folder.parent.name}'") from error
+
+    @staticmethod
+    def _is_approved(folder: Path, digest: str | None) -> bool:
+        """Exactly that: a link or compiled code beside the files is in no digest, and makes it an edit."""
+        try:
+            return evidence.digest(folder)[:2] == (digest, True)
+        except OSError:
+            return False
+
+    def _take_out(self, folder: Path, making: Path, like: Path | str, but_version: str = "") -> Path:
+        """Move a folder aside and make sure it is what it was compared with. If it changed at the last moment it
+        is put back. `like`: a folder, or a fingerprint taken earlier. The Trash comes after: macOS may not let Aura read what is in it."""
+        out = making / "out" / folder.name  # by its own name, for _recover_aside
+        out.parent.mkdir()
+        folder.rename(out)
+        try:
+            if quarantine.fingerprint(out) == like if isinstance(like, str) else quarantine.same(out, like, but_version):
+                return out
+        except OSError:
+            pass
+        self._put_back(out, folder)
+        raise WorkshopError(f"'{folder.name}' changed just now, so it was left as it is; reject this card and audit it again")
 
     @staticmethod
     def _reads_vault(live: Path) -> bool:
@@ -1444,10 +1584,18 @@ class Workshop:
         """
         source = task.source
         inbox = self.settings.agents_inbox if task.kind == "agent" else self.settings.skills_inbox
-        if (source is None or source.is_symlink() or not source.is_dir() or source.name != task.skill
-                or source.parent.resolve() != inbox.resolve()):
+        if source is None or source != inbox / task.skill or not self._really_ours(source):
             return
-        shutil.rmtree(source)
+        making = None
+        try:  # only what was audited: an edit made since is the user's next version, and stays
+            making = Path(tempfile.mkdtemp(prefix=".clearing-", dir=inbox))
+            shutil.rmtree(self._take_out(source, making, task.source_print))
+        except (WorkshopError, OSError) as error:
+            log.warning("the inbox's copy of %s was left there: %s", task.skill, type(error).__name__)
+            return
+        finally:
+            if making is not None and not any(making.glob("out/*")):
+                shutil.rmtree(making, ignore_errors=True)
         self.audit.record("agent_inbox_cleared" if task.kind == "agent" else "skill_inbox_cleared",
                           **({"agent": task.skill} if task.kind == "agent" else {"skill": task.skill}), task=task.id)
 
@@ -1462,18 +1610,13 @@ class Workshop:
         new = task.worktree / "agents" / name
         live = self.settings.agents_dir / name
         self._unlinked(live)
-        without_finders_files(new)
-        if not task.digest or evidence.digest(new)[0] != task.digest:
-            raise WorkshopError(f"'{name}' changed after its audit, so it wasn't installed; audit it again")
-        if live.exists():
-            shutil.rmtree(live)
-        live.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(new, live)
+        edited = self._install(task, new, live, (self.agents.approvals().get(name) or {}).get("digest"))
         self.agents.recognize(name, task.digest)
         self._clear_inbox_source(task)
         self._cleanup(task)
         task.stage = "deployed"
-        task.message = "Recognized in the Workstation. It remains a non-executable manifest."
+        task.message = "Recognized in the Workstation. It remains a non-executable manifest." + (
+            " The record you had edited is in the Trash." if edited else "")
         self.audit.record("agent_deployed", agent=name, task=task.id, verified=True)
 
     def uninstall(self, name: str) -> None:
@@ -1484,6 +1627,7 @@ class Workshop:
         live = self.settings.skills_dir / name
         if not live.is_dir() or name.startswith((".", "_")) or live.parent != self.settings.skills_dir:
             raise WorkshopError(f"'{name}' is not an installed skill")
+        self._unlinked(live)
         image = (self.manager.approvals().get(name) or {}).get("image")
         try:
             with LIVE_SKILLS:
@@ -1498,16 +1642,24 @@ class Workshop:
         finally:  # once removal starts, Aura's tools reload even if a step fails (its error still surfaces)
             self.on_deployed()
 
+    def _really_ours(self, folder: Path) -> bool:
+        """Whether one of the audit's own folders is there, and is reached through no link: only then may
+        anything in it be removed. Through a link it would be somebody's own files."""
+        try:
+            self._unlinked(folder)
+        except WorkshopError:
+            return False
+        return folder.is_dir()
+
     def _cleanup(self, task: Task) -> None:
-        if task.worktree and task.worktree.exists():
-            if task.worktree.exists() and task.worktree.parent.resolve() == self.settings.staging_dir.resolve():
-                shutil.rmtree(task.worktree, ignore_errors=True)
         staging = self.settings.staging_dir
-        if staging.is_dir() and not any(staging.iterdir()):
+        if task.worktree and task.worktree.parent == staging and self._really_ours(task.worktree):
+            shutil.rmtree(task.worktree, ignore_errors=True)
+        if self._really_ours(staging) and not any(staging.iterdir()):
             staging.rmdir()
         if task.sandbox_skill:
             root = self.settings.vault_dir / "Audit_Temp" / task.id
-            if task.sandbox_skill.is_relative_to(root) and root.parent.resolve() == (self.settings.vault_dir / "Audit_Temp").resolve():
+            if task.sandbox_skill.is_relative_to(root) and self._really_ours(root):
                 shutil.rmtree(root, ignore_errors=True)
 
     def _drop_test_image(self, task: Task) -> None:
@@ -1716,19 +1868,14 @@ class Workshop:
         staging = self.settings.staging_dir
         try:
             # This root is reserved for Aura only, so every direct child is safe to remove.
-            if staging.is_dir():
-                for child in staging.iterdir():
-                    if child.is_dir() and child.parent.resolve() == staging.resolve():
+            for root in (staging, self.settings.vault_dir / "Audit_Temp"):
+                if not self._really_ours(root):
+                    continue
+                for child in root.iterdir():
+                    if self._really_ours(child):
                         shutil.rmtree(child, ignore_errors=True)
-                if not any(staging.iterdir()):
-                    staging.rmdir()
-            mounts = self.settings.vault_dir / "Audit_Temp"
-            if mounts.is_dir():
-                for child in mounts.iterdir():
-                    if child.is_dir() and child.parent.resolve() == mounts.resolve():
-                        shutil.rmtree(child, ignore_errors=True)
-                if not any(mounts.iterdir()):
-                    mounts.rmdir()
+                if not any(root.iterdir()):
+                    root.rmdir()
         except (OSError, subprocess.SubprocessError):
             # Startup must remain available even when Git is unavailable; a later startup retries.
             return

@@ -1948,3 +1948,76 @@ def test_the_model_has_no_tool_that_starts_an_agents_audit(env):
     from aura.tools.workshop import workshop_tools
     tools = {tool.name for tool in workshop_tools(env[1])}
     assert "propose_agent" not in tools and {"create_agent_candidate", "list_agents"} <= tools
+
+
+@pytest.mark.parametrize("root", ["Audit_Staging", "Audit_Temp"])
+def test_the_audits_own_folders_are_never_written_or_emptied_through_a_link(env, tmp_path, root):
+    """Aura, entry round 2, F2. At a restart every folder in them is removed: through a link, the user's own."""
+    from aura.governor.workshop import Workshop
+    settings, workshop, manager, sandbox = env
+    theirs = tmp_path / "theirs"
+    (theirs / "kept").mkdir(parents=True)
+    (theirs / "kept" / "notes.md").write_text("mine")
+    shutil.rmtree(settings.vault_dir / root, ignore_errors=True)
+    (settings.vault_dir / root).symlink_to(theirs)
+    task = workshop.propose("pdf_text", wait=True)
+    assert task.stage == "failed" and "link" in task.error
+    Workshop(settings, manager, sandbox, workshop.audit, run_suite=False)  # a restart
+    assert [p.name for p in theirs.iterdir()] == ["kept"] and (theirs / "kept" / "notes.md").read_text() == "mine"
+
+
+def test_an_approval_says_whether_its_digest_was_exact(env):
+    _, workshop, manager, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    assert manager.approvals()["pdf_text"]["exact"] is True
+    manager.approve("pdf_text", manager.scan()[0].digest, "1.0.0", "aura-deps:x")
+    assert manager.approvals()["pdf_text"]["exact"] is False  # nothing vouched for it
+
+
+def test_only_an_approval_known_to_be_exact_migrates_by_itself(env, monkeypatch):
+    """Aura, entry round 2, F1: an older approval may have been of other files with the same digest."""
+    from aura.skills import migratable
+    _, workshop, manager, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    digest = manager.approvals()["pdf_text"]["digest"]
+    assert migratable(manager.approvals()) == {"pdf_text": digest}
+    manager.approve("pdf_text", digest, "1.0.0", "aura-deps:x")
+    assert migratable(manager.approvals()) == {"pdf_text": None}
+
+
+def linked(folder, tmp_path):
+    """Move a folder of the Vault out of it and leave a link in its place, as a sync or a hand could."""
+    theirs = tmp_path / f"theirs-{folder.name}"
+    shutil.move(str(folder), str(theirs))
+    folder.symlink_to(theirs)
+    return theirs
+
+
+def test_uninstall_never_deletes_through_a_link(env, tmp_path):  # security review, 2026-12-16
+    from aura.governor.workshop import WorkshopError
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    theirs = linked(settings.skills_dir, tmp_path)
+    with pytest.raises(WorkshopError, match="link"):
+        workshop.uninstall("pdf_text")
+    assert (theirs / "pdf_text" / "skill.py").is_file()
+
+
+def test_an_approval_never_empties_an_inbox_that_became_a_link(env, tmp_path):  # security review, 2026-12-16
+    settings, workshop, _, _ = env
+    task = workshop.propose("pdf_text", wait=True)
+    theirs = linked(settings.skills_inbox, tmp_path)
+    workshop.decide(task.id, approve=True)
+    assert task.stage == "deployed" and (theirs / "pdf_text" / "skill.py").is_file()
+
+
+def test_a_clean_copy_never_moves_a_live_skill_through_a_link(env, tmp_path):  # security review, 2026-12-16
+    settings, workshop, _, _ = env
+    workshop.trash_dir = tmp_path / "trash"
+    workshop.trash_dir.mkdir()
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    (settings.skills_dir / "pdf_text" / "README.md").write_text("Hello\u200b")
+    task = workshop.start_audit("pdf_text", wait=True)
+    theirs = linked(settings.skills_dir, tmp_path)
+    workshop.clean_copy(task.id)
+    assert (theirs / "pdf_text" / "README.md").is_file()

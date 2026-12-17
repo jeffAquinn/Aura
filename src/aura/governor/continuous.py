@@ -165,12 +165,12 @@ class ContinuousAudit:
 
     def _read_agents(self) -> None:
         """Suspend a recognized agent whose record is flagged: the way back is a new audit."""
+        approved = self.agents.approvals() if self.agents else {}  # before anything is read: what is found is about these
         for entry in self.agents.installed() if self.agents else []:
             if entry.get("state") != "active":
                 continue
             red = [f.public() for f in quarantine.scan(self.agents.live / entry["name"]) if f.severity in ("red", "reject")]
-            if red:
-                self.agents.flag(entry["name"], red)
+            if red and self.agents.flag(entry["name"], red, (approved.get(entry["name"]) or {}).get("digest")):
                 self.audit.record("agent_flagged", agent=entry["name"], findings=[f"{f['detail']}: {f['message']}" for f in red])
 
     def _flag(self, installed: list[Skill], verdicts: dict[str, list[Finding]], kind: str, checked: set[str]) -> bool:

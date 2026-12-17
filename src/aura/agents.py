@@ -121,14 +121,17 @@ class AgentRegistry:
                 kept[name] = {"digest": digest, "approved_at": self._now().isoformat(timespec="seconds")}
             self._save(kept)
 
-    def flag(self, name: str, findings: list[dict[str, str]]) -> None:
-        """Suspend a recognized agent for what a later check found, and keep the reasons for the user (T7e)."""
-        with self._lock:
+    def flag(self, name: str, findings: list[dict[str, str]], digest: str | None) -> bool:
+        """Suspend a recognized agent for what a later check found, and keep the reasons for the user (T7e).
+        False, and nothing changes, when `digest`, the approval it was about, isn't the one that stands now."""
+        with self._lock:  # `recognize` holds it too, so no approval can come in between
             kept = self.approvals()
-            if name in kept:
-                kept[name]["findings"] = findings
-                self._save(kept)
-        self.suspend(name, "audit_failure")
+            if not digest or (kept.get(name) or {}).get("digest") != digest:
+                return False
+            kept[name]["findings"] = findings
+            self._save(kept)
+            self.suspend(name, "audit_failure")
+            return True
 
     def _save(self, kept: dict[str, dict[str, Any]]) -> None:
         assert self.approvals_path is not None
@@ -321,9 +324,10 @@ class AgentRegistry:
 
     def recognize(self, name: str, digest: str) -> None:
         """Start the bounded recognition period of the exact content an approved audit covered."""
-        self._approve(name, digest)
         review_by = (self._now() + timedelta(days=self.REVIEW_DAYS)).isoformat(timespec="seconds")
-        self._record_lifecycle(name, "active", "approved", review_by=review_by)
+        with self._lock:
+            self._approve(name, digest)
+            self._record_lifecycle(name, "active", "approved", review_by=review_by)
 
     def suspend(self, name: str, reason: str) -> dict[str, Any]:
         if reason not in self.REASONS - {"user_retirement", "superseded"}:
