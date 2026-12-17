@@ -71,7 +71,7 @@ def env(tmp_path):
     audit = AuditLog(tmp_path / "audit.jsonl")
     sandbox = FakeSandbox()
     manager = SkillManager(skills_dir, tmp_path / "data", sandbox, audit)
-    manager.approve("diff_tool", content_hash(skills_dir / "diff_tool"), "1.0.0", IMAGE, image_id=IMAGE_ID)
+    manager.approve("diff_tool", content_hash(skills_dir / "diff_tool"), "1.0.0", IMAGE, image_id=IMAGE_ID, exact=True)
     return SimpleNamespace(skills=skills_dir, manager=manager, sandbox=sandbox, audit=tmp_path / "audit.jsonl",
                            tmp=tmp_path)
 
@@ -126,7 +126,7 @@ def test_a_skill_folder_that_is_itself_a_link_is_refused(env, tmp_path):
     real = tmp_path / "elsewhere" / "linked_tool"
     write_skill(real, name="linked_tool")
     os.symlink(real, env.skills / "linked_tool")
-    env.manager.approve("linked_tool", content_hash(real), "1.0.0", IMAGE, image_id=IMAGE_ID)
+    env.manager.approve("linked_tool", content_hash(real), "1.0.0", IMAGE, image_id=IMAGE_ID, exact=True)
     with pytest.raises(SkillRefused) as refused:
         run(env, name="linked_tool", allowed={"linked_tool"})
     assert refused.value.reason == "symlink"
@@ -219,7 +219,7 @@ def test_a_vault_none_skill_gets_no_workspace_mount(env, tmp_path):
 
 def test_a_vault_read_skill_gets_a_read_only_copy_of_the_session_not_the_vault(env, tmp_path):
     write_skill(env.skills / "reader", name="reader", vault="read")
-    env.manager.approve("reader", content_hash(env.skills / "reader"), "1.0.0", IMAGE, image_id=IMAGE_ID)
+    env.manager.approve("reader", content_hash(env.skills / "reader"), "1.0.0", IMAGE, image_id=IMAGE_ID, exact=True)
     workspace = tmp_path / "work"
     workspace.mkdir()
     (workspace / "a.py").write_text("x = 1\n")
@@ -238,7 +238,7 @@ def test_a_vault_read_skill_gets_a_read_only_copy_of_the_session_not_the_vault(e
 def test_a_vault_read_skill_whose_workspace_is_a_link_never_starts(env, tmp_path):
     # T6 (Aura, 2026-12-13): a root that is a link raises in public_copy, before sandbox.run.
     write_skill(env.skills / "reader", name="reader", vault="read")
-    env.manager.approve("reader", content_hash(env.skills / "reader"), "1.0.0", IMAGE, image_id=IMAGE_ID)
+    env.manager.approve("reader", content_hash(env.skills / "reader"), "1.0.0", IMAGE, image_id=IMAGE_ID, exact=True)
     real = tmp_path / "work"
     real.mkdir()
     (real / "a.py").write_text("x = 1\n")
@@ -250,7 +250,7 @@ def test_a_vault_read_skill_whose_workspace_is_a_link_never_starts(env, tmp_path
 
 def test_a_vault_read_skill_without_a_workspace_is_refused(env):
     write_skill(env.skills / "reader", name="reader", vault="read")
-    env.manager.approve("reader", content_hash(env.skills / "reader"), "1.0.0", IMAGE, image_id=IMAGE_ID)
+    env.manager.approve("reader", content_hash(env.skills / "reader"), "1.0.0", IMAGE, image_id=IMAGE_ID, exact=True)
     with pytest.raises(SkillRefused) as refused:
         run(env, name="reader", allowed={"reader"})
     assert refused.value.reason == "workspace"
@@ -294,7 +294,7 @@ def test_a_missing_skill_image_is_refused_not_rebuilt(env):
 
 
 def test_an_approval_without_an_image_id_is_audited_again_first(env):
-    env.manager.approve("diff_tool", content_hash(env.skills / "diff_tool"), "1.0.0", IMAGE)  # no ID
+    env.manager.approve("diff_tool", content_hash(env.skills / "diff_tool"), "1.0.0", IMAGE, exact=True)  # no ID
     with pytest.raises(SkillRefused) as refused:
         run(env)
     assert refused.value.reason == "no_image_id"

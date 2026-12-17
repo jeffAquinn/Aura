@@ -104,6 +104,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "markdown-it-py" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -130,6 +131,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "markdown-it-py", specifier = ">=4.3.0" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = "==0.17.6" },
 ]

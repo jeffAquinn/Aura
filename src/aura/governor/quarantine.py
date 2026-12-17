@@ -403,12 +403,12 @@ def _listing(folder: Path, but_version: str) -> dict[str, str]:
                     found[rel.as_posix()] = hashlib.file_digest(handle, "sha256").hexdigest()
                     continue
                 data = handle.read(MAX_BYTES + 1)
+                if len(data) > MAX_BYTES:  # no manifest is: what wasn't read to its end is the same as nothing
+                    raise OSError("too large")
         except OSError:
             found[rel.as_posix()] = "link " + os.readlink(path) if path.is_symlink() else f"unreadable {uuid.uuid4()}"
             continue
-        # Raising the version writes the manifest again, with ordinary line endings.
-        data = _own_version(data.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
-        found[rel.as_posix()] = hashlib.sha256(data).hexdigest()
+        found[rel.as_posix()] = hashlib.sha256(_own_version(data)).hexdigest()
     return found
 
 

@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,11 @@ def contradicts(entry: dict[str, Any], record: dict[str, Any]) -> list[str]:
     return sorted(wrong | ({"skill"} if report.skill != entry.get("skill") else set()))
 
 
+def _opened(folder: Path) -> int:
+    """The evidence folder itself, held open: a link in its place, now or a moment later, could lead into the Vault."""
+    return os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
 def write(folder: Path, name: str, record: dict[str, Any]) -> dict[str, str]:
     """Write one audit's evidence, compressed, readable only by the user. Its name and hash, for the log."""
     if not _NAME.fullmatch(name):
@@ -65,14 +71,18 @@ def write(folder: Path, name: str, record: dict[str, Any]) -> dict[str, str]:
     data = gzip.compress(json.dumps(record, sort_keys=True, default=str).encode("utf-8"), mtime=0)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     file = f"{name}.json.gz"
-    part = folder / f".{file}.part"
-    part.unlink(missing_ok=True)
+    part = f".{file}.part"
+    place = _opened(folder)
     try:
-        with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as out:
+        with suppress(FileNotFoundError):
+            os.unlink(part, dir_fd=place)
+        with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=place), "wb") as out:
             out.write(data)
-        os.replace(part, folder / file)  # whole or not at all
+        os.link(part, file, src_dir_fd=place, dst_dir_fd=place)  # whole or not at all, and never over another audit's
     finally:
-        part.unlink(missing_ok=True)
+        with suppress(FileNotFoundError):
+            os.unlink(part, dir_fd=place)
+        os.close(place)
     return {"evidence": file, "evidence_sha256": hashlib.sha256(data).hexdigest()}
 
 
@@ -81,6 +91,7 @@ def read(folder: Path, entry: dict[str, Any]) -> dict[str, Any]:
     file, wanted = entry.get("evidence"), entry.get("evidence_sha256")
     if not isinstance(file, str) or not file or Path(file).name != file or not isinstance(wanted, str):
         raise ValueError("the audit recorded no evidence file")
+    os.close(_opened(folder))  # OSError for a link
     with open_plain(folder / file) as packed:
         data = packed.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != wanted:

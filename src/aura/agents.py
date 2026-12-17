@@ -118,7 +118,8 @@ class AgentRegistry:
         with self._lock:
             kept = {key: value for key, value in self.approvals().items() if key != name}
             if digest is not None:
-                kept[name] = {"digest": digest, "approved_at": self._now().isoformat(timespec="seconds")}
+                # Exact: only content whose digest no other files could have is ever recognized (Workshop._install).
+                kept[name] = {"digest": digest, "exact": True, "approved_at": self._now().isoformat(timespec="seconds")}
             self._save(kept)
 
     def flag(self, name: str, findings: list[dict[str, str]], digest: str | None) -> bool:
@@ -145,7 +146,11 @@ class AgentRegistry:
         approval = self.approvals().get(name)
         if not isinstance(approval, dict) or not approval.get("digest"):
             return "unaudited"
-        return "approved" if is_approved(self.live / name, approval["digest"]) else "changed"
+        try:
+            self._unlinked(self.live / name)
+        except AgentError:
+            return "changed"
+        return "approved" if approval.get("exact") is True and is_approved(self.live / name, approval["digest"]) else "changed"
 
     def _now(self) -> datetime:
         """The injectable clock keeps expiry evidence deterministic in tests."""
@@ -179,6 +184,8 @@ class AgentRegistry:
     def lifecycle(self, name: str) -> dict[str, str]:
         if (self.live / name).is_dir() and (standing := self._standing(name)) != "approved":
             return {"state": standing, "review_by": ""}
+        if (self.approvals().get(name) or {}).get("findings"):  # outside the Vault, where the history isn't
+            return {"state": "suspended", "review_by": ""}
         events = self._events(name)
         if not events:
             return {"state": "active", "review_by": ""}

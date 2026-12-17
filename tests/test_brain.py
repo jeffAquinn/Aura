@@ -231,7 +231,7 @@ def test_live_skill_registry_prompt_overrides_stale_conversation_claims(settings
     live = aura.toolbox.skills.dir / "pdf_text"
     if not live.exists():
         shutil.copytree(example, live, ignore=shutil.ignore_patterns("__pycache__"))
-    aura.toolbox.skills.approve("pdf_text", content_hash(live), "1.0.0", "aura-deps:test")
+    aura.toolbox.skills.approve("pdf_text", content_hash(live), "1.0.0", "aura-deps:test", exact=True)
 
     aura.chat("Use the installed PDF skill.")
 

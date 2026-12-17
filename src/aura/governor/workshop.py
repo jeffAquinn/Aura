@@ -44,10 +44,14 @@ from aura.skills import (
     NAME,
     SkillError,
     SkillManager,
+    SkillRefused,
     content_hash,
     dependency_image_for,
     dockerfile,
+    is_approved,
     load_manifest,
+    manifest_of,
+    read_skill,
     real_folder,
 )
 from aura.tools.sandbox import (
@@ -147,7 +151,6 @@ class Task:
     digest_first: str = ""  # what the audit began with, when the files changed while it ran (then `digest` is what it ended with)
     pins: list[tuple[str, str]] = field(default_factory=list)  # every package in the image
     source: Path | None = None  # where the skill comes from (default: the Skills Inbox)
-    sandbox_skill: Path | None = None  # short-lived visible Docker mount used only for skill tests
     test_image: str = ""  # the image its tests run in; removed if no approved skill or open audit uses it
     image_id: str = ""  # that image's immutable ID when its tests ran (R13); the approval binds only this one
     origin: dict[str, Any] | None = None  # set for Developer builds: engine, round, cost, specification
@@ -228,21 +231,26 @@ class Workshop:
             lost = f"{folder.name}#lost"  # not a skill's name, so never mistaken for one
             if (self.settings.skills_dir / folder.name).exists():
                 changed = offered.pop(lost, None) is not None or changed
-            try:
-                load_manifest(folder)
-                digest = hashlib.sha256(b"".join((folder / f).read_bytes()
-                                                 for f in ("skill.toml", "skill.py", "test_skill.py"))).hexdigest()
-            except (SkillError, OSError, SyntaxError):
-                continue
             name = folder.name
             target = self.settings.skills_inbox / name
-            if (self.settings.skills_dir / name).exists() or target.exists() or (
-                    offered.get(name) == digest and (name not in approved or lost in offered)):
+            if (self.settings.skills_dir / name).exists() or target.exists():
                 continue
             try:
-                self._into_inbox(folder, target, "__pycache__", "*.pyc", ".DS_Store")
-            except WorkshopError as error:
-                self.audit.record("skill_offer_refused", skill=name, reason=str(error))
+                if any(path.is_symlink() for path in folder.rglob("*")):
+                    raise WorkshopError(f"'{name}' can't hold a link")
+                read = read_skill(folder)  # once, following no link: what is judged here is what is offered
+                manifest_of(name, read.files)
+                digest = hashlib.sha256(b"".join(read.files[f] for f in ("skill.toml", "skill.py", "test_skill.py"))).hexdigest()
+                if offered.get(name) == digest and (name not in approved or lost in offered):
+                    continue
+                with tempfile.TemporaryDirectory(prefix="aura-offer-") as private:
+                    read.write(Path(private) / name)
+                    self._into_inbox(Path(private) / name, target, "*.pyc")
+            except (WorkshopError, SkillRefused, OSError) as error:  # never offered with something left out, and no reason to stop the start
+                with suppress(OSError):
+                    self.audit.record("skill_offer_refused", skill=name, reason=f"{error.strerror if isinstance(error, OSError) else error}"[:300])
+                continue
+            except (SkillError, SyntaxError):
                 continue
             if name in approved:
                 offered[lost] = digest
@@ -250,8 +258,9 @@ class Workshop:
             added.append(name)
             self.audit.record("skill_offered_from_repo", skill=name)
         if added or changed:
-            record.parent.mkdir(parents=True, exist_ok=True)
-            record.write_text(json.dumps(offered, indent=1, sort_keys=True), encoding="utf-8")
+            with suppress(OSError):  # unwritten, it only means that an offer is made again
+                record.parent.mkdir(parents=True, exist_ok=True)
+                record.write_text(json.dumps(offered, indent=1, sort_keys=True), encoding="utf-8")
         return added
 
     def inbox(self) -> list[dict[str, Any]]:
@@ -280,6 +289,10 @@ class Workshop:
             not self._in_inbox(name) or quarantine.fingerprint(candidate) != self._own_copies().get(name))
         if theirs:  # Aura's own copy of an earlier edit makes way by itself
             steps.append("take it out of the Skills Inbox folder")
+        approval = self.manager.approvals().get(name) or {}
+        if not steps and approval.get("exact") is not True and is_approved(self.settings.skills_dir / name, approval.get("digest")):
+            return ("You approved this skill before Aura kept exact records, and her own copy of it has moved on, so it isn't in use. It has to be "
+                    "audited once more: press Audit.")
         if not steps:
             return "You edited the installed copy, so it isn't in use. Press Audit to have your edit checked."
         return (f"You also edited the installed copy. To have that edit audited instead of this one, {', '.join(steps)} and press "
@@ -331,7 +344,7 @@ class Workshop:
             source = self._stage_developer_source(name, source, origin)
         if self._open_task(name) is not None:
             raise WorkshopError(f"'{name}' is already being reviewed")
-        task = Task(id=uuid.uuid4().hex[:8], skill=name, kind=kind, source=source, origin=origin)
+        task = Task(id=self._new_id(), skill=name, kind=kind, source=source, origin=origin)
         with suppress(OSError):  # taken here too: a copy that then fails to be staged still makes way for the next
             task.source_print = quarantine.fingerprint(source)
         self.tasks[task.id] = task
@@ -370,7 +383,7 @@ class Workshop:
         passed = not field_notes.blocked(findings)
         report = AuditReport(skill=port, purpose="A field note for this Claude Code skill port", findings=findings,
                              tests=[{"name": "field-note audit", "status": "passed" if passed else "failed"}])
-        task = Task(id=uuid.uuid4().hex[:8], skill=port, kind="field_note", stage="awaiting", report=report,
+        task = Task(id=self._new_id(), skill=port, kind="field_note", stage="awaiting", report=report,
                     digest=item.digest, note=item, source=source, proposal=source.stem if source is not None else "",
                     progress=100, phase="Audit complete",
                     message="Blocked: see the findings." if report.blocked else "Ready for your review.")
@@ -736,14 +749,22 @@ class Workshop:
                 raise WorkshopError(f"installed skill '{name}' has an invalid version: {current}")
             major, minor, _ = (int(part) for part in match.groups())
             next_version = f"{major}.{minor + 1}.0"
-            text = (candidate / "skill.toml").read_text(encoding="utf-8")
+            text = (candidate / "skill.toml").read_bytes().decode("utf-8")  # with its own line endings
             updated, count = re.subn(r'(?m)^(\s*version\s*=\s*)(["\'])([^"\']+)(["\'])(\s*(?:#.*)?)$',
                                      rf'\g<1>"{next_version}"\g<5>', text, count=1)
             if count != 1:
                 raise WorkshopError("the improved skill manifest has no editable version field")
-            (candidate / "skill.toml").write_text(updated, encoding="utf-8")
+            (candidate / "skill.toml").write_bytes(updated.encode("utf-8"))
         except (SkillError, OSError, SyntaxError) as e:
             raise WorkshopError(f"couldn't version the improved skill '{name}': {e}") from e
+
+    def _new_id(self) -> str:
+        """A task's name, and its staging folder's: never one that any task, folder or kept evidence has."""
+        kept = self.settings.audit_log.parent / evidence.FOLDER
+        while True:
+            found = uuid.uuid4().hex
+            if found not in self.tasks and not (self.settings.staging_dir / found).exists() and not any(kept.glob(f"*-{found}.json.gz")):
+                return found
 
     def propose_agent(self, name: str, wait: bool = False) -> Task:
         """Stage a Workstation agent manifest.  It never imports executable agent state."""
@@ -755,7 +776,7 @@ class Workshop:
             raise WorkshopError("agent candidates cannot be symbolic links")
         if self._open_task(name, agent=True) is not None:
             raise WorkshopError(f"agent '{name}' is already being reviewed")
-        task = Task(id=uuid.uuid4().hex[:8], skill=name, kind="agent", source=source)
+        task = Task(id=self._new_id(), skill=name, kind="agent", source=source)
         self.tasks[task.id] = task
         self.audit.record("agent_proposed", agent=name, task=task.id)
         if wait:
@@ -772,14 +793,15 @@ class Workshop:
                 self._checkpoint(task, 15, "Starting the Security Governor's checks…")
                 task.stage = "auditing"
                 task.report = self._audit(task)
-                task.stage = "awaiting"
-                task.progress, task.phase = 100, "Audit complete"
-                task.message = ("Blocked: see the findings." if task.report.blocked
-                                else "Ready for your review.")  # fmt: skip
                 event = "agent_audited" if task.kind == "agent" else "skill_audited"
                 self.audit.record(event, **({"agent": task.skill} if task.kind == "agent" else {"skill": task.skill}),
                                   task=task.id, risk=task.report.risk, blocked=task.report.blocked,
                                   **self._evidence(task))
+                # Only now can it be decided: nothing is approved whose audit isn't in the log (Aura, T1c round 4).
+                task.progress, task.phase = 100, "Audit complete"
+                task.message = ("Blocked: see the findings." if task.report.blocked
+                                else "Ready for your review.")  # fmt: skip
+                task.stage = "awaiting"
             except AuditCancelled:
                 task.stage, task.phase = "cancelled", "Cancelled"
                 task.message = "Cancelled. Nothing was installed."
@@ -972,35 +994,12 @@ class Workshop:
         without_finders_files(staged)
         if not self._as_scanned(task, report, staged):  # building the image can take minutes
             return report
-        copy = self._sandbox_skill_copy(task, folder)
-        without_finders_files(copy)  # it is in a visible folder, where Finder may write
-        before = self._marks(copy)
-        if not self._as_scanned(task, report, copy):
-            return report
-        report.tests = self.manager.run_tests(copy, image,
-                                              vault=manifest["permissions"]["vault"] == "read")
-        after = self._marks(copy)
-        without_finders_files(copy)
-        if not self._as_scanned(task, report, copy):
-            return report
-        if before.keys() != after.keys() or any(now and now != before[path] for path, now in after.items()):  # and changed back, meanwhile
-            report.findings.append(Finding("write-scope", "red", "its files changed while it was being audited"))
-            return report
+        report.tests = self.manager.run_tests(folder, image, task.digest)
         if self.run_suite:
             self._checkpoint(task, 92, "Running Aura's offline regression suite…")
             report.suite = self._suite(wt, task.cancel_requested)
         self._checkpoint(task, 98, "Finalizing the audit report…")
         return report
-
-    @staticmethod
-    def _marks(folder: Path) -> dict[str, tuple[int, int, int] | None]:
-        """What shows that a file or folder was written, even when its content is the same again. Docker needs the
-        tests' copy where others can write too. A program that also sets the old times back isn't noticed, and
-        neither is one that adds a file and removes it in a folder where Finder leaves its own (None)."""
-        paths = [folder, *folder.rglob("*")]
-        finders = {path.parent for path in paths if path.name == ".DS_Store"}
-        return {path.relative_to(folder).as_posix(): None if path in finders else (found.st_ino, found.st_size, found.st_mtime_ns)
-                for path in paths if path.name != ".DS_Store" for found in (path.lstat(),)}
 
     @staticmethod
     def _as_scanned(task: Task, report: AuditReport, folder: Path) -> bool:
@@ -1058,24 +1057,6 @@ class Workshop:
             report.suite = self._suite(wt, task.cancel_requested)
         self._checkpoint(task, 98, "Finalizing the audit report…")
         return report
-
-    def _sandbox_skill_copy(self, task: Task, folder: Path) -> Path:
-        """Expose audited skill code to Docker without mounting a hidden Git worktree.
-
-        Docker Desktop's macOS file-sharing VM can reject paths under ``.aura-staging`` or
-        Library caches as nonexistent.  Copying these three small, already-scanned files into the
-        Vault's temporary audit area gives the sandbox a normal visible read-only mount.  The copy
-        is not a deployment and is deleted with its audit task.
-        """
-        root = self.settings.vault_dir / "Audit_Temp" / task.id
-        target = root / task.skill
-        self._unlinked(root)
-        if root.exists():
-            shutil.rmtree(root)
-        root.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(folder, target, symlinks=False, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
-        task.sandbox_skill = target
-        return target
 
     # The server-lifecycle check starts ``uv run aura-server`` and therefore constructs another
     # project environment.  It is an explicit integration check, never part of the bounded
@@ -1293,6 +1274,9 @@ class Workshop:
             left = [f for f in found if f.severity in ("red", "reject")]
             if original.exists() and not self.trash_dir.is_dir():
                 raise WorkshopError("the Trash can't be reached, so nothing was changed")
+            undone = making / "undone" / task.skill
+            undone.parent.mkdir()  # both before anything is moved: on a full drive they fail while nothing has changed
+            placed = quarantine.fingerprint(copy)
             out = self._take_out(original, making, staged) if original.exists() else None
             try:
                 copy.rename(original)
@@ -1313,7 +1297,11 @@ class Workshop:
                     shutil.move(str(out), str(self._trash_place(task.skill)))
                 except OSError as error:  # the flagged one may not stay here unseen, so all of it is undone
                     with suppress(OSError):
-                        original.rename(copy)
+                        original.rename(undone)
+                    if undone.exists() and quarantine.fingerprint(undone) != placed:  # it was edited a moment ago, and is the user's now
+                        self._put_back(undone, original)
+                        raise WorkshopError("the flagged one couldn't be moved to the Trash, and the clean copy was edited meanwhile, so that stays. "
+                                            f"The flagged one is in the hidden folder '{making.name}' in '{inbox.name}'") from error
                     self._put_back(out, original)
                     raise WorkshopError("the flagged one couldn't be moved to the Trash, so nothing was changed: "
                                         f"{error.strerror or type(error).__name__}") from error
@@ -1326,9 +1314,8 @@ class Workshop:
 
     def _settle_installed(self, task: Task, agent: bool) -> str:
         """What happens to the installed copy, in words for the user ("" when nothing does). When it holds what
-        was flagged and isn't an approved skill (one edited there, an agent being audited again), it goes to
-        the Trash and its approval ends. An approved skill is switched off, when the reason is in the skill
-        itself. Anything else that is live stays as it is. Never raises: the clean copy is made."""
+        was flagged and isn't approved (one edited there), it goes to the Trash and its approval ends. An approved
+        skill is switched off, and an approved agent suspended, when the reason is in its own files. Anything else that is live stays as it is. Never raises: the clean copy is made."""
         assert task.worktree is not None and task.report is not None
         staged = task.worktree / ("agents" if agent else "skills") / task.skill
         live = (self.settings.agents_dir if agent else self.settings.skills_dir) / task.skill
@@ -1339,7 +1326,8 @@ class Workshop:
             with LIVE_SKILLS:
                 without_finders_files(live)
             standing = None if agent else next((s for s in self.manager.scan() if s.name == task.skill), None)
-            status = standing.status if standing else ""
+            status = self.agents._standing(task.skill) if agent else standing.status if standing else ""
+            approved = (self.agents.approvals().get(task.skill) or {}).get("digest") if agent else standing.digest if standing else None
             # An edited live skill is staged with a raised version number, so that line alone may differ.
             if not quarantine.same(live, staged, but_version="" if agent else "skill.toml"):
                 if agent or status == "approved":
@@ -1355,11 +1343,20 @@ class Workshop:
             if status == "approved":
                 red = [f.public() for f in task.report.findings if f.severity in ("red", "reject") and f.check in ("quarantine", "static-scan")]
                 step = "It holds the same as what was flagged, and it couldn't be switched off. Uninstall it, or switch it off, in the Workshop"
+                newer = "Left as it is, because another version was approved just now."
+                if agent:
+                    if not red:
+                        return ""
+                    step = "It holds the same as what was flagged, and it couldn't be suspended. Suspend it yourself in the Workstation"
+                    if not self.agents.flag(task.skill, red, approved):
+                        return newer
+                    return "Suspended, because it holds the same as what was flagged. Retire it, or approve a repaired version, which replaces it."
                 if red:
-                    if not self.manager.flag(task.skill, "deep", red, standing.digest):  # only a whole check of its files lifts this
-                        return "Left as it is, because another version was approved just now."
+                    if not self.manager.flag(task.skill, "deep", red, approved):  # only a whole check of its files lifts this
+                        return newer
                 elif any(t["status"] != "passed" for t in task.report.tests):
-                    self.manager.set_enabled(task.skill, False)
+                    if not self.manager.set_enabled(task.skill, False, approved):
+                        return newer
                 else:
                     return ""  # a package, a version number or Aura's own tests: nothing in the skill was found wrong
                 self.on_deployed()
@@ -1468,14 +1465,13 @@ class Workshop:
             self._clear_inbox_source(task)
             self._cleanup(task)
             self.on_deployed()
-            checks = self.manager.run_tests(live, task.report.image, vault=self._reads_vault(live))
-            ok = all(c["status"] == "passed" for c in checks)
+            _, ok = self._verify_live(task, live)
             task.stage = "deployed"
             self._drop_test_image(task)  # approved: the image is in use, so this only ends its record
             task.message = ("Already installed and verified in the live registry."
                             if ok else "Already installed, but its live tests failed; it has been disabled.")
             if not ok:
-                self.manager.set_enabled(name, False)
+                self.manager.set_enabled(name, False, task.digest)
                 self.on_deployed()
             self.audit.record("skill_deployed", skill=name, task=task.id, verified=ok, existing=True)
             return
@@ -1492,8 +1488,7 @@ class Workshop:
             self._remove_or_remember(old_image)
         self._cleanup(task)
         self.on_deployed()  # hot reload: the new tool is available on the next turn
-        checks = self.manager.run_tests(live, task.report.image, vault=self._reads_vault(live))
-        ok = all(c["status"] == "passed" for c in checks)
+        checks, ok = self._verify_live(task, live)
         task.stage = "deployed"
         self._drop_test_image(task)  # approved: the image is in use, so this only ends its record
         task.message = f"Deployed. The skill's tests pass in the live registry ({len(checks)}/{len(checks)})." if ok else (
@@ -1501,9 +1496,19 @@ class Workshop:
         if edited:
             task.message += " The installed copy you had edited is in the Trash."
         if not ok:
-            self.manager.set_enabled(name, False)
+            self.manager.set_enabled(name, False, task.digest)
             self.on_deployed()
         self.audit.record("skill_deployed", skill=name, task=task.id, verified=ok)
+
+    def _verify_live(self, task: Task, live: Path) -> tuple[list[dict[str, str]], bool]:
+        """The live tests, on a copy of the live files that is what was approved, and whether they passed and the
+        live files are still that."""
+        assert task.report is not None
+        try:
+            checks = self.manager.run_tests(live, task.report.image, task.digest)
+        except (OSError, SandboxUnavailable) as error:  # a full drive, or Docker gone: it is installed, so it ends switched off
+            checks = [{"name": "the live tests", "status": "failed", "detail": f"they couldn't run: {error}"[:300]}]
+        return checks, all(c["status"] == "passed" for c in checks) and is_approved(live, task.digest)
 
     def _install(self, task: Task, staged: Path, live: Path, approved: str | None) -> bool:
         """Put the audited content live, whole or not at all. What was there is first moved aside, and only then
@@ -1512,7 +1517,7 @@ class Workshop:
         name = task.skill
         live.parent.mkdir(parents=True, exist_ok=True)
         making = Path(tempfile.mkdtemp(prefix=".installing-", dir=live.parent))
-        ready, before = making / name, making / "before" / name  # by its own name, for _recover_aside
+        ready, before = making / "ready" / name, making / "before" / name  # by its own name, for _recover_aside
         try:
             # Copied first, and the copy is what is checked: nothing that lands in the staging folder since can be
             # installed, nor compiled code beside the source, which no digest covers.
@@ -1539,7 +1544,8 @@ class Workshop:
             except BaseException:
                 if placed:  # only what was put there a moment ago makes way again; if it can't, _put_back says so
                     with suppress(OSError):
-                        live.rename(making / "undone")
+                        (making / "undone").mkdir()
+                        live.rename(making / "undone" / name)  # by its own name, for _recover_aside
                 if before.exists():
                     self._put_back(before, live)
                 raise
@@ -1563,7 +1569,7 @@ class Workshop:
                 try:
                     if not self._really_ours(making) or time.time() - making.stat().st_mtime < 60:
                         continue
-                    for aside in (*making.glob("before/*"), *making.glob("out/*")):
+                    for aside in (*making.glob("before/*"), *making.glob("undone/*"), *making.glob("out/*")):
                         place = root / aside.name
                         where = "put back" if not place.exists() else "the Trash"
                         if place.exists():
@@ -1607,15 +1613,6 @@ class Workshop:
             pass
         self._put_back(out, folder)
         raise WorkshopError(f"'{folder.name}' changed just now, so it was left as it is; reject this card and audit it again")
-
-    @staticmethod
-    def _reads_vault(live: Path) -> bool:
-        """Whether a live skill's manifest grants Vault read. Its tests get no more than the skill, as in
-        the audit (code review, 2026-12-15: both post-deploy checks mounted the Vault for every skill)."""
-        try:
-            return load_manifest(live)["permissions"]["vault"] == "read"
-        except (SkillError, OSError, SyntaxError, ValueError, RecursionError):
-            return False
 
     def _record_deploy(self, name: str, version: str) -> None:
         """A local commit in Aura_Vault/Aura's history, when it has one (vault_git.py). Never pushed;
@@ -1716,10 +1713,6 @@ class Workshop:
             shutil.rmtree(task.worktree, ignore_errors=True)
         if self._really_ours(staging) and not any(staging.iterdir()):
             staging.rmdir()
-        if task.sandbox_skill:
-            root = self.settings.vault_dir / "Audit_Temp" / task.id
-            if task.sandbox_skill.is_relative_to(root) and self._really_ours(root):
-                shutil.rmtree(root, ignore_errors=True)
 
     def _drop_test_image(self, task: Task) -> None:
         """An audit ended: remove its test image (the user, 2026-12-12: the drive is nearly full) unless

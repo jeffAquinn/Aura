@@ -20,6 +20,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from aura.agents import AgentError, AgentRegistry
+from aura.agents import load_manifest as load_agent_manifest
 from aura.audit import AuditLog
 from aura.config import Settings
 from aura.governor import AuditReport, Finding
@@ -27,9 +29,15 @@ from aura.governor import provenance as prov
 from aura.governor import workshop as ws
 from aura.governor.scan import scan_skill
 from aura.governor.workshop import Task, Workshop, WorkshopError
-from aura.agents import AgentError, AgentRegistry, load_manifest as load_agent_manifest
-from aura.skills import SkillError, SkillManager, content_hash, dependency_image_for, dockerfile, load_manifest
-from aura.tools.sandbox import RunResult
+from aura.skills import (
+    SkillError,
+    SkillManager,
+    content_hash,
+    dependency_image_for,
+    dockerfile,
+    load_manifest,
+)
+from aura.tools.sandbox import RunResult, SandboxUnavailable
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "skills" / "pdf_text"
 
@@ -329,7 +337,7 @@ def test_registry_loads_only_approved_unchanged_enabled_skills(env):
     assert [s.status for s in manager.scan()] == ["unapproved"] and manager.tools() == []
 
     digest = content_hash(settings.skills_dir / "pdf_text")
-    manager.approve("pdf_text", digest, "1.0.0", "aura-skill-pdf-text:abc")
+    manager.approve("pdf_text", digest, "1.0.0", "aura-skill-pdf-text:abc", exact=True)
     (tool,) = manager.tools()
     assert tool.name == "skill_pdf_text" and "Hello Aura" in tool.invoke({"path": "a.pdf"})
 
@@ -919,24 +927,6 @@ def test_duplicate_identical_candidates_leave_one_inbox_entry(env):
     assert [item["name"] for item in workshop.inbox()] == ["pdf_text"]
 
 
-def test_skill_tests_use_a_visible_temporary_docker_mount(env, monkeypatch):
-    settings, workshop, manager, _ = env
-    seen = {}
-
-    def tests(folder, image, vault):
-        seen["folder"] = folder
-        return [{"name": "test_x", "status": "passed", "detail": ""}]
-
-    monkeypatch.setattr(manager, "run_tests", tests)
-    task = workshop.propose("pdf_text", wait=True)
-
-    assert task.sandbox_skill == seen["folder"]
-    assert task.sandbox_skill.is_relative_to(settings.vault_dir / "Audit_Temp" / task.id)
-    assert not task.sandbox_skill.is_relative_to(settings.staging_dir)
-    workshop.decide(task.id, approve=False)
-    assert not (settings.vault_dir / "Audit_Temp" / task.id).exists()
-
-
 def test_a_change_to_the_core_is_rejected_outright(env, monkeypatch):
     # Simulates a misbehaving developer engine that edits the constitution in staging.
     settings, workshop, _, _ = env
@@ -1023,9 +1013,9 @@ def _docker_up() -> bool:
 @pytest.mark.skipif(not _docker_up(), reason="Docker isn't running")
 def test_live_real_pipeline_installs_and_runs_the_pdf_skill(env, tmp_path):
     settings, _, _, _ = env
-    from aura.tools.sandbox import Sandbox
-
     import importlib.util
+
+    from aura.tools.sandbox import Sandbox
 
     spec = importlib.util.spec_from_file_location("example_pdf_tests", EXAMPLE / "test_skill.py",
                                                   submodule_search_locations=[])  # fmt: skip
@@ -1962,7 +1952,7 @@ def test_the_audits_own_folders_are_never_written_or_emptied_through_a_link(env,
     shutil.rmtree(settings.vault_dir / root, ignore_errors=True)
     (settings.vault_dir / root).symlink_to(theirs)
     task = workshop.propose("pdf_text", wait=True)
-    assert task.stage == "failed" and "link" in task.error
+    assert (task.stage == "failed" and "link" in task.error) if root == "Audit_Staging" else task.stage == "awaiting"  # nothing uses the other now
     Workshop(settings, manager, sandbox, workshop.audit, run_suite=False)  # a restart
     assert [p.name for p in theirs.iterdir()] == ["kept"] and (theirs / "kept" / "notes.md").read_text() == "mine"
 
@@ -2036,7 +2026,7 @@ def test_a_start_up_offer_never_copies_through_a_link(env, tmp_path, what):  # F
     source = settings.project_dir / "skills" / "pdf_text"
     shutil.copytree(EXAMPLE, source, ignore=shutil.ignore_patterns("__pycache__"))
     (source / "__pycache__").mkdir()  # passed over by the manifest's own rule about links
-    for place in (source / "extra", source / "__pycache__" / "extra"):
+    for place in (source / "extra", source / "__pycache__" / "extra"):  # at any depth
         place.symlink_to(theirs / "private.txt" if what == "file" else theirs)
         assert workshop.offer_repo_skills() == []
         assert not (settings.skills_inbox / "pdf_text").exists() and "mine" not in "".join(
@@ -2052,12 +2042,12 @@ def test_a_start_up_offer_never_copies_a_link_that_appears_at_the_last_moment(en
     (tmp_path / "private.txt").write_text("mine")
     source = settings.project_dir / "skills" / "pdf_text"
     shutil.copytree(EXAMPLE, source, ignore=shutil.ignore_patterns("__pycache__"))
-    real = shutil.copytree
+    real = ws.read_skill
 
     def late(folder, *args, **kwargs):
         (source / "extra.txt").symlink_to(tmp_path / "private.txt")
         return real(folder, *args, **kwargs)
-    monkeypatch.setattr(ws.shutil, "copytree", late)
+    monkeypatch.setattr(ws, "read_skill", late)
     assert workshop.offer_repo_skills() == []
     assert list(settings.skills_inbox.iterdir()) == [] and entries_of(workshop, "skill_offer_refused")
 
@@ -2071,15 +2061,16 @@ def test_an_installed_skill_whose_digest_others_could_share_isnt_loaded(env):  #
     (live / "README.md").unlink(missing_ok=True)
     from aura.skills import content_hash
     manager.approve("pdf_text", content_hash(live), "1.0.0", manager.approvals()["pdf_text"]["image"])
-    assert manager.scan()[0].loaded  # an approval from before digests were known to be exact
-    (live / "skill.toml").write_bytes((live / "skill.toml").read_bytes())
+    assert manager.scan()[0].status == "changed"  # an approval from before digests were known to be exact
     (live / "notes.md").write_bytes(b"a\0notez.md\0b")  # reads as two files in the digest
     both = content_hash(live)
     manager.approve("pdf_text", both, "1.0.0", manager.approvals()["pdf_text"]["image"])
     assert manager.scan()[0].status == "changed" and not manager.scan()[0].loaded
     (live / "notes.md").write_bytes(b"a")
     (live / "notez.md").write_bytes(b"b")
-    assert content_hash(live) == both and manager.scan()[0].loaded
+    assert content_hash(live) == both and manager.scan()[0].status == "changed"  # nobody knows which of them was approved
+    manager.approve("pdf_text", both, "1.0.0", manager.approvals()["pdf_text"]["image"], exact=True)
+    assert manager.scan()[0].loaded
     (live / "__pycache__").mkdir()
     (live / "__pycache__" / "skill.cpython-312.pyc").write_bytes(b"planted")  # in no digest, and Python would run it
     assert manager.scan()[0].status == "changed"
@@ -2142,3 +2133,270 @@ def test_a_file_named_skills_is_left_out_too(env, tmp_path):  # F6
     assert not (copy / "Skills").exists() and (copy / "docs" / "skills").is_file() and (copy / "README.md").is_file()
     HolManager._copy_tree(source, tmp_path / "snapshot")
     assert sorted(p.name for p in (tmp_path / "snapshot").iterdir()) == ["README.md", "docs"]
+
+
+# --- the entry rule, Aura's round 4 (2026-12-17) ---
+
+def test_an_older_approval_counts_only_with_proof_of_what_it_was_about(env, tmp_path):  # F4
+    settings, workshop, manager, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    digest, image = manager.approvals()["pdf_text"]["digest"], manager.approvals()["pdf_text"]["image"]
+    manager.approve("pdf_text", digest, "1.0.0", image)  # as approvals were before 2026-12-16
+    assert manager.scan()[0].status == "changed"
+    own = tmp_path / "own" / "pdf_text"
+    shutil.copytree(settings.skills_dir / "pdf_text", own)
+    (own / "README.md").write_text("another version")
+    assert manager.vouch({"pdf_text": own}) == [] and manager.vouch({}) == [] and manager.vouch({"pdf_text": tmp_path / "none"}) == []
+    shutil.rmtree(own)
+    shutil.copytree(settings.skills_dir / "pdf_text", own)
+    (own / "__pycache__").mkdir()  # as a checkout where the tests were run has
+    assert manager.vouch({"pdf_text": own}) == ["pdf_text"] and manager.scan()[0].loaded
+    assert manager.vouch({"pdf_text": own}) == [] and len(entries_of(workshop, "skill_approvals_exact")) == 1
+
+
+def test_auras_start_vouches_for_her_own_skills(env):  # F4
+    from aura.hol import BUILTIN_FILES, BUILTIN_NAME
+    from aura.skills import Reading, content_hash
+    from aura.tools import Toolbox
+    settings, _, manager, sandbox = env
+    shutil.copytree(EXAMPLE, settings.project_dir / "skills" / "pdf_text", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(EXAMPLE, settings.skills_dir / "pdf_text", ignore=shutil.ignore_patterns("__pycache__"))
+    Reading(BUILTIN_FILES, False).write(settings.skills_dir / BUILTIN_NAME)
+    for name in ("pdf_text", BUILTIN_NAME):
+        manager.approve(name, content_hash(settings.skills_dir / name), "1.0.0", "aura-deps:x")
+    assert not manager.loaded()
+    Toolbox.from_settings(settings, sandbox=sandbox)
+    assert {s.name for s in manager.loaded()} == {"pdf_text", BUILTIN_NAME}
+
+
+@pytest.mark.parametrize("what", ["the skill", "the registry", "the project"])
+def test_a_live_skill_reached_through_a_link_is_never_loaded(env, tmp_path, what):  # F8
+    from aura.skills import SkillManager, content_digest
+    settings, workshop, _, sandbox = env
+    manager = workshop.manager = SkillManager(settings.skills_dir, settings.data_dir, sandbox, workshop.audit, vault_dir=settings.vault_dir)
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    assert manager.scan()[0].loaded
+    place = {"the skill": settings.skills_dir / "pdf_text", "the registry": settings.skills_dir, "the project": settings.skills_dir.parent}[what]
+    place.rename(tmp_path / "elsewhere")
+    place.symlink_to(tmp_path / "elsewhere")
+    assert manager.scan()[0].status == "changed" and not manager.loaded()
+    if what == "the skill":
+        assert content_digest(place) == ("", False, "link")
+
+
+def test_a_start_up_offer_is_judged_by_the_copy_it_offers(env, monkeypatch):  # F9
+    from aura.governor import workshop as ws
+    settings, workshop, _, _ = env
+    shutil.rmtree(settings.skills_inbox / "pdf_text")
+    source = settings.project_dir / "skills" / "pdf_text"
+    shutil.copytree(EXAMPLE, source, ignore=shutil.ignore_patterns("__pycache__"))
+    real, read = ws.load_manifest, []
+
+    def then_changes(folder):
+        read.append(folder)
+        found = real(folder)
+        (source / "skill.py").write_text("late")
+        return found
+    monkeypatch.setattr(ws, "load_manifest", then_changes)
+    assert workshop.offer_repo_skills() == ["pdf_text"]
+    assert not any(folder.is_relative_to(source) for folder in read)
+    assert (settings.skills_inbox / "pdf_text" / "skill.py").read_text() != "late"
+
+
+@pytest.mark.parametrize("copy", ["savepoint", "first copy"])
+def test_a_copy_that_would_leave_something_out_stops(env, tmp_path, copy):  # F11
+    from aura.audit import AuditLog
+    from aura.hol import HolError, HolManager
+    from aura.tools.vault import Vault, VaultError
+    source = tmp_path / "Other"
+    (source / "docs").mkdir(parents=True)
+    (source / "docs" / "notes.md").write_text("mine")
+    (tmp_path / "v2").mkdir()
+    (source / "docs").chmod(0)
+    try:
+        if copy == "savepoint":
+            with pytest.raises(HolError, match="can't be read"):
+                HolManager._copy_tree(source, tmp_path / "snapshot")
+        else:
+            with pytest.raises(VaultError, match="can't be read"):
+                Vault(tmp_path / "v2", AuditLog(tmp_path / "a.jsonl")).seed_project_copy(source)
+            assert not list((tmp_path / "v2").glob("*Other*"))
+    finally:
+        (source / "docs").chmod(0o700)
+
+
+def test_two_tasks_never_share_a_name(env, monkeypatch):  # F12
+    import uuid
+
+    from aura.governor import workshop as ws
+    settings, workshop, _, _ = env
+    first = workshop.propose("pdf_text", wait=True)
+    assert len(first.id) == 32
+    other = settings.staging_dir / ("b" * 32)
+    other.mkdir(parents=True)
+    given = iter([first.id, other.name, "c" * 32])
+    monkeypatch.setattr(ws.uuid, "uuid4", lambda: uuid.UUID(next(given)))
+    assert workshop._new_id() == "c" * 32
+
+
+# --- the code review of round 4 (2026-12-17) ---
+
+def test_an_offer_that_would_leave_something_out_is_refused(env):
+    settings, workshop, _, _ = env
+    shutil.rmtree(settings.skills_inbox / "pdf_text")
+    source = settings.project_dir / "skills" / "pdf_text"
+    shutil.copytree(EXAMPLE, source, ignore=shutil.ignore_patterns("__pycache__"))
+    (source / "data").mkdir()
+    (source / "data" / "a.txt").write_text("needed")
+    (source / "data").chmod(0)
+    try:
+        assert workshop.offer_repo_skills() == [] and entries_of(workshop, "skill_offer_refused")
+    finally:
+        (source / "data").chmod(0o700)
+    assert workshop.offer_repo_skills() == ["pdf_text"]
+
+
+def test_an_edit_set_aside_by_an_undo_is_never_lost(env):
+    settings, workshop, _, _ = env
+    place = settings.skills_inbox / ".clean-abc" / "undone" / "other"
+    place.mkdir(parents=True)
+    (place / "README.md").write_text("My edit.")
+    old = time.time() - 120
+    os.utime(settings.skills_inbox / ".clean-abc", (old, old))
+    workshop.reconcile_changed_skills()
+    assert (settings.skills_inbox / "other" / "README.md").read_text() == "My edit."
+
+
+def test_an_older_approval_without_proof_isnt_called_an_edit(env):
+    _, workshop, manager, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    entry = manager.approvals()["pdf_text"]
+    manager.approve("pdf_text", entry["digest"], "1.0.0", entry["image"])
+    workshop.reconcile_changed_skills()
+    (item,) = [i for i in workshop.inbox() if i["name"] == "pdf_text"]
+    assert "You edited" not in item["note"] and "audited once more" in item["note"]
+
+
+def test_aura_starts_when_the_first_project_copy_cant_be_made(env):
+    from aura.tools import Toolbox
+    settings, workshop, _, sandbox = env
+    (settings.project_dir / "private").mkdir()
+    (settings.project_dir / "private").chmod(0)
+    try:
+        assert Toolbox.from_settings(settings, sandbox=sandbox)
+    finally:
+        (settings.project_dir / "private").chmod(0o700)
+    assert entries_of(workshop, "project_sandbox_failed")
+
+
+# --- the second code review of round 4 (2026-12-17) ---
+
+def test_an_install_that_cant_be_undone_leaves_whole_folders(env, tmp_path, monkeypatch):
+    settings, workshop, _, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    live = settings.skills_dir / "pdf_text"
+    shutil.copytree(live, settings.skills_inbox / "pdf_text")
+    toml = settings.skills_inbox / "pdf_text" / "skill.toml"
+    toml.write_text(toml.read_text().replace('"1.0.0"', '"1.1.0"'))
+    task = workshop.propose("pdf_text", wait=True)
+    (live / "README.md").write_text("My edit.")
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(ws.shutil, "move", full)
+    monkeypatch.setattr(workshop, "_put_back", lambda aside, folder: full())
+    with pytest.raises(OSError):
+        workshop.decide(task.id, approve=True)
+    monkeypatch.undo()
+    for making in settings.skills_dir.glob(".installing-*"):
+        os.utime(making, (time.time() - 120,) * 2)
+    workshop.reconcile_changed_skills()
+    assert sorted(p.name for p in settings.skills_dir.iterdir() if p.name != ".keep") == ["pdf_text"]
+    assert (live / "README.md").read_text() == "My edit." and [p.name for p in workshop.trash_dir.iterdir() if p.name.startswith("pdf_text")]
+
+
+def test_a_project_copy_that_failed_is_made_at_the_next_start(env):
+    from aura.tools import Toolbox
+    settings, _, _, sandbox = env
+    (settings.project_dir / "private").mkdir()
+    shutil.rmtree(settings.project_sandbox_dir, ignore_errors=True)
+    (settings.project_dir / "private").chmod(0)
+    try:
+        Toolbox.from_settings(settings, sandbox=sandbox)
+        assert not settings.project_sandbox_dir.exists()
+    finally:
+        (settings.project_dir / "private").chmod(0o700)
+    Toolbox.from_settings(settings, sandbox=sandbox)
+    assert (settings.project_sandbox_dir / "src" / "aura" / "constitution.md").is_file()
+
+
+@pytest.mark.parametrize("error", ["disk", "docker"])
+def test_live_tests_that_cant_run_end_the_approval_with_the_skill_off(env, monkeypatch, error):
+    _, workshop, manager, _ = env
+    task = workshop.propose("pdf_text", wait=True)
+
+    def broken(*args):
+        raise OSError(28, "No space left on device") if error == "disk" else SandboxUnavailable("Docker isn't running")
+    monkeypatch.setattr(manager, "run_tests", broken)
+    workshop.decide(task.id, approve=True)
+    assert task.stage == "deployed" and not manager.loaded() and entries_of(workshop, "skill_deployed")[-1]["verified"] is False
+
+
+def test_a_full_drive_never_stops_the_start_for_an_offer(env, monkeypatch):
+    settings, workshop, _, _ = env
+    shutil.rmtree(settings.skills_inbox / "pdf_text")
+    shutil.copytree(EXAMPLE, settings.project_dir / "skills" / "pdf_text", ignore=shutil.ignore_patterns("__pycache__"))
+
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    real = workshop.audit.record
+    monkeypatch.setattr(ws.tempfile, "mkdtemp", full)
+    monkeypatch.setattr(workshop.audit, "record", full)
+    assert workshop.offer_repo_skills() == []
+    monkeypatch.setattr(workshop.audit, "record", real)
+    monkeypatch.undo()
+    assert workshop.offer_repo_skills() == ["pdf_text"]
+
+
+@pytest.mark.parametrize("line", ['permissions = "none"', '[hol]\nrunner = ["x"]\nprompt = "a prompt of some length"', 'x = ' + "[" * 3000])
+def test_a_broken_manifest_takes_only_its_own_skill_away(env, line):
+    settings, workshop, manager, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    other = settings.skills_dir / "another"
+    shutil.copytree(EXAMPLE, other, ignore=shutil.ignore_patterns("__pycache__"))
+    text = (other / "skill.toml").read_text().replace('"pdf_text"', '"another"')
+    (other / "skill.toml").write_text(line + "\n" + text.split("[permissions]")[0] if "permissions" in line else text + "\n" + line + "\n")
+    assert {s.name: s.status for s in manager.scan()} == {"another": "invalid", "pdf_text": "approved"}
+
+
+def test_nothing_in_the_vault_vouches_for_itself(env):
+    from dataclasses import replace
+
+    from aura.skills import content_hash
+    from aura.tools import Toolbox
+    settings, _, manager, sandbox = env
+    inside = replace(settings, project_dir=settings.project_sandbox_dir)
+    shutil.copytree(EXAMPLE, settings.skills_dir / "pdf_text", ignore=shutil.ignore_patterns("__pycache__"))
+    manager.approve("pdf_text", content_hash(settings.skills_dir / "pdf_text"), "1.0.0", "aura-deps:x")
+    try:
+        Toolbox.from_settings(inside, sandbox=sandbox)
+    except Exception as error:  # noqa: BLE001 - a wrong setting may also stop the start
+        assert "inside" in str(error)
+    assert not manager.loaded()
+
+
+def test_a_file_that_grows_while_it_is_read_is_refused(env, monkeypatch):
+    from aura import skills
+    settings, _, _, _ = env
+    folder = settings.skills_inbox / "pdf_text"
+    (folder / "data.csv").write_bytes(b"x")
+    real = skills.os.lstat
+
+    def then_grows(path, *args, **kwargs):
+        found = real(path, *args, **kwargs)
+        if str(path).endswith("data.csv"):
+            (folder / "data.csv").write_bytes(b"x" * (skills.MAX_BYTES + 1))
+        return found
+    monkeypatch.setattr(skills.os, "lstat", then_grows)
+    with pytest.raises(skills.SkillError, match="larger than"):
+        skills.read_skill(folder)

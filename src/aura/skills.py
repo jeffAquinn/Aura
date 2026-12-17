@@ -12,15 +12,16 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import logging
 import os
 import re
-import shutil
 import stat
 import tempfile
 import threading
 import time
 import tomllib
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,8 @@ from aura.tools.sandbox import (
     vault_mount,
 )
 from aura.tools.vault import BUILD_OUTPUT
+
+log = logging.getLogger(__name__)
 
 NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}\Z")  # \Z: `$` would also let a final newline through
 PIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9.+!-]+$")
@@ -123,6 +126,10 @@ class SkillFlagged(SkillError):
     pass
 
 
+class SkillChanged(SkillError):
+    """Its live files aren't what was approved any more."""
+
+
 class SkillRefused(SkillError):
     """A container's skill run refused before anything ran (R13). `reason` is the audit's word for it:
     role, unknown, invalid, unapproved, changed, disabled, flagged, symlink, no_image_id, image,
@@ -143,26 +150,63 @@ class CheckedRun:
     result: RunResult
 
 
-def checked_copy(folder: Path, destination: Path) -> None:
-    """Copy a skill folder's regular files into `destination` (which must not exist), following no link:
-    any symbolic link, or anything but a file or folder, refuses the copy (R13 condition 1). The caller
-    hashes the copy, never the live folder, so a later change to the live folder can't reach the run."""
+@dataclass(frozen=True)
+class Reading:
+    """A skill's folder as it was read, once: whatever is judged, hashed or run from it is about the same bytes."""
+
+    files: dict[str, bytes]  # by path, without compiled code and Finder's own file
+    cache: bool  # whether it held compiled code, which is part of nothing that was approved
+
+    def digest(self) -> tuple[str, bool]:
+        """content_hash of these files, and whether no others could have it (no NUL, and no compiled code beside them)."""
+        h, exact = hashlib.sha256(), not self.cache
+        for rel in sorted(self.files, key=lambda rel: rel.split("/")):  # as content_hash does
+            exact = exact and b"\0" not in self.files[rel]
+            h.update(rel.encode() + b"\0" + self.files[rel] + b"\0")
+        return h.hexdigest(), exact
+
+    def write(self, destination: Path) -> None:
+        destination.mkdir(parents=True)
+        for rel, data in self.files.items():
+            place = destination / rel
+            place.parent.mkdir(parents=True, exist_ok=True)
+            place.write_bytes(data)
+
+
+def read_skill(folder: Path) -> Reading:
+    """Every regular file of a skill, into memory: a skill is small, and a full drive must not take one away. No
+    link is followed: one, or anything but a file or folder, is refused (R13 condition 1). OSError for what can't
+    be read, so nothing is left out without a word. Finder's .DS_Store is left out: it is in no copy that runs."""
     if not stat.S_ISDIR(os.lstat(folder).st_mode):  # the folder itself too: os.walk would follow a link to it
         raise SkillRefused("symlink", f"{folder.name} is a symbolic link or not a folder; the skill didn't run")
-    destination.mkdir(parents=True)
-    for current, dirs, files in os.walk(folder, followlinks=False):
+
+    def unread(error: OSError) -> None:
+        raise error
+    found: dict[str, bytes] = {}
+    size, cache = 0, False
+    for current, dirs, files in os.walk(folder, followlinks=False, onerror=unread):
         here = Path(current)
-        rel = here.relative_to(folder)
         for name in dirs + files:
-            mode = os.lstat(here / name).st_mode
-            if stat.S_ISLNK(mode):
-                raise SkillRefused("symlink", f"{(rel / name).as_posix()} is a symbolic link; the skill didn't run")
-            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
-                raise SkillRefused("symlink", f"{(rel / name).as_posix()} isn't a regular file; the skill didn't run")
-        dirs[:] = [d for d in dirs if d != "__pycache__"]  # never hashed (content_hash), never copied
-        (destination / rel).mkdir(parents=True, exist_ok=True)
-        for name in files:
-            shutil.copyfile(here / name, destination / rel / name, follow_symlinks=False)
+            rel, about = (here / name).relative_to(folder).as_posix(), os.lstat(here / name)
+            if stat.S_ISLNK(about.st_mode):
+                raise SkillRefused("symlink", f"{rel} is a symbolic link; the skill didn't run")
+            if not (stat.S_ISDIR(about.st_mode) or stat.S_ISREG(about.st_mode)):
+                raise SkillRefused("symlink", f"{rel} isn't a regular file; the skill didn't run")
+            if stat.S_ISREG(about.st_mode) and name != ".DS_Store":
+                with personal_data.open_plain(here / name) as handle:
+                    found[rel] = handle.read(MAX_BYTES - size + 1)  # never more than a skill may hold, even when it grows now
+                size += len(found[rel])
+                if size > MAX_BYTES:
+                    raise SkillError(f"the skill is larger than {MAX_BYTES // 1024} KB")
+        cache = cache or "__pycache__" in dirs
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+    return Reading(found, cache)
+
+
+def checked_copy(folder: Path, destination: Path) -> None:
+    """Copy a skill folder's regular files into `destination` (which must not exist), by `read_skill`'s rules. The
+    caller hashes the copy, never the live folder, so a later change to the live folder can't reach the run."""
+    read_skill(folder).write(destination)
 
 
 # The one fixed, declarative HOL runner, by every name it has had. "aura_session_review" is its
@@ -194,26 +238,35 @@ def real_folder(vault_dir: Path, folder: Path) -> Path:
 
 def load_manifest(folder: Path) -> dict[str, Any]:
     """Validate a skill folder's structure and manifest; raise SkillError explaining any problem."""
-    if not (folder / "skill.toml").is_file():
-        raise SkillError("missing skill.toml")
-    for required in ("skill.py", "test_skill.py"):
+    for required in ("skill.toml", "skill.py", "test_skill.py"):
         if not (folder / required).is_file():
             raise SkillError(f"missing {required}")
-    files = [p for p in folder.rglob("*") if "__pycache__" not in p.parts]
-    if any(p.is_symlink() for p in files):
-        raise SkillError("skills may not contain symbolic links")
-    if sum(p.stat().st_size for p in files if p.is_file()) > MAX_BYTES:
-        raise SkillError(f"the skill is larger than {MAX_BYTES // 1024} KB")
     try:
-        m = tomllib.loads((folder / "skill.toml").read_text(encoding="utf-8"))
+        return manifest_of(folder.name, read_skill(folder).files)
+    except SkillRefused as error:
+        raise SkillError("skills may not contain symbolic links") from error
+
+
+def manifest_of(folder_name: str, files: dict[str, bytes]) -> dict[str, Any]:
+    """The manifest in files that were read already, validated with them."""
+    for required in ("skill.toml", "skill.py", "test_skill.py"):
+        if required not in files:
+            raise SkillError(f"missing {required}")
+    try:
+        text, code = files["skill.toml"].decode("utf-8"), files["skill.py"].decode("utf-8")
+        m = tomllib.loads(text.replace("\r\n", "\n"))
+    except UnicodeDecodeError as e:
+        raise SkillError("skill.toml and skill.py must be UTF-8 text") from e
     except tomllib.TOMLDecodeError as e:
         raise SkillError(f"skill.toml is not valid TOML: {e}") from e
+    except (RecursionError, MemoryError) as e:
+        raise SkillError("skill.toml is nested too deeply to read") from e
 
     name = m.get("name")
     if not isinstance(name, str) or not NAME.match(name):
         raise SkillError("name must be lowercase letters, digits and underscores (2-40 characters)")
-    if name != folder.name:
-        raise SkillError(f"name '{name}' must match the folder name '{folder.name}'")
+    if name != folder_name:
+        raise SkillError(f"name '{name}' must match the folder name '{folder_name}'")
     if not isinstance(m.get("version"), str) or not re.match(r"^\d+\.\d+\.\d+$", m["version"]):
         raise SkillError("version must look like 1.0.0")
     if not isinstance(m.get("purpose"), str) or not 10 <= len(m["purpose"]) <= 300:
@@ -224,6 +277,8 @@ def load_manifest(folder: Path) -> dict[str, Any]:
     ):
         raise SkillError("inputs must be up to 8 'name = \"description\"' entries")
     perms = m.get("permissions", {})
+    if not isinstance(perms, dict):
+        raise SkillError("[permissions] must be a table")
     if perms.get("network", False) is not False:
         raise SkillError("network access is not allowed for skills (Sprint 5 policy)")
     if perms.get("vault", "none") not in ("read", "none"):
@@ -231,7 +286,12 @@ def load_manifest(folder: Path) -> dict[str, Any]:
     deps = m.get("dependencies", [])
     if not isinstance(deps, list) or not all(isinstance(d, str) and PIN.match(d) for d in deps):
         raise SkillError("every dependency must be pinned exactly, like 'pypdf==7.1.1'")
-    tree = ast.parse((folder / "skill.py").read_text(encoding="utf-8"))
+    try:
+        tree = ast.parse(code)
+    except (ValueError, RecursionError, MemoryError) as e:  # a SyntaxError goes on: its own message is the best one
+        if isinstance(e, SyntaxError):
+            raise
+        raise SkillError("skill.py can't be read as Python") from e
     if not any(isinstance(n, ast.FunctionDef) and n.name == "run" for n in tree.body):
         raise SkillError("skill.py must define run(args)")
     # A HOL session is deliberately declarative.  It may select one of Aura's fixed runners and
@@ -243,7 +303,7 @@ def load_manifest(folder: Path) -> dict[str, Any]:
             raise SkillError("[hol] must be a table")
         if set(hol) != {"runner", "prompt"}:
             raise SkillError("[hol] permits only runner and prompt")
-        if hol.get("runner") not in HOL_RUNNERS:
+        if not isinstance(hol.get("runner"), str) or hol["runner"] not in HOL_RUNNERS:
             raise SkillError("[hol].runner must be 'neo_session_protocol'")
         prompt = hol.get("prompt")
         if not isinstance(prompt, str) or not 10 <= len(prompt) <= 12_000:
@@ -271,7 +331,9 @@ def content_digest(folder: Path) -> tuple[str, bool, str]:
     content_hash joins names and bytes with NUL and no lengths, so a file holding NUL could stand for
     several files; and it passes over a __pycache__, so it can't stand for a folder that holds one. The
     digest is empty for what the manifest gate refuses unread: a link, which would be read through, or a
-    folder over its size."""
+    folder over its size. Each file is read once: what is judged exact is what was hashed."""
+    if folder.is_symlink():
+        return "", False, "link"
     everything = list(folder.rglob("*")) if folder.is_dir() else []
     files = [p for p in everything if "__pycache__" not in p.parts]
     if not files:
@@ -280,17 +342,19 @@ def content_digest(folder: Path) -> tuple[str, bool, str]:
         return "", False, "link"
     if sum(p.stat().st_size for p in files if p.is_file()) > MAX_BYTES:
         return "", False, "size"
-    exact = len(files) == len(everything) and not any(b"\0" in p.read_bytes() for p in files if p.is_file())
-    return content_hash(folder), exact, ""
+    h, exact = hashlib.sha256(), len(files) == len(everything)
+    for path in sorted(p for p in files if p.is_file()):  # as content_hash does
+        data = personal_data.read_plain(path)
+        exact = exact and b"\0" not in data
+        h.update(path.relative_to(folder).as_posix().encode() + b"\0" + data + b"\0")
+    return h.hexdigest(), exact, ""
 
 
 def is_approved(folder: Path, digest: str | None) -> bool:
-    """Whether a live folder holds what was approved under this digest, and nothing else could. An approval from
-    before 2026-12-16 doesn't say that its digest was exact; the live content then has to be exact by itself,
-    so compiled code or a file that could stand for several is never loaded on the strength of one."""
+    """Whether a folder, itself no link, holds what was approved under this digest, and nothing else could."""
     try:
-        return bool(digest) and content_digest(folder)[:2] == (digest, True)
-    except OSError:
+        return bool(digest) and read_skill(folder).digest() == (digest, True)
+    except (SkillError, OSError):
         return False
 
 
@@ -351,8 +415,8 @@ class Skill:
 
 
 class SkillManager:
-    def __init__(self, skills_dir: Path, data_dir: Path, sandbox: Sandbox, audit: AuditLog):
-        self.dir = skills_dir
+    def __init__(self, skills_dir: Path, data_dir: Path, sandbox: Sandbox, audit: AuditLog, vault_dir: Path | None = None):
+        self.dir, self.vault_dir = skills_dir, vault_dir
         self.approvals_path = data_dir / "skills.json"
         self.sandbox = sandbox
         self.audit = audit
@@ -397,10 +461,11 @@ class SkillManager:
             self._save(approvals)
         self.audit.record("skill_approved", skill=name, version=version, digest=digest[:12])
 
-    def set_enabled(self, name: str, enabled: bool) -> bool:
+    def set_enabled(self, name: str, enabled: bool, digest: str | None = None) -> bool:
+        """The user's switch, or, with `digest`, a check's: that one touches only the approval it was about."""
         if enabled and (self.approvals().get(name) or {}).get("flag"):
             raise SkillError(f"'{name}' was flagged by the Continuous Audit and can't be switched on")
-        if not self._update(name, lambda a: a.update(enabled=enabled)):
+        if not self._update(name, lambda a: a.update(enabled=enabled), digest):
             return False
         self.audit.record("skill_enabled" if enabled else "skill_disabled", skill=name)
         return True
@@ -454,23 +519,65 @@ class SkillManager:
         closed: when the approvals can't be read, every image counts as needed."""
         return self.image_use(image, excluding) != "unused"
 
+    def vouch(self, sources: dict[str, Path | dict[str, bytes]]) -> list[str]:
+        """Mark an older approval as exact when there is proof: Aura's own source of that skill, outside the Vault,
+        is exact and has the approved digest. Only those files can then have it, so what loads is that source, byte
+        for byte. It approves nothing: without it the skill waits for a new audit (Aura, entry round 4). What can't
+        be read or written now, as on a full drive, is tried again at the next start."""
+        done = []
+        for name, entry in self.approvals().items():
+            if entry.get("exact") is True or name not in sources:
+                continue
+            try:
+                source = sources[name]
+                # A checkout where the tests were run holds compiled code, which is in no digest and never installed.
+                digest, exact = Reading(source if isinstance(source, dict) else read_skill(source).files, cache=False).digest()
+                if exact and digest == entry.get("digest") and self._update(name, lambda a: a.update(exact=True), digest):
+                    done.append(name)
+            except (SkillError, OSError) as error:
+                log.warning("the approval of %s couldn't be vouched for: %s", name, type(error).__name__)
+        if done:
+            with suppress(OSError):  # the approvals say it too
+                self.audit.record("skill_approvals_exact", skills=done)
+        return done
+
+    def _linked(self, folder: Path) -> bool:
+        """Whether the live folder, or anything above it in the Vault, is a link: it would be somebody else's files."""
+        if folder.is_symlink() or self.dir.is_symlink():
+            return True
+        try:
+            return self.vault_dir is not None and real_folder(self.vault_dir, folder) is None
+        except (SkillError, ValueError):
+            return True
+
     # ── discovery ──────────────────────────────────────────────────────────────────────────
 
     def scan(self) -> list[Skill]:
+        """Every live skill and its standing. Each is read once, so the manifest, the digest and the standing are all
+        about the same bytes, whatever is written to the folder meanwhile (security review, 2026-12-17)."""
         approvals = self.approvals()
         skills = []
         for folder in sorted(p for p in self.dir.glob("*") if p.is_dir() and not p.name.startswith((".", "_"))):
+            approved = approvals.get(folder.name)
+            if self._linked(folder):  # somebody else's files: nothing of them is read
+                skills.append(Skill(folder.name, folder, "changed" if approved else "unapproved", flag=(approved or {}).get("flag")))
+                continue
             try:
-                manifest = load_manifest(folder)
-            except (SkillError, OSError, SyntaxError) as e:
+                read = read_skill(folder)
+                manifest = manifest_of(folder.name, read.files)
+            except SkillRefused:
+                skills.append(Skill(folder.name, folder, "invalid", error="skills may not contain symbolic links"))
+                continue
+            except (SkillError, OSError, SyntaxError, ValueError) as e:
                 skills.append(Skill(folder.name, folder, "invalid", error=str(e)))
                 continue
-            digest = content_hash(folder)
-            approved = approvals.get(folder.name)
+            digest, exact = read.digest()
             if approved is None:
                 status = "unapproved"
-            elif not is_approved(folder, approved["digest"]):
-                status = "changed"  # edited after approval: not loaded until re-audited
+            elif approved.get("exact") is not True or (digest, exact) != (approved["digest"], True):
+                # Edited after its approval, or approved before digests were known to be exact and never vouched
+                # for: not loaded until it is audited again.
+                status = "changed"
             else:
                 status = "approved"
             skills.append(Skill(folder.name, folder, status, manifest, digest,
@@ -502,6 +609,8 @@ class SkillManager:
                 result = self._run_in_sandbox(skill, image, kwargs)
             except SkillFlagged:
                 return f"The {skill.name} skill was disabled by the Continuous Audit (a new security problem). It didn't run."
+            except SkillChanged:
+                return f"The {skill.name} skill's files changed after the user approved them, so it didn't run. The user can audit the change in the Workshop."
             except SandboxUnavailable as e:
                 return f"The skill couldn't run: {e}"
             return format_result(result, self.sandbox.timeout)
@@ -515,10 +624,26 @@ class SkillManager:
         """Every skill run goes through here. A skill flagged since it loaded never runs."""
         if (self.approvals().get(skill.name) or {}).get("flag"):
             raise SkillFlagged(f"{skill.name} was disabled by the Continuous Audit")
-        m = skill.manifest or {}
-        with vault_mount(self.sandbox, m["permissions"]["vault"] == "read") as (vault, mounts):  # Neo: no personal files
-            result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image,
-                                      mounts=((skill.path, "/skill"), *mounts), vault=vault)
+        approval = self.approvals().get(skill.name) or {}
+        # What was approved, read once, and nothing else: the live folder is in the Vault, where anything may write,
+        # and this skill was looked at when the turn began (found beside Aura's F6, 2026-12-17). The approval is read
+        # now too, so it is never compared with a digest that itself came from the Vault.
+        try:
+            read = read_skill(skill.path)
+        except (SkillError, OSError) as error:
+            raise SkillChanged(f"{skill.name} changed and can't be read") from error
+        if approval.get("exact") is not True or approval.get("digest") != skill.digest or read.digest() != (approval["digest"], True):
+            raise SkillChanged(f"{skill.name} changed after its approval")
+        manifest = manifest_of(skill.name, read.files)  # what it may do is what these files say: they were approved
+        try:
+            with tempfile.TemporaryDirectory(prefix="aura-skill-run-") as private:
+                copy = Path(private) / skill.name
+                read.write(copy)
+                with vault_mount(self.sandbox, manifest["permissions"]["vault"] == "read") as (vault, mounts):  # Neo: no personal files
+                    result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image,
+                                              mounts=((copy, "/skill"), *mounts), vault=vault)
+        except OSError as error:  # a full drive
+            raise SandboxUnavailable(f"its files couldn't be made ready: {error.strerror or type(error).__name__}") from error
         self.audit.record("skill_run", skill=skill.name, exit_code=result.exit_code)
         return result
 
@@ -567,6 +692,8 @@ class SkillManager:
         skill = next((s for s in self.scan() if s.name == name), None)
         if skill is None:
             raise SkillRefused("unknown", f"{name} isn't installed")
+        if self._linked(skill.path):
+            raise SkillRefused("symlink", f"{name} is reached through a link; the skill didn't run")
         if skill.status != "approved":
             reason = {"changed": "changed", "invalid": "invalid"}.get(skill.status, "unapproved")
             raise SkillRefused(reason, f"{name} isn't the approved version (it is {skill.status})")
@@ -610,7 +737,20 @@ class SkillManager:
                           duration_s=round(time.monotonic() - started, 2))
         return CheckedRun(name, str(manifest.get("version", "")), digest[:12], result)
 
-    def run_tests(self, folder: Path, image: str, vault: bool) -> list[dict[str, str]]:
-        """The skill's own tests, inside its own image."""
-        result = self.sandbox.run(TESTS, image=image, mounts=((folder, "/skill"),), vault=vault)
-        return read_test_results(result)
+    def run_tests(self, folder: Path, image: str, digest: str) -> list[dict[str, str]]:
+        """The skill's own tests, inside its own image. They run on a private copy outside the Vault, and only when
+        it holds exactly `digest`, before and after: a result is never about other files (Aura, T1c round 4). The
+        Vault is mounted only when that copy's own manifest asks for it."""
+        other = [{"name": "the skill's files", "status": "failed", "detail": "they aren't the ones that were audited"}]
+        try:
+            read = read_skill(folder)
+            if read.digest() != (digest, True):
+                return other
+            vault = manifest_of(folder.name, read.files)["permissions"]["vault"] == "read"
+        except (SkillError, OSError, SyntaxError):
+            return other
+        with tempfile.TemporaryDirectory(prefix="aura-skill-tests-") as private:  # only the user can open it
+            copy = Path(private) / folder.name
+            read.write(copy)
+            result = self.sandbox.run(TESTS, image=image, mounts=((copy, "/skill"),), vault=vault)
+            return read_test_results(result) if is_approved(copy, digest) else other

@@ -33,12 +33,12 @@ def main():
     root.mkdir(mode=0o700)
     audit = AuditLog(root / "audit.jsonl")
     sandbox = Sandbox(settings.sandbox_image, root, settings.sandbox_timeout, audit)
-    manager = SkillManager(settings.skills_dir, settings.data_dir, sandbox, audit)
+    manager = SkillManager(settings.skills_dir, settings.data_dir, sandbox, audit, vault_dir=settings.vault_dir)
     skill = next((s for s in manager.loaded() if s.name == "resolve_why"), None)
     if not skill or skill.manifest["permissions"] != {"network": False, "vault": "none"}:
         raise SystemExit("Enable the approved offline resolve_why skill in Workshop.")
     image = manager.approvals()[skill.name]["image"]
-    checks = manager.run_tests(skill.path, image, vault=False)
+    checks = manager.run_tests(skill.path, image, skill.digest)
     (root / "workshop.json").write_text(json.dumps(checks, indent=2))
     if not checks or any(c["status"] != "passed" for c in checks):
         raise SystemExit(f"Workshop tests failed. See {root / 'workshop.json'}")

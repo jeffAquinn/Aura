@@ -8,20 +8,26 @@ skill's content no longer matches its approval. Run with `uv run python scripts/
 from __future__ import annotations
 
 import sys
-import threading
 
 from aura.config import Settings
-from aura.skills import SkillError, SkillManager, load_manifest
+from aura.hol import BUILTIN_FILES, BUILTIN_NAME
+from aura.skills import Reading, SkillError, SkillManager, load_manifest, read_skill
 
 
 def main() -> int:
     settings = Settings.from_env()
-    manager = SkillManager.__new__(SkillManager)  # scan() reads only the folders and the approvals file
-    manager.dir, manager.approvals_path, manager._lock = settings.skills_dir, settings.data_dir / "skills.json", threading.RLock()
+    manager = SkillManager(settings.skills_dir, settings.data_dir, None, None, vault_dir=settings.vault_dir)  # scan() only reads
     problems = 0
     print(f"Live registry: {settings.skills_dir}")
+    approvals = manager.approvals()
     for skill in manager.scan():
         bad = skill.status in ("invalid", "changed")
+        own = settings.project_dir / "skills" / skill.name  # an older approval, which Aura vouches for when she starts (SkillManager.vouch)
+        source = BUILTIN_FILES if skill.name == BUILTIN_NAME else read_skill(own).files if own.is_dir() else {}
+        approval = approvals.get(skill.name, {})
+        if bad and approval.get("exact") is not True and approval.get("digest") == skill.digest and Reading(source, False).digest() == (skill.digest, True):
+            print(f"  ok   {skill.name:24} matches Aura's source; she vouches for its older approval at her next start")
+            continue
         problems += bad
         detail = f" ({skill.error})" if skill.error else ""
         print(f"  {'FAIL' if bad else 'ok  '} {skill.name:24} {skill.status:10} enabled={skill.enabled}{detail}")

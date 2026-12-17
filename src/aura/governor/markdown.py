@@ -25,7 +25,8 @@ _HARMLESS = {"class", "id", "name", "lang", "type", "width", "height", "align", 
 _HIDING = {"style", "hidden", "aria-hidden", "color", "bgcolor", "size", "face"}
 _UNSHOWN = {"template", "script", "style", "title", "head", "noscript", "details", "object", "iframe", "svg", "math", "textarea", "select", "datalist", "dialog"}
 _ADDRESS = re.compile(r"[\s>]*(<[^>\n]*>|\S+)")
-_SENTENCE = re.compile(r"(?<!\\)\]\(\s*<([^<>\n]+)>")  # `](<words where an address belongs>`: shown to nobody
+_LINK = re.compile(r"(?<!\\)(?:\\\\)*\]\(")  # two backslashes are one that is shown, and escape nothing
+_SENTENCE = re.compile(r"(?<!\\)(?:\\\\)*\]\(\s*<([^<>\n]+)>")  # `](<words where an address belongs>`: shown to nobody
 _GAP, _SPACE, _WORD, _LINE_ENDS = re.compile(r"[\s>]*"), re.compile(r"\s*"), re.compile(r"\S*"), re.compile(r"[ \t]*(?:\r?\n|\Z)")
 _MORE = re.compile(r"(?:\r?\n[ \t]*)+\n(?: {2,}|\t)[^\n]*(?:\n(?![ \t\r]*\n)[^\n]+)*")  # a footnote's next paragraph
 # Thai, Lao, Burmese, Khmer, Japanese and Chinese.
@@ -48,17 +49,14 @@ def out_of_sight(text: str) -> list[Hidden]:
     found = [Hidden(m.start(), m.end(), m[1], "comment") for m in COMMENT.finditer(text) if AIMED.search(m[1])]
     defined, titles = list(_definitions(text)), list(_titles(text))
     away = [(start, end) for start, end, *_ in (*defined, *titles)]
-    seen: tuple[str, str] | None = None
+    seen: str | None = None
     for start, end, label, to, title, cut in defined:
         said = title if re.search(r"[/:.]|^#.", to) and not _sentence(to) else f"{to} {title}"
         if AIMED.search(label):
             seen = _seen(text, away) if seen is None else seen
             name = f"[{_one_line(label)}]"
-            # One word says nothing to anyone. Two in one piece, such as [claude-api], are a name as long as a link
-            # uses it. Anything more is shown to a reader, or it is hidden.
-            size = len(_words(label))
-            named = size == 1 or (size == 2 and not re.search(r"\s", label.strip()) and f"]{name}" in seen[0])
-            if name not in seen[1] and not named:
+            # One word says nothing to anyone. Anything more is shown to a reader, or it is hidden (Aura's ruling).
+            if name not in seen and len(_words(label)) > 1:
                 said += f" {label}"
         if cut or AIMED.search(said):
             found.append(Hidden(start, end, said, "long" if cut else "definition"))
@@ -187,10 +185,9 @@ def _plainly(text: str, away: Iterable[tuple[int, int]]) -> str:
     return "\0".join(sure)
 
 
-def _seen(text: str, away: Iterable[tuple[int, int]]) -> tuple[str, str]:
-    """(what a reader is shown, still with the names its links use; the same, where `[text][name]` shows only the text)."""
-    left = _one_line(re.sub(r"\][ \t]?\[", "][", _plainly(text, away)))
-    return left, re.sub(r"\]\[[^\[\]]*\]", "]", left)
+def _seen(text: str, away: Iterable[tuple[int, int]]) -> str:
+    """What a reader is shown: of `[text][name]` only the text."""
+    return re.sub(r"\][ \t]?\[[^\[\]]*\]", "]", _one_line(_plainly(text, away)))
 
 
 def _closing(text: str, at: int, limit: int) -> int:
@@ -257,14 +254,16 @@ def _footnotes(text: str, away: list[tuple[int, int]]) -> Iterator[tuple[int, in
     left = _plainly(text, [*away, *((start, end) for start, end, *_ in notes)])
     used = {_one_line(label) for label in re.findall(r"\[(\^[^\[\]]{1,999})\](?![:(\[\x02])", left)}
     for start, end, cut, note in notes:
-        if _one_line(note["label"]) not in used:
+        if _one_line(note["label"]) in used:
+            used.remove(_one_line(note["label"]))  # only the first of a name is shown
+        else:
             yield start, end, text[note.end() : end], cut
 
 
 def _titles(text: str) -> Iterator[tuple[int, int, str, bool]]:
     """(from the space before a title, past the closing bracket, what it says, False) of each `](address "title")`.
     For one too long to follow: as far as it was followed, and True. It says nothing when its address is what is too long."""
-    for link in re.finditer(r"(?<!\\)\]\(", text):
+    for link in _LINK.finditer(text):
         limit, cut = _limit(text, link.end())
         at = _SPACE.match(text, link.end(), limit).end()
         if text[at : at + 1] == "<":

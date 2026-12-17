@@ -30,7 +30,7 @@ def approve_builtin(manager: HolManager, skills: SkillManager, settings) -> None
     source, live = settings.skills_inbox / BUILTIN_NAME, settings.skills_dir / BUILTIN_NAME
     live.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, live)
-    skills.approve(BUILTIN_NAME, content_hash(live), tomllib.loads(BUILTIN_MANIFEST)["version"], "")
+    skills.approve(BUILTIN_NAME, content_hash(live), tomllib.loads(BUILTIN_MANIFEST)["version"], "", exact=True)
 
 
 def test_hol_session_is_offered_to_workshop_but_not_runnable_until_approved(settings):
@@ -63,7 +63,7 @@ def test_every_released_builtin_prompt_is_tied_to_its_own_version(settings):
     (live / "skill.toml").write_text(shipped, encoding="utf-8")
     (live / "skill.py").write_text(BUILTIN_SKILL, encoding="utf-8")
     (live / "test_skill.py").write_text(BUILTIN_TEST, encoding="utf-8")
-    skills.approve(BUILTIN_NAME, content_hash(live), "1.5.0", "")
+    skills.approve(BUILTIN_NAME, content_hash(live), "1.5.0", "", exact=True)
 
     manager.ensure_builtin_candidate()
 
@@ -80,7 +80,7 @@ def test_stock_builtin_upgrade_is_offered_without_replacing_the_live_session(set
     (live / "skill.toml").write_text(old_manifest, encoding="utf-8")
     (live / "skill.py").write_text(BUILTIN_SKILL, encoding="utf-8")
     (live / "test_skill.py").write_text(BUILTIN_TEST, encoding="utf-8")
-    skills.approve(BUILTIN_NAME, content_hash(live), "1.4.0", "")
+    skills.approve(BUILTIN_NAME, content_hash(live), "1.4.0", "", exact=True)
 
     manager.ensure_builtin_candidate()
 
@@ -116,7 +116,7 @@ vault = "read"
     (live / "skill.toml").write_text(manifest, encoding="utf-8")
     (live / "skill.py").write_text("def run(args):\n    return 'ok'\n", encoding="utf-8")
     (live / "test_skill.py").write_text("def test_skill():\n    assert True\n", encoding="utf-8")
-    skills.approve("existing_skill", content_hash(live), "2.4.1", "")
+    skills.approve("existing_skill", content_hash(live), "2.4.1", "", exact=True)
 
     result = manager.prepare_session_candidate("existing_skill")
 
@@ -147,7 +147,7 @@ vault = "read"
     (live / "skill.toml").write_text(manifest, encoding="utf-8")
     (live / "skill.py").write_text("def run(args):\n    return 'v1'\n", encoding="utf-8")
     (live / "test_skill.py").write_text("def test_skill():\n    assert True\n", encoding="utf-8")
-    skills.approve("racing_skill", content_hash(live), "1.0.0", "")
+    skills.approve("racing_skill", content_hash(live), "1.0.0", "", exact=True)
     live_after_race = manifest.replace('version = "1.0.0"', 'version = "1.1.0"')
     original_copytree = hol_module.shutil.copytree
 
@@ -255,7 +255,7 @@ def test_skills_offered_with_the_earlier_runner_name_stay_valid_and_approved(set
 
     manager, skills = hol(settings)
     folder = legacy_session_skill(settings.skills_dir, "wayfinder")
-    skills.approve("wayfinder", content_hash(folder), "1.0.0", "")
+    skills.approve("wayfinder", content_hash(folder), "1.0.0", "", exact=True)
 
     row = next(skill for skill in skills.scan() if skill.name == "wayfinder")
     assert row.status == "approved" and row.loaded  # same bytes, same approval: no re-approval
@@ -334,6 +334,21 @@ def test_a_failed_restore_leaves_the_live_skills_where_they_were(settings, monke
     with pytest.raises(OSError):
         manager.restore_savepoint(point["id"])
     assert (project / "skills" / "mine" / "skill.py").read_text() == "approved"
+
+
+def test_a_savepoint_that_is_a_link_to_another_is_never_restored(settings):  # Aura, entry round 4, F10
+    manager, _ = hol(settings)
+    project = settings.project_sandbox_dir
+    (project / "README.md").write_text("one")
+    one = manager.create_savepoint("one")["id"]
+    (project / "README.md").write_text("two")
+    two = manager.create_savepoint("two")["id"]
+    shutil.rmtree(manager.savepoints_dir / two)
+    (manager.savepoints_dir / two).symlink_to(manager.savepoints_dir / one)
+    (project / "README.md").write_text("now")
+    with pytest.raises(HolError, match="unsafe"):
+        manager.restore_savepoint(two)
+    assert (project / "README.md").read_text() == "now"
 
 
 def test_a_linked_skills_folder_stops_a_savepoint_and_a_restore(settings, tmp_path):  # code review

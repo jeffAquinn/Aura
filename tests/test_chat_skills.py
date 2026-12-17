@@ -39,7 +39,7 @@ def install(aura, name):
     source = Path(__file__).resolve().parents[1] / "skills" / name
     path = aura.toolbox.skills.dir / name
     shutil.copytree(source, path, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
-    aura.toolbox.skills.approve(name, content_hash(path), "1.0.0", "aura-deps:test")
+    aura.toolbox.skills.approve(name, content_hash(path), "1.0.0", "aura-deps:test", exact=True)
 
 
 def test_direct_skill_runs_through_agent_and_rechecks_availability(

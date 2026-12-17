@@ -11,12 +11,13 @@ code remain the risk scan and the sandbox."""
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 
 from aura.audit import AuditLog
-from aura.skills import SkillManager, read_test_results
+from aura.skills import SkillManager, content_hash, read_test_results
 from aura.tools.sandbox import RunResult, Sandbox
 
 OK = {"name": "test_ok", "status": "passed", "detail": ""}
@@ -86,7 +87,10 @@ class FakeSandbox(Sandbox):
 def test_run_tests_reads_with_this_rule(tmp_path: Path):
     audit = AuditLog(tmp_path / "audit.jsonl")
     manager = SkillManager(tmp_path / "skills", tmp_path, FakeSandbox(run(line([OK]), exit_code=None, timed_out=True)), audit)
-    checks = manager.run_tests(tmp_path, "aura-skill-demo:1", vault=False)
+    example = Path(__file__).resolve().parents[1] / "examples" / "skills" / "pdf_text"
+    folder = tmp_path / "pdf_text"
+    shutil.copytree(example, folder, ignore=shutil.ignore_patterns("__pycache__"))
+    checks = manager.run_tests(folder, "aura-skill-demo:1", content_hash(folder))
     assert checks and not all(c["status"] == "passed" for c in checks)  # the post-deploy check now fails it
 
 

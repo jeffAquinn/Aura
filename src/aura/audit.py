@@ -35,7 +35,7 @@ ALERTS = {"skill_flagged", "recursion_halted", "model_limit_halted", "skill_reje
           "path_blocked", "agent_audit_failed", "capabilities_not_published", "hol_agent_vault_drift",
           "continuous_audit_failed", "connection_sign_in_failed", "dropped_file_refused",
           "wisdom_failed"}  # fmt: skip
-VAULT = {"deleted", "trashed", "scratch_swept", "file_written", "folder_created", "generated_file_kept", "project_sandbox_seeded",
+VAULT = {"deleted", "trashed", "scratch_swept", "file_written", "folder_created", "generated_file_kept", "project_sandbox_seeded", "project_sandbox_failed",
          "project_sandbox_workflow_seeded", "dropped_file_granted", "dropped_file_read", "dropped_file_copied",
          "wisdom_retrieved"}
 KINDS = (("containers", ("container_", "sandbox_", "docker_", "developer_image_", "hol_terminal_started",

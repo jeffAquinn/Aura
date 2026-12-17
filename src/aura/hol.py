@@ -57,6 +57,7 @@ BUILTIN_TEST = '''def test_declarative_session():
     from skill import run
     assert "HOL" in run({})
 '''
+BUILTIN_FILES = {"skill.toml": BUILTIN_MANIFEST.encode(), "skill.py": BUILTIN_SKILL.encode(), "test_skill.py": BUILTIN_TEST.encode()}
 HOL_PREPARE_PROMPT = (
     "Run the complete Neo Protocol development cycle for the installed skill named {name}. "
     "Its approved purpose is: {purpose} Neo is the HOL Terminal development lead and the only "
@@ -346,6 +347,8 @@ class HolManager:
             self._swap_project(source, permitted_parent)
 
     def _swap_project(self, source: Path, permitted_parent: Path | None) -> None:
+        if source.is_symlink():  # before it is resolved: it could lead to another savepoint
+            raise HolError("The requested savepoint is unsafe.")
         source = source.resolve()
         permitted_parent = permitted_parent or self.savepoints_dir
         if source.parent.resolve() != permitted_parent.resolve() or not source.is_dir() or source.is_symlink():
@@ -389,7 +392,10 @@ class HolManager:
     def _copy_tree(source: Path, destination: Path) -> None:
         if source.is_symlink():
             raise HolError("Symbolic links are not allowed in a HOL project snapshot.")
-        for current, dirs, files in os.walk(source, followlinks=False):
+
+        def unread(error: OSError) -> None:  # os.walk would leave it out without a word, and a restore would lose it
+            raise HolError(f"'{Path(error.filename or source).name}' can't be read, so nothing was changed.") from error
+        for current, dirs, files in os.walk(source, followlinks=False, onerror=unread):
             # History isn't part of a snapshot, and neither is build output or a cache: either can be
             # rebuilt, and one Swift build once made each savepoint 397 MB.
             dirs[:] = [name for name in dirs if name != ".git" and name not in BUILD_OUTPUT]

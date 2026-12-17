@@ -404,8 +404,14 @@ about = "The read-only check."
 [[skill-provenance.cite]]
 path = "src/aura/skills.py"
 start = "def content_digest("
-lines = 16
+lines = 22
 about = "The digest, and whether it can only be this content's."
+
+[[skill-provenance.cite]]
+path = "src/aura/skills.py"
+start = "class Reading:"
+lines = 56
+about = "How a skill is read: once, into memory, following no link, and whole or not at all."
 
 [skill-entry]
 title = "A skill enters the Vault only through the Workshop and the audit"
@@ -463,31 +469,31 @@ about = "Aura's Workshop tools: none starts a skill's audit."
 [skill-provenance-workshop]
 title = "The audit, whole"
 spec = "skill-provenance-review.md"
-note = "Round 3, F3: every check reads one private copy. The install is in skill-provenance-install-code.md."
+note = "Round 4: the tests run on a private copy too (F5), and a task can be decided only once its audit is recorded (F8)."
 
 [[skill-provenance-workshop.cite]]
 path = "src/aura/governor/workshop.py"
 start = "    def _run(self, task: Task)"
-lines = 33
+lines = 34
 about = "One audit, from staging to its log entry."
 
 [[skill-provenance-workshop.cite]]
 path = "src/aura/governor/workshop.py"
 start = "    def _audit(self, task: Task)"
-lines = 159
-about = "The private copy, then the gates in order. Staging is compared with it before the image is built and again before the tests, and the tests' copy before and after they run."
+lines = 146
+about = "The private copy, then the gates in order."
 
 [[skill-provenance-workshop.cite]]
 path = "src/aura/governor/workshop.py"
-start = "    def _marks("
-lines = 24
-about = "What shows a change that was taken back, and the comparison with what was scanned."
+start = "    def _as_scanned("
+lines = 14
+about = "The comparison of staging with what was scanned."
 
 [[skill-provenance-workshop.cite]]
-path = "src/aura/governor/workshop.py"
-start = "    def _sandbox_skill_copy(self"
+path = "src/aura/skills.py"
+start = "    def run_tests(self, folder"
 lines = 17
-about = "The copy Docker runs: made from the private one."
+about = "The tests, for the audit and for a live skill: on a private copy with exactly that digest, before and after."
 
 [skill-provenance-tests]
 title = "The tests of the evidence and the provenance check"
@@ -584,12 +590,6 @@ start = "@pytest.mark.parametrize(\"late\", [\"cache\", \"same digest\", \"unrea
 lines = 41
 about = "What a digest alone wouldn't show also stops the audit, and the tests run only on what was scanned."
 
-[[skill-provenance-tests.cite]]
-path = "tests/test_skill_provenance.py"
-start = "# --- Aura's round 3, 2026-12-17 ---"
-lines = 85
-about = "Round 3, F3 and F4."
-
 [skill-entry-paths]
 title = "Every way into the Skills Inbox and the live skills"
 spec = "skill-entry-review.md"
@@ -598,7 +598,7 @@ note = "For Aura's HOLD of 2026-12-16: the paths her packet didn't quote. The au
 [[skill-entry-paths.cite]]
 path = "src/aura/governor/workshop.py"
 start = "    def offer_repo_skills(self)"
-lines = 57
+lines = 63
 about = "The start-up offer. The user allowed it on 2026-12-16: the copy only waits in the inbox."
 
 [[skill-entry-paths.cite]]
@@ -657,9 +657,9 @@ about = "Round 3, F3 and F5: the one way a copy gets into the inbox. No link is 
 
 [[skill-entry-paths.cite]]
 path = "src/aura/governor/workshop.py"
-start = "    def _sandbox_skill_copy(self"
-lines = 17
-about = "Round 2, F2: the copy Docker runs, which your last packet left out."
+start = "    def _new_id(self"
+lines = 7
+about = "Round 4, F12: a task's name."
 
 [skill-entry-checks]
 title = "Approval, loading, restore and the first copy"
@@ -699,18 +699,18 @@ about = "The approval is bound to the audited digest."
 [[skill-entry-checks.cite]]
 path = "src/aura/skills.py"
 start = "    def scan(self) -> list[Skill]"
-lines = 21
+lines = 32
 about = "Loading: the files on disk must give the approved digest, every time."
 
 [[skill-entry-checks.cite]]
 path = "src/aura/hol.py"
 start = "    def _copy_tree(source"
-lines = 21
+lines = 24
 about = "A restore's copy leaves the skills out."
 
 [[skill-entry-checks.cite]]
 path = "src/aura/tools/vault.py"
-start = "            for directory, names, filenames in os.walk(source, followlinks=False):"
+start = "            for directory, names, filenames in os.walk(source, followlinks=False, onerror=unread):"
 lines = 20
 about = "The first project copy leaves the skills out."
 
@@ -741,14 +741,38 @@ about = "The tools that wait for a card, or that R2 and the egress rules can sto
 [[skill-entry-checks.cite]]
 path = "src/aura/skills.py"
 start = "def content_digest("
-lines = 26
+lines = 30
 about = "Round 3, F4: what is loaded must have the approved digest, and be content that no other files could stand for."
 
 [[skill-entry-checks.cite]]
 path = "src/aura/agents.py"
 start = "    def _standing(self"
-lines = 6
+lines = 10
 about = "The same rule for an agent."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/skills.py"
+start = "    def vouch(self"
+lines = 30
+about = "Round 4, F4 and F8: the proof an older approval needs, and no link at any level."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/tools/__init__.py"
+start = "        skills = SkillManager(settings.skills_dir"
+lines = 5
+about = "Where Aura vouches for her own skills, at her start."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/skills.py"
+start = "    def _run_in_sandbox(self"
+lines = 26
+about = "Every run of a skill in a chat: from a private copy of what is approved now."
+
+[[skill-entry-checks.cite]]
+path = "src/aura/hol.py"
+start = "    def _swap_project(self"
+lines = 7
+about = "Round 4, F10: a savepoint that is a link."
 
 [skill-entry-tests]
 title = "The tests of the entry rule"
@@ -836,7 +860,7 @@ about = "Round 2, F1: the reversed regression."
 [[skill-entry-tests.cite]]
 path = "tests/test_governor.py"
 start = "# --- the entry rule, Aura's round 3 (2026-12-17) ---"
-lines = 118
+lines = 119
 about = "Round 3, F3 to F6."
 
 [quarantine]
@@ -879,13 +903,13 @@ about = "What a rule may take out, and what it leaves."
 [[quarantine-clean.cite]]
 path = "src/aura/governor/workshop.py"
 start = "    def _replace_with_clean("
-lines = 68
+lines = 75
 about = "The swap in the inbox. What was flagged is moved aside, compared again, and only then goes to the Trash."
 
 [[quarantine-clean.cite]]
 path = "src/aura/governor/workshop.py"
 start = "    def _settle_installed("
-lines = 76
+lines = 85
 about = "What happens to the installed copy."
 
 [quarantine-entry]
@@ -896,7 +920,7 @@ note = "Tickets T7a and T7e. `_install`, which both deploys use, is in skill-pro
 [[quarantine-entry.cite]]
 path = "src/aura/agents.py"
 start = "    def approvals(self)"
-lines = 42
+lines = 47
 about = "An agent's approval, by content, outside the Vault. A later finding is bound to the approval it was about."
 
 [[quarantine-entry.cite]]
@@ -943,7 +967,7 @@ note = "Ticket T7c, and checkpoint 4."
 [[quarantine-reasons.cite]]
 path = "src/aura/governor/reasons.py"
 start = "_RULES: tuple["
-lines = 78
+lines = 84
 about = "Every reason and solution."
 
 [[quarantine-reasons.cite]]
@@ -1004,7 +1028,7 @@ about = "The Python scan, whole."
 [skill-provenance-install]
 title = "The decision, the install and the deploy"
 spec = "skill-provenance-review.md"
-note = "Round 3, F4: what was live is compared with the checked copy, never with staging."
+note = "Round 4, F6 and F11."
 
 [[skill-provenance-install.cite]]
 path = "src/aura/governor/workshop.py"
@@ -1015,14 +1039,20 @@ about = "The user's decision: a blocked audit can't be deployed."
 [[skill-provenance-install.cite]]
 path = "src/aura/governor/workshop.py"
 start = "    def _deploy(self, task: Task)"
-lines = 57
+lines = 55
 about = "The deploy."
 
 [[skill-provenance-install.cite]]
 path = "src/aura/governor/workshop.py"
+start = "    def _verify_live("
+lines = 9
+about = "The live tests: only on what was approved, and the live files must still be that."
+
+[[skill-provenance-install.cite]]
+path = "src/aura/governor/workshop.py"
 start = "    def _install(self, task: Task"
-lines = 47
-about = "The swap, for skills and agents: the copy is checked, what was live is moved aside and judged against that copy, and put back if anything fails."
+lines = 48
+about = "The swap, for skills and agents."
 
 [quarantine-compare]
 title = "The quarantine: the comparison before anything is moved or deleted"
@@ -1059,6 +1089,12 @@ start = "    def flag(self"
 lines = 14
 about = "The flag and its end."
 
+[[quarantine-compare.cite]]
+path = "src/aura/skills.py"
+start = "    def set_enabled(self"
+lines = 8
+about = "Round 3, F15: a check's switch is bound to what it was about."
+
 [quarantine-tests-round-2]
 title = "The quarantine: the regressions of Aura's second round"
 spec = "quarantine-review.md"
@@ -1067,5 +1103,79 @@ note = "Each seen to fail first. The last group is from this round's reviews."
 [[quarantine-tests-round-2.cite]]
 path = "tests/test_quarantine.py"
 start = "# --- Aura's round 2 of the quarantine (2026-12-17) ---"
-lines = 243
+lines = 247
 about = "F2, F5, F6, F8, F9 and F11 to F13."
+
+[skill-provenance-tests-round-4]
+title = "The regressions of Aura's third and fourth rounds"
+spec = "skill-provenance-review.md"
+note = "Each seen to fail first. The last group is from the security review of round 4."
+
+[[skill-provenance-tests-round-4.cite]]
+path = "tests/test_skill_provenance.py"
+start = "# --- Aura's round 3, 2026-12-17 ---"
+lines = 314
+about = "F3 to F11, and the security review."
+
+[skill-entry-tests-round-4]
+title = "The regressions of the entry rule's round 4"
+spec = "skill-entry-review.md"
+note = "Each seen to fail first."
+
+[[skill-entry-tests-round-4.cite]]
+path = "tests/test_governor.py"
+start = "# --- the entry rule, Aura's round 4 (2026-12-17) ---"
+lines = 265
+about = "F4, F8, F9, F11 and F12."
+
+[[skill-entry-tests-round-4.cite]]
+path = "tests/test_hol.py"
+start = "def test_a_savepoint_that_is_a_link_to_another"
+lines = 13
+about = "F10."
+
+[approval-cards]
+title = "The approval cards and their default"
+spec = "skill-entry-review.md"
+note = "For the checkpoint on the Integrity Rule and Deny defaults, in all three reviews. The review document quotes the whole difference since this work began."
+
+[[approval-cards.cite]]
+path = "src/aura/tools/__init__.py"
+start = "# Derived from the Capability Registry"
+lines = 6
+about = "Which tools always show a card, and which fields the user may edit on one."
+
+[[approval-cards.cite]]
+path = "src/aura/capabilities.py"
+start = "CAPABILITIES: tuple[Capability"
+lines = 91
+about = "The registry: each tool's floor, written once."
+
+[[approval-cards.cite]]
+path = "src/aura/brain.py"
+start = "        interrupt_on = {**{name: editable"
+lines = 4
+about = "The mapping the approval middleware gets."
+
+[[approval-cards.cite]]
+path = "tests/test_capabilities.py"
+start = "def test_the_cards_aura_raises_are_the_registrys_floors"
+lines = 20
+about = "The test that holds the cards to the registry, against a fixed list of today's."
+
+[[approval-cards.cite]]
+path = "app/Sources/AuraUI/ChatView.swift"
+start = '                    Button("Allow") { store.decide(Array(repeating: true, count: item.actions.count)) }'
+lines = 4
+about = "The card itself: Return presses Deny."
+
+[quarantine-tests-round-3]
+title = "The quarantine: the regressions of Aura's third round"
+spec = "quarantine-review.md"
+note = "Each seen to fail first. F10's are in skill-entry-tests-code.md and skill-entry-tests-round-4-code.md."
+
+[[quarantine-tests-round-3.cite]]
+path = "tests/test_quarantine.py"
+start = "# --- Aura's round 3 of the quarantine (2026-12-17) ---"
+lines = 107
+about = "F6, F9, F14 to F17 and F19."

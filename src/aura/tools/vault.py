@@ -547,7 +547,9 @@ class Vault:
         staging = Path(tempfile.mkdtemp(prefix=f".{source.name}.seed-", dir=self.root))
         files, folders = 0, 0
         try:
-            for directory, names, filenames in os.walk(source, followlinks=False):
+            def unread(error: OSError) -> None:  # os.walk would leave it out without a word
+                raise VaultError(f"'{Path(error.filename or source).name}' can't be read, so no copy was made.") from error
+            for directory, names, filenames in os.walk(source, followlinks=False, onerror=unread):
                 current = Path(directory)
                 relative = current.relative_to(source)
                 destination = staging / relative

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -32,7 +34,7 @@ from aura.masking import Masker
 from aura.state import StateStore
 from aura.tools.identity import identity_tools
 from aura.tools.sandbox import Sandbox, sandbox_tools
-from aura.tools.vault import Vault, vault_tools
+from aura.tools.vault import Vault, VaultError, vault_tools
 from aura.tools.voice import voice_tools
 from aura.tools.web import WebReading, WebSearch, reading_tools, web_tools
 from aura.wisdom import OmlxEmbedder, WisdomIndex
@@ -46,6 +48,8 @@ if TYPE_CHECKING:  # imported lazily in from_settings (they import this package 
     from aura.skills import SkillManager
 from aura import speech
 from aura.voice import VoiceStore
+
+log = logging.getLogger(__name__)
 
 __all__ = ["NEEDS_APPROVAL", "PRIVATE_READS", "Toolbox", "emit", "status_line"]
 
@@ -161,7 +165,14 @@ class Toolbox:
                                    embedder=OmlxEmbedder(settings.omlx_url), audit=audit))
         # This is a one-time seed, never a sync.  From this point on all code edits target the
         # vault's copy; the running checkout and its Git repository remain read-only to Aura.
-        vault.seed_project_copy(settings.project_dir)
+        try:
+            vault.seed_project_copy(settings.project_dir)
+        except (VaultError, OSError) as error:  # tried again at the next start: no copy is better than one with a gap
+            if settings.project_dir.resolve().is_relative_to(settings.vault_dir.resolve()):
+                raise  # a wrong setting, which no start mends: the source must be outside the Vault
+            log.warning("the Vault's project copy couldn't be made: %s", error)
+            with suppress(OSError):
+                audit.record("project_sandbox_failed", error=str(error)[:200])
         # Tavily's key: the Keychain's (Settings → Keys) wins, so a key replaced there stays replaced
         # after a restart; .env's is only a fallback from before Sprint 6.
         search = search or WebSearch(secrets.get("tavily_api_key") or settings.tavily_api_key, audit)
@@ -181,16 +192,22 @@ class Toolbox:
         from aura.developer.workflow import Developer
         from aura.governor.continuous import ContinuousAudit
         from aura.governor.workshop import Workshop
+        from aura.hol import BUILTIN_FILES, BUILTIN_NAME
         from aura.skills import SkillManager, migratable
         from aura.tools.chats import chat_tools
         from aura.tools.developer import developer_tools
         from aura.tools.workshop import workshop_tools
 
-        skills = SkillManager(settings.skills_dir, settings.data_dir, sandbox, audit)
+        skills = SkillManager(settings.skills_dir, settings.data_dir, sandbox, audit, vault_dir=settings.vault_dir)
+        own = settings.project_dir / "skills"  # Aura's own sources, outside the Vault
+        outside = not own.resolve().is_relative_to(settings.vault_dir.resolve())  # nothing in the Vault proves anything about the Vault
+        sources: dict[str, Any] = {p.name: p for p in own.iterdir() if p.is_dir() and not p.is_symlink()} if outside and own.is_dir() and not own.is_symlink() else {}
+        skills.vouch(sources | {BUILTIN_NAME: BUILTIN_FILES})
         # Older Aura versions kept the live registry beside the source checkout. Bring only
         # missing skills whose exact content was approved into the Vault; never overwrite a user's
         # Vault-local version or copy unaudited code out of the pending Inbox workflow.
-        vault.migrate_skill_registry(settings.project_dir, migratable(skills.approvals()))
+        if settings.project_sandbox_dir.is_dir():  # else the copy failed above, and a folder made here would pass for it
+            vault.migrate_skill_registry(settings.project_dir, migratable(skills.approvals()))
         workshop = Workshop(settings, skills, sandbox, audit, run_suite=run_suite)
         continuous = ContinuousAudit(skills, audit, settings.data_dir / "continuous_audit.json", agents=workshop.agents)
         dev_container = container or DevContainer(sandbox, secrets, audit)

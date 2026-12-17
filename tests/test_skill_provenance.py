@@ -531,6 +531,7 @@ def kept_as(settings, change):
     folder = settings.audit_log.parent / evidence.FOLDER
     record = evidence.read(folder, entry)
     change(record)
+    (folder / entry["evidence"]).unlink()  # it is never written over
     rewrite(settings, "skill_audited", **evidence.write(folder, entry["evidence"].removesuffix(".json.gz"), record))
 
 
@@ -674,24 +675,6 @@ def test_a_change_that_is_taken_back_during_the_scan_hides_nothing(env, monkeypa
     assert task.report.blocked and any(f.check == "static-scan" and f.severity == "red" for f in task.report.findings)
 
 
-def test_a_change_that_is_taken_back_during_the_tests_is_noticed(env, monkeypatch):  # noqa: F811
-    """The copy Docker runs must be where Docker can see it, so it is watched instead."""
-    _, workshop, _, _ = env
-    real = workshop.manager.run_tests
-
-    def meanwhile(folder, *args, **kwargs):
-        code = folder / "test_skill.py"
-        kept = code.read_bytes()
-        code.write_text("def test_nothing():\n    pass\n")
-        try:
-            return real(folder, *args, **kwargs)
-        finally:
-            code.write_bytes(kept)
-    monkeypatch.setattr(workshop.manager, "run_tests", meanwhile)
-    task = audit(env)
-    assert task.report.blocked and any("while it was being audited" in f.message for f in task.report.findings)
-
-
 def test_no_check_reads_the_staging_folder(env, monkeypatch):  # noqa: F811
     from aura.governor import workshop as ws
     settings, workshop, _, _ = env
@@ -727,9 +710,256 @@ def test_an_edit_is_kept_even_when_staging_comes_to_match_it(env, monkeypatch): 
 
     def then_matches(source, target, *args, **kwargs):
         done = real(source, target, *args, **kwargs)
-        if Path(target).parent.name.startswith(".installing-"):
+        if Path(target).parents[1].name.startswith(".installing-"):
             (Path(source) / "README.md").write_text("Edited by me")
         return done
     monkeypatch.setattr(ws.shutil, "copytree", then_matches)
     workshop.decide(task.id, approve=True)
     assert [(kept / "README.md").read_text() for kept in workshop.trash_dir.glob("pdf_text*")] == ["Edited by me"]
+
+
+# --- Aura's round 4, 2026-12-17 ---
+
+def test_the_tests_run_in_a_private_folder_outside_the_vault(env, monkeypatch):  # noqa: F811 (F5)
+    settings, _, _, sandbox = env
+    real, mounted = sandbox.run, []
+
+    def run(code, *args, mounts=(), **kwargs):
+        for folder, _place in mounts:
+            mounted.append((folder, content_hash(folder), folder.stat().st_mode & 0o077, folder.parents[0].stat().st_mode & 0o077))
+        return real(code, *args, mounts=mounts, **kwargs)
+    monkeypatch.setattr(sandbox, "run", run)
+    task = audit(env)
+    env[1].decide(task.id, approve=True)
+    assert len(mounted) == 2  # the audit's tests, and the live ones
+    for folder, found, _, outer in mounted:
+        assert found == task.digest and outer == 0 and not folder.exists()
+        assert not folder.resolve().is_relative_to(settings.vault_dir.resolve())
+    assert not (settings.vault_dir / "Audit_Temp").exists()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_a_live_skill_is_verified_only_as_the_content_that_was_approved(env, monkeypatch, existing, when):  # noqa: F811 (F6)
+    settings, workshop, manager, _ = env
+    if existing:
+        workshop.decide(audit(env).id, approve=True)
+        shutil.copytree(settings.skills_dir / "pdf_text", settings.skills_inbox / "pdf_text")
+    task = audit(env)
+    live, real = settings.skills_dir / "pdf_text", manager.run_tests
+
+    def meanwhile(folder, *args, **kwargs):
+        if when == "before":
+            (live / "test_skill.py").write_text("def test_nothing():\n    pass\n")
+            return real(folder, *args, **kwargs)
+        done = real(folder, *args, **kwargs)
+        (live / "skill.py").write_text("def run(args):\n    return 'other'\n")
+        return done
+    monkeypatch.setattr(manager, "run_tests", meanwhile)
+    workshop.decide(task.id, approve=True)
+    assert entries(settings, "skill_deployed")[-1]["verified"] is False and not any(s.loaded for s in manager.scan())
+
+
+def test_a_digest_and_its_exactness_come_from_one_reading(tmp_path, monkeypatch):  # F7
+    from aura import skills
+    folder = tmp_path / "demo"
+    folder.mkdir()
+    (folder / "a.txt").write_bytes(b"1\0b.txt\x002")
+    (folder / "c.txt").write_bytes(b"x")
+    ambiguous = content_hash(folder)
+    assert skills.content_digest(folder) == (ambiguous, False, "")
+    reads, real = [], skills.personal_data.read_plain
+
+    def counted(path):
+        reads.append(path.name)
+        return real(path)
+    monkeypatch.setattr(skills.personal_data, "read_plain", counted)
+    (folder / "a.txt").write_bytes(b"1")
+    assert skills.content_digest(folder) == (content_hash(folder), True, "") and sorted(reads) == ["a.txt", "c.txt"]
+
+
+def test_nothing_can_be_decided_before_the_audit_is_recorded(env, monkeypatch):  # noqa: F811 (F8)
+    from aura.governor.workshop import WorkshopError
+    _, workshop, _, _ = env
+    real, seen = workshop.audit.record, []
+
+    def record(event, **fields):
+        if event == "skill_audited":
+            (task,) = workshop.tasks.values()
+            seen.append(task.stage)
+            with pytest.raises(WorkshopError, match="not awaiting"):
+                workshop.decide(task.id, approve=True)
+            raise OSError(28, "No space left on device")
+        return real(event, **fields)
+    monkeypatch.setattr(workshop.audit, "record", record)
+    task = audit(env)
+    assert seen == ["auditing"] and task.stage == "failed" and not env[2].scan()
+
+
+def test_evidence_is_never_written_or_read_through_a_link(tmp_path):  # F9
+    (tmp_path / "vault").mkdir()
+    (tmp_path / "audit-evidence").symlink_to(tmp_path / "vault")
+    with pytest.raises(OSError):
+        evidence.write(tmp_path / "audit-evidence", "demo-1", {"a": 1})
+    assert not list((tmp_path / "vault").iterdir())
+    found = evidence.write(tmp_path / "vault", "demo-1", {"a": 1})
+    assert evidence.read(tmp_path / "vault", found) == {"a": 1}
+    with pytest.raises(OSError):
+        evidence.read(tmp_path / "audit-evidence", found)
+
+
+def test_evidence_is_never_overwritten(tmp_path):  # F10
+    first = evidence.write(tmp_path / "e", "demo-1", {"a": 1})
+    with pytest.raises(OSError):
+        evidence.write(tmp_path / "e", "demo-1", {"a": 2})
+    assert evidence.read(tmp_path / "e", first) == {"a": 1} and [p.name for p in (tmp_path / "e").iterdir()] == [first["evidence"]]
+
+
+@pytest.mark.parametrize("name", ["before", "ready", "undone"])
+def test_a_skill_may_have_any_name_the_installer_uses(env, name):  # noqa: F811 (F11)
+    settings, workshop, manager, _ = env
+    for version in ("1.0.0", "1.1.0"):
+        shutil.copytree(Path(__file__).resolve().parents[1] / "examples" / "skills" / "pdf_text", settings.skills_inbox / name,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        toml = settings.skills_inbox / name / "skill.toml"
+        toml.write_text(toml.read_text().replace('"pdf_text"', f'"{name}"').replace('"1.0.0"', f'"{version}"'))
+        workshop.decide(workshop.propose(name, wait=True).id, approve=True)
+    assert [(s.name, s.manifest["version"], s.loaded) for s in manager.scan()] == [(name, "1.1.0", True)]
+
+
+def test_aura_runs_a_skill_only_from_a_copy_of_what_was_approved(env, monkeypatch):  # noqa: F811 (found beside F6)
+    settings, workshop, manager, sandbox = env
+    workshop.decide(audit(env).id, approve=True)
+    (tool,) = manager.tools()  # offered at the start of a turn
+    (settings.skills_dir / "pdf_text" / "skill.py").write_text("def run(args):\n    return 'other'\n")
+    calls = len(sandbox.calls)
+    assert "changed" in tool.invoke({"path": "a.pdf"}) and len(sandbox.calls) == calls
+
+
+# --- the security review of round 4 (2026-12-17) ---
+
+def test_a_skill_is_judged_and_run_by_one_reading(env, monkeypatch):  # noqa: F811
+    """Its manifest, its digest and its standing were three readings of a folder anyone may write."""
+    from aura import skills
+    settings, workshop, manager, _ = env
+    workshop.decide(audit(env).id, approve=True)
+    live = settings.skills_dir / "pdf_text"
+    good, bad = (live / "skill.py").read_text(), "def run(args):\n    return 'other'\n"
+    approved = manager.approvals()["pdf_text"]["digest"]
+    for name in ("load_manifest", "content_hash", "content_digest", "checked_copy"):  # after any one reading, the files are swapped
+        real = getattr(skills, name)
+
+        def then_swapped(*args, real=real):
+            found = real(*args)
+            (live / "skill.py").write_text(good)
+            return found
+        (live / "skill.py").write_text(bad)
+        monkeypatch.setattr(skills, name, then_swapped)
+        for skill in manager.scan():
+            assert skill.status != "approved" or skill.digest == approved, name
+        monkeypatch.undo()
+
+
+def test_a_run_goes_by_the_approval_and_the_copy_it_runs(env):  # noqa: F811
+    from dataclasses import replace
+    settings, workshop, manager, sandbox = env
+    workshop.decide(audit(env).id, approve=True)
+    (skill,) = manager.loaded()
+    live, vaults, real = settings.skills_dir / "pdf_text", [], sandbox.run
+
+    def run(code, *args, vault=True, **kwargs):
+        vaults.append(vault)
+        return real(code, *args, vault=vault, **kwargs)
+    sandbox.run = run
+    other = replace(skill, manifest=skill.manifest | {"permissions": {"network": False, "vault": "none"}})
+    manager._run_in_sandbox(other, "aura-deps:x", {"path": "a.pdf"})
+    assert vaults == [True]  # as the approved manifest says, whatever was read before
+    (live / "skill.py").write_text("def run(args):\n    return 'other'\n")
+    from aura.skills import SkillChanged
+    with pytest.raises(SkillChanged):  # its own digest, but not the approved one
+        manager._run_in_sandbox(replace(skill, digest=content_hash(live)), "aura-deps:x", {"path": "a.pdf"})
+
+
+def test_an_agents_findings_keep_it_suspended(env):  # noqa: F811
+    _, workshop, _, _ = env
+    workshop.agents.create("scout", "Summarize public sources.", origin="created", provenance="Here.")
+    workshop.decide(workshop.propose_agent("scout", wait=True).id, True)
+    digest = workshop.agents.approvals()["scout"]["digest"]
+    assert workshop.agents.flag("scout", [{"message": "x"}], digest)
+    workshop.agents._record_lifecycle("scout", "active", "approved")  # the history is in the Vault, where anything may write
+    assert workshop.agents.lifecycle("scout")["state"] == "suspended"
+
+
+# --- the code review of round 4 (2026-12-17) ---
+
+def test_finders_file_in_a_live_skill_changes_nothing(env, monkeypatch):  # noqa: F811
+    """It is left out of what is judged and of what runs, so it can't hold code either."""
+    settings, workshop, manager, sandbox = env
+    live, real = settings.skills_dir / "pdf_text", manager.run_tests
+    task = audit(env)
+
+    def opened(folder, *args):
+        (folder / ".DS_Store").write_bytes(b"\0Finder")
+        return real(folder, *args)
+    monkeypatch.setattr(manager, "run_tests", opened)
+    workshop.decide(task.id, approve=True)
+    assert entries(settings, "skill_deployed")[-1]["verified"] is True and (live / ".DS_Store").is_file()
+    mounted, run = [], sandbox.run
+
+    def looked(code, *args, mounts=(), **kwargs):
+        mounted.extend(sorted(p.name for p in mounts[0][0].iterdir()))
+        return run(code, *args, mounts=mounts, **kwargs)
+    monkeypatch.setattr(sandbox, "run", looked)
+    (tool,) = manager.tools()
+    assert "Hello Aura" in tool.invoke({"path": "a.pdf"}) and ".DS_Store" not in mounted
+    manager.approve("pdf_text", task.digest, "1.0.0", "aura-deps:x")
+    assert manager.vouch({"pdf_text": live}) == ["pdf_text"]
+    (live / ".DS_Store").unlink()
+    (live / ".DS_Store").mkdir()
+    (live / ".DS_Store" / "x.py").write_text("x = 1")  # a folder of that name isn't Finder's
+    assert not manager.loaded()
+
+
+def test_a_full_drive_takes_no_skill_away(env, monkeypatch):  # noqa: F811
+    from aura import skills
+    from aura.tools import Toolbox
+    settings, workshop, manager, sandbox = env
+    workshop.decide(audit(env).id, approve=True)
+    (tool,) = manager.tools()
+    entry = manager.approvals()["pdf_text"]
+    manager.approve("pdf_text", entry["digest"], "1.0.0", entry["image"])
+    shutil.copytree(settings.skills_dir / "pdf_text", settings.project_dir / "skills" / "pdf_text")
+
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(skills.tempfile, "mkdtemp", full)
+    real = manager._save
+    monkeypatch.setattr(type(manager), "_save", full)
+    Toolbox.from_settings(settings, sandbox=sandbox)  # she starts, and vouches another time
+    assert manager.scan()[0].status == "changed"
+    monkeypatch.setattr(type(manager), "_save", lambda self, approvals: real(approvals))
+    Toolbox.from_settings(settings, sandbox=sandbox)
+    assert manager.scan()[0].loaded
+    assert "No space left" in tool.invoke({"path": "a.pdf"})
+
+
+def test_a_large_file_is_never_read_or_copied_whole(env, monkeypatch):  # noqa: F811
+    from aura import skills
+    settings, _, manager, _ = env
+    shutil.copytree(settings.skills_inbox / "pdf_text", settings.skills_dir / "pdf_text")
+    (settings.skills_dir / "pdf_text" / "data.csv").write_bytes(b"x" * (skills.MAX_BYTES + 1))
+    real = skills.personal_data.read_plain
+    monkeypatch.setattr(skills.personal_data, "read_plain", lambda path: pytest.fail("read") if path.name == "data.csv" else real(path))
+    (skill,) = manager.scan()
+    assert skill.status == "invalid" and "larger than" in skill.error
+
+
+def test_the_read_only_check_of_the_live_skills_runs(env, monkeypatch, capsys):  # noqa: F811
+    from aura.config import Settings
+    path = SCRIPT.with_name("check-live-skills.py")
+    spec = importlib.util.spec_from_file_location("check_live_skills", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    env[1].decide(audit(env).id, approve=True)
+    monkeypatch.setattr(Settings, "from_env", classmethod(lambda cls: env[0]))
+    assert module.main() == 0 and "All live and Inbox skills pass" in capsys.readouterr().out
