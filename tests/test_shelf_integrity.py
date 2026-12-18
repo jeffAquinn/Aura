@@ -286,3 +286,16 @@ def test_a_path_may_be_one_file(script, shelf, monkeypatch, capsys):
 def test_a_left_out_list_that_cant_be_followed_is_refused(script, shelf, bad):
     record(shelf, listing(FILES), more=bad)
     assert run(script, shelf) == 2
+
+
+def test_the_skill_trusts_exactly_what_this_record_holds():
+    """The best_practices skill holds each folder's commit and its two digests in its code (T2b), so its audit and
+    the user's approval bind them. Read from its source: skill code never runs here."""
+    import ast
+    import tomllib
+    repo = Path(__file__).resolve().parents[1]
+    tree = ast.parse((repo / "skills" / "best_practices" / "shelf.py").read_text(encoding="utf-8"))
+    (pinned,) = [ast.literal_eval(node.value) for node in tree.body
+                 if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "SHELF"]
+    recorded = tomllib.loads((repo / "docs" / "shelf-sources.toml").read_text(encoding="utf-8"))["source"]
+    assert pinned == {source["folder"]: (source["commit"], source["files_sha256"], source["source_sha256"]) for source in recorded}

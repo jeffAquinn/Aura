@@ -1,0 +1,18 @@
+name = "best_practices"
+version = "1.0.0"
+purpose = "Find established practice for a coding decision on the Best Practices shelf, say when a search is needed and with which public words, check a note before it is saved, or plan a sourced lesson. Read-only."
+dependencies = []
+
+[inputs]
+mode = "decide (is research needed, and what does the shelf hold?), check_note (is this note fit to save, and what is due?) or tutor (a sourced lesson)"
+trigger = "for decide: routine, unfamiliar, recurring_bug, competing_approaches, architecture, new_pattern, security, dependency, broken_assumption, conflict or asked"
+language = "for decide and tutor: one language or subject, e.g. 'Python' or 'Networking'"
+topic = "for decide: the need in a few public words, e.g. 'error handling'; optional for tutor"
+version = "for decide: the version in use, e.g. '3.12', of the language, or of the library the topic names; it only matches notes and is never put in a query"
+error = "for decide: a standard error name or code, e.g. 'TimeoutError' or '404'; empty if none"
+outcome = "for decide, after a search: denied, unavailable, obsolete or conflict; empty before one"
+text = "check_note: the note, or its path under Knowledge/Best_Practices; empty names every note that is due. tutor: the finished lesson, to check it. decide with an outcome: the sources, one a line: level | title | link"
+
+[permissions]
+network = false
+vault = "read"

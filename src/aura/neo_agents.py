@@ -23,7 +23,7 @@ from aura.tools.vault import BUILD_OUTPUT
 # team contract, not imports or permission grants: the existing Workshop/Governor path remains the
 # only authority that can run a skill.
 TEAM_SKILLS = frozenset({
-    "acceptance_check", "diagnosing_bugs", "diff_scope_review", "domain_modeling", "fullstack_implementer", "grill_with_docs",
+    "acceptance_check", "best_practices", "diagnosing_bugs", "diff_scope_review", "domain_modeling", "fullstack_implementer", "grill_with_docs",
     "handoff", "implement_spec", "model_context_guard", "pdf_text", "release_notes", "retro", "security_controls", "spec_review",
     "resolve_why", "synthesize", "to_tickets", "unslop", "vault_integrity", "wayfinder",
 })

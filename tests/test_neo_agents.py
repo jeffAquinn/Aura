@@ -339,3 +339,30 @@ def test_s7_a_reviewer_is_told_of_the_sandbox_only_when_he_has_it():
                 "by reading: its result is never evidence on its own, and a PASS rests on the diff, the spec and "
                 "Aura's check.") in tooled, name
         assert "nothing else" not in tooled, name
+
+
+def test_the_best_practices_entry_grants_no_role_anything(tmp_path, monkeypatch):
+    """T5: the crew entry is a label. Without it, every role, stage and boundary is exactly the same."""
+    import importlib
+    import sys
+    from pprint import pformat
+
+    import aura.neo_agents as with_entry
+    source = Path(with_entry.__file__).read_text(encoding="utf-8")
+    assert source.count('"best_practices", ') == 1  # the entry, and no role or stage that names it
+    (tmp_path / "neo_agents_without.py").write_text(source.replace('"best_practices", ', ""), encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+    without = importlib.import_module("neo_agents_without")
+    monkeypatch.delitem(sys.modules, "neo_agents_without")
+    assert with_entry.TEAM_SKILLS - without.TEAM_SKILLS == {"best_practices"}
+    for name in ("ROLES", "META_ROLES", "WORKFLOW_STAGES", "CONTROL_SURFACES", "DEVELOPER_BOUNDARY"):
+        assert pformat(getattr(with_entry, name)) == pformat(getattr(without, name)), name  # pformat puts a set in order
+
+
+def test_best_practices_is_offered_to_the_crew_only_once_approved_and_enabled():
+    from aura import neo_blueprints
+    skill = SimpleNamespace(name="best_practices", loaded=False, manifest={"purpose": "Looks on the shelf."})
+    manager = SimpleNamespace(scan=lambda: [skill])
+    assert neo_blueprints.available(manager) == {} and neo_blueprints.available(None) == {}
+    skill.loaded = True
+    assert neo_blueprints.available(manager) == {"best_practices": "Looks on the shelf."}
