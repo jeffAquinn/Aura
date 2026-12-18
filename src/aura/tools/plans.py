@@ -316,6 +316,16 @@ def progress(plan: Plan) -> str:
                              "replan(steps=[...], ruling=\"what changed — why — what it costs if wrong\") with new steps "
                              "from the current state to the same goal. Finished steps and the goal's criteria stay; "
                              f"keep every review step not yet given. {left} re-plan(s) left.")
+        # The model is told what the goal still needs, not only how many: it wrote a file without the text the
+        # agreement named, because nothing repeated it (live, 2026-12-18).
+        # In eight replays of the write that missed it, a line of its own got the text in 3 times, the step's own 7.
+        results = plan.criteria_results + [{}] * (len(plan.criteria) - len(plan.criteria_results))
+        still = [c for c, r in zip(plan.criteria, results, strict=False)
+                 if c.get("kind") in ("file_exists", "contains") and r.get("status") != path_checks.PASSED]
+        texts = ", ".join(f"with this line in {c['path']}, word for word: “{c['text']}”" for c in still if c["kind"] == "contains")
+        writes = bool(texts and (ready := plan.ready()) and ready[0].tool == "write_file")
+        if still and not writes:
+            lines.append("Still open: " + "; ".join(path_checks.describe(c) for c in still) + ".")
         for code in _unproved_python(plan):  # T11: a goal criterion only its own run can prove
             lines.append(f"A goal criterion needs proof: before the last step is finished, call {PYTHON_TOOL} with "
                          f"exactly this code: {_clip(code, 300)}")
@@ -339,7 +349,7 @@ def progress(plan: Plan) -> str:
                          "or Stop. Don't call finish_step for it.")
         elif ready:
             nxt = ready[0]
-            how = "work it out yourself" if nxt.tool == "think" else f"call {nxt.tool}"
+            how = "work it out yourself" if nxt.tool == "think" else f"call {nxt.tool}" + (f", {texts}" if writes else "")
             if nxt.check.get("kind") == "python":  # T11: the check's code runs only through run_python's own card
                 how += f"; then call {PYTHON_TOOL} with exactly the step's check code, so its check can be proved"
             lines.append(f"Next: {nxt.id}, {nxt.does} ({how}; done when: {nxt.done_when}), then "

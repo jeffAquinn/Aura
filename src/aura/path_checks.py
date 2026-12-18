@@ -8,7 +8,8 @@ one of a few fixed kinds, and code runs it, never the model:
 - `count_at_least {pattern, n}`: the step's tool result matches `pattern` at least `n` times;
 - `tool_ok {}`: the step's tool returned a result that isn't a refusal or an error (the default);
 - `python {code}`: an assertion in the sandbox. run_python's floor is `ask`, so it runs code only with
-  the user's OK; until it has its own card (a question for Aura), a python check is unproven;
+  the user's OK; until it has its own card (a question for Aura), a python check is unproven. Code that
+  only asserts that one Vault path exists is read, not run, and becomes `file_exists`;
 - `judged {says}`: nothing code can prove; `says` is what the user will look at. It is shown as unproven, never as passed.
 
 Files are read through the Vault, so a check never reaches outside it, and work Neo asked for never
@@ -18,6 +19,7 @@ result with its reason.
 
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -62,6 +64,36 @@ def _clip(text: str, limit: int) -> str:
     return _clip(text, limit)
 
 
+def _only_asks_for(code: str) -> str | None:
+    """The Vault path when `code` does nothing but assert that it exists; None for any other code. The code is
+    parsed, never run. A local model writes this for a file it could have named in a file_exists check, and then
+    nothing proved it without run_python's card (live, 2026-12-18)."""
+    try:
+        return _asserted_path(ast.parse(code).body)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):  # e.g. a garbled reply nested a thousand deep
+        return None
+
+
+def _asserted_path(body: list[ast.stmt]) -> str | None:
+    if not body:
+        return None
+    *imports, last = body
+    plain = {"import os", "import os.path", "import pathlib", "from pathlib import Path"}
+    if not isinstance(last, ast.Assert) or not isinstance(last.test, ast.Call) or {ast.unparse(i) for i in imports} - plain:
+        return None
+    asks = last.test
+    if isinstance(asks.func, ast.Attribute) and isinstance(asks.func.value, ast.Call) and not asks.args:  # Path("x").exists()
+        path_call = asks.func.value
+        known = asks.func.attr == "exists" and ast.unparse(path_call.func) in ("Path", "pathlib.Path")
+    else:
+        path_call, known = asks, ast.unparse(asks.func) == "os.path.exists"
+    if not known or asks.keywords or path_call.keywords or len(path_call.args) != 1 or not isinstance(path_call.args[0], ast.Constant):
+        return None
+    path = path_call.args[0].value
+    path = path.removeprefix("/vault/") if isinstance(path, str) else ""  # the Vault's place in the sandbox
+    return path if path.strip() and len(path) <= LIMITS["path"] and not path.startswith(("/", "~")) and ".." not in path.split("/") else None
+
+
 def validate(raw: Any, default: str = "tool_ok") -> tuple[dict | None, list[str]]:
     """The check in its normal form, or None with the reasons. No check at all means `default`."""
     if raw is None:
@@ -81,6 +113,8 @@ def validate(raw: Any, default: str = "tool_ok") -> tuple[dict | None, list[str]
         elif len(value) > LIMITS[key]:
             reasons.append(f"the check's {key!r} is {len(value)} characters; at most {LIMITS[key]}")
         out[key] = value
+    if kind == "python" and not reasons and (path := _only_asks_for(out["code"])):
+        return {"kind": "file_exists", "path": path}, []
     if kind == "count_at_least":
         try:
             re.compile(out["pattern"])

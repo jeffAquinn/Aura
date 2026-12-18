@@ -80,7 +80,8 @@ def planner_prompt(request: str, tools: Mapping[str, str], agree: bool = False) 
         '"gaps": [{"name": a short snake_case capability name, "why": one sentence}] for anything no listed '
         f"tool can do}}. At most {MAX_STEPS} steps; use as few as the goal needs.\n\n"
         "A check is one of: "
-        '{"kind": "file_exists", "path": "<vault path>"}, {"kind": "contains", "path": "<vault path>", "text": "<text>"}, '
+        '{"kind": "file_exists", "path": "<vault path>"}, {"kind": "contains", "path": "<vault path>", '
+        '"text": "<one to three plain words the finished file will surely hold, never a file name>"}, '
         '{"kind": "count_at_least", "pattern": "<regular expression>", "n": <number>} (matches in the step\'s tool result), '
         '{"kind": "tool_ok"} (the step\'s tool finished without an error), {"kind": "python", "code": "<assertion>"} '
         '(it runs only with the user\'s OK), or {"kind": "judged"} (nothing code can prove). '
