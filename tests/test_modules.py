@@ -13,7 +13,7 @@ import httpx
 import pytest
 from test_governor import OLD, env, offline_provenance, release, workshop_client  # noqa: F401  (two fixtures; the second applies to every test)
 
-from aura.governor import SEVERITY, Finding, module_audit, modules
+from aura.governor import SEVERITY, AuditReport, Finding, module_audit, modules
 from aura.governor import provenance as prov
 from aura.governor import workshop as ws
 from aura.governor.module_audit import audit_package
@@ -535,3 +535,14 @@ def test_tree_an_entry_without_its_whole_approval_counts_for_nothing(tmp_path, s
         with pytest.raises(modules.ModuleListError):
             attempt()
     assert path.read_text() == text
+
+
+def test_every_test_line_of_a_report_has_the_fields_the_app_reads(env):  # noqa: F811
+    """The app reads name, status and detail on each line. One line without detail made it refuse the whole
+    audit list, so a requested module's card never showed (2026-12-18)."""
+    card = env[1].request_module("sqlite3", wait=True).public()
+    note = AuditReport(skill="unslop", tests=[{"name": "field-note audit", "status": "passed"}]).to_dict()
+    kept = AuditReport(skill="x", tests=[{"name": "t", "status": "failed", "detail": "why"}]).to_dict()
+    for line in [*card["report"]["tests"], *note["tests"], *kept["tests"]]:
+        assert all(isinstance(line.get(key), str) for key in ("name", "status", "detail")), line
+    assert kept["tests"][0]["detail"] == "why"

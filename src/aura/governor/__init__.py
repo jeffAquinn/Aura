@@ -50,4 +50,6 @@ class AuditReport:
         return self.risk == "red" or tests_failed or not self.tests
 
     def to_dict(self) -> dict:
-        return {**asdict(self), "findings": [f.public() for f in self.findings], "risk": self.risk, "blocked": self.blocked}
+        # The app refuses a report, and with it the whole audit list, when a test line has no detail.
+        return {**asdict(self), "findings": [f.public() for f in self.findings], "tests": [{"detail": "", **t} for t in self.tests],
+                "risk": self.risk, "blocked": self.blocked}
