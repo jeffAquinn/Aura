@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 from langchain.tools import InjectedState
@@ -43,6 +44,7 @@ from aura.plans import (
     _clip,
     make,
 )
+from aura.resolution import propose
 
 log = logging.getLogger(__name__)
 
@@ -70,25 +72,61 @@ class StepIn(BaseModel):
     after: list[int | str] = Field(default_factory=list, description="the steps it needs, by number, e.g. [1, 2]")
 
 
-def checked(goal: Any, steps: Any, available: Iterable[str], criteria: Any = None, gaps: Any = None) -> Plan:
-    """The plan, checked (PlanError with every reason)."""
-    return make(goal, steps, available, criteria=criteria, gaps=gaps)
+@dataclass(frozen=True)
+class Scope:
+    """What the plan says it covers and leaves alone. Given, the plan needs a whole agreement (S3)."""
+
+    includes: Any
+    excludes: Any
+    vault: Any = None
+
+
+def from_recipe(store: Any, ticket: Any) -> bool:
+    """Whether an intent ticket is for a verified read recipe (synthesis.py): its criteria were proven by its first
+    run and the user accepted it then, so it needs no second agreement, and they are met already."""
+    try:
+        return isinstance(ticket, str) and "recipe" in store.intent_policy.lookup(ticket)
+    except Exception:  # noqa: BLE001 — an unknown or changed ticket is no recipe, and bind() refuses it
+        return False
+
+
+def checked(goal: Any, steps: Any, available: Iterable[str], criteria: Any = None, gaps: Any = None,
+            scope: Scope | None = None) -> Plan:
+    """The plan, checked (PlanError with every reason, the agreement's too)."""
+    plan, reasons = None, []
+    try:
+        plan = make(goal, steps, available, criteria=criteria, gaps=gaps)
+    except PlanError as error:
+        if scope is None:
+            raise
+        reasons = list(error.reasons)
+    if scope is not None:
+        found = plan.criteria if plan else [c for c, _ in map(path_checks.goal_check, criteria if isinstance(criteria, list) else []) if c]
+        agreed, lacking = path_checks.agreement(str(goal), scope.includes, scope.excludes, found, scope.vault)
+        if reasons or lacking:
+            raise PlanError([*reasons, *lacking])
+        plan.agreement = agreed
+    return plan
 
 
 def card(goal: Any, steps: Any, available: Iterable[str], running: Plan | None, criteria: Any = None,
-         gaps: Any = None) -> str:
+         gaps: Any = None, scope: Scope | None = None, learned: Iterable[dict] = ()) -> str:
     """The plan card's text (shown only for a plan that passed its checks; on resume it is built again,
     and a plan that no longer passes says so rather than raising)."""
     try:
-        plan = checked(goal, steps, available, criteria, gaps)
+        plan = checked(goal, steps, available, criteria, gaps, scope)
     except PlanError as e:
         return "This plan no longer passes its checks: " + "; ".join(e.reasons)
     lines = [f"Start this plan? {plan.goal}", ""]
+    if plan.agreement:
+        lines += ["Includes: " + "; ".join(plan.agreement["includes"]), "Leaves alone: " + "; ".join(plan.agreement["excludes"]), ""]
     for s in plan.steps.values():
         waits = f" (after {', '.join(s.after)})" if s.after else ""
         lines.append(f"{s.id}. {s.does} [{s.tool}]{waits}. Done when: {s.done_when}")
     if plan.criteria:
         lines += ["", "Goal reached when: " + "; ".join(path_checks.describe(c) for c in plan.criteria)]
+    if learned := list(learned):
+        lines += ["", "What earlier plans taught, approved by you:", *(f"- {e['line']}" for e in learned)]
     if plan.gaps:  # T7: shown, never filled in silently
         lines += ["", "Not covered by any of Aura's tools:", *(f"- {g['name']}: {g['why']}" for g in plan.gaps),
                   ("Once the plan runs, choose for each: cover it with Python, draft a skill in the Workshop, or "
@@ -103,11 +141,12 @@ def card(goal: Any, steps: Any, available: Iterable[str], running: Plan | None, 
 
 
 def preview(goal: Any, steps: Any, available: Iterable[str], running: Plan | None,
-            criteria: Any = None, gaps: Any = None) -> dict[str, Any] | None:
+            criteria: Any = None, gaps: Any = None, scope: Scope | None = None,
+            learned: Iterable[dict] = ()) -> dict[str, Any] | None:
     """The plan card's content for the app (T5): the checked plan with its real step IDs, and the plan
     it replaces. None for a plan that doesn't pass its checks (it gets no card)."""
     try:
-        plan = checked(goal, steps, available, criteria, gaps)
+        plan = checked(goal, steps, available, criteria, gaps, scope)
     except PlanError:
         return None
     return {"goal": plan.goal, "gaps": [{"name": g["name"], "why": g["why"]} for g in plan.gaps],
@@ -115,6 +154,7 @@ def preview(goal: Any, steps: Any, available: Iterable[str], running: Plan | Non
                        "check": s.check, "check_line": path_checks.describe(s.check)}
                       for s in plan.steps.values()],
             "criteria": [{"check": c, "line": path_checks.describe(c)} for c in plan.criteria],
+            **({"agreement": plan.agreement} if plan.agreement else {}), **({"learned": kept} if (kept := list(learned)) else {}),
             "replaces": {"id": running.id, "goal": running.goal} if running is not None else None}
 
 
@@ -128,9 +168,10 @@ def summary(plan: Plan) -> dict[str, Any]:
                       for s in plan.steps.values()]}
 
 
-def is_valid(goal: Any, steps: Any, available: Iterable[str], criteria: Any = None, gaps: Any = None) -> bool:
+def is_valid(goal: Any, steps: Any, available: Iterable[str], criteria: Any = None, gaps: Any = None,
+             scope: Scope | None = None) -> bool:
     try:
-        checked(goal, steps, available, criteria, gaps)
+        checked(goal, steps, available, criteria, gaps, scope)
     except PlanError:
         return False
     return True
@@ -139,6 +180,12 @@ def is_valid(goal: Any, steps: Any, available: Iterable[str], criteria: Any = No
 def _this_turn(messages: list[BaseMessage]) -> list[BaseMessage]:
     start = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
     return messages[start + 1:]
+
+
+def _aims_asked(messages: list[BaseMessage]) -> bool:
+    """Whether Aura asked what the work is for just before this turn (S4)."""
+    before = messages[: len(messages) - len(_this_turn(messages)) - 1]
+    return bool(before) and isinstance(before[-1], AIMessage) and "aims" in before[-1].additional_kwargs
 
 
 def _rejected(m: ToolMessage) -> bool:
@@ -224,6 +271,8 @@ def _ruling(step: str, text: str) -> Ruling:
 def progress(plan: Plan) -> str:
     """What the model reads after each change: the steps, then exactly what to do next."""
     lines = [f"Plan {plan.id}: {plan.goal}"]
+    if plan.agreement:
+        lines.append(f"Includes: {'; '.join(plan.agreement['includes'])}. Leave alone: {'; '.join(plan.agreement['excludes'])}.")
     for s in plan.steps.values():
         result = f" — {s.outcome.replace('_', ' ')}: {s.summary}" if s.outcome else ""
         if s.check_status == path_checks.UNPROVEN and s.outcome:
@@ -296,6 +345,8 @@ def progress(plan: Plan) -> str:
             lines.append(f"Next: {nxt.id}, {nxt.does} ({how}; done when: {nxt.done_when}), then "
                          f"finish_step(step=\"{nxt.id}\"). Go on through the steps without asking the user; "
                          "stop only when a card waits for them or a step needs their input.")
+    if plan.ended and propose(plan):
+        lines.append("What this plan taught waits for the user's approval in the Observer, under Changes. Say so in one line.")
     return "\n".join(lines)
 
 
@@ -309,8 +360,9 @@ def _result(messages: list[BaseMessage], call_id: str) -> str:
     return ""
 
 
-def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any = None) -> list[BaseTool]:
-    """`available`: the tool names Aura has registered now (a step must use one of them)."""
+def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any = None, agreement: bool = False) -> list[BaseTool]:
+    """`available`: the tool names Aura has registered now (a step must use one of them). `agreement`: a plan
+    needs a whole agreement on success before its card (resolution-design.md, S3)."""
 
     def running() -> Plan | None:
         active = store.active()
@@ -325,12 +377,15 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
     @tool
     def make_plan(goal: str, steps: list[StepIn], state: Annotated[dict, InjectedState],
                   criteria: list[dict] | None = None, gaps: list[dict] | None = None,
-                  intent_ticket: str | None = None) -> str:
+                  intent_ticket: str | None = None, includes: list[str] | None = None,
+                  excludes: list[str] | None = None) -> str:
         """Plan a large job as steps, when it needs several tool calls that depend on each other (a research
         note from vault notes and web sources; reorganising a folder). Every step needs does, tool and
         done_when. At most 20 steps. The user sees the plan and approves it; each step's tool still asks
         the user as usual. criteria: up to 5 checks that show the goal is reached (file_exists, contains,
         python or judged), checked after every step; the plan is complete only when they hold.
+        Each must be false now; a judged one is {"kind": "judged", "says": what the user will look at}.
+        includes, excludes: what the work covers and what it leaves alone, at least one short line each.
         gaps: what the goal needs that none of your tools covers, each {"name", "why"}: the user chooses
         what to do about each on the card. Never fill a gap with a step that pretends to cover it."""
         steps = [s.model_dump() if isinstance(s, BaseModel) else s for s in steps]
@@ -342,11 +397,17 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
         invalid = sum(isinstance(m, ToolMessage) and m.name == "make_plan" and str(m.content).startswith(INVALID)
                       for m in turn)
         try:
-            plan = checked(goal, steps, available(), criteria, gaps)
+            plan = checked(goal, steps, available(), criteria, gaps, Scope(includes, excludes, vault) if agreement and not from_recipe(store, intent_ticket) else None)
+            plan.asked = int(_aims_asked(messages))
             if store.intent_policy:
                 store.intent_policy.bind(plan, intent_ticket)
             if (old := running()) and old.intent and not plan.intent:
                 raise PlanError(["Stop the intent-bound plan before replacing it."])
+            if store.carded is not None:  # a check that turned true after the cards were drawn starts nothing
+                call_id = next((c["id"] for c in asked.tool_calls if c["name"] == "make_plan"), "") if asked else ""
+                if call_id not in store.carded:
+                    raise PlanError(["the user hasn't seen this plan's card: send the plan again, by itself"])
+                store.carded.discard(call_id)
         except PlanError as e:
             if invalid >= MAX_INVALID:  # only invalid plans are counted: a valid one always goes ahead
                 return (f"{INVALID}: {invalid} plans were refused this turn, so no more are checked. Tell the "

@@ -42,7 +42,7 @@ public struct LedgerChangesView: View {
             }
             if let conflict = store.conflict { ConflictBanner(conflict: conflict, store: store) }
             Divider()
-            if store.changes.isEmpty && store.corrections.isEmpty {
+            if store.changes.isEmpty && store.corrections.isEmpty && store.resolution.isEmpty && store.resolution.error == nil {
                 ContentUnavailableView("No agent changes", systemImage: "doc.badge.clock",
                                        description: Text("When Aura, Neo or his crew change a file in your Vault, it's listed here with its earlier content, so you can undo it."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -63,6 +63,10 @@ public struct LedgerChangesView: View {
     private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                if !store.resolution.isEmpty || store.resolution.error != nil {
+                    ResolutionSection(store: store.resolution)
+                    Divider()
+                }
                 if !store.corrections.isEmpty {
                     CorrectionsSection(store: store)
                     Divider()

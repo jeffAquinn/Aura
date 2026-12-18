@@ -38,6 +38,8 @@ SOURCE_MIRROR = "Aura_Source"
 # The outcome log (outcomes.py; ticket F6). Only Aura's server appends to it (Aura's ruling,
 # 2026-12-09): every tool may read it, none may write, replace or delete it.
 OUTCOME_LOG = "Neo_Logs/outcomes.log"
+# What finished plans taught, as copies for reading (resolution.py): only Aura's server writes there.
+RESOLUTION = "Resolution"
 # Files Aura generates from code (the Capability Registry): readable, never changed by a tool.
 GENERATED = frozenset({RENDERED})
 
@@ -687,6 +689,9 @@ class Vault:
         if inside[:1] == folded_parts((SOURCE_MIRROR,)):
             raise VaultError(f"'{SOURCE_MIRROR}' is a read-only mirror of Aura's source, written from the "
                              "repository after each commit. Nothing is written or deleted there.")
+        if inside[:1] == folded_parts((RESOLUTION,)):
+            raise VaultError(f"'{RESOLUTION}' holds copies Aura's server writes. The user approves, edits and retires "
+                             "its entries in the app; no tool writes or deletes there.")
         # Where skills live, wait and are audited: named directly, or reached through a link or "..".
         for parts in (inside, _parts_inside(self.root, candidate)):
             if self._guards(parts):

@@ -4,6 +4,17 @@ import Testing
 
 /// Plays scripted event streams; records what the store asked for.
 final class FakeTransport: AuraTransport, @unchecked Sendable {
+    var lessons = ResolutionList()
+    var lessonDecisions: [String] = []
+    var lessonRefusal: String?
+
+    func resolution() async throws -> ResolutionList { lessons }
+    func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws {
+        if let lessonRefusal { throw AuraClientError.http(status: 409, message: lessonRefusal) }
+        lessonDecisions.append("\(id) \(action.rawValue) \(text ?? "-")")
+        lessons = ResolutionList()
+    }
+
     var chatScripts: [[AuraEvent]]
     var approveScripts: [[AuraEvent]]
     var failChat: Error?

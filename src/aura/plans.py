@@ -138,6 +138,9 @@ class Plan:
     gaps: list[dict] = field(default_factory=list)
     intent: dict | None = None
     intent_mode: str = "off"
+    # What complex work agreed on before it started: {includes, excludes} (resolution-design.md, S3).
+    agreement: dict = field(default_factory=dict)
+    asked: int = 0  # questions Aura asked about the aim before this plan
 
     def _require_new_card(self):
         if self.intent and self.intent["mode"] == "enforce":
@@ -377,6 +380,8 @@ class Plan:
         else:
             self.rulings.append(Ruling(name, "skipped this gap", "the user chose to", "the goal may be reached without it, or not"))
         gap["choice"] = choice
+        if added:
+            gap["step"] = added.id
         return added
 
     def replan(self, new: Plan, ruling: Ruling) -> list[str]:
@@ -479,7 +484,8 @@ class Plan:
                 "rulings": [asdict(r) for r in self.rulings], "version": self.version, "stopped": self.stopped, "created": self.created,
                 "tainted_by": self.tainted_by, "criteria": self.criteria, "criteria_results": self.criteria_results,
                 "progress": self.progress, "replans": self.replans, "replan_baseline": self.replan_baseline,
-                "escalated": self.escalated, "gaps": self.gaps, "intent": self.intent, "intent_mode": self.intent_mode}
+                "escalated": self.escalated, "gaps": self.gaps, "intent": self.intent, "intent_mode": self.intent_mode,
+                "agreement": self.agreement, "asked": self.asked}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Plan:
@@ -494,7 +500,8 @@ class Plan:
                    tainted_by=str(data.get("tainted_by", "")), criteria=list(data.get("criteria", [])),
                    criteria_results=list(data.get("criteria_results", [])), progress=list(data.get("progress", [])),
                    replans=int(data.get("replans", 0)), replan_baseline=int(data.get("replan_baseline", -1)),
-                   escalated=str(data.get("escalated", "")), gaps=[dict(g) for g in data.get("gaps", []) if isinstance(g, dict)])
+                   escalated=str(data.get("escalated", "")), agreement=dict(data.get("agreement") or {}),
+                   asked=int(data.get("asked", 0)), gaps=[dict(g) for g in data.get("gaps", []) if isinstance(g, dict)])
 
 
 KIND = "plan"  # state.sqlite's record kind
@@ -525,6 +532,8 @@ class PlanStore:
         self.copy_dir = copy_dir
         self.mask = mask
         self.intent_policy = None
+        self.carded: set[str] | None = None  # make_plan calls that had a card (brain.py); None: nothing shows cards here
+        self.on_ended: Callable[[Plan], None] | None = None  # what the plan taught (resolution.py); never raises
 
     def create(self, plan: Plan) -> Plan:
         from aura.state import now
@@ -550,6 +559,10 @@ class PlanStore:
 
     def active(self) -> list[Plan]:
         return [Plan.from_dict(data) for _, _, data in self.state.records(KIND, [ACTIVE])]
+
+    def finished(self) -> list[Plan]:
+        """The ended plans still kept, oldest first."""
+        return [Plan.from_dict(data) for _, _, data in self.state.records(KIND, [ENDED])]
 
     def newest(self) -> Plan | None:
         """The plan changed most recently, running or ended; None when there is none."""
@@ -594,6 +607,8 @@ class PlanStore:
                     Synthesis(policy.records, policy.vault).completed_plan(policy, plan, recipe)
                 except Exception as error:  # noqa: BLE001 - optional indexing after completion
                     log.warning("Could not save private read recipe (%s)", type(error).__name__)
+            if self.on_ended is not None:
+                self.on_ended(plan)
         return plan
 
     def copy_path(self, plan: Plan) -> Path | None:
@@ -645,6 +660,9 @@ def render(plan: Plan, mask: Callable[[str], str] = lambda text: text) -> str:
     if plan.tainted_by:
         lines += ["", (f"This plan read your private data ({plan.tainted_by}): from then on, anything it sends "
                        "off this Mac asks you first (R2).")]
+    if plan.agreement:
+        lines += ["", "## Agreement", "", *(f"- Includes: {cell(x)}" for x in plan.agreement["includes"]),
+                  *(f"- Leaves alone: {cell(x)}" for x in plan.agreement["excludes"])]
     if plan.criteria:
         lines += ["", "## Goal criteria", "", plan.criteria_line + ".", ""]
         for i, c in enumerate(plan.criteria):

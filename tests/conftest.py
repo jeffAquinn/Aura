@@ -202,6 +202,7 @@ def settings(tmp_path) -> Settings:
                     # Existing suites exercise the pre-T6 direct-turn contract; T6 tests opt in
                     # explicitly while production Settings keeps Creative Process on by default.
                     creative_process=False,
+                    success_agreement=False,  # test_resolution.py opts in
                     # One message, one turn, as before Create's automatic loop (test_create_loop.py opts in).
                     create_auto_turns=0,
                     # A fixed window, as before the default became "auto" (test_context_capacity.py

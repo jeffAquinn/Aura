@@ -27,6 +27,7 @@ from aura.moral_code import with_code
 from aura.personal_data import read_plain
 from aura.tools.vault import (
     BUILD_OUTPUT,
+    RESOLUTION,
     SOURCE_MIRROR,
     Vault,
     VaultError,
@@ -47,7 +48,7 @@ SKIP = {".DS_Store"}  # Finder's files: never copied, never compared
 GENERATED = BUILD_OUTPUT
 # A task aimed at the whole Vault is for the user's content, not Aura's runtime machinery. A user
 # can still explicitly choose `Aura/` when they want a Developer to work on the project sandbox.
-SYSTEM_ROOTS = {"Aura", "Audit_Staging", "Audit_Temp", "Skills Inbox", "Neo_Logs", SOURCE_MIRROR}
+SYSTEM_ROOTS = {"Aura", "Audit_Staging", "Audit_Temp", "Skills Inbox", "Neo_Logs", SOURCE_MIRROR, RESOLUTION}
 # A Neo (HOL) session snapshots the whole Vault, Aura's project included, minus what Aura owns or
 # guards: its audit staging, the Skills Inbox, the live skill registry (Workshop-only), the app's
 # conversation store, the Neo intake lane (mounted read-only on its own), and top-level dot-folders
@@ -55,7 +56,7 @@ SYSTEM_ROOTS = {"Aura", "Audit_Staging", "Audit_Temp", "Skills Inbox", "Neo_Logs
 # The source mirror too (Aura's ruling on F4, 2026-12-09): it is for Aura's reading, and Neo's copy,
 # and so every check's copy of his workspace, never holds it.
 HOL_EXCLUDED_ROOTS = {"Audit_Staging", "Audit_Temp", "Skills Inbox", "Chats", "Conversations", "Neo_Logs",
-                      SOURCE_MIRROR}
+                      SOURCE_MIRROR, RESOLUTION}
 HOL_EXCLUDED_PATHS = {"Aura/skills", "Workstation/Agents", "Workstation/Agent Inbox", "Workstation/Retired Agents",
                       "Workstation/Agent_Lifecycle.jsonl", "The_Interface_Many/Neo/Incoming"}
 PROFILES = ("task", "hol")

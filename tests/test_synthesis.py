@@ -127,13 +127,17 @@ def test_citations_scope_and_masking(library):
         lib.reuse(item)
 
 
-def test_recipe_needs_acceptance_and_revalidation(settings, monkeypatch):
+@pytest.mark.parametrize("agreement", [False, True])
+def test_recipe_needs_acceptance_and_revalidation(settings, monkeypatch, agreement):
+    from dataclasses import replace
+
     from langchain_core.messages import AIMessage
     from test_creative_path import _enforced, _path
 
     from aura.path_checks import CheckResult
     from aura.path_planner import Path
 
+    settings = replace(settings, success_agreement=agreement)
     aura, goal = _enforced(settings, monkeypatch, AIMessage("Waiting"))
     store = aura.toolbox.plans
     policy = store.intent_policy
@@ -142,8 +146,10 @@ def test_recipe_needs_acceptance_and_revalidation(settings, monkeypatch):
     path = _path([step], goal)
     path.criteria[0] = {"kind": "file_exists", "path": "notes.md"}
     monkeypatch.setattr("aura.brain.path_planner.propose", lambda *a, **kw: path)
-    list(aura.stream(goal))
-    list(aura.resume([True]))
+    with monkeypatch.context() as first_run:  # agreed then, when its criterion was still to be reached
+        first_run.setattr("aura.path_checks.agreement", lambda *said: ({"includes": ["a"], "excludes": ["b"]}, []))
+        list(aura.stream(goal))
+        list(aura.resume([True]))
     plan = store.active()[-1]
     plan.start("s1")
     passed = CheckResult("passed", "OK")

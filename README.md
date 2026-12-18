@@ -387,6 +387,15 @@ answer: the step fails, and the plan stops and asks you what to do.
   can't be used before its turn, and a step that keeps finding nothing, or keeps calling other tools, fails:
   the plan stops and tells you, instead of searching on. While a plan waits for you, Aura can still help with
   anything else.
+- **The agreement:** a plan's card says what the work includes, what it leaves alone and how you will both
+  know it is done. Code refuses a plan without these, a criterion that only repeats the goal, and one that
+  is already met. Whether a criterion is the right one is yours to judge, on the card. A request that names
+  no result ("Help me with my notes") gets one question with a few aims first. Quick questions get neither.
+- **What plans taught:** when a plan ends, code lists what worked and which limits it met, from the plan's
+  own record. You approve, change or drop each line in the Observer, under Changes. At most two approved
+  lines that fit a later task are added to it, with their source. A limit stops being used when the tool or
+  model it was met with changes, until you look at it again. The Vault's `Resolution/` folder holds copies
+  for reading, and an index with one row for each finished plan.
 - **Gaps:** what the goal needs that no tool covers is listed on the plan card as "Not covered".
   While the plan runs, each gap has its own line: **Use Python**, **Draft a skill** (in the Workshop,
   with its usual build and audit), or **Skip**. Nothing is installed for a gap without you.

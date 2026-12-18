@@ -60,11 +60,32 @@ public struct PlanProposal: Codable, Sendable, Equatable {
     }
     public let intent: Intent?
 
+    /// What the plan covers and what it leaves alone, agreed before it starts (resolution-design.md, S3).
+    public struct Agreement: Codable, Sendable, Equatable {
+        public let includes: [String]
+        public let excludes: [String]
+
+        public init(includes: [String], excludes: [String]) {
+            self.includes = includes
+            self.excludes = excludes
+        }
+    }
+    /// One line of the card, worded by the server: a criterion, or what an earlier plan taught.
+    public struct Line: Codable, Sendable, Equatable {
+        public let line: String
+    }
+    public let agreement: Agreement?
+    public let criteria: [Line]?
+    public let learned: [Line]?
+
     public init(goal: String, steps: [Step], replaces: Replaced? = nil) {
         self.goal = goal
         self.steps = steps
         self.replaces = replaces
         self.intent = nil
+        self.agreement = nil
+        self.criteria = nil
+        self.learned = nil
     }
 }
 

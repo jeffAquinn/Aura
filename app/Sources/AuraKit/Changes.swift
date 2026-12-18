@@ -170,6 +170,8 @@ public enum ChangeDiff {
 public final class ChangesStore {
     public internal(set) var changes: [ChangeRecord] = []
     public internal(set) var corrections: [CorrectionInfo] = []
+    /// What finished plans taught: shown beside the corrections, with its own errors.
+    public let resolution = ResolutionStore()
     public internal(set) var integrity: IntegrityReport?
     public internal(set) var error: String?
     /// An Undo or Edit that met a later change: the newer state. Only an Undo's can be confirmed.
@@ -194,8 +196,11 @@ public final class ChangesStore {
     /// logs and the kept content, so it runs here (the view opening, the badge) and not after each action.
     public func load() async {
         guard let transport else { return }
+        resolution.transport = transport
         async let checked = try? transport.integrity()
+        async let taught: Void = resolution.load()
         await refresh()
+        await taught
         integrity = await checked
     }
 

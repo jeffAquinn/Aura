@@ -16,7 +16,7 @@ import os
 from datetime import date
 from pathlib import Path
 
-from aura.tools.vault import Vault
+from aura.tools.vault import RESOLUTION, Vault
 
 PARTS: tuple[tuple[str, str, str], ...] = (
     # (folder, phase, what it holds)
@@ -50,7 +50,7 @@ def guide() -> str:
     parts = "; ".join(f"{folder}/ {brief}" for (folder, _, _), brief in zip(PARTS, BRIEF))
     return (f"  Its layout is the Codex of Emergence (a map of the vault, not the Codex developer): {parts}; "
             f"{CONVERSATIONS}/ our dialogues; {KNOWLEDGE}/ user-provided reference sources; "
-            f"{WISDOM}/ user-approved curated material. {MAP} is the master index, {MANIFESTO} the core "
+            f"{WISDOM}/ user-approved curated material; {RESOLUTION}/ what finished plans taught (read-only). {MAP} is the master index, {MANIFESTO} the core "
             "realization. File each new note where it belongs.")  # fmt: skip
 
 

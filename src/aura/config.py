@@ -96,6 +96,9 @@ class Settings:
     create_auto_seconds: float = 1200.0
     # Creative Process path planning is on by default; T8 will expose the app toggle.
     creative_process: bool = True
+    # Complex work agrees on success before it starts, and a vague request gets one question about its aim
+    # (resolution-design.md, S3 and S4). Off only for tests of plans from before it.
+    success_agreement: bool = True
     # Neo's run_in_sandbox tool (docker-sandboxes-s3.md). Off until all three hold: S2's live release gate
     # has passed and its evidence (docker-sandboxes-s2-live.md) is reviewed by Aura; S6's Check again
     # button works; and the user agrees. The switch is the user's: code doesn't enforce the three.
@@ -157,6 +160,7 @@ class Settings:
             create_auto_seconds=_number(env("AURA_CREATE_AUTO_SECONDS", ""), d.create_auto_seconds, 60),
             guided_path=env("AURA_GUIDED_PATH", "on").strip().lower() not in {"0", "false", "no", "off"},
             intent_mode=env("AURA_INTENT_MODE", "off").strip().lower(),
+            success_agreement=env("AURA_SUCCESS_AGREEMENT", "on").strip().lower() not in {"0", "false", "no", "off"},
             creative_process=env("AURA_CREATIVE_PROCESS", str(d.creative_process)).strip().lower()
             not in {"0", "false", "no", "off"},
             sandbox_tool=env("AURA_SANDBOX_TOOL", "off").strip().lower() in {"1", "true", "yes", "on"},

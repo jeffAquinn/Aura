@@ -24,11 +24,21 @@ struct PlanCard: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let agreement = plan.agreement {
+                PlanCardLines(title: "Includes", lines: agreement.includes)
+                PlanCardLines(title: "Leaves alone", lines: agreement.excludes)
+            }
+            if let criteria = plan.criteria, !criteria.isEmpty {
+                PlanCardLines(title: "Reached when", lines: criteria.map(\.line))
+            }
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(plan.steps) { PlanStepRow(step: $0) }
             }
             .padding(10)
             .background(Color.black.opacity(0.08), in: .rect(cornerRadius: 8))
+            if let learned = plan.learned, !learned.isEmpty {
+                PlanCardLines(title: "From earlier plans, approved by you", lines: learned.map(\.line))
+            }
             if let replaced = plan.replaces {
                 Label("Replaces the plan still running: \(replaced.goal)", systemImage: "arrow.triangle.2.circlepath")
                     .font(.caption)
@@ -60,6 +70,25 @@ struct PlanCard: View {
         .padding(.leading, 32)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Plan card: \(plan.goal), \(plan.steps.count) steps")
+    }
+}
+
+/// One part of the plan card's agreement: a title and its lines.
+struct PlanCardLines: View {
+    let title: String
+    let lines: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                Text(verbatim: "• " + line)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -347,5 +376,115 @@ struct PlanStepProgressBar: View {
         case "pending": .secondary
         default: .secondary
         }
+    }
+}
+
+/// What finished plans taught, in the Observer's Changes view: the user approves, changes or drops each
+/// proposal, and can edit, retire or replace an entry later. Nothing is used before Approve.
+struct ResolutionSection: View {
+    let store: ResolutionStore
+    @State private var open = true
+    @State private var editing: Edit?
+
+    struct Edit: Identifiable {
+        let entry: ResolutionEntry
+        let action: ResolutionAction
+        var id: String { entry.id + action.rawValue }
+    }
+
+    var body: some View {
+        DisclosureGroup(store.title, isExpanded: $open) {
+            if let error = store.error {
+                Text(DisplayNames.text(error)).font(.caption).foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ForEach(store.list.pending) { row($0) }
+            ForEach(store.list.entries) { row($0) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .sheet(item: $editing) { ResolutionSheet(entry: $0.entry, action: $0.action, store: store) }
+    }
+
+    private func row(_ entry: ResolutionEntry) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: "\(entry.label): \(entry.text)")
+                    .font(.callout)
+                    .strikethrough(entry.state == "retired" || entry.state == "replaced")
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: note(entry)).font(.caption).foregroundStyle(entry.rests == true ? .orange : .secondary)
+            }
+            Spacer()
+            buttons(entry)
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func note(_ entry: ResolutionEntry) -> String {
+        switch entry.state {
+        case "proposed": "Waiting for you · \(entry.source)"
+        case "approved" where entry.rests == true: "Not in use: its tool or model changed. Does it still hold? · \(entry.source)"
+        case "replaced": "Replaced by \(entry.replacedBy ?? "a newer entry") · \(entry.source)"
+        case "retired": "Retired · \(entry.source)"
+        default: entry.source
+        }
+    }
+
+    @ViewBuilder private func buttons(_ entry: ResolutionEntry) -> some View {
+        Group {
+            if entry.state == "proposed" {
+                Button("Approve") { decide(entry, .approve) }
+                Button("Edit…") { editing = Edit(entry: entry, action: .approve) }
+                Button("Drop") { decide(entry, .reject) }
+            } else if entry.state == "approved" {
+                if entry.rests == true { Button("Still True") { decide(entry, .keep) } }
+                Button("Edit…") { editing = Edit(entry: entry, action: .edit) }
+                Button("Replace…") { editing = Edit(entry: entry, action: .replace) }
+                Button("Retire") { decide(entry, .retire) }
+            }
+        }
+        .controlSize(.small)
+    }
+
+    private func decide(_ entry: ResolutionEntry, _ action: ResolutionAction) {
+        Task { await store.decide(entry.id, action) }
+    }
+}
+
+struct ResolutionSheet: View {
+    let entry: ResolutionEntry
+    let action: ResolutionAction
+    let store: ResolutionStore
+    @State private var text = ""
+    @Environment(\.dismiss) private var dismiss
+
+    private var title: String {
+        switch action {
+        case .approve: "Change the entry, then approve it"
+        case .replace: "Write the entry that replaces this one"
+        default: "Edit the entry"
+        }
+    }
+
+    var body: some View {
+        Form {
+            Text(title).font(.headline)
+            TextField("One sentence, at most 300 characters", text: $text, axis: .vertical).lineLimit(2...6)
+            if let error = store.error { Text(DisplayNames.text(error)).font(.caption).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                Button(action == .approve ? "Approve" : "Save") {
+                    Task { if await store.decide(entry.id, action, text: text) { dismiss() } }
+                }
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.count > 300)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding()
+        .frame(width: 480)
+        .onAppear { if action != .replace { text = entry.text } }
     }
 }

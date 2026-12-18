@@ -45,6 +45,61 @@ _ACTION = re.compile(
 _FILE_PATH = re.compile(r"(?<!\w)[\w./-]+\.(?:py|swift|js|ts|tsx|jsx|md|toml|json|yaml|yml|sh)\b", re.IGNORECASE)
 
 
+# A vague request (resolution-design.md, S4): nothing but a broad verb and a broad thing. Any detail, such as a
+# file, a number, "by …" or "until …", makes it clear enough to start.
+_ASKING = r"(?:(?:please|can you|could you|would you|will you|i want (?:you )?to|i need (?:you )?to|i'd like (?:you )?to|let's|aura),?\s+)*"
+_THING = (r"(?:(?:my|our|the|this|these|some|all(?: my| the)?)\s+)?(?:notes?|files?|folders?|documents?|docs|vault|project|work|writing|"
+          r"report|workflow|ideas?|research|plans?|code|app|website|schedule|thoughts|stuff|things?|everything|life|system)")
+_VAGUE = (
+    (re.compile(rf"{_ASKING}(?:tidy|tidy up|sort|sort out|clean|clean up|organi[sz]e|reorgani[sz]e|declutter)\s+{_THING}", re.IGNORECASE),
+     ("Everything is grouped by subject", "Duplicates and out-of-date parts are found", "There is one overview of what is where")),
+    (re.compile(rf"{_ASKING}(?:improve|fix|enhance|polish|upgrade|optimi[sz]e|make)\s+{_THING}(?:\s+(?:better|nicer|good|great|work better))?",
+                re.IGNORECASE),
+     ("It is shorter and easier to follow", "Mistakes are found and corrected", "What is missing is added")),
+    (re.compile(rf"{_ASKING}(?:help(?: me)?(?: with| on)?|work on|look (?:at|into|over)|deal with|handle|do something (?:about|with))\s+{_THING}",
+                re.IGNORECASE),
+     ("You know where it stands now", "What is wrong or missing is listed", "The next steps are decided")),
+)
+_PLAN_PREFIX = re.compile(r"(?i)^\s*(?:please\s+)?(?:plan|project)\s*:\s*")
+AIM_QUESTION = "What would make this a success?"
+
+
+def vague_aims(request: str) -> list[str]:
+    """Two to four aims to choose from when a request names no result at all; none for any other request."""
+    text = _PLAN_PREFIX.sub("", " ".join((request or "").split())).rstrip(" .!?")
+    return next((list(aims) for pattern, aims in _VAGUE if pattern.fullmatch(text)), [])
+
+
+def aim_question(aims: list[str]) -> str:
+    return "\n".join([AIM_QUESTION, "", *(f"{i}. {aim}." for i, aim in enumerate(aims, 1)), "",
+                      "Answer with a number, or in your own words."])
+
+
+# Not an aim: a short refusal or greeting by itself, a change of mind, or a message that opens as a new request.
+# In doubt the turn runs as an ordinary one: the question is still in the conversation.
+_NOT_AN_AIM = re.compile(
+    r"(?:(?:no|nope|yes|yep|ok|okay|sure|stop|skip|cancel|nothing|later|hi|hello|hey|thanks|thank you)[ ,.!]*$"
+    r"|(?:hi|hello|hey|thanks|thank you|never ?mind|forget (?:it|that)|not now|don't|do not|actually|instead|wait)\b"
+    r"|(?:please |can you |could you |now )*(?:read|show|tell|give|open|search|look|find|send|write|create|make|delete|move|play|call|"
+    r"remind|check|run|list|add|explain|what|what's|who|when|where|which|why|how|is|are|do|does|did|can|could|would|will|let's)\b)",
+    re.IGNORECASE)
+
+
+def chosen_aim(asked: object, answer: str) -> str | None:
+    """The request with the aim the user gave, by number or in words. None when the answer stands by itself: a
+    question, a new request, a "never mind", or words about a request that needs no plan."""
+    if not isinstance(asked, dict):
+        return None
+    request, said = str(asked.get("request") or ""), " ".join(answer.split())
+    if number := re.fullmatch(r"(\d)\s*[.)]?", said):
+        aims, n = asked.get("aims") or [], int(number[1])
+        return f"{request}. What success means: {aims[n - 1]}" if 1 <= n <= len(aims) else None
+    if (not needs_path_plan(request) or needs_path_plan(said) or not said or len(said) > 300 or said.endswith("?")
+            or _NOT_AN_AIM.match(said)):
+        return None
+    return f"{request}. What success means: {said}"
+
+
 def has_explicit_plan_intent(request: str) -> bool:
     """Recognize deliberate plan commands while avoiding incidental mentions of plan mode."""
     return bool(_EXPLICIT_PLAN.search(request or ""))

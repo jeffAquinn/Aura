@@ -3,13 +3,13 @@
 Spec: Aura/docs/specs/creative-process-path-design.md, decision D9 (the user, 2026-12-04). A check is
 one of a few fixed kinds, and code runs it, never the model:
 
-- `file_exists {path}`: the file is in the Vault;
+- `file_exists {path}`: the file or folder is in the Vault;
 - `contains {path, text}`: the file holds the text (any letter case);
 - `count_at_least {pattern, n}`: the step's tool result matches `pattern` at least `n` times;
 - `tool_ok {}`: the step's tool returned a result that isn't a refusal or an error (the default);
 - `python {code}`: an assertion in the sandbox. run_python's floor is `ask`, so it runs code only with
   the user's OK; until it has its own card (a question for Aura), a python check is unproven;
-- `judged {}`: nothing code can prove. It is shown as unproven, never as passed.
+- `judged {says}`: nothing code can prove; `says` is what the user will look at. It is shown as unproven, never as passed.
 
 Files are read through the Vault, so a check never reaches outside it, and work Neo asked for never
 reads personal data (personal_data.py). A check never raises: a problem is a failed or unproven
@@ -26,7 +26,7 @@ from aura import personal_data
 
 KINDS = ("file_exists", "contains", "count_at_least", "tool_ok", "python", "judged")
 FIELDS = {"file_exists": ("path",), "contains": ("path", "text"), "count_at_least": ("pattern",), "python": ("code",)}
-LIMITS = {"path": 300, "text": 300, "pattern": 200, "code": 2_000}
+LIMITS = {"path": 300, "text": 300, "pattern": 200, "code": 2_000, "says": 200}
 MAX_N = 10_000
 MAX_READ = 2_000_000  # bytes of a file a check reads
 MAX_SEARCH = 50_000  # characters of a tool result a pattern searches: a plain pattern stays under a second
@@ -46,6 +46,8 @@ PASSED, FAILED, UNPROVEN = "passed", "failed", "unproven"
 ON_RESULT = frozenset({"tool_ok", "count_at_least"})  # kinds that check the step's tool result
 GOAL_KINDS = tuple(k for k in KINDS if k not in ON_RESULT)  # kinds that check a state: a goal's criteria
 MAX_CRITERIA = 5
+MAX_SCOPE = 5  # lines of what the work includes, and of what it leaves alone
+EMPTY = {"", "none", "nothing", "n/a", "na", "everything", "-", "unknown", "tbd"}  # a line that says nothing
 
 
 @dataclass(frozen=True)
@@ -93,6 +95,8 @@ def validate(raw: Any, default: str = "tool_ok") -> tuple[dict | None, list[str]
             out["n"] = 0
         if not 1 <= out["n"] <= MAX_N:
             reasons.append(f"a count_at_least check needs 'n' from 1 to {MAX_N}")
+    if kind == "judged" and isinstance(raw.get("says"), str) and (says := " ".join(raw["says"].split())):
+        out["says"] = _clip(says, LIMITS["says"])
     return (None, reasons) if reasons else (out, [])
 
 
@@ -104,9 +108,51 @@ def goal_check(raw: Any) -> tuple[dict | None, list[str]]:
     return check, problems
 
 
+def _scope_lines(raw: Any) -> list[str]:
+    found = [" ".join(x.split()) for x in (raw if isinstance(raw, list) else [raw]) if isinstance(x, str)]
+    return list(dict.fromkeys(_clip(x, LIMITS["says"]) for x in found if x.casefold().strip(". ") not in EMPTY))[:MAX_SCOPE]
+
+
+_DONE = {"goal", "task", "work", "request", "plan", "done", "complete", "completed", "finished", "reached", "achieved", "met",
+         "successful", "successfully", "fulfilled", "accomplished"}
+
+
+def _repeats(says: str, goal: str) -> bool:
+    """Whether a criterion says nothing but the goal again (or only that it is reached)."""
+    from aura.wisdom import _words
+
+    mine, its = set(_words(says)) - _DONE, set(_words(goal)) - _DONE
+    return not mine or len(mine & its) >= 0.8 * len(mine | its)
+
+
+def agreement(goal: str, includes: Any, excludes: Any, criteria: list[dict], vault: Any = None) -> tuple[dict, list[str]]:
+    """What complex work agrees on before it starts (resolution-design.md, S3), and why it isn't an agreement yet.
+    Whether a criterion is the right one is the user's judgment, on the card."""
+    agreed = {"includes": _scope_lines(includes), "excludes": _scope_lines(excludes)}
+    reasons = []
+    if not agreed["includes"]:
+        reasons.append("name at least one thing the work covers ('includes', a list of short lines)")
+    if not agreed["excludes"]:
+        reasons.append("name at least one thing the work leaves alone ('excludes', a list of short lines)")
+    if both := {x.casefold() for x in agreed["includes"]} & {x.casefold() for x in agreed["excludes"]}:
+        reasons.append(f"{min(both)!r} is both in includes and in excludes")
+    if not criteria:
+        reasons.append("name at least one criterion that shows the goal is reached")
+    for i, check in enumerate(criteria, 1):
+        if check["kind"] == "judged" and not check.get("says"):
+            reasons.append(f"criterion {i}: a judged criterion needs 'says': what the user will look at")
+        elif check["kind"] == "judged" and _repeats(check["says"], goal):
+            reasons.append(f"criterion {i} only repeats the goal: say what will be seen when it is reached")
+        elif check["kind"] in ("file_exists", "contains") and vault is not None and evaluate(check, "", vault).status == PASSED:
+            reasons.append(f"criterion {i} is already met before the work starts ({describe(check)}): it can't show a result")
+    return agreed, reasons
+
+
 def describe(check: dict) -> str:
     """One line for a card or the Markdown copy."""
     kind = check.get("kind")
+    if kind == "judged" and check.get("says"):
+        return f"you judge: {check['says']}"
     return {"file_exists": f"file exists: {check.get('path')}",
             "contains": f"{check.get('path')} contains “{check.get('text')}”",
             "count_at_least": f"at least {check.get('n')} × /{check.get('pattern')}/ in the result",
@@ -122,6 +168,9 @@ def _file(vault: Any, path: str, need_text: bool) -> tuple[str | None, str]:
 
     try:
         target = vault.resolve(path)
+        if target.is_dir() and not need_text:  # "Notes/Meetings exists": the folder a plan made
+            vault._refuse_personal(vault.rel(target), is_dir=True)
+            return "", ""
         if not target.is_file():
             return None, f"{path} doesn't exist"
         if not (need_text or personal_data.for_neo()):

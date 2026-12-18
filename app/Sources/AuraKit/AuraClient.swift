@@ -107,6 +107,9 @@ public protocol AuraTransport: ComputerChannel {
     /// Save the user's own version over the state they opened.
     func editChange(_ id: String, content: String, expectedSha256: String?) async throws -> String
     func flagChange(_ id: String, note: String) async throws
+    /// What finished plans taught, and the user's decision on one entry (resolution-design.md).
+    func resolution() async throws -> ResolutionList
+    func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws
     func corrections() async throws -> [CorrectionInfo]
     func addCorrection(text: String, scope: String, fence: String?, changes: [String]) async throws -> CorrectionInfo
     func retireCorrection(_ id: String) async throws -> CorrectionInfo
@@ -314,6 +317,8 @@ extension AuraTransport {
         throw AuraClientError.badResponse
     }
     public func flagChange(_ id: String, note: String) async throws { throw AuraClientError.badResponse }
+    public func resolution() async throws -> ResolutionList { ResolutionList() }
+    public func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws { throw AuraClientError.badResponse }
     public func corrections() async throws -> [CorrectionInfo] { [] }
     public func addCorrection(text: String, scope: String, fence: String?, changes: [String]) async throws -> CorrectionInfo {
         throw AuraClientError.badResponse
@@ -1154,6 +1159,15 @@ public final class AuraClient: AuraTransport {
 
     public func flagChange(_ id: String, note: String) async throws {
         _ = try await send(request("/v1/changes/\(id)/flag", body: ["note": note]))
+    }
+
+    public func resolution() async throws -> ResolutionList {
+        try Self.decoder.decode(ResolutionList.self, from: await send(request("/v1/resolution")))
+    }
+
+    public func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws {
+        struct Body: Encodable { let action: ResolutionAction; let text: String? }
+        _ = try await send(request("/v1/resolution/\(id)", body: Body(action: action, text: text)))
     }
 
     public func corrections() async throws -> [CorrectionInfo] {

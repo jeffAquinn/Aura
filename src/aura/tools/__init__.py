@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -107,6 +109,9 @@ class Toolbox:
     local_server: Any = None  # Aura's llama-server (aura.llama_server), set by the server only
     plans: Any = None  # aura.plans.PlanStore: plans in state.sqlite, a copy in _scratch/Plans/
     registered: frozenset[str] = frozenset()  # the tool names the agent was last built with (set by Aura)
+    tool_prints: dict[str, str] = field(default_factory=dict)  # each tool's fingerprint then, and the model
+    answering: Callable[[], str] = str  # answering: what a limit was met with (resolution.py)
+    resolution: Any = None  # aura.resolution.ResolutionStore: what finished plans taught, approved by the user
     reading: WebReading | None = None  # read_page, map_site, crawl_site: the Web Reader behind site grants
     _checkpointer: Any = field(default=None, repr=False)
 
@@ -126,6 +131,15 @@ class Toolbox:
             saver.setup()  # creates or migrates its own tables (idempotent)
             self._checkpointer = saver
         return self._checkpointer
+
+    def fingerprint(self, about: str) -> str:
+        """How the thing a limit was met with looks now: its tool, the tools there are (for a gap) or the model."""
+        kind, _, name = about.partition(":")
+        if kind == "tool":
+            return self.tool_prints.get(name, "gone")
+        if kind == "gap":
+            return hashlib.sha256("\n".join(sorted(self.registered)).encode()).hexdigest()[:16]
+        return self.answering()
 
     def all_tools(self) -> list[BaseTool]:
         """The built-in tools, every approved and enabled skill, and the tools of whatever is
@@ -241,9 +255,16 @@ class Toolbox:
         box.tools += model_tools(settings, lambda: getattr(box.local_server, "model", None), vault.root)
         from aura.intent_plans import IntentPolicy
         from aura.plans import PlanStore, copy_folder
+        from aura.resolution import FILE as RESOLUTION_FILE
+        from aura.resolution import ResolutionStore
         from aura.tools.plans import plan_tools
 
         box.plans = PlanStore(state, audit, copy_dir=copy_folder(vault.root), mask=masker.mask)
         box.plans.intent_policy = IntentPolicy(settings, skills, audit, state, box.vault)
-        box.tools += plan_tools(box.plans, lambda: set(box.registered), box.vault)
+        box.tools += plan_tools(box.plans, lambda: set(box.registered), box.vault, settings.success_agreement)
+        # What finished plans taught (resolution-design.md): the user's approved entries only.
+        box.resolution = ResolutionStore(settings.data_dir / RESOLUTION_FILE, audit, vault_root=vault.root,
+                                         embedder=OmlxEmbedder(settings.omlx_url), plans=box.plans.finished,
+                                         fingerprint=box.fingerprint, mask=masker.mask)
+        box.plans.on_ended = box.resolution.finished
         return box

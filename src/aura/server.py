@@ -71,6 +71,7 @@ from aura.omlx_server import OmlxServerError, omlx_models
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.config import Settings
 from aura.persona import TRINITY_PERSONA
+from aura.resolution import ResolutionError
 from aura.trinity_agent import TrinityAgent, TrinityError
 from aura.ship_records import prepush_report
 from aura.vault_git import LOCAL_ONLY, VaultRepo
@@ -1012,6 +1013,12 @@ class CorrectionUpdateIn(BaseModel):
     fence: str | None = Field(None, max_length=300)
     clear_fence: bool = False
     retired: bool | None = None
+
+
+class ResolutionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["approve", "reject", "edit", "retire", "keep", "replace"]
+    text: str | None = Field(None, max_length=2_000)
 
 
 class DiskCachesIn(BaseModel):
@@ -2052,6 +2059,28 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         aura.toolbox.audit.record("correction_retired" if changed.retired else "correction_updated",
                                   correction=changed.id, scope=changed.scope, fence=changed.fence)
         return JSONResponse({"correction": correction_view(changed, held_counts())})
+
+    @app.get("/v1/resolution", response_model=None)
+    def resolution_list() -> dict | Response:
+        """What finished plans propose, and the entries the user approved (resolution-design.md)."""
+        try:
+            return aura.toolbox.resolution.view()
+        except ResolutionError as error:
+            return _error(503, str(error))
+
+    @app.post("/v1/resolution/{entry_id}", response_model=None)
+    def resolution_change(entry_id: str, body: ResolutionIn) -> dict | Response:
+        """The user's decision on one entry. Nothing else changes an entry."""
+        try:
+            return {"entry": asdict(aura.toolbox.resolution.change(entry_id, body.action, body.text))}
+        except KeyError:
+            return _error(404, "There is no entry with that id.")
+        except PermissionError as error:
+            return _error(409, str(error))
+        except ValueError as error:
+            return _error(422, str(error))
+        except ResolutionError as error:
+            return _error(503, str(error))
 
     @app.get("/v1/activity/integrity")
     def activity_integrity() -> dict:
@@ -3750,6 +3779,7 @@ def main() -> None:
     try:
         aura = Aura(settings, publish_capabilities=True)  # keeps the vault's read-only Capabilities.md current
         vault_map.seed(aura.toolbox.vault)  # the Codex of Emergence, laid out once
+        aura.toolbox.resolution.publish()  # its folder, with today's methodology
         # New skills in Aura's repository wait in the Skills Inbox for the audit (never loaded here).
         aura.toolbox.workshop.offer_repo_skills()
     except OSError as e:

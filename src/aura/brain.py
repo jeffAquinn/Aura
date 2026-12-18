@@ -131,13 +131,21 @@ from aura.model_settings import budget as model_budget
 from aura.model_settings import validate as validate_settings
 from aura.omlx_memory import AdmissionState, OmlxAdmission, classify
 from aura.omlx_memory import user_message as omlx_user_message
-from aura.path_triage import has_explicit_plan_intent, needs_path_plan
+from aura.path_checks import agreement
+from aura.path_triage import (
+    aim_question,
+    chosen_aim,
+    has_explicit_plan_intent,
+    needs_path_plan,
+    vague_aims,
+)
 from aura.persona import MEMORY_PROMPT, MEMORY_PROMPT_SHORT, system_prompt
 from aura.plans import MAX_GOAL, PLAN_TOOLS, PlanError
 from aura.tools import EDITABLE, NEEDS_APPROVAL, Toolbox
 from aura.tools.egress import GATED, SITE_READS, describe_search, describe_site, visible
 from aura.tools.plans import (
     PlanSteps,
+    from_recipe,
     guard_reminders,
     off_path,
     review_card,
@@ -145,6 +153,7 @@ from aura.tools.plans import (
     steps_in_use,
     stop_running,
 )
+from aura.tools.plans import Scope as PlanScope
 from aura.tools.plans import card as plan_card
 from aura.tools.plans import is_valid as plan_is_valid
 from aura.tools.plans import preview as plan_preview
@@ -932,6 +941,15 @@ class Aura:
                     log.warning("couldn't record Wisdom as private data: left out of this turn", exc_info=True)
                 else:
                     prompt += "\n\n" + wisdom
+            # Only in the user's own chat: a Slack turn's reply goes to others, without a card.
+            own = self.primary and self.origin == "mac"
+            if own and (learned := self.toolbox.resolution.section(_latest_user_text(request.messages))):
+                try:  # from the user's own plans: private data, as for Wisdom above
+                    self._taint_conversation("resolution")
+                except Exception:
+                    log.warning("couldn't record the entries as private data: left out of this turn", exc_info=True)
+                else:
+                    prompt += "\n\n" + learned
             return prompt
 
         def describe(tool_call: dict, state: Any, runtime: Any) -> str:
@@ -962,7 +980,8 @@ class Aura:
             if tool_call["name"] == "make_plan":
                 active = self.toolbox.plans.active() if self.toolbox.plans else []
                 return plan_card(args.get("goal"), args.get("steps"), self.toolbox.registered,
-                                 active[-1] if active else None, criteria=args.get("criteria"), gaps=args.get("gaps"))
+                                 active[-1] if active else None, criteria=args.get("criteria"), gaps=args.get("gaps"),
+                                 scope=self._plan_scope(args), learned=self._learned(args))
             return vault.describe_change(tool_call["name"], args)
 
         approval = InterruptOnConfig(allowed_decisions=["approve", "reject"], description=describe)
@@ -983,16 +1002,17 @@ class Aura:
         # Every gated tool's card, from the Capability Registry (src/aura/capabilities.py).
         # The plan card: only for a plan that passed its checks. An invalid plan gets no card; make_plan
         # then only returns the reasons (it changes nothing), so the model can correct it. LangChain runs
-        # `when` again on resume and, if it turns False, runs the tool even after a Deny. This one depends
-        # only on the call's arguments and the registered tools, and make_plan runs the same check: a
-        # plan that has become invalid is refused by the tool, so a Deny can never start a plan.
+        # `when` again on resume and, if it turns False, runs the tool even after a Deny. This one also reads
+        # the Vault (is a criterion met already?), and another card's answer can change that: so a message
+        # being resumed keeps the cards it had, and make_plan starts only a plan whose call had a card.
         plan = InterruptOnConfig(allowed_decisions=["approve", "reject"], description=describe,
-                                 when=sticky(lambda request: (self.settings.intent_mode != "enforce"
+                                 when=self._plan_card_shown(lambda request: (self.settings.intent_mode != "enforce"
                                                               or bool(request.tool_call["args"].get("intent_ticket")))
                                              and plan_is_valid(request.tool_call["args"].get("goal"),
                                                                            request.tool_call["args"].get("steps"),
                                                                            self.toolbox.registered,
-                                                                           request.tool_call["args"].get("criteria"))))  # fmt: skip
+                                                                           request.tool_call["args"].get("criteria"),
+                                                                           scope=self._plan_scope(request.tool_call["args"]))))  # fmt: skip
         # R2 across a plan (docs/orchestration.md T8): once the running plan has read private data, a
         # call that sends data off this Mac without a card of its own (a connection read,
         # check_library) gets one, in any of the plan's turns. Sticky: a call given this card keeps it
@@ -1141,6 +1161,11 @@ class Aura:
         """Build the agent around `tools` (plus find_capabilities) and publish the Registry."""
         self._tools = [*tools, self._finder]
         self.toolbox.registered = frozenset(t.name for t in self._tools)  # what a plan's steps may use
+        digests = {"skill_" + name: digest for name, digest in self.toolbox.skill_state}  # a built-in tool is what it says it does
+        self.toolbox.tool_prints = {t.name: hashlib.sha256(
+            f"{digests.get(t.name, '')}\n{t.description}\n{sorted(t.args)}".encode()).hexdigest()[:16] for t in self._tools}
+        if self.primary:
+            self.toolbox.answering = lambda: f"{self.active_model.provider}:{self.active_model.model}"
         self._tool_signature = self._signature(tools)
         self._agent = self._build(self._tools)
         if self.publish_capabilities:  # the vault's read-only Capabilities.md (only if it changed)
@@ -1813,13 +1838,48 @@ class Aura:
                             self._plan_steps.line(a["name"], a["args"]))
                      for a in interrupt.value["action_requests"])
 
+    def _plan_card_shown(self, condition: Callable[[Any], bool]) -> Callable[[Any], bool]:
+        """The plan card's `when`: decided once for each call, and kept for make_plan to check."""
+        if self.toolbox.plans is not None and self.toolbox.plans.carded is None:
+            self.toolbox.plans.carded = set()
+
+        def when(request: Any) -> bool:
+            call_id, messages = request.tool_call["id"], (request.state or {}).get("messages", [])
+            asked = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
+            resumed = asked is not None and any(c["id"] in self._resuming_calls for c in asked.tool_calls)
+            shown = call_id in self._resuming_calls if resumed else condition(request)
+            if self.toolbox.plans is not None:
+                (self.toolbox.plans.carded.add if shown else self.toolbox.plans.carded.discard)(call_id)
+            return shown
+
+        return when
+
+    def _learned(self, args: dict[str, Any]) -> list[dict[str, str]]:
+        """What earlier plans taught, for a plan's card. Never on a card that goes to Slack: others may read it."""
+        return self.toolbox.resolution.for_card(str(args.get("goal"))) if self.primary and self.origin == "mac" else []
+
+    def _finish_without_model(self) -> None:
+        """End a run whose last message Aura's code wrote: the steps that follow a model's reply are passed over,
+        so a restart doesn't take it for work that was cut short."""
+        for _ in range(20):
+            if not (waiting := self._agent.get_state(self._config).next):
+                return
+            self._agent.update_state(self._config, {"messages": []}, as_node=waiting[0])
+
+    def _plan_scope(self, args: dict[str, Any]) -> PlanScope | None:
+        """What the plan says it covers, when a plan needs an agreement (resolution-design.md, S3)."""
+        if not self.settings.success_agreement or from_recipe(self.toolbox.plans, args.get("intent_ticket")):
+            return None
+        return PlanScope(args.get("includes"), args.get("excludes"), self.toolbox.vault)
+
     def _plan_preview(self, request: dict[str, Any]) -> dict[str, Any] | None:
         if request["name"] != "make_plan" or self.toolbox.plans is None:
             return None
         active = self.toolbox.plans.active()
         args = request["args"]
         view = plan_preview(args.get("goal"), args.get("steps"), self.toolbox.registered, active[-1] if active else None,
-                            criteria=args.get("criteria"), gaps=args.get("gaps"))
+                            criteria=args.get("criteria"), gaps=args.get("gaps"), scope=self._plan_scope(args),
+                            learned=self._learned(args))
         if view and args.get("intent_ticket"):
             try:
                 view["intent"] = self.toolbox.plans.intent_policy.preview(args["intent_ticket"])
@@ -2030,6 +2090,20 @@ class Aura:
         if fresh and self._private_read("new_messages"):
             messages += inbox_exchange(fresh)
         enforce = self.settings.intent_mode == "enforce"
+        planned = text
+        if (self.settings.success_agreement and not enforce and self.primary and self.origin == "mac" and choice is None
+                and not self._plan_running()):
+            before = self._agent.get_state(self._config).values.get("messages", [])
+            asked = before[-1].additional_kwargs.get("aims") if before and isinstance(before[-1], AIMessage) else None
+            if asked:  # this is the answer: never a second question
+                if chosen := chosen_aim(asked, text):  # an answer says little by itself: the request it answers does
+                    planned = chosen
+                    selected = self._select_turn_tools(planned)
+            elif not before and (aims := vague_aims(text)):  # later on, the conversation says what "the report" is
+                question = AIMessage(content=aim_question(aims), additional_kwargs={"aims": {"request": text, "aims": aims}})
+                self._agent.update_state(self._config, {"messages": [*messages, question]}, as_node="model")
+                self._finish_without_model()
+                return iter([Text(question.content)])
         clarification = enforce and re.match(r"^purpose [a-f0-9]{10}:", text, re.IGNORECASE)
         path_candidate = (
             (self.settings.creative_process or enforce)
@@ -2040,12 +2114,12 @@ class Aura:
                 enforce and (clarification or has_explicit_plan_intent(text))
                 and self._failed_route()
             ))
-            and (clarification or needs_path_plan(text))
+            and (clarification or needs_path_plan(planned))
             and (enforce or any(tool.name not in PLAN_TOOLS for tool in selected))
         )
         if path_candidate and (planner := self._local_planner_model()) is not None:
             return self._creative_path_stream(
-                text, messages, planner, explicit=has_explicit_plan_intent(text), cancel=cancel,
+                planned, messages, planner, explicit=has_explicit_plan_intent(planned), cancel=cancel,
             )
         if path_candidate and self.settings.intent_mode == "enforce":
             return iter([Text("This plan needs the local planner. No actions started.")])
@@ -2132,6 +2206,7 @@ class Aura:
                 bounded,
                 self.toolbox.skill_rows,
                 **({"intent": brief} if brief else {}),
+                **({"agree": lambda *said: agreement(*said, self.toolbox.vault)} if self.settings.success_agreement else {}),
             )
         except Exception:  # T5's public contract is never-raise; keep the turn fail-open if a seam breaks.
             log.exception("T6 path planning failed; continuing with the ordinary turn")
@@ -2164,7 +2239,7 @@ class Aura:
             # is one "Use <tool>" step for every tool a cue matched (once: 11 steps, delete_path among
             # them, on the card of a request to summarise notes); it is too thin to show, so the turn
             # runs as an ordinary one (T6 design, behaviour 5).
-            ticket = None
+            ticket, scope = None, path  # a route from the library has no scope of its own
             if brief and path.source in {"model", "rejected"}:
                 try:
                     path, ticket = policy.prepare(
@@ -2185,6 +2260,7 @@ class Aura:
                 direct = AIMessage(content="", tool_calls=[{
                     "name": "make_plan",
                     "args": {"goal": path.goal, "steps": path.steps, "criteria": path.criteria, "gaps": path.gaps,
+                             **({"includes": scope.includes, "excludes": scope.excludes} if self.settings.success_agreement else {}),
                              **({"intent_ticket": ticket} if ticket and enforce else {})},
                     "id": call_id,
                 }])
