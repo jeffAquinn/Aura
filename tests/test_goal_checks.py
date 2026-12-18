@@ -23,6 +23,7 @@ def path(criteria):
     "import os.path\nassert os.path.exists(\"Notes/summary.md\"), 'missing'",
     "from pathlib import Path\nassert Path('Notes/summary.md').exists()",
     "import os\nassert os.path.exists('/vault/Notes/summary.md')",
+    "import pathlib\nassert pathlib.Path('Notes/summary.md').exists()",
 ])
 def test_code_that_only_asks_for_a_file_is_the_file_check(code):
     assert path_checks.validate({"kind": "python", "code": code}) == ({"kind": "file_exists", "path": "Notes/summary.md"}, [])
@@ -35,6 +36,18 @@ def test_code_that_only_asks_for_a_file_is_the_file_check(code):
     "import fake as os\nassert os.path.exists('a.md')", "assert os.path.exists(", "assert os.path.isfile('a.md')",
 ])
 def test_any_other_code_stays_python(code):
+    assert path_checks.validate({"kind": "python", "code": code}) == ({"kind": "python", "code": code}, [])
+
+
+@pytest.mark.parametrize("code", [
+    "assert os.path.exists('a.md')", "assert Path('a.md').exists()", "import pathlib\nassert Path('a.md').exists()",
+    "import os\nassert Path('a.md').exists()", "from pathlib import Path\nassert pathlib.Path('a.md').exists()",
+    "import pathlib\nassert os.path.exists('a.md')",
+])
+def test_code_whose_import_is_missing_or_another_one_stays_python(code):
+    """Run, it ends in a NameError and proves nothing, so it isn't the file check either (Aura's review, 2026-12-18)."""
+    with pytest.raises(NameError):
+        exec(code, {})  # noqa: S102 (this test's own lines)
     assert path_checks.validate({"kind": "python", "code": code}) == ({"kind": "python", "code": code}, [])
 
 

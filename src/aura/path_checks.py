@@ -74,20 +74,26 @@ def _only_asks_for(code: str) -> str | None:
         return None
 
 
+# What each way of asking needs imported. Without it the code ends in a NameError and proves nothing.
+_ASKS = {"os.path.exists": {"import os", "import os.path"}, "pathlib.Path": {"import pathlib"}, "Path": {"from pathlib import Path"}}
+
+
 def _asserted_path(body: list[ast.stmt]) -> str | None:
     if not body:
         return None
     *imports, last = body
-    plain = {"import os", "import os.path", "import pathlib", "from pathlib import Path"}
-    if not isinstance(last, ast.Assert) or not isinstance(last.test, ast.Call) or {ast.unparse(i) for i in imports} - plain:
+    imported = {ast.unparse(i) for i in imports}
+    if not isinstance(last, ast.Assert) or not isinstance(last.test, ast.Call) or imported - set().union(*_ASKS.values()):
         return None
     asks = last.test
     if isinstance(asks.func, ast.Attribute) and isinstance(asks.func.value, ast.Call) and not asks.args:  # Path("x").exists()
         path_call = asks.func.value
-        known = asks.func.attr == "exists" and ast.unparse(path_call.func) in ("Path", "pathlib.Path")
+        name = ast.unparse(path_call.func) if asks.func.attr == "exists" else ""
+        known = name in ("Path", "pathlib.Path")
     else:
-        path_call, known = asks, ast.unparse(asks.func) == "os.path.exists"
-    if not known or asks.keywords or path_call.keywords or len(path_call.args) != 1 or not isinstance(path_call.args[0], ast.Constant):
+        path_call, name = asks, ast.unparse(asks.func)
+        known = name == "os.path.exists"
+    if not known or not imported & _ASKS[name] or asks.keywords or path_call.keywords or len(path_call.args) != 1 or not isinstance(path_call.args[0], ast.Constant):
         return None
     path = path_call.args[0].value
     path = path.removeprefix("/vault/") if isinstance(path, str) else ""  # the Vault's place in the sandbox
