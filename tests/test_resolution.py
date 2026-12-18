@@ -301,6 +301,23 @@ def test_agreement_the_planner_couldnt_give_is_asked_of_the_user_once(settings, 
     assert said == ["On it."]  # still no plan: the work goes on, with the user's answer in the conversation
 
 
+@pytest.mark.parametrize("answer", ["Open questions each have an owner", "Open points are listed first", "Show every decision with its date",
+                                    "Find each owner at a glance", "Write-ups are in both.md", "Check marks on all done items",
+                                    "Make sure every point has an owner", "Lists have no duplicates"])
+def test_agreement_answer_that_opens_like_a_request_still_reaches_the_planner(settings, monkeypatch, answer):
+    aura, _, asked = unplanned(settings, monkeypatch, AIMessage("On it."))
+    list(aura.stream(WORK))
+    list(aura.stream(answer))
+    assert asked == [WORK, f"{WORK}. What success means: {answer}"]
+
+
+@pytest.mark.parametrize("said", ["Open Safari", "Open the file that has the owners", "Show me every note that is open", "Check whether all notes are there",
+                                  "Please open questions.md", "Read my mail", "List all my files", "Run tests", "Send flowers to every owner",
+                                  "Delete all notes", "Find out who has the key", "Can you open all of them", "Make a list that has every owner"])
+def test_agreement_question_takes_no_new_request_for_its_answer(said):
+    assert path_triage.chosen_aim({"request": WORK, "aims": []}, said) is None
+
+
 def test_agreement_go_ahead_starts_the_work_without_a_plan(settings, monkeypatch):
     aura, _, asked = unplanned(settings, monkeypatch, AIMessage("On it."))
     chosen = []

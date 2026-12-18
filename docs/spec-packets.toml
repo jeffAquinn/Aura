@@ -1346,7 +1346,7 @@ about = "The agreement's checks, and a check of a file or folder."
 [[resolution-agreement.cite]]
 path = "src/aura/path_triage.py"
 start = "# A vague request (resolution-design.md, S4): nothing but a broad verb and a broad thing. Any detail, such as a"
-lines = 66
+lines = 72
 about = "The one question, and what counts as its answer."
 
 [[resolution-agreement.cite]]
@@ -1480,7 +1480,7 @@ note = "Each regression of the two review cycles is here."
 [[resolution-tests-1.cite]]
 path = "tests/test_resolution.py"
 start = "\"\"\"Agreed success, known limits and what worked (Aura/docs/specs/resolution-design.md, S2 to S6 and S8).\"\"\""
-lines = 347
+lines = 344
 about = "The tests as committed."
 
 [resolution-tests-2]
@@ -1490,6 +1490,6 @@ note = "Each regression of the two review cycles is here."
 
 [[resolution-tests-2.cite]]
 path = "tests/test_resolution.py"
-start = "def test_vague_plan_request_is_planned_with_the_aim_the_user_chose(settings, monkeypatch):"
-lines = 303
+start = "@pytest.mark.parametrize(\"request_\", VAGUE)"
+lines = 323
 about = "The tests as committed."

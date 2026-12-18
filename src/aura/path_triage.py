@@ -87,12 +87,18 @@ def aim_question(aims: list[str]) -> str:
 
 # Not an aim: a short refusal or greeting by itself, a change of mind, or a message that opens as a new request.
 # In doubt the turn runs as an ordinary one: the question is still in the conversation.
+_ASKS = r"(?:please|can you|could you|now)\s+"
+_ACTS = r"(?:tell|give|send|write|create|make(?! sure\b)|delete|move|remind|add|explain|what|what's|who|when|where|which|why|how|is|are|do|does|did|can|could|would|will|let's)"
+_MAY_ACT = r"(?:open|show|read|search|look|find|play|call|check|run|list)"  # "Open Safari", but "Open points have an owner"
 _NOT_AN_AIM = re.compile(
     r"(?:(?:no|nope|yes|yep|ok|okay|sure|stop|skip|cancel|nothing|later|hi|hello|hey|thanks|thank you)[ ,.!]*$"
     r"|(?:hi|hello|hey|thanks|thank you|never ?mind|forget (?:it|that)|not now|don't|do not|actually|instead|wait)\b"
-    r"|(?:please |can you |could you |now )*(?:read|show|tell|give|open|search|look|find|send|write|create|make|delete|move|play|call|"
-    r"remind|check|run|list|add|explain|what|what's|who|when|where|which|why|how|is|are|do|does|did|can|could|would|will|let's)\b)",
+    rf"|(?:{_ASKS})+(?:{_ACTS}|{_MAY_ACT})\b|{_ACTS}(?![\w-])|{_MAY_ACT}(?![\w-]))",
     re.IGNORECASE)
+# What follows such a word when it opens a statement about the result (Aura's review, 2026-12-18): it says how each
+# thing is, and neither points at a thing nor at the user.
+_STATES = re.compile(rf"(?i){_MAY_ACT}\s+(?!(?:the|a|an|this|that|these|those|it|them|out|up|for|at|if|whether)\b)(?!.*\b(?:me|my|mine|us|our)\b)"
+                     r".*\b(?:each|every|all|both|no|is|are|has|have|exists?)\b")
 
 
 def chosen_aim(asked: object, answer: str) -> str | None:
@@ -105,7 +111,7 @@ def chosen_aim(asked: object, answer: str) -> str | None:
         aims, n = asked.get("aims") or [], int(number[1])
         return f"{request}. What success means: {aims[n - 1]}" if 1 <= n <= len(aims) else None
     if (not needs_path_plan(request) or needs_path_plan(said) or not said or len(said) > 300 or said.endswith("?")
-            or _NOT_AN_AIM.match(said)):
+            or (_NOT_AN_AIM.match(said) and not _STATES.match(said))):
         return None
     return f"{request}. What success means: {said}"
 
