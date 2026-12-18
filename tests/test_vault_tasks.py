@@ -502,3 +502,56 @@ def test_neos_copy_and_its_comparison_leave_out_the_same_folders(settings, tmp_p
     copy = vt.Copy(".", {f.relative_to(vault.root).as_posix(): vt._sha(f) for f in files},
                    {f.relative_to(vault.root).as_posix() for f in folders}, 0, "hol")
     assert vt.collect(vault, copy, vault.root) == [] and vt.baseline_drift(vault, copy) == []
+
+
+def _gone_after_walk(monkeypatch, path, call=1):
+    """`path` is deleted right after the folder was listed for the `call`-th time."""
+    real, calls = vt._walk, []
+
+    def walk(*args, **kwargs):
+        found = real(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == call:
+            path.unlink()
+        return found
+    monkeypatch.setattr(vt, "_walk", walk)
+
+
+@pytest.mark.parametrize("call", [1, 2])  # while the folder is measured, and while it is copied
+def test_a_note_that_goes_while_a_tasks_copy_is_made_is_left_out(tmp_path, monkeypatch, call):
+    vault = Vault(tmp_path / "vault", AuditLog(tmp_path / "audit.jsonl"))
+    folder = vault.root / "Notes"
+    folder.mkdir(parents=True)
+    for name in ("a.md", "b.md", "c.md"):
+        (folder / name).write_text(name)
+    _gone_after_walk(monkeypatch, folder / "b.md", call)
+    copy = vt.prepare(vault, "Notes", tmp_path / "work")
+    assert sorted(copy.files) == ["a.md", "c.md"] and copy.bytes == 8
+    assert sorted(p.name for p in (tmp_path / "work").iterdir()) == ["a.md", "c.md"]
+
+
+def test_a_note_that_goes_while_the_vault_is_compared_is_a_missing_file(tmp_path, monkeypatch):
+    vault = Vault(tmp_path / "vault", AuditLog(tmp_path / "audit.jsonl"))
+    folder = vault.root / "Notes"
+    folder.mkdir(parents=True)
+    for name in ("a.md", "b.md"):
+        (folder / name).write_text(name)
+    copy = vt.prepare(vault, "Notes", tmp_path / "work")
+    _gone_after_walk(monkeypatch, folder / "b.md")
+    assert vt.baseline_drift(vault, copy) == ["missing file: b.md"]
+
+
+def test_a_copy_that_cant_be_written_still_fails(tmp_path, monkeypatch):
+    """Only a file that went is passed over: a full drive must never look like a smaller Vault."""
+    vault = Vault(tmp_path / "vault", AuditLog(tmp_path / "audit.jsonl"))
+    (vault.root / "Notes").mkdir(parents=True)
+    (vault.root / "Notes" / "a.md").write_text("a")
+    work = tmp_path / "work"
+    real = vt._walk
+
+    def walk(*args, **kwargs):
+        (work / "a.md").mkdir(parents=True, exist_ok=True) if work.exists() else None  # what can't be written over
+        return real(*args, **kwargs)
+    monkeypatch.setattr(vt, "_walk", walk)
+    with pytest.raises(OSError):
+        vt.prepare(vault, "Notes", work)

@@ -231,6 +231,31 @@ def test_neos_workspace_never_holds_a_personal_file(tmp_path):
     assert not (work / "Finance").exists() and not (work / "notes.md").exists()
 
 
+@pytest.mark.parametrize("change", ["deleted", "now a link"])
+def test_a_note_that_goes_while_neos_copy_is_made_is_left_out(tmp_path, monkeypatch, change):
+    """Tidying notes as a session started failed the whole copy. A link in its place was followed."""
+    from aura.hol_agent import HolAgent
+
+    source = tmp_path / "vault"
+    source.mkdir()
+    for name in ("a.md", "b.md", "c.md"):
+        (source / name).write_text(name)
+    (tmp_path / "outside.txt").write_text("outside the Vault")
+    real = HolAgent._snapshot
+
+    def then_gone(*args):
+        found = real(*args)
+        (source / "b.md").unlink()
+        if change == "now a link":
+            (source / "b.md").symlink_to(tmp_path / "outside.txt")
+        return found
+
+    monkeypatch.setattr(HolAgent, "_snapshot", staticmethod(then_gone))
+    work, copy = HolAgent._prepare(SimpleNamespace(), source, tmp_path / "work")
+    assert sorted(copy.files) == sorted(p.name for p in work.iterdir()) == ["a.md", "c.md"]
+    assert (work / "c.md").read_text() == "c.md" and copy.bytes == 8
+
+
 def test_neo_cant_read_a_personal_change_on_the_changes_page(settings):
     from conftest import make_aura
     from fastapi.testclient import TestClient

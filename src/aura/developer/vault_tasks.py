@@ -15,6 +15,7 @@ The vault is the only place a task can change: never Aura's own code (the Integr
 from __future__ import annotations
 
 import difflib
+import errno
 import hashlib
 import os
 import re
@@ -24,7 +25,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from aura.moral_code import with_code
-from aura.personal_data import read_plain
+from aura.personal_data import open_plain, read_plain
 from aura.tools.vault import (
     BUILD_OUTPUT,
     RESOLUTION,
@@ -42,6 +43,9 @@ MAX_CHANGES = 200  # changes one task may bring back for approval
 MAX_FILE_BYTES = 50 * 1024 * 1024  # a single file it may write
 DIFF_LINES = 60  # diff lines shown per change
 SKIP = {".DS_Store"}  # Finder's files: never copied, never compared
+# What opening a listed file says when it isn't that file any more: deleted or moved, or a link, a pipe or a
+# folder now. The user tidies notes while a copy is made, so that is no failure. Any other error still is one.
+GONE = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EINVAL}
 # Build output and caches (tools/vault.BUILD_OUTPUT) are never copied, compared or written back, so
 # they can't fill a task's limits or clutter the vault (a stale app/.build once made the Aura sandbox
 # 397 MB).
@@ -237,11 +241,41 @@ def measure(vault: Vault, folder: str) -> tuple[str, int, int]:
     """(folder, files, bytes) of what a task would copy, refused beyond the limits."""
     name, path = source_folder(vault, folder)
     files, _ = _walk(path, leave_out=_guarded(vault, name))
-    size = sum(f.stat().st_size for f in files)
+    size = total_size(files)
     if len(files) > MAX_FILES or size > MAX_BYTES:
         raise VaultTaskError(f"'{name}' is too large to hand over ({len(files)} files, {human_size(size)}; the limit is "
                              f"{MAX_FILES} files and {human_size(MAX_BYTES)}): choose a smaller folder")  # fmt: skip
     return name, len(files), size
+
+
+def total_size(files: list[Path]) -> int:
+    """The bytes of listed files, without any that went since."""
+    size = 0
+    for path in files:
+        try:
+            size += path.lstat().st_size
+        except OSError as error:
+            if error.errno not in GONE:
+                raise
+    return size
+
+
+def copy_listed(path: Path, target: Path) -> tuple[str, int] | None:
+    """Copy one listed file, opened once: the sha256 and size of what was written, or None when it went since it
+    was listed. A link in the file's own place isn't followed; a folder above it swapped for one is (accepted)."""
+    try:
+        source = open_plain(path)
+    except OSError as error:
+        if error.errno in GONE:
+            return None
+        raise
+    digest, size = hashlib.sha256(), 0
+    with source, open(target, "wb") as out:
+        while chunk := source.read(1 << 20):
+            out.write(chunk)
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
 
 
 def prepare(vault: Vault, folder: str, work: Path) -> Copy:
@@ -260,9 +294,9 @@ def prepare(vault: Vault, folder: str, work: Path) -> Copy:
     for f in files:
         rel = f.relative_to(path).as_posix()
         (work / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(f, work / rel)
-        copy.files[rel] = _sha(work / rel)
-        copy.bytes += f.stat().st_size
+        if copied := copy_listed(f, work / rel):
+            copy.files[rel] = copied[0]
+            copy.bytes += copied[1]
     return copy
 
 
@@ -308,7 +342,15 @@ def baseline_drift(vault: Vault, copy: Copy, walk=None) -> list[str]:
     files, folders = walk(origin) if walk else _walk(origin, copy.profile, _left_out(vault, copy))
     current = {path.relative_to(origin).as_posix(): path for path in files}
     current_folders = {path.relative_to(origin).as_posix() for path in folders}
-    changed = [rel for rel in sorted(set(copy.files) & set(current)) if _sha(current[rel]) != copy.files[rel]]
+    changed = []
+    for rel in sorted(set(copy.files) & set(current)):
+        try:
+            if _sha(current[rel]) != copy.files[rel]:
+                changed.append(rel)
+        except OSError as error:
+            if error.errno not in GONE:
+                raise
+            del current[rel]  # it went since the walk, so it is missing
     missing = sorted(set(copy.files) - set(current))
     added = sorted(set(current) - set(copy.files))
     missing_folders = sorted(copy.folders - current_folders)

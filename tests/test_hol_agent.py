@@ -2021,6 +2021,35 @@ def test_a_long_conversation_is_cut_between_messages_and_says_so():
 
 
 @pytest.mark.usefixtures("editing_turns")
+def test_an_allowed_change_is_reported_though_a_note_goes_while_neo_gets_his_new_copy(settings, monkeypatch):
+    """The files were in the Vault, and the user saw only an error."""
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    (project / "answer.txt").write_text("original")
+    (project / "zz.md").write_text("tidied away meanwhile")
+    audit = AuditLog(settings.audit_log)
+    agent = HolAgent(DeveloperStub(settings), Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
+    assert agent.send("terminal", "Change answer.txt.")["changes"]
+    refresh, snapshot = agent._refresh_workspace, HolAgent._snapshot
+
+    def then_gone(*args):
+        found = snapshot(*args)
+        (project / "zz.md").unlink(missing_ok=True)
+        return found
+
+    def refreshed(session):
+        monkeypatch.setattr(HolAgent, "_snapshot", staticmethod(then_gone))
+        refresh(session)
+    monkeypatch.setattr(agent, "_refresh_workspace", refreshed)
+    decided = agent.decide("terminal", [True], override="A trial without a ticket.")
+    assert decided["output"] and decided["changes"] == [] and (project / "answer.txt").read_text() != "original"
+    session = agent.sessions["terminal"]
+    assert not (session.work / "Aura" / "zz.md").exists() and "Aura/zz.md" not in session.copy.files
+    agent.stop("terminal")
+
+
+@pytest.mark.usefixtures("editing_turns")
 def test_a_personal_file_left_out_of_neos_copy_is_not_vault_drift(settings):
     """Live run, 2026-12-06: the copy leaves personal files out, and the drift check then called each
     one a new file, so every turn was refused. Only what the copy could hold counts as drift."""

@@ -3521,7 +3521,7 @@ class HolAgent:
     def _prepare(self, source: Path, work: Path) -> tuple[Path, vt.Copy]:
         left_out: dict[str, str] = {}
         files, folders = HolAgent._snapshot(source, left_out)  # by class: a test calls this unbound
-        size = sum(path.stat().st_size for path in files)
+        size = vt.total_size(files)
         if len(files) > MAX_FILES or size > MAX_BYTES:
             raise HolAgentError(f"Aura_Vault is too large for a bounded Neo session "
                                 f"({len(files)} files, {size // (1024 * 1024)} MB; limit {MAX_FILES} files, "
@@ -3536,9 +3536,9 @@ class HolAgent:
             rel = path.relative_to(source)
             target = work / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target)
-            copy.files[rel.as_posix()] = vt._sha(target)
-            copy.bytes += path.stat().st_size
+            if copied := vt.copy_listed(path, target):  # None: deleted or moved meanwhile, as when notes are tidied
+                copy.files[rel.as_posix()] = copied[0]
+                copy.bytes += copied[1]
         return work, copy
 
     @staticmethod
