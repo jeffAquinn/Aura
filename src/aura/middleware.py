@@ -8,16 +8,18 @@ import json
 import logging
 import math
 import threading
+from time import monotonic
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware, AgentState, ToolCallRequest, hook_config
-from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.runtime import Runtime
 
 from aura.events import emit
 from aura.masking import PATTERNS_ONLY, Masker
+from aura.model_replies import RETRY_WITHIN
 from aura.tools import status_line
 from aura.tools.web import FALLBACK_NOTICE
 
@@ -610,6 +612,71 @@ def reply_settings(model: Any, current: dict[str, Any], cap: int) -> dict[str, A
         merged["max_tokens"] = min(int(cap), int(merged.get("max_tokens") or cap))
         return {**current, "extra_body": merged}
     return {**current, "max_tokens": min(int(cap), int(current.get("max_tokens") or cap))}
+
+
+# gemma-4-12B-it-4bit on oMLX opened and closed empty thoughts until its reply cap in about 4 of 10 calls while a
+# plan ran (live, 2026-12-18). The server drops them, so Aura got line breaks only, after two minutes.
+EMPTY_THOUGHTS = "<think>\n</think>\n<think>\n</think>\n<think>"
+# Sent with a retry only, never kept. Alone, this line or the penalty left 5 of 10 and 6 of 12 replays empty at one
+# step or another; together, none of 32.
+EMPTY_LINE = "Your last reply was empty. Go on: call the tool for the next step, or answer."
+EMPTY_REPLY = ("The local model gave an empty answer (tries: {tries}), so I stopped here. Nothing that was done is "
+               "lost. Say “go on” to continue, or choose another model.")
+
+
+def _said_nothing(response: Any) -> bool:
+    """Whether a model call gave neither a word nor a tool call, not even one that couldn't be read."""
+    replies = [m for m in getattr(response, "result", None) or [response] if isinstance(m, AIMessage)]
+    return bool(replies) and not any(m.text.strip() or m.tool_calls or m.invalid_tool_calls for m in replies)
+
+
+class EmptyReplyRetry(AgentMiddleware):
+    """A local model's empty reply is asked for again instead of ending the turn without a word, with a plan left
+    open. `provider` and `model`: the ones answering now. Nothing is repeated but the model call: an empty reply
+    started no tool. Each retry is announced, and none starts after RETRY_WITHIN seconds or when `may_retry` says no
+    (Aura told the user it won't retry: oMLX is near its memory ceiling). On oMLX the loop behind it is cut short, and
+    a retry says the last reply was empty and discourages repetition; an ordinary call keeps the user's own sampling values."""
+
+    TRIES = 4
+
+    def __init__(self, provider: Callable[[], str], model: Callable[[], str], local: frozenset[str], audit: Any = None,
+                 may_retry: Callable[[], bool] = lambda: True) -> None:
+        super().__init__()
+        self._provider, self._model, self._local, self.audit = provider, model, local, audit
+        self._may_retry = may_retry
+
+    def _settings(self, request: Any, retry: bool) -> dict[str, Any]:
+        if self._provider() != "omlx":
+            return request.model_settings
+        given = request.model_settings.get("stop") or []
+        settings = {**request.model_settings, "stop": [*([given] if isinstance(given, str) else given), EMPTY_THOUGHTS]}
+        if retry:
+            body = {**(getattr(request.model, "extra_body", None) or {}), **(settings.get("extra_body") or {})}
+            settings["extra_body"] = {"repetition_penalty": 1.1, **body}  # the user's own value stays
+        return settings
+
+    def wrap_model_call(self, request: Any, handler: Callable) -> Any:
+        if self._provider() not in self._local:
+            return handler(request)
+        empty, answered, started = 0, False, monotonic()
+        while not answered and empty < self.TRIES:
+            if empty:
+                if not self._may_retry() or monotonic() - started > RETRY_WITHIN:
+                    break
+                emit({"status": f"The local model gave an empty answer; asking again ({empty + 1} of {self.TRIES})..."})
+            messages = [*request.messages, HumanMessage(EMPTY_LINE)] if empty else request.messages
+            response = handler(request.override(model_settings=self._settings(request, retry=empty > 0), messages=messages))
+            answered = not _said_nothing(response)
+            empty += not answered
+        if not answered:
+            response = AIMessage(EMPTY_REPLY.format(tries=empty))
+        if empty and self.audit is not None:
+            try:
+                self.audit.record("model_reply_empty", provider=self._provider(), model=self._model(), times=empty,
+                                  answered=answered)
+            except Exception:
+                log.warning("couldn't record an empty model reply", exc_info=True)
+        return response
 
 
 class RequestFit(AgentMiddleware):

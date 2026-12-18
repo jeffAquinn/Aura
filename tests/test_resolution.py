@@ -237,6 +237,35 @@ def test_planner_reads_the_checks_a_local_model_writes(vault):
     assert path.criteria == [FILE] and path.steps[1]["done_when"] == "drafted"
 
 
+@pytest.mark.parametrize("key, garbled", [("done_when", "done_ petitioned_when"), ("done_when", "done_wn"), ("done_when", "Done_When"),
+                                          ("does", "do_es")])  # the first two: gemma-4-12B-it-4bit, live, 2026-12-18
+def test_planner_reads_a_step_whose_key_the_model_garbled(key, garbled):
+    first = {k: v for k, v in REPLY["steps"][0].items() if k != key} | {garbled: "said here"}
+    path = path_planner.parse_path(json.dumps({**REPLY, "steps": [first]}), GOAL, TOOLS)
+    assert path.steps[0][key] == "said here"
+
+
+def test_planner_is_asked_for_a_key_a_small_model_can_spell():
+    assert "done_when" not in path_planner.planner_prompt(GOAL, dict.fromkeys(TOOLS, "a tool"), agree=True)
+    steps = [{("result" if k == "done_when" else k): v for k, v in REPLY["steps"][0].items()}]
+    assert path_planner.parse_path(json.dumps({**REPLY, "steps": steps}), GOAL, TOOLS).steps[0]["done_when"] == "read"
+
+
+@pytest.mark.parametrize("extra", [{}, {"done": "no"}, {"done_wn": 3}, {"done_wn": " "}, {"finished": "read"}, {"done_by": "Jeff"},
+                                   {"done_wn": "a", "done_4_when": "b"}])
+def test_planner_never_guesses_a_line_a_step_doesnt_give(extra):
+    first = {k: v for k, v in REPLY["steps"][0].items() if k != "done_when"} | extra
+    with pytest.raises(path_planner.ReplyError, match="needs 'result'"):  # the name the planner is asked for
+        path_planner.parse_path(json.dumps({**REPLY, "steps": [first]}), GOAL, TOOLS)
+
+
+@pytest.mark.parametrize("key", ["document", "domain", "doer"])
+def test_planner_takes_no_ordinary_word_for_what_a_step_does(key):
+    first = {k: v for k, v in REPLY["steps"][0].items() if k != "does"} | {key: "Notes/plan.md"}
+    with pytest.raises(path_planner.ReplyError, match="needs 'does'"):
+        path_planner.parse_path(json.dumps({**REPLY, "steps": [first]}), GOAL, TOOLS)
+
+
 @pytest.mark.parametrize("check", ["looks fine", '{"kind": "trust_me"}', "[1]", '"tool_ok"'])
 def test_planner_still_refuses_a_check_that_is_none(check):
     reply = {**REPLY, "steps": [{**REPLY["steps"][0], "check": check}]}

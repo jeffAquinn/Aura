@@ -8,6 +8,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 
+import pytest
 from conftest import call, make_aura, tool_turn
 from langchain_core.messages import AIMessage
 
@@ -378,14 +379,19 @@ def test_the_feed_says_answered_only_when_slack_answers_a_card(settings, tmp_pat
     assert [f["event"] for f in broadcast.wait(seen, 0)][:2] == ["turn", "answered"]
 
 
-def test_a_silent_continuation_tells_slack_it_is_done(settings):
+@pytest.mark.parametrize("provider, told", [("anthropic", "Done."), ("omlx", "The folder is there.")])
+def test_a_silent_continuation_tells_slack_it_is_done(settings, provider, told):
+    """A cloud model may end without a word. A local model's empty reply is asked for again (EmptyReplyRetry)."""
     from test_server import events, post
 
+    from aura.model_routing import ModelChoice
+
     aura, client, remote, posted, ask = mac_and_slack(settings, tool_turn(call("create_folder", path="Plans")),
-                                                      AIMessage(""))  # fmt: skip
+                                                      AIMessage(""), AIMessage("The folder is there."))  # fmt: skip
     remote.handle(ask("Make a Plans folder."))
-    events(post(client, "/v1/approvals", {"approvals": [True], "approval_id": aura.approval_id}))  # Aura says nothing more
-    assert posted[-1][1] == "(Answered on the Mac.)\n\nDone."
+    aura.select_model(ModelChoice(provider, "m"))  # after the message, which picks its own model
+    events(post(client, "/v1/approvals", {"approvals": [True], "approval_id": aura.approval_id}))
+    assert posted[-1][1] == f"(Answered on the Mac.)\n\n{told}"
 
 
 def test_the_rest_is_posted_to_slack_before_the_macs_turn_ends(settings):

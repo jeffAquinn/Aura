@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +52,8 @@ class Profile:
     # The reply cap goes in the request body as max_tokens: langchain-openai renames its own max_tokens to
     # max_completion_tokens, which Ollama ignores (a looping reply then never stops).
     cap_in_body: bool = False
+    # Body fields the server reads under another name than Aura's. oMLX drops a name it doesn't know without a word.
+    names: dict[str, str] = field(default_factory=dict)
 
 
 _COMMON = ("effort", "max_reply_tokens")
@@ -73,7 +75,7 @@ PROVIDERS: dict[str, Profile] = {
     # same sampling controls as its per-model settings file, so expose them instead of silently
     # leaving the server's global values in control.
     "omlx": Profile(sampling=("temperature", "top_p", "presence_penalty"),
-                    extra=("top_k", "min_p", "repeat_penalty"),
+                    extra=("top_k", "min_p", "repeat_penalty"), names={"repeat_penalty": "repetition_penalty"},
                     efforts=("none", "low", "medium", "high"), effort_as="reasoning_effort",
                     budget_from="omlx_context_tokens", reply_capped=True, window="server", cap_in_body=True),
     # Current Claude models reject temperature, top_p and top_k: effort and reply length only.
@@ -460,6 +462,6 @@ def request_options(settings: Settings, choice: ModelChoice, values: dict[str, A
     elif "effort" in values:
         options["output_config"] = {"effort": values["effort"]}
     options.update({name: values[name] for name in profile.sampling if name in values})
-    if extra := {name: values[name] for name in profile.extra if name in values}:
+    if extra := {profile.names.get(name, name): values[name] for name in profile.extra if name in values}:
         options["extra_body"] = {**options.get("extra_body", {}), **extra}
     return options

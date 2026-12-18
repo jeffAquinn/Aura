@@ -88,6 +88,7 @@ from aura.middleware import (
     REQUEST_CUT,
     CapabilitySelection,
     DenialMiddleware,
+    EmptyReplyRetry,
     FilesystemReviewBudget,
     FilesystemReviewLimitMiddleware,
     PlanStepMiddleware,
@@ -1110,6 +1111,10 @@ class Aura:
                     HumanInTheLoopMiddleware(interrupt_on=interrupt_on),
                     # Innermost of the model-call wrappers: it sizes the request as sent (C2).
                     *([self.request_fit] if self.settings.fit_requests else []),
+                    # Inside it: the same fitted request, asked again when a local model says nothing at all.
+                    EmptyReplyRetry(lambda: self.active_model.provider, lambda: self.active_model.model,
+                                    frozenset(LOCAL_PROVIDERS), self.toolbox.audit,
+                                    may_retry=lambda: self._omlx_reply_cap is None),
                     # Innermost: only calls that run. A private read taints the running plan (R2, T8).
                     PlanStepMiddleware(self._plan_steps.started, frozenset(PRIVATE_READS),
                                        self._private_read,

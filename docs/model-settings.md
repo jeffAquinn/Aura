@@ -42,7 +42,7 @@ The Anthropic column follows the `claude-api` reference. Fable 5.x, Opus 5.5, 5,
   - top_p and min_p 0 to 1
   - top_k 1 to 200
   - presence_penalty -2 to 2
-  - repeat_penalty 0.5 to 2
+  - repeat_penalty 0.5 to 2 (sent to oMLX as `repetition_penalty`, the name it reads; until 2026-12-18 it had no effect there)
   - context budget at least 4,096
   - reply length 1,024 to 32,768 tokens, and for a local model at most half its context budget (a longer value is capped at that, with the same warning as the context check)
 - **No setting means the defaults:** the model's recommended values if it has any (§5, §5a); otherwise the global `reasoning_effort=none`, an automatic context budget (§4a), an automatic reply length (§4b), and no sampling values sent.
@@ -77,6 +77,8 @@ Nothing about a local model's sizes is fixed, because models and runtimes differ
   - A window Aura only guessed (the fallback) never cuts or refuses anything. Aura asks the runtime again, and checks from the moment it answers.
 - Entries for the Observer (`context_request_cut`, `context_request_refused`) hold sizes only, never text.
 - `AURA_FIT_REQUESTS=off` turns the check off.
+
+**An empty reply (2026-12-18).** A local model sometimes answers with nothing: no words and no tool call. Gemma 4 12B on oMLX did so in about four of ten calls while a plan ran, writing empty thoughts until its reply cap. Aura asks again, up to four times in all, before any tool runs, and shows each retry in the status line. It doesn't start a retry once 60 seconds have passed, or when oMLX is near its memory ceiling. On oMLX the loop is cut off after two empty thoughts, and a retry adds a repetition penalty of 1.1 unless you set your own in Model settings. A retry also ends with one line from Aura saying the last reply was empty; that line isn't kept in the conversation. If every try is empty, Aura says so and the plan stays open. The Observer records `model_reply_empty` with the number of empty replies, never text.
 
 ## 4c. The transcript is not the model's context (2026-12-06)
 

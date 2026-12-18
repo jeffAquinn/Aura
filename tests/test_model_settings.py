@@ -171,6 +171,8 @@ def test_each_provider_is_sent_only_its_own_settings(settings):
     values = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.1, "effort": "low"}
     llama = request_options(settings, BONSAI, values, 32768)
     assert llama["extra_body"] == {"max_tokens": 8192, "top_k": 20, "min_p": 0.0, "repeat_penalty": 1.1}
+    omlx = request_options(settings, ModelChoice("omlx", "m"), values, 32_768)["extra_body"]
+    assert omlx["repetition_penalty"] == 1.1 and "repeat_penalty" not in omlx  # oMLX ignores Aura's own name for it
     assert (llama["temperature"], llama["reasoning_effort"]) == (0.7, "low") and "max_tokens" not in llama
     ollama = request_options(settings, QWEN, {"temperature": 0.6}, 16384)
     assert ollama["extra_body"] == {"max_tokens": 8192} and ollama["reasoning_effort"] == settings.reasoning_effort

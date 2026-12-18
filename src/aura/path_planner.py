@@ -15,9 +15,9 @@ raises, and proposing grants nothing: every step's tool keeps its own card.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from difflib import SequenceMatcher
 from typing import Any
 
 from aura import path_checks, reasoning
@@ -74,7 +74,7 @@ def planner_prompt(request: str, tools: Mapping[str, str], agree: bool = False) 
         'object and nothing else: {"state": one sentence on the current state, as the request describes it, '
         f'"criteria": 1 to {MAX_CRITERIA} checks that show the goal state is reached, '
         '"steps": the steps in order, each {"does": one line, "tool": one tool name from the list, or "think" '
-        '(your own drafting or deciding), or "review" (the user looks at the results), "done_when": one line, '
+        '(your own drafting or deciding), or "review" (the user looks at the results), "result": one line on what is true once the step is done, '
         '"after": the numbers of the earlier steps it needs, e.g. [1], "check": the object that proves the step, e.g. '
         '{"kind": "tool_ok"}; for a think or review step {"kind": "judged"}}, '
         '"gaps": [{"name": a short snake_case capability name, "why": one sentence}] for anything no listed '
@@ -91,7 +91,10 @@ def planner_prompt(request: str, tools: Mapping[str, str], agree: bool = False) 
     )
 
 
-_DONE_WHEN = re.compile(r"done\W?\w{0,8}\W?when", re.IGNORECASE)
+# The planner is asked for a step's done_when as "result", one plain word: a 4-bit model often broke off inside
+# "done_when", once into text that wasn't JSON (live, 2026-12-18: 4 of 15 first replies were lost there).
+ASKED = "result"
+_STEP_KEYS = {"id", "does", "tool", "done_when", ASKED, "after", "check", "covers"}
 
 
 def _as_check(raw: Any) -> Any:
@@ -121,9 +124,20 @@ def _goal_checks(raw: Any) -> list:
     return [c for c in found if not (isinstance(c, dict) and c.get("kind") == "tool_ok")] or found
 
 
-def _done_when(step: dict) -> Any:
-    """The step's done_when, also under a key the model misspelt ("done_4_when")."""
-    return step.get("done_when") or next((v for k, v in step.items() if _DONE_WHEN.fullmatch(str(k))), None)
+def _misspells(name: str, key: str) -> bool:
+    return (SequenceMatcher(None, name, key).ratio() >= 0.8
+            or (key == "done_when" and name.startswith("done") and name.endswith("when")))
+
+
+def _line(step: dict, key: str) -> Any:
+    """The step's `does` or `done_when`, also under a key the model misspelt. A small local model garbles one now
+    and then ("done_4_when", "done_wn", live 2026-12-18), and a good plan was lost for it. Only the one text under
+    an unknown key that is nearly the same word counts ("document" and "done_by" aren't): two, or none, is for the retry."""
+    if given := step.get(key) or (key == "done_when" and step.get(ASKED)):
+        return given
+    alike = [v for k, v in step.items() if k not in _STEP_KEYS and isinstance(v, str) and v.strip()
+             and _misspells(str(k).strip().lower(), key)]
+    return alike[0] if len(alike) == 1 else step.get(key)
 
 
 def _criteria(raw: Any) -> list[dict]:
@@ -184,7 +198,7 @@ def _steps(raw: Any, tools: set[str]) -> tuple[list[dict], list[dict]]:
     for orig, step in kept.items():
         after = [number[p] for p in waits[orig]] or ([number[orig] - 1] if number[orig] > 1 else [])
         steps.append({**({"covers": step["covers"]} if "covers" in step else {}),
-                      "does": step.get("does"), "tool": step["tool"], "done_when": _done_when(step),
+                      "does": _line(step, "does"), "tool": step["tool"], "done_when": _line(step, "done_when"),
                       "after": after, "check": _step_check(step.get("check"), step["tool"])})
     return steps, gaps
 
@@ -209,7 +223,7 @@ def parse_path(text: str, goal: str, tools: Iterable[str], agree: Agree | None =
             raise PlanError(["the path has no step an approved tool can do"])
         plan = make(goal, steps, available)  # the same checks as make_plan: tools, checks, cycles
     except PlanError as error:
-        raise ReplyError("; ".join(error.reasons)) from error
+        raise ReplyError("; ".join(error.reasons).replace("'done_when'", f"'{ASKED}'")) from error  # as it was asked for
     raw = _goal_checks(reply.get("criteria"))
     criteria, agreed = _criteria(raw), {}
     if agree is not None:
