@@ -34,9 +34,24 @@ from aura.agents import AgentError, AgentRegistry, without_finders_files
 from aura.agents import load_manifest as load_agent_manifest
 from aura.audit import AuditLog
 from aura.config import Settings
-from aura.governor import AuditReport, Finding, evidence, field_notes, quarantine
+from aura.governor import (
+    AuditReport,
+    Finding,
+    evidence,
+    field_notes,
+    module_audit,
+    modules,
+    quarantine,
+)
 from aura.governor.mechanics import compare as compare_mechanics
-from aura.governor.provenance import check_package, resolve
+from aura.governor.modules import (
+    Allowed,
+    ModuleList,
+    ModuleListError,
+    check_imports,
+    check_tree,
+)
+from aura.governor.provenance import check_package, normalize, resolve
 from aura.governor.scan import FileUse, scan_skill
 from aura.skills import (
     HOL_RUNNER,
@@ -116,6 +131,7 @@ SUITE_MAX_SECONDS = 120
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 
+PACKAGE, VERSION = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"), re.compile(r"[0-9][A-Za-z0-9.+!-]*")
 OPEN = frozenset({"staging", "auditing", "awaiting", "cleaning"})  # nothing else may start on that skill meanwhile
 ENDED = frozenset({"deployed", "rejected", "failed", "cancelled", "discarded"})  # a task's final stages
 # In Aura's data folder: one file per running Aura process (`<run>.json`), locked by it while it runs,
@@ -136,7 +152,7 @@ IMAGE_LOCK_WAIT = 2 * INSPECT_TIMEOUT + 2 * BUILD_TIMEOUT + 300.0
 class Task:
     id: str
     skill: str
-    kind: str = "skill"  # skill | skill_edit | agent | field_note; `skill` kept for older clients' labels
+    kind: str = "skill"  # skill | skill_edit | agent | field_note | module; `skill` kept for older clients' labels
     stage: str = "staging"  # staging -> auditing -> awaiting -> deployed | rejected | failed
     message: str = ""
     created: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
@@ -159,6 +175,7 @@ class Task:
     error: str = ""
     cancel_requested: threading.Event = field(default_factory=threading.Event, repr=False)
     note: field_notes.Change | None = None  # kind "field_note": the port's exact text before and after
+    module: module_audit.Result | None = None  # kind "module": what was read, and what approving puts on the list
     proposal: str = ""  # kind "field_note": its proposal file's name, on every record of what became of it
 
     def public(self) -> dict[str, Any]:
@@ -177,6 +194,7 @@ class Workshop:
         self.audit = audit
         self.agents = AgentRegistry(settings.agents_dir, settings.agents_inbox, audit, vault_dir=settings.vault_dir,
                                     approvals=settings.data_dir / "agents.json")
+        self.modules = ModuleList(settings.data_dir / modules.FILE)
         self.run_suite = run_suite
         self.on_deployed: Callable[[], None] = lambda: None
         self.tasks: dict[str, Task] = {}
@@ -360,6 +378,91 @@ class Workshop:
         else:
             threading.Thread(target=self._run, args=(task,), daemon=True).start()
         return task
+
+    # ── modules the user asks for (module-allowlist-design.md, M4; governor/module_audit.py) ──
+
+    _modules_lock = threading.Lock()  # one decision per card
+
+    def request_module(self, name: str, version: str = "", wait: bool = False) -> Task:
+        """Audit a module for the approved list. Only a person starts this, from the Workshop; no model has a
+        tool for it. Without a version it is one of Python's own, with one it is a package."""
+        name, version = name.strip(), version.strip()
+        if version:
+            name = normalize(name)
+            if not PACKAGE.fullmatch(name) or not VERSION.fullmatch(version) or name in sys.stdlib_module_names:
+                raise WorkshopError("that isn't a package with an exact version, such as pypdf 7.1.1")
+        elif name not in sys.stdlib_module_names or name.startswith("_"):
+            raise WorkshopError("Python has no module of that name. For a package, give its version too.")
+        try:
+            allowed = self.modules.allowed()
+        except ModuleListError as error:
+            raise WorkshopError(str(error)) from error
+        if allowed.package(name, version) if version else allowed.standard_module(name):
+            raise WorkshopError(f"{name} is already on the approved list")
+        label = f"{name} {version}".strip()
+        if any(t.kind == "module" and t.skill == label and t.stage in OPEN for t in self.tasks.values()):
+            raise WorkshopError(f"{label} is already being reviewed")
+        task = Task(id=self._new_id(), skill=label, kind="module", stage="auditing")
+        self.audit.record("module_requested", module=name, version=version, task=task.id)
+        self.tasks[task.id] = task
+        if wait:
+            self._run_module(task, name, version)
+        else:
+            threading.Thread(target=self._run_module, args=(task, name, version), daemon=True).start()
+        return task
+
+    def _run_module(self, task: Task, name: str, version: str) -> None:
+        try:
+            self._checkpoint(task, 20, "Checking where it comes from and reading its files…")
+            result = module_audit.audit_package(name, version) if version else module_audit.audit_standard(name)
+            self._checkpoint(task, 95, "Finalizing the audit report…")
+            report = AuditReport(skill=task.skill, purpose="A module for the approved list", findings=result.findings)
+            passed = report.risk != "red"
+            report.tests = [{"name": "module audit", "status": "passed" if passed else "failed"}]
+            self.audit.record("module_audited", module=name, version=version, task=task.id, risk=report.risk,
+                              blocked=report.blocked, sha256=result.sha256, licence=result.licence)
+            task.module, task.report = result, report
+            task.progress, task.phase = 100, "Audit complete"
+            task.message = "Blocked: see the findings." if report.blocked else "Ready for your review."
+            task.stage = "awaiting"
+        except AuditCancelled:
+            task.stage, task.phase, task.message = "cancelled", "Cancelled", "Cancelled. Nothing was added."
+        except Exception as error:  # noqa: BLE001 — any failure ends the request, and nothing is added
+            task.error = (str(error).strip() or type(error).__name__)[:1_200]
+            task.stage, task.phase, task.message = "failed", "Failed", f"The audit couldn't finish: {task.error}"
+
+    def _decide_module(self, task: Task, approve: bool) -> Task:
+        with self._modules_lock:
+            if task.stage != "awaiting":
+                raise WorkshopError(f"this task is {task.stage}, not awaiting a decision")
+            assert task.report is not None and task.module is not None
+            found = task.module
+            facts = {"module": found.name, "version": found.version, "task": task.id, "sha256": found.sha256}
+            if not approve:
+                task.stage, task.message = "rejected", "Rejected. Nothing was added."
+                try:
+                    self.audit.record("module_denied", **facts)
+                except OSError as error:
+                    raise _not_recorded(f"The rejection took effect: {task.skill} wasn't added.", error) from error
+                return task
+            if task.report.blocked:
+                raise WorkshopError("a blocked module can't be added to the list")
+            try:  # on record first: no module is ever on the list without its approval in the log
+                self.audit.record("module_approved", **facts, imports=found.imports, licence=found.licence)
+            except OSError as error:
+                raise WorkshopError("the approval couldn't be recorded. Nothing was added; decide again.") from error
+            try:
+                if found.version:
+                    self.modules.add_package(found.name, found.version, found.imports, found.licence, found.sha256)
+                else:
+                    self.modules.add_standard(found.name)
+            except (ModuleListError, OSError) as error:
+                task.stage, task.message = "failed", f"Approved, but it couldn't be added: {error}"
+                with suppress(OSError):
+                    self.audit.record("module_not_added", **facts, reason=str(error)[:200])
+                raise WorkshopError(task.message) from error
+            task.stage, task.message = "deployed", "Approved. It is on the list. Reject the skill's blocked card, then audit the skill again."
+            return task
 
     # ── field notes in the Claude Code skill ports (F7; governor/field_notes.py) ────────────
 
@@ -944,8 +1047,16 @@ class Workshop:
             marked, declared = compare_mechanics(str(task.origin.get("specification") or ""), manifest, scanned, uses)
             scanned = marked + declared
         report.findings += scanned
+        try:
+            allowed = self.modules.allowed()
+        except ModuleListError as e:
+            allowed = Allowed()
+            add(Finding("modules", "red", str(e)))
+        report.findings += check_imports(folder, allowed, manifest["dependencies"])
 
         if report.risk == "red":
+            # A package's own import is flagged by the name in the code, so the one to request is named here.
+            report.findings += check_tree([tuple(d.split("==")) for d in manifest["dependencies"]], allowed)
             return report  # flagged: nothing is looked up, built or run until it is clean (T7b)
 
         self._checkpoint(task, 52, "Resolving pinned dependencies…")
@@ -957,6 +1068,7 @@ class Workshop:
         task.pins = pins
         if not pins:
             add(Finding("provenance", "pass", "no third-party packages"))
+        report.findings += check_tree(pins, allowed)
         for i, (pkg, version) in enumerate(pins, start=1):
             self._checkpoint(task, 52 + int(18 * i / max(len(pins), 1)),
                              f"Checking dependency provenance: {pkg} {version}…")
@@ -973,7 +1085,7 @@ class Workshop:
             return report
         # The image contains the audited package set, not the skill's source.  Source mounts
         # read-only at runtime, so skills with an identical package resolution share one image.
-        image = dependency_image_for(pins)
+        image = dependency_image_for(pins, allowed.every_hash())
         try:
             self._checkpoint(task, 74, "Preparing the isolated test image…")
             with self._images:  # once recorded, no other path removes it while this audit is open
@@ -1001,7 +1113,7 @@ class Workshop:
                                     "that can't lock files (a network share), move it to a local drive. Then "
                                     "propose the skill again."))
                         return report
-                    self.sandbox.build_image(image, dockerfile(pins))
+                    self.sandbox.build_image(image, dockerfile(pins, allowed.every_hash()))
         except SandboxUnavailable as e:
             add(Finding("tests", "red", "the skill's sandbox image couldn't be built", str(e)[:300]))
             return report
@@ -1195,6 +1307,8 @@ class Workshop:
             raise WorkshopError(f"this task is {task.stage}, not awaiting a decision")
         if task.kind == "field_note":
             return self._decide_field_note(task, approve)
+        if task.kind == "module":
+            return self._decide_module(task, approve)
         if not approve:
             self._cleanup(task)
             task.stage, task.message = "rejected", "Rejected. Nothing was installed."
@@ -1218,7 +1332,7 @@ class Workshop:
         choice on the card). The copy waits in the inbox for a new audit, which the user starts: it is not
         approved by being clean. The flagged original goes to the Trash, out of the Vault and recoverable."""
         task = self.tasks.get(task_id)
-        if task is None or task.kind == "field_note":
+        if task is None or task.kind in ("field_note", "module"):
             raise WorkshopError("no such task")
         with self._cleaning:  # claimed before any work, so a second click finds nothing to do
             if task.stage != "awaiting" or task.report is None or not task.report.blocked or task.worktree is None:
@@ -1428,6 +1542,24 @@ class Workshop:
         task.message = "Cancellation requested. Aura will stop at the next safe checkpoint."
         self.audit.record("skill_audit_cancel_requested", skill=task.skill, task=task.id)
         return task
+
+    def keep_for_request(self, task: Task, source: Path) -> str | None:
+        """A Developer's round that only needs modules the user hasn't approved: no repair can help, so its card
+        stays open with the Request button. Returns what the build should say, or None when a repair can help."""
+        if task.stage != "awaiting" or task.report is None:
+            return None
+        red = [f for f in task.report.findings if f.severity in ("red", "reject")]
+        wanted = sorted({f.request.replace("==", " ") for f in red if f.request})
+        if not wanted or any(f.check != "modules" for f in red):
+            return None
+        said = f"It needs {', '.join(wanted)}, which isn't on the approved list. Its card in the Workshop has a Request button."
+        place = self.settings.skills_inbox / task.skill
+        if place.exists():
+            return said if (task.origin or {}).get("improve") else (
+                f"{said} The Skills Inbox already holds another {task.skill}, so this one wasn't put there.")
+        place.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source, place, symlinks=True)
+        return f"{said} The skill waits in the Skills Inbox for a new audit."
 
     def discard(self, task_id: str, message: str) -> None:
         """A Developer round that didn't pass: wipe its Shadow Project; it is never offered."""

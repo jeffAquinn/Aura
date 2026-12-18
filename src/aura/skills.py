@@ -363,29 +363,34 @@ def image_for(name: str, digest: str) -> str:
     return f"aura-skill-{name.replace('_', '-')}:{digest[:12]}"
 
 
-def dependency_image_for(pins: list[tuple[str, str]]) -> str:
+def dependency_image_for(pins: list[tuple[str, str]], hashes: dict[tuple[str, str], str]) -> str:
     """The reusable image for one exact, resolved dependency set.
 
     Skills are mounted read-only at run time, so their code does not belong in an image.  This tag
     is based solely on the resolved packages, allowing two approved skills with the same library
     set to share one image.  It is deliberately separate from the skill content hash: editing a
-    skill without changing its dependencies does not create another package copy.
+    skill without changing its dependencies does not create another package copy.  The files' hashes
+    are part of it, so an image built from another file of the same version is never taken for this one.
     """
-    normalized = "\n".join(f"{name}=={version}" for name, version in sorted(set(pins)))
+    normalized = "\n".join(f"{name}=={version} {hashes.get((name, version), '')}".rstrip() for name, version in sorted(set(pins)))
     digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
     return f"aura-deps:{digest}"
 
 
-def dockerfile(pins: list[tuple[str, str]]) -> str:
-    """An offline runtime image with exact, ready-built packages.
+def dockerfile(pins: list[tuple[str, str]], hashes: dict[tuple[str, str], str]) -> str:
+    """A runtime image with exactly the files that were read: each package by its hash.
 
-    One deterministically ordered install layer per package lets Docker share the package layer
-    between dependency bundles.  ``--no-deps`` is safe because ``pins`` contains the complete
-    transitive resolution from the Governor, and keeps pip from changing that reviewed set.
+    Fetching and installing are two steps, because an installed package can place a command or replace a
+    part of Python. Nothing is installed while the network is on, and nothing runs after the one install.
+    ``--no-deps`` is safe because ``pins`` holds the complete transitive resolution from the Governor.
     """
     lines = [f"FROM {BASE_IMAGE}"]
-    for name, version in sorted(set(pins)):
-        lines.append(f"RUN pip install --no-cache-dir --only-binary=:all: --no-deps {name}=={version}")
+    if pins:
+        exact = " ".join(f"'{name}=={version} --hash=sha256:{hashes[name, version]}'" for name, version in sorted(set(pins)))
+        lines += [(f"RUN printf '%s\\n' {exact} > /tmp/pins.txt && pip download --no-cache-dir --only-binary=:all: --no-deps "
+                  "--require-hashes -d /tmp/wheels -r /tmp/pins.txt"),
+                  ("RUN --network=none pip install --no-cache-dir --no-index --no-deps --require-hashes "
+                  "--find-links /tmp/wheels -r /tmp/pins.txt")]
     return "\n".join(lines) + "\n"
 
 

@@ -618,7 +618,7 @@ class Developer:
 
             findings = self._audit(build, engine, work)
             if not findings:
-                return  # ready: the passing task awaits the user's decision
+                return  # ready, or it needs a module: its card awaits the user
             if build.round >= build.max_rounds:
                 self._stage(build, "failed", f"{engine.label} couldn't produce a skill that passes every check in "
                                              f"{build.max_rounds} rounds. Nothing was installed.")  # fmt: skip
@@ -638,6 +638,10 @@ class Developer:
         findings = self._findings(task)
         build.history.append({"round": build.round, "task": task.id, "passed": not findings, "findings": findings,
                               "risk": task.report.risk if task.report else None})  # fmt: skip
+        if findings and (wanted := self.workshop.keep_for_request(task, ws.collected(work))):
+            build.task_id = task.id
+            self._stage(build, "failed", wanted, say=True)
+            return []
         if findings:
             self.workshop.discard(task.id, f"Round {build.round} didn't pass; sent back to {engine.label}.")
             return findings

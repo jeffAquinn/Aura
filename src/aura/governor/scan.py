@@ -187,10 +187,19 @@ def scan_file(path: Path, rel: str, uses: list[FileUse] | None = None) -> list[F
     """The file's findings. `uses`, when given, also collects its file uses (for Mechanics)."""
     try:
         with open_plain(path) as handle:  # never waits on a pipe, and follows no link
-            tree = ast.parse(handle.read(), filename=rel)  # bytes: decoded as Python will when it runs it
+            source = handle.read()
+    except OSError as e:
+        return [Finding("static-scan", "red", "is not valid Python", f"{rel}: it can't be read: {type(e).__name__}")]
+    return scan_source(source, rel, uses)
+
+
+def scan_source(source: bytes, rel: str, uses: list[FileUse] | None = None) -> list[Finding]:
+    """The same for a file's bytes, for one that is in no folder (a package's, module_audit.py)."""
+    try:
+        tree = ast.parse(source, filename=rel)  # bytes: decoded as Python will when it runs it
     except SyntaxError as e:
         return [Finding("static-scan", "red", "is not valid Python", f"{rel}:{e.lineno}: {e.msg}")]
-    except (ValueError, OSError, RecursionError) as e:  # not UTF-8, a NUL byte, unreadable
+    except (ValueError, RecursionError) as e:  # not UTF-8, a NUL byte, unreadable
         return [Finding("static-scan", "red", "is not valid Python", f"{rel}: it can't be read: {type(e).__name__}")]
     findings: list[Finding] = []
 

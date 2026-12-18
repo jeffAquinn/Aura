@@ -175,14 +175,25 @@ public struct Finding: Codable, Sendable, Equatable, Hashable {
     /// Why it can't be used, and what would make it usable (T7c). Nil from an older server; empty on a pass.
     public let why: String?
     public let fix: String?
+    /// A module the user can ask to have audited for this flag: "sqlite3" or "pyyaml==6.0.2".
+    public let request: String?
 
-    public init(check: String, severity: String, message: String, detail: String = "", why: String? = nil, fix: String? = nil) {
+    public init(check: String, severity: String, message: String, detail: String = "", why: String? = nil, fix: String? = nil,
+                request: String? = nil) {
         self.check = check
         self.severity = severity
         self.message = message
         self.detail = detail
         self.why = why
         self.fix = fix
+        self.request = request
+    }
+
+    /// The module to ask for, as the server takes it: a name, and a version when it is a package.
+    public var requested: (name: String, version: String)? {
+        guard let request, !request.isEmpty else { return nil }
+        let parts = request.components(separatedBy: "==")
+        return (parts[0], parts.count > 1 ? parts[1] : "")
     }
 
     /// Something the user has to look at: shown first, with its reason and its solution.
@@ -592,6 +603,18 @@ public final class WorkshopStore {
     }
 
     /// An agent import follows the same shadow-audit and explicit deployment path as a skill.
+    /// Ask for a module to join the approved list. Its audit opens as a card of its own, for the user's decision.
+    public func requestModule(_ finding: Finding) async {
+        guard let t = transport(), let wanted = finding.requested else { return }
+        do {
+            let task = try await t.requestModule(wanted.name, version: wanted.version)
+            await refresh()
+            selectedTaskID = task.id
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+        }
+    }
+
     public func proposeAgent(_ name: String) async {
         guard let t = transport() else { return }
         do {
@@ -793,19 +816,35 @@ public final class WorkshopStore {
 /// Aura's server writes nothing in the repository, and the card must not suggest it does.
 public enum WorkshopWording {
     public static func approve(kind: String?) -> String {
-        kind == "field_note" ? "Approve Note" : "Approve & Deploy"
+        switch kind {
+        case "field_note": "Approve Note"
+        case "module": "Add to the List"
+        default: "Approve & Deploy"
+        }
     }
 
     public static func waiting(kind: String?) -> String {
-        kind == "field_note"
-            ? "Approving records your decision only. Aura writes nothing in the repository; scripts/field-notes.py apply does."
-            : "Nothing is installed until you approve."
+        switch kind {
+        case "field_note": "Approving records your decision only. Aura writes nothing in the repository; scripts/field-notes.py apply does."
+        case "module": "Every skill may then use it. Afterwards, reject the skill's blocked card and audit the skill again."
+        default: "Nothing is installed until you approve."
+        }
+    }
+
+    public static func title(_ task: TaskInfo) -> String {
+        switch task.kind {
+        case "skill_edit": "Edited: \(task.skill)"
+        case "field_note": "Field note: \(task.skill)"
+        case "module": "Module: \(task.skill)"
+        default: task.skill
+        }
     }
 
     public static func blocked(kind: String?) -> String {
         switch kind {
         case "agent": "This agent candidate is blocked and can't be recognized."
         case "field_note": "This field note is blocked and can't be approved."
+        case "module": "This module is blocked and can't be added to the list."
         default: "This skill is blocked and can't be deployed."
         }
     }

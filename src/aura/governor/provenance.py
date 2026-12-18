@@ -45,6 +45,7 @@ class PackageReport:
     releases: int | None = None
     has_wheel: bool | None = None
     vulns: list[str] = field(default_factory=list)
+    licence: str = ""  # as the index states it for this version
     docs_url: str = ""  # the project's documentation (PyPI metadata), for read_page; not a check
 
     def summary(self) -> str:
@@ -55,6 +56,8 @@ class PackageReport:
             facts.append(f"{self.releases} releases")
         if self.has_wheel is not None:
             facts.append("ready-built package" if self.has_wheel else "no ready-built package")
+        if self.licence:
+            facts.append(f"licence {self.licence}")
         problems = [f.message for f in self.findings if f.severity in ("yellow", "red")]
         return f"{self.name}=={self.version}: " + ", ".join(facts) + (" | " + "; ".join(problems) if problems else "")
 
@@ -75,6 +78,61 @@ def docs_url(info: dict) -> str:
         if isinstance(url, str) and url.startswith("https://"):
             return url
     return ""
+
+
+# The licences the user allows (2026-12-17): MIT, BSD, Apache 2.0, ISC and Python's own, by each way PyPI names one.
+PERMISSIVE = {"mit", "bsd-2-clause", "bsd-3-clause", "0bsd", "apache-2.0", "isc", "psf-2.0", "python-2.0"}
+PERMISSIVE_CLASSES = {"MIT License", "BSD License", "Apache Software License", "ISC License (ISCL)", "Python Software Foundation License"}
+PERMISSIVE_NAMES = PERMISSIVE | {"mit license", "the mit license", "bsd", "bsd license", "new bsd license", "apache 2.0", "apache license 2.0",
+                                 "apache license, version 2.0", "isc license", "psf", "python software foundation license"}
+
+
+def licence_of(info: dict) -> tuple[str, bool]:
+    """The licence a package states, and whether it is a permissive one. PyPI has three places for it, and the
+    most exact one that is filled in counts: the expression, the classifiers, the free text."""
+    expression = str(info.get("license_expression") or "").strip()
+    if expression:
+        return expression[:200], _permits(re.findall(r"[()]|[^\s()]+", expression))
+    marks = [str(c).split(" :: ") for c in info.get("classifiers") or [] if str(c).startswith("License ::")]
+    classes = [parts[-1] for parts in marks if parts[-1] not in ("License", "OSI Approved")]
+    if classes:
+        return ", ".join(classes)[:200], set(classes) <= PERMISSIVE_CLASSES
+    text = " ".join(str(info.get("license") or "").split())
+    return text[:200], text.lower() in PERMISSIVE_NAMES
+
+
+def _permits(words: list[str]) -> bool:
+    """An SPDX expression: of `A OR B` one permissive licence is enough, of `A AND B` each must be. Whatever
+    isn't understood permits nothing."""
+    def either() -> bool:
+        ok = both()
+        while words and words[0].upper() == "OR":
+            words.pop(0)
+            ok = both() or ok
+        return ok
+
+    def both() -> bool:
+        ok = one()
+        while words and words[0].upper() == "AND":
+            words.pop(0)
+            ok = one() and ok
+        return ok
+
+    def one() -> bool:
+        word = words.pop(0)
+        if word != "(":
+            if word == ")" or word.upper() in ("AND", "OR", "WITH"):
+                raise ValueError(word)
+            return word.lower() in PERMISSIVE
+        ok = either()
+        if words.pop(0) != ")":
+            raise ValueError("unclosed")
+        return ok
+
+    try:
+        return either() and not words
+    except (IndexError, ValueError, RecursionError):
+        return False
 
 
 def check_package(name: str, version: str | None = None, client: httpx.Client | None = None) -> PackageReport:
@@ -109,6 +167,16 @@ def check_package(name: str, version: str | None = None, client: httpx.Client | 
         add(Finding("provenance", "yellow", f"young project: first release {report.age_days} days ago, {report.releases} releases"))
     if any(f.get("yanked") for f in releases[version]):
         add(Finding("provenance", "red", f"{name} {version} was withdrawn (yanked) by its maintainers"))
+
+    info = data.get("info") or {}
+    if info.get("version") != version:  # the index's main page describes the newest version, and a licence can change
+        r = http.get(f"https://pypi.org/pypi/{normalize(name)}/{version}/json")
+        r.raise_for_status()
+        info = r.json().get("info") or {}
+    report.licence, permissive = licence_of(info)
+    if not permissive:
+        add(Finding("provenance", "red", f"{name} {version} has a licence that isn't allowed" if report.licence
+                    else f"{name} {version} states no licence that can be read", report.licence))
 
     osv = http.post("https://api.osv.dev/v1/query",
                     json={"package": {"name": normalize(name), "ecosystem": "PyPI"}, "version": version})  # fmt: skip

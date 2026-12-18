@@ -1139,6 +1139,11 @@ class AgentLifecycleIn(BaseModel):
     reason: Literal["audit_failure", "suspected_breach", "expiry", "user_retirement", "superseded"]
 
 
+class ModuleIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    version: str = Field(default="", max_length=40)
+
+
 class DecisionIn(BaseModel):
     approve: bool
 
@@ -3583,6 +3588,15 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     def propose(body: ProposeIn) -> Response:
         try:
             task = workshop.start_audit(body.skill)
+        except WorkshopError as e:
+            return _error(409, str(e))
+        return JSONResponse(task.public(), status_code=202)
+
+    @app.post("/v1/modules", status_code=202)
+    def request_module(body: ModuleIn) -> Response:
+        """The user asks for a module to join the approved list. No model's tool reaches this."""
+        try:
+            task = workshop.request_module(body.name, body.version)
         except WorkshopError as e:
             return _error(409, str(e))
         return JSONResponse(task.public(), status_code=202)

@@ -11,6 +11,7 @@ import re
 import shutil
 from pathlib import Path
 
+from aura.governor import modules
 from aura.moral_code import with_code
 from aura.skills import MAX_BYTES, TESTS
 
@@ -67,11 +68,12 @@ the vault. Cover the acceptance tests in SPEC.md, plus bad input.
 - Dynamic code: eval, exec, compile, __import__
 - Absolute paths outside /vault (read-only), /tmp and /skill
 - Dependencies that aren't pinned with ==, have no ready-built wheel, have known vulnerabilities, are
-  under 90 days old, or look like a misspelling of a popular package. Prefer the standard library.
+  under 90 days old, have a licence other than MIT, BSD, Apache 2.0, ISC or Python's own, or look like a
+  misspelling of a popular package.
+- Any module that isn't on the approved list. {modules.brief()}
 
 ## Where it runs
-Each run: a fresh container with Python 3.12, numpy and pandas preinstalled, your pinned
-dependencies, no network, the skill folder read-only at /skill and the vault read-only at /vault.
+Each run: a fresh container with Python 3.12, your pinned dependencies, no network, the skill folder read-only at /skill and the vault read-only at /vault.
 Here, in the build workspace, third-party packages are NOT installed and there is no network: you
 can't pip install. `python3 run_tests.py` runs your tests the same way the Governor does (tests that
 need a third-party package will fail here; that's expected, the Governor installs them).

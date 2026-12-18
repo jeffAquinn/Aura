@@ -17,13 +17,15 @@ class Finding:
     severity: str  # one of SEVERITY
     message: str
     detail: str = ""
+    request: str = ""  # a module the user can ask to have audited for this: "sqlite3" or "pyyaml==6.0.2"
 
     def public(self) -> dict[str, str]:
         """As the user is shown it: with why it can't be used and what would make it usable (T7c)."""
         from aura.governor.reasons import explain
 
         why, fix = explain(self.check, self.message) if self.severity in ("yellow", "red", "reject") else ("", "")
-        return {**asdict(self), "why": why, "fix": fix}
+        said = {key: value for key, value in asdict(self).items() if key != "request" or value}
+        return {**said, "why": why, "fix": fix}
 
 
 @dataclass

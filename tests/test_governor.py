@@ -141,7 +141,7 @@ def pypi(releases: dict, latest="1.0.0", status=200, vulns=()):
             return httpx.Response(200, json={"vulns": [{"id": v} for v in vulns]})
         if status == 404:
             return httpx.Response(404)
-        return httpx.Response(200, json={"info": {"version": latest}, "releases": releases})
+        return httpx.Response(200, json={"info": {"version": latest, "license_expression": "MIT"}, "releases": releases})
 
     return httpx.Client(transport=httpx.MockTransport(handler))
 
@@ -356,16 +356,18 @@ def test_live_registry_and_audit_staging_are_vault_local(env):
     assert not settings.staging_dir.is_relative_to(settings.project_dir)
 
 
-def test_dependency_bundle_is_stable_and_reuses_package_layers():
+def test_dependency_bundle_is_stable_and_installs_without_a_network():
     first = [("pypdf", "7.1.1"), ("typing-extensions", "4.15.0")]
     second = list(reversed(first))
-    assert dependency_image_for(first) == dependency_image_for(second)
-    assert dependency_image_for(first) != dependency_image_for([("pypdf", "7.1.1")])
-    image = dockerfile(second)
+    hashes = {first[0]: "a" * 64, first[1]: "b" * 64}
+    assert dependency_image_for(first, hashes) == dependency_image_for(second, hashes)
+    assert dependency_image_for(first, hashes) != dependency_image_for(first[:1], hashes)
+    image = dockerfile(second, hashes)
     assert image.splitlines() == [
         "FROM aura-sandbox:1",
-        "RUN pip install --no-cache-dir --only-binary=:all: --no-deps pypdf==7.1.1",
-        "RUN pip install --no-cache-dir --only-binary=:all: --no-deps typing-extensions==4.15.0",
+        (f"RUN printf '%s\\n' 'pypdf==7.1.1 --hash=sha256:{'a' * 64}' 'typing-extensions==4.15.0 --hash=sha256:{'b' * 64}' > /tmp/pins.txt"
+        " && pip download --no-cache-dir --only-binary=:all: --no-deps --require-hashes -d /tmp/wheels -r /tmp/pins.txt"),
+        "RUN --network=none pip install --no-cache-dir --no-index --no-deps --require-hashes --find-links /tmp/wheels -r /tmp/pins.txt",
     ]
 
 

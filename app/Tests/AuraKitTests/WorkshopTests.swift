@@ -44,6 +44,12 @@ final class FakeWorkshop: AuraTransport, @unchecked Sendable {
         return task
     }
 
+    func requestModule(_ name: String, version: String) async throws -> TaskInfo {
+        actions.append("module \(name) \(version)")
+        taskList = [TaskInfo(id: "m1", skill: "\(name) \(version)", kind: "module", stage: "auditing", message: "")]
+        return taskList[0]
+    }
+
     func tasks() async throws -> [TaskInfo] { taskList }
     func task(_ id: String) async throws -> TaskInfo { taskList.first { $0.id == id }! }
 
@@ -83,6 +89,22 @@ struct WorkshopStoreTests {
         #expect(WorkshopWording.waiting(kind: "agent") == "Nothing is installed until you approve.")
         #expect(WorkshopWording.blocked(kind: "field_note").contains("can't be approved"))
         #expect(WorkshopWording.blocked(kind: "agent").contains("agent candidate") && WorkshopWording.blocked(kind: nil).contains("skill"))
+    }
+
+    /// The module allowlist (M5): a flag offers the request, and the module's card never speaks of a deploy.
+    @Test func aFlagOnAnUnlistedModuleStartsItsRequest() async throws {
+        let json = #"{"check":"modules","severity":"red","message":"m","detail":"","why":"w","fix":"f","request":"pyyaml==6.0.2"}"#
+        let flag = try JSONDecoder().decode(Finding.self, from: Data(json.utf8))
+        #expect(flag.requested?.name == "pyyaml" && flag.requested?.version == "6.0.2")
+        #expect(Finding(check: "a", severity: "red", message: "m", request: "sqlite3").requested?.version == "")
+        #expect(Finding(check: "a", severity: "red", message: "m").requested == nil)
+        let fake = FakeWorkshop()
+        let store = WorkshopStore { fake }
+        await store.requestModule(flag)
+        #expect(await fake.actions == ["module pyyaml 6.0.2"] && store.selectedTaskID == "m1")
+        #expect(WorkshopWording.approve(kind: "module") == "Add to the List")
+        #expect(WorkshopWording.blocked(kind: "module").contains("can't be added"))
+        #expect(WorkshopWording.title(TaskInfo(id: "m", skill: "sqlite3", kind: "module", stage: "awaiting", message: "")) == "Module: sqlite3")
     }
 
     @Test func creatingAnImportUsesTheQuarantineEndpointShape() async {

@@ -1269,3 +1269,16 @@ def test_a_path_with_any_separator_python_splits_lines_on_still_reads_as_one_con
     found = read_attached(line)
     assert found is not None and found.mounts == (("/Users/me/a|b c", "/work", "true"),)
     assert len(line.splitlines()) > 1  # which is why the reader never uses splitlines
+
+
+def test_a_build_that_only_needs_a_module_stops_and_leaves_its_card(env):  # noqa: F811
+    """Code review, 2026-12-17: each round was sent back for a module only the user can allow, and no card was left to request it on."""
+    def writer(skill):
+        good(skill)
+        code = skill / "skill.py"
+        code.write_text("import sqlite3\n" + code.read_text())
+    shutil.rmtree(env[0].skills_inbox / "pdf_text")  # the fixture's own candidate
+    build = developer(env, FakeContainer(writer)).start("pdf_text", SPEC, "claude", wait=True)
+    task = env[1].tasks[build.task_id]
+    assert build.round == 1 and build.stage == "failed" and "sqlite3" in build.message and "Request" in build.message
+    assert task.stage == "awaiting" and task.report.blocked and (env[0].skills_inbox / build.skill / "skill.py").is_file()

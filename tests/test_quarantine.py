@@ -176,6 +176,8 @@ def test_every_flag_the_governor_can_raise_has_a_reason_and_a_solution():
                     continue
                 text = "".join(v.value if isinstance(v, ast.Constant) else "x" for v in message.values) \
                     if isinstance(message, ast.JoinedStr) else getattr(message, "value", "x")
+                if path.stem == "module_audit" and not isinstance(message, (ast.Constant, ast.JoinedStr)):
+                    continue  # put together from a place's kind: tests/test_modules.py asks for each one's reason
                 name = check.value if isinstance(check, ast.Constant) else getattr(
                     importlib.import_module(f"aura.governor.{path.stem}"), check.id)
                 why, fix = reasons.explain(name, str(text))

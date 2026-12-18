@@ -34,7 +34,8 @@ public struct WorkshopView: View {
                     AuditCardView(task: task,
                                   onDecide: { approve in Task { await store.decide(approve: approve) } },
                                   onCancel: { Task { await store.cancelAudit(task.id) } },
-                                  onClean: { Task { await store.cleanCopy(task.id) } }, isCleaning: store.isCleaning)
+                                  onClean: { Task { await store.cleanCopy(task.id) } }, isCleaning: store.isCleaning,
+                                  onRequest: { finding in Task { await store.requestModule(finding) } })
                 } else if let cleaned = store.cleaned {
                     CleanCopyCard(cleaned: cleaned, onClose: { store.closeCleaned() })
                 } else {
@@ -125,8 +126,7 @@ struct WorkshopSidebar: View {
                 ForEach(store.visibleTasks) { task in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(task.kind == "skill_edit" ? "Edited: \(task.skill)"
-                                 : task.kind == "field_note" ? "Field note: \(task.skill)" : task.skill)
+                            Text(WorkshopWording.title(task))
                                 .font(.body.weight(.medium))
                             Text(task.isRunning ? (task.phase ?? task.message) : stageLabel(task))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -400,10 +400,12 @@ struct AuditCardView: View {
     let onCancel: () -> Void
     let onClean: () -> Void
     let isCleaning: Bool
+    let onRequest: ((Finding) -> Void)?
     @State private var file = 0
 
     init(task: TaskInfo, onDecide: @escaping (Bool) -> Void, onCancel: @escaping () -> Void = {},
-         onClean: @escaping () -> Void = {}, isCleaning: Bool = false) {
+         onClean: @escaping () -> Void = {}, isCleaning: Bool = false, onRequest: ((Finding) -> Void)? = nil) {
+        self.onRequest = onRequest
         self.onClean = onClean
         self.isCleaning = isCleaning
         self.task = task
@@ -419,7 +421,7 @@ struct AuditCardView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     if let origin = task.origin { BuiltByCard(origin: origin) }
                     if let report = task.report {
-                        AuditFindings(report: report)
+                        AuditFindings(report: report, onRequest: onRequest)
                         if let diff = task.diff, !diff.isEmpty {
                             ChangesView(diff: diff, file: $file)
                         }
@@ -436,7 +438,8 @@ struct AuditCardView: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: task.kind == "agent" ? "person.crop.circle.badge.checkmark"
-                  : task.kind == "field_note" ? "note.text.badge.plus" : "puzzlepiece.extension.fill")
+                  : task.kind == "field_note" ? "note.text.badge.plus"
+                  : task.kind == "module" ? "shippingbox.fill" : "puzzlepiece.extension.fill")
                 .font(.title2).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(task.skill) \(task.report?.version ?? "")").font(.title3.weight(.semibold))
@@ -483,7 +486,7 @@ struct AuditCardView: View {
                 Text(WorkshopWording.waiting(kind: task.kind)).font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
-            if task.report?.blocked == true, task.kind != "field_note" {
+            if task.report?.blocked == true, task.kind != "field_note", task.kind != "module" {
                 Button(isCleaning ? "Cleaning…" : "Make a Clean Copy", action: onClean)
                     .disabled(isCleaning)
                     .help("Remove what can be removed safely, put the copy in the inbox for a new audit, and move the flagged one to the Trash.")
@@ -499,13 +502,14 @@ struct AuditCardView: View {
 
 struct AuditFindings: View {
     let report: AuditReportInfo
+    var onRequest: ((Finding) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if report.findings.contains(where: \.isFlag) {
                 Card {
                     VStack(alignment: .leading, spacing: 14) {
-                        ForEach(report.findings.filter(\.isFlag), id: \.self) { FlagRow(finding: $0) }
+                        ForEach(report.findings.filter(\.isFlag), id: \.self) { FlagRow(finding: $0, onRequest: onRequest) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } title: {
@@ -577,6 +581,7 @@ struct AuditFindings: View {
 /// One flag: what was found and where, why it can't be used, and how to fix it.
 struct FlagRow: View {
     let finding: Finding
+    var onRequest: ((Finding) -> Void)?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -589,6 +594,11 @@ struct FlagRow: View {
                 }
                 if let why = finding.why, !why.isEmpty { Text("**Why:** \(why)").font(.callout) }
                 if let fix = finding.fix, !fix.isEmpty { Text("**To fix it:** \(fix)").font(.callout) }
+                if let onRequest, let wanted = finding.requested {
+                    Button("Request \(wanted.name) \(wanted.version)".trimmingCharacters(in: .whitespaces)) { onRequest(finding) }
+                        .controlSize(.small)
+                        .help("Audit this module once. You then decide whether every skill may use it.")
+                }
             }
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)

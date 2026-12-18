@@ -512,12 +512,16 @@ purpose, inputs, pinned dependencies, permissions), `skill.py` (`run(args)`) and
 2. The **Security Governor** stages it in a short-lived Vault-local shadow folder (`Audit_Staging/`) and
    checks it by rules alone, never by asking the model: changes only inside `skills/<name>/`, no
    protected file touched, a valid manifest, a static scan (no network, system or dynamic-code
-   use), and every dependency (direct and indirect) on PyPI with a ready-built package, no known
-   vulnerabilities (OSV), and no lookalike name. It then builds the skill's sandbox image, runs the
+   use), every module it imports on the approved list, and every dependency (direct and indirect) on
+   PyPI with a ready-built package, a permissive licence (MIT, BSD, Apache 2.0, ISC or Python's own),
+   no known vulnerabilities (OSV), and no lookalike name. It then builds the skill's sandbox image, runs the
    skill's tests inside it, and runs Aura's own suite in the shadow project.
 3. The **Audit Card** shows a green / yellow / red risk badge, what the rules verified, what the
    skill merely claims, the test results and a side-by-side diff. Red, failing or missing tests
-   block deployment. Return rejects; deploying takes a click on **Approve & Deploy**.
+   block deployment. Return rejects; deploying takes a click on **Approve & Deploy**. A flag on a module
+   that isn't on the list has a **Request** button. Aura then checks where the module comes from and its
+   licence, reads its published file without installing it, and shows you a card. **Add to the List**
+   lets every skill use it, a package in that one version. The sandbox installs only the file that was read.
 4. Deploying copies the folder into `skills/`, records a local commit in `Aura_Vault/Aura`'s history
    when it has one (never pushed), records the approval by content hash outside the repo, and loads
    the tool without a restart. Any later
@@ -659,7 +663,7 @@ notification when Aura answers you in Slack. See `docs/unified-command-stream.md
 | `src/aura/tools/` | `vault.py` (whitelist + file tools), `vault_map.py` (the vault's layout), `web.py` (search), `sandbox.py` (Docker runner), `workshop.py` (skill tools), `developer.py` (`ask_developer`) |
 | `src/aura/identity.py`, `voice.py`, `speech.py` | Persona store, voice settings, Kokoro neural speech |
 | `src/aura/skills.py` | Skill manifests, the registry and approvals, skill tools |
-| `src/aura/governor/` | Security Governor: `scan.py` (static), `provenance.py` (PyPI/OSV), `workshop.py` (staging, audit, deploy, uninstall), `continuous.py` (re-checks of installed skills) |
+| `src/aura/governor/` | Security Governor: `scan.py` (static), `provenance.py` (PyPI/OSV, licences), `modules.py` + `module_audit.py` (the approved modules and the audit of a requested one), `workshop.py` (staging, audit, deploy, uninstall), `continuous.py` (re-checks of installed skills) |
 | `src/aura/developer/` | The Developer: `engines.py` (Claude Code, Codex), `container.py` + `egress.py` (the isolated container and its egress allowlist), `workspace.py` (the scratch workspace), `workflow.py` (specification → build → audit → repair → review), `vault_tasks.py` (jobs in the vault: the copy, the changes, what is written) |
 | `src/aura/secrets.py` | Keys and connection credentials in the macOS Keychain |
 | `src/aura/connections/` | Settings → Connections: `oauth.py` (browser sign-in, PKCE, loopback), `google.py`, `slack.py`, `discord.py` |
