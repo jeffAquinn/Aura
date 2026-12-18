@@ -390,7 +390,9 @@ answer: the step fails, and the plan stops and asks you what to do.
 - **The agreement:** a plan's card says what the work includes, what it leaves alone and how you will both
   know it is done. Code refuses a plan without these, a criterion that only repeats the goal, and one that
   is already met. Whether a criterion is the right one is yours to judge, on the card. A request that names
-  no result ("Help me with my notes") gets one question with a few aims first. Quick questions get neither.
+  no result ("Help me with my notes") gets one question with a few aims first. If Aura finds no plan with a
+  clear finish, she asks you what should be true at the end, once; "go ahead" starts the work without a plan.
+  Quick questions get neither.
 - **What plans taught:** when a plan ends, code lists what worked and which limits it met, from the plan's
   own record. You approve, change or drop each line in the Observer, under Changes. At most two approved
   lines that fit a later task are added to it, with their source. A limit stops being used when the tool or

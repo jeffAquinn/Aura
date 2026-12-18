@@ -46,6 +46,7 @@ FILE = "resolution.json"
 INDEX, GRAPH = "Resolution_Index.md", "Context_Graph.json"
 METHODOLOGY = Path(__file__).with_name("methodology")
 MAX_BYTES = 4_000_000
+ROOM = 100_000  # kept free, so that a full record can still be read, and an entry retired or turned down
 MAX_TEXT = 300
 MAX_PROPOSALS = 5  # of one plan
 MAX_PLANS = 500  # rows kept in the index
@@ -143,10 +144,19 @@ class ResolutionStore:
             raise ResolutionError("what earlier plans taught can't be read, so nothing was changed") from error
 
     def _save(self, kept: _Kept) -> None:
+        self._fits(kept, 0)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        write_json_atomic(self.path, {"schema": 1, "entries": [asdict(e) for e in kept.entries],
-                                      "plans": [asdict(r) for r in kept.plans], "dropped": kept.dropped}, 0o600)
+        write_json_atomic(self.path, self._body(kept), 0o600)
         self.publish(kept)
+
+    @staticmethod
+    def _body(kept: _Kept) -> dict[str, Any]:
+        return {"schema": 1, "entries": [asdict(e) for e in kept.entries], "plans": [asdict(r) for r in kept.plans], "dropped": kept.dropped}
+
+    def _fits(self, kept: _Kept, room: int) -> None:
+        """Never write more than _load reads: the record would lock itself out for good (Aura, 2026-12-18)."""
+        if len(json.dumps(self._body(kept)).encode()) > MAX_BYTES - room:
+            raise ResolutionError("the record of what earlier plans taught is full, so nothing was changed")
 
     def entries(self) -> list[Entry]:
         return self._load().entries
@@ -173,6 +183,7 @@ class ResolutionStore:
                     ended = row(plan, self.mask)
                     ended.prints = {e.id: self.fingerprint(e.about) for e in propose(plan, self.mask) if e.about}
                     kept.plans = [*kept.plans, ended][-MAX_PLANS:]
+                    self._fits(kept, ROOM)
                     self._save(kept)
         except Exception as error:  # noqa: BLE001 — the plan is already stored; only its row is missing
             log.warning("plan %s isn't in the index: %s", plan.id, type(error).__name__)
@@ -215,8 +226,6 @@ class ResolutionStore:
             if action == "replace":
                 result = Entry("res-" + uuid.uuid4().hex[:8], entry.kind, words, entry.plan, entry.goal, entry.about,
                                state=APPROVED, created=now)
-            # On record first: nothing is used whose approval isn't in the log.
-            self.audit.record(EVENTS[action], entry=entry.id, **({"by": result.id} if result is not entry else {}))
             if action == "reject":
                 kept.dropped = [*kept.dropped, entry.id][-MAX_DROPPED:]
                 entry.state = REJECTED
@@ -233,6 +242,9 @@ class ResolutionStore:
             if action in ("keep", "replace") and result.about:  # the user says it holds for what there is now
                 result.print = self.fingerprint(result.about)
             entry.updated = result.updated = now
+            self._fits(kept, 0 if action in ("reject", "retire") else ROOM)
+            # On record before it is stored: nothing is used whose approval isn't in the log.
+            self.audit.record(EVENTS[action], entry=entry.id, **({"by": result.id} if result is not entry else {}))
             self._save(kept)
             return result
 

@@ -64,6 +64,16 @@ _PLAN_PREFIX = re.compile(r"(?i)^\s*(?:please\s+)?(?:plan|project)\s*:\s*")
 AIM_QUESTION = "What would make this a success?"
 
 
+# Complex work the planner found no agreement for, twice (Aura's design review, 2026-12-18): the user gives it.
+AGREEMENT_QUESTION = ("I couldn't turn this into a plan with a clear finish. What should be true when it is done?\n\n"
+                      "Answer in one line, or say “go ahead” and I'll start without a plan.")
+_GO_AHEAD = re.compile(r"(?i)\s*(?:yes|yep|ok|okay|sure|please)?[ ,.!]*(?:go ahead|go on|go|start|do it|just do it|just start|proceed|continue|yes|ok|okay|sure)[ .!]*")
+
+
+def goes_ahead(answer: str) -> bool:
+    return bool(_GO_AHEAD.fullmatch(answer))
+
+
 def vague_aims(request: str) -> list[str]:
     """Two to four aims to choose from when a request names no result at all; none for any other request."""
     text = _PLAN_PREFIX.sub("", " ".join((request or "").split())).rstrip(" .!?")

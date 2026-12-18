@@ -1231,14 +1231,27 @@ start = "# --- Aura's round 4 of the quarantine (2026-12-17) ---"
 lines = 73
 about = "The three findings, for skills as well as agents."
 
-[module-allowlist-rules]
-title = "The module allowlist: the lists and the import check"
+[module-allowlist-lists]
+title = "The module allowlist: the core list and the user's list"
 spec = "module-allowlist-review.md"
-note = "Rule 1, and what a damaged list does (rule 2)."
+note = "Rule 2: what a damaged list does. F2 of Aura's first review is fixed here."
+
+[[module-allowlist-lists.cite]]
+path = "src/aura/governor/modules.py"
+start = "\"\"\"The modules a skill may use (the user, 2026-12-17; Aura/docs/specs/module-allowlist-design.md)."
+lines = 173
+about = "The core list, the user's list and what makes it whole, and where an import check starts."
+
+[module-allowlist-rules]
+title = "The module allowlist: the import check"
+spec = "module-allowlist-review.md"
+note = "Rule 1. F1 of Aura's first review is fixed here."
 
 [[module-allowlist-rules.cite]]
 path = "src/aura/governor/modules.py"
-about = "The core list, the user's list, the check of imports and of the dependency tree."
+start = "class _Reader:"
+lines = 253
+about = "What a skill's files reach, and the check of the dependency tree."
 
 [module-allowlist-audit]
 title = "The module allowlist: the audit of a requested module"
@@ -1316,7 +1329,7 @@ note = "S2, S5, S6 and S8."
 [[resolution-record.cite]]
 path = "src/aura/resolution.py"
 start = "\"\"\"What finished plans taught (Aura/docs/specs/resolution-design.md, the user, 2026-12-17)."
-lines = 396
+lines = 408
 about = "Proposals from a plan's record, the user's decisions, recall, and the copies in the Vault."
 
 [resolution-agreement]
@@ -1327,13 +1340,13 @@ note = "S3 and S4."
 [[resolution-agreement.cite]]
 path = "src/aura/path_checks.py"
 start = "    if kind == \"judged\" and isinstance(raw.get(\"says\"), str) and (says := \" \".join(raw[\"says\"].split())):"
-lines = 92
+lines = 94
 about = "The agreement's checks, and a check of a file or folder."
 
 [[resolution-agreement.cite]]
 path = "src/aura/path_triage.py"
 start = "# A vague request (resolution-design.md, S4): nothing but a broad verb and a broad thing. Any detail, such as a"
-lines = 56
+lines = 66
 about = "The one question, and what counts as its answer."
 
 [[resolution-agreement.cite]]
@@ -1391,9 +1404,15 @@ about = "The card's decision is kept, and lessons never go on a card in Slack."
 
 [[resolution-cards.cite]]
 path = "src/aura/brain.py"
-start = "        planned = text"
-lines = 16
+start = "        planned, ask = text, False"
+lines = 19
 about = "The question for a vague request."
+
+[[resolution-cards.cite]]
+path = "src/aura/brain.py"
+start = "        if ask and path is not None and path.source == \"match\" and not (cancel is not None and cancel.is_set()):"
+lines = 8
+about = "The question when the planner gave no agreement."
 
 [[resolution-cards.cite]]
 path = "src/aura/tools/__init__.py"
@@ -1450,7 +1469,7 @@ note = "Each regression of the two review cycles is here."
 [[module-allowlist-tests-2.cite]]
 path = "tests/test_modules.py"
 start = "def test_request_with_a_hook_or_nothing_inside_is_blocked(files, says):"
-lines = 176
+lines = 217
 about = "The tests as committed."
 
 [resolution-tests-1]
@@ -1461,7 +1480,7 @@ note = "Each regression of the two review cycles is here."
 [[resolution-tests-1.cite]]
 path = "tests/test_resolution.py"
 start = "\"\"\"Agreed success, known limits and what worked (Aura/docs/specs/resolution-design.md, S2 to S6 and S8).\"\"\""
-lines = 346
+lines = 347
 about = "The tests as committed."
 
 [resolution-tests-2]
@@ -1471,6 +1490,6 @@ note = "Each regression of the two review cycles is here."
 
 [[resolution-tests-2.cite]]
 path = "tests/test_resolution.py"
-start = "def test_entry_is_not_stored_before_the_user_approves_it(shelf, tmp_path):"
-lines = 239
+start = "def test_vague_plan_request_is_planned_with_the_aim_the_user_chose(settings, monkeypatch):"
+lines = 303
 about = "The tests as committed."

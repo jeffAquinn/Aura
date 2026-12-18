@@ -115,14 +115,18 @@ class ModuleList:
 
     @staticmethod
     def _sound(found: Any) -> bool:
+        """Every entry holds its whole approval, as add_standard and add_package write it (Aura, 2026-12-18): one
+        that doesn't was never approved here, so the list counts for nothing and isn't written to."""
         if not isinstance(found, dict) or not all(isinstance(found.get(part), dict) for part in ("standard", "packages")):
             return False
-        return all(isinstance(entry, dict) for entry in found["standard"].values()) and all(
-            isinstance(versions, dict) and all(
-                isinstance(entry, dict) and isinstance(entry.get("imports"), list)
-                and all(isinstance(name, str) for name in entry["imports"])
-                and re.fullmatch(r"[0-9a-f]{64}", str(entry.get("sha256"))) for entry in versions.values())
-            for versions in found["packages"].values())
+        return all(name in sys.stdlib_module_names - REFUSED and isinstance(entry, dict) and _approved(entry)
+                   for name, entry in found["standard"].items()) and all(
+            name and name == normalize(name) and isinstance(versions, dict) and versions and all(
+                version and isinstance(entry, dict) and _approved(entry) and isinstance(entry.get("licence"), str) and entry["licence"]
+                and isinstance(entry.get("imports"), list) and entry["imports"]
+                and all(isinstance(n, str) and n.isidentifier() and n not in sys.stdlib_module_names for n in entry["imports"])
+                and re.fullmatch(r"[0-9a-f]{64}", str(entry.get("sha256"))) for version, entry in versions.items())
+            for name, versions in found["packages"].items())
 
     def allowed(self) -> Allowed:
         found = self._read()
@@ -146,6 +150,14 @@ class ModuleList:
             found["packages"].setdefault(normalize(name), {})[version] = {
                 "imports": sorted(imports), "licence": licence, "sha256": sha256, "approved_at": _now()}
             self._write(found)
+
+
+def _approved(entry: dict[str, Any]) -> bool:
+    """Whether the entry says when the user approved it."""
+    try:
+        return datetime.fromisoformat(entry["approved_at"]).tzinfo is not None
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def _now() -> str:
@@ -213,8 +225,9 @@ class _Reader:
                 return set()
             return {module for module in found if self._may(module.split(".")[0], test)}  # any other is red where it is taken
 
-        def private(name: str, node: ast.AST) -> None:
-            if name in HOLDERS or (name.startswith("_") and name not in PLAIN and name not in self.defined):
+        def private(name: str, node: ast.AST, foreign: bool = False) -> None:
+            """`foreign`: taken from a module that isn't the skill's, where its own name of that spelling is no leave."""
+            if name in HOLDERS or (name.startswith("_") and name not in PLAIN and (foreign or name not in self.defined)):
                 red(f"reaches a private part that isn't the skill's own ({name})", node)
             elif name in EVALUATES:
                 red(f"runs the text of an annotation as code ({name})", node)
@@ -228,9 +241,14 @@ class _Reader:
                     taken_names += (node.module or "").split(".")
                 if not test and "test_skill" in taken_names:
                     red("uses its own tests, which may do what a skill may not (test_skill)", node)
-                for part in taken_names:
-                    if part != "__future__" and part not in self.own and part.lstrip("_") not in sys.stdlib_module_names:
-                        private(part, node)
+                for a in node.names:
+                    path = a.name if isinstance(node, ast.Import) else f"{'' if node.level else node.module}.{a.name}"
+                    root = path.split(".")[0]  # "" for the skill's own, by a relative import
+                    foreign = root not in self.own | {"", "test_skill"}
+                    for part in path.split(".") if not getattr(node, "level", 0) else [*(node.module or "").split("."), a.name]:
+                        known = part.lstrip("_") in sys.stdlib_module_names and root not in self.packages  # judged as that module
+                        if part != "__future__" and (foreign or part not in self.own) and not known:
+                            private(part, node, foreign)
                 if isinstance(node, ast.Import):
                     for a in node.names:
                         judge(a.name.split(".")[0], node, direct=True)
@@ -248,8 +266,9 @@ class _Reader:
                     red("hands a module on, so nobody can see what is taken from it (an import inside a class)", node)
                 continue
             if (taken := _taken(node)) is not None:
-                private(taken[1], node)
-                for module in modules_of(taken[0]):
+                held = modules_of(taken[0])
+                private(taken[1], node, any(module.split(".")[0] not in self.own for module in held))
+                for module in held:
                     for reached in self._reach(module, taken[1]):
                         judge(reached.split(".")[0], node)
             elif isinstance(node, ast.MatchClass):

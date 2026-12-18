@@ -259,10 +259,61 @@ def test_check_never_tells_neo_of_a_personal_folder(vault, tmp_path):
     assert result.status == "failed" and "personal" in result.why and "refused" in (tmp_path / "audit.jsonl").read_text()
 
 
+@pytest.mark.parametrize("there, gone", [("Taxes/2025", "Taxes/2031"), ("Taxes/a.md", "Taxes/b.md")])
+def test_check_answers_neo_alike_whether_a_personal_path_exists_or_not(vault, tmp_path, there, gone):
+    (vault.root / "Taxes" / "2025").mkdir(parents=True)
+    (vault.root / "Taxes" / "a.md").write_text("x")
+    for kind in ({"kind": "file_exists"}, {"kind": "contains", "text": "x"}):
+        with asked_by_actor("neo"):
+            said = [path_checks.evaluate({**kind, "path": path}, "", vault) for path in (there, gone)]
+        assert said[0].status == said[1].status == "failed" and said[0].why.replace(there, "") == said[1].why.replace(gone, "")
+    assert (tmp_path / "audit.jsonl").read_text().count("personal_data_refused") >= 4
+    assert path_checks.evaluate({"kind": "file_exists", "path": there}, "", vault).status == "passed"  # the user's own plan
+
+
+
 def test_planner_needs_a_real_criterion(vault):
     reply = {**REPLY, "criteria": [{"kind": "tool_ok"}]}
     with pytest.raises(path_planner.ReplyError, match="criterion 1"):
         path_planner.parse_path(json.dumps(reply), GOAL, TOOLS, agree=lambda *said: path_checks.agreement(*said, vault))
+
+
+
+def unplanned(settings, monkeypatch, *script):
+    """Aura with a planner that never gives an agreement; `asked` holds what it was given."""
+    asked = []
+    monkeypatch.setattr("aura.brain.path_planner.propose",
+                        lambda text, *a, **k: asked.append(text) or path_planner.Path(text, "", [], [], source="match"))
+    aura, model = make_aura(settings, *script, creative_process=True, success_agreement=True)
+    return aura, model, asked
+
+
+WORK = "Read notes.md and todo.md, then write one summary to both.md"
+
+
+def test_agreement_the_planner_couldnt_give_is_asked_of_the_user_once(settings, monkeypatch):
+    aura, model, asked = unplanned(settings, monkeypatch, AIMessage("On it."))
+    said = [e.text for e in aura.stream(WORK) if isinstance(e, Text)]
+    assert len(said) == 1 and said[0].count("?") == 1 and "go ahead" in said[0] and not model.agent_calls()
+    assert not aura._agent.get_state(aura._config).next  # a restart now finds nothing cut short
+    said = [e.text for e in aura.stream("Every open point has an owner") if isinstance(e, Text)]
+    assert asked == [WORK, f"{WORK}. What success means: Every open point has an owner"]
+    assert said == ["On it."]  # still no plan: the work goes on, with the user's answer in the conversation
+
+
+def test_agreement_go_ahead_starts_the_work_without_a_plan(settings, monkeypatch):
+    aura, _, asked = unplanned(settings, monkeypatch, AIMessage("On it."))
+    chosen = []
+    select = aura._select_turn_tools
+    monkeypatch.setattr(aura, "_select_turn_tools", lambda text, *a, **k: chosen.append(text) or select(text, *a, **k))
+    list(aura.stream(WORK))
+    assert [e.text for e in aura.stream("go ahead") if isinstance(e, Text)] == ["On it."]
+    assert asked == [WORK] and chosen[-1] == WORK  # with the tools its request needs
+
+
+def test_agreement_is_not_asked_where_no_one_can_answer_or_none_is_needed(settings, monkeypatch):
+    aura, _, _ = unplanned(settings, monkeypatch, AIMessage("On it."))
+    assert [e.text for e in aura.stream(WORK, origin="slack") if isinstance(e, Text)] == ["On it."]
 
 
 
@@ -463,6 +514,20 @@ def test_entry_routes_let_the_user_decide(settings):
     assert client.post(url, json={"action": "approve"}).status_code == 409
     assert client.post("/v1/resolution/res-none", json={"action": "approve"}).status_code == 404
     assert client.post(url, json={"action": "replace"}).status_code == 422
+
+
+def test_entry_record_never_grows_past_what_can_be_read(shelf, monkeypatch):
+    shelf.finish(ended(gaps=["send_fax"]))
+    kept = shelf.store.change(shelf.entry("file exists"), "approve")
+    full = len(shelf.store.path.read_bytes())
+    monkeypatch.setattr(res, "MAX_BYTES", full + res.ROOM)  # what it holds now still fits, and nothing more
+    before_, log = shelf.store.path.read_bytes(), shelf.audit.path.read_text()
+    with pytest.raises(res.ResolutionError, match="full"):
+        shelf.store.change(shelf.entry("no tool covers"), "approve")
+    assert shelf.store.path.read_bytes() == before_ and shelf.audit.path.read_text() == log  # no approval on record either
+    shelf.finish(ended("p-9"))  # a plan still ends
+    assert shelf.store.change(kept.id, "retire").state == "retired" and shelf.store.entries()  # and the user can make room
+
 
 
 # ── S6: use in the next task ──────────────────────────────────────────────────────────────────

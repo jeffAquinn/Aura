@@ -133,8 +133,10 @@ from aura.omlx_memory import AdmissionState, OmlxAdmission, classify
 from aura.omlx_memory import user_message as omlx_user_message
 from aura.path_checks import agreement
 from aura.path_triage import (
+    AGREEMENT_QUESTION,
     aim_question,
     chosen_aim,
+    goes_ahead,
     has_explicit_plan_intent,
     needs_path_plan,
     vague_aims,
@@ -2090,13 +2092,16 @@ class Aura:
         if fresh and self._private_read("new_messages"):
             messages += inbox_exchange(fresh)
         enforce = self.settings.intent_mode == "enforce"
-        planned = text
+        planned, ask = text, False
         if (self.settings.success_agreement and not enforce and self.primary and self.origin == "mac" and choice is None
                 and not self._plan_running()):
             before = self._agent.get_state(self._config).values.get("messages", [])
             asked = before[-1].additional_kwargs.get("aims") if before and isinstance(before[-1], AIMessage) else None
+            ask = not asked
             if asked:  # this is the answer: never a second question
-                if chosen := chosen_aim(asked, text):  # an answer says little by itself: the request it answers does
+                if isinstance(asked, dict) and not asked.get("aims") and goes_ahead(text):  # with the tools its request needs
+                    selected = self._select_turn_tools(str(asked.get("request") or text))
+                elif chosen := chosen_aim(asked, text):  # an answer says little by itself: the request it answers does
                     planned = chosen
                     selected = self._select_turn_tools(planned)
             elif not before and (aims := vague_aims(text)):  # later on, the conversation says what "the report" is
@@ -2119,7 +2124,7 @@ class Aura:
         )
         if path_candidate and (planner := self._local_planner_model()) is not None:
             return self._creative_path_stream(
-                planned, messages, planner, explicit=has_explicit_plan_intent(planned), cancel=cancel,
+                planned, messages, planner, explicit=has_explicit_plan_intent(planned), ask=ask, cancel=cancel,
             )
         if path_candidate and self.settings.intent_mode == "enforce":
             return iter([Text("This plan needs the local planner. No actions started.")])
@@ -2158,9 +2163,10 @@ class Aura:
         self._planner_lock.release()
 
     def _creative_path_stream(self, text: str, messages: list[Any], planner: BaseChatModel,
-                              explicit: bool = False,
+                              explicit: bool = False, ask: bool = False,
                               cancel: threading.Event | None = None) -> Iterator[Event]:
-        """Plan once, then seed the existing plan card or run the ordinary agent turn."""
+        """Plan once, then seed the existing plan card or run the ordinary agent turn. `ask`: when the planner
+        gives no plan with an agreement, ask the user what shows success, and start nothing yet."""
         enforce = self.settings.intent_mode == "enforce"
         policy = self.toolbox.plans.intent_policy if self.settings.intent_mode != "off" else None
         brief, record, ref = "", None, None
@@ -2267,6 +2273,13 @@ class Aura:
                 self._agent.update_state(self._config, {"messages": [*messages, direct]}, as_node="model")
                 yield from self._run(None, cancel=cancel)
                 return
+
+        if ask and path is not None and path.source == "match" and not (cancel is not None and cancel.is_set()):
+            question = AIMessage(content=AGREEMENT_QUESTION, additional_kwargs={"aims": {"request": text, "aims": []}})
+            self._agent.update_state(self._config, {"messages": [*messages, question]}, as_node="model")
+            self._finish_without_model()
+            yield Text(AGREEMENT_QUESTION)
+            return
 
         # A one-step automatic path is inline; explicit plan intent was handled above. Tool approval
         # remains in force either way.

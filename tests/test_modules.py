@@ -494,3 +494,44 @@ def test_brief_of_a_developer_names_every_core_module():
 
 def test_brief_live_skills_are_held_to_the_list_by_the_read_only_check():
     assert "check_imports" in (REPO / "scripts" / "check-live-skills.py").read_text()
+
+
+# ── Aura's review, 2026-12-18: two findings ─────────────────────────────────────────────────
+
+PYPDF = modules.Allowed(packages={("pypdf", "7.1.1"): ("pypdf",)})
+
+
+@pytest.mark.parametrize("code", [
+    "import pypdf\npypdf._writer.x()\n", "from pypdf import _writer\n_writer.x()\n", "import pypdf._writer\n", "from pypdf._writer import x\n",
+    "import pypdf\ngetattr(pypdf, '_writer')\n", "import pypdf\npypdf.generic._writer.x()\n", "from pypdf import _html\n",
+    "import collections\ncollections._writer\n"])
+def test_imports_a_skills_own_private_name_opens_nothing_in_a_package(tmp_path, code):  # rule 1
+    """Its own `_writer`, defined or a file of that name, is no leave to take a package's."""
+    found = imports(tmp_path, code, allowed=PYPDF, _writer="def _writer():\n    return 1\n", _html="X = 1\n")
+    assert any("private part" in f.message for f in found if f.severity == "red"), found
+
+
+def test_imports_of_the_skills_own_private_parts_still_pass(tmp_path):
+    code = "import helper\nfrom helper import _writer\nimport _tools\n\n\nclass A:\n    def _run(self):\n        return helper._writer() or _writer() or _tools._go()\n\n\nA()._run()\n"
+    found = imports(tmp_path, code, helper="def _writer():\n    return 1\n", _tools="def _go():\n    return 1\n")
+    assert all(f.severity == "pass" for f in found), found
+
+
+WHEN, HASH = "2026-12-18T06:51:22+00:00", "ab" * 32
+ENTRY = {"imports": ["goodlib"], "licence": "MIT", "sha256": HASH, "approved_at": WHEN}
+
+
+@pytest.mark.parametrize("standard, packages", [
+    ({"sqlite3": {}}, {}), ({"sqlite3": {"approved_at": ""}}, {}), ({"sqlite3": {"approved_at": "yes"}}, {}), ({"sqlite3": {"approved_at": 1}}, {}),
+    ({"sqlite3": {"approved_at": "2026-12-18"}}, {}), ({"socket": {"approved_at": WHEN}}, {}), ({"nosuchmodule": {"approved_at": WHEN}}, {}),
+    ({}, {"goodlib": {}}), ({}, {"goodlib": {"": ENTRY}}), ({}, {"Good_Lib": {"1.0": ENTRY}}),
+    *[({}, {"goodlib": {"1.0": {k: v for k, v in ENTRY.items() if k != lost}}}) for lost in ENTRY],
+    *[({}, {"goodlib": {"1.0": {**ENTRY, **bad}}}) for bad in ({"imports": []}, {"imports": [""]}, {"imports": ["os"]}, {"licence": ""}, {"approved_at": "soon"}, {"sha256": 1})]])
+def test_tree_an_entry_without_its_whole_approval_counts_for_nothing(tmp_path, standard, packages):  # rule 2
+    path = tmp_path / modules.FILE
+    path.write_text(text := json.dumps({"standard": standard, "packages": packages}))
+    kept = modules.ModuleList(path)
+    for attempt in (kept.allowed, lambda: kept.add_standard("sqlite3"), lambda: kept.add_package("goodlib", "2.0", ["goodlib"], "MIT", HASH)):
+        with pytest.raises(modules.ModuleListError):
+            attempt()
+    assert path.read_text() == text

@@ -168,8 +168,10 @@ def _file(vault: Any, path: str, need_text: bool) -> tuple[str | None, str]:
 
     try:
         target = vault.resolve(path)
+        if personal_data.for_neo():  # by its name and before looking: the answer never tells whether it is there
+            for is_dir in (False, True):
+                vault._refuse_personal(vault.rel(target), is_dir=is_dir)
         if target.is_dir() and not need_text:  # "Notes/Meetings exists": the folder a plan made
-            vault._refuse_personal(vault.rel(target), is_dir=True)
             return "", ""
         if not target.is_file():
             return None, f"{path} doesn't exist"
