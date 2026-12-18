@@ -14,12 +14,12 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from conftest import content_hash
 from test_governor import EXAMPLE, env, offline_provenance  # noqa: F401 (fixtures)
 
 from aura import governor
 from aura.governor import AuditReport, Finding, quarantine, reasons
 from aura.governor.scan import scan_file
-from aura.skills import content_hash
 
 
 def candidate(tmp_path: Path, name: str, data: bytes | str) -> list[Finding]:

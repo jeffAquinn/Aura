@@ -15,9 +15,10 @@ import shutil
 from pathlib import Path
 
 import pytest
+from conftest import content_hash
 
 from aura.audit import AuditLog
-from aura.skills import SkillManager, content_hash, read_test_results
+from aura.skills import SkillManager, read_test_results
 from aura.tools.sandbox import RunResult, Sandbox
 
 OK = {"name": "test_ok", "status": "passed", "detail": ""}

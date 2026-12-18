@@ -11,11 +11,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from conftest import content_hash
 from test_governor import env, offline_provenance  # noqa: F401 (fixtures)
 
 from aura.audit import AuditLog
 from aura.governor import AuditReport, evidence
-from aura.skills import content_hash
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "skill-provenance.py"
 SUITE = {"passed": 3, "failed": 0, "summary": "3 passed", "exit_code": 0}
@@ -846,7 +846,7 @@ def test_a_skill_is_judged_and_run_by_one_reading(env, monkeypatch):  # noqa: F8
     live = settings.skills_dir / "pdf_text"
     good, bad = (live / "skill.py").read_text(), "def run(args):\n    return 'other'\n"
     approved = manager.approvals()["pdf_text"]["digest"]
-    for name in ("load_manifest", "content_hash", "content_digest", "checked_copy"):  # after any one reading, the files are swapped
+    for name in ("load_manifest", "read_skill", "content_digest", "checked_copy"):  # after any one reading, the files are swapped
         real = getattr(skills, name)
 
         def then_swapped(*args, real=real):

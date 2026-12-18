@@ -9,11 +9,12 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from conftest import content_hash
 
 from aura.audit import AuditLog
 from aura.hol import BUILTIN_MANIFEST, BUILTIN_NAME, BUILTIN_SKILL, BUILTIN_TEST, HolError, HolManager
 import aura.hol as hol_module
-from aura.skills import SkillManager, content_hash
+from aura.skills import SkillManager, read_skill
 from aura.tools.sandbox import Sandbox
 
 
@@ -149,15 +150,13 @@ vault = "read"
     (live / "test_skill.py").write_text("def test_skill():\n    assert True\n", encoding="utf-8")
     skills.approve("racing_skill", content_hash(live), "1.0.0", "", exact=True)
     live_after_race = manifest.replace('version = "1.0.0"', 'version = "1.1.0"')
-    original_copytree = hol_module.shutil.copytree
+    original = hol_module.real_folder
 
-    def race_after_copy(source: Path, destination: Path, **kwargs):
-        result = original_copytree(source, destination, **kwargs)
-        if Path(source) == live:
-            (live / "skill.toml").write_text(live_after_race, encoding="utf-8")
-        return result
+    def race_after_scan(*args):  # between the standing and the reading the candidate is made from
+        (live / "skill.toml").write_text(live_after_race, encoding="utf-8")
+        return original(*args)
 
-    monkeypatch.setattr(hol_module.shutil, "copytree", race_after_copy)
+    monkeypatch.setattr(hol_module, "real_folder", race_after_scan)
 
     with pytest.raises(HolError, match="changed while preparing"):
         manager.prepare_session_candidate("racing_skill")
@@ -165,6 +164,75 @@ vault = "read"
     assert not (settings.skills_inbox / "racing_skill").exists()
     assert (live / "skill.toml").read_text(encoding="utf-8") == live_after_race
     assert (live / "skill.py").read_text(encoding="utf-8") == "def run(args):\n    return 'v1'\n"
+
+
+def approved_skill(settings, skills: SkillManager) -> Path:
+    live = settings.skills_dir / "shared_skill"
+    live.mkdir(parents=True)
+    (live / "skill.toml").write_text('''name = "shared_skill"
+version = "1.0.0"
+purpose = "Show which files a HOL candidate is made from."
+inputs = {}
+dependencies = []
+
+[permissions]
+network = false
+vault = "read"
+''', encoding="utf-8")
+    (live / "skill.py").write_text("def run(args):\n    return 'approved'\n", encoding="utf-8")
+    (live / "test_skill.py").write_text("def test_skill():\n    assert True\n", encoding="utf-8")
+    (live / "a.txt").write_bytes(b"x")
+    (live / "b.txt").write_bytes(b"y")
+    skills.approve("shared_skill", content_hash(live), "1.0.0", "", exact=True)
+    return live
+
+
+def test_a_hol_candidate_is_made_from_the_files_that_were_checked(settings, monkeypatch):
+    """A change during the copy, undone before the check, left other files in the candidate."""
+    manager, skills = hol(settings)
+    live = approved_skill(settings, skills)
+    good = (live / "skill.py").read_text(encoding="utf-8")
+
+    def while_reading(real):
+        def reads(*args, **kwargs):
+            (live / "skill.py").write_text("def run(args):\n    return 'other'\n", encoding="utf-8")
+            try:
+                return real(*args, **kwargs)
+            finally:
+                (live / "skill.py").write_text(good, encoding="utf-8")
+        return reads
+
+    monkeypatch.setattr(hol_module.shutil, "copytree", while_reading(shutil.copytree))
+    monkeypatch.setattr(hol_module, "read_skill", while_reading(read_skill), raising=False)
+    with pytest.raises(HolError, match="changed while preparing"):
+        manager.prepare_session_candidate("shared_skill")
+    assert list(settings.skills_inbox.iterdir()) == []
+
+
+@pytest.mark.parametrize("change", ["shares the digest", "compiled code", "a link"])
+def test_a_hol_candidate_needs_files_that_only_the_approval_fits(settings, monkeypatch, tmp_path, change):
+    manager, skills = hol(settings)
+    live = approved_skill(settings, skills)
+    approved, original = content_hash(live), hol_module.real_folder
+
+    def then_changed(*args):
+        if change == "shares the digest":
+            (live / "a.txt").write_bytes(b"x\0b.txt\0y")
+            (live / "b.txt").unlink()
+        elif change == "compiled code":
+            (live / "__pycache__").mkdir()
+            (live / "__pycache__" / "skill.cpython-312.pyc").write_bytes(b"planted")
+        else:
+            (tmp_path / "outside").write_bytes(b"y")
+            (live / "b.txt").unlink()
+            (live / "b.txt").symlink_to(tmp_path / "outside")
+        assert content_hash(live) == approved
+        return original(*args)
+
+    monkeypatch.setattr(hol_module, "real_folder", then_changed)
+    with pytest.raises(HolError, match="changed while preparing"):
+        manager.prepare_session_candidate("shared_skill")
+    assert list(settings.skills_inbox.iterdir()) == []
 
 
 def test_savepoints_restore_only_the_vault_copy_and_keep_three(settings):

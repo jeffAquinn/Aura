@@ -3707,8 +3707,9 @@ class HolAgent:
         """What a Skill call uses, read when the call is made (Aura's condition, 2026-12-12: a deploy
         between a call and its result must not be credited with it): `version` and `digest` of the
         approved skill in the registry, and `port`, the sha256 of the SKILL.md the crew loaded from
-        the workspace. All three empty for a skill the session didn't install."""
-        from aura.skills import content_hash
+        the workspace. All three empty for a skill the session didn't install. The first two are about one
+        reading, and the digest is empty when other files could share it."""
+        from aura.skills import read_skill
 
         name = next((known for known in TEAM_SKILLS if skill_slug(known) == slug), slug)
         revision = {"version": "", "digest": "", "port": ""}
@@ -3717,10 +3718,12 @@ class HolAgent:
             try:
                 revision["port"] = hashlib.sha256(
                     (session.work / ".claude" / "skills" / slug / "SKILL.md").read_bytes()).hexdigest()
-                if folder.is_dir() and not folder.is_symlink():
-                    manifest = tomllib.loads((folder / "skill.toml").read_text(encoding="utf-8"))
-                    revision["version"], revision["digest"] = str(manifest.get("version") or ""), content_hash(folder)
-            except (OSError, ValueError):
+                if folder.is_dir():
+                    read = read_skill(folder)
+                    manifest = tomllib.loads(read.files["skill.toml"].decode("utf-8"))
+                    digest, exact = read.digest()
+                    revision["version"], revision["digest"] = str(manifest.get("version") or ""), digest if exact else ""
+            except (SkillError, OSError, ValueError, KeyError):
                 pass
         return revision
 

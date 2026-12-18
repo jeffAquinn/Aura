@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import fcntl  # noqa: F401 (test_cleanup.py patches conftest.fcntl.flock)
+import hashlib
 import os
 import shutil
 import subprocess
@@ -37,6 +38,16 @@ from aura.tools.web import Hit, WebSearch
 
 TEST_TMP = Path("/private/tmp")
 FSEVENTSD_LIMIT_KB = 1024 * 1024  # restart fseventsd once it holds more than 1 GB
+
+
+def content_hash(folder: Path) -> str:
+    """A skill's digest, joined as every stored approval has it: names and bytes with NUL and no lengths. Written apart
+    from aura.skills, so a change to that format fails here. Two sets of files can share it: in src/ only
+    `Reading.digest` and `content_digest` make one, and both say whether it is exact."""
+    h = hashlib.sha256()
+    for path in sorted(p for p in folder.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
+        h.update(path.relative_to(folder).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+    return h.hexdigest()
 
 
 def removable_basetemp(basetemp: str | None) -> Path | None:

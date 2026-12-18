@@ -2300,7 +2300,7 @@ def test_claude_codes_stream_reports_each_skill_call_with_who_made_it():
 
 
 def _registry_skill(settings, name: str, version: str) -> str:
-    from aura.skills import content_hash
+    from conftest import content_hash
 
     folder = settings.skills_dir / name
     folder.mkdir(parents=True, exist_ok=True)
@@ -2372,6 +2372,44 @@ def test_each_crew_skill_use_adds_one_entry_to_the_neo_log(settings, case):
     assert {k: entry[k] for k in ("skill", "version", "digest", "port", "actor")} == {
         "skill": "spec_review", "version": "1.2.0", "digest": digest, "port": port, "actor": "Agent Jones"}
     assert "ticket" in entry and "stage" in entry and entry["at"]  # the time is the entry's own `at`
+
+
+@pytest.mark.usefixtures("editing_turns")
+@pytest.mark.parametrize("case", ["shares its digest", "compiled code", "a link", "no manifest", "replaced meanwhile"])
+def test_the_neo_log_names_a_digest_only_for_the_files_it_read(settings, monkeypatch, tmp_path, case):
+    from aura import hol_agent as module
+    from aura.developer.engines import EngineEvent
+
+    digest, live, real = _registry_skill(settings, "spec_review", "1.2.0"), settings.skills_dir / "spec_review", module.tomllib.loads
+    if case == "shares its digest":
+        (live / "a.txt").write_bytes(b"x\0b.txt\0y")
+    elif case == "compiled code":
+        (live / "__pycache__").mkdir()
+        (live / "__pycache__" / "skill.cpython-312.pyc").write_bytes(b"planted")
+    elif case == "no manifest":
+        (live / "skill.toml").unlink()
+    elif case == "a link":
+        (tmp_path / "outside").write_text("not the skill's")
+        (live / "notes.md").symlink_to(tmp_path / "outside")
+
+    def then_replaced(text, **kwargs):
+        found = real(text, **kwargs)
+        if found.get("name") == "spec_review":
+            _registry_skill(settings, "spec_review", "1.3.0")
+        return found
+
+    def turn(on_event):
+        with monkeypatch.context() as during:  # only while the call is logged: others read the manifest before it
+            if case == "replaced meanwhile":
+                during.setattr(module.tomllib, "loads", then_replaced)
+            on_event(EngineEvent("skill", "spec-review", tool_id="t1", call="s1"))
+        on_event(EngineEvent("tool_result", ok=True, call="s1", tool_id="t1"))
+
+    agent = _skill_session(settings, turn)
+    agent.send("terminal", "Check the spec.")
+    (entry,) = _uses(agent)
+    agent.stop("terminal")
+    assert (entry["version"], entry["digest"]) == {"a link": ("", ""), "no manifest": ("", ""), "replaced meanwhile": ("1.2.0", digest)}.get(case, ("1.2.0", ""))
 
 
 @pytest.mark.usefixtures("editing_turns")

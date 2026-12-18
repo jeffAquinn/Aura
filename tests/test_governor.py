@@ -19,6 +19,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from conftest import content_hash
 
 from aura.agents import AgentError, AgentRegistry
 from aura.agents import load_manifest as load_agent_manifest
@@ -32,7 +33,6 @@ from aura.governor.workshop import Task, Workshop, WorkshopError
 from aura.skills import (
     SkillError,
     SkillManager,
-    content_hash,
     dependency_image_for,
     dockerfile,
     load_manifest,
@@ -916,6 +916,48 @@ def test_reapproving_identical_installed_skill_is_idempotent(env):
     assert sh(settings.project_dir, "status", "--porcelain").strip() == ""
     assert manager.scan()[0].status == "approved"
     assert not (settings.skills_inbox / "pdf_text").exists()
+
+
+@pytest.mark.parametrize("joined", ["installed", "candidate"])
+def test_files_that_only_share_a_digest_need_a_higher_version(env, joined):  # Aura's P1, 2026-12-18
+    settings, workshop, _, _ = env
+    candidate, live = settings.skills_inbox / "pdf_text", settings.skills_dir / "pdf_text"
+    shutil.copytree(candidate, live)
+    one, two = (live, candidate) if joined == "installed" else (candidate, live)
+    (one / "a.txt").write_bytes(b"x\0b.txt\0y")
+    (two / "a.txt").write_bytes(b"x")
+    (two / "b.txt").write_bytes(b"y")
+    assert content_hash(one) == content_hash(two)
+    task = workshop.propose("pdf_text", wait=True)
+    (version,) = [f for f in task.report.findings if f.check == "version"]
+    assert version.severity == "reject" and "higher semantic version" in version.message and task.report.blocked
+
+
+def test_the_same_version_repairs_an_installed_skill_with_compiled_code(env):
+    settings, workshop, manager, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    live = settings.skills_dir / "pdf_text"
+    (live / "__pycache__").mkdir()
+    (live / "__pycache__" / "skill.cpython-312.pyc").write_bytes(b"planted\0")
+    assert manager.scan()[0].status == "changed"
+    shutil.copytree(EXAMPLE, settings.skills_inbox / "pdf_text", ignore=shutil.ignore_patterns("__pycache__"))
+    task = workshop.propose("pdf_text", wait=True)
+    (version,) = [f for f in task.report.findings if f.check == "version"]
+    assert version.severity == "pass" and "changes none of them" in version.message
+    workshop.decide(task.id, approve=True)
+    assert manager.scan()[0].loaded and not (live / "__pycache__").exists()
+
+
+def test_an_approval_from_before_still_loads_and_nothing_compares_raw_digests(env):
+    settings, _, manager, _ = env
+    live = settings.skills_dir / "pdf_text"
+    shutil.copytree(EXAMPLE, live, ignore=shutil.ignore_patterns("__pycache__"))
+    manager.approvals_path.parent.mkdir(parents=True, exist_ok=True)
+    manager.approvals_path.write_text(json.dumps({"pdf_text": {
+        "digest": content_hash(live), "version": "1.0.0", "image": "aura-deps:x", "exact": True}}))  # as it was stored
+    assert manager.scan()[0].loaded
+    root = Path(__file__).resolve().parents[1]
+    assert [str(p) for folder in ("src", "scripts") for p in (root / folder).rglob("*.py") if "content_hash" in p.read_text()] == []
 
 
 def test_duplicate_identical_candidates_leave_one_inbox_entry(env):
@@ -2061,7 +2103,6 @@ def test_an_installed_skill_whose_digest_others_could_share_isnt_loaded(env):  #
     assert manager.scan()[0].loaded
     code, tests = (live / "skill.py").read_bytes(), (live / "test_skill.py").read_bytes()
     (live / "README.md").unlink(missing_ok=True)
-    from aura.skills import content_hash
     manager.approve("pdf_text", content_hash(live), "1.0.0", manager.approvals()["pdf_text"]["image"])
     assert manager.scan()[0].status == "changed"  # an approval from before digests were known to be exact
     (live / "notes.md").write_bytes(b"a\0notez.md\0b")  # reads as two files in the digest
@@ -2158,7 +2199,7 @@ def test_an_older_approval_counts_only_with_proof_of_what_it_was_about(env, tmp_
 
 def test_auras_start_vouches_for_her_own_skills(env):  # F4
     from aura.hol import BUILTIN_FILES, BUILTIN_NAME
-    from aura.skills import Reading, content_hash
+    from aura.skills import Reading
     from aura.tools import Toolbox
     settings, _, manager, sandbox = env
     shutil.copytree(EXAMPLE, settings.project_dir / "skills" / "pdf_text", ignore=shutil.ignore_patterns("__pycache__"))
@@ -2374,7 +2415,6 @@ def test_a_broken_manifest_takes_only_its_own_skill_away(env, line):
 def test_nothing_in_the_vault_vouches_for_itself(env):
     from dataclasses import replace
 
-    from aura.skills import content_hash
     from aura.tools import Toolbox
     settings, _, manager, sandbox = env
     inside = replace(settings, project_dir=settings.project_sandbox_dir)

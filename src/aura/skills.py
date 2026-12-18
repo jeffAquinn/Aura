@@ -158,9 +158,9 @@ class Reading:
     cache: bool  # whether it held compiled code, which is part of nothing that was approved
 
     def digest(self) -> tuple[str, bool]:
-        """content_hash of these files, and whether no others could have it (no NUL, and no compiled code beside them)."""
+        """These files' digest, and whether no others could have it (no NUL, and no compiled code beside them)."""
         h, exact = hashlib.sha256(), not self.cache
-        for rel in sorted(self.files, key=lambda rel: rel.split("/")):  # as content_hash does
+        for rel in sorted(self.files, key=lambda rel: rel.split("/")):  # as content_digest does
             exact = exact and b"\0" not in self.files[rel]
             h.update(rel.encode() + b"\0" + self.files[rel] + b"\0")
         return h.hexdigest(), exact
@@ -319,16 +319,9 @@ def migratable(approvals: dict[str, Any]) -> dict[str, str | None]:
     return {name: entry.get("digest") if entry.get("exact") is True else None for name, entry in approvals.items()}
 
 
-def content_hash(folder: Path) -> str:
-    h = hashlib.sha256()
-    for path in sorted(p for p in folder.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
-        h.update(path.relative_to(folder).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
-    return h.hexdigest()
-
-
 def content_digest(folder: Path) -> tuple[str, bool, str]:
     """A skill's or agent's digest, whether it can only be this content's, and why it is empty when it is.
-    content_hash joins names and bytes with NUL and no lengths, so a file holding NUL could stand for
+    It joins names and bytes with NUL and no lengths, so a file holding NUL could stand for
     several files; and it passes over a __pycache__, so it can't stand for a folder that holds one. The
     digest is empty for what the manifest gate refuses unread: a link, which would be read through, or a
     folder over its size. Each file is read once: what is judged exact is what was hashed."""
@@ -343,7 +336,7 @@ def content_digest(folder: Path) -> tuple[str, bool, str]:
     if sum(p.stat().st_size for p in files if p.is_file()) > MAX_BYTES:
         return "", False, "size"
     h, exact = hashlib.sha256(), len(files) == len(everything)
-    for path in sorted(p for p in files if p.is_file()):  # as content_hash does
+    for path in sorted(p for p in files if p.is_file()):  # the order every stored approval has
         data = personal_data.read_plain(path)
         exact = exact and b"\0" not in data
         h.update(path.relative_to(folder).as_posix().encode() + b"\0" + data + b"\0")
@@ -746,9 +739,9 @@ class SkillManager:
         with tempfile.TemporaryDirectory(prefix="aura-skill-run-") as scratch:
             copy = Path(scratch) / "skill"
             checked_copy(skill.path, copy)
-            digest = content_hash(copy)
             if not is_approved(copy, approval.get("digest")):
                 raise SkillRefused("changed", f"{name} changed after its approval")
+            digest = str(approval["digest"])  # the copy's own, exactly: that was just checked
             found = self.sandbox.image_id(str(approval.get("image") or ""))
             if not found:
                 raise SkillRefused("image_missing", "the skill's image is missing; open the Workshop")

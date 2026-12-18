@@ -1,12 +1,11 @@
 import shutil
 from pathlib import Path
 
-from conftest import call, make_aura, tool_turn
+from conftest import call, content_hash, make_aura, tool_turn
 from langchain_core.messages import AIMessage
 
 from aura.capabilities import select, skill_capability
 from aura.chat_skills import command
-from aura.skills import content_hash
 from aura.tools.sandbox import RunResult
 
 

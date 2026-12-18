@@ -28,7 +28,7 @@ from aura.audit import AuditLog
 from aura.vault_git import VaultRepo
 from aura.config import Settings
 from aura.tools.vault import BUILD_OUTPUT
-from aura.skills import HOL_RUNNER, HOL_RUNNERS, LIVE_SKILLS, SkillError, SkillManager, content_hash, load_manifest, real_folder
+from aura.skills import HOL_RUNNER, HOL_RUNNERS, LIVE_SKILLS, SkillError, SkillManager, load_manifest, read_skill, real_folder
 
 MAX_SAVEPOINTS = 3
 SAVEPOINT_ID = re.compile(r"^\d{8}T\d{6}Z-[a-f0-9]{8}$")
@@ -199,14 +199,18 @@ class HolManager:
             inbox.parent.mkdir(parents=True, exist_ok=True)
             staging = Path(tempfile.mkdtemp(prefix=".hol-prepare-", dir=inbox.parent))
             try:
-                shutil.copytree(skill.path, staging / name, symlinks=False)
+                # An external edit can race this even though HOL serializes its own requests.  The
+                # live folder is read once, and the candidate is written from the bytes that were
+                # checked: exactly the approved ones, or there is no candidate.
+                changed = "The installed skill changed while preparing the HOL session; try again."
+                try:
+                    read = read_skill(skill.path)
+                except (SkillError, OSError) as error:
+                    raise HolError(changed) from error
+                if read.digest() != (skill.digest, True):
+                    raise HolError(changed)
                 candidate = staging / name
-                # An external edit can race the copy even though HOL serializes its own
-                # requests.  Refuse a candidate whose source no longer matches the approved
-                # snapshot; the staging cleanup below leaves neither a partial Inbox candidate
-                # nor an apparently versioned copy of mixed live contents.
-                if content_hash(skill.path) != skill.digest:
-                    raise HolError("The installed skill changed while preparing the HOL session; try again.")
+                read.write(candidate)
                 manifest_text = (candidate / "skill.toml").read_text(encoding="utf-8")
                 major, minor, _patch = (int(part) for part in manifest["version"].split("."))
                 next_version = f"{major}.{minor + 1}.0"

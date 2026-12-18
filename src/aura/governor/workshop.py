@@ -60,7 +60,6 @@ from aura.skills import (
     SkillError,
     SkillManager,
     SkillRefused,
-    content_hash,
     dependency_image_for,
     dockerfile,
     is_approved,
@@ -1025,11 +1024,12 @@ class Workshop:
         if live.is_dir():
             try:
                 installed = load_manifest(live)
-                same_content = content_hash(folder) == content_hash(live)
+                # The files themselves: other files can share a digest, and would keep the version (Aura, 2026-12-18).
+                same_files = read_skill(folder).files == read_skill(live).files
                 candidate_version = tuple(int(part) for part in manifest["version"].split("."))
                 installed_version = tuple(int(part) for part in installed["version"].split("."))
-                if same_content:
-                    add(Finding("version", "pass", "candidate is identical to the installed skill; re-approval is idempotent"))
+                if same_files:
+                    add(Finding("version", "pass", "the candidate's files are the installed skill's; approving it again changes none of them"))
                 elif candidate_version <= installed_version:
                     add(Finding("version", "reject", "an edited installed skill must have a higher semantic version",
                                 f"installed {installed['version']}, candidate {manifest['version']}"))

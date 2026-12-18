@@ -308,7 +308,7 @@ def test_missing_legacy_skills_are_copied_to_the_vault_registry_without_overwrit
     (legacy / "already_local").mkdir()
     (legacy / "already_local" / "skill.py").write_text("root version\n")
 
-    from aura.skills import content_hash
+    from conftest import content_hash
     approved = {name: content_hash(legacy / name) for name in ("from_root", "already_local")}
     migrated = vault.migrate_skill_registry(source, approved)
 
@@ -322,7 +322,7 @@ def test_only_the_exact_content_the_user_approved_migrates(env):  # the user, 20
     vault, _, root, _, _ = env
     source = root.parent / "Aura"
     legacy = source / "skills"
-    from aura.skills import content_hash
+    from conftest import content_hash
     for name in ("approved", "pending", "changed", "undated"):
         (legacy / name).mkdir(parents=True, exist_ok=True)
         (legacy / name / "skill.py").write_text(name)
@@ -337,7 +337,7 @@ def test_only_the_exact_content_the_user_approved_migrates(env):  # the user, 20
 
 
 def test_nothing_migrates_through_a_linked_project_folder(env, tmp_path):  # Aura's review of the entry rule
-    from aura.skills import content_hash
+    from conftest import content_hash
     vault, _, root, _, _ = env
     source = root.parent / "Aura"
     (source / "skills" / "approved").mkdir(parents=True)
@@ -349,7 +349,7 @@ def test_nothing_migrates_through_a_linked_project_folder(env, tmp_path):  # Aur
 
 
 def test_content_whose_digest_others_could_share_never_migrates(env):  # Aura's review of the entry rule
-    from aura.skills import content_hash
+    from conftest import content_hash
     vault, _, root, _, _ = env
     source = root.parent / "Aura"
     for name, files in (("one", {"a": b"1\0b\x002"}), ("two", {"a": b"1", "b": b"2"})):

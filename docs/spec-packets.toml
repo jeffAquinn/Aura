@@ -675,9 +675,9 @@ about = "A skill's name."
 
 [[skill-entry-checks.cite]]
 path = "src/aura/skills.py"
-start = "def content_hash(folder: Path)"
-lines = 5
-about = "The approval's digest. Its ambiguity with NUL has its own ticket; the migration and the provenance check refuse such files."
+start = "    def digest(self) -> tuple[str, bool]:"
+lines = 7
+about = "The approval's digest, and whether other files could share it. Every gate asks for both since skill-fingerprints-design.md."
 
 [[skill-entry-checks.cite]]
 path = "src/aura/skills.py"

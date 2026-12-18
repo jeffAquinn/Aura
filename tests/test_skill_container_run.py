@@ -10,11 +10,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import content_hash
 
 from aura import skills as skills_module
 from aura.audit import AuditLog
 from aura.governor.workshop import Workshop
-from aura.skills import SkillManager, SkillRefused, checked_copy, content_hash
+from aura.skills import SkillManager, SkillRefused, checked_copy
 from aura.tools import sandbox as sandbox_module
 from aura.tools.sandbox import RunResult, Sandbox
 

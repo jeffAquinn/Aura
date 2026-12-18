@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import ScriptedModel, approving, call, make_aura, tool_turn
+from conftest import ScriptedModel, approving, call, content_hash, make_aura, tool_turn
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, LLMResult
@@ -30,7 +30,6 @@ from aura.middleware import (
     filesystem_evidence_limit,
     without_provider_thinking,
 )
-from aura.skills import content_hash
 from aura.tools.web import FALLBACK_NOTICE, Hit, WebSearch
 
 
