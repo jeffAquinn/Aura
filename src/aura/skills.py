@@ -389,6 +389,19 @@ def dockerfile(pins: list[tuple[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def read_approvals(path: Path) -> dict[str, dict[str, Any]]:
+    """The approvals of skills or of agents. None yet is an empty record; one that can't be read is an error."""
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise SkillError(f"the approvals can't be read, so nothing was changed: {getattr(error, 'strerror', None) or 'the file is damaged'}") from error
+    if not isinstance(found, dict):
+        raise SkillError("the approvals can't be read, so nothing was changed: the file is damaged")
+    return found
+
+
 @dataclass
 class Skill:
     name: str
@@ -425,10 +438,16 @@ class SkillManager:
     # ── approvals (outside the repository) ─────────────────────────────────────────────────
 
     def approvals(self) -> dict[str, dict[str, Any]]:
+        """What is approved. None when it can't be read: then nothing loads."""
         try:
-            return json.loads(self.approvals_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            return self.kept_approvals()
+        except SkillError:
             return {}
+
+    def kept_approvals(self) -> dict[str, dict[str, Any]]:
+        """The same, for a write or a removal, which must never take "can't be read" for "none": an approval
+        would replace all the others, and an approved skill would be removed (Aura, quarantine round 4)."""
+        return read_approvals(self.approvals_path)
 
     def _save(self, approvals: dict[str, dict[str, Any]]) -> None:
         self.approvals_path.parent.mkdir(parents=True, exist_ok=True)
@@ -453,7 +472,7 @@ class SkillManager:
         immutable ID (R13); an approval without one is audited again before a container runs it. `exact`: the
         audit found that the digest can only be this content's (governor/evidence.py)."""
         with self._lock:
-            approvals = self.approvals()
+            approvals = self.kept_approvals()
             approvals[name] = {"digest": digest, "version": version, "image": image, "image_id": image_id,
                                "enabled": True, "exact": exact,
                                "packages": [list(p) for p in packages or []],
@@ -521,9 +540,11 @@ class SkillManager:
 
     def vouch(self, sources: dict[str, Path | dict[str, bytes]]) -> list[str]:
         """Mark an older approval as exact when there is proof: Aura's own source of that skill, outside the Vault,
-        is exact and has the approved digest. Only those files can then have it, so what loads is that source, byte
-        for byte. It approves nothing: without it the skill waits for a new audit (Aura, entry round 4). What can't
-        be read or written now, as on a full drive, is tried again at the next start."""
+        is exact and has the approved digest, and holds only Python files and skill.toml. Other files with that digest
+        would hold a NUL byte in one of these, under its own name, and neither can be read with one: no audit ever
+        passed them, so these are the files that were approved (Aura, entry round 5). It approves nothing: without
+        proof the skill waits for a new audit. What can't be read or written now, as on a full drive, is tried again
+        at the next start."""
         done = []
         for name, entry in self.approvals().items():
             if entry.get("exact") is True or name not in sources:
@@ -531,7 +552,9 @@ class SkillManager:
             try:
                 source = sources[name]
                 # A checkout where the tests were run holds compiled code, which is in no digest and never installed.
-                digest, exact = Reading(source if isinstance(source, dict) else read_skill(source).files, cache=False).digest()
+                files = source if isinstance(source, dict) else read_skill(source).files
+                digest, exact = Reading(files, cache=False).digest()
+                exact = exact and all(rel == "skill.toml" or rel.endswith(".py") for rel in files)
                 if exact and digest == entry.get("digest") and self._update(name, lambda a: a.update(exact=True), digest):
                     done.append(name)
             except (SkillError, OSError) as error:
@@ -552,10 +575,10 @@ class SkillManager:
 
     # ── discovery ──────────────────────────────────────────────────────────────────────────
 
-    def scan(self) -> list[Skill]:
+    def scan(self, approvals: dict[str, dict[str, Any]] | None = None) -> list[Skill]:
         """Every live skill and its standing. Each is read once, so the manifest, the digest and the standing are all
         about the same bytes, whatever is written to the folder meanwhile (security review, 2026-12-17)."""
-        approvals = self.approvals()
+        approvals = self.approvals() if approvals is None else approvals
         skills = []
         for folder in sorted(p for p in self.dir.glob("*") if p.is_dir() and not p.name.startswith((".", "_"))):
             approved = approvals.get(folder.name)
@@ -624,14 +647,19 @@ class SkillManager:
         """Every skill run goes through here. A skill flagged since it loaded never runs."""
         if (self.approvals().get(skill.name) or {}).get("flag"):
             raise SkillFlagged(f"{skill.name} was disabled by the Continuous Audit")
-        approval = self.approvals().get(skill.name) or {}
         # What was approved, read once, and nothing else: the live folder is in the Vault, where anything may write,
         # and this skill was looked at when the turn began (found beside Aura's F6, 2026-12-17). The approval is read
-        # now too, so it is never compared with a digest that itself came from the Vault.
+        # now too, so it is never compared with a digest that itself came from the Vault, and after the files, so a
+        # flag that arrived meanwhile counts.
+        if self._linked(skill.path):
+            raise SkillChanged(f"{skill.name} is reached through a link")
         try:
             read = read_skill(skill.path)
         except (SkillError, OSError) as error:
             raise SkillChanged(f"{skill.name} changed and can't be read") from error
+        approval = self.approvals().get(skill.name) or {}
+        if approval.get("flag"):
+            raise SkillFlagged(f"{skill.name} was disabled by the Continuous Audit")
         if approval.get("exact") is not True or approval.get("digest") != skill.digest or read.digest() != (approval["digest"], True):
             raise SkillChanged(f"{skill.name} changed after its approval")
         manifest = manifest_of(skill.name, read.files)  # what it may do is what these files say: they were approved

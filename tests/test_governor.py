@@ -2400,3 +2400,65 @@ def test_a_file_that_grows_while_it_is_read_is_refused(env, monkeypatch):
     monkeypatch.setattr(skills.os, "lstat", then_grows)
     with pytest.raises(skills.SkillError, match="larger than"):
         skills.read_skill(folder)
+
+
+# --- the entry rule, Aura's round 5 (2026-12-17) ---
+
+def test_an_older_approval_is_proven_only_where_no_other_files_could_share_its_digest(env, tmp_path):  # F4
+    """Other files with the same digest need a NUL byte in one of these. Python and skill.toml can't be read with
+    one, so no audit ever passed them. In any other file nobody would have noticed."""
+    settings, _, manager, _ = env
+    draft = settings.skills_inbox / "pdf_text"
+    for extra, proven in ((None, True), ("helper.py", True), ("notes.md", False), ("other.toml", False)):
+        if extra:
+            (draft / extra).write_text("x = 1\n")
+        own = tmp_path / str(extra) / "pdf_text"
+        shutil.copytree(draft, own, ignore=shutil.ignore_patterns("__pycache__"))
+        manager.approve("pdf_text", ws.evidence.digest(own)[0], "1.0.0", "aura-deps:x")
+        assert manager.vouch({"pdf_text": own}) == (["pdf_text"] if proven else []), extra
+        if extra:
+            (draft / extra).unlink()
+
+
+def test_a_run_reads_nothing_through_a_registry_that_became_a_link(env, tmp_path, monkeypatch):  # F8
+    from aura import skills
+    settings, workshop, manager, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    (skill,) = manager.loaded()
+    elsewhere = tmp_path / "elsewhere"
+    settings.skills_dir.rename(elsewhere)
+    settings.skills_dir.symlink_to(elsewhere, target_is_directory=True)
+    read = []
+    monkeypatch.setattr(skills, "read_skill", lambda folder: read.append(folder))
+    with pytest.raises(skills.SkillChanged):
+        manager._run_in_sandbox(skill, "aura-deps:x", {"path": "a.pdf"})
+    assert read == []
+
+
+def test_a_flag_that_arrives_while_the_files_are_read_stops_the_run(env, monkeypatch):
+    from aura import skills
+    _, workshop, manager, _ = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    (skill,) = manager.loaded()
+    real = skills.read_skill
+
+    def flagged(folder):
+        manager.flag("pdf_text", "code", [{"message": "x"}], skill.digest)
+        return real(folder)
+    monkeypatch.setattr(skills, "read_skill", flagged)
+    with pytest.raises(skills.SkillFlagged):
+        manager._run_in_sandbox(skill, "aura-deps:x", {"path": "a.pdf"})
+
+
+def test_a_source_folder_that_cant_be_listed_never_stops_the_start(env):
+    from aura.tools import Toolbox
+    settings, workshop, _, sandbox = env
+    source = settings.project_dir / "skills"
+    source.mkdir(parents=True, exist_ok=True)
+    source.chmod(0)
+    try:
+        assert workshop.offer_repo_skills() == []
+        Toolbox.from_settings(settings, sandbox=sandbox)
+    finally:
+        source.chmod(0o755)
+    assert entries_of(workshop, "skill_offer_refused")

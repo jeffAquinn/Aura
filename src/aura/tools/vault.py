@@ -603,10 +603,15 @@ class Vault:
         except SkillError as error:
             self.audit.record("skill_registry_refused", reason=str(error))
             return []
+        try:
+            folders = sorted(legacy.iterdir())
+        except OSError as error:
+            self.audit.record("skill_registry_refused", reason=f"the older skills folder can't be listed: {error.strerror}")
+            return []
         target.mkdir(parents=True, exist_ok=True)
         migrated: list[str] = []
         differ: list[str] = []
-        for folder in sorted(legacy.iterdir()):
+        for folder in folders:
             if (not folder.is_dir() or folder.is_symlink() or folder.name.startswith((".", "_"))
                     or not approved.get(folder.name) or (target / folder.name).exists()):
                 continue

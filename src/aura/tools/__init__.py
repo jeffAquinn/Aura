@@ -201,7 +201,10 @@ class Toolbox:
         skills = SkillManager(settings.skills_dir, settings.data_dir, sandbox, audit, vault_dir=settings.vault_dir)
         own = settings.project_dir / "skills"  # Aura's own sources, outside the Vault
         outside = not own.resolve().is_relative_to(settings.vault_dir.resolve())  # nothing in the Vault proves anything about the Vault
-        sources: dict[str, Any] = {p.name: p for p in own.iterdir() if p.is_dir() and not p.is_symlink()} if outside and own.is_dir() and not own.is_symlink() else {}
+        sources: dict[str, Any] = {}
+        with suppress(OSError):  # a folder that can't be listed proves nothing, and is no reason to stop the start
+            if outside and own.is_dir() and not own.is_symlink():
+                sources = {p.name: p for p in own.iterdir() if p.is_dir() and not p.is_symlink()}
         skills.vouch(sources | {BUILTIN_NAME: BUILTIN_FILES})
         # Older Aura versions kept the live registry beside the source checkout. Bring only
         # missing skills whose exact content was approved into the Vault; never overwrite a user's

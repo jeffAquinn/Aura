@@ -397,8 +397,8 @@ about = "What the skill_audited entry gains. A failed write is named, and the au
 
 [[skill-provenance.cite]]
 path = "scripts/skill-provenance.py"
-start = "def digest_of(folder: Path)"
-lines = 131
+start = "def digest_of("
+lines = 132
 about = "The read-only check."
 
 [[skill-provenance.cite]]
@@ -439,13 +439,13 @@ about = "The guarded folders."
 [[skill-entry.cite]]
 path = "src/aura/tools/vault.py"
 start = "    def _refuse_generated(self"
-lines = 35
+lines = 34
 about = "The guard every tool write, folder and delete passes."
 
 [[skill-entry.cite]]
 path = "src/aura/tools/vault.py"
 start = "    def migrate_skill_registry(self"
-lines = 48
+lines = 53
 about = "The start-up copy: only the exact approved content."
 
 [[skill-entry.cite]]
@@ -474,13 +474,13 @@ note = "Round 4: the tests run on a private copy too (F5), and a task can be dec
 [[skill-provenance-workshop.cite]]
 path = "src/aura/governor/workshop.py"
 start = "    def _run(self, task: Task)"
-lines = 34
+lines = 40
 about = "One audit, from staging to its log entry."
 
 [[skill-provenance-workshop.cite]]
 path = "src/aura/governor/workshop.py"
 start = "    def _audit(self, task: Task)"
-lines = 146
+lines = 151
 about = "The private copy, then the gates in order."
 
 [[skill-provenance-workshop.cite]]
@@ -533,7 +533,7 @@ about = "Her second blocker: only the checked copy goes live."
 [[skill-provenance-tests.cite]]
 path = "tests/test_skill_provenance.py"
 start = "def kept_as(settings, change)"
-lines = 10
+lines = 8
 about = "The helper: an evidence file changed, with the log naming it by its new hash."
 
 [[skill-provenance-tests.cite]]
@@ -598,7 +598,7 @@ note = "For Aura's HOLD of 2026-12-16: the paths her packet didn't quote. The au
 [[skill-entry-paths.cite]]
 path = "src/aura/governor/workshop.py"
 start = "    def offer_repo_skills(self)"
-lines = 63
+lines = 69
 about = "The start-up offer. The user allowed it on 2026-12-16: the copy only waits in the inbox."
 
 [[skill-entry-paths.cite]]
@@ -698,7 +698,7 @@ about = "The approval is bound to the audited digest."
 
 [[skill-entry-checks.cite]]
 path = "src/aura/skills.py"
-start = "    def scan(self) -> list[Skill]"
+start = "    def scan("
 lines = 32
 about = "Loading: the files on disk must give the approved digest, every time."
 
@@ -753,19 +753,19 @@ about = "The same rule for an agent."
 [[skill-entry-checks.cite]]
 path = "src/aura/skills.py"
 start = "    def vouch(self"
-lines = 30
+lines = 34
 about = "Round 4, F4 and F8: the proof an older approval needs, and no link at any level."
 
 [[skill-entry-checks.cite]]
 path = "src/aura/tools/__init__.py"
 start = "        skills = SkillManager(settings.skills_dir"
-lines = 5
+lines = 8
 about = "Where Aura vouches for her own skills, at her start."
 
 [[skill-entry-checks.cite]]
 path = "src/aura/skills.py"
 start = "    def _run_in_sandbox(self"
-lines = 26
+lines = 31
 about = "Every run of a skill in a chat: from a private copy of what is approved now."
 
 [[skill-entry-checks.cite]]
@@ -909,7 +909,7 @@ about = "The swap in the inbox. What was flagged is moved aside, compared again,
 [[quarantine-clean.cite]]
 path = "src/aura/governor/workshop.py"
 start = "    def _settle_installed("
-lines = 85
+lines = 86
 about = "What happens to the installed copy."
 
 [quarantine-entry]
@@ -920,7 +920,7 @@ note = "Tickets T7a and T7e. `_install`, which both deploys use, is in skill-pro
 [[quarantine-entry.cite]]
 path = "src/aura/agents.py"
 start = "    def approvals(self)"
-lines = 47
+lines = 54
 about = "An agent's approval, by content, outside the Vault. A later finding is bound to the approval it was about."
 
 [[quarantine-entry.cite]]
@@ -938,7 +938,7 @@ about = "The start of recognition, under the same lock, and a suspension."
 [[quarantine-entry.cite]]
 path = "src/aura/agents.py"
 start = "    def retire("
-lines = 25
+lines = 26
 about = "Removing a record: an unaudited one leaves the Vault."
 
 [[quarantine-entry.cite]]
@@ -958,6 +958,12 @@ path = "src/aura/governor/continuous.py"
 start = "    def _run(self, kind"
 lines = 84
 about = "The daily check, whole."
+
+[[quarantine-entry.cite]]
+path = "src/aura/agents.py"
+start = "    def retire(self"
+lines = 20
+about = "Round 4: a retirement reads the approvals before anything moves."
 
 [quarantine-reasons]
 title = "The quarantine: the reasons, what Aura is told, and the user's button"
@@ -1095,6 +1101,18 @@ start = "    def set_enabled(self"
 lines = 8
 about = "Round 3, F15: a check's switch is bound to what it was about."
 
+[[quarantine-compare.cite]]
+path = "src/aura/skills.py"
+start = "    def approvals(self)"
+lines = 17
+about = "Round 4: the approvals, read for use and read for a write or a removal."
+
+[[quarantine-compare.cite]]
+path = "src/aura/skills.py"
+start = "def read_approvals("
+lines = 11
+about = "Round 4: one that can't be read is an error, never an empty record."
+
 [quarantine-tests-round-2]
 title = "The quarantine: the regressions of Aura's second round"
 spec = "quarantine-review.md"
@@ -1179,3 +1197,36 @@ path = "tests/test_quarantine.py"
 start = "# --- Aura's round 3 of the quarantine (2026-12-17) ---"
 lines = 107
 about = "F6, F9, F14 to F17 and F19."
+
+[skill-provenance-tests-round-5]
+title = "The regressions of Aura's fifth round of T1c"
+spec = "skill-provenance-review.md"
+note = "Each seen to fail first."
+
+[[skill-provenance-tests-round-5.cite]]
+path = "tests/test_skill_provenance.py"
+start = "# --- Aura's round 5, 2026-12-17 ---"
+lines = 69
+about = "The three findings."
+
+[skill-entry-tests-round-5]
+title = "The regressions of the entry rule's round 5"
+spec = "skill-entry-review.md"
+note = "Each seen to fail first."
+
+[[skill-entry-tests-round-5.cite]]
+path = "tests/test_governor.py"
+start = "# --- the entry rule, Aura's round 5 (2026-12-17) ---"
+lines = 60
+about = "The four findings."
+
+[quarantine-tests-round-4]
+title = "The quarantine: the regressions of Aura's fourth round"
+spec = "quarantine-review.md"
+note = "Each seen to fail first."
+
+[[quarantine-tests-round-4.cite]]
+path = "tests/test_quarantine.py"
+start = "# --- Aura's round 4 of the quarantine (2026-12-17) ---"
+lines = 66
+about = "The three findings, for skills as well as agents."

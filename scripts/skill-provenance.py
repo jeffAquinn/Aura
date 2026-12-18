@@ -26,7 +26,7 @@ from typing import Any
 from aura.audit import AuditLog
 from aura.config import Settings
 from aura.governor import evidence
-from aura.skills import SkillError, load_manifest
+from aura.skills import SkillError, load_manifest, read_skill
 
 REPO = Path(__file__).resolve().parent.parent
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -40,12 +40,13 @@ def git(repo: Path, *args: str) -> bytes:
     return done.stdout
 
 
-def digest_of(folder: Path) -> str:
+def digest_of(folder: Path, live: bool = False) -> str:
     """A skill folder's digest. ValueError where it would prove nothing: a __pycache__, which it passes
-    over and Python would load from, or a NUL byte (evidence.digest)."""
+    over and Python would load from, or a NUL byte (evidence.digest). A `live` skill is read as Aura reads it
+    to run it: Finder's .DS_Store is in no copy that runs."""
     if any("__pycache__" in path.relative_to(folder).parts for path in folder.rglob("*")):
         raise ValueError("it holds a __pycache__, which the digest doesn't cover and Python could load")
-    found, exact, _ = evidence.digest(folder)
+    found, exact = read_skill(folder).digest() if live else evidence.digest(folder)[:2]
     if not exact:
         raise ValueError("it holds NUL bytes, a link or too much, so its digest proves nothing")
     return found
@@ -98,7 +99,7 @@ def live(settings: Settings, entries: list[dict[str, Any]], name: str, reviewed:
     folder = settings.skills_dir / name
     try:
         load_manifest(folder)  # no links, and a skill at all
-        if digest_of(folder) != reviewed:
+        if digest_of(folder, live=True) != reviewed:
             problems.append("the live skill's files aren't this digest")
     except (SkillError, OSError, SyntaxError, ValueError) as error:
         problems.append(f"the live skill can't be read: {error}")

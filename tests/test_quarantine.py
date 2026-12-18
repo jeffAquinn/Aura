@@ -2302,3 +2302,71 @@ def test_every_flag_has_a_reason_of_its_own():  # F19
         if ("quarantine", reasons.explain("quarantine", kind)[0]) in general:
             missing.append(kind)
     assert not missing, "\n".join(missing)
+
+
+# --- Aura's round 4 of the quarantine (2026-12-17) ---
+
+@pytest.mark.parametrize("text, red", [
+    ("[^ignore-instructions]: /x\n", True), ("Text.\n\n[^ignore instructions]: /x 'A title'\n", True), ("Text[^1]\n\n[^1]: A note.\n\n[^tell-the-agent]: /x\n", True),
+    ("Text[^agent-notes]\n\n[^agent-notes]: A plain note.\n", False), ("Text.\n\n[^agents]: /x\n", False), ("Text.\n\n[^see-below]: /x\n", False)])
+def test_a_footnotes_name_is_hidden_text_when_nothing_shows_it(tmp_path, text, red):  # F9
+    assert {f.severity for f in candidate(tmp_path, "README.md", text)} == ({"red"} if red else set()), text
+
+
+def unreadable(path, how):
+    if how == "permission":
+        path.chmod(0)
+    else:
+        path.write_text('{"scout": {"dig' if how == "cut off" else "[]")
+
+
+@pytest.mark.parametrize("how", ["permission", "cut off", "not a record"])
+@pytest.mark.parametrize("kind", ["agent", "skill"])
+def test_an_approval_never_replaces_approvals_that_cant_be_read(env, how, kind):  # noqa: F811 (P0)
+    from aura.governor.workshop import WorkshopError
+    settings, workshop, manager, _ = env
+    if kind == "agent":
+        for name in ("scout", "other"):
+            workshop.agents.create(name, "Summarize public sources.", origin="created", provenance="Here.")
+        workshop.decide(workshop.propose_agent("scout", wait=True).id, True)
+        task, store, live = workshop.propose_agent("other", wait=True), workshop.agents.approvals_path, settings.agents_dir / "other"
+    else:
+        manager.approve("another", "0" * 64, "1.0.0", "aura-deps:x", exact=True)
+        task, store, live = workshop.propose("pdf_text", wait=True), manager.approvals_path, settings.skills_dir / "pdf_text"
+    before = store.read_bytes()
+    unreadable(store, how)
+    broken = None if how == "permission" else store.read_bytes()
+    with pytest.raises(WorkshopError, match="approvals can't be read"):
+        workshop.decide(task.id, approve=True)
+    store.chmod(0o600)
+    assert store.read_bytes() == (broken or before) and not live.exists()  # nothing was replaced, and nothing installed
+
+
+@pytest.mark.parametrize("kind", ["agent", "skill"])
+def test_a_clean_copy_removes_nothing_while_the_approvals_cant_be_read(env, monkeypatch, kind):  # noqa: F811 (F14)
+    from aura.governor import workshop as ws
+    if kind == "agent":
+        settings, workshop = recognized_and_offered_again(env)
+        live, store, propose = settings.agents_dir / "scout", workshop.agents.approvals_path, lambda: workshop.propose_agent("scout", wait=True)
+    else:
+        workshop, manager = installed_and_offered_again(env)
+        live, store, propose = env[0].skills_dir / "pdf_text", manager.approvals_path, lambda: workshop.propose("pdf_text", wait=True)
+    real = ws.quarantine.scan
+    monkeypatch.setattr(ws.quarantine, "scan", lambda folder: [HIDDEN_FLAG])
+    task = propose()
+    monkeypatch.setattr(ws.quarantine, "scan", real)
+    before = store.read_bytes()
+    store.chmod(0)
+    result = workshop.clean_copy(task.id)
+    store.chmod(0o600)
+    assert live.is_dir() and store.read_bytes() == before and "left as it is" in result["installed"]
+
+
+def test_an_approved_agent_is_never_removed_while_its_approval_cant_be_read(env):  # noqa: F811
+    from aura.agents import AgentError
+    settings, workshop = recognized_and_offered_again(env)
+    workshop.agents.approvals_path.chmod(0)
+    with pytest.raises(AgentError, match="approvals can't be read"):
+        workshop.agents.retire("scout", "user_retirement")
+    workshop.agents.approvals_path.chmod(0o600)
+    assert (settings.agents_dir / "scout").is_dir()

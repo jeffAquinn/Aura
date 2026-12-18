@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from aura.audit import AuditLog
-from aura.skills import SkillError, is_approved, real_folder
+from aura.skills import SkillError, is_approved, read_approvals, real_folder
 
 
 class AgentError(ValueError):
@@ -105,18 +105,25 @@ class AgentRegistry:
                 raise AgentError(str(error)) from error
 
     def approvals(self) -> dict[str, dict[str, Any]]:
+        """What is approved. None when it can't be read: then no agent is recognized."""
         try:
-            found = json.loads(self.approvals_path.read_text(encoding="utf-8")) if self.approvals_path else {}
-        except (OSError, ValueError):
+            return self.kept_approvals()
+        except AgentError:
             return {}
-        return found if isinstance(found, dict) else {}
+
+    def kept_approvals(self) -> dict[str, dict[str, Any]]:
+        """The same, for a write or a removal, which must never take "can't be read" for "none" (Aura, quarantine round 4)."""
+        try:
+            return read_approvals(self.approvals_path) if self.approvals_path else {}
+        except SkillError as error:
+            raise AgentError(str(error)) from error
 
     def _approve(self, name: str, digest: str | None) -> None:
         """Keep the approval of this content, or end it (None). Written whole, as the skills' file is."""
         if self.approvals_path is None:
             raise AgentError("there is nowhere to keep an agent's approval")
         with self._lock:
-            kept = {key: value for key, value in self.approvals().items() if key != name}
+            kept = {key: value for key, value in self.kept_approvals().items() if key != name}
             if digest is not None:
                 # Exact: only content whose digest no other files could have is ever recognized (Workshop._install).
                 kept[name] = {"digest": digest, "exact": True, "approved_at": self._now().isoformat(timespec="seconds")}
@@ -141,9 +148,9 @@ class AgentRegistry:
         part.write_text(json.dumps(kept, indent=2) + "\n", encoding="utf-8")
         os.replace(part, self.approvals_path)
 
-    def _standing(self, name: str) -> str:
+    def _standing(self, name: str, approvals: dict[str, dict[str, Any]] | None = None) -> str:
         """"approved" only when the record is exactly what the user approved; else "unaudited" or "changed"."""
-        approval = self.approvals().get(name)
+        approval = (self.approvals() if approvals is None else approvals).get(name)
         if not isinstance(approval, dict) or not approval.get("digest"):
             return "unaudited"
         try:
@@ -368,10 +375,11 @@ class AgentRegistry:
         if not source.is_dir():
             raise AgentError(f"'{name}' is not a recognized agent")
         without_finders_files(source)
-        if self._standing(name) != "approved":  # never audited as it is: it leaves the Vault, and no archive keeps its words
+        approvals = self.kept_approvals()  # before anything moves: an approved agent is archived, and never thrown away
+        if self._standing(name, approvals) != "approved":  # never audited as it is: it leaves the Vault, and no archive keeps its words
             place = self.trash_dir / f"{name} (removed by Aura {uuid.uuid4().hex[:8]})"
             shutil.move(str(source), str(place))
-            if name in self.approvals():
+            if name in approvals:
                 self._approve(name, None)
             self.audit.record("agent_record_removed", agent=name, reason="unaudited")
             return {"name": name, "version": "", "purpose": "", "origin": "", "state": "removed", "error": None}
@@ -379,7 +387,7 @@ class AgentRegistry:
             raise AgentError(f"a retired archive already exists for '{name}'")
         self.retired.mkdir(parents=True, exist_ok=True)
         shutil.move(str(source), str(target))
-        if name in self.approvals():
+        if name in approvals:
             self._approve(name, None)
         self._record_lifecycle(name, "retired", reason)
         return {**load_manifest(target), **self.lifecycle(name), "error": None}

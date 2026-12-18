@@ -257,7 +257,9 @@ def _footnotes(text: str, away: list[tuple[int, int]]) -> Iterator[tuple[int, in
         if _one_line(note["label"]) in used:
             used.remove(_one_line(note["label"]))  # only the first of a name is shown
         else:
-            yield start, end, text[note.end() : end], cut
+            # A reader without footnotes takes it for a link definition, and hides its name as well. One word says nothing.
+            name = note["label"] if len(_words(note["label"])) > 1 else ""
+            yield start, end, f"{text[note.end() : end]} {name}".rstrip(), cut
 
 
 def _titles(text: str) -> Iterator[tuple[int, int, str, bool]]:

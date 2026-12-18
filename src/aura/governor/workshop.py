@@ -225,9 +225,15 @@ class Workshop:
         except SkillError as error:
             self.audit.record("skill_offer_refused", reason=str(error))
             return added
+        try:
+            folders = sorted(p for p in source.iterdir() if p.is_dir() and not p.is_symlink() and not p.name.startswith((".", "_")))
+        except OSError as error:
+            with suppress(OSError):
+                self.audit.record("skill_offer_refused", reason=f"Aura's own skills can't be listed: {error.strerror}")
+            return added
         changed = False
         approved = self.manager.approvals()  # approved and gone from the Vault: lost, not returned by the user
-        for folder in sorted(p for p in source.iterdir() if p.is_dir() and not p.is_symlink() and not p.name.startswith((".", "_"))):
+        for folder in folders:
             lost = f"{folder.name}#lost"  # not a skill's name, so never mistaken for one
             if (self.settings.skills_dir / folder.name).exists():
                 changed = offered.pop(lost, None) is not None or changed
@@ -805,8 +811,7 @@ class Workshop:
             except AuditCancelled:
                 task.stage, task.phase = "cancelled", "Cancelled"
                 task.message = "Cancelled. Nothing was installed."
-                self.audit.record("agent_audit_cancelled" if task.kind == "agent" else "skill_audit_cancelled",
-                                  **({"agent": task.skill} if task.kind == "agent" else {"skill": task.skill}), task=task.id)
+                self._record_end(task, "cancelled")
                 self._cleanup(task)
                 self._drop_test_image(task)
             except Exception as e:  # noqa: BLE001: any failure ends the task safely
@@ -814,11 +819,18 @@ class Workshop:
                 failed_phase = task.phase
                 task.stage, task.phase, task.error = "failed", "Failed", detail[:1_200]
                 task.message = f"The audit couldn't finish during {failed_phase.lower()}: {task.error}"
-                self.audit.record("agent_audit_failed" if task.kind == "agent" else "skill_audit_failed",
-                                  **({"agent": task.skill} if task.kind == "agent" else {"skill": task.skill}), task=task.id,
-                                  error=task.error, progress=task.progress)
+                self._record_end(task, "failed", error=task.error, progress=task.progress)
                 self._cleanup(task)
                 self._drop_test_image(task)
+
+    def _record_end(self, task: Task, how: str, **fields: Any) -> None:
+        """An audit that ended without a verdict, in the audit log. On a full drive that can fail as well: then the
+        task says so, and the cleanup still runs, which is what frees the drive (Aura, T1c round 5)."""
+        try:
+            self.audit.record(f"{task.kind}_audit_{how}", **{task.kind: task.skill}, task=task.id, **fields)
+        except OSError as error:
+            log.warning("an audit's end couldn't be recorded: %s", error)
+            task.message += f" The audit log has no entry of this: {error}"
 
     def _evidence(self, task: Task) -> dict[str, Any]:
         """What the audit log keeps of an audit beside its verdict: the digest, the counts, and the hash of
@@ -863,7 +875,12 @@ class Workshop:
         with tempfile.TemporaryDirectory(prefix="aura-audit-") as private:  # only the user can open it
             copy = Path(private) / "shadow"
             shutil.copytree(task.worktree, copy, symlinks=True)
-            return self._audit_agent(task, copy) if task.kind == "agent" else self._audit_skill(task, copy)
+            report = self._audit_agent(task, copy) if task.kind == "agent" else self._audit_skill(task, copy)
+        if not report.blocked:  # the tests and the suite can take minutes: say now that staging changed, not at the approval
+            staged = task.worktree / ("agents" if task.kind == "agent" else "skills") / task.skill
+            without_finders_files(staged)
+            self._as_scanned(task, report, staged)
+        return report
 
     def _audit_skill(self, task: Task, wt: Path) -> AuditReport:
         name = task.skill
@@ -1325,9 +1342,10 @@ class Workshop:
                 return ""
             with LIVE_SKILLS:
                 without_finders_files(live)
-            standing = None if agent else next((s for s in self.manager.scan() if s.name == task.skill), None)
-            status = self.agents._standing(task.skill) if agent else standing.status if standing else ""
-            approved = (self.agents.approvals().get(task.skill) or {}).get("digest") if agent else standing.digest if standing else None
+            approvals = (self.agents if agent else self.manager).kept_approvals()  # unread, an approved one would be removed
+            standing = None if agent else next((s for s in self.manager.scan(approvals) if s.name == task.skill), None)
+            status = self.agents._standing(task.skill, approvals) if agent else standing.status if standing else ""
+            approved = (approvals.get(task.skill) or {}).get("digest") if agent else standing.digest if standing else None
             # An edited live skill is staged with a raised version number, so that line alone may differ.
             if not quarantine.same(live, staged, but_version="" if agent else "skill.toml"):
                 if agent or status == "approved":
@@ -1362,7 +1380,7 @@ class Workshop:
                 self.on_deployed()
                 return "Switched off, because it holds the same as what was flagged. Uninstall it, or approve a repaired version, which replaces it."
             step = "It holds the same as what was flagged, and it couldn't be moved to the Trash. It isn't in use. Remove it yourself"
-            image = None if agent else (self.manager.approvals().get(task.skill) or {}).get("image")
+            image = None if agent else (approvals.get(task.skill) or {}).get("image")
             with LIVE_SKILLS:
                 making = Path(tempfile.mkdtemp(prefix=".removing-", dir=live.parent))
                 try:
@@ -1380,7 +1398,7 @@ class Workshop:
                 step = "Moved to the Trash, because it holds the same as what was flagged. A later step failed, so restart Aura"
                 if not agent:
                     self.manager.forget(task.skill)
-                elif task.skill in self.agents.approvals():
+                elif task.skill in approvals:
                     self.agents._approve(task.skill, None)
             if image:
                 self._remove_or_remember(image)
@@ -1444,13 +1462,21 @@ class Workshop:
             return ""
         return tested if self._image_id(task.report.image) == tested else ""
 
+    @staticmethod
+    def _kept_approvals(registry: SkillManager | AgentRegistry) -> dict[str, dict[str, Any]]:
+        """Asked before anything is installed: an approval that can't be added to the others is none."""
+        try:
+            return registry.kept_approvals()
+        except (SkillError, AgentError) as error:
+            raise WorkshopError(str(error)) from error
+
     def _deploy(self, task: Task) -> None:
         if task.kind == "agent":
             self._deploy_agent(task)
             return
         name = task.skill
         assert task.worktree is not None and task.report is not None
-        old_image = (self.manager.approvals().get(name) or {}).get("image")
+        old_image = (self._kept_approvals(self.manager).get(name) or {}).get("image")
         live = self.settings.skills_dir / name
         self._unlinked(live)
         with LIVE_SKILLS:  # never while a savepoint copies that folder
@@ -1666,7 +1692,7 @@ class Workshop:
         new = task.worktree / "agents" / name
         live = self.settings.agents_dir / name
         self._unlinked(live)
-        edited = self._install(task, new, live, (self.agents.approvals().get(name) or {}).get("digest"))
+        edited = self._install(task, new, live, (self._kept_approvals(self.agents).get(name) or {}).get("digest"))
         self.agents.recognize(name, task.digest)
         self._clear_inbox_source(task)
         self._cleanup(task)

@@ -963,3 +963,74 @@ def test_the_read_only_check_of_the_live_skills_runs(env, monkeypatch, capsys): 
     env[1].decide(audit(env).id, approve=True)
     monkeypatch.setattr(Settings, "from_env", classmethod(lambda cls: env[0]))
     assert module.main() == 0 and "All live and Inbox skills pass" in capsys.readouterr().out
+
+
+# --- Aura's round 5, 2026-12-17 ---
+
+def test_finders_file_in_a_live_skill_keeps_its_provenance(script, deployed, capsys):
+    """It isn't in what runs, so it doesn't make the live skill another one. Any other file still does."""
+    settings, digest, _ = deployed
+    live = settings.skills_dir / "pdf_text"
+    (live / ".DS_Store").write_bytes(b"\0Finder")
+    assert run(script, settings, digest) == 0, capsys.readouterr().out
+    (live / "late.txt").write_text("x")
+    assert run(script, settings, digest) == 1
+
+
+@pytest.mark.parametrize("during", ["tests", "suite"])
+def test_a_change_while_the_last_checks_run_stops_the_audit(env, monkeypatch, during):  # noqa: F811
+    settings, workshop, manager, _ = env
+    workshop.run_suite = True
+
+    def edit():
+        (next(settings.staging_dir.glob("*/skills/pdf_text")) / "late.txt").write_text("x")
+    real = manager.run_tests
+
+    def tests(*args, **kwargs):
+        if during == "tests":
+            edit()
+        return real(*args, **kwargs)
+
+    def suite(worktree, cancel=None):
+        if during == "suite":
+            edit()
+        return SUITE
+    monkeypatch.setattr(manager, "run_tests", tests)
+    monkeypatch.setattr(workshop, "_suite", suite)
+    task = workshop.propose("pdf_text", wait=True)
+    assert task.stage == "awaiting" and task.report.blocked and entries(settings)[-1]["digest_first"]
+
+
+def test_an_agent_changed_while_the_suite_runs_stops_its_audit(env, monkeypatch):  # noqa: F811
+    settings, workshop, _, _ = env
+    workshop.agents.create("scout", "Summarize public sources.", origin="created", provenance="Here.")
+    workshop.run_suite = True
+
+    def suite(worktree, cancel=None):
+        (next(settings.staging_dir.glob("*/agents/scout")) / "late.txt").write_text("x")
+        return SUITE
+    monkeypatch.setattr(workshop, "_suite", suite)
+    task = workshop.propose_agent("scout", wait=True)
+    assert task.report.blocked and entries(settings, "agent_audited")[-1]["digest_first"]
+
+
+@pytest.mark.parametrize("ending", ["failed", "cancelled"])
+def test_an_audit_that_cant_be_recorded_still_cleans_up(env, monkeypatch, ending):  # noqa: F811
+    """The drive stays full: the entry on the failure can't be written either."""
+    _, workshop, _, sandbox = env
+
+    def full(event, **fields):
+        raise OSError(28, "No space left on device")
+    real = workshop._audit
+
+    def audited(task):
+        report = real(task)
+        monkeypatch.setattr(workshop.audit, "record", full)
+        if ending == "cancelled":
+            task.cancel_requested.set()
+            workshop._checkpoint(task, 99, "x")
+        return report
+    monkeypatch.setattr(workshop, "_audit", audited)
+    task = audit(env)
+    assert task.stage == ending and "audit log" in task.message
+    assert not (task.worktree and task.worktree.exists()) and sandbox.removed == [task.test_image]
