@@ -170,6 +170,13 @@ class StateStore:
         rows = self._query("SELECT * FROM turns WHERE id = ?", (turn_id,))
         return dict(rows[0]) if rows else None
 
+    def stopped_by_user(self, conversation: str) -> bool:
+        """Did the user press Stop in this conversation's last turn? (Only Stop asks for a cancel here: a turn
+        whose app went away doesn't. A refused turn never ran.)"""
+        rows = self._query("SELECT cancel_requested FROM turns WHERE conversation = ? AND state != 'refused' "
+                           "ORDER BY rowid DESC LIMIT 1", (conversation,))  # fmt: skip
+        return bool(rows and rows[0]["cancel_requested"])
+
     def interrupt_unfinished_turns(self) -> int:
         """At startup: a turn still 'running' was cut off by the restart."""
         with self.tx() as db:

@@ -111,6 +111,52 @@ def test_docker_not_running_is_explained_to_the_model(tmp_path, monkeypatch):
     assert NOT_OK.match(answer)  # a plan step's tool_ok check counts it as failed, never as done
 
 
+# Docker's words and exit codes with no daemon, read from Docker 29.9.3 on 2026-12-18; older ones end a run with 125.
+NO_SOCKET = ("failed to connect to the docker API at unix:///x/docker.sock; check if the path is correct and if the "
+             "daemon is running: dial unix /x/docker.sock: connect: no such file or directory")
+REFUSED = "Cannot connect to the Docker daemon at tcp://127.0.0.1:9. Is the docker daemon running?"
+
+
+@pytest.mark.parametrize("said", [NO_SOCKET, REFUSED])
+def test_docker_not_running_is_known_before_a_run(tmp_path, monkeypatch, said):
+    monkeypatch.setattr(sb.subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(args, 1, "[]\n", said))
+    for ask in (lambda box: box.run("x"), lambda box: box.image_exists("t"), lambda box: box.image_id("t")):
+        with pytest.raises(sb.SandboxUnavailable, match="Docker isn't running"):
+            ask(make(tmp_path))
+
+
+def _docker_quits(said, code, then_down=True):
+    """Docker answers the image check, and is gone (or not) once the run has ended."""
+    ran = []
+
+    def run(args, **kw):
+        if args[1] == "run":
+            ran.append(args)
+            return subprocess.CompletedProcess(args, code, "", said)
+        down = bool(ran) and then_down
+        return subprocess.CompletedProcess(args, int(down), "[]", said if down else "")
+
+    return run
+
+
+@pytest.mark.parametrize("code", [1, 125])
+@pytest.mark.parametrize("said", [NO_SOCKET, REFUSED])
+def test_docker_quitting_before_the_run_is_said(tmp_path, monkeypatch, said, code):
+    monkeypatch.setattr(sb.subprocess, "run", _docker_quits(said, code))
+    box = make(tmp_path)
+    with pytest.raises(sb.SandboxUnavailable, match="Docker isn't running"):
+        box.run("x")
+    assert box.audit.entries()[-1]["never_started"] is True
+
+
+def test_code_that_prints_dockers_words_is_still_a_run(tmp_path, monkeypatch):
+    """The text is the code's own, and Docker answers: the log must not say that no container ran."""
+    monkeypatch.setattr(sb.subprocess, "run", _docker_quits(NO_SOCKET, 1, then_down=False))
+    box = make(tmp_path)
+    assert box.run("x").exit_code == 1
+    assert [e["never_started"] for e in box.audit.entries() if e["event"] == "container_finished"] == [False]
+
+
 def test_shutdown_removes_only_auras_containers_and_internal_network(tmp_path, monkeypatch):
     calls = []
 

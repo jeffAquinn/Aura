@@ -165,8 +165,13 @@ def find_docker() -> str:
     raise SandboxUnavailable("Docker isn't installed.")
 
 
+# Docker 29 says "failed to connect to the docker API" when its socket is missing (Docker Desktop is closed).
+DAEMON_DOWN = ("cannot connect to the docker daemon", "failed to connect to the docker api", "error during connect")
+
+
 def _daemon_down(stderr: str) -> bool:
-    return "Cannot connect to the Docker daemon" in stderr or "error during connect" in stderr
+    said = stderr.lower()
+    return any(words in said for words in DAEMON_DOWN)
 
 
 class Sandbox:
@@ -222,6 +227,18 @@ class Sandbox:
     @staticmethod
     def _inspect(docker: str, tag: str) -> subprocess.CompletedProcess[str]:
         return inspect_image(docker, tag)
+
+    def _never_started(self, docker: str, result: RunResult) -> bool:
+        """Was Docker down, so that `docker run` started nothing? It exits 125 then, and 1 since Docker 29. A
+        program's own failure is 1 too, and it may print the same words, so then Docker is asked as well."""
+        if result.exit_code not in (1, 125) or not _daemon_down(result.stderr):
+            return False
+        if result.exit_code == 125:
+            return True
+        try:
+            return _daemon_down(self._inspect(docker, self.image).stderr)
+        except (OSError, SandboxUnavailable):
+            return True  # it doesn't answer at all
 
     def image_id(self, tag: str) -> str:
         """The image's immutable ID (sha256:...), or "" when there is no such image (R13: an approval
@@ -303,13 +320,14 @@ class Sandbox:
             except (OSError, subprocess.SubprocessError) as e:
                 self.audit.record("sandbox_cleanup_failed", container=name, error=str(e))
             # Every run ends in the log, even one interrupted or crashed (result is None then).
-            # With Docker down, `docker run` exits 125 and no container ever ran: say so.
+            # With Docker down no container ever ran: say so.
+            never_started = result is not None and self._never_started(docker, result)
             self.audit.record("container_finished", container=name, kind="sandbox",
                               exit_code=result.exit_code if result else None,
                               timed_out=bool(result and result.timed_out), interrupted=result is None,
-                              never_started=bool(result and result.exit_code == 125 and _daemon_down(result.stderr)),
+                              never_started=never_started,
                               seconds=round(result.seconds if result else time.monotonic() - start, 2))  # fmt: skip
-        if result.exit_code == 125 and _daemon_down(result.stderr):
+        if never_started:
             raise SandboxUnavailable("Docker isn't running. Start Docker Desktop and try again.")
         self.audit.record(
             "code_run", container=name, exit_code=result.exit_code, timed_out=result.timed_out,

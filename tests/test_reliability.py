@@ -25,7 +25,7 @@ from test_server import AUTH, TOKEN, FakeKeeper, events, kinds, post
 from test_vault_tasks import ENGINES, TASK, FakeVaultContainer, aura_with, run, tidy, vault_files  # noqa: F401
 
 from aura.audit import AuditLog
-from aura.brain import CUT_SHORT, StaleApproval, Text
+from aura.brain import CUT_SHORT, StaleApproval, Text, TurnCancelled
 from aura.developer.container import RunOutcome
 from aura.developer.workflow import Build, Developer, DeveloperError
 from aura.lifecycle import Lifecycle
@@ -227,6 +227,79 @@ def test_an_approval_answered_before_a_crash_is_never_run_again(settings):
     again.chat("Hello again.")
     assert not (settings.vault_dir / "Plans").exists()
     assert_paired(model.agent_calls()[-1])
+
+
+def _restart_notes(settings, times=2):
+    """What Aura says was cut off, at each of the next restarts."""
+    return [make_aura(settings, fresh=False)[0].recovery_note for _ in range(times)]
+
+
+def test_a_restart_after_opening_a_saved_chat_says_nothing_was_cut_off(settings):
+    aura, _ = make_aura(settings)
+    aura.seed([{"role": "user", "text": "Hello."}, {"role": "assistant", "text": "Hi."}])
+    assert _restart_notes(settings) == [None, None]
+
+
+def test_a_restart_after_a_dropped_card_says_nothing_was_cut_off(settings):
+    aura, _ = make_aura(settings, tool_turn(call("create_folder", path="Plans")))
+    list(aura.stream("Make a Plans folder."))
+    assert aura._settle("The user stopped the plan before answering this card; nothing was carried out.")
+    assert _restart_notes(settings) == [None, None]
+
+
+def test_a_turn_a_restart_really_cut_off_is_told_once(settings, monkeypatch):
+    aura, model = make_aura(settings)
+
+    def die(*args, **kwargs):
+        raise KeyboardInterrupt  # the server ends while the model answers
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(model), "_generate", die)
+        with pytest.raises(KeyboardInterrupt):
+            list(aura.stream("Work on it."))
+    first, second = _restart_notes(settings)
+    assert "working on your last message" in first and second is None
+
+
+@pytest.mark.parametrize("by_user", [True, False])
+def test_only_a_stop_the_user_pressed_goes_untold_after_a_restart(settings, monkeypatch, by_user):
+    """Quitting the app ends a turn with the same token as Stop, but there the restart did cut it off."""
+    aura, model = make_aura(settings)
+    lifecycle = Lifecycle(aura.toolbox.state, threading.Lock())
+    turn = lifecycle.begin("chat", "mac", aura.thread_id)
+
+    def ended(*args, **kwargs):  # while the model answers
+        lifecycle.stop(turn.id, wait=0) if by_user else turn.cancel.set()
+        raise TurnCancelled
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(model), "_generate", ended)
+        list(aura.stream("Work on it.", turn_id=turn.id, cancel=turn.cancel))
+    lifecycle.end(turn, "abandoned")  # how a turn ends when the app has gone, after a Stop too
+    refused = lifecycle.begin("chat", "mac", aura.thread_id)
+    lifecycle.end(refused, "refused", "too long")  # it never ran, so it isn't the turn to ask about
+    first, second = _restart_notes(settings)
+    assert (first is None) is by_user and second is None
+
+
+def test_a_stopped_run_never_writes_after_its_turn_has_ended(settings, monkeypatch):
+    """The run's generator may be closed late, when the next turn already owns the conversation."""
+    aura, _ = make_aura(settings, AIMessage("A reply on its way."))
+    cancel, wrote = threading.Event(), []
+    late = aura.stream("Work on it.", cancel=cancel)
+    assert any(isinstance(event, Text) for event in late)  # the run is under way, and stays open
+    cancel.set()
+    monkeypatch.setattr(aura, "_settle", lambda *a: wrote.append(a))
+    late.close()
+    assert wrote == []
+
+
+@pytest.mark.usefixtures("vault_files")
+def test_a_handoff_a_restart_cut_off_before_it_began_is_told(settings):
+    aura, _ = aura_with(settings, FakeVaultContainer(tidy))
+    aura.stream(TASK, developer="codex")  # the request is saved; its model is still loading when the server ends
+    first, second = _restart_notes(settings)
+    assert "working on your last message" in first and second is None
 
 
 def test_a_duplicate_approval_runs_the_action_at_most_once(settings):

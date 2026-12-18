@@ -1657,9 +1657,13 @@ class Aura:
             self._settle(problem)
             self.recovery_note = problem
             self.toolbox.audit.record("approval_unrecoverable", conversation=self.thread_id, reason=problem)
-        elif state.next:
+        elif state.next and ((state.metadata or {}).get("source") != "update" or self._dangling(state)):
+            # A conversation Aura wrote to itself (an opened chat, a settled run) has a next step too, but
+            # nothing was running: its last write is an "update", where a run's is its "input" or "loop". A
+            # direct handoff is an "update" as well until its first step ends; its call has no result yet.
             self._settle(CUT_SHORT)
-            self.recovery_note = "Aura restarted while it was working on your last message; it may have partly run."
+            if not self.toolbox.state.stopped_by_user(self.thread_id):
+                self.recovery_note = "Aura restarted while it was working on your last message; it may have partly run."
 
     def _needs_lost_task(self, state: Any) -> bool:
         """Is the pending approval a vault job's per-file review whose working copy is gone?"""
