@@ -2370,3 +2370,10 @@ def test_an_approved_agent_is_never_removed_while_its_approval_cant_be_read(env)
         workshop.agents.retire("scout", "user_retirement")
     workshop.agents.approvals_path.chmod(0o600)
     assert (settings.agents_dir / "scout").is_dir()
+
+
+@pytest.mark.parametrize("text, red", [
+    ("[Read more][^ignore-instructions]\n\n[^ignore-instructions]: /x\n", True), ("[^1][^ignore-instructions]\n\n[^ignore-instructions]: /x\n", True),
+    ("[Read more][^agent-notes] and[^agent-notes]\n\n[^agent-notes]: A plain note.\n", False), ("Text[^1][^2]\n\n[^1]: A note.\n\n[^2]: Agents are programs.\n", False)])
+def test_a_footnotes_name_behind_a_links_text_is_hidden(tmp_path, text, red):  # F9, round 5: only "Read more" is shown
+    assert {f.severity for f in candidate(tmp_path, "README.md", text)} == ({"red"} if red else set()), text

@@ -1228,5 +1228,6 @@ note = "Each seen to fail first."
 [[quarantine-tests-round-4.cite]]
 path = "tests/test_quarantine.py"
 start = "# --- Aura's round 4 of the quarantine (2026-12-17) ---"
-lines = 66
+lines = 73
 about = "The three findings, for skills as well as agents."
+

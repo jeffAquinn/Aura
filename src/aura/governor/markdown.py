@@ -253,13 +253,18 @@ def _footnotes(text: str, away: list[tuple[int, int]]) -> Iterator[tuple[int, in
         return
     left = _plainly(text, [*away, *((start, end) for start, end, *_ in notes)])
     used = {_one_line(label) for label in re.findall(r"\[(\^[^\[\]]{1,999})\](?![:(\[\x02])", left)}
+    # A reader without footnotes takes one for a link definition. Its name is then shown only where it stands by itself:
+    # of `[text][^name]` the text is all there is to see.
+    named = {_one_line(label) for label in re.findall(r"(?<!\])\[(\^[^\[\]]{1,999})\](?![:(\[\x02])", left)}
     for start, end, cut, note in notes:
-        if _one_line(note["label"]) in used:
-            used.remove(_one_line(note["label"]))  # only the first of a name is shown
-        else:
-            # A reader without footnotes takes it for a link definition, and hides its name as well. One word says nothing.
-            name = note["label"] if len(_words(note["label"])) > 1 else ""
+        label = _one_line(note["label"])
+        shown = label in used
+        used.discard(label)  # only the first of a name is shown
+        name = note["label"] if len(_words(note["label"])) > 1 and not (shown and label in named) else ""  # one word says nothing
+        if not shown:
             yield start, end, f"{text[note.end() : end]} {name}".rstrip(), cut
+        elif name:
+            yield start, end, name, False
 
 
 def _titles(text: str) -> Iterator[tuple[int, int, str, bool]]:
