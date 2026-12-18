@@ -1155,6 +1155,7 @@ class Aura:
         if saved:
             self.thread_id = saved  # the conversation from before the restart
             self._restore()
+            self._restore_unsaved()
         else:
             self.new_conversation()
 
@@ -1600,6 +1601,7 @@ class Aura:
             self.toolbox.state.stale_approvals(old, "the conversation was reset")
             self._checkpointer.delete_thread(old)  # forgotten means forgotten, on disk too
             self._transcripts.clear(old)  # and so is what compaction had moved out of its memory (C3)
+            self.toolbox.state.delete_record(self.UNSAVED, old)
             self.toolbox.vault.dropped.clear(old)  # a dropped file's grant ends with its conversation (T2)
             if end_plan:
                 try:
@@ -2041,6 +2043,7 @@ class Aura:
             f"{self.active_model.provider}:{self.active_model.model}",
         )
         self._settle()  # the last turn was stopped mid-way: give its open tool calls a result
+        self.toolbox.state.delete_record(self.UNSAVED, self.thread_id)  # the user went on from it
         self._turn_notices: set[str] = set()  # each notice is said once per turn
         choice = command(text) if origin == "mac" and developer is None else None
         self._requested_skill = choice[0] if choice else None
@@ -2105,6 +2108,8 @@ class Aura:
         if (self.settings.success_agreement and not enforce and self.primary and self.origin == "mac" and choice is None
                 and not self._plan_running()):
             before = self._agent.get_state(self._config).values.get("messages", [])
+            while before and before[-1].additional_kwargs.get("unanswered"):  # put back after a restart: the question stands
+                before = before[:-1]
             asked = before[-1].additional_kwargs.get("aims") if before and isinstance(before[-1], AIMessage) else None
             ask = not asked
             if asked:  # this is the answer: never a second question
@@ -2132,12 +2137,57 @@ class Aura:
             and (enforce or any(tool.name not in PLAN_TOOLS for tool in selected))
         )
         if path_candidate and (planner := self._local_planner_model()) is not None:
-            return self._creative_path_stream(
+            return self._kept_until_saved(messages[0], self._creative_path_stream(
                 planned, messages, planner, explicit=has_explicit_plan_intent(planned), ask=ask, cancel=cancel,
-            )
+            ), cancel)
         if path_candidate and self.settings.intent_mode == "enforce":
             return iter([Text("This plan needs the local planner. No actions started.")])
-        return self._run({"messages": messages}, cancel=cancel)
+        return self._kept_until_saved(messages[0], self._run({"messages": messages}, cancel=cancel), cancel)
+
+    # An ordinary message joins the conversation when the model starts, and before that the model may load or
+    # the planner think for minutes. Until then it is kept here, so a restart can't lose it (2026-12-18).
+    UNSAVED = "unsaved_message"  # state.sqlite record kind: one per conversation
+
+    def _kept_until_saved(self, said: HumanMessage, events: Iterator[Event],
+                          cancel: threading.Event | None) -> Iterator[Event]:
+        """`events`, with the message they answer kept until they end, or fail and the user is told. A turn that
+        was stopped, or whose app went away, leaves it for _restore."""
+        self._keep(said)
+        return self._then_forget(self.thread_id, events, cancel)
+
+    def _keep(self, said: HumanMessage) -> None:
+        said.id = said.id or uuid.uuid4().hex  # how _restore_unsaved knows whether the conversation holds it
+        self.toolbox.state.put_record(self.UNSAVED, self.thread_id, "waiting",
+                                      {"id": said.id, "text": said.content, **said.additional_kwargs})
+
+    def _then_forget(self, thread: str, events: Iterator[Event], cancel: threading.Event | None) -> Iterator[Event]:
+        ended = False
+        try:
+            yield from events
+            ended = True
+        except Exception:
+            ended = True
+            raise
+        finally:  # not when the server ends or the run is closed early: then _restore asks the conversation
+            if ended and not (cancel is not None and cancel.is_set()):
+                self.toolbox.state.delete_record(self.UNSAVED, thread)
+
+    def _restore_unsaved(self) -> None:
+        """After a restart: the last message, when the conversation never got it. It isn't sent again."""
+        record = self.toolbox.state.record(self.UNSAVED, self.thread_id)
+        if record is None:
+            return
+        kept = record[1]
+        # Held in its memory, or moved out of it by compaction during its own turn: then it was worked on.
+        held = {m.id for m in self._agent.get_state(self._config).values.get("messages", [])}
+        held |= {m.get("id") for m in self._transcripts.messages(self.thread_id)}
+        if self._pending is None and kept["id"] not in held:  # a waiting card's run began with its message
+            message = HumanMessage(kept["text"], id=kept["id"], additional_kwargs={
+                "unanswered": True, **({"origin": kept["origin"]} if kept.get("origin") else {})})
+            self._agent.update_state(self._config, {"messages": [message]}, as_node="tools")
+            if self.recovery_note is None and not self.toolbox.state.stopped_by_user(self.thread_id):
+                self.recovery_note = "Aura restarted before it answered your last message. Send it again if you still want an answer."
+        self.toolbox.state.delete_record(self.UNSAVED, self.thread_id)
 
     def _said(self, text: str) -> HumanMessage:
         """The user's message, marked with where it came from when that isn't the Mac panel."""
@@ -2186,6 +2236,7 @@ class Aura:
                 if enforce and re.match(r"^purpose [a-f0-9]{10}:", text, re.IGNORECASE):
                     text, (ref, record) = policy.clarify(self.thread_id, text)
                     messages.insert(0, self._said(text))
+                    self._keep(messages[0])  # a purpose answers once, so after a restart the request is what can be sent again
                 else:
                     ref, record = policy.intake(text)
                 if enforce:

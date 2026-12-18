@@ -29,6 +29,7 @@ from aura.brain import CUT_SHORT, StaleApproval, Text, TurnCancelled
 from aura.developer.container import RunOutcome
 from aura.developer.workflow import Build, Developer, DeveloperError
 from aura.lifecycle import Lifecycle
+from aura.llama_server import LocalModelError
 from aura.masking import MASK, Masker
 from aura.middleware import MAX_TOOL_OUTPUT, bound
 from aura.secrets import Secrets
@@ -300,6 +301,167 @@ def test_a_handoff_a_restart_cut_off_before_it_began_is_told(settings):
     aura.stream(TASK, developer="codex")  # the request is saved; its model is still loading when the server ends
     first, second = _restart_notes(settings)
     assert "working on your last message" in first and second is None
+
+
+class LoadingServer:
+    """A local model that is still loading when something else happens."""
+
+    def __init__(self, happens):
+        self.happens = happens
+
+    def prepare(self, choice, cancel=None):
+        self.happens()
+
+
+def _quit():
+    raise KeyboardInterrupt
+
+
+def _sent_while_loading(aura, happens, text="Work on it.", **kwargs):
+    aura.toolbox.local_server = LoadingServer(happens)
+    try:
+        list(aura.stream(text, **kwargs))
+    except (KeyboardInterrupt, LocalModelError):
+        pass
+
+
+def _said(aura):
+    return [m["text"] for m in aura.transcript()]
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_a_message_sent_while_the_model_loads_is_back_after_a_restart(settings, opened):
+    aura, _ = make_aura(settings, AIMessage("Hi."))
+    if opened:
+        aura.seed([{"role": "user", "text": "Hello."}, {"role": "assistant", "text": "Hi."}])
+    else:
+        aura.chat("Hello.")
+    _sent_while_loading(aura, _quit)
+    again, model = make_aura(settings, AIMessage("Done."), fresh=False)
+    assert _said(again) == ["Hello.", "Hi.", "Work on it."]
+    assert "before it answered" in again.recovery_note and model.agent_calls() == []  # nothing is sent by itself
+    once_more, _ = make_aura(settings, AIMessage("Done."), fresh=False)
+    assert once_more.recovery_note is None and _said(once_more) == ["Hello.", "Hi.", "Work on it."]
+    assert once_more.chat("Please do.") == "Done."
+
+
+def test_the_first_message_of_a_conversation_is_kept_too(settings):
+    aura, _ = make_aura(settings)
+    _sent_while_loading(aura, _quit)
+    again, _ = make_aura(settings, fresh=False)
+    assert _said(again) == ["Work on it."] and "before it answered" in again.recovery_note
+
+
+def test_a_message_stopped_while_the_model_loads_is_back_without_a_note(settings):
+    aura, _ = make_aura(settings)
+    lifecycle = Lifecycle(aura.toolbox.state, threading.Lock())
+    turn = lifecycle.begin("chat", "mac", aura.thread_id)
+
+    def stop():
+        lifecycle.stop(turn.id, wait=0)
+        raise LocalModelError("stopped")
+
+    _sent_while_loading(aura, stop, turn_id=turn.id, cancel=turn.cancel)
+    lifecycle.end(turn)
+    again, _ = make_aura(settings, fresh=False)
+    assert _said(again) == ["Work on it."] and again.recovery_note is None
+
+
+def test_a_refused_message_never_comes_back(settings):
+    """The user was told: the model couldn't load, or the message needs more memory than there is."""
+    aura, _ = make_aura(settings)
+
+    def refuse():
+        raise LocalModelError("too large")
+
+    _sent_while_loading(aura, refuse)
+    again, _ = make_aura(settings, fresh=False)
+    assert _said(again) == [] and again.recovery_note is None
+
+
+def test_a_message_the_conversation_holds_is_never_added_twice(settings, monkeypatch):
+    aura, model = make_aura(settings)
+    with monkeypatch.context() as patched:
+        patched.setattr(type(model), "_generate", lambda *a, **k: _quit())
+        with pytest.raises(KeyboardInterrupt):
+            list(aura.stream("Work on it."))
+    again, _ = make_aura(settings, fresh=False)
+    assert _said(again) == ["Work on it."] and "working on your last message" in again.recovery_note
+
+
+def test_only_the_last_unsaved_message_is_kept_and_a_finished_turn_keeps_none(settings):
+    aura, _ = make_aura(settings, AIMessage("Done."))
+    _sent_while_loading(aura, _quit)
+
+    def kept():
+        return aura.toolbox.state.records(aura.UNSAVED)
+
+    assert len(kept()) == 1
+    aura.toolbox.local_server = None
+    aura.chat("Something else.")
+    assert kept() == []
+    _sent_while_loading(aura, _quit)
+    aura.new_conversation()
+    assert kept() == []
+
+
+def test_a_message_is_kept_while_the_plan_is_made(settings, monkeypatch):
+    monkeypatch.setattr("aura.brain.path_planner.propose", lambda *a, **k: _quit())
+    aura, _ = make_aura(settings, creative_process=True)
+    with pytest.raises(KeyboardInterrupt):
+        list(aura.stream("Plan: read a.md, then write b.md"))
+    again, _ = make_aura(settings, fresh=False)
+    assert _said(again) == ["Plan: read a.md, then write b.md"]
+
+
+def test_a_request_summarized_away_during_its_own_turn_never_comes_back(settings):
+    """Compaction moves a long turn's request to the transcript: it was worked on, so it isn't new (code review)."""
+    aura, _ = make_aura(settings, AIMessage("Hi."))
+    aura.chat("Hello.")
+    _sent_while_loading(aura, _quit)
+    (_, _, kept), = aura.toolbox.state.records(aura.UNSAVED)
+    aura._transcripts.append(aura.thread_id, [{"id": kept["id"], "role": "user", "text": kept["text"]}])
+    again, _ = make_aura(settings, fresh=False)
+    assert again.recovery_note is None
+    assert [m.content for m in again._agent.get_state(again._config).values["messages"]] == ["Hello.", "Hi."]
+
+
+def test_a_waiting_card_is_left_alone_by_a_kept_message(settings):
+    aura, _ = make_aura(settings, tool_turn(call("create_folder", path="Plans")))
+    (ask,) = [e for e in aura.stream("Make a Plans folder.") if hasattr(e, "approval_id")]
+    aura.toolbox.state.put_record(aura.UNSAVED, aura.thread_id, "waiting", {"id": "compacted", "text": "Make a Plans folder."})
+    again, _ = make_aura(settings, AIMessage("Created it."), fresh=False)
+    assert again.awaiting_approval and again.recovery_note is None
+    list(again.resume([True], approval_id=ask.approval_id))
+    assert (settings.vault_dir / "Plans").is_dir() and again.toolbox.state.records(again.UNSAVED) == []
+
+
+def test_an_answer_sent_again_after_a_restart_still_answers_the_question(settings):
+    aura, _ = make_aura(settings, success_agreement=True)
+    asked = list(aura.stream("Help me with my notes"))
+    assert len(asked) == 1
+    _sent_while_loading(aura, _quit, "2")
+    again, _ = make_aura(settings, AIMessage("On it."), AIMessage("Again."), fresh=False, success_agreement=True)
+    assert _said(again)[-1] == "2" and "before it answered" in again.recovery_note
+    chosen = []
+    select = again._select_turn_tools
+    again._select_turn_tools = lambda text, *a: chosen.append(text) or select(text, *a)
+    assert [e.text for e in again.stream("2") if isinstance(e, Text)] == ["On it."]
+    assert "What success means:" in chosen[-1]
+
+
+def test_a_purpose_reply_cut_off_while_planning_brings_back_the_request(settings, monkeypatch):
+    """The reply can't be sent twice: its question is used up. The request it belongs to can (code review)."""
+    aura, _ = make_aura(settings, creative_process=True, intent_mode="enforce")
+    record = {"resolution": {"status": "resolved", "Conflict_Report": []}}
+    policy = aura.toolbox.plans.intent_policy
+    monkeypatch.setattr(policy, "clarify", lambda thread, text: ("Plan: read a.md, then write b.md", ({"digest": "0" * 64}, record)))
+    monkeypatch.setattr(policy, "brief", lambda record: "")
+    monkeypatch.setattr("aura.brain.path_planner.propose", lambda *a, **k: _quit())
+    with pytest.raises(KeyboardInterrupt):
+        list(aura.stream("Purpose 0000000000: one overview"))
+    again, _ = make_aura(settings, fresh=False)
+    assert _said(again) == ["Plan: read a.md, then write b.md"]
 
 
 def test_a_duplicate_approval_runs_the_action_at_most_once(settings):
