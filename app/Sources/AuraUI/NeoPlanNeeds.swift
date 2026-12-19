@@ -1,7 +1,7 @@
 import AuraKit
 import SwiftUI
 
-/// N3: what a plan adds to Create's container. The summary stays in view above the plan's scrolling text,
+/// N3: what a plan adds where its checks run, never to Create's container. The summary stays in view above the plan's scrolling text,
 /// so a warning is announced even when its package is further down.
 struct NeoPlanNeedsSummary: View {
     let needs: NeoPlanNeeds

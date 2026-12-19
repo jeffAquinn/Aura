@@ -313,6 +313,76 @@ def test_needs_after_a_command_are_read_however_the_command_is_written(check, li
         parse(plan_text(tickets=[handoff("a", check=f"{check}\n{line}"), handoff("b")]))
 
 
+BETWEEN = "<<END NEO HANDOFF>>\n\n"
+
+
+@pytest.mark.parametrize("line", [
+    "Packages: openpyxl", "**Packages:** openpyxl", "- Python packages: `openpyxl`", "packages: openpyxl", "Need: openpyxl",
+    "Dependencies: attrs, openpyxl==3.1.5", "Required packages:\n- openpyxl", "Packages needed: openpyxl>=3", "Packages (PyPI): openpyxl",
+    "Needs (PyPI): openpyxl", "Third party packages: openpyxl (3.1.5)", "Requirements: openpyxl 3.1.5", "Deps: openpyxl", "Packages: nonebot2",
+    "Packages: `openpyxl` (for xlsx)", "Packages: **openpyxl** 3.1.5", "Packages: json and openpyxl", "Packages: json; openpyxl",
+    "Packages:\n- openpyxl: writes xlsx", "Packages:\n- `openpyxl` - writes xlsx", "Packages:\n  openpyxl",
+    "\nNeeds: attrs\n\nPackages: attrs==24.2.0", "\nNeeds: attrs==24.2.0\n\nPackages: attrs==23.1.0"])
+def test_packages_under_another_name_refuse_the_plan_and_are_never_dropped(line):
+    """N9's paid run, 2026-12-18: Trinity wrote `Packages:`, and the card showed no packages and no warning."""
+    with pytest.raises(PlanError, match="`Needs:` line"):
+        parse(_needing(line))
+
+
+@pytest.mark.parametrize("line", ["Packages: openpyxl", "  packages: openpyxl", "  - packages: openpyxl", "  needs: openpyxl", "```\nPackages: openpyxl\n```"])
+def test_packages_named_between_tickets_refuse_the_plan_too(line):
+    with pytest.raises(PlanError, match="`Needs:` line"):
+        parse(_needing(line, BETWEEN))
+
+
+@pytest.mark.parametrize("where", ["No such file or directory\n", BETWEEN])
+@pytest.mark.parametrize("line", [
+    "Packages: none", "Packages: no new ones", "Packages: n/a", "Packages: standard library only", "Packages: (none)", "Packages:\n- none",
+    "Dependencies: None.", "Dependencies: ticket 0", "Dependencies: no earlier ticket", "Modules: wc.py, cli.py",
+    "Files needed: wc.py, cli.py", "Skills needed: acceptance_check", "Tickets needed: 3", "Needs network: yes", "Needs review: yes",
+    "Packages: stdlib-only", "New packages: 0", "Packages: built-in", "Requirements: python3", "Libraries: json, csv", "Dependencies: ticket-0",
+    "Packages the checks use are in the image already."])
+def test_a_plan_that_names_no_packages_is_not_refused_for_saying_so(line, where):
+    assert parse(_needing(line, where)).needs == []
+
+
+@pytest.mark.parametrize("needs, again", [("openpyxl", "`OpenPyXL`"), ("openpyxl==3.1.5", "openpyxl"), ("openpyxl==3.1.5", "openpyxl == 3.1.5")])
+def test_packages_named_again_beside_the_needs_line_are_fine(needs, again):
+    assert parse(_needing(f"Needs: {needs}\n\nPackages: {again}")).needs == [needs]
+
+
+def test_an_empty_packages_label_above_a_tickets_fields_takes_none_of_them():
+    text = _needing("Packages:").replace("Size: small\n", "- Size: small\n", 1).replace("Skills: acceptance_check\n", "- Skills: acceptance_check, x\n", 1)
+    assert parse(text).needs == []
+
+
+@pytest.mark.parametrize("check", ["```bash\npytest -q\n```\n", "pytest -q\n\n", "`pytest -q`\n\n"])
+def test_packages_under_a_goal_check_are_refused_however_it_is_written(check):
+    for end in ("", "Expected failure: No such file or directory\n"):
+        head = f"Goal check: {check}Packages: openpyxl\nExpected failure: No such file or directory\n" if not end else f"{end}Goal check: {check}Packages: openpyxl\n"
+        with pytest.raises(PlanError, match="`Needs:` line"):
+            parse("<<NEO PLAN>>\n" + head + "Size: small\n" + plan_text().partition("Size: small\n")[2])
+
+
+def test_packages_in_a_plan_that_stands_in_a_code_block_are_refused():
+    with pytest.raises(PlanError, match="`Needs:` line"):
+        parse(_needing("Packages: openpyxl\n```").replace("<<NEO PLAN>>\n", "<<NEO PLAN>>\n```\n"))
+
+
+@pytest.mark.parametrize("line", ["- Package: _scratch/wc/ has an __init__.py", "- Packages: name and version of each", "Packages: openpyxl"])
+def test_a_tickets_own_text_about_packages_stays_in_its_handoff(line):
+    plan = parse(plan_text().replace("Check: test -f _scratch/wc/test_wc.py\n", f"{line}\nCheck: test -f _scratch/wc/test_wc.py\n", 1))
+    assert line in plan.tickets[0].handoff
+
+
+@pytest.mark.parametrize("command", [
+    "cat > pnpm-workspace.yaml <<'Y'\npackages:\n  - apps\nY\npytest -q", "cat > e.yml <<'Y'\ndependencies:\n  - attrs\nY\npytest -q",
+    "cat > ci.yml <<'Y'\npermissions:\n  packages: write\nY\nprintf '```\\n' >> r.md\npytest -q w.py"])
+@pytest.mark.parametrize("fence", ["{}", "```bash\n{}\n```"])
+def test_a_commands_own_packages_lines_stay_in_the_command(command, fence):
+    assert parse(plan_text(goal_check=fence.format(command))).goal_check == command
+
+
 def test_needs_dont_mind_a_note_under_a_tickets_own_lines():
     text = _needing("Needs: attrs").replace("Skills: acceptance_check\n", "Skills: acceptance_check\nThis is the acceptance test.\n- It comes first.\n", 1)
     assert parse(text).needs == ["attrs"]

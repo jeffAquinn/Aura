@@ -36,7 +36,7 @@ struct NeoPlanNeedsTests {
         #expect(packages[1].facts == "another package pulls it in · licence MIT · sha256 ff00")
         #expect(packages[0].warnings.map(\.message) == ["holds compiled code, which can't be read here"] && packages[1].warnings.isEmpty)
         #expect(packages[0].notes.map(\.message) == ["imported as lxml"])  // a pass says nothing the user must read
-        #expect(needs.heading == "This plan adds 2 packages to Create's container")
+        #expect(needs.heading == "This plan adds 2 packages for its checks")
         #expect(needs.warning?.contains("lxml") == true && needs.warning?.contains("helper") == false)
         #expect(needs.warning?.contains("Approve") == true)  // said: approving accepts them
     }

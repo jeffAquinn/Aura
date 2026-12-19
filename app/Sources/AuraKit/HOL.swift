@@ -629,7 +629,7 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
     public let goalCheck: String
     public let expectedFailure: String
     public let limits: Limits?
-    /// The packages the plan needs beyond what Create's container has (N2). Nil or empty: none.
+    /// The packages the plan needs beyond what its checks' container has (N2). Nil or empty: none.
     public var needs: NeoPlanNeeds? = nil
     /// P8: the server would accept "Abandon goal" now. Nil or false: the button is off.
     public var canAbandon: Bool? = nil
@@ -697,7 +697,7 @@ public struct NeoPlanNeeds: Codable, Sendable, Equatable {
     public var toAdd: [Package] { packages ?? [] }
     var canApprove: Bool { state == "ready" && (toAdd.isEmpty || ack?.count == 64) }
 
-    public var heading: String { "This plan adds \(toAdd.count) package\(toAdd.count == 1 ? "" : "s") to Create's container" }
+    public var heading: String { "This plan adds \(toAdd.count) package\(toAdd.count == 1 ? "" : "s") for its checks" }
     public var warning: String? {
         let names = toAdd.filter { !$0.isCalm }.map(\.name)
         guard !names.isEmpty else { return nil }
@@ -709,7 +709,7 @@ public struct NeoPlanNeeds: Codable, Sendable, Equatable {
     /// One line among the plan's limits, when there is no list to show.
     var line: String? {
         guard let state, toAdd.isEmpty else { return nil }
-        return state == "ready" ? "The packages this plan needs are in Create's container already."
+        return state == "ready" ? "The packages this plan needs are already where its checks run."
             : "Aura is checking the packages this plan needs. You can approve it when that's done."
     }
 }

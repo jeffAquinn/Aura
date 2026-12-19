@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -55,6 +56,11 @@ _BLOCK = re.compile(re.escape(NEO_HANDOFF_START) + r"(.*?)" + re.escape(NEO_HAND
 _NEED = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?)(?:\s*==\s*(\S+))?")
 _VERSION = re.compile(r"(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?")
 _NEEDS_LINE = re.compile(r"(?:[-*•+#>`\s]|[0-9]+[.)]\s)*(needs)[*`\s]*:[*\s]*(.*)", re.IGNORECASE)
+# A label about packages ("Packages", "Needs (PyPI)", never "Files needed"), and an entry that names one:
+# "openpyxl", "openpyxl>=3", "openpyxl (3.1.5)", "openpyxl - writes xlsx". Prose names none.
+_ABOUT_PACKAGES = re.compile(r".*\b(?:packages?|librar(?:y|ies)|dependenc(?:y|ies)|deps|requirements)\b.*|needs?(?: *\(.*)?|needed")
+_NAMES_ONE = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?:\s*[<>=~!(\[:].*|\s+(?:v?[0-9]+\.|[-\u2013\u2014]\s).*)?")
+_NO_PACKAGE = re.compile(r"[0-9.]+|t(?:icket)?-?[0-9]+|none|nothing|no|na|nil|python3?|built-?in|pre-?installed|unchanged|std-?lib.*|standard-library.*")
 _LISTED = re.compile(r"[-*•+]\s|[0-9]+[.)]\s")
 
 
@@ -268,6 +274,34 @@ def _take_needs(head: str) -> tuple[list[str], str]:
     return [] if listed.strip("`. ").lower() == "none" else _needs(listed.split(",")), "\n".join(lines)
 
 
+def _refuse_misnamed(text: str, needs: list[str], command: str = "") -> None:
+    """Outside the handoffs a line that isn't a field is dropped, so one that names packages in other words
+    (`Packages: openpyxl`) refuses the plan: otherwise the card would show none (N9's paid run). The lines of
+    `command` are left alone, and so are the handoffs: the card shows both as they are."""
+    own, lines = {line.strip() for line in command.splitlines()}, text.splitlines()
+    for at, raw in enumerate(lines):
+        name = _field_name(raw)
+        if raw.strip() in own or len(name.split()) > 5 or not _ABOUT_PACKAGES.fullmatch(name):
+            continue
+        listed = [raw.partition(":")[2].strip("*` ")]
+        for number, more in enumerate(lines[at + 1:] if not listed[0] else []):  # a list under the label
+            line = more.strip()
+            if _field_name(more) in PLAN_FIELDS | TICKET_FIELDS or (line and number and not _LISTED.match(line)):
+                break
+            listed.append(_LISTED.sub("", line, count=1))
+        for entry in re.split(r"[,;]|\sand\s", ",".join(listed)):
+            entry = re.sub(r"[`*\"']", "", entry).strip(" .\t")
+            found = _NAMES_ONE.fullmatch(entry)
+            if not found or _NO_PACKAGE.fullmatch(found[1].lower()) or found[1] in sys.stdlib_module_names:
+                continue
+            package = re.sub(r"[-_.]+", "-", found[1]).lower()
+            version = entry.partition("==")[2].strip()
+            if (f"{package}=={version}" in needs) if version else (package in {need.partition("==")[0] for need in needs}):
+                continue  # named on the `Needs:` line too
+            raise PlanError(f"The plan names packages under `{name[:60]}:`, which isn't read. Put them on one `Needs:` line "
+                            "before the first ticket, under `Expected failure:`, as in `Needs: openpyxl`.")
+
+
 def _fields(text: str, names: frozenset[str], multiline: str = "") -> dict[str, str]:
     """Each unique `Name: value` line in `text`. `multiline` names the one field whose
     value runs on to the next line that starts any of the plan's fields (a command over several
@@ -316,6 +350,9 @@ def parse(reply: str) -> Plan | None:
                    or any(_needs_lines(block.group(1), HANDOFF_FIELDS, "check") for block in blocks)):
         raise PlanError("The plan's `Needs:` line goes before the first ticket, under `Expected failure:`.")
     head = _fields(lead, PLAN_FIELDS, multiline="goal check")
+    _refuse_misnamed(lead, needs, _goal_command(head.get("goal check", "")))
+    if blocks:
+        _refuse_misnamed(_BLOCK.sub("\n", body[blocks[0].start():]), needs)
     tickets, before = [], blocks[0].start() if blocks else 0
     for number, block in enumerate(blocks):
         lead = body[before:block.start()] if number else body[:block.start()]
