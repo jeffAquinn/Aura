@@ -112,6 +112,13 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         try await decideBoundPlan(id, digest: digest, approve: approve, ack: "", needs: "")
     }
     func holPlan(_ id: String) async throws -> HOLPlanAnswer { HOLPlanAnswer(plan: polledPlan) }
+    var testAnswers: [String] = []
+    var refuseTest: String?
+    func decideHOLAcceptance(_ id: String, digest: String, approve: Bool, note: String) async throws -> HOLMessageResult {
+        if let refuseTest { throw AuraClientError.http(status: 409, message: refuseTest) }
+        testAnswers.append("\(approve) \(digest.prefix(2)) \(note)")
+        return HOLMessageResult(output: ["The user answered the test's card."], changes: nextChanges, neo: nextNeo)
+    }
     func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon {
         GoalToAbandon(digest: String(repeating: "a", count: 64), files: filesToAbandon, workspace: String(repeating: "b", count: 64))
     }
@@ -481,6 +488,37 @@ struct HOLStoreTests {
         _ = try? await store.sendChatMessage("build on it", engine: "codex")
         #expect(transport.messages.count == sent + 1)
         #expect(!store.changesHeld)  // the turn's result is a new pending list: decide or hold it again
+    }
+
+    /// P6: the card's answer names the files it showed, and a test that changed meanwhile isn't answered.
+    @Test func acceptanceCardAnswersOnlyTheTestItShowed() async throws {
+        let json = #"{"state":"approved","digest":"\#(String(repeating: "a", count: 64))","problem":"","tickets":[],"goal_check":"c","expected_failure":"e","can_abandon":true,"acceptance":{"state":"waiting","digest":"\#(String(repeating: "b", count: 64))","ticket":"T-1","title":"Write the test","check":"python3 -m unittest","files":[{"path":"Aura/test_wc.py","text":"assert wc() == 1","note":"","changed":false,"diff":""}],"problem":""}}"#
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let plan = try decoder.decode(NeoPlanState.self, from: Data(json.utf8))
+        let test = try #require(plan.acceptance)
+        #expect(test.canAnswer && !test.wasChanged && test.files.map(\.path) == ["Aura/test_wc.py"])
+        let transport = HOLMutableTransport(nextOverview: overview())
+        var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                          budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        state.plan = plan
+        transport.nextNeo = state
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("go on")
+
+        let other = AcceptanceTest(state: "waiting", digest: String(repeating: "c", count: 64), files: test.files)
+        let stale = await store.decideAcceptance(other, approve: true, note: "")
+        #expect(!stale && transport.testAnswers.isEmpty && store.planError?.contains("changed") == true)
+
+        transport.refuseTest = "The test's files changed since the card was shown."
+        let refused = await store.decideAcceptance(test, approve: true, note: "")
+        #expect(!refused && store.planError == "The test's files changed since the card was shown." && !store.decidingPlan)
+
+        transport.refuseTest = nil
+        let denied = await store.decideAcceptance(test, approve: false, note: "Test the empty file.")
+        #expect(denied && transport.testAnswers == ["false bb Test the empty file."] && store.planError == nil)
     }
 
     /// P8: the button is offered only while the server allows it, and it sends exactly what the user was shown.

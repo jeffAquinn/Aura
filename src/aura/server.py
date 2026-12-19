@@ -1316,6 +1316,14 @@ class HolPlanIn(BaseModel):
     approve: bool = False
 
 
+class HolAcceptanceIn(BaseModel):
+    # The acceptance-test card's answer: the digest of the files it showed, Approve (False: Deny, the default)
+    # and, for a Deny, what Create should change.
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    approve: bool = False
+    note: str = Field(default="", max_length=2_000)
+
+
 class HolAbandonIn(BaseModel):
     # What the confirmation showed: the plan's digest, every file it said would be dropped, and the hash
     # of the workspace then, so a file changed since under the same name is refused.
@@ -3047,6 +3055,20 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 sync_trinity()
                 return _error(409, "This HOL terminal has stopped.")
             result = hol_agent.decide_plan(terminal_id, body.digest, body.approve, body.intent_ack, body.needs_ack)
+            return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
+        except (HolAgentError, HolTerminalError) as e:
+            return _error(409, str(e))
+
+    @app.post("/v1/hol/terminals/{terminal_id}/plan/acceptance")
+    def hol_terminal_acceptance(terminal_id: str, body: HolAcceptanceIn) -> Response:
+        """The user's answer to the acceptance-test card (P6). It starts Create's turn, so the reply comes when the
+        work stops. Not a route Neo may use (`neo_belief.NEO_MAY`)."""
+        try:
+            if not hol_terminal.status(terminal_id, 0)["running"]:
+                hol_agent.stop(terminal_id)
+                sync_trinity()
+                return _error(409, "This HOL terminal has stopped.")
+            result = hol_agent.decide_acceptance(terminal_id, body.digest, body.approve, body.note)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))

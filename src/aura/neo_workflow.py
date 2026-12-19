@@ -397,6 +397,17 @@ class WorkflowLedger:
         """How much evidence there was when the ticket last passed."""
         return next(m.after for m in reversed(self.moves) if m.subject == ticket.id and m.to_stage == "passed")
 
+    def deny_acceptance(self, ticket_id: str, note: str) -> None:
+        """The user denied the acceptance test on its card (P6): the passed ticket that wrote it goes back to
+        Implement, with the user's note as the reason on record."""
+        with self._lock:
+            ticket = self._ticket(ticket_id)
+            if ticket.stage != "passed":
+                raise WorkflowError("Only a passed ticket's acceptance test can be denied.")
+            self._append(Evidence(f"E-{len(self.evidence) + 1:04d}", ticket.id, "ship", "acceptance", "denied",
+                                  self._current(None), ticket.check, "", "", self.masker.mask(note)[:MAX_OUTPUT], USER, _now()))
+            self.move(ticket.id, "implement", "the user denied the acceptance test", CHECK_ACTOR)
+
     def goals(self, ticket_id: str, status: str, snapshot: str | None = None, *, output: str = "") -> Evidence:
         """Save The ONE's goals review of a passed ticket's revision: the second model's verdict on
         the change Neo asked to allow. Recorded at the workflow's Ship stage, like the Final Integrity
@@ -600,15 +611,16 @@ class WorkflowLedger:
             return []
         if ticket.stage == "passed":  # H5 (Aura's ruling, Q2), and The ONE's goals review: the two ways out
             passed_at = self._passed_at(ticket)
-            recheck, found = self._latest(ticket, "ship", "check"), self._latest(ticket, "ship", "goals")
-            causes = [e for e in (recheck, found) if e is not None and (e.kind, e.status) in (("check", "failed"),
-                                                                                              ("goals", "BLOCK"))]
+            found = [self._latest(ticket, "ship", kind) for kind in ("check", "goals", "acceptance")]
+            causes = [e for e in found if e is not None and (e.kind, e.status) in (
+                ("check", "failed"), ("goals", "BLOCK"), ("acceptance", "denied"))]
             if (not any(self.evidence.index(e) >= passed_at for e in causes)  # an older BLOCK was answered already
                     and (timed_out := self.timed_out_at_ship()) and timed_out[0] is ticket):  # the user's Hold (N12)
                 causes = [self._latest(self.tickets[name], "ship", "check") for name in timed_out[1]]
             if not causes:
                 raise WorkflowError("A passed ticket reopens only on a failed Final Integrity Check at Ship, on the "
-                                    "goals review's BLOCK, or on the user's Hold after that check timed out.")
+                                    "goals review's BLOCK, on the user's Deny of the acceptance test, or on the "
+                                    "user's Hold after that check timed out.")
             cause = max(causes, key=self.evidence.index)
             if self.evidence.index(cause) < passed_at or (snapshot and cause.snapshot != snapshot):
                 raise WorkflowError(("That Final Integrity Check" if cause.kind == "check" else "That goals review")

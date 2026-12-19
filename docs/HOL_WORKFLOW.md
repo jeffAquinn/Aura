@@ -59,6 +59,7 @@ The server's note to Neo is marked as the server's, never as the user's message,
 - a turn changes nothing (the check has nothing new to run on);
 - Neo reports a blocker;
 - the turn budget or the time budget runs out (`AURA_CREATE_AUTO_TURNS`, default 3 after the user's own; `AURA_CREATE_AUTO_SECONDS`, default 1200; 0 turns restores one message, one turn). Above Low belief both budgets are doubled: the user has said Neo may decide more by himself. The level is read before each turn the server starts, so lowering it mid-run cuts the budget. The app waits four hours for the reply, and the server cuts the time budget so that the last turn it starts still ends inside that wait;
+- the goal's acceptance test waits for the user (P6): ticket 0 passed Review, or a later ticket changed the test that was approved. Only the user can answer that card; its route (`/plan/acceptance`) is closed to Neo. The audit log has `hol_acceptance_approved`, `hol_acceptance_denied` and `hol_acceptance_changed`, and the record is `acceptance.json` beside `plan.json`, which no container mounts;
 - the user presses Stop, or a turn fails.
 
 Files the user held stay the user's until they are decided, whoever holds them next (the server's loop, or Neo): Neo can't Allow or Deny them at any belief level. The workflow record names Aura, not the user, for a hold the server made.

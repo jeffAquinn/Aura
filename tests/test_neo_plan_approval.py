@@ -15,7 +15,15 @@ from test_hol_agent import DeveloperStub
 from test_neo_plan import handoff, plan_text
 
 from aura.audit import AuditLog
-from aura.hol_agent import AUTO, PLAN_FILE, HolAgent, HolAgentError
+from aura.hol_agent import (
+    ACCEPTANCE_FILE,
+    AUTO,
+    PLAN_FILE,
+    HolAgent,
+    HolAgentError,
+    ShipRefused,
+)
+from aura.neo_belief import neo_refusal
 from aura.neo_plan import digest, parse
 from aura.tools.vault import Vault
 
@@ -772,3 +780,373 @@ def test_neo_cant_abandon_a_goal_through_the_aura_app(settings, monkeypatch):
     for seen in ("files", "workspace"):  # what the user was shown is required
         assert client.post(url, json={k: v for k, v in body.items() if k != seen}, headers=auth).status_code == 422
     client.post(f"/v1/hol/terminals/{terminal}/stop", json={}, headers=auth)
+
+
+# ── P6: the acceptance test waits for the user, then stays as approved ───────────────────────────
+
+TEST = "Aura/answer.txt"  # what the stub's first turn writes: ticket 0's test
+
+
+class Building(Scripted):
+    """The first turn writes the test; each later one writes only what `writes` says, and keeps its prompt."""
+
+    def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+        test = workspace / TEST
+        before = test.read_bytes()
+        outcome = super().run(engine, workspace, run_dir, prompt, *args, **kwargs)
+        self.prompts = [*getattr(self, "prompts", []), prompt]
+        if self.calls > 1:
+            test.write_bytes(before)
+        for path, text in (self.writes.pop(0) if self.calls > 1 and getattr(self, "writes", None) else {}).items():
+            (workspace / path).parent.mkdir(parents=True, exist_ok=True)
+            (workspace / path).write_text(text)
+        return outcome
+
+
+def at_the_card(settings, statuses=(), writes=()):
+    """Ticket 0 passed Review, here by the user's override, so its test waits on the card."""
+    agent, developer, session, settings = planning(settings)
+    developer.container = Building([GOAL_FAILS, ("failed", ""), ("passed", ""), *statuses])
+    developer.container.statuses = [GOAL_FAILS, ("failed", ""), ("passed", ""), *statuses]
+    developer.container.writes = list(writes)
+    agent.propose_plan(session, plan_text())
+    agent.decide_plan("terminal", session.proposed_digest, True)
+    result = agent.override("terminal", "the finding is wrong")
+    assert "waits for your answer" in result["output"][0]
+    return agent, developer, session, settings
+
+
+def card(agent):
+    return agent.plan_view("terminal")["acceptance"]
+
+
+def shown_file(agent, path=TEST):
+    return next(f for f in card(agent)["files"] if f["path"] == path)
+
+
+def answer(agent, approve, note=""):
+    return agent.decide_acceptance("terminal", card(agent)["digest"], approve, note)
+
+
+def test_acceptance_card_stops_everything_until_the_user_answers(settings):
+    agent, developer, session, settings = at_the_card(settings)
+    first, second = session.ledger.tickets.values()
+    seen = card(agent)
+    assert (seen["state"], seen["ticket"]) == ("waiting", first.id)
+    assert shown_file(agent)["text"] == "edit 1"
+    assert [f["path"] for f in seen["files"]] == ["Aura/.gitignore", TEST]  # a hidden file beside it loads by itself
+    ran = len(developer.container.checks)
+    with pytest.raises(ShipRefused, match="never approved.*Answer its card") as refused:
+        agent.decide("terminal", [True], "ship it anyway")
+    assert not refused.value.takes_reason and len(developer.container.checks) == ran  # before any check runs
+    held = agent.hold_and_continue("terminal")
+    assert "waits for your answer" in held["output"][-1] and session.held  # the Hold stands, and no turn starts
+    with pytest.raises(HolAgentError, match="waits for your answer"):
+        agent.send("terminal", "Go on.")
+    assert second.stage == "check_first" and developer.container.calls == 1
+    agent.stop("terminal")
+
+
+def test_acceptance_card_approve_locks_the_files_and_starts_the_next_ticket(settings):
+    agent, _, session, settings = at_the_card(settings, [("failed", ""), ("passed", ""), ("passed", "")],
+                                                      [{"Aura/wc.py": "print(1)"}])
+    with pytest.raises(HolAgentError, match="changed since the card"):
+        agent.decide_acceptance("terminal", "0" * 64, True)
+    digest_ = card(agent)["digest"]
+    answer(agent, True)
+    saved = json.loads((session.root / ACCEPTANCE_FILE).read_text())
+    assert saved["state"] == "approved" and saved["paths"] == [TEST]
+    assert saved["files"][TEST] == hashlib.sha256(b"edit 1").hexdigest() and set(saved["files"]) == {"Aura/.gitignore", TEST}
+    (row,) = entries(settings, "hol_acceptance_approved")
+    assert (row["digest"], row["files"], row["by"]) == (digest_, ["Aura/.gitignore", TEST], "user")
+    assert list(session.ledger.tickets.values())[1].stage == "review" and card(agent) is None
+    assert (settings.vault_dir / TEST).read_text() == "original"  # the answer is no Allow
+    assert session.held_by != "user"  # nor the user's Hold
+    agent.stop("terminal")
+
+
+def test_acceptance_card_deny_sends_ticket_0_back_with_the_users_note(settings):
+    agent, developer, session, settings = at_the_card(settings, [("passed", "")], [{TEST: "a better test"}])
+    first, second = session.ledger.tickets.values()
+    answer(agent, False, "Test the empty file too.")
+    assert "Test the empty file too." in developer.container.prompts[-1]
+    assert (first.stage, second.stage) == ("review", "check_first")  # checked again, and reviewed afresh
+    (row,) = entries(settings, "hol_acceptance_denied")
+    assert row["ticket"] == first.id and row["by"] == "user"
+    assert any((e.kind, e.status, e.output) == ("acceptance", "denied", "Test the empty file too.") for e in session.ledger.evidence)
+    agent.override("terminal", "fine")
+    assert shown_file(agent)["text"] == "a better test"  # the new version waits for its own answer
+    agent.stop("terminal")
+
+
+def test_acceptance_card_stops_a_turn_whose_review_passes_ticket_0(settings, monkeypatch):
+    agent, developer, session, settings = approved(settings)
+    agent.hold("terminal")
+    first, second = session.ledger.tickets.values()
+    monkeypatch.setattr(agent, "_review_ticket", lambda s: [str(s.ledger.override_block(first.id, "passed", "User").to_stage)])
+    agent.send("terminal", "Go on.")
+    assert first.stage == "passed" and second.stage == "check_first" and developer.container.calls == 1
+    agent.stop("terminal")
+
+
+def test_acceptance_card_is_never_neos_to_answer():
+    assert neo_refusal("POST", "/v1/hol/terminals/abc/plan/acceptance")
+
+
+def test_lock_fails_a_later_ticket_that_changes_the_test_and_asks_the_user(settings):
+    agent, developer, session, settings = at_the_card(settings, [("failed", ""), ("passed", ""), ("passed", "")],
+                                                      [{TEST: "assert True"}, {}])
+    answer(agent, True)
+    second = list(session.ledger.tickets.values())[1]
+    assert second.stage == "implement" and len(developer.container.checks) == 4  # its check didn't run
+    assert [e.status for e in session.ledger.evidence if e.kind == "lock"] == ["changed"]
+    seen = card(agent)
+    diff = shown_file(agent)["diff"]
+    assert seen["state"] == "changed" and "-edit 1" in diff and "+assert True" in diff
+    answer(agent, True)  # the new version is approved: Verify runs, though nothing else changed
+    assert second.stage == "review" and card(agent) is None
+    assert json.loads((session.root / ACCEPTANCE_FILE).read_text())["files"][TEST] == hashlib.sha256(b"assert True").hexdigest()
+    agent.stop("terminal")
+
+
+def test_lock_deny_of_a_change_puts_the_approved_test_back_byte_for_byte(settings):
+    agent, developer, session, settings = at_the_card(settings, [("failed", ""), ("passed", ""), ("passed", "")],
+                                                      [{TEST: "assert True", "Aura/conftest.py": "x"}, {}])
+    long = b"\xff\r\n" + b"check me\n" * 2_000 + b"no newline"  # not text, longer than any note, no newline at the end
+    (session.work / TEST).write_bytes(long)
+    (session.work / TEST).chmod(0o755)
+    answer(agent, True)
+    assert card(agent)["state"] == "changed"
+    answer(agent, False)
+    assert (session.work / TEST).read_bytes() == long and (session.work / TEST).stat().st_mode & 0o777 == 0o755
+    assert not (session.work / "Aura" / "conftest.py").exists()
+    assert "has put the approved files back" in developer.container.prompts[-1]
+    assert list(session.ledger.tickets.values())[1].stage == "review" and card(agent) is None
+    agent.stop("terminal")
+
+
+def test_lock_keeps_the_approved_test_when_the_user_denies_the_waiting_files(settings):
+    agent, _, session, settings = at_the_card(settings, [("failed", ""), ("failed", "no"), ("passed", ""), ("passed", "")],
+                                              [{"Aura/wc.py": "bad"}, {"Aura/wc.py": "good"}])
+    answer(agent, True)
+    result = agent.decide("terminal", [False] * len(session.pending))
+    assert (session.work / TEST).read_text() == "edit 1" and not (session.work / "Aura" / "wc.py").exists()
+    assert (settings.vault_dir / TEST).read_text() == "original" and session.held
+    assert [c["path"] for c in result["changes"]] == [TEST] and any("stays in the workspace" in line for line in result["output"])
+    agent.send("terminal", "Try again.")
+    assert list(session.ledger.tickets.values())[1].stage == "review" and card(agent) is None
+    agent.stop("terminal")
+
+
+def test_lock_never_takes_a_link_for_a_test_file(settings):
+    agent, _, session, settings = at_the_card(settings)
+    (session.work / "Aura" / "conftest.py").symlink_to("../lib/c.py")
+    with pytest.raises(HolAgentError, match="conftest.py is a link"):
+        answer(agent, True)
+    assert "can't be approved" in shown_file(agent, "Aura/conftest.py")["note"]
+    files = agent._locked_files(session.work, ["Aura/gone.py"])
+    assert files["Aura/gone.py"] == ""
+    (session.work / "Aura" / "gone.py").symlink_to("../lib/c.py")
+    assert agent._locked_files(session.work, ["Aura/gone.py"])["Aura/gone.py"] != ""  # a deleted file that comes back as one
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("link", ["Aura/test_more.py", "Aura/more"])
+def test_lock_never_takes_a_test_that_is_reached_through_a_link(settings, link):
+    """The last review: a link is never a pending change, so the card showed only the file it stood for."""
+    agent, developer, session, settings = at_the_card(settings)
+    (session.work / link).symlink_to("lib")
+    assert "can't be approved" in shown_file(agent, link)["note"]
+    with pytest.raises(HolAgentError, match="is a link"):
+        answer(agent, True)
+    answer(agent, False)
+    assert f"links or closed folders: {link}" in developer.container.prompts[-1]
+    agent.stop("terminal")
+
+
+def test_lock_never_undoes_what_the_user_changed_in_the_vault(settings):
+    agent, _, session, settings = at_the_card(settings, [("failed", ""), ("failed", "no"), ("passed", ""), ("passed", "")], [{"Aura/wc.py": "bad"}])
+    answer(agent, True)
+    (settings.vault_dir / "Aura" / "conftest.py").write_text("mine")
+    result = agent.decide("terminal", [False] * len(session.pending))
+    assert (session.work / "Aura" / "conftest.py").read_text() == "mine"
+    assert [c["path"] for c in result["changes"]] == [TEST] and (session.work / TEST).read_text() == "edit 1"
+    assert card(agent)["state"] == "changed" and any("Create didn't do that" in line for line in result["output"])
+    answer(agent, True)
+    assert card(agent) is None and (session.work / "Aura" / "conftest.py").read_text() == "mine"
+    agent.stop("terminal")
+
+
+def test_lock_a_decision_stands_when_the_test_cannot_be_kept(settings):
+    agent, _, session, settings = at_the_card(settings, [("failed", ""), ("failed", "no")], [{"Aura/wc.py": "bad"}])
+    answer(agent, True)
+    (session.root / "acceptance.json").write_text("not json")
+    result = agent.decide("terminal", [False] * len(session.pending))
+    assert any("Your decision stands" in line for line in result["output"])
+    assert session.pending == [] and not (session.work / "Aura" / "wc.py").exists()
+    agent.stop("terminal")
+
+
+def test_lock_a_ticket_opened_after_everything_was_denied_gets_the_approved_test_back(settings):
+    agent, _, session, settings = at_the_card(settings, [("failed", ""), ("passed", ""), ("passed", "")], [{"Aura/wc.py": "print(1)"}])
+    answer(agent, True)
+    agent.override("terminal", "the finding is wrong")
+    assert agent._active_ticket(session) is None
+    agent.decide("terminal", [False] * len(session.pending))
+    assert (session.work / TEST).read_text() == "original"
+    agent._open_handoff_ticket(session, "Goal: more\nScope: Aura/\nCheck: test -f Aura/more.py\n")
+    assert (session.work / TEST).read_text() == "edit 1" and session.held and card(agent) is None
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("mode", [0o555, 0o311, 0o000])
+def test_lock_puts_the_test_back_in_a_folder_create_closed(settings, mode):
+    agent, _, session, settings = at_the_card(settings, [("failed", ""), ("passed", ""), ("passed", "")], [{TEST: "assert True"}])
+    answer(agent, True)
+    (session.work / "Aura").chmod(mode)
+    try:
+        answer(agent, False)
+    finally:
+        (session.work / "Aura").chmod(0o755)
+    assert (session.work / TEST).read_text() == "edit 1" and card(agent) is None
+    agent.stop("terminal")
+
+
+def test_lock_still_runs_the_tests_own_check_after_a_deny(settings):
+    agent, _, session, settings = at_the_card(settings, [("failed", ""), ("failed", "no"), ("passed", ""), ("failed", "broke it")],
+                                              [{"Aura/wc.py": "bad"}, {"Aura/wc.py": "breaks the test"}])
+    answer(agent, True)
+    first, second = session.ledger.tickets.values()
+    agent.decide("terminal", [False] * len(session.pending))
+    agent.send("terminal", "Try again.")
+    assert second.stage == "implement" and first.stage == "passed"  # blamed on the ticket that broke it, not at Ship
+    agent.stop("terminal")
+
+
+def test_lock_a_failed_approve_keeps_the_saved_copy(settings, monkeypatch, tmp_path):
+    root, work = tmp_path / "root", tmp_path / "work"
+    root.mkdir(), work.mkdir()
+    (work / "a.py").write_text("a")
+    now = HolAgent._locked_files(work, ["a.py"])
+    HolAgent._save_test(root, work, now)
+
+    def full(*_):
+        raise OSError("no space")
+    monkeypatch.setattr(Path, "write_bytes", full)
+    HolAgent._save_test(root, work, now)  # an unchanged file isn't written again
+    (work / "a.py").write_text("b")
+    with pytest.raises(OSError, match="no space"):
+        HolAgent._save_test(root, work, HolAgent._locked_files(work, ["a.py"]))
+    assert (root / "acceptance" / now["a.py"]).read_text() == "a"
+
+
+def test_acceptance_card_says_when_the_codes_push_the_end_of_a_test_off_it(settings):
+    agent, _, session, settings = at_the_card(settings)
+    (session.work / TEST).write_text("\u200b" * 3_000 + "x" * 15_000 + "assert False")
+    row = shown_file(agent)
+    assert "assert False" not in row["text"] and "only the first 20,000" in row["note"]
+    (session.work / TEST).write_text("a\u061cb\U000e0041\u00ad")
+    assert shown_file(agent)["text"] == "a<U+061C>b<U+E0041><U+00AD>"
+    agent.stop("terminal")
+
+
+def test_lock_puts_a_file_back_without_following_a_folder_swapped_for_a_link(settings, tmp_path):
+    work, outside = tmp_path / "work", tmp_path / "outside"
+    work.mkdir(), outside.mkdir()
+    (outside / "t.py").write_text("mine")
+    (work / "tests").symlink_to(outside)
+    HolAgent._put_file(work, "tests/t.py", b"approved", 0o644)
+    assert (work / "tests" / "t.py").read_text() == "approved" and not (work / "tests").is_symlink()
+    assert (outside / "t.py").read_text() == "mine"
+
+
+def test_lock_refuses_a_change_outside_the_tickets_approved_scope(settings, monkeypatch):
+    agent, _, _, settings = at_the_card(settings, [("failed", "")], [{TEST: "assert True"}])
+    answer(agent, True)
+
+    def outside(*_):
+        raise HolAgentError("A change exceeds this ticket's approved scope.")
+    monkeypatch.setattr(agent, "_intent_gate", outside)
+    with pytest.raises(HolAgentError, match="can't be approved.*Deny it"):
+        answer(agent, True)
+    assert card(agent)["state"] == "changed"
+    agent.stop("terminal")
+
+
+def test_acceptance_card_blocked_ticket_0_is_never_replaced_by_a_handoff(settings):
+    """Both reviews: the forward cancelled ticket 0, and the goal went on and shipped as reviewed with no test."""
+    agent, developer, session, settings = planning(settings)
+    developer.container.statuses = [GOAL_FAILS, ("passed", "")]  # ticket 0's check passes before any change
+    agent.propose_plan(session, plan_text())
+    result = agent.decide_plan("terminal", session.proposed_digest, True)
+    first, second = session.ledger.tickets.values()
+    assert first.stage == "blocked" and any("abandon the goal" in line for line in result["output"])
+    with pytest.raises(HolAgentError, match="Abandon the goal"):
+        agent._open_handoff_ticket(session, "Goal: another test\nScope: Aura/\nCheck: test -f x\n")
+    assert list(session.ledger.tickets.values()) == [first, second] and second.stage == "check_first"
+    session.ledger.move(first.id, "cancelled", "however it came about", "User")
+    with pytest.raises(HolAgentError, match="waits for your answer"):
+        agent.send("terminal", "Go on.")
+    assert "Abandon the goal" in card(agent)["problem"] and second.stage == "check_first"
+    agent.stop("terminal")
+
+
+def test_acceptance_card_shows_invisible_characters(settings):
+    agent, _, session, settings = at_the_card(settings)
+    (session.work / TEST).write_text("assert ok \u202e# no")
+    assert "<U+202E>" in shown_file(agent)["text"] and "invisible" in shown_file(agent)["note"]
+    agent.stop("terminal")
+
+
+def test_lock_covers_new_self_loading_files_beside_the_test_and_leaves_other_code_free(settings):
+    agent, _, session, settings = at_the_card(settings, [("failed", ""), ("passed", ""), ("passed", "")],
+                                              [{"Aura/wc.py": "print(1)"}])
+    answer(agent, True)
+    assert agent._lock_broken(session.root, session.work) == []
+    (session.work / "Aura" / "conftest.py").write_text("collect_ignore = ['answer.txt']")
+    assert agent._lock_broken(session.root, session.work) == ["Aura/conftest.py"]
+    (session.work / "Aura" / "conftest.py").unlink()
+    (session.work / TEST).unlink()
+    (session.work / TEST).symlink_to(settings.vault_dir / TEST)
+    assert agent._lock_broken(session.root, session.work) == [TEST]  # a link is never read
+    agent.stop("terminal")
+
+
+def test_lock_is_compared_before_ship_runs_any_check(settings):
+    agent, developer, session, settings = at_the_card(settings, [("failed", ""), ("passed", ""), ("passed", "")],
+                                                      [{"Aura/wc.py": "print(1)"}])
+    answer(agent, True)
+    agent.override("terminal", "fine")
+    (session.work / TEST).write_text("assert True")
+    ran = len(developer.container.checks)
+    with pytest.raises(ShipRefused, match="acceptance test changed") as refused:
+        agent.decide("terminal", [True] * len(session.pending), "ship it anyway")
+    assert not refused.value.takes_reason and len(developer.container.checks) == ran
+    assert card(agent)["state"] == "changed" and (settings.vault_dir / TEST).read_text() == "original"
+    answer(agent, False)  # no ticket is open: the server puts the test back, and the goal can go on to Ship
+    assert (session.work / TEST).read_text() == "edit 1" and card(agent) is None
+    assert session.ledger.reviewed_revision().reviewed
+    agent.stop("terminal")
+
+
+def test_lock_lets_an_ended_session_ship_only_as_unreviewed(settings):
+    agent, _, session, settings = at_the_card(settings)
+    name = session.root.name
+    agent.stop("terminal")
+    with pytest.raises(ShipRefused, match="never approved.*give a reason") as refused:
+        agent.decide_kept(name, [True])
+    assert refused.value.takes_reason
+    agent.decide_kept(name, [True], "I read the test myself")
+    assert entries(settings, "hol_ship")[-1]["reviewed"] is False
+
+
+def test_lock_whose_record_cant_be_read_stops_the_goal_and_says_so(settings):
+    agent, _, session, settings = at_the_card(settings)
+    (session.root / ACCEPTANCE_FILE).write_text("{")
+    assert "can't be read" in card(agent)["problem"]
+    with pytest.raises(HolAgentError, match="can't be read"):
+        agent.decide("terminal", [True], "ship it anyway")
+    digest_, files, seen = shown(agent)
+    agent.abandon_goal("terminal", digest_, files, seen)  # the way out it names
+    assert not (session.root / ACCEPTANCE_FILE).exists()
+    agent.stop("terminal")

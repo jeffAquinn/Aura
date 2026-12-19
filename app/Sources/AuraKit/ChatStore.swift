@@ -189,6 +189,8 @@ public final class ChatStore {
     @ObservationIgnored public var onDecideHOLPlan: (@MainActor (Bool) async -> String?)?
     @ObservationIgnored public var onBoundPlan: (@MainActor (NeoPlanState, Bool) async -> String?)?
     @ObservationIgnored public var onClarifyPlan: (@MainActor (CreateIntent, String) async -> String?)?
+    /// P6: the acceptance-test card's answer, sent the same way.
+    @ObservationIgnored public var onAcceptance: (@MainActor (AcceptanceTest, Bool, String) async -> String?)?
     public private(set) var decidingHOLPlan = false
     public private(set) var holPlanError: String?
     /// Trinity's plan as the server holds it, while a session runs: the plan card's content.
@@ -218,6 +220,17 @@ public final class ChatStore {
             let problem: String?
             if plan.bound(approve), let bound { problem = await bound(plan, approve) }
             else { problem = await sender(approve) }
+            self?.holPlanError = problem
+            self?.decidingHOLPlan = false
+        }
+    }
+
+    public func decideAcceptance(_ shown: AcceptanceTest, approve: Bool, note: String) {
+        guard !decidingHOLPlan, shown.canAnswer, holPlan?.acceptance == shown, let sender = onAcceptance else { return }
+        decidingHOLPlan = true
+        holPlanError = nil
+        Task { @MainActor [weak self] in
+            let problem = await sender(shown, approve, note)
             self?.holPlanError = problem
             self?.decidingHOLPlan = false
         }
@@ -485,7 +498,9 @@ public final class ChatStore {
 
     /// Mirrors Neo state for attribution only. This is intentionally separate from `send(_:)`.
     public func mirrorHOLNeo(_ state: NeoOrchestrationState?) {
-        if state?.plan?.digest != holNeo?.plan?.digest { holPlanError = nil }  // another plan: its own card, no old refusal
+        if state?.plan?.digest != holNeo?.plan?.digest || state?.plan?.acceptance != holNeo?.plan?.acceptance {
+            holPlanError = nil  // another plan or test: its own card, no old refusal
+        }
         holNeo = state
     }
 

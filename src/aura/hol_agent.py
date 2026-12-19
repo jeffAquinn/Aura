@@ -29,6 +29,7 @@ import subprocess
 import threading
 import time
 import tomllib
+import unicodedata
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
@@ -120,7 +121,7 @@ from aura.neo_agents import (
 )
 from aura.neo_belief import LABELS as BELIEF_LABELS
 from aura.neo_belief import LEVELS as BELIEF_LEVELS
-from aura.neo_belief import Evidence, allows, goals_needed, goals_prompt
+from aura.neo_belief import SELF_LOADING, Evidence, allows, goals_needed, goals_prompt
 from aura.neo_belief import lines as changed_lines
 from aura.neo_blueprints import Blueprint, active_skill
 from aura.neo_blueprints import header as blueprint_header
@@ -172,6 +173,14 @@ MAX_SKILL_TEXT = 1_000_000  # bytes of a published SKILL.md; Aura writes far les
 # A word or a path in a ticket, relative or under /work: never one of the image's own, such as /usr/bin/jq.
 PLANNED = re.compile(r"(?<![\w./-])(/work/|\./)?((?:[\w.-]+/)*[\w.-]+/?)")
 INSTALLED = frozenset({".venv", "venv", "node_modules", "site-packages"})  # folders that tools are installed into
+ACCEPTANCE_FILE = "acceptance.json"  # the user's answer about ticket 0's test and its locked hashes (P6), beside plan.json
+ACCEPTANCE_FOLDER = "acceptance"  # the approved files' own bytes, by hash, to put back when a change is denied
+ACCEPTANCE_SHOWN = 20_000  # characters of one test file on its card
+ACCEPTANCE_LOST = ("This goal's ticket 0 was replaced or never opened, so its acceptance test can't be approved and nothing else "
+                   "starts. Abandon the goal and ask Trinity for a new plan.")
+NOT_A_FILE = "link"  # in place of a hash: a link, or anything else that isn't a plain file. It is never approved
+UNSEEN = {"Cf", "Cc", "Zl", "Zp"}  # Unicode kinds that make text read differently than it runs: joiners, marks, controls
+ACCEPTANCE_WAITS = ("The acceptance test waits for your answer on its card. Nothing else starts until you approve it.")
 PLAN_FILE = "plan.json"  # the approved plan, beside workflow.json: neither work/ nor run/, so never mounted
 AUTO = "Aura (automatic)"  # who speaks, and who holds, in a turn the server started itself
 # Who holds after the user's "Return to Neo" (first live run at The ONE, 2026-12-07). Not USER: the
@@ -377,6 +386,7 @@ class AgentSession:
     proposed: Any | None = None
     proposed_digest: str = ""
     deciding_plan: bool = False  # an approval is running its whole-goal check
+    verify_again: bool = False  # the user approved a changed acceptance test, so Verify runs though nothing changes
     plan_problem: str = ""  # why her newest plan can't be offered, in the parser's words
     # What the proposal's (then the approved plan's) `Needs:` come to: "state" is "checking" or "ready",
     # with the packages NeedsCheck found. Empty for a plan without needs (N2).
@@ -569,6 +579,8 @@ class HolAgent:
                     break  # stopped or replaced while the turn ran
             if session.blocker:
                 break  # his report is on screen already
+            if self._acceptance_due(session):
+                break  # P6: the user's answer comes first, at every belief level
             budget, seconds = self._auto_budget(session)  # read again: the user may have changed the level
             if not budget:
                 break
@@ -713,6 +725,8 @@ class HolAgent:
         session = self._session(terminal_id)
         if session.pending and not session.held:
             raise HolAgentError("Review or deny the pending file changes before sending another message.")
+        if self._acceptance_due(session):
+            raise HolAgentError(ACCEPTANCE_WAITS)
         if staged_path is not None:
             # The intake stays mounted for the rest of the session: the Ingestion turn stages it
             # once and later lifecycle turns (specify, implement, verify) still read it.
@@ -769,6 +783,12 @@ class HolAgent:
             if self._active_ticket(session):
                 self._intent_gate(session)
             opened += self._resume_review(session, returned)  # W6: a BLOCK or a changed revision goes back first
+            if self._acceptance_due(session):  # that review just passed ticket 0: the next ticket doesn't start
+                session.neo.complete(neo_task, "not started: the acceptance test waits for the user")
+                session.turn_edits = None
+                self.log.record(session.root.name, session.created, "neo_turn_skipped", message=message,
+                                reason=ACCEPTANCE_WAITS)
+                return {"output": opened, "changes": [self._change(change, session) for change in session.pending]}
             head = self._active_ticket(session)
             was = head.stage if head is not None else ""
             opened += self._check_ticket(session, changed=False, before_turn=True)  # Neo reads it in its prompt
@@ -1039,13 +1059,15 @@ class HolAgent:
     # ── Ship (W8b): the user's Allow commits only the reviewed revision ─────────────────────────────
 
     @staticmethod
-    def _ship_gate(ledger: WorkflowLedger | None, allowed: list[bool], override: str) -> ShipGate:
+    def _ship_gate(ledger: WorkflowLedger | None, allowed: list[bool], override: str, lock: str = "") -> ShipGate:
         """Refuse an Allow that isn't the reviewed revision, unless the user gave a reason. Denying
         every file is never gated, and the approval card still defaults to Deny."""
         if not any(allowed):
             return ShipGate("none")
         revision = (ledger.reviewed_revision() if ledger is not None
                     else Revision("", "No ticket was planned in this session, so nothing was reviewed."))
+        if lock:  # an ended session, whose acceptance test has no answer or isn't the one approved (P6)
+            revision = Revision(revision.snapshot, f"{lock} {revision.why}".strip())
         if revision.reviewed and not all(allowed):
             revision = Revision(revision.snapshot, "Only some of the files are allowed, and part of a revision isn't "
                                                    "the revision that was reviewed.")
@@ -1125,10 +1147,11 @@ class HolAgent:
         first, before anything is written; then the commit, the Ship record, the ledger and the logs."""
         override = self.masker.mask(override)  # it goes into the history, which is pushed to GitHub
         link = self._ship_intent(session_id, ledger, work, changes, allowed)
+        lock = self._ship_lock(ledger, work, live=stop is not None) if any(allowed) else ""  # P6: before any check runs
         if (any(allowed) and ledger is not None and ledger.unrun_rechecks()
-                and not (all(allowed) and ledger.reviewed_revision().reviewed)):  # else the Final Integrity Check runs them all
+                and not (all(allowed) and not lock and ledger.reviewed_revision().reviewed)):  # else the Final Integrity Check runs them all
             self._run_unrun(ledger, work, stop or threading.Event())
-        gate = self._ship_gate(ledger, allowed, override)
+        gate = self._ship_gate(ledger, allowed, override, lock)
         if link and gate.kind == "reviewed" and any(t.override or t.stage != "passed" for t in ledger.tickets.values()):
             reason = override.strip() or next((t.override for t in ledger.tickets.values() if t.override), "")
             if not reason:
@@ -1157,6 +1180,9 @@ class HolAgent:
                      or workspace_snapshot(work) != gate.revision.snapshot
                      or vt.collect(self.vault, copy, work) != changes):
             raise ShipRefused("The workspace changed before Ship. Review the current files.", False)
+        if gate.kind == "reviewed" and self._lock_broken(work.parent, work):  # the checks above take minutes
+            raise ShipRefused("Not shipped: the approved acceptance test changed while the checks ran. Review the "
+                              "current files.", False)
         lines = vt.apply(self.vault, copy, work, changes, allowed, actor="neo", by="user" if by == USER else "neo",
                          approval=by, session=session_id, tickets=list(gate.tickets))
         missed = sum(line.startswith("Not applied") for line in lines)
@@ -1306,6 +1332,7 @@ class HolAgent:
             if error.hung and self._hold_problem(session) is None:
                 raise ShipRefused(f"{error} Or Hold them, so Neo can fix what takes so long.", False, True) from error
             raise
+        self._note_shipped_test(session, [c.path for c, ok in zip(session.pending, allowed) if ok and not c.kind.endswith("folder")])
         session.neo.resolve_file_review(any(allowed))
         session.neo.review_changes(len(allowed), sum(allowed))
         self.audit.record("hol_agent_changes_decided", terminal=terminal_id, allowed=sum(allowed),
@@ -1314,7 +1341,8 @@ class HolAgent:
         # Recopy from the Vault after the decision.  This drops denied edits and gives the next
         # isolated run a fresh, hash-checked baseline while keeping only the bounded transcript.
         self._refresh_workspace(session)
-        return {"output": lines, "changes": []}
+        lines += self._keep_test(session)
+        return {"output": lines, "changes": [self._change(change, session) for change in session.pending]}
 
     # ── Hold (W10 F3/F5, H1): keep Neo's files in the workspace for the next turn ─────────────────
 
@@ -1406,6 +1434,8 @@ class HolAgent:
         before = self._active_ticket(session)
         reopens = before is None or before.stage == "verify"  # N12: this Hold sends a ticket back
         result = self.hold(terminal_id)
+        if self._acceptance_due(session):  # the Hold stands; the card comes before any turn (P6)
+            return {**result, "output": [*result["output"], self._say(session, ACCEPTANCE_WAITS)]}
         head = self._active_ticket(session)
         # A reopened ticket's older failures were mended before it passed, so they don't stop its turn.
         why = (f"you held the files so Create can fix what takes {head.id}'s work too long to check."
@@ -1622,6 +1652,9 @@ class HolAgent:
         if expected and (problem := expected_problem(expected)):
             # N11: refused before anything runs, as a plan with such a ticket is refused
             return [f"No ticket was opened: the handoff's expected failure {problem}."]
+        if (first := self._blocked_test(session)) is not None:
+            raise HolAgentError(f"{first.id} writes this goal's acceptance test and is blocked. A handoff can't replace it: "
+                                "the other tickets would start with no approved test. Abandon the goal and ask Trinity for a new plan.")
         try:
             check = fields.get("check", "")
             if session.ledger.stage in ("learn", "closed"):  # W8b: shipped; new work is the next workflow
@@ -1629,6 +1662,7 @@ class HolAgent:
             ticket = session.ledger.accept_handoff(title, check, scope, spec=handoff)
         except WorkflowError as error:
             return [f"No ticket was opened: {error}"]
+        self._keep_test(session)  # a Deny after the last ticket passed took the approved test out with the rest
         check = f"agreed check `{ticket.check}`" if ticket.check else "no agreed check (the handoff has no Check: line)"
         head = self._active_ticket(session)
         waits = (f" It waits behind {head.id} ({session.ledger.stage_label(head.stage)})."
@@ -1681,17 +1715,22 @@ class HolAgent:
             return []
         if before_turn and ticket.stage != "check_first":
             return []
-        again = (ticket.stage == "implement"  # N12: what hung may have been the Mac
-                 and (bool(ledger.unrun_rechecks()) or ledger.hung_now(ticket)))
+        answered = ticket.stage == "implement" and session.verify_again  # P6: the user answered about the changed test
+        again = answered or (ticket.stage == "implement"  # N12: what hung may have been the Mac
+                             and (bool(ledger.unrun_rechecks()) or ledger.hung_now(ticket)))
         if not before_turn and ticket.stage in ("check_first", "implement") and not (changed or again):
             return []
         outcome = None
         try:
             if ticket.stage == "implement":
                 ledger.move(ticket.id, "verify", "Neo changed files" if changed else
+                            "the user answered about the changed acceptance test" if answered else
                             "nothing changed: the check that timed out runs again", HOL_DIVER_LEAD)
+                session.verify_again = False
             stage = ticket.stage
             heading = "Check first" if stage == "check_first" else "Verify"
+            if stage == "verify" and (broken := self._lock_broken(session.root, session.work)):
+                return [self._test_changed(session, ticket, broken)]
             if not ticket.check:  # the ledger takes the workspace snapshot itself (finding 4)
                 ledger.record(ticket.id, "check", "missing", actor="Aura")
                 line = (f"{heading}: {ticket.id} has no agreed check, so Verify can't complete. Ask Trinity for a "
@@ -1738,6 +1777,8 @@ class HolAgent:
                     line = f"{said} {self.masker.mask(wrong)} The ticket is blocked and Neo didn't start: {advice}."
                 else:
                     line = self._after_check(ledger, ticket, stage, outcome.status, said)
+                    if self._blocked_test(session) is ticket:  # P6: no handoff replaces the test of a plan
+                        line = line.partition(": forward a revised")[0] + ": abandon the goal and ask Trinity for a new plan."
         except WorkflowError as error:
             line = f"The workflow record refused a move for {ticket.id}: {error}"
         detail = self.masker.mask(outcome.output.strip()[-600:]) if outcome is not None and outcome.output else ""
@@ -1752,11 +1793,14 @@ class HolAgent:
         shipped): a cancelled ticket isn't passed, and a passed one whose files the user then
         declined or denied is left out (create-full-cycle-design.md, step 3; Aura's ruling 3)."""
         ledger, ran, unrun = session.ledger, {ticket.check}, []
+        test = self._acceptance(session.root) if session.plan_state == "approved" else None
+        # a Deny leaves the approved test in the workspace, so its check still counts
+        kept = test["ticket"] if test is not None and test["state"] == "approved" else None
         for earlier in ledger.tickets.values():
             if earlier.id == ticket.id or earlier.stage != "passed" or not earlier.check or earlier.check in ran:
                 continue
             last = max((i for i, e in enumerate(ledger.evidence) if e.ticket == earlier.id), default=-1)
-            if any(e.kind == "decision" and e.status in ("declined", "denied") for e in ledger.evidence[last + 1:]):
+            if earlier.id != kept and any(e.kind == "decision" and e.status in ("declined", "denied") for e in ledger.evidence[last + 1:]):
                 continue  # its files were taken out of the workspace after it passed
             ran.add(earlier.check)
             outcome = self.developer.container.run_check(session.work, earlier.check, CHECK_TIMEOUT, session.stop,
@@ -1863,6 +1907,8 @@ class HolAgent:
             else:
                 ledger.move(ticket.id, "passed", "Agent Smith, Agent Jones and Agent Brown passed it", "Aura")
                 lines.append(f"Review: {ticket.id} passed all three reviewers.")
+                if self._acceptance_due(session):
+                    lines.append(ACCEPTANCE_WAITS)
         except WorkflowError as error:
             lines.append(f"The workflow record refused a move for {ticket.id}: {error}")
         session.transcript.append(("Aura", "\n".join(quiet.get(line, line) for line in lines)))
@@ -2070,6 +2116,8 @@ class HolAgent:
         except WorkflowError as error:
             raise HolAgentError(str(error)) from error
         line = f"{ticket.id} passed on your override of its review: {ticket.override}"
+        if self._acceptance_due(session):
+            line += f"\n{ACCEPTANCE_WAITS}"
         session.transcript.append(("Aura", line))
         self.audit.record("hol_agent_review_overridden", terminal=terminal_id, ticket=ticket.id)
         return {"output": [line], "changes": [self._change(change, session) for change in session.pending]}
@@ -2468,7 +2516,8 @@ class HolAgent:
                 "needs": session.needs if plan is not None else {},
                 # The loop's real limits today. The goal's own budget and the estimate are P7's.
                 "limits": session.plan_limits if approved else {"turns": turns, "minutes": int(seconds // 60)},
-                "estimate": None, **({"can_abandon": self._abandon_problem(session) is None} if approved else {})}
+                "estimate": None, **({"can_abandon": self._abandon_problem(session) is None,
+                                      "acceptance": self._acceptance_view(session)} if approved else {})}
 
     @staticmethod
     def _intent_ack(session: AgentSession) -> str:
@@ -2610,6 +2659,10 @@ class HolAgent:
                   "approved": datetime.now(UTC).isoformat(timespec="seconds"), "limits": limits, "plan": plan.to_dict()}
         if needs := self._recipe(session.needs):
             record["needs"] = {**session.needs, "recipe": needs["needs"]}
+        self._drop_acceptance(session.root)
+        acceptance = {"plan": digest, "ticket": "", "state": "waiting", "paths": [], "files": {}, "texts": {}}
+        if not (session.binding and session.binding["forwarded"]):  # a forwarded ticket has no ticket 0 before it
+            self._save_acceptance(session.root, acceptance)  # first: were it to fail later, nothing would start
         tmp = session.root / (PLAN_FILE + ".tmp")
         tmp.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(session.root / PLAN_FILE)
@@ -2635,6 +2688,8 @@ class HolAgent:
             ticket = ledger.accept_handoff(planned.title, planned.check, planned.scope, spec=planned.handoff)
             self.audit.record("hol_plan_ticket_opened", terminal=terminal_id, session=session.root.name,
                               digest=digest, number=number, ticket=ticket.id)
+            if number == 0 and self._acceptance(session.root) is not None:
+                self._save_acceptance(session.root, {**acceptance, "ticket": ticket.id})
             lines.append(self._say(session, f"Ticket {ticket.id} opened from the approved plan (ticket {number}): "
                                             f"{ticket.title}, with agreed check `{ticket.check}`."))
         return lines, stored
@@ -2717,12 +2772,422 @@ class HolAgent:
             raise HolAgentError("The stored plan doesn't match its digest, so no ticket opens from it.")
         return plan
 
+    # ── P6: the acceptance test waits for the user, then stays as approved ─────────────────────────
+
+    @staticmethod
+    def _acceptance(root: Path) -> dict | None:
+        """The goal's acceptance record, None when it has none (a forwarded ticket, or a goal from before P6)."""
+        try:
+            record = json.loads((root / ACCEPTANCE_FILE).read_text(encoding="utf-8"))
+            if (record["state"] not in ("waiting", "approved", "changed") or not isinstance(record["files"], dict)
+                    or not isinstance(record["texts"], dict) or not isinstance(record["paths"], list)
+                    or not isinstance(record["plan"], str) or not isinstance(record["ticket"], str)):
+                raise ValueError()
+            return record
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise HolAgentError("The record of this goal's acceptance test can't be read, so nothing runs or ships on "
+                                "it. Deny the files, or abandon the goal.") from error
+
+    @staticmethod
+    def _save_acceptance(root: Path, record: dict) -> None:
+        tmp = root / (ACCEPTANCE_FILE + ".tmp")
+        tmp.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(root / ACCEPTANCE_FILE)
+
+    @staticmethod
+    def _drop_acceptance(root: Path) -> None:
+        (root / ACCEPTANCE_FILE).unlink(missing_ok=True)
+        shutil.rmtree(root / ACCEPTANCE_FOLDER, ignore_errors=True)
+
+    def _blocked_test(self, session: AgentSession) -> Ticket | None:
+        """Ticket 0, while it is blocked and its test has no approval."""
+        record = self._acceptance(session.root) if session.plan_state == "approved" and session.ledger is not None else None
+        first = session.ledger.tickets.get(record["ticket"]) if record is not None and record["state"] == "waiting" else None
+        return first if first is not None and first.stage == "blocked" else None
+
+    def _acceptance_due(self, session: AgentSession) -> dict | None:
+        """The record, while the card waits for the user: ticket 0 has passed and its test has no answer yet, or
+        an approved test was changed. However ticket 0 passed, the user's override of a BLOCK included. A ticket 0
+        that is gone or cancelled stops the goal too: it can't go on without a test (P6's reviews)."""
+        ledger = session.ledger
+        if session.plan_state != "approved" or ledger is None or ledger.stage != "tickets":
+            return None
+        record = self._acceptance(session.root)
+        if record is None or record["plan"] != session.plan_digest:
+            return None
+        first = ledger.tickets.get(record["ticket"])
+        waits = record["state"] == "waiting" and (first is None or first.stage in TERMINAL)
+        return record if waits or record["state"] == "changed" else None
+
+    @staticmethod
+    def _test_paths(session: AgentSession, record: dict) -> list[str]:
+        """The files ticket 0 wrote. While they wait for the user no other ticket has started, so every pending
+        file is its own; `paths` holds those the user shipped before it passed."""
+        if record["state"] != "waiting":
+            return record["paths"]
+        return sorted({*record["paths"], *(c.path for c in session.pending if not c.kind.endswith("folder")),
+                       *HolAgent._links(session.work)})
+
+    @staticmethod
+    def _links(work: Path) -> list[str]:
+        """Every link in the workspace, and every folder closed to reading. None comes from the Vault, and none is ever
+        a change on a card, so a test that is or runs through one would be approved unseen (P6's last review)."""
+        found = []
+        for folder in (work, *vt._walk(work, "hol")[1]):
+            try:
+                found += [Path(entry.path).relative_to(work).as_posix() for entry in os.scandir(folder)
+                          if entry.is_symlink() and (folder != work or not entry.name.startswith("."))]
+            except OSError:
+                found.append(folder.relative_to(work).as_posix())
+        return found
+
+    @staticmethod
+    def _locked_files(work: Path, paths: list[str]) -> dict[str, str]:
+        """Path -> SHA-256 of each test file as it is now ("": gone; NOT_A_FILE: a link or the like), with every
+        file in their folders that tools load by themselves, so a new conftest.py there counts as a change."""
+        found, closed = set(paths), set()
+        for folder in {Path(path).parent for path in paths}:
+            steps = [work / Path(*folder.parts[:n]) for n in range(1, len(folder.parts) + 1)]
+            try:
+                if any(step.is_symlink() or not step.is_dir() for step in steps):
+                    continue  # a link is never followed; the files in it read as gone
+                for entry in os.scandir(work / folder):
+                    if (SELF_LOADING.search(entry.name) and entry.name != ".DS_Store"
+                            and not entry.is_dir(follow_symlinks=False)):
+                        found.add((folder / entry.name).as_posix())
+            except OSError:
+                closed.add(folder)  # Create may have closed it, and what it holds can't be vouched for
+        hashes = {}
+        for path in sorted(found):
+            try:
+                content = HolAgent._work_file(work, path) if Path(path).parent not in closed else None
+            except OSError:
+                content = None
+            hashes[path] = (hashlib.sha256(content).hexdigest() if content is not None
+                            else NOT_A_FILE if Path(path).parent in closed or os.path.lexists(work / path) else "")
+        return hashes
+
+    def _lock_broken(self, root: Path, work: Path) -> list[str]:
+        """The locked files that aren't as the user approved them, new self-loading ones included."""
+        record = self._acceptance(root)
+        if record is None or record["state"] == "waiting":
+            return []
+        now, locked = self._locked_files(work, record["paths"]), record["files"]
+        return sorted(path for path in {*now, *locked} if now.get(path) != locked.get(path))
+
+    def _test_changed(self, session: AgentSession, ticket: Ticket, broken: list[str]) -> str:
+        """A ticket changed the approved test: it fails Verify for that reason, its check doesn't run, and the
+        card comes back. Not recorded as a check: none ran, and a recheck that is owed stays owed (N12)."""
+        names = ", ".join(broken[:10])
+        session.ledger.record(ticket.id, "lock", "changed", output=f"the approved acceptance test changed: {names}", actor="Aura")
+        session.ledger.move(ticket.id, "implement", "the approved acceptance test changed", "Aura")
+        self._save_acceptance(session.root, {**self._acceptance(session.root), "state": "changed"})
+        self.audit.record("hol_acceptance_changed", terminal=session.terminal_id, session=session.root.name,
+                          ticket=ticket.id, files=broken[:20])
+        return self._say(session, f"Verify: {ticket.id} changed the acceptance test you approved ({names}), so it fails and "
+                                  f"its check didn't run. {ACCEPTANCE_WAITS}")
+
+    def _ship_lock(self, ledger: WorkflowLedger | None, work: Path, live: bool) -> str:
+        """Why the acceptance test stops this Ship, or "". A live session has the card, so that is the only answer.
+        An ended one has none: its files ship only as unreviewed, on the user's reason."""
+        root = work.parent
+        record = self._acceptance(root)
+        if record is None or ledger is None:
+            return ""
+        if record["state"] == "waiting":
+            first = ledger.tickets.get(record["ticket"])
+            if first is not None and first.stage not in TERMINAL:
+                return ""  # its test isn't finished: the ordinary rules apply
+            why = "The goal's acceptance test was never approved."
+        else:
+            broken = self._lock_broken(root, work)
+            if not broken and record["state"] == "approved":
+                return ""
+            why = f"The approved acceptance test changed ({', '.join(broken[:10]) or 'and the change has no answer'})."
+            if live and record["state"] == "approved":
+                self._save_acceptance(root, {**record, "state": "changed"})
+        if live:
+            raise ShipRefused(f"Not shipped: {why} Answer its card first, or Deny the files.", False)
+        return why
+
+    def _note_shipped_test(self, session: AgentSession, paths: list[str]) -> None:
+        """Files the user shipped while ticket 0 was open are still part of its test."""
+        record = self._acceptance(session.root) if paths and session.plan_state == "approved" else None
+        if record is not None and record["state"] == "waiting":
+            self._save_acceptance(session.root, {**record, "paths": sorted({*record["paths"], *paths})})
+
+    @staticmethod
+    def _acceptance_digest(record: dict, now: dict[str, str]) -> str:
+        return hashlib.sha256(json.dumps([record["plan"], record["ticket"], record["state"], now],
+                                         sort_keys=True).encode()).hexdigest()
+
+    @staticmethod
+    def _test_text(work: Path, path: str) -> str | None:
+        """A test file's whole text, None when it is gone or isn't text."""
+        try:
+            content = HolAgent._work_file(work, path)
+            return content.decode("utf-8") if content is not None else None
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    def _test_diff(self, session: AgentSession, record: dict, path: str) -> str:
+        """What changed in a locked file since the user approved it."""
+        old, new = record["texts"].get(path) or "", self._test_text(session.work, path) or ""
+        return self.masker.mask("\n".join(difflib.unified_diff(
+            old.splitlines(), new.splitlines(), f"approved/{path}", f"now/{path}", lineterm="")))
+
+    @staticmethod
+    def _seen(text: str) -> str:
+        return "".join(f"<U+{ord(char):04X}>" if char not in "\n\t\r" and unicodedata.category(char) in UNSEEN else char
+                       for char in text)
+
+    @staticmethod
+    def _save_test(root: Path, work: Path, files: dict[str, str]) -> None:
+        """The approved files' own bytes, named by their hash, where no container reaches."""
+        kept = root / ACCEPTANCE_FOLDER
+        kept.mkdir(exist_ok=True)
+        for path, sha in files.items():
+            content = HolAgent._work_file(work, path) if sha else None
+            if sha and (content is None or hashlib.sha256(content).hexdigest() != sha):
+                raise HolAgentError("The test's files changed while they were being saved. Read the card again.")
+            if content is None:
+                continue
+            target = kept / sha
+            if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != sha:
+                tmp = kept / (sha + ".tmp")  # a good copy is never opened to write: a full disk would empty it
+                tmp.write_bytes(content)
+                tmp.replace(target)
+            target.chmod(0o600 | stat.S_IMODE(os.lstat(work / path).st_mode) & 0o777)
+
+    @staticmethod
+    def _enter(work: Path, parts: tuple[str, ...], make: bool) -> int | None:
+        """A workspace folder as a descriptor, None when it is gone and not to be made. Create writes there, so no link
+        is followed: one that stands in the way is removed. A folder Create closed is opened to the owner again."""
+        folder = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if (mode := stat.S_IMODE(os.fstat(folder).st_mode)) & 0o700 != 0o700:
+                os.fchmod(folder, mode | 0o700)
+            for part in parts:
+                there = HolAgent._entry_mode(part, folder)
+                if there is not None and not stat.S_ISDIR(there):
+                    os.unlink(part, dir_fd=folder)
+                    there = None
+                if there is None and not make:
+                    os.close(folder)
+                    return None
+                if there is None:
+                    os.mkdir(part, 0o755, dir_fd=folder)
+                elif there & 0o700 != 0o700:
+                    os.chmod(part, stat.S_IMODE(there) | 0o700, dir_fd=folder, follow_symlinks=False)
+                inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+                os.close(folder)
+                folder = inner
+            return folder
+        except BaseException:
+            os.close(folder)
+            raise
+
+    @staticmethod
+    def _put_file(work: Path, path: str, content: bytes | None, mode: int = 0o644) -> None:
+        """Make one workspace file what it should be (None: gone)."""
+        *parents, name = Path(path).parts
+        folder = HolAgent._enter(work, tuple(parents), content is not None)
+        if folder is None:
+            return
+        try:
+            if HolAgent._entry_mode(name, folder) is not None:
+                HolAgent._remove_entry(name, folder)
+            if content is not None:
+                made = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+                with os.fdopen(made, "wb") as file:
+                    file.write(content)
+                    os.fchmod(file.fileno(), mode)
+        finally:
+            os.close(folder)
+
+    @staticmethod
+    def _entry_mode(name: str, folder: int) -> int | None:
+        try:
+            return os.lstat(name, dir_fd=folder).st_mode
+        except FileNotFoundError:
+            return None
+
+    def _restore_test(self, session: AgentSession, record: dict, leave: frozenset[str] = frozenset()) -> list[str]:
+        """Put the approved test back in the workspace, byte for byte, and list its changes again; `leave` stays as it
+        is. The server does it: Create can't retype a file from a cut or masked diff (code review)."""
+        locked = record["files"]
+
+        def wrong() -> list[str]:
+            now = self._locked_files(session.work, record["paths"])
+            return sorted(path for path in {*now, *locked} - leave if now.get(path) != locked.get(path))
+        try:
+            for folder in {Path(path).parent for path in record["paths"]}:  # opened first, so all it holds is seen
+                if (opened := self._enter(session.work, folder.parts, False)) is not None:
+                    os.close(opened)
+            put = wrong()
+            for path in put:
+                sha = locked.get(path)
+                kept = session.root / ACCEPTANCE_FOLDER / sha if sha else None
+                content = kept.read_bytes() if kept is not None else None
+                if content is not None and hashlib.sha256(content).hexdigest() != sha:
+                    raise OSError("the saved copy changed")
+                self._put_file(session.work, path, content, stat.S_IMODE(kept.stat().st_mode) if kept is not None else 0)
+            if wrong():
+                raise OSError("it still differs")
+        except OSError as error:
+            raise HolAgentError(f"The approved acceptance test couldn't be put back ({type(error).__name__}). Try again, deny "
+                                "the waiting files, or abandon the goal.") from error
+        finally:
+            session.pending = vt.collect(self.vault, session.copy, session.work)
+            session.held = session.held and bool(session.pending)
+        return put
+
+    def _keep_test(self, session: AgentSession) -> list[str]:
+        """A Deny drops every waiting file, and the approved test waits with them until the goal ships. While a ticket is
+        open it stays in the workspace, held: without it that ticket would be blamed for its loss. Only what the drop took
+        is put back. What changed in the Vault itself since is the user's own: it is never undone, and the card asks.
+        The decision stands whatever happens here, so a problem is said and never raised."""
+        if session.plan_state != "approved" or self._active_ticket(session) is None:
+            return []
+        try:
+            record = self._acceptance(session.root)
+            if record is None or record["state"] == "waiting":
+                return []
+            broken, before = self._lock_broken(session.root, session.work), record.get("vault", {})
+            vault = {path: session.copy.files.get(path, "") for path in {*broken, *record["files"]}}
+            mine = sorted(path for path in broken if vault[path] != before.get(path, ""))
+            put = self._restore_test(session, record, frozenset(mine)) if broken else []
+            self._save_acceptance(session.root, {**record, "state": "changed" if mine else "approved", "vault": vault})
+            lines = [self._say(session, "The acceptance test you approved stays in the workspace while this goal goes on. Nothing "
+                                        "of it reached Aura_Vault by this; Abandon goal drops it.")] if put else []
+            if mine:
+                lines.append(self._say(session, f"In Aura_Vault, {', '.join(mine[:10])} changed since you approved the acceptance "
+                                                "test. Create didn't do that, and nothing was undone. Approve on its card locks the "
+                                                "test as it is now; Deny makes undoing it a change that waits for your Allow."))
+            return lines + (self._hold(session, by=AUTO)["output"] if put and session.pending else [])
+        except (HolAgentError, WorkflowError, OSError) as error:
+            return [self._say(session, f"Your decision stands, but the approved acceptance test couldn't be kept: {error}")]
+
+    def _acceptance_view(self, session: AgentSession) -> dict | None:
+        """The acceptance-test card: each file as it is now, and the digest the answer must name."""
+        try:
+            if (record := self._acceptance_due(session)) is None:
+                return None
+            now = self._locked_files(session.work, self._test_paths(session, record))
+            first, rows = session.ledger.tickets.get(record["ticket"]), []
+            if first is None or first.stage == "cancelled":
+                raise HolAgentError(ACCEPTANCE_LOST)
+            for path in sorted({*now, *record["files"]}):
+                text = self._test_text(session.work, path)
+                shown = self._seen(self.masker.mask(text or ""))  # cut and counted as it is shown: the codes make it longer
+                changed = record["state"] == "changed" and now.get(path) != record["files"].get(path)
+                diff = self._seen(self._test_diff(session, record, path)) if changed else ""
+                notes = ["it is gone" if not now.get(path) else "it is a link or no plain file, so it can't be approved"
+                         if now[path] == NOT_A_FILE else "it isn't text, so it can't be shown" if text is None else "",
+                         f"only the first {ACCEPTANCE_SHOWN:,} of {len(shown):,} characters are shown"
+                         if len(shown) > ACCEPTANCE_SHOWN else "",
+                         "what changed is longer than is shown" if len(diff) > ACCEPTANCE_SHOWN else "",
+                         "it holds invisible characters, shown here by their code"
+                         if self._seen(text or "") != (text or "") else "",
+                         "only its line endings or its last line's end changed" if changed and text is not None and not diff else ""]
+                rows.append({"path": path, "text": shown[:ACCEPTANCE_SHOWN],
+                             "note": "; ".join(filter(None, notes)), "changed": changed,
+                             "diff": diff[:ACCEPTANCE_SHOWN]})
+            return {"state": record["state"], "digest": self._acceptance_digest(record, now), "ticket": first.id,
+                    "title": first.title, "check": first.check, "files": rows, "problem": ""}
+        except (HolAgentError, OSError, KeyError) as error:
+            said = str(error) if isinstance(error, HolAgentError) else "The test's files can't be read now."
+            return {"state": "unreadable", "digest": "", "ticket": "", "title": "", "check": "", "files": [], "problem": said}
+
+    @attributed_to("aura")
+    def decide_acceptance(self, terminal_id: str, digest: str, approve: bool, note: str = "") -> dict:
+        """The user's answer to the acceptance-test card (P6). Approve locks the files as shown and starts the next
+        ticket; it is no Allow, so they stay held. Deny sends ticket 0 back to Create with the user's note, or, for
+        a change to an approved test, puts the approved files back and sends the open ticket on without it. Only the
+        user's request reaches this, at The ONE as well (the server refuses Neo's actor header)."""
+        session, note = self._session(terminal_id), note.strip()
+        with self._answering(session):
+            if (record := self._acceptance_due(session)) is None:
+                raise HolAgentError("No acceptance test is waiting for your answer.")
+            paths, ledger = self._test_paths(session, record), session.ledger
+            if (first := ledger.tickets.get(record["ticket"])) is None or first.stage == "cancelled":
+                raise HolAgentError(ACCEPTANCE_LOST)
+            now = self._locked_files(session.work, paths)
+            if digest != self._acceptance_digest(record, now):
+                raise HolAgentError("The test's files changed since the card was shown. Read the new card before you answer.")
+            if approve and not any(now.get(path) for path in paths):
+                raise HolAgentError("None of the test's files is in the workspace, so there is nothing to approve. Deny it, "
+                                    "so Create writes the test again.")
+            changed, names = record["state"] == "changed", ", ".join(list(now)[:20])
+            links = [path for path, sha in now.items() if sha == NOT_A_FILE]
+            if approve and links:
+                raise HolAgentError(f"{', '.join(links[:5])} is a link or no plain file, so what it stands for could change "
+                                    "unseen. Deny it.")
+            if approve and changed:
+                try:
+                    self._intent_gate(session)  # outside the open ticket's approved scope nothing could go on from it
+                except HolAgentError as error:
+                    raise HolAgentError(f"This change can't be approved: {error} Deny it, and the approved test is put back.") from error
+            try:
+                if approve:
+                    self._save_test(session.root, session.work, now)
+                    ledger.note(ledger.stage, "acceptance", "approved", ledger.snapshot(), f"acceptance test {digest[:12]}: {names}")
+                    self._save_acceptance(session.root, {**record, "state": "approved", "paths": paths, "files": now,
+                                                         "vault": {path: session.copy.files.get(path, "") for path in now}, "texts": {
+                        path: text for path in now if (text := self._test_text(session.work, path)) is not None}})
+                elif changed:
+                    names = ", ".join(self._restore_test(session, record)[:20])  # first: it opens a folder Create closed
+                    ledger.note(ledger.stage, "acceptance", "change_denied", ledger.snapshot(), note or names)
+                    self._save_acceptance(session.root, {**record, "state": "approved"})
+                else:
+                    ledger.deny_acceptance(record["ticket"], note or "no note was given")
+            except (WorkflowError, OSError) as error:
+                raise HolAgentError(f"Your answer wasn't applied: {error}") from error
+            self.audit.record("hol_acceptance_approved" if approve else "hol_acceptance_denied", terminal=terminal_id,
+                              session=session.root.name, digest=digest, ticket=record["ticket"], changed=changed,
+                              files=list(now)[:20], by="user")
+            head = self._active_ticket(session)
+            session.verify_again = (approve or changed) and head is not None and head.stage == "implement"
+            lines = [self._say(session, (
+                f"The user approved the acceptance test. It is locked: {names}. A later change to these files fails Verify "
+                "and comes back to the user. This was no Allow: nothing reached Aura_Vault." if approve else
+                f"The user denied the change to the acceptance test. The server put the approved version back: {names}." if changed else
+                f"The user denied the acceptance test. {record['ticket']} goes back to Implement.")
+                + (f" The user's note: {note}" if note and not approve else ""))]
+            if head is not None and session.pending and not session.held:
+                if problem := self._hold_problem(session):
+                    return {"output": [*lines, self._say(session, f"Create didn't start: {problem}")],
+                            "changes": [self._change(change, session) for change in session.pending]}
+                lines += self._hold(session, by=AUTO)["output"]
+        if head is None:
+            return {"output": lines, "changes": [self._change(change, session) for change in session.pending]}
+        told = ("This is not a new message from the user, who answered the acceptance-test card. "
+                + ((f"The changed test is approved and locked as it is now. {head.id}'s check runs after this turn: finish what "
+                    "is left of the ticket, or stop." if changed else
+                    f"The test is approved and its files are locked: {names}. Don't change them, and add no file there that "
+                    f"tools load by themselves. Go on with {head.id}: its Check first result is above.") if approve else
+                   (f"The change to the approved test is denied, and the server has put the approved files back: {names}. Make "
+                    f"{head.id}'s check pass without changing them." if changed else
+                    f"The test of {head.id} is denied. Change it as the user asks, within the ticket's scope."
+                    + (f" It can't be approved while these are links or closed folders: {', '.join(links[:5])}." if links else "")))
+                + (f"\nThe user's note: {note}" if note and not approve else ""))
+        try:
+            result = self.send(terminal_id, told[:MAX_MESSAGE], automatic=True)
+        except HolAgentError as error:  # the answer stands: say what happened to its turn
+            lines.append(self._say(session, f"Create didn't start: {error} Send a message to go on."))
+            return {"output": lines, "changes": [self._change(change, session) for change in session.pending]}
+        return {**result, "output": [*lines, *result["output"]]}
+
     def _end_plan(self, session: AgentSession, reason: str) -> None:
         """An approved plan stops applying, and stays ended (Aura's second review, finding 4)."""
         if session.plan_state != "approved":
             return
         session.plan_state = "ended"
         if reason != "the session ended":  # a kept session's Ship still needs the goal's packages
+            with contextlib.suppress(OSError):
+                self._drop_acceptance(session.root)
             with contextlib.suppress(OSError, ValueError):
                 record = json.loads((session.root / PLAN_FILE).read_text(encoding="utf-8"))
                 if record.get("needs"):

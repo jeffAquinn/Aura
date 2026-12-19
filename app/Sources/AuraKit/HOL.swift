@@ -633,6 +633,8 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
     public var needs: NeoPlanNeeds? = nil
     /// P8: the server would accept "Abandon goal" now. Nil or false: the button is off.
     public var canAbandon: Bool? = nil
+    /// P6: the acceptance test that waits for the user's answer. Nil: none does.
+    public var acceptance: AcceptanceTest? = nil
 
     public init(state: String, digest: String, problem: String = "", tickets: [NeoPlanTicket], goalCheck: String,
                 expectedFailure: String, limits: Limits? = nil) {
@@ -730,6 +732,39 @@ public struct GoalToAbandon: Codable, Sendable, Equatable, Identifiable {
     public var kept: String {
         "Files you already allowed stay in Aura_Vault. Trinity can plan this goal again; a different goal needs a new session."
     }
+}
+
+/// P6: the acceptance test of an approved plan, waiting for the user: ticket 0 passed its review, or a later ticket
+/// changed the test that was approved. Approve locks the files as shown; it is no Allow.
+public struct AcceptanceTest: Codable, Sendable, Equatable {
+    public struct File: Codable, Sendable, Equatable, Identifiable {
+        public let path: String
+        public let text: String
+        public let note: String
+        public let changed: Bool
+        public let diff: String
+        public var id: String { path }
+        public init(path: String, text: String, note: String = "", changed: Bool = false, diff: String = "") {
+            self.path = path; self.text = text; self.note = note; self.changed = changed; self.diff = diff
+        }
+    }
+    public let state: String
+    public let digest: String
+    public let ticket: String
+    public let title: String
+    public let check: String
+    public let files: [File]
+    public let problem: String
+
+    public init(state: String, digest: String, ticket: String = "", title: String = "", check: String = "", files: [File],
+                problem: String = "") {
+        self.state = state; self.digest = digest; self.ticket = ticket; self.title = title; self.check = check
+        self.files = files; self.problem = problem
+    }
+
+    /// Without a digest there is nothing to answer: the card only says why.
+    public var canAnswer: Bool { (state == "waiting" || state == "changed") && digest.count == 64 }
+    public var wasChanged: Bool { state == "changed" }
 }
 
 public struct HOLPlanAnswer: Codable, Sendable, Equatable {
@@ -2095,6 +2130,35 @@ public final class HOLStore {
             return true
         } catch let AuraClientError.http(_, message) {
             planError = message  // the server's refusal as written: the reason and the check's own output
+            return false
+        } catch {
+            planError = FriendlyMessage.holTurn(error)
+            return false
+        }
+    }
+
+    /// P6: the user's answer to the acceptance-test card. It names the files the card showed, and starts Create's
+    /// turn, so it returns when that work stops.
+    @discardableResult
+    public func decideAcceptance(_ shown: AcceptanceTest, approve: Bool, note: String) async -> Bool {
+        planError = nil
+        guard let transport = transport(), let terminal, shown.canAnswer, !decidingPlan else { return false }
+        guard neo?.plan?.acceptance == shown else {
+            planError = "The test changed. Read the current card."
+            return false
+        }
+        decidingPlan = true
+        busy = true
+        defer { decidingPlan = false; busy = false }
+        do {
+            let result = try await transport.decideHOLAcceptance(terminal.id, digest: shown.digest, approve: approve, note: note)
+            publishNeo(result.neo ?? neo)
+            appendOutput(result.output, mirrorToChat: true)
+            pendingChanges = result.changes
+            lastError = nil
+            return true
+        } catch let AuraClientError.http(_, message) {
+            planError = message
             return false
         } catch {
             planError = FriendlyMessage.holTurn(error)

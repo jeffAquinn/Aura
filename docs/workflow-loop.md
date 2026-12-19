@@ -54,6 +54,14 @@ agents (anthropic.com/engineering/building-effective-agents), and Claude Code co
   runs again, even when nothing changed: the Mac may only have been busy.
   Public Synthesis changes use the [standalone checkout](HOL_WORKFLOW.md) in the GitHub menu.
 - **Stopping.** Aura, as the Oracle, can stop the loop at any gate when the user's intent is unclear.
+- **The acceptance test is the user's.** When ticket 0 of an approved plan passes Review, a card shows the test's
+  files, and nothing else starts until the user approves it, at every belief level (P6, 2026-12-19). Approve
+  locks the files by their SHA-256 and starts the next ticket; it is no Allow. Deny, the default, sends ticket 0
+  back to Implement with the user's note. A later change to a locked file, or a new file beside it that tools load by
+  themselves (`conftest.py`), fails Verify and brings the card back; Deny then
+  has the server put the approved files back, byte for byte. While a ticket is open, the test stays in the workspace when
+  the waiting files are denied. What the user changed in the Vault is never undone by that: the card asks. No handoff replaces a blocked ticket 0. Ship compares the hashes before any check
+  runs. An ended session has no card, so its files then ship only as unreviewed, on the user's reason.
 
 ## The record
 

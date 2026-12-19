@@ -189,6 +189,11 @@ public struct ChatView: View {
                     .padding(.top, ChatLayout.transcriptBottomPadding)
                     .transition(.opacity)
             }
+            if let test = store.holPlan?.acceptance {
+                AcceptanceCard(store: store, test: test)
+                    .padding(.top, ChatLayout.transcriptBottomPadding)
+                    .transition(.opacity)
+            }
             // In a short window it steps aside until the plan is answered, or the buttons would be pushed out.
             if store.canForwardHOLFeedback || store.forwardingHOLFeedback,
                store.holPlan.map({ NeoPlanCard.isShort($0, panelSize) }) != true {

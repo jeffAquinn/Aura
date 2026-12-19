@@ -170,6 +170,8 @@ public protocol AuraTransport: ComputerChannel {
     func clarifyHOLPlan(_ id: String, intent: CreateIntent, answer: String) async throws -> HOLPlanAnswer
     func decideBoundPlan(_ id: String, digest: String, approve: Bool, ack: String, needs: String) async throws -> HOLMessageResult
     func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult
+    /// P6: the user's answer to the acceptance-test card, with what Create should change on a Deny.
+    func decideHOLAcceptance(_ id: String, digest: String, approve: Bool, note: String) async throws -> HOLMessageResult
     func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon
     func abandonHOLGoal(_ id: String, _ shown: GoalToAbandon) async throws -> HOLMessageResult
     func holHistory() async throws -> HOLHistory
@@ -366,6 +368,9 @@ extension AuraTransport {
         throw AuraClientError.badResponse
     }
     public func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
+    public func decideHOLAcceptance(_ id: String, digest: String, approve: Bool, note: String) async throws -> HOLMessageResult {
+        throw AuraClientError.badResponse
+    }
     public func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon { throw AuraClientError.badResponse }
     public func abandonHOLGoal(_ id: String, _ shown: GoalToAbandon) async throws -> HOLMessageResult {
         throw AuraClientError.badResponse
@@ -694,6 +699,13 @@ public final class AuraClient: AuraTransport {
         let body = Body(digest: digest, approve: approve, intent_ack: ack.isEmpty ? nil : ack, needs_ack: needs.isEmpty ? nil : needs)
         var r = request("/v1/hol/terminals/\(id)/plan", body: body)
         r.timeoutInterval = 14_400  // Approve starts Create's turn: the same wait as a message (CLIENT_WAIT)
+        return try Self.decoder.decode(HOLMessageResult.self, from: await send(r))
+    }
+
+    public func decideHOLAcceptance(_ id: String, digest: String, approve: Bool, note: String) async throws -> HOLMessageResult {
+        struct Body: Encodable { let digest: String; let approve: Bool; let note: String }
+        var r = request("/v1/hol/terminals/\(id)/plan/acceptance", body: Body(digest: digest, approve: approve, note: note))
+        r.timeoutInterval = 14_400  // it starts Create's turn: the same wait as a message (CLIENT_WAIT)
         return try Self.decoder.decode(HOLMessageResult.self, from: await send(r))
     }
 

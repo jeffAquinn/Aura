@@ -3636,6 +3636,9 @@ def test_needs_acceptance(settings, real, monkeypatch):
         for _ in range(4):
             if second.stage == "passed" or box.calls >= 4:
                 break
+            if test := agent.plan_view("terminal")["acceptance"]:  # P6: the user reads the test first
+                agent.decide_acceptance("terminal", test["digest"], True)
+                continue
             agent.hold_and_continue("terminal")  # the user's "Hold for Create's next turn"
         assert (first.stage, second.stage) == ("passed", "passed"), [e.output for e in session.ledger.evidence]
         assert box.calls == 2 and all("aren't in this container" in prompt for prompt in box.prompts)
