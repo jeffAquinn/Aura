@@ -166,6 +166,9 @@ MAX_SPEC = 4_000  # a handoff's own limit (NeoHandoff.maximum)
 ABANDONED = "the user abandoned the goal"
 CREATES = "Create's container"  # where Create, the reviewers and Trinity run, in the audit log's words (N6)
 MAX_MISSES = 20  # names noted from one run
+# A word or a path in a ticket, relative or under /work: never one of the image's own, such as /usr/bin/jq.
+PLANNED = re.compile(r"(?<![\w./-])(/work/|\./)?((?:[\w.-]+/)*[\w.-]+/?)")
+INSTALLED = frozenset({".venv", "venv", "node_modules", "site-packages"})  # folders that tools are installed into
 PLAN_FILE = "plan.json"  # the approved plan, beside workflow.json: neither work/ nor run/, so never mounted
 AUTO = "Aura (automatic)"  # who speaks, and who holds, in a turn the server started itself
 # Who holds after the user's "Return to Neo" (first live run at The ONE, 2026-12-07). Not USER: the
@@ -404,6 +407,7 @@ class HolAgent:
         self.outcomes = OutcomeLog(vault.root, audit, self.masker)
         self._misses: set[tuple[str, str]] = set()  # (workflow and check, what was missing) already recorded
         self._observed: set[tuple[str, str, str]] = set()  # (session, place, name) already in the audit log (N6)
+        self._observing = threading.Lock()
         self.sessions: dict[str, AgentSession] = {}
         # Builds the adviser's model for a consult (the server sets it; None: no consults anywhere).
         self.adviser_factory: Callable[[Any], Any] | None = None
@@ -1979,13 +1983,23 @@ class HolAgent:
         return {"output": [line], "changes": [self._change(change, session) for change in session.pending]}
 
     @staticmethod
-    def _planned(goal: WorkflowLedger | Plan | None) -> str:
-        """The goal's tickets as written: a session's, or a plan's before they are opened."""
+    def _planned(goal: WorkflowLedger | Plan | None) -> set[str]:
+        """The names the goal's tickets plan, opened or still on the card: a tool the goal builds is missing until
+        then. They come from the paths in a ticket's scope and check, and, from the rest of its text, only from a
+        `.py` file, a path under /work or one inside the scope: `pandas/openpyxl` in a sentence is no file. A
+        script counts without its suffix too; a tool's settings (`mypy.ini`) don't stand for the tool."""
         if goal is None:
-            return ""
-        if isinstance(goal, Plan):
-            return "\n".join(ticket.handoff for ticket in goal.tickets)
-        return "\n".join(ticket.spec for ticket in list(goal.tickets.values()))  # another thread may open one
+            return set()
+        own: set[str] = set()
+        for ticket in (goal.tickets if isinstance(goal, Plan) else list(goal.tickets.values())):
+            scope = [found[2] for entry in ticket.scope if (found := PLANNED.search(entry))]
+            checked = [(rooted, path) for rooted, path in PLANNED.findall(ticket.check) if rooted or "/" in path]
+            told = [(rooted, path.rstrip(".")) for rooted, path in
+                    PLANNED.findall(ticket.handoff if isinstance(goal, Plan) else ticket.spec)]
+            paths = scope + [path for _rooted, path in checked] + [
+                path for rooted, path in told if rooted or path.endswith(".py") or ("/" in path and in_scope(path, scope))]
+            own |= {part for path in paths if not INSTALLED & set(path.split("/")) for part in path.split("/")}
+        return (own | {Path(part).stem for part in own if part.endswith((".py", ".sh"))}) - {""}
 
     def _observe(self, root: Path, place: str, names: Callable[[], Iterable[str]],
                  goal: WorkflowLedger | Plan | None = None) -> None:
@@ -1998,12 +2012,14 @@ class HolAgent:
                 return
             planned = self._planned(goal)
             for name in found:
-                key = (root.name, place, name)
-                if (key in self._observed or re.search(rf"(?<![\w.-]){re.escape(name)}(?:\.py\b|/)", planned)
-                        or self._holds(root / "work", name)):
+                if name in planned or self._holds(root / "work", name):
                     continue
-                self.audit.record("hol_sandbox_miss", session=root.name, runtime=place, name=self.masker.mask(name), actor="aura")
-                self._observed.add(key)
+                key = (root.name, place, name)
+                with self._observing:  # looked up, recorded and added as one step: two runs may end together
+                    if key not in self._observed:
+                        self.audit.record("hol_sandbox_miss", session=root.name, runtime=place,
+                                          name=self.masker.mask(name), actor="aura")
+                        self._observed.add(key)
         except Exception as error:  # noqa: BLE001 - see above
             log.warning("what a sandbox was missing couldn't be noted (%s)", type(error).__name__)
 

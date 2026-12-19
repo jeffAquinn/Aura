@@ -4,6 +4,7 @@ import importlib.util
 import json
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -84,6 +85,55 @@ def test_a_check_and_a_turn_note_what_was_missing_once_and_never_the_goals_own_f
     assert len(missed(settings)) == 2
     (row, *_rest) = entries(settings, "hol_sandbox_miss")
     assert row["session"] == session.root.name and not {"output", "command"} & set(row)  # the name only
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("name, own", [
+    ("build", True), ("tools", True),  # a planned program, with no suffix, and its folder
+    ("make_sheet", True), ("deploy", True), ("runme", True),  # named in the text; a script; in backticks in the scope
+    ("pack", True), ("top", True), ("make_top", True),  # /work is the workspace
+    ("lint", True),  # named in the text only, inside a folder of the scope
+    ("jq", False), ("pytest", False),  # /usr/bin/jq and .venv/bin/pytest are installed, not the goal's
+    ("openpyxl", False), ("xlrd", False),  # "pandas/openpyxl" is prose, and so is a word
+    ("mypy", False),  # mypy.ini is its settings, not the tool
+    ("sheet", False),  # part of a file's name
+])
+def test_what_the_goal_plans_is_never_noted_before_or_after_the_plan_opens(settings, name, own):
+    """Aura's HOLD on N6: `tools/build` is missing until the goal builds it."""
+    from aura.neo_plan import Plan, PlanTicket
+    from aura.neo_workflow import Ticket
+
+    check = "tools/build && bin/deploy.sh && /work/out/pack && /work/top && .venv/bin/pytest && /usr/bin/jq . x.json"
+    text = ("Goal: a tool like xlrd, with make_sheet.py and /work/make_top.py; Aura/kit/lint checks it\n"
+            f"Scope: `tools/build`, `runme` (new), Aura/mypy.ini, Aura/kit/\nAcceptance: opens with pandas/openpyxl.\nCheck: {check}")
+    scope = ["`tools/build`", "`runme` (new)", "Aura/mypy.ini", "Aura/kit/"]
+    agent, _developer = _forwarding(settings, [])
+    root = agent.sessions["terminal"].root
+    planned = PlanTicket(text, "t", check, scope)
+    opened = SimpleNamespace(tickets={"T-1": Ticket(id="T-1", title="t", check=check, scope=scope, spec=text)})
+    for place, goal in (("check container", Plan([planned], "true", "not built yet")), ("sandbox", opened)):
+        agent._observe(root, place, lambda: [name], goal)
+    assert missed(settings) == ([] if own else [("check container", name), ("sandbox", name)])
+    agent.stop("terminal")
+
+
+def test_runs_that_end_together_note_a_name_once(settings):
+    """Aura's HOLD on N6: looked up and added without a lock, one name could be recorded twice."""
+    agent, _developer = _forwarding(settings, [])
+    root, real, start = agent.sessions["terminal"].root, agent.audit.record, threading.Barrier(8)
+
+    def slow(event, **fields):
+        time.sleep(0.02)
+        return real(event, **fields)
+
+    agent.audit.record = slow
+    runs = [threading.Thread(target=lambda: (start.wait(), agent._observe(root, "sandbox", lambda: ["gcc"]))) for _ in range(8)]
+    for run in runs:
+        run.start()
+    for run in runs:
+        run.join()
+    agent.audit.record = real
+    assert missed(settings) == [("sandbox", "gcc")]
     agent.stop("terminal")
 
 

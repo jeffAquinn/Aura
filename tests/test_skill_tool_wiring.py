@@ -135,7 +135,9 @@ def _agent(settings, monkeypatch, turn, on=True):
 
 def _ask(run_dir, slug, request_id, arguments):
     folder = run_dir / SKILL_MAILBOX / slug
-    (folder / "requests" / f"{request_id}.json").write_text(json.dumps({"tool": "run_skill", "args": arguments}))
+    whole = folder / "requests" / f"{request_id}.tmp"  # renamed when complete, as the real tool does (skill_mcp.py)
+    whole.write_text(json.dumps({"tool": "run_skill", "args": arguments}))
+    whole.replace(whole.with_suffix(".json"))
     return folder / "responses" / f"{request_id}.json"
 
 
