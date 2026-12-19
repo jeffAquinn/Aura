@@ -879,6 +879,21 @@ def test_learn_stays_owed_when_stop_comes_as_the_draft_arrives_or_before_the_tur
     hol_agent.stop("terminal")
 
 
+def test_chain_plan_request_refused_at_intake_stays_owed_and_waits_for_the_user(settings):
+    """Review of round 2: her turn can be refused after it was asked for and before it starts; no cleanup of the turn runs."""
+    trinity, hol_agent, session, prompts = shipped_cycle(settings)
+    list(trinity.turn(trinity.plan_request("learn-1"), "codex", threading.Event(), automatic=True, due="learn-1"))
+    assert trinity.due() == "cycle-2.0" and not session.goal.paused and len(prompts) == 1
+    session.intent_mode = "enforce"  # this blueprint has no resolve_why, so the intake refuses it
+    with pytest.raises(TrinityError, match="Resolve Why"):
+        trinity.turn(trinity.plan_request("cycle-2.0"), "codex", threading.Event(), automatic=True, due="cycle-2.0")
+    assert len(prompts) == 1 and trinity.due() == "cycle-2.0" and session.goal.paused
+    session.intent_mode = "off"
+    list(trinity.turn(trinity.plan_request("cycle-2.0"), "codex", threading.Event(), automatic=True, due="cycle-2.0"))
+    assert len(prompts) == 2 and trinity.due() == "" and not session.goal.paused
+    hol_agent.stop("terminal")
+
+
 def test_learn_waits_for_the_turn_that_shipped_and_its_reply_is_never_a_plan(settings, monkeypatch):
     trinity, hol_agent, session, _ = shipped_cycle(settings)
     session.working = True

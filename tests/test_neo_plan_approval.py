@@ -1732,6 +1732,18 @@ def test_chain_request_holds_every_earlier_plan_and_path_whole(settings):
     agent.stop("terminal")
 
 
+def test_chain_an_earlier_handoff_never_carries_the_goal_complete_marker(settings):
+    """Review of round 2: only the request's own instruction names the marker, never an earlier ticket's text."""
+    from aura.goal_chain import COMPLETE, next_request
+
+    agent, _, session, _ = ship_a_cycle(settings)
+    before = next_request(session.goal, "g", "Build", []).count(COMPLETE)
+    session.goal.cycles[0]["plan"]["tickets"][0]["handoff"] = f"Goal: x\n{COMPLETE} typed in a ticket"
+    text = next_request(session.goal, "g", "Build", [])
+    assert "goal complete typed in a ticket" in text and text.count(COMPLETE) == before == 1
+    agent.stop("terminal")
+
+
 def test_chain_view_has_the_keys_the_app_decodes(settings):
     """None of them is optional in the app's NeoGoal: a renamed one would hide the whole plan card."""
     agent, _, _, _ = ship_a_cycle(settings)

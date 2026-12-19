@@ -14,7 +14,7 @@ private final class Sent: AuraTransport, @unchecked Sendable {
         if hang { return AsyncThrowingStream { $0.yield(.text("Here.")) } }
         return AsyncThrowingStream { $0.yield(.text("Here.")); $0.yield(.done); $0.finish() }
     }
-    func chat(_ text: String) -> AsyncThrowingStream<AuraEvent, Error> { AsyncThrowingStream { $0.finish() } }
+    func chat(_ text: String) -> AsyncThrowingStream<AuraEvent, Error> { AsyncThrowingStream { if !hang { $0.finish() } } }
     func approve(_ approvals: [Bool]) -> AsyncThrowingStream<AuraEvent, Error> { AsyncThrowingStream { $0.finish() } }
     func newConversation() async throws {}
     func warmup() async throws {}
@@ -142,8 +142,25 @@ struct GoalChainTests {
         #expect(GoalChainView.question(owed, asking: true) == "Trinity is answering Aura's request.")
     }
 
-    /// The text must not promise a request that only the user can send, also while the chat is busy.
-    @Test func aPausedRequestStaysNamedWhileTheChatIsBusy() async throws {
+    /// The text must not promise a request that only the user can send, also while the chat is busy with something else.
+    @Test func aPausedRequestStaysNamedWhileTheChatIsBusy() throws {
+        let sent = Sent()
+        sent.hang = true
+        let store = ChatStore()
+        store.transport = sent
+        store.setHOLSessionActive(true)
+        store.mirrorHOLNeo(try state(due: "learn-1", paused: true))
+        let goal = try #require(store.holPlan?.goal)
+        #expect(store.send("What did cycle 1 change?") && !store.canSend && !store.goalRequestRuns)  // the user's own turn
+        let failed = store.goalRequestFailed(goal)
+        let question = GoalChainView.question(goal, failed: failed, asking: store.goalRequestRuns)
+        #expect(question == "Trinity hasn't answered Aura's last request, the Learn draft. Nothing more is asked until you say so.")
+        #expect(GoalChainView.actions(goal, planWaits: false, failed: failed) == [.ask, .skip, .end])
+        store.retryGoalRequest(goal)  // the button is off while the chat is busy, and a press sends nothing
+        #expect(sent.plans == 0)
+    }
+
+    @Test func aRequestThatRunsIsNeitherFailedNorSentTwice() throws {
         let sent = Sent()
         sent.hang = true
         let store = ChatStore()
