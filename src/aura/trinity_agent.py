@@ -93,10 +93,19 @@ class TrinityAgent:
         if blueprint is None:
             raise TrinityError("This session has no confirmed blueprint, so there is no goal to plan. Describe the "
                                "goal to Trinity instead.")
+        self._refresh_skills(session)
         # The skills it names are the folders published in the workspace, not the blueprint's list:
         # a ticked skill that isn't approved, enabled or the crew's was never written (Aura's review, N8).
         return self.masker.mask(plan_request(blueprint.goal, blueprint.kind, list(blueprint.tasks),
                                              list(getattr(session, "skills", ()) or ()), blueprint.source))
+
+    def _refresh_skills(self, session: AgentSession) -> None:
+        """She reads the workspace's skills as instructions, so one the user revoked is gone first (N8)."""
+        try:
+            self.hol_agent.refresh_skills(session)
+        except OSError as error:
+            raise TrinityError(f"The session's skills couldn't be brought up to date ({type(error).__name__}), so "
+                               "Trinity wasn't asked. Send again.") from error
 
     def turn(self, text: str, engine_name: str, cancel: threading.Event, automatic: bool = False) -> Iterator[Event]:
         """One Trinity reply, streamed as Status lines and then the reply Text. `automatic`: the
@@ -110,6 +119,8 @@ class TrinityAgent:
             raise TrinityError(f"Unknown engine '{engine_name}'.")
         if problem := (self.developer.container.problem() or engine.problem(self.developer.secrets)):
             raise TrinityError(f"{engine.label} isn't ready for Trinity: {problem}")
+        if not automatic:  # the plan request did it, and names the skills it found
+            self._refresh_skills(session)
         advice = ""
         if getattr(session, "intent_mode", "off") != "off" and session.plan_state != "approved":
             try:

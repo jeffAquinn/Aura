@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import difflib
+import errno
 import hashlib
 import itertools
 import json
@@ -34,7 +35,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import aura.wisdom
 from aura import (
@@ -166,6 +167,7 @@ MAX_SPEC = 4_000  # a handoff's own limit (NeoHandoff.maximum)
 ABANDONED = "the user abandoned the goal"
 CREATES = "Create's container"  # where Create, the reviewers and Trinity run, in the audit log's words (N6)
 MAX_MISSES = 20  # names noted from one run
+MAX_SKILL_TEXT = 1_000_000  # bytes of a published SKILL.md; Aura writes far less
 # A word or a path in a ticket, relative or under /work: never one of the image's own, such as /usr/bin/jq.
 PLANNED = re.compile(r"(?<![\w./-])(/work/|\./)?((?:[\w.-]+/)*[\w.-]+/?)")
 INSTALLED = frozenset({".venv", "venv", "node_modules", "site-packages"})  # folders that tools are installed into
@@ -408,6 +410,7 @@ class HolAgent:
         self._misses: set[tuple[str, str]] = set()  # (workflow and check, what was missing) already recorded
         self._observed: set[tuple[str, str, str]] = set()  # (session, place, name) already in the audit log (N6)
         self._observing = threading.Lock()
+        self._publishing = threading.Lock()  # one set of skills is written at a time (N8)
         self.sessions: dict[str, AgentSession] = {}
         # Builds the adviser's model for a consult (the server sets it; None: no consults anywhere).
         self.adviser_factory: Callable[[Any], Any] | None = None
@@ -1077,6 +1080,8 @@ class HolAgent:
             if expected and snapshot != expected:
                 raise HolAgentError("The workspace changed during a check or review. Verify again.")
             return snapshot
+        except HolAgentError:
+            raise  # it says what is wrong
         except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
             raise HolAgentError("The approved ticket, intent or evidence changed. Request a new plan.") from error
 
@@ -1713,6 +1718,13 @@ class HolAgent:
                     f"ready: {problem} It runs again before your next message.")
             session.transcript.append(("Aura", line))
             return [line]
+        try:  # Create's turn has ended, and it could write in /work/.claude, which no check and no card shows
+            self._install_skills(session)
+        except OSError as error:
+            line = (f"Review: {ticket.id} waits in Review: the session's skills couldn't be brought up to date "
+                    f"({type(error).__name__}). It runs again before your next message.")
+            session.transcript.append(("Aura", line))
+            return [line]
         passed = next(e for e in reversed(ledger.evidence)
                       if e.ticket == ticket.id and e.stage == "verify" and e.kind == "check")
         evidence = (f"{passed.id}: `{passed.command}` {passed.status} in {passed.cwd or '/work'} at {passed.at}.\n"
@@ -1789,10 +1801,11 @@ class HolAgent:
 
     @staticmethod
     def _start_manifest(session: AgentSession, ticket: Ticket) -> dict | None:
-        """The saved start of a ticket: {"files": {path: existed}, "moves": n}, or None if not saved."""
+        """The saved start of a ticket: {"files": {path: existed}, "folders": {path: existed}, "moves": n},
+        or None if not saved. "folders" is absent from a start saved before 2026-12-19."""
         try:
             raw = json.loads((HolAgent._ticket_start(session, ticket) / "manifest.json").read_text(encoding="utf-8"))
-            return raw if isinstance(raw.get("files"), dict) else None
+            return raw if isinstance(raw.get("files"), dict) and isinstance(raw.get("folders", {}), dict) else None
         except (OSError, ValueError, AttributeError):
             return None
 
@@ -1805,44 +1818,48 @@ class HolAgent:
             return
         tmp = start.with_name(start.name + ".tmp")
         files: dict[str, bool] = {}  # path -> whether the file existed at the start
+        folders: dict[str, bool] = {}  # the same for an empty folder made or a folder removed
         try:
             shutil.rmtree(tmp, ignore_errors=True)
             tmp.mkdir(parents=True)
             for change in session.pending:
                 if change.kind.endswith("folder"):
+                    folders[change.path] = change.kind == "create_folder"
                     continue
-                source = session.work / change.path
-                files[change.path] = source.is_file()
-                if source.is_file():
+                content = HolAgent._work_file(session.work, change.path)
+                files[change.path] = content is not None
+                if content is not None:
                     (tmp / "files" / change.path).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(source, tmp / "files" / change.path)
+                    (tmp / "files" / change.path).write_bytes(content)
             moves = len(session.ledger.moves) if session.ledger is not None else 0
-            (tmp / "manifest.json").write_text(json.dumps({"files": files, "moves": moves}), encoding="utf-8")
+            (tmp / "manifest.json").write_text(json.dumps({"files": files, "folders": folders, "moves": moves}), encoding="utf-8")
             shutil.rmtree(start, ignore_errors=True)
             tmp.replace(start)
         except OSError as error:
             shutil.rmtree(tmp, ignore_errors=True)
             raise HolAgentError(f"{ticket.id}'s starting revision couldn't be saved ({type(error).__name__}), so "
                                 "nothing ran. Send again.") from error
-        if files and session.ledger is not None:
+        if (held := sorted([*files, *(f"{path}/" for path in folders)])) and session.ledger is not None:
             session.ledger.record(ticket.id, "note", "recorded", actor="Aura",
-                                  output="starting revision: held files " + ", ".join(sorted(files)[:20]))
+                                  output="starting revision: held files " + ", ".join(held[:20]))
 
     def _ticket_diff(self, session: AgentSession, ticket: Ticket) -> str:
         """The change from the ticket's starting revision to the workspace now (the revision that
         passed Verify, when Review runs), trimmed like the card's. Without held files at the start,
         that is every pending change."""
         start = self._ticket_start(session, ticket)
-        held = (self._start_manifest(session, ticket) or {}).get("files", {})
+        manifest = self._start_manifest(session, ticket) or {}
+        held, folders = manifest.get("files", {}), manifest.get("folders", {})
         out: list[str] = []
         pending = {change.path: change for change in session.pending}
         for path in sorted(set(pending) | set(held)):
+            if path in folders and path not in held and HolAgent._folder_as_left(session.work, path, folders[path]):
+                continue  # an earlier ticket's folder this ticket didn't touch
             if path not in held:  # it started as the Vault's: its change against the Vault is the ticket's
                 out.append(pending[path].describe())
                 continue
             old = (start / "files" / path).read_bytes() if held[path] else None
-            now = session.work / path
-            new = now.read_bytes() if now.is_file() else None
+            new = HolAgent._work_file(session.work, path)
             if old == new:
                 continue  # an earlier ticket's file this ticket didn't touch
             try:
@@ -1860,7 +1877,7 @@ class HolAgent:
         """(cumulative diff, earlier tickets' specs) for a ticket that started on earlier tickets' held
         work, or two empty strings. "Earlier" means passed before this ticket started."""
         manifest = self._start_manifest(session, ticket)
-        if session.ledger is None or manifest is None or not manifest["files"]:
+        if session.ledger is None or manifest is None or not (manifest["files"] or manifest.get("folders")):
             return "", ""
         passed_at = {m.subject: i for i, m in enumerate(session.ledger.moves) if m.to_stage == "passed"}
         earlier = "\n\n".join(f"- {t.id} ({t.title}):\n{t.spec or '(no spec saved)'}"
@@ -3528,7 +3545,7 @@ class HolAgent:
         # The engine's run files (a copy of a sign-in, for Codex) never outlive the session, nor do
         # the skills installed for it (Return to Aura clears them, even when changes are kept).
         shutil.rmtree(self._run_dir(session), ignore_errors=True)
-        shutil.rmtree(session.work / ".claude" / "skills", ignore_errors=True)
+        self._clear_skills(session.work)
         kept = bool(vt.collect(self.vault, session.copy, session.work))
         if kept:
             with contextlib.suppress(OSError):  # it names the workspace the files are in; a full disk may have cost it
@@ -3800,7 +3817,7 @@ class HolAgent:
                 continue
             try:
                 _, copy, work = self._load_kept(root.name)
-                shutil.rmtree(work / ".claude" / "skills", ignore_errors=True)
+                self._clear_skills(work)
                 if vt.collect(self.vault, copy, work):
                     continue
             except (HolAgentError, OSError, ValueError):
@@ -4067,7 +4084,7 @@ class HolAgent:
             folder = self.developer.settings.skills_dir / name
             try:
                 revision["port"] = hashlib.sha256(
-                    (session.work / ".claude" / "skills" / slug / "SKILL.md").read_bytes()).hexdigest()
+                    self._plain_bytes(session.work / ".claude" / "skills" / slug / "SKILL.md")).hexdigest()
                 if folder.is_dir():
                     read = read_skill(folder)
                     manifest = tomllib.loads(read.files["skill.toml"].decode("utf-8"))
@@ -4091,48 +4108,212 @@ class HolAgent:
         self.log.record(session.root.name, session.created, event, skill=name, **revision, actor=actor,
                         ticket=ticket.id if ticket is not None else "", stage=stage)
 
-    def _install_skills(self, session: AgentSession) -> list[str]:
+    def _install_skills(self, session: AgentSession, idle: bool = False) -> list[str]:
         """Write the crew's Aura skills as Claude Code skills in the workspace (/work/.claude/skills).
 
         Only skills the Workshop has approved and enabled ("loaded" at preflight) are written. The
-        folder is a top-level dot-folder, so it is never collected as a change or written back."""
-        loaded = (set(session.blueprint.skills) if session.blueprint is not None  # only the confirmed ones
-                  else session.neo.loaded_skills())
-        manager = getattr(getattr(self.developer, "workshop", None), "manager", None)
-        if session.blueprint is not None and manager is not None:  # and only while still approved and enabled
-            from aura import neo_blueprints
-            loaded &= set(neo_blueprints.available(manager))
-        files = crew_skill_files(self.developer.settings.project_dir, self.developer.settings.skills_dir, loaded)
-        root = session.work / ".claude" / "skills"
-        if self._skills_installed(root) == files:
+        folder is a top-level dot-folder, so it is never collected as a change or written back. `idle`:
+        only while Create isn't working, whose turn keeps the set it started with."""
+        with self._publishing:  # read and written as one step, so an older reading is never published last
+            if idle and session.working:
+                return list(session.skills)
+            loaded = (set(session.blueprint.skills) if session.blueprint is not None  # only the confirmed ones
+                      else session.neo.loaded_skills())
+            manager = getattr(getattr(self.developer, "workshop", None), "manager", None)
+            if session.blueprint is not None and manager is not None:  # and only while still approved and enabled
+                from aura import neo_blueprints
+                loaded &= set(neo_blueprints.available(manager))
+            files = crew_skill_files(self.developer.settings.project_dir, self.developer.settings.skills_dir, loaded)
+            self._clear_hidden(session.work)  # first: it also opens a folder Create closed, so the comparison can see
+            if self._skills_installed(session.work / ".claude" / "skills") != files:
+                self._publish_skills(session.work, files)
+            # Unchanged, it isn't rewritten: Trinity may be reading the folder.
             session.skills = tuple(sorted(files))
-            return sorted(files)  # unchanged: Trinity may be reading the folder, so it isn't rewritten
+        return sorted(files)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _claude_folder(work: Path) -> Iterator[int]:
+        """The workspace's `.claude` folder as a descriptor, so nothing done in it can leave the workspace.
+        Create writes in /work too: a link it left there (`.claude` to a folder on this Mac) would have had the
+        server delete and write in that folder. Anything but a real folder is removed, never followed."""
+        base = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                mode = os.lstat(".claude", dir_fd=base).st_mode
+                if not stat.S_ISDIR(mode):
+                    os.unlink(".claude", dir_fd=base)
+                elif mode & 0o700 != 0o700:  # Create may have closed it
+                    os.chmod(".claude", stat.S_IMODE(mode) | 0o700, dir_fd=base, follow_symlinks=False)
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(".claude", dir_fd=base)
+            folder = os.open(".claude", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
+        finally:
+            os.close(base)
+        try:
+            yield folder
+        finally:
+            os.close(folder)
+
+    @staticmethod
+    def _clear_hidden(work: Path) -> None:
+        """Leave no instructions but Aura's where an engine looks for them: Claude Code reads all of /work/.claude,
+        Codex reads .agents/skills and .codex. No card and no check shows a top-level dot-folder."""
+        with HolAgent._claude_folder(work) as folder:
+            for name in set(os.listdir(folder)) - {"skills"}:  # `Skills` too: the disk may ignore case, and it goes
+                HolAgent._remove_entry(name, folder)
+        base = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for name in (".agents", ".codex"):
+                HolAgent._remove_entry(name, base)
+        finally:
+            os.close(base)
+
+    @staticmethod
+    def _remove_entry(name: str, folder: int) -> None:
+        """Remove one entry of an open folder: a link or a file by itself, a folder with what it holds. Create may
+        have closed the folders in it or nested them deeper than descriptors last, so each is opened to the owner
+        first and its own folders are moved up beside it: two are open at a time, whatever the depth."""
+        def is_folder(entry: str, inside: int) -> bool:
+            if stat.S_ISDIR(os.lstat(entry, dir_fd=inside).st_mode):
+                os.chmod(entry, 0o700, dir_fd=inside, follow_symlinks=False)
+                return True
+            os.unlink(entry, dir_fd=inside)
+            return False
+
+        with contextlib.suppress(FileNotFoundError):
+            if not is_folder(name, folder):
+                return
+            top = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+            try:
+                while entries := os.listdir(top):
+                    for entry in entries:
+                        if not is_folder(entry, top):
+                            continue
+                        inner = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
+                        try:
+                            for child in os.listdir(inner):
+                                if is_folder(child, inner):
+                                    os.rename(child, uuid.uuid4().hex, src_dir_fd=inner, dst_dir_fd=top)
+                        finally:
+                            os.close(inner)
+                        os.rmdir(entry, dir_fd=top)
+            finally:
+                os.close(top)
+            os.rmdir(name, dir_fd=folder)
+
+    @staticmethod
+    def _clear_skills(work: Path) -> None:
+        with contextlib.suppress(OSError), HolAgent._claude_folder(work) as folder:
+            HolAgent._remove_entry("skills", folder)
+
+    @staticmethod
+    def _publish_skills(work: Path, files: dict[str, str]) -> None:
         # Published whole (Aura's review, N8): the new set is written beside the folder and swapped in
         # with two renames, so a reader never finds a half-written set. Between the renames the folder
         # is absent for an instant; it never holds some of the skills and not the others.
-        fresh, old = root.with_name("skills.new"), root.with_name("skills.old")
-        for leftover in (fresh, old):
-            shutil.rmtree(leftover, ignore_errors=True)
-        fresh.mkdir(parents=True)
-        for slug, text in files.items():
-            (fresh / slug).mkdir()
-            (fresh / slug / "SKILL.md").write_text(text, encoding="utf-8")
-        if root.exists():
-            root.rename(old)
-        fresh.rename(root)
-        shutil.rmtree(old, ignore_errors=True)
-        session.skills = tuple(sorted(files))
-        return sorted(files)
+        # A set that can't be written leaves the old one in place.
+        with HolAgent._claude_folder(work) as folder:
+            for leftover in ("skills.new", "skills.old"):
+                HolAgent._remove_entry(leftover, folder)
+            os.mkdir("skills.new", dir_fd=folder)
+            for slug, text in files.items():
+                os.mkdir(f"skills.new/{slug}", dir_fd=folder)
+                made = os.open(f"skills.new/{slug}/SKILL.md", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=folder)
+                with open(made, "w", encoding="utf-8") as out:
+                    out.write(text)
+            moved = True
+            try:
+                os.rename("skills", "skills.old", src_dir_fd=folder, dst_dir_fd=folder)
+            except FileNotFoundError:
+                moved = False
+            try:
+                os.rename("skills.new", "skills", src_dir_fd=folder, dst_dir_fd=folder)
+            except OSError:
+                if moved:
+                    os.rename("skills.old", "skills", src_dir_fd=folder, dst_dir_fd=folder)
+                raise
+            with contextlib.suppress(OSError):
+                HolAgent._remove_entry("skills.old", folder)
+
+    @staticmethod
+    def _open_plain(name: str | Path, folder: int | None = None) -> BinaryIO:
+        """A regular file opened to read. EINVAL for anything else: a folder, a pipe (never waited on); ELOOP for a link."""
+        made = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        try:
+            if not stat.S_ISREG(os.fstat(made).st_mode):
+                raise OSError(errno.EINVAL, "not a regular file")
+            return os.fdopen(made, "rb")
+        except BaseException:
+            os.close(made)
+            raise
+
+    @staticmethod
+    def _work_bytes(work: Path, path: str) -> bytes | None:
+        """A workspace file as it is now, None when it is gone. OSError when a link stands anywhere on the way or
+        it isn't a regular file: Create writes there, and a link may name a file anywhere on this Mac."""
+        folder = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            *parents, name = Path(path).parts
+            for part in parents:
+                inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+                os.close(folder)
+                folder = inner
+            with HolAgent._open_plain(name, folder) as opened:
+                return opened.read()
+        except FileNotFoundError:
+            return None
+        finally:
+            os.close(folder)
+
+    @staticmethod
+    def _work_file(work: Path, path: str) -> bytes | None:
+        """The same, for what a ticket starts on and its diff: a link, or anything else that isn't a plain file, is
+        never copied, so to the card and the Vault the file is gone. A file that can't be read raises."""
+        try:
+            return HolAgent._work_bytes(work, path)
+        except OSError as error:
+            if error.errno in (errno.ELOOP, errno.ENOTDIR, errno.EINVAL):
+                return None
+            raise
+
+    @staticmethod
+    def _folder_as_left(work: Path, path: str, made: bool) -> bool:
+        """Whether a folder an earlier ticket made is still a folder, or one it removed is still gone: a file or a
+        link in its place is someone's change."""
+        place = work / path
+        return place.is_dir() and not place.is_symlink() if made else not os.path.lexists(place)
+
+    def refresh_skills(self, session: AgentSession) -> None:
+        """Before Trinity reads the workspace: a skill revoked since Create's last turn is gone from it. While
+        Create works the set stays as his turn found it; his next turn brings it level."""
+        self._install_skills(session, idle=True)
 
     @staticmethod
     def _skills_installed(root: Path) -> dict[str, str] | None:
         """What the workspace's skills folder holds, as {slug: SKILL.md text}; None when it holds
-        anything else or can't be read."""
+        anything else (Create can write there: another file, a link, a pipe) or can't be read."""
         try:
-            entries = list(root.iterdir()) if root.is_dir() else []
-            return {entry.name: (entry / "SKILL.md").read_text(encoding="utf-8") for entry in entries}
+            if not os.path.lexists(root):
+                return {}
+            entries = list(root.iterdir())
+            for folder in (root.parent, root, *entries):
+                if not stat.S_ISDIR(os.lstat(folder).st_mode):
+                    return None
+            if any([p.name for p in entry.iterdir()] != ["SKILL.md"] for entry in entries):
+                return None
+            return {entry.name: HolAgent._plain_bytes(entry / "SKILL.md").decode("utf-8") for entry in entries}
         except (OSError, ValueError):
             return None
+
+    @staticmethod
+    def _plain_bytes(path: Path) -> bytes:
+        """A skill text's bytes: a link is refused, a pipe is never waited on, and nothing huge is read."""
+        with HolAgent._open_plain(path) as opened:
+            data = opened.read(MAX_SKILL_TEXT + 1)
+            if len(data) > MAX_SKILL_TEXT:
+                raise OSError("too large for a skill's text")
+            return data
 
     def add_skill(self, terminal_id: str, name: str, approved: dict[str, str], version: str) -> list[str]:
         """The user's Add to session (Choice 1, B4): an approved, enabled team skill joins the running
@@ -4196,13 +4377,14 @@ class HolAgent:
             # then missing or unreadable, and the file answers to the open ticket's scope (Aura's
             # review, N8: unavailable evidence must not inherit an earlier ticket's scope).
             return ticket.stage == "check_first" and not HolAgent._ticket_start(session, ticket).exists()
-        held = manifest["files"]
+        held, folders = manifest["files"], manifest.get("folders", {})
+        if path in folders and path not in held:
+            return HolAgent._folder_as_left(session.work, path, folders[path])
         if path not in held:
             return False
-        now = session.work / path
         try:
             old = (HolAgent._ticket_start(session, ticket) / "files" / path).read_bytes() if held[path] else None
-            new = now.read_bytes() if now.is_file() else None
+            new = HolAgent._work_bytes(session.work, path)
         except OSError:
             return False
         return old == new

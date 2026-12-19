@@ -118,7 +118,7 @@ about = "N7: when a check's command never ran as written."
 [[create-full-cycle-2026-12-09.cite]]
 path = "src/aura/hol_agent.py"
 start = "def _review_scope(session: AgentSession, path: str) -> list[str]:"
-lines = 39
+lines = 40
 about = "The scope a waiting file is compared with, and when an earlier ticket's file counts as untouched."
 
 [[create-full-cycle-2026-12-09.cite]]
@@ -129,9 +129,9 @@ about = "When the user's Hold starts Create's next turn, and when the next words
 
 [[create-full-cycle-2026-12-09.cite]]
 path = "src/aura/hol_agent.py"
-start = "def _install_skills(self, session: AgentSession) -> list[str]:"
-lines = 32
-about = "The session's skills, published whole."
+start = "def _install_skills(self, session: AgentSession, idle: bool = False) -> list[str]:"
+lines = 127
+about = "The session's skills, published whole and never through a link."
 
 [skill-alignment]
 title = "Skill alignment: the checker, the release-notes port and its source"
