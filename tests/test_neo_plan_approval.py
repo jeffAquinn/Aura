@@ -977,6 +977,39 @@ def test_lock_never_undoes_what_the_user_changed_in_the_vault(settings):
     agent.stop("terminal")
 
 
+def test_lock_a_second_deny_never_undoes_the_users_edits_either(settings):
+    """Aura's HOLD on 274b5d6: the first Deny noted the new Vault as known, so the next one undid it and no card was left."""
+    agent, _, session, settings = at_the_card(settings, [("failed", ""), ("failed", "no"), ("passed", ""), ("passed", "")],
+                                              [{"Aura/wc.py": "bad"}])
+    answer(agent, True)
+    added = settings.vault_dir / "Aura" / "conftest.py"
+    added.write_text("mine")
+    (settings.vault_dir / TEST).write_text("my own version")
+
+    def asks():
+        agent.decide("terminal", [False] * len(session.pending))
+        assert (session.work / "Aura" / "conftest.py").read_text() == "mine"
+        assert (session.work / TEST).read_text() == "my own version"
+        assert card(agent)["state"] == "changed" and session.pending == []
+    asks()
+    agent._keep_test(session)
+    assert (session.work / TEST).read_text() == "my own version" and card(agent)["state"] == "changed"
+    (session.work / "Aura" / "wc.py").write_text("more")
+    session.pending = agent_changes(agent, session)
+    asks()
+    answer(agent, False)  # the user's word for this workspace alone: the Vault still holds the edits, so the next Deny asks again
+    assert (session.work / TEST).read_text() == "edit 1" and not (session.work / "Aura" / "conftest.py").exists()
+    asks()
+    answer(agent, True)
+    assert card(agent) is None and added.read_text() == "mine"
+    agent.stop("terminal")
+
+
+def agent_changes(agent, session):
+    from aura.developer import vault_tasks as vt
+    return vt.collect(agent.vault, session.copy, session.work)
+
+
 def test_lock_a_decision_stands_when_the_test_cannot_be_kept(settings):
     agent, _, session, settings = at_the_card(settings, [("failed", ""), ("failed", "no")], [{"Aura/wc.py": "bad"}])
     answer(agent, True)

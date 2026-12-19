@@ -3059,6 +3059,8 @@ class HolAgent:
             vault = {path: session.copy.files.get(path, "") for path in {*broken, *record["files"]}}
             mine = sorted(path for path in broken if vault[path] != before.get(path, ""))
             put = self._restore_test(session, record, frozenset(mine)) if broken else []
+            # the user's edits stay unknown until Approve: noted now, the next Deny would undo them unasked (Aura's review)
+            vault |= {path: before.get(path, "") for path in mine}
             self._save_acceptance(session.root, {**record, "state": "changed" if mine else "approved", "vault": vault})
             lines = [self._say(session, "The acceptance test you approved stays in the workspace while this goal goes on. Nothing "
                                         "of it reached Aura_Vault by this; Abandon goal drops it.")] if put else []
