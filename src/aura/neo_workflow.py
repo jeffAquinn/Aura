@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import threading
 import uuid
 from collections.abc import Callable
@@ -383,12 +384,14 @@ class WorkflowLedger:
             item = Evidence(f"E-{len(self.evidence) + 1:04d}", self.id, self.stage, "decision", "abandoned", snapshot,
                             output=self.masker.mask(note)[:MAX_OUTPUT], actor=actor, at=_now(), intent=self.event_link(self.id))
             live, count = self.path, len(self.moves)
+            before = live.with_suffix(".before")  # a second name for the old record, so undoing writes nothing
             try:
                 self.moves += moves
                 self.evidence.append(item)
                 for ticket in stages:
                     self.tickets[ticket].stage = "cancelled"
-                was = live.read_bytes()
+                before.unlink(missing_ok=True)
+                os.link(live, before)
                 live.replace(kept)
                 self.path = kept
                 self._save()  # its anchor comes last, so after a failure the last one is still the live record's
@@ -398,15 +401,14 @@ class WorkflowLedger:
                 for ticket, stage in stages.items():
                     self.tickets[ticket].stage = stage
                 if self.path == kept:
-                    self.path, tmp = live, kept.with_suffix(".tmp")
-                    with contextlib.suppress(OSError):  # the old text again, when the new one was already in
-                        if kept.read_bytes() != was:
-                            tmp.write_bytes(was)
-                            tmp.replace(kept)
-                    with contextlib.suppress(OSError):
-                        tmp.unlink(missing_ok=True)
-                    kept.replace(live)
+                    self.path = live
+                    before.replace(live)
+                    kept.unlink(missing_ok=True)
+                    kept.with_suffix(".tmp").unlink(missing_ok=True)
                 raise
+            finally:
+                with contextlib.suppress(OSError):
+                    before.unlink(missing_ok=True)
             self._announce(*(("workflow_move", move) for move in moves), ("workflow_evidence", item))
             return list(stages)
 

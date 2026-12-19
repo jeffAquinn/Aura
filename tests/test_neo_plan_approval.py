@@ -552,7 +552,7 @@ def test_abandon_changes_nothing_when_a_fresh_copy_cant_be_made(settings, monkey
     agent.stop("terminal")
 
 
-@pytest.mark.parametrize("step", ["moving the record", "writing it", "keeping it", "its anchor"])
+@pytest.mark.parametrize("step", ["moving the record", "writing it", "keeping it", "its anchor", "its anchor, on a full disk"])
 def test_abandon_leaves_the_goal_as_it_was_when_its_record_cant_be_saved(settings, monkeypatch, step):
     """Aura's P8 review, finding 3: the cancelled tickets and the kept record are one step, or nothing."""
     agent, _, session, settings = approved(settings)
@@ -575,6 +575,14 @@ def test_abandon_leaves_the_goal_as_it_was_when_its_record_cant_be_saved(setting
                            full() if self.name == "workflow-1.tmp" else real(self, to))
         elif step == "its anchor":
             broken.setattr(agent.audit, "record", lambda event, **kw: full() if event == "ledger_anchor" else record(event, **kw))
+        elif step == "its anchor, on a full disk":  # nothing more can be written, so undoing it can't write either
+            def anchor(event, **kw):
+                if event != "ledger_anchor":
+                    return record(event, **kw)
+                broken.setattr("pathlib.Path.write_bytes", full)
+                full()
+
+            broken.setattr(agent.audit, "record", anchor)
         else:
             broken.setattr("pathlib.Path.replace", lambda self, to, real=Path.replace:
                            full() if self == live else real(self, to))
