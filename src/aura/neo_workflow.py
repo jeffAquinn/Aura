@@ -370,9 +370,11 @@ class WorkflowLedger:
             self._announce(("workflow_move", move))
             return move
 
-    def abandon(self, reason: str, note: str, actor: str) -> list[str]:
-        """The user abandons the goal (P8): every open ticket is cancelled and the note is recorded in one
-        save, or nothing is. Returns every ticket cancelled for this reason, so a retry names them too."""
+    def abandon(self, reason: str, note: str, actor: str, kept: Path) -> list[str]:
+        """The user abandons the goal (P8): every open ticket is cancelled, the note is recorded, and the
+        record moves to `kept`, all of it or nothing: a failure at any step leaves the goal as it was
+        (Aura's P8 review, finding 3). It moves first, so there is never a second record with this id.
+        Returns the cancelled tickets."""
         with self._lock:
             snapshot = self.snapshot() if self.snapshot is not None else ""
             stages = {t.id: t.stage for t in self.tickets.values() if t.stage not in TERMINAL}
@@ -380,21 +382,33 @@ class WorkflowLedger:
                      for ticket, stage in stages.items()]
             item = Evidence(f"E-{len(self.evidence) + 1:04d}", self.id, self.stage, "decision", "abandoned", snapshot,
                             output=self.masker.mask(note)[:MAX_OUTPUT], actor=actor, at=_now(), intent=self.event_link(self.id))
-            kept = len(self.moves)
+            live, count = self.path, len(self.moves)
             try:
                 self.moves += moves
                 self.evidence.append(item)
                 for ticket in stages:
                     self.tickets[ticket].stage = "cancelled"
-                self._save()
+                was = live.read_bytes()
+                live.replace(kept)
+                self.path = kept
+                self._save()  # its anchor comes last, so after a failure the last one is still the live record's
             except OSError:
-                del self.moves[kept:]
+                del self.moves[count:]
                 self.evidence.remove(item)
                 for ticket, stage in stages.items():
                     self.tickets[ticket].stage = stage
+                if self.path == kept:
+                    self.path, tmp = live, kept.with_suffix(".tmp")
+                    with contextlib.suppress(OSError):  # the old text again, when the new one was already in
+                        if kept.read_bytes() != was:
+                            tmp.write_bytes(was)
+                            tmp.replace(kept)
+                    with contextlib.suppress(OSError):
+                        tmp.unlink(missing_ok=True)
+                    kept.replace(live)
                 raise
             self._announce(*(("workflow_move", move) for move in moves), ("workflow_evidence", item))
-            return [m.subject for m in self.moves if m.to_stage == "cancelled" and m.reason == reason]
+            return list(stages)
 
     def override_block(self, ticket_id: str, reason: str, actor: str) -> Move:
         """Only the user can pass a ticket over a BLOCK; the override is recorded."""

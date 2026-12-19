@@ -650,19 +650,21 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
     }
 }
 
-/// What "Abandon goal" asks about (P8): the plan, and the files the server found in the workspace when the
-/// user was asked. It refuses the answer when either has changed since, so nothing is dropped unseen.
-public struct GoalToAbandon: Codable, Sendable, Equatable {
+/// What "Abandon goal" asks about (P8): the plan, the files the server found in the workspace when the user
+/// was asked, and the workspace's hash then. It refuses the answer when any of them has changed since, so
+/// neither a file nor a change to one is dropped unseen. The question lists every file.
+public struct GoalToAbandon: Codable, Sendable, Equatable, Identifiable {
     public let digest: String
     public let files: [String]
+    public let workspace: String
+    public var id: String { digest + workspace }
 
-    public var message: String {
-        let dropped = files.isEmpty ? "There are no unshipped files to drop." :
-            "\(files.count) unshipped file change\(files.count == 1 ? " is" : "s are") dropped and can't be brought back:\n"
-            + files.prefix(8).joined(separator: "\n") + (files.count > 8 ? "\nand \(files.count - 8) more" : "")
-        return "The plan ends and its open tickets are cancelled. " + dropped
-            + "\nFiles you already allowed stay in Aura_Vault. Trinity can plan this goal again; a different goal "
-            + "needs a new session."
+    public var dropped: String {
+        "The plan ends and its open tickets are cancelled. " + (files.isEmpty ? "There are no unshipped files to drop." :
+            "\(files.count) unshipped file change\(files.count == 1 ? " is" : "s are") dropped and can't be brought back:")
+    }
+    public var kept: String {
+        "Files you already allowed stay in Aura_Vault. Trinity can plan this goal again; a different goal needs a new session."
     }
 }
 
@@ -2055,7 +2057,7 @@ public final class HOLStore {
         abandonUnanswered = false
         defer { busy = false }
         do {
-            let result = try await transport.abandonHOLGoal(terminal.id, digest: shown.digest, files: shown.files)
+            let result = try await transport.abandonHOLGoal(terminal.id, shown)
             publishNeo(result.neo ?? neo)
             appendOutput(result.output, mirrorToChat: true)
             pendingChanges = result.changes

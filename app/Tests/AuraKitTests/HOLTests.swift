@@ -99,17 +99,17 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         returned.append(id)
         return HOLMessageResult(output: ["T-1 goes back to Implement on Agent Jones's BLOCK."], changes: nextChanges, neo: nextNeo)
     }
-    var abandoned: [(digest: String, files: [String])] = []
+    var abandoned: [GoalToAbandon] = []
     var refuseAbandon: Error?
     var filesToAbandon: [String] = []
     var polledPlan: NeoPlanState?
     func holPlan(_ id: String) async throws -> HOLPlanAnswer { HOLPlanAnswer(plan: polledPlan) }
     func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon {
-        GoalToAbandon(digest: String(repeating: "a", count: 64), files: filesToAbandon)
+        GoalToAbandon(digest: String(repeating: "a", count: 64), files: filesToAbandon, workspace: String(repeating: "b", count: 64))
     }
-    func abandonHOLGoal(_ id: String, digest: String, files: [String]) async throws -> HOLMessageResult {
+    func abandonHOLGoal(_ id: String, _ shown: GoalToAbandon) async throws -> HOLMessageResult {
         if let refuseAbandon { throw refuseAbandon }
-        abandoned.append((digest, files))
+        abandoned.append(shown)
         return HOLMessageResult(output: ["The user abandoned the goal."], changes: [], neo: nextNeo)
     }
     var refuseHold = false
@@ -479,7 +479,7 @@ struct HOLStoreTests {
         transport.filesToAbandon = ["Aura/a.txt", "Aura/left.txt"]  // the server's reading, not the app's own list
         let answer = await store.goalToAbandon()
         let shown = try #require(answer)
-        #expect(shown.files == ["Aura/a.txt", "Aura/left.txt"] && shown.message.contains("Aura/a.txt") && shown.message.contains("can't be brought back"))
+        #expect(shown.files == ["Aura/a.txt", "Aura/left.txt"] && shown.dropped.contains("2 unshipped file changes are dropped and can't be brought back"))
 
         transport.refuseAbandon = AuraClientError.http(status: 409, message: "The goal's files changed since you were asked.")
         let refused = await store.abandonGoal(shown)
@@ -499,7 +499,7 @@ struct HOLStoreTests {
         state.plan = nil
         transport.nextNeo = state
         let abandoned = await store.abandonGoal(shown)
-        #expect(abandoned && transport.abandoned.count == 1 && transport.abandoned[0].digest == plan.digest && transport.abandoned[0].files == shown.files)
+        #expect(abandoned && transport.abandoned == [shown] && shown.digest == plan.digest)  // the plan, every file, and their contents' hash
         #expect(transport.liveDecisions.isEmpty && store.pendingChanges.isEmpty && !store.goalApproved && store.lastError == nil)
     }
 

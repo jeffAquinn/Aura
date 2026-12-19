@@ -89,4 +89,25 @@ struct HOLTerminalNoticeHostTests {
         let drawn = try host(store, name: "hol-terminal-abandon-goal")
         #expect(drawn.texts > 2_000)
     }
+
+    /// Aura's P8 review, finding 1: with many files the question names every one. The list scrolls to the last.
+    @Test func abandonGoalNamesEveryFile() throws {
+        let files = (1...40).map { "_scratch/demo/file-\($0).py" }
+        let goal = GoalToAbandon(digest: String(repeating: "a", count: 64), files: files, workspace: String(repeating: "b", count: 64))
+        let view = NSHostingView(rootView: AbandonGoalSheet(goal: goal, keep: {}, abandon: {})
+            .background(Color(white: 0.15)).environment(\.colorScheme, .dark))
+        view.frame = CGRect(origin: .zero, size: view.fittingSize)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        func scrollers(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollers) }
+        let list = try #require(scrollers(view).first)
+        let rows = try #require(list.documentView).frame.height
+        #expect(view.frame.height < 480 && list.frame.height <= 220)  // the window stays small
+        #expect(rows > CGFloat(files.count) * 14)  // and all forty rows are in the list, not the first eight
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try rep.representation(using: .png, properties: [:])?.write(to: SnapshotTests.outDir.appending(path: "hol-abandon-goal-question.png"))
+    }
 }

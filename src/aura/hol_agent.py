@@ -1525,9 +1525,19 @@ class HolAgent:
         self._archive_workflow(session)
 
     def _archive_workflow(self, session: AgentSession) -> None:
-        shutil.rmtree(session.root / "starts", ignore_errors=True)  # the shipped workflow's tickets' starts
-        number = next(n for n in itertools.count(1) if not (session.root / f"workflow-{n}.json").exists())
-        (session.root / "workflow.json").replace(session.root / f"workflow-{number}.json")  # never overwrites
+        number, kept = self._kept_record(session)
+        (session.root / "workflow.json").replace(kept)
+        self._clean_workflow(session, number)
+
+    @staticmethod
+    def _kept_record(session: AgentSession) -> tuple[int, Path]:
+        """Where this workflow's record is kept beside the session. It never overwrites another."""
+        return next((n, kept) for n in itertools.count(1)
+                    if not (kept := session.root / f"workflow-{n}.json").exists())
+
+    def _clean_workflow(self, session: AgentSession, number: int) -> None:
+        """Once record `number` is kept: its tickets' starts go, and the next workflow starts clean."""
+        shutil.rmtree(session.root / "starts", ignore_errors=True)
         session.ledger = self._ledger(session.root, session.created, lambda: session.work,
                                       f"{session.root.name}.{number + 1}")
 
@@ -2430,12 +2440,12 @@ class HolAgent:
             return "Your answer about this goal's files is still being applied. Abandon it when that ends."
         return None
 
-    def abandon_goal(self, terminal_id: str, digest: str, files: list[str]) -> dict:
+    def abandon_goal(self, terminal_id: str, digest: str, files: list[str], workspace: str) -> dict:
         """The user's "Abandon goal" (P8): the approved plan ends, its open tickets are cancelled, and its
         unshipped files are dropped from the workspace. What the user allowed into the Vault stays there.
-        `digest` and `files` are what the confirmation showed, so nothing is dropped unseen. A fresh copy
-        is made before anything changes, so a failure leaves the goal as it was. Only the user's request
-        reaches this (the server refuses Neo's actor header)."""
+        `digest`, `files` and `workspace` (its hash) are what the confirmation showed, so neither a file nor
+        a change to one is dropped unseen. A fresh copy is made before anything changes, so a failure leaves
+        the goal as it was. Only the user's request reaches this (the server refuses Neo's actor header)."""
         session = self._session(terminal_id)
         with self._lock:
             if problem := self._abandon_problem(session):
@@ -2447,7 +2457,7 @@ class HolAgent:
             session.working = True  # nor is a file decided meanwhile
         try:
             paths = self._goal_files(session)
-            if sorted(files) != paths:
+            if sorted(files) != paths or workspace != workspace_snapshot(session.work):
                 raise HolAgentError("The goal's files changed since you were asked. Press Abandon goal again to see them.")
             return self._abandon_goal(session, paths)
         finally:
@@ -2459,7 +2469,8 @@ class HolAgent:
         session = self._session(terminal_id)
         if problem := self._abandon_problem(session):
             raise HolAgentError(problem)
-        return {"digest": session.plan_digest, "files": self._goal_files(session)}
+        workspace = workspace_snapshot(session.work)  # before the names: a change in between is refused later
+        return {"digest": session.plan_digest, "files": self._goal_files(session), "workspace": workspace}
 
     def _goal_files(self, session: AgentSession) -> list[str]:
         """Read from the workspace, not from `pending`: a turn that failed leaves files nobody was shown."""
@@ -2480,15 +2491,16 @@ class HolAgent:
                 with contextlib.suppress(OSError):
                     session.root.rmdir()  # only when Stop had removed it and the copy made it again
                 raise HolAgentError("The session was stopped, so nothing was abandoned. Files it kept are in its review.")
+            number, kept = self._kept_record(session)
             try:
                 cancelled = session.ledger.abandon(ABANDONED, f"{ABANDONED} (plan {plan[:12]}); files dropped: "
-                                                   + (", ".join(paths[:20]) or "none"), USER)
-                self._archive_workflow(session)
-            except OSError as error:  # the files are still there, so it can be pressed again
+                                                   + (", ".join(paths[:20]) or "none"), USER, kept)
+            except OSError as error:  # the goal is as it was, so it can be pressed again
                 shutil.rmtree(fresh, ignore_errors=True)
-                raise HolAgentError(f"The goal isn't abandoned yet: its record couldn't be saved ({type(error).__name__}). "
-                                    "Its files are still here. Try again.") from error
+                raise HolAgentError(f"Nothing was abandoned: the goal's record couldn't be saved ({type(error).__name__}). "
+                                    "Try again.") from error
             # From here the goal is gone, whatever else fails. The old files go first, which also makes room.
+            self._clean_workflow(session, number)
             session.pending, session.held, session.held_by, session.user_files = [], False, "", False
             session.blocker = session.plan_problem = ""
             session.binding = None

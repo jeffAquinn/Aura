@@ -171,7 +171,7 @@ public protocol AuraTransport: ComputerChannel {
     func decideBoundPlan(_ id: String, digest: String, approve: Bool, ack: String) async throws -> HOLMessageResult
     func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult
     func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon
-    func abandonHOLGoal(_ id: String, digest: String, files: [String]) async throws -> HOLMessageResult
+    func abandonHOLGoal(_ id: String, _ shown: GoalToAbandon) async throws -> HOLMessageResult
     func holHistory() async throws -> HOLHistory
     /// S6: the sandbox's state, and Check again for one session's journal (returns the job's id, to poll).
     /// `timeout`: the most this read may take, in seconds (10 at most while a wait is on).
@@ -367,7 +367,7 @@ extension AuraTransport {
     }
     public func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon { throw AuraClientError.badResponse }
-    public func abandonHOLGoal(_ id: String, digest: String, files: [String]) async throws -> HOLMessageResult {
+    public func abandonHOLGoal(_ id: String, _ shown: GoalToAbandon) async throws -> HOLMessageResult {
         throw AuraClientError.badResponse
     }
     public func holHistory() async throws -> HOLHistory { throw AuraClientError.badResponse }
@@ -694,10 +694,9 @@ public final class AuraClient: AuraTransport {
         try Self.decoder.decode(GoalToAbandon.self, from: await send(request("/v1/hol/terminals/\(id)/plan/abandon")))
     }
 
-    public func abandonHOLGoal(_ id: String, digest: String, files: [String]) async throws -> HOLMessageResult {
-        struct Body: Encodable { let digest: String; let files: [String] }
-        return try Self.decoder.decode(HOLMessageResult.self, from: await send(request(
-            "/v1/hol/terminals/\(id)/plan/abandon", body: Body(digest: digest, files: files))))
+    public func abandonHOLGoal(_ id: String, _ shown: GoalToAbandon) async throws -> HOLMessageResult {
+        try Self.decoder.decode(HOLMessageResult.self, from: await send(request(
+            "/v1/hol/terminals/\(id)/plan/abandon", body: shown)))
     }
 
     public func discardKeptHOL(_ id: String) async throws {

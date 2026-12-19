@@ -5,6 +5,7 @@ One approval, bound to the session and the plan's digest, opens every ticket fro
 What the user approved is what Neo receives: nothing Trinity or the client sends later can change it."""
 
 import dataclasses
+import hashlib
 import json
 from pathlib import Path
 
@@ -432,7 +433,7 @@ def approved(settings, statuses=(("failed", ""), ("passed", ""))):
 
 def shown(agent):
     asked = agent.goal_to_abandon("terminal")
-    return asked["digest"], asked["files"]
+    return asked["digest"], asked["files"], asked["workspace"]
 
 
 def full(*_):
@@ -445,10 +446,10 @@ def test_abandon_drops_the_goals_files_cancels_its_tickets_and_ends_the_plan(set
     notes = agent._run_dir(session) / "notes"
     notes.mkdir(parents=True, exist_ok=True)
     (notes / "notes.md").write_text("answer.txt is done")
-    digest_, files = shown(agent)
+    digest_, files, seen = shown(agent)
     assert agent.plan_view("terminal")["can_abandon"] is True
 
-    result = agent.abandon_goal("terminal", digest_, files)
+    result = agent.abandon_goal("terminal", digest_, files, seen)
 
     assert result["changes"] == [] and session.pending == [] and not session.held and not session.user_files
     answer = settings.vault_dir / "Aura" / "answer.txt"
@@ -483,7 +484,7 @@ def test_after_abandon_a_bound_intent_takes_a_new_plan(settings):
     agent.send = lambda *a, **kw: {"output": [], "changes": []}
     card = agent.plan_view("terminal")
     agent.decide_plan("terminal", card["digest"], True, card["intent"]["ack"])
-    agent.abandon_goal("terminal", card["digest"], [])
+    agent.abandon_goal("terminal", *shown(agent))
     assert session.binding is None and session.ledger.intent is None
     agent.propose_plan(session, plan_text())
     again = agent.plan_view("terminal")
@@ -504,18 +505,20 @@ def test_abandon_keeps_what_the_user_already_allowed(settings):
 
 
 @pytest.mark.parametrize("case, why", [
-    ("another plan", "plan changed"), ("other files", "files changed"), ("working", "when the turn ends"),
+    ("another plan", "plan changed"), ("other files", "files changed"), ("new contents", "files changed"), ("working", "when the turn ends"),
     ("deciding", "when the turn ends"), ("holding", "when the turn ends"), ("busy", "busy"),
     ("answering", "still being applied"),
     ("shipped", "already shipped"), ("no plan", "no approved plan"),
 ])
 def test_abandon_is_refused_and_changes_nothing_when(settings, case, why):
     agent, developer, session, settings = approved(settings)
-    digest_, files = shown(agent)
+    digest_, files, seen = shown(agent)
     if case == "another plan":
         digest_ = "0" * 64
     elif case == "other files":
         files = []
+    elif case == "new contents":  # the same name, other work in it (Aura's P8 review, finding 2)
+        (session.work / "Aura" / "answer.txt").write_text("edit 2, never shown")
     elif case == "busy":
         developer._busy.acquire()
     elif case == "shipped":
@@ -526,7 +529,7 @@ def test_abandon_is_refused_and_changes_nothing_when(settings, case, why):
         setattr(session, {"deciding": "deciding_plan", "answering": "deciding"}.get(case, case), True)
     work, state = session.work, session.plan_state
     with pytest.raises(HolAgentError, match=why):
-        agent.abandon_goal("terminal", digest_, files)
+        agent.abandon_goal("terminal", digest_, files, seen)
     assert session.work == work and len(session.pending) == 1 and session.plan_state == state
     assert entries(settings, "hol_goal_abandoned") == []
     if case == "busy":
@@ -549,27 +552,73 @@ def test_abandon_changes_nothing_when_a_fresh_copy_cant_be_made(settings, monkey
     agent.stop("terminal")
 
 
-@pytest.mark.parametrize("step", ["the tickets", "the next record"])
-def test_abandon_keeps_the_files_when_its_record_cant_be_saved(settings, monkeypatch, step):
+@pytest.mark.parametrize("step", ["moving the record", "writing it", "keeping it", "its anchor"])
+def test_abandon_leaves_the_goal_as_it_was_when_its_record_cant_be_saved(settings, monkeypatch, step):
+    """Aura's P8 review, finding 3: the cancelled tickets and the kept record are one step, or nothing."""
     agent, _, session, settings = approved(settings)
-    before = sorted(path.name for path in session.root.glob("work*"))
-    record, tickets = session.ledger.state(), list(session.ledger.tickets)
+    live, record = session.root / "workflow.json", agent.audit.record
+    starts = session.root / "starts"
+    tickets = list(session.ledger.tickets)
+
+    def goal():
+        return (session.ledger.state(), live.read_bytes(), sorted(p.name for p in session.root.iterdir()),
+                sorted(p.name for p in starts.rglob("*")))
+
+    before = goal()
+    assert before[3]  # Create's starting point, which the open ticket is compared with
     with monkeypatch.context() as broken:
-        if step == "the tickets":
-            broken.setattr(session.ledger, "_save", full)
+        if step == "writing it":
+            broken.setattr("pathlib.Path.write_bytes", lambda self, data, real=Path.write_bytes:
+                           full() if self.name.startswith("workflow") else real(self, data))
+        elif step == "keeping it":
+            broken.setattr("pathlib.Path.replace", lambda self, to, real=Path.replace:
+                           full() if self.name == "workflow-1.tmp" else real(self, to))
+        elif step == "its anchor":
+            broken.setattr(agent.audit, "record", lambda event, **kw: full() if event == "ledger_anchor" else record(event, **kw))
         else:
             broken.setattr("pathlib.Path.replace", lambda self, to, real=Path.replace:
-                           full() if to.name == "workflow-1.json" else real(self, to))
-        with pytest.raises(HolAgentError, match="Its files are still here"):
+                           full() if self == live else real(self, to))
+        with pytest.raises(HolAgentError, match="Nothing was abandoned"):
             agent.abandon_goal("terminal", *shown(agent))
-    if step == "the tickets":
-        assert session.ledger.state() == record  # all of it or none of it
+    assert goal() == before
     assert session.plan_state == "approved" and len(session.pending) == 1
-    assert sorted(path.name for path in session.root.glob("work*")) == before  # no second copy is left behind
+    assert entries(settings, "hol_goal_abandoned") == entries(settings, "hol_plan_ended") == []
+    # the audit chain still vouches for the record the goal goes on with
+    assert entries(settings, "ledger_anchor")[-1]["sha256"] == hashlib.sha256(live.read_bytes()).hexdigest()
     agent.abandon_goal("terminal", *shown(agent))
-    assert session.plan_state == "ended" and not session.ledger.tickets
+    assert session.plan_state == "ended" and not session.ledger.tickets and not starts.exists() and not live.exists()
     assert entries(settings, "hol_goal_abandoned")[-1]["cancelled"] == tickets
     agent.stop("terminal")
+
+
+@pytest.mark.parametrize("moment", ["before its record is written", "once it is written"])
+def test_abandon_cut_off_partway_leaves_one_record_the_audit_chain_vouches_for(settings, monkeypatch, moment):
+    """Aura killed while the goal is abandoned: two records with one id would fail the integrity check for good."""
+    agent, _, session, settings = approved(settings)
+    record = agent.audit.record
+
+    class Killed(BaseException):
+        pass
+
+    def killed(self, data, real=Path.write_bytes):
+        if self.name.startswith("workflow"):
+            raise Killed
+        return real(self, data)
+
+    def anchored(event, **kw):
+        record(event, **kw)
+        if event == "ledger_anchor":
+            raise Killed
+
+    with monkeypatch.context() as broken:
+        if moment == "once it is written":
+            broken.setattr(agent.audit, "record", anchored)
+        else:
+            broken.setattr("pathlib.Path.write_bytes", killed)
+        with pytest.raises(Killed):
+            agent.abandon_goal("terminal", *shown(agent))
+    (left,) = session.root.glob("workflow*.json")
+    assert entries(settings, "ledger_anchor")[-1]["sha256"] == hashlib.sha256(left.read_bytes()).hexdigest()
 
 
 def test_abandon_waits_for_an_allow_that_is_still_being_applied(settings, monkeypatch):
@@ -602,7 +651,7 @@ def test_abandon_names_the_files_a_failed_turn_left(settings):
     agent.decide_plan("terminal", session.proposed_digest, True)
     assert session.pending == [] and session.plan_state == "approved"  # nobody was shown the file
     with pytest.raises(HolAgentError, match="files changed"):
-        agent.abandon_goal("terminal", session.plan_digest, [])
+        agent.abandon_goal("terminal", session.plan_digest, [], shown(agent)[2])
     assert (session.work / "Aura" / "new.txt").exists()
     assert shown(agent)[1] == ["Aura/new.txt"]
     agent.abandon_goal("terminal", *shown(agent))
@@ -685,11 +734,12 @@ def test_neo_cant_abandon_a_goal_through_the_aura_app(settings, monkeypatch):
     snapshot = client.get("/v1/hol", headers=auth).json()["snapshot"]
     terminal = client.post(f"/v1/hol/{BUILTIN_NAME}/start", json={"snapshot": snapshot, "engine": "claude",
                                                                   "belief": "the_one"}, headers=auth).json()["terminal"]["id"]
-    url, body = f"/v1/hol/terminals/{terminal}/plan/abandon", {"digest": "0" * 64, "files": []}
+    url, body = f"/v1/hol/terminals/{terminal}/plan/abandon", {"digest": "0" * 64, "files": [], "workspace": "0" * 64}
     as_neo = client.post(url, json=body, headers={**auth, "x-aura-actor": "neo"})
     assert as_neo.status_code == 403 and "Aura's core" in as_neo.text
     as_user = client.post(url, json=body, headers=auth)
     assert as_user.status_code == 409 and "no approved plan" in as_user.text
-    assert client.post(url, json={"digest": "short", "files": []}, headers=auth).status_code == 422
-    assert client.post(url, json={"digest": "0" * 64}, headers=auth).status_code == 422  # the files seen are required
+    assert client.post(url, json={**body, "digest": "short"}, headers=auth).status_code == 422
+    for seen in ("files", "workspace"):  # what the user was shown is required
+        assert client.post(url, json={k: v for k, v in body.items() if k != seen}, headers=auth).status_code == 422
     client.post(f"/v1/hol/terminals/{terminal}/stop", json={}, headers=auth)

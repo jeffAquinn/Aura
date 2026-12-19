@@ -1316,9 +1316,11 @@ class HolPlanIn(BaseModel):
 
 
 class HolAbandonIn(BaseModel):
-    # What the confirmation showed: the plan's digest and every file it said would be dropped.
+    # What the confirmation showed: the plan's digest, every file it said would be dropped, and the hash
+    # of the workspace then, so a file changed since under the same name is refused.
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     files: list[str] = Field(max_length=20_000)
+    workspace: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class HolPushIn(BaseModel):
@@ -3061,7 +3063,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         try:
             if not hol_terminal.status(terminal_id, 0)["running"]:
                 return _error(409, "This HOL terminal has stopped.")
-            result = hol_agent.abandon_goal(terminal_id, body.digest, body.files)
+            result = hol_agent.abandon_goal(terminal_id, body.digest, body.files, body.workspace)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))
