@@ -4294,12 +4294,14 @@ class HolAgent:
         """What the workspace's skills folder holds, as {slug: SKILL.md text}; None when it holds
         anything else (Create can write there: another file, a link, a pipe) or can't be read."""
         try:
-            if not os.path.lexists(root):
-                return {}
-            entries = list(root.iterdir())
-            for folder in (root.parent, root, *entries):
+            for folder in (root.parent, root):  # before it is listed: a link would list a folder of this Mac
+                if not os.path.lexists(folder):
+                    return {}
                 if not stat.S_ISDIR(os.lstat(folder).st_mode):
                     return None
+            entries = list(root.iterdir())
+            if not all(stat.S_ISDIR(os.lstat(entry).st_mode) for entry in entries):
+                return None
             if any([p.name for p in entry.iterdir()] != ["SKILL.md"] for entry in entries):
                 return None
             return {entry.name: HolAgent._plain_bytes(entry / "SKILL.md").decode("utf-8") for entry in entries}

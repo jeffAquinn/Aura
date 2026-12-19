@@ -677,7 +677,8 @@ def test_boundary_a_very_deep_folder_is_removed(settings, monkeypatch):
         os.close(here)
         here = inner
     os.close(here)
-    resource.setrlimit(resource.RLIMIT_NOFILE, (200, hard))
+    highest = max(int(name) for name in os.listdir("/dev/fd"))  # a full run has hundreds open: a fixed limit failed there
+    resource.setrlimit(resource.RLIMIT_NOFILE, (highest + 50, hard))  # far fewer than the 400 levels
     try:
         agent.refresh_skills(session)
     finally:
@@ -709,10 +710,16 @@ def test_boundary_a_link_create_left_is_removed_and_never_followed(settings, mon
     before = sorted(theirs.rglob("*"))
     shutil.rmtree(session.work / link)
     (session.work / link).symlink_to(theirs)
+    listed = []
+    for name in ("listdir", "scandir"):  # Aura's HOLD on N8: a listing through the link changes nothing, and still follows it
+        real = getattr(os, name)
+        monkeypatch.setattr(os, name, lambda at=".", real=real: (
+            listed.append(at if isinstance(at, int) else os.path.realpath(at)), real(at))[1])
     if step == "install":
         assert agent._install_skills(session) == ["diagnosing-bugs", "implement-spec"]
         assert not (session.work / link).is_symlink() and _published(session) == session.skills
     agent.stop("t")
+    assert not [at for at in listed if isinstance(at, str) and at.startswith(os.path.realpath(theirs))]
     assert sorted(theirs.rglob("*")) == before and (theirs / "skills" / "mine" / "SKILL.md").read_text() == "the user's own"
 
 
