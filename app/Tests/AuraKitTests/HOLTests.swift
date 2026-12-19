@@ -99,6 +99,19 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         returned.append(id)
         return HOLMessageResult(output: ["T-1 goes back to Implement on Agent Jones's BLOCK."], changes: nextChanges, neo: nextNeo)
     }
+    var abandoned: [(digest: String, files: [String])] = []
+    var refuseAbandon: Error?
+    var filesToAbandon: [String] = []
+    var polledPlan: NeoPlanState?
+    func holPlan(_ id: String) async throws -> HOLPlanAnswer { HOLPlanAnswer(plan: polledPlan) }
+    func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon {
+        GoalToAbandon(digest: String(repeating: "a", count: 64), files: filesToAbandon)
+    }
+    func abandonHOLGoal(_ id: String, digest: String, files: [String]) async throws -> HOLMessageResult {
+        if let refuseAbandon { throw refuseAbandon }
+        abandoned.append((digest, files))
+        return HOLMessageResult(output: ["The user abandoned the goal."], changes: [], neo: nextNeo)
+    }
     var refuseHold = false
     var loseHoldReply = false
     func holdHOLChanges(_ id: String) async throws -> HOLMessageResult {
@@ -433,6 +446,61 @@ struct HOLStoreTests {
         _ = try? await store.sendChatMessage("build on it", engine: "codex")
         #expect(transport.messages.count == sent + 1)
         #expect(!store.changesHeld)  // the turn's result is a new pending list: decide or hold it again
+    }
+
+    /// P8: the button is offered only while the server allows it, and it sends exactly what the user was shown.
+    @Test func abandonGoalSendsWhatTheConfirmationShowed() async throws {
+        let json = #"{"state":"approved","digest":"\#(String(repeating: "a", count: 64))","problem":"","tickets":[],"goal_check":"c","expected_failure":"e","can_abandon":true}"#
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let plan = try decoder.decode(NeoPlanState.self, from: Data(json.utf8))
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.nextChanges = [HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0)]
+        var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                          budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        transport.nextNeo = state
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("change a")
+        #expect(!store.goalApproved && !store.canAbandonGoal)  // no approved plan: no button
+
+        state.plan = plan
+        state.plan?.canAbandon = false
+        transport.nextNeo = state
+        await store.sendMessage("go on")
+        #expect(store.goalApproved && !store.canAbandonGoal)  // shown, but off while the server says no
+        let notOffered = await store.goalToAbandon()
+        #expect(notOffered == nil)
+
+        state.plan = plan
+        transport.nextNeo = state
+        await store.sendMessage("go on")
+        transport.filesToAbandon = ["Aura/a.txt", "Aura/left.txt"]  // the server's reading, not the app's own list
+        let answer = await store.goalToAbandon()
+        let shown = try #require(answer)
+        #expect(shown.files == ["Aura/a.txt", "Aura/left.txt"] && shown.message.contains("Aura/a.txt") && shown.message.contains("can't be brought back"))
+
+        transport.refuseAbandon = AuraClientError.http(status: 409, message: "The goal's files changed since you were asked.")
+        let refused = await store.abandonGoal(shown)
+        #expect(!refused && transport.abandoned.isEmpty && store.pendingChanges.count == 1 && store.lastError?.contains("files changed") == true)
+
+        transport.refuseAbandon = URLError(.networkConnectionLost)  // the reply is lost: done or not?
+        await store.abandonGoal(shown)
+        transport.polledPlan = plan
+        await store.refreshPlan()
+        #expect(store.pendingChanges.count == 1)  // not done: the files still wait
+        transport.polledPlan = nil
+        await store.refreshPlan()
+        #expect(store.pendingChanges.isEmpty && !store.goalApproved)  // done: the old card goes
+
+        transport.refuseAbandon = nil
+        await store.sendMessage("go on")
+        state.plan = nil
+        transport.nextNeo = state
+        let abandoned = await store.abandonGoal(shown)
+        #expect(abandoned && transport.abandoned.count == 1 && transport.abandoned[0].digest == plan.digest && transport.abandoned[0].files == shown.files)
+        #expect(transport.liveDecisions.isEmpty && store.pendingChanges.isEmpty && !store.goalApproved && store.lastError == nil)
     }
 
     /// The user, 2026-12-07: the card says in plain words what each file is and what is risky, and

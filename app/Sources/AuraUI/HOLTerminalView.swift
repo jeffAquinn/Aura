@@ -755,6 +755,7 @@ public struct HOLTerminalView: View {
                 if store.terminal?.running == true, let blueprint = store.neo?.blueprint {
                     blueprintHeader(blueprint)
                 }
+                if store.goalApproved { AbandonGoalRow(store: store) }  // P8
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Human Out of the Loop")
@@ -816,6 +817,8 @@ public struct HOLTerminalView: View {
         .background(Color.black)
         .buttonStyle(MatrixTerminalButtonStyle())
         .safeAreaInset(edge: .bottom) { commandBar }
+        // Once no file waits, every switch is back at Deny: the next goal may name the same files (P8).
+        .onChange(of: store.pendingChanges.isEmpty) { _, none in if none { changeDecisions = [:] } }
     }
 
     private var terminalChrome: some View {

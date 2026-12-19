@@ -14,6 +14,7 @@ for explicit per-file decisions before anything reaches the Vault.
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import itertools
@@ -28,7 +29,7 @@ import time
 import tomllib
 import uuid
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -152,6 +153,7 @@ MAX_TRANSCRIPT = 24_000
 MAX_MESSAGE = 8_000
 # Create runs on until a person is needed (create-process-review.md, C1, C2, C7).
 MAX_SPEC = 4_000  # a handoff's own limit (NeoHandoff.maximum)
+ABANDONED = "the user abandoned the goal"
 PLAN_FILE = "plan.json"  # the approved plan, beside workflow.json: neither work/ nor run/, so never mounted
 AUTO = "Aura (automatic)"  # who speaks, and who holds, in a turn the server started itself
 # Who holds after the user's "Return to Neo" (first live run at The ONE, 2026-12-07). Not USER: the
@@ -312,6 +314,7 @@ class AgentSession:
     user_files: bool = False  # the user held some of the pending files: theirs to decide until decided
     blocker: str = ""  # what Neo reported as blocking him in the last turn (C7)
     held_by: str = ""  # who held them: the user's held files are never Neo's to decide (belief levels)
+    deciding: bool = False  # an answer about the files is being applied: its checks can take minutes
     holding: bool = False  # the user's Hold is being applied and its turn may be running: a second press starts nothing
     skills: tuple[str, ...] = ()  # the skill folders in the workspace now, as last published (_install_skills)
     working: bool = False  # a Neo turn is running on this session's workspace
@@ -1182,13 +1185,26 @@ class HolAgent:
         raise ShipRefused(f"Not shipped: the Final Integrity Check couldn't run for {', '.join(unrun)}. Nothing "
                           "changed; try again.")
 
+    @contextlib.contextmanager
+    def _answering(self, session: AgentSession) -> Iterator[None]:
+        """One answer about the files at a time, and no Abandon goal until it is applied."""
+        with self._lock:
+            if session.working:
+                raise HolAgentError("Neo is working on these files; decide them when the turn ends.")
+            if session.deciding:
+                raise HolAgentError("Your last answer about these files is still being applied.")
+            session.deciding = True
+        try:
+            yield
+        finally:
+            session.deciding = False
+
     def decide(self, terminal_id: str, allowed: list[bool], override: str = "") -> dict:
         session = self._session(terminal_id)
-        if session.working:
-            raise HolAgentError("Neo is working on these files; decide them when the turn ends.")
-        if len(allowed) != len(session.pending):
-            raise HolAgentError("Choose allow or deny for every pending file change.")
-        return self._decide(session, allowed, override)
+        with self._answering(session):
+            if len(allowed) != len(session.pending):
+                raise HolAgentError("Choose allow or deny for every pending file change.")
+            return self._decide(session, allowed, override)
 
     def _decide(self, session: AgentSession, allowed: list[bool], override: str = "", by: str = USER) -> dict:
         """Apply a decision on every pending file: the user's, or Neo's within his belief level (`by`)."""
@@ -1357,8 +1373,10 @@ class HolAgent:
         with the flags as the reason. Nothing reaches the Vault; unflagged files stay for the user's
         decision, each still at Deny. Which files are flagged is the server's reading, not the client's."""
         session = self._session(terminal_id)
-        if session.working:
-            raise HolAgentError("Neo is working on these files; decide them when the turn ends.")
+        with self._answering(session):
+            return self._send_back(session, terminal_id)
+
+    def _send_back(self, session: AgentSession, terminal_id: str) -> dict:
         reviewed = [(change, change_review.review(change, self._review_scope(session, change.path), session.work)[1])
                     for change in session.pending]
         flagged = [(change, flags) for change, flags in reviewed if flags]
@@ -1501,10 +1519,12 @@ class HolAgent:
 
     def _next_workflow(self, session: AgentSession) -> None:
         """Close a shipped workflow, keep its record beside the session, and start the next one."""
-        ledger = session.ledger
         self._end_plan(session, "its workflow shipped")  # the next plan, or a forwarded handoff, starts clean
-        if ledger.stage == "learn":
-            ledger.advance("closed", "the user forwarded new work", USER)
+        if session.ledger.stage == "learn":
+            session.ledger.advance("closed", "the user forwarded new work", USER)
+        self._archive_workflow(session)
+
+    def _archive_workflow(self, session: AgentSession) -> None:
         shutil.rmtree(session.root / "starts", ignore_errors=True)  # the shipped workflow's tickets' starts
         number = next(n for n in itertools.count(1) if not (session.root / f"workflow-{n}.json").exists())
         (session.root / "workflow.json").replace(session.root / f"workflow-{number}.json")  # never overwrites
@@ -2045,11 +2065,10 @@ class HolAgent:
             decision = "deny"
         else:
             raise HolAgentError("Neo decides every file of a session at once: allow all, deny all, or hold.")
-        if session.working:
-            raise HolAgentError("Neo is working on these files; decide them when the turn ends.")
-        if decision != "hold" and len(allowed) != len(session.pending):
-            raise HolAgentError("Choose allow or deny for every pending file change.")
-        return {"output": self._neo_decides(session, decision, "answered in the Aura app", user_held=session.user_files)}
+        with self._answering(session):
+            if decision != "hold" and len(allowed) != len(session.pending):
+                raise HolAgentError("Choose allow or deny for every pending file change.")
+            return {"output": self._neo_decides(session, decision, "answered in the Aura app", user_held=session.user_files)}
 
     def _record_grant(self, session: AgentSession, state: str, **extra: object) -> None:
         self.audit.record("hol_computer_grant", terminal=session.terminal_id, state=state, **extra,
@@ -2203,7 +2222,7 @@ class HolAgent:
                 "expected_failure": plan.expected_failure if plan is not None else "",
                 # The loop's real limits today. The goal's own budget and the estimate are P7's.
                 "limits": session.plan_limits if approved else {"turns": turns, "minutes": int(seconds // 60)},
-                "estimate": None}
+                "estimate": None, **({"can_abandon": self._abandon_problem(session) is None} if approved else {})}
 
     @staticmethod
     def _intent_ack(session: AgentSession) -> str:
@@ -2275,7 +2294,7 @@ class HolAgent:
 
     def _approve_plan(self, session: AgentSession, plan: Plan, digest: str) -> dict:
         terminal_id = session.terminal_id
-        if session.pending and not session.held:
+        if session.pending:  # held ones too: every file that waits under a plan is its goal's (abandon_goal)
             raise HolAgentError("Allow or Deny the pending file changes before you approve a plan.")
         if (head := self._active_ticket(session)) is not None:
             raise HolAgentError(f"The ticket {head.id} ({head.title}) is still open. Finish or cancel it before a plan "
@@ -2303,8 +2322,8 @@ class HolAgent:
         # The check took time: what was true before it is checked again before anything opens.
         if session.stop.is_set() or session.proposed_digest != digest or session.plan_state == "approved":
             raise refused("the plan changed, or the session stopped, while its whole-goal check ran. Read the card again.")
-        if self._active_ticket(session) is not None:
-            raise refused("a ticket was opened while its whole-goal check ran.")
+        if self._active_ticket(session) is not None or session.pending:
+            raise refused("a ticket or a file change arrived while its whole-goal check ran.")
         with self._lock:
             if session.proposed is not plan or session.proposed_digest != digest or session.stop.is_set():
                 raise refused("the proposal was replaced before approval.")
@@ -2397,6 +2416,105 @@ class HolAgent:
         session.plan_state = "ended"
         self.audit.record("hol_plan_ended", terminal=session.terminal_id, session=session.root.name,
                           digest=session.plan_digest, reason=reason)
+
+    @staticmethod
+    def _abandon_problem(session: AgentSession) -> str | None:
+        """Why the user can't abandon the goal now, or None."""
+        if session.plan_state != "approved":
+            return "There is no approved plan to abandon."
+        if session.ledger is None or session.ledger.stage in ("learn", "closed"):
+            return "This goal has already shipped, so there is nothing to abandon."
+        if session.working or session.deciding_plan or session.holding:
+            return "Create is working on this goal. Abandon it when the turn ends."
+        if session.deciding:
+            return "Your answer about this goal's files is still being applied. Abandon it when that ends."
+        return None
+
+    def abandon_goal(self, terminal_id: str, digest: str, files: list[str]) -> dict:
+        """The user's "Abandon goal" (P8): the approved plan ends, its open tickets are cancelled, and its
+        unshipped files are dropped from the workspace. What the user allowed into the Vault stays there.
+        `digest` and `files` are what the confirmation showed, so nothing is dropped unseen. A fresh copy
+        is made before anything changes, so a failure leaves the goal as it was. Only the user's request
+        reaches this (the server refuses Neo's actor header)."""
+        session = self._session(terminal_id)
+        with self._lock:
+            if problem := self._abandon_problem(session):
+                raise HolAgentError(problem)
+            if digest != session.plan_digest:
+                raise HolAgentError("The plan changed since you were asked. Press Abandon goal again to see it.")
+            if not self.developer._busy.acquire(blocking=False):  # no turn starts on a workspace being replaced
+                raise HolAgentError("Claude Code or Codex is busy with another Aura job; wait for it to finish.")
+            session.working = True  # nor is a file decided meanwhile
+        try:
+            paths = self._goal_files(session)
+            if sorted(files) != paths:
+                raise HolAgentError("The goal's files changed since you were asked. Press Abandon goal again to see them.")
+            return self._abandon_goal(session, paths)
+        finally:
+            session.working = False
+            self.developer._busy.release()
+
+    def goal_to_abandon(self, terminal_id: str) -> dict:
+        """What the confirmation shows: the plan, and every file an Abandon would drop now."""
+        session = self._session(terminal_id)
+        if problem := self._abandon_problem(session):
+            raise HolAgentError(problem)
+        return {"digest": session.plan_digest, "files": self._goal_files(session)}
+
+    def _goal_files(self, session: AgentSession) -> list[str]:
+        """Read from the workspace, not from `pending`: a turn that failed leaves files nobody was shown."""
+        return sorted(change.path for change in vt.collect(self.vault, session.copy, session.work))
+
+    def _abandon_goal(self, session: AgentSession, paths: list[str]) -> dict:
+        plan = session.plan_digest
+        fresh = session.root / ("work-" + uuid.uuid4().hex[:8])
+        try:
+            work, copy = self._prepare(self.vault.resolve(session.copy.folder), fresh)
+        except (HolAgentError, OSError) as error:
+            shutil.rmtree(fresh, ignore_errors=True)
+            raise HolAgentError("Nothing was abandoned: a fresh copy of the Vault couldn't be made "
+                                f"({error if isinstance(error, HolAgentError) else type(error).__name__}).") from error
+        with self._lock:  # Stop takes the session out under this lock: either it came first, or it finds the goal gone
+            if self.sessions.get(session.terminal_id) is not session:
+                shutil.rmtree(fresh, ignore_errors=True)
+                with contextlib.suppress(OSError):
+                    session.root.rmdir()  # only when Stop had removed it and the copy made it again
+                raise HolAgentError("The session was stopped, so nothing was abandoned. Files it kept are in its review.")
+            try:
+                cancelled = session.ledger.abandon(ABANDONED, f"{ABANDONED} (plan {plan[:12]}); files dropped: "
+                                                   + (", ".join(paths[:20]) or "none"), USER)
+                self._archive_workflow(session)
+            except OSError as error:  # the files are still there, so it can be pressed again
+                shutil.rmtree(fresh, ignore_errors=True)
+                raise HolAgentError(f"The goal isn't abandoned yet: its record couldn't be saved ({type(error).__name__}). "
+                                    "Its files are still here. Try again.") from error
+            # From here the goal is gone, whatever else fails. The old files go first, which also makes room.
+            session.pending, session.held, session.held_by, session.user_files = [], False, "", False
+            session.blocker = session.plan_problem = ""
+            session.binding = None
+            previous, session.work, session.copy = session.work, work, copy
+            shutil.rmtree(previous, ignore_errors=True)
+            self._note_file(session, "notes.md", 0, remove=True)  # they describe work that is gone
+            problem = ""
+            try:
+                self._save_record(session)  # `stop` writes it again when there are files to keep
+                self._install_skills(session)  # Trinity reads them when she plans, before Neo's next turn
+            except OSError as error:
+                problem = type(error).__name__
+            self._end_plan(session, ABANDONED)
+        if problem:
+            self.audit.record("hol_agent_workspace_incomplete", terminal=session.terminal_id, error_type=problem)
+        if paths:
+            session.neo.resolve_file_review(False)
+        self.audit.record("hol_goal_abandoned", terminal=session.terminal_id, session=session.root.name, digest=plan,
+                          files=len(paths), cancelled=cancelled, by="user")
+        self.log.record(session.root.name, session.created, "goal_abandoned", files=paths, tickets=cancelled)
+        line = self._say(session, f"The user abandoned the goal (plan {plan[:12]}): {len(paths)} unshipped file "
+                                  f"change{'' if len(paths) == 1 else 's'} dropped, {len(cancelled)} open "
+                                  f"ticket{'' if len(cancelled) == 1 else 's'} cancelled. Files the user already "
+                                  "allowed stay in Aura_Vault. Trinity can plan this session's goal again from a clean "
+                                  "copy; a different goal needs a new session.")
+        return {"output": [line], "changes": []}
 
     # ── P11: Neo consults Trinity's adviser (neo_consult.py) ───────────────────────────────────────
 
@@ -3183,6 +3301,9 @@ class HolAgent:
         shutil.rmtree(self._run_dir(session), ignore_errors=True)
         shutil.rmtree(session.work / ".claude" / "skills", ignore_errors=True)
         kept = bool(vt.collect(self.vault, session.copy, session.work))
+        if kept:
+            with contextlib.suppress(OSError):  # it names the workspace the files are in; a full disk may have cost it
+                self._save_record(session)
         idle = session.sandbox_gate.close()  # False: a sandbox call's thread still needs the folder, and removes it
         if not kept and idle:
             self._remove(session.root)

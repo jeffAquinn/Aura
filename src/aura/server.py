@@ -1315,6 +1315,12 @@ class HolPlanIn(BaseModel):
     approve: bool = False
 
 
+class HolAbandonIn(BaseModel):
+    # What the confirmation showed: the plan's digest and every file it said would be dropped.
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    files: list[str] = Field(max_length=20_000)
+
+
 class HolPushIn(BaseModel):
     # W8b: the full hashes of the listed commits the user confirmed after Dozer's checks
     confirm: list[str] = Field(default_factory=list, max_length=20_000)  # a long pre-W8b history, listed once
@@ -3037,6 +3043,25 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 sync_trinity()
                 return _error(409, "This HOL terminal has stopped.")
             result = hol_agent.decide_plan(terminal_id, body.digest, body.approve, body.intent_ack)
+            return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
+        except (HolAgentError, HolTerminalError) as e:
+            return _error(409, str(e))
+
+    @app.get("/v1/hol/terminals/{terminal_id}/plan/abandon")
+    def hol_terminal_goal_to_abandon(terminal_id: str) -> Response:
+        """What the confirmation shows: the plan's digest and every file an Abandon would drop now."""
+        try:
+            return JSONResponse(hol_agent.goal_to_abandon(terminal_id))
+        except (HolAgentError, HolTerminalError) as e:
+            return _error(409, str(e))
+
+    @app.post("/v1/hol/terminals/{terminal_id}/plan/abandon")
+    def hol_terminal_abandon(terminal_id: str, body: HolAbandonIn) -> Response:
+        """The user's "Abandon goal" (P8). Not a route Neo may use (`neo_belief.NEO_MAY`)."""
+        try:
+            if not hol_terminal.status(terminal_id, 0)["running"]:
+                return _error(409, "This HOL terminal has stopped.")
+            result = hol_agent.abandon_goal(terminal_id, body.digest, body.files)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))

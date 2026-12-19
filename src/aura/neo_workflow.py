@@ -370,6 +370,32 @@ class WorkflowLedger:
             self._announce(("workflow_move", move))
             return move
 
+    def abandon(self, reason: str, note: str, actor: str) -> list[str]:
+        """The user abandons the goal (P8): every open ticket is cancelled and the note is recorded in one
+        save, or nothing is. Returns every ticket cancelled for this reason, so a retry names them too."""
+        with self._lock:
+            snapshot = self.snapshot() if self.snapshot is not None else ""
+            stages = {t.id: t.stage for t in self.tickets.values() if t.stage not in TERMINAL}
+            moves = [Move(ticket, stage, "cancelled", reason, actor, [], _now(), len(self.evidence), self.event_link(ticket))
+                     for ticket, stage in stages.items()]
+            item = Evidence(f"E-{len(self.evidence) + 1:04d}", self.id, self.stage, "decision", "abandoned", snapshot,
+                            output=self.masker.mask(note)[:MAX_OUTPUT], actor=actor, at=_now(), intent=self.event_link(self.id))
+            kept = len(self.moves)
+            try:
+                self.moves += moves
+                self.evidence.append(item)
+                for ticket in stages:
+                    self.tickets[ticket].stage = "cancelled"
+                self._save()
+            except OSError:
+                del self.moves[kept:]
+                self.evidence.remove(item)
+                for ticket, stage in stages.items():
+                    self.tickets[ticket].stage = stage
+                raise
+            self._announce(*(("workflow_move", move) for move in moves), ("workflow_evidence", item))
+            return [m.subject for m in self.moves if m.to_stage == "cancelled" and m.reason == reason]
+
     def override_block(self, ticket_id: str, reason: str, actor: str) -> Move:
         """Only the user can pass a ticket over a BLOCK; the override is recorded."""
         with self._lock:

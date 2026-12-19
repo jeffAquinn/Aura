@@ -6,6 +6,7 @@ What the user approved is what Neo receives: nothing Trinity or the client sends
 
 import dataclasses
 import json
+from pathlib import Path
 
 import pytest
 from test_create_loop import Scripted, entries, looping
@@ -334,7 +335,6 @@ def test_intent_card_requires_selected_skill_and_visible_acknowledgement(setting
 
 
 def bound_proposal(settings, statuses=()):
-    from pathlib import Path
     from types import SimpleNamespace
 
     from aura.neo_blueprints import Blueprint
@@ -417,3 +417,279 @@ def test_intent_clarification_and_unselected_skill(settings):
     s.blueprint.skills.remove("resolve_why")
     agent.propose_plan(s, plan_text())
     assert not s.proposed and "Select Resolve Why" in s.plan_problem
+
+
+# ── P8: Abandon goal, the user's way out of an approved plan ─────────────────────────────────────
+
+
+def approved(settings, statuses=(("failed", ""), ("passed", ""))):
+    """A plan the user approved, with Neo's first turn done and its file waiting for an answer."""
+    agent, developer, session, settings = proposed(settings, [GOAL_FAILS, *statuses])
+    agent.decide_plan("terminal", session.proposed_digest, True)
+    assert [c.path for c in session.pending] == ["Aura/answer.txt"]
+    return agent, developer, session, settings
+
+
+def shown(agent):
+    asked = agent.goal_to_abandon("terminal")
+    return asked["digest"], asked["files"]
+
+
+def full(*_):
+    raise OSError(28, "No space left on device")
+
+
+def test_abandon_drops_the_goals_files_cancels_its_tickets_and_ends_the_plan(settings):
+    agent, _, session, settings = approved(settings)
+    record, tickets = session.ledger.id, list(session.ledger.tickets)
+    notes = agent._run_dir(session) / "notes"
+    notes.mkdir(parents=True, exist_ok=True)
+    (notes / "notes.md").write_text("answer.txt is done")
+    digest_, files = shown(agent)
+    assert agent.plan_view("terminal")["can_abandon"] is True
+
+    result = agent.abandon_goal("terminal", digest_, files)
+
+    assert result["changes"] == [] and session.pending == [] and not session.held and not session.user_files
+    answer = settings.vault_dir / "Aura" / "answer.txt"
+    assert answer.read_text() == "original" and (session.work / "Aura" / "answer.txt").read_text() == "original"
+    assert session.plan_state == "ended" and agent.plan_view("terminal") is None and not notes.joinpath("notes.md").exists()
+    assert entries(settings, "hol_plan_ended")[-1]["reason"] == "the user abandoned the goal"
+    (row,) = entries(settings, "hol_goal_abandoned")
+    assert (row["digest"], row["files"], row["cancelled"], row["by"]) == (digest_, 1, tickets, "user")
+    old = json.loads((session.root / "workflow-1.json").read_text())  # the record is kept, not deleted
+    assert old["id"] == record and {t["stage"] for t in old["tickets"]} == {"cancelled"}
+    assert any(e["status"] == "abandoned" and "Aura/answer.txt" in e["output"] for e in old["evidence"])
+    assert session.ledger.id != record and not session.ledger.tickets  # the next goal starts on a clean record
+    assert "abandoned" in result["output"][0] and result["output"][0] in [text for _, text in session.transcript]
+    agent.stop("terminal")
+
+
+def test_after_abandon_the_next_plan_is_offered_and_can_be_approved(settings):
+    agent, developer, session, settings = approved(settings)
+    agent.propose_plan(session, plan_text(goal_check="true # too early"))
+    assert "isn't offered" in session.plan_problem
+    agent.abandon_goal("terminal", *shown(agent))
+    assert agent.plan_view("terminal") is None  # the old refusal goes with the plan it was about
+    agent.propose_plan(session, plan_text(goal_check="cd _scratch/wc && python3 -m unittest -q second"))
+    developer.container.statuses = [GOAL_FAILS, ("failed", ""), ("passed", "")]
+    agent.decide_plan("terminal", session.proposed_digest, True)
+    assert session.plan_state == "approved" and len(session.ledger.tickets) == 2
+    agent.stop("terminal")
+
+
+def test_after_abandon_a_bound_intent_takes_a_new_plan(settings):
+    agent, developer, session, _ = bound_proposal(settings, [GOAL_FAILS])
+    agent.send = lambda *a, **kw: {"output": [], "changes": []}
+    card = agent.plan_view("terminal")
+    agent.decide_plan("terminal", card["digest"], True, card["intent"]["ack"])
+    agent.abandon_goal("terminal", card["digest"], [])
+    assert session.binding is None and session.ledger.intent is None
+    agent.propose_plan(session, plan_text())
+    again = agent.plan_view("terminal")
+    developer.container.statuses = [GOAL_FAILS]
+    agent.decide_plan("terminal", again["digest"], True, again["intent"]["ack"])
+    assert session.plan_state == "approved" and len(session.ledger.tickets) == 2
+    agent.stop("terminal")
+
+
+def test_abandon_keeps_what_the_user_already_allowed(settings):
+    agent, _, session, settings = approved(settings)
+    agent.decide("terminal", [True], override="A trial before Review.")
+    answer = settings.vault_dir / "Aura" / "answer.txt"
+    assert answer.read_text() == "edit 1"
+    agent.abandon_goal("terminal", *shown(agent))
+    assert answer.read_text() == "edit 1" and (session.work / "Aura" / "answer.txt").read_text() == "edit 1"
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("case, why", [
+    ("another plan", "plan changed"), ("other files", "files changed"), ("working", "when the turn ends"),
+    ("deciding", "when the turn ends"), ("holding", "when the turn ends"), ("busy", "busy"),
+    ("answering", "still being applied"),
+    ("shipped", "already shipped"), ("no plan", "no approved plan"),
+])
+def test_abandon_is_refused_and_changes_nothing_when(settings, case, why):
+    agent, developer, session, settings = approved(settings)
+    digest_, files = shown(agent)
+    if case == "another plan":
+        digest_ = "0" * 64
+    elif case == "other files":
+        files = []
+    elif case == "busy":
+        developer._busy.acquire()
+    elif case == "shipped":
+        session.ledger.stage = "learn"
+    elif case == "no plan":
+        session.plan_state = "ended"
+    else:
+        setattr(session, {"deciding": "deciding_plan", "answering": "deciding"}.get(case, case), True)
+    work, state = session.work, session.plan_state
+    with pytest.raises(HolAgentError, match=why):
+        agent.abandon_goal("terminal", digest_, files)
+    assert session.work == work and len(session.pending) == 1 and session.plan_state == state
+    assert entries(settings, "hol_goal_abandoned") == []
+    if case == "busy":
+        developer._busy.release()
+    session.working = session.deciding_plan = session.holding = session.deciding = False
+    agent.stop("terminal")
+
+
+def test_abandon_changes_nothing_when_a_fresh_copy_cant_be_made(settings, monkeypatch):
+    agent, developer, session, settings = approved(settings)
+    with monkeypatch.context() as broken:
+        broken.setattr(agent, "_prepare", full)
+        with pytest.raises(HolAgentError, match="Nothing was abandoned"):
+            agent.abandon_goal("terminal", *shown(agent))
+    assert session.plan_state == "approved" and len(session.pending) == 1
+    assert (session.work / "Aura" / "answer.txt").read_text() == "edit 1"
+    agent.abandon_goal("terminal", *shown(agent))  # and it can be pressed again
+    assert session.plan_state == "ended" and developer._busy.acquire(blocking=False)
+    developer._busy.release()
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("step", ["the tickets", "the next record"])
+def test_abandon_keeps_the_files_when_its_record_cant_be_saved(settings, monkeypatch, step):
+    agent, _, session, settings = approved(settings)
+    before = sorted(path.name for path in session.root.glob("work*"))
+    record, tickets = session.ledger.state(), list(session.ledger.tickets)
+    with monkeypatch.context() as broken:
+        if step == "the tickets":
+            broken.setattr(session.ledger, "_save", full)
+        else:
+            broken.setattr("pathlib.Path.replace", lambda self, to, real=Path.replace:
+                           full() if to.name == "workflow-1.json" else real(self, to))
+        with pytest.raises(HolAgentError, match="Its files are still here"):
+            agent.abandon_goal("terminal", *shown(agent))
+    if step == "the tickets":
+        assert session.ledger.state() == record  # all of it or none of it
+    assert session.plan_state == "approved" and len(session.pending) == 1
+    assert sorted(path.name for path in session.root.glob("work*")) == before  # no second copy is left behind
+    agent.abandon_goal("terminal", *shown(agent))
+    assert session.plan_state == "ended" and not session.ledger.tickets
+    assert entries(settings, "hol_goal_abandoned")[-1]["cancelled"] == tickets
+    agent.stop("terminal")
+
+
+def test_abandon_waits_for_an_allow_that_is_still_being_applied(settings, monkeypatch):
+    agent, _, _, settings = approved(settings)
+    asked, refusals, ship = shown(agent), [], agent._ship
+
+    def shipping(*args, **kwargs):  # the Final Integrity Check can take minutes
+        assert agent.plan_view("terminal")["can_abandon"] is False
+        for answer in (lambda: agent.abandon_goal("terminal", *asked), lambda: agent.decide("terminal", [False])):
+            with pytest.raises(HolAgentError, match="still being applied") as refused:
+                answer()
+            refusals.append(refused.value)
+        return ship(*args, **kwargs)
+
+    monkeypatch.setattr(agent, "_ship", shipping)
+    agent.decide("terminal", [True], override="A trial before Review.")
+    assert len(refusals) == 2 and (settings.vault_dir / "Aura" / "answer.txt").read_text() == "edit 1"
+    assert agent.plan_view("terminal")["can_abandon"] is True
+    agent.stop("terminal")
+
+
+def test_abandon_names_the_files_a_failed_turn_left(settings):
+    agent, developer, session, settings = proposed(settings, [GOAL_FAILS, ("failed", "")])
+
+    def dies(engine, workspace, *args, **kwargs):
+        (workspace / "Aura" / "new.txt").write_text("half done")
+        raise HolAgentError("The turn timed out.")
+
+    developer.container.run = dies
+    agent.decide_plan("terminal", session.proposed_digest, True)
+    assert session.pending == [] and session.plan_state == "approved"  # nobody was shown the file
+    with pytest.raises(HolAgentError, match="files changed"):
+        agent.abandon_goal("terminal", session.plan_digest, [])
+    assert (session.work / "Aura" / "new.txt").exists()
+    assert shown(agent)[1] == ["Aura/new.txt"]
+    agent.abandon_goal("terminal", *shown(agent))
+    assert entries(settings, "hol_goal_abandoned")[-1]["files"] == 1
+    agent.stop("terminal")
+
+
+def test_abandon_keeps_the_files_stop_kept_meanwhile(settings, monkeypatch):
+    agent, _, session, settings = approved(settings)
+    asked, prepare = shown(agent), agent._prepare
+
+    def stopped_meanwhile(*args):
+        made = prepare(*args)
+        agent.stop("terminal")
+        return made
+
+    monkeypatch.setattr(agent, "_prepare", stopped_meanwhile)
+    with pytest.raises(HolAgentError, match="The session was stopped"):
+        agent.abandon_goal("terminal", *asked)
+    assert (session.work / "Aura" / "answer.txt").read_text() == "edit 1"
+    assert [path.name for path in session.root.glob("work*") if path.is_dir()] == [session.work.name]
+    assert entries(settings, "hol_goal_abandoned") == []
+
+
+def test_after_abandon_on_a_full_disk_the_next_files_are_the_ones_kept(settings, monkeypatch):
+    agent, _, session, _ = approved(settings)
+    old = session.work
+    with monkeypatch.context() as broken:
+        broken.setattr(agent, "_save_record", full)  # the session's own record, after the goal is gone
+        agent.abandon_goal("terminal", *shown(agent))
+    assert session.plan_state == "ended" and not old.exists()
+    (session.work / "Aura" / "next.txt").write_text("the next goal's")
+    agent.stop("terminal")
+    _, copy, work = agent._load_kept(session.root.name)
+    assert work == session.work and (work / "Aura" / "next.txt").exists() and copy.files == session.copy.files
+
+
+def test_abandon_is_done_once_its_record_is_saved_even_if_the_audit_log_fails(settings, monkeypatch):
+    agent, _, session, _ = approved(settings)
+    asked, record = shown(agent), agent.audit.record
+    with monkeypatch.context() as broken:
+        broken.setattr(agent.audit, "record", lambda event, **kw: full() if event == "hol_plan_ended" else record(event, **kw))
+        with pytest.raises(OSError):
+            agent.abandon_goal("terminal", *asked)
+    assert session.plan_state == "ended" and session.pending == [] and not session.ledger.tickets  # all of it
+    assert (session.work / "Aura" / "answer.txt").read_text() == "original" and not session.working
+    agent.stop("terminal")
+
+
+def test_after_abandon_trinity_finds_the_skills(settings, monkeypatch):
+    agent, _, session, _ = approved(settings)
+    installed = []
+    monkeypatch.setattr(agent, "_install_skills", lambda s: installed.append(s.work))
+    agent.abandon_goal("terminal", *shown(agent))
+    assert installed == [session.work]  # in the new copy, before she is asked to plan
+    agent.stop("terminal")
+
+
+def test_abandon_never_meets_files_held_before_the_plan(settings):
+    """Aura's rule: only this goal's files are dropped. A plan is approved with no file waiting, held
+    or not, so every file that waits under it is the goal's."""
+    agent, developer, session, _ = approved(settings)
+    agent._end_plan(session, "a test")
+    for ticket in session.ledger.tickets.values():
+        ticket.stage = "cancelled"
+    session.held = True
+    agent.propose_plan(session, plan_text())
+    developer.container.statuses = [GOAL_FAILS, ("failed", ""), ("passed", "")]
+    with pytest.raises(HolAgentError, match="Allow or Deny the pending file changes"):
+        agent.decide_plan("terminal", session.proposed_digest, True)
+    agent.stop("terminal")
+
+
+def test_neo_cant_abandon_a_goal_through_the_aura_app(settings, monkeypatch):
+    from test_neo_belief import _launch_client
+
+    from aura.hol import BUILTIN_NAME
+
+    client, auth = _launch_client(settings, monkeypatch)
+    snapshot = client.get("/v1/hol", headers=auth).json()["snapshot"]
+    terminal = client.post(f"/v1/hol/{BUILTIN_NAME}/start", json={"snapshot": snapshot, "engine": "claude",
+                                                                  "belief": "the_one"}, headers=auth).json()["terminal"]["id"]
+    url, body = f"/v1/hol/terminals/{terminal}/plan/abandon", {"digest": "0" * 64, "files": []}
+    as_neo = client.post(url, json=body, headers={**auth, "x-aura-actor": "neo"})
+    assert as_neo.status_code == 403 and "Aura's core" in as_neo.text
+    as_user = client.post(url, json=body, headers=auth)
+    assert as_user.status_code == 409 and "no approved plan" in as_user.text
+    assert client.post(url, json={"digest": "short", "files": []}, headers=auth).status_code == 422
+    assert client.post(url, json={"digest": "0" * 64}, headers=auth).status_code == 422  # the files seen are required
+    client.post(f"/v1/hol/terminals/{terminal}/stop", json={}, headers=auth)

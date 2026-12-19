@@ -123,7 +123,7 @@ def test_raising_to_the_one_makes_a_save_point_and_lowering_drops_aura(tmp_path)
 
 
 def _decidable(tmp_path, belief):
-    session = SimpleNamespace(terminal_id="t1", root=tmp_path / "t1", created="now", belief=belief, working=False, user_files=False,
+    session = SimpleNamespace(terminal_id="t1", root=tmp_path / "t1", created="now", belief=belief, working=False, deciding=False, user_files=False,
                               pending=[SimpleNamespace(path="Wisdom/a.md"), SimpleNamespace(path="Wisdom/b.md")])
     agent = _agent(tmp_path, session)
     agent.decided = []

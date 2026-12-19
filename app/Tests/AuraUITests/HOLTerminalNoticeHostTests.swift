@@ -14,6 +14,26 @@ struct HOLTerminalNoticeHostTests {
         func newConversation() async throws {}
         func warmup() async throws {}
         func health() async throws -> Health { throw URLError(.notConnectedToInternet) }
+        // P8: a session whose plan the user approved
+        func hol() async throws -> HOLOverview {
+            let none = ModelCatalog(roles: [:], roleLabels: [:], ollamaModels: [], anthropicModels: [], anthropicKeySet: false,
+                                    codingEngine: "claude", sleepMode: SleepMode(model: ""), startupModelProblem: nil)
+            return HOLOverview(snapshot: String(repeating: "a", count: 64), vaultProject: "/vault/Aura",
+                               sessions: [HOLSession(name: "neo_session_protocol", purpose: "Review Aura.", runner: "codex", prompt: "")],
+                               savepoints: [], defaults: HOLDefaults(model: ModelChoice(provider: "ollama", model: "gemma4:26b"), effort: "medium"),
+                               catalog: none, notice: "")
+        }
+        func startHOL(_ name: String, request: HOLStart) async throws -> HOLRun {
+            HOLRun(session: name, workingDirectory: "/vault/Aura", model: request.model, effort: request.effort, prompt: "Review",
+                   output: [], engine: "codex", terminal: HOLTerminalState(id: "term-1", running: true, output: [], next: 0))
+        }
+        func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult {
+            var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                              budget: nil, threads: nil, agents: [], tasks: [], events: [])
+            state.plan = NeoPlanState(state: "approved", digest: String(repeating: "a", count: 64), tickets: [], goalCheck: "c", expectedFailure: "e")
+            state.plan?.canAbandon = true
+            return HOLMessageResult(output: ["Done."], changes: [], neo: state)
+        }
     }
 
     private func host(_ store: HOLStore, name: String) throws -> (texts: Int, size: CGSize) {
@@ -57,5 +77,16 @@ struct HOLTerminalNoticeHostTests {
         print("HOST clean:", before, "kept:", after)
         // The notice adds text; it never takes the rest of the terminal away.
         #expect(before.texts > 2_000 && after.texts > before.texts)
+    }
+
+    /// P8: the terminal shows "Abandon goal" while an approved plan runs, and keeps drawing everything else.
+    @Test func theTerminalShowsAbandonGoalForAnApprovedPlan() async throws {
+        let store = HOLStore(transport: { Wire() })
+        await store.refresh()
+        await store.start(try #require(store.overview?.sessions.first))
+        await store.sendMessage("go on")
+        #expect(store.goalApproved && store.canAbandonGoal)
+        let drawn = try host(store, name: "hol-terminal-abandon-goal")
+        #expect(drawn.texts > 2_000)
     }
 }

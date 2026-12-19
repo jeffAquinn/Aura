@@ -626,6 +626,8 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
     public let goalCheck: String
     public let expectedFailure: String
     public let limits: Limits?
+    /// P8: the server would accept "Abandon goal" now. Nil or false: the button is off.
+    public var canAbandon: Bool? = nil
 
     public init(state: String, digest: String, problem: String = "", tickets: [NeoPlanTicket], goalCheck: String,
                 expectedFailure: String, limits: Limits? = nil) {
@@ -645,6 +647,22 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
         return limits.turns == 0
             ? "Create runs one turn per message here; each next ticket starts when you send one."
             : "After your approval Create starts up to \(limits.turns) further turn\(limits.turns == 1 ? "" : "s") by itself, for at most \(limits.minutes) minutes, then waits for you."
+    }
+}
+
+/// What "Abandon goal" asks about (P8): the plan, and the files the server found in the workspace when the
+/// user was asked. It refuses the answer when either has changed since, so nothing is dropped unseen.
+public struct GoalToAbandon: Codable, Sendable, Equatable {
+    public let digest: String
+    public let files: [String]
+
+    public var message: String {
+        let dropped = files.isEmpty ? "There are no unshipped files to drop." :
+            "\(files.count) unshipped file change\(files.count == 1 ? " is" : "s are") dropped and can't be brought back:\n"
+            + files.prefix(8).joined(separator: "\n") + (files.count > 8 ? "\nand \(files.count - 8) more" : "")
+        return "The plan ends and its open tickets are cancelled. " + dropped
+            + "\nFiles you already allowed stay in Aura_Vault. Trinity can plan this goal again; a different goal "
+            + "needs a new session."
     }
 }
 
@@ -1962,7 +1980,14 @@ public final class HOLStore {
         else { return }
         state.plan = answer.plan
         publishNeo(state)
+        if abandonUnanswered {
+            abandonUnanswered = false
+            if answer.plan?.state != "approved" { pendingChanges = []; changesHeld = false }  // it was abandoned
+        }
     }
+
+    /// "Abandon goal" was sent and its reply was lost: the plan's next poll tells whether it was done.
+    private var abandonUnanswered = false
 
     public private(set) var decidingPlan = false
     /// Why the server refused the plan's approval (its whole-goal check, a changed plan): shown on the card.
@@ -2000,6 +2025,47 @@ public final class HOLStore {
             return false
         } catch {
             planError = FriendlyMessage.holTurn(error)
+            return false
+        }
+    }
+
+    /// P8: a plan the user approved is running, so the terminal shows its "Abandon goal" row.
+    public var goalApproved: Bool { neo?.plan?.state == "approved" && terminal?.running == true }
+
+    public var canAbandonGoal: Bool { goalApproved && !busy && neo?.plan?.canAbandon == true }
+
+    /// What the confirmation shows, read by the server now, or nil with the reason in `lastError`.
+    public func goalToAbandon() async -> GoalToAbandon? {
+        guard canAbandonGoal, let transport = transport(), let terminal else { return nil }
+        do {
+            let goal = try await transport.holGoalToAbandon(terminal.id)
+            lastError = nil
+            return goal
+        } catch {
+            lastError = FriendlyMessage.holTurn(error)
+            return nil
+        }
+    }
+
+    /// The user confirmed "Abandon goal" for exactly what `shown` named. Nothing reaches the Vault.
+    @discardableResult
+    public func abandonGoal(_ shown: GoalToAbandon) async -> Bool {
+        guard !busy, let transport = transport(), let terminal else { return false }
+        busy = true
+        abandonUnanswered = false
+        defer { busy = false }
+        do {
+            let result = try await transport.abandonHOLGoal(terminal.id, digest: shown.digest, files: shown.files)
+            publishNeo(result.neo ?? neo)
+            appendOutput(result.output, mirrorToChat: true)
+            pendingChanges = result.changes
+            changesHeld = false
+            shipRefusal = nil
+            lastError = nil
+            return true
+        } catch {
+            lastError = FriendlyMessage.holTurn(error)
+            if case AuraClientError.http = error {} else { abandonUnanswered = true }
             return false
         }
     }
