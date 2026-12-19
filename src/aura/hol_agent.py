@@ -1287,7 +1287,7 @@ class HolAgent:
         approved = next((e.output for e in reversed(ledger.evidence) if (e.kind, e.status) == ("plan", "approved")), "")
         if not approved:  # plan.json may still say "approved" for a goal that ended before this workflow began
             return ""
-        try:
+        try:  # from here a plan.json that is missing refuses the Ship, as one that can't be read does (Aura's P7 review)
             record = json.loads((root / PLAN_FILE).read_text(encoding="utf-8"))
             binding = record.get("intent")
             if record["state"] != "approved" or (binding and binding["forwarded"]):
@@ -1298,8 +1298,6 @@ class HolAgent:
                     or plan_record_digest(record["plan"], root.name, binding) != record["digest"]):
                 raise ValueError()
             return command
-        except FileNotFoundError:
-            return ""
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             raise ShipRefused("Not shipped: the approved plan can't be read, so its whole-goal check can't run. Nothing "
                               "changed. Deny the files, or abandon the goal.", False) from error

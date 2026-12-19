@@ -1321,6 +1321,18 @@ def test_goal_check_of_a_goal_that_ended_before_this_workflow_holds_back_nothing
     agent.stop("terminal")
 
 
+def test_goal_check_is_never_skipped_because_the_approved_plans_record_is_gone(settings):
+    """Aura's review of P7: the workflow's record holds the approval, so a lost plan.json refuses the Ship."""
+    agent, developer, session, settings = every_ticket_passed(settings, [("passed", "")] * 3)
+    (session.root / PLAN_FILE).unlink()
+    with pytest.raises(ShipRefused, match="approved plan can't be read") as refused:
+        allow_all(agent, session, "ship it anyway")
+    assert not refused.value.takes_reason and not developer.commands
+    assert not (settings.vault_dir / "Aura" / "wc.py").exists()
+    agent.decide("terminal", [False] * len(session.pending))  # Deny still works
+    agent.stop("terminal")
+
+
 def test_goal_check_with_some_files_left_out_runs_on_what_would_ship(settings):
     agent, developer, session, settings = every_ticket_passed(settings, [("passed", "")] * 3)
     seen, run_check = [], developer.container.run_check
