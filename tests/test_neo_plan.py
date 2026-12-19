@@ -4,6 +4,8 @@ One plan-card approval replaces a Forward per ticket, so what the user approves 
 Neo later receives: the plan is parsed strictly, refused with a reason when malformed, and hashed
 whole with the session id."""
 
+import re
+
 import pytest
 
 from aura.neo_plan import (
@@ -243,3 +245,106 @@ def test_ticket_expected_failure_in_a_plan_is_bounded_and_part_of_the_digest():
     for bad in ("error", "x" * 301):  # too short matches any failure; too long is no agreed text
         with pytest.raises(PlanError, match="Ticket 1's expected failure"):
             parse(text(bad))
+
+
+# ── N1: the packages a plan needs (create-full-cycle-2026-12-09.md) ──────────────────────────────
+
+
+def _needing(line, where="No such file or directory\n"):
+    return plan_text().replace(where, f"{where}{line}\n", 1)
+
+
+@pytest.mark.parametrize("line, needs", [
+    ("Needs: openpyxl", ["openpyxl"]), ("Needs: openpyxl==3.1.5, Python_Dateutil", ["openpyxl==3.1.5", "python-dateutil"]),
+    ("**Needs:** `openpyxl == 3.1.5`, `attrs`", ["openpyxl==3.1.5", "attrs"]), ("- Needs: ruamel.yaml==0.18.6.post1", ["ruamel-yaml==0.18.6.post1"]),
+    ("Needs: none", []), ("Needs: " + ", ".join(f"p{n}" for n in range(12)), [f"p{n}" for n in range(12)])])
+def test_needs_are_read_in_order_with_one_spelling_for_each_name(line, needs):
+    plan = parse(_needing(line))
+    assert plan.needs == needs and plan.expected_failure == "No such file or directory" and len(plan.tickets) == 2
+
+
+@pytest.mark.parametrize("line, why", [
+    ("Needs:", "empty"), ("Needs: ,", "empty"), ("Needs: openpyxl,, attrs", "empty"), ("Needs: openpyxl\nNeeds: attrs", "Repeated"),
+    ("Needs: " + ", ".join(f"p{n}" for n in range(13)), "at most 12"), ("Needs: openpyxl, OpenPyXL==3.1.5", "twice"),
+    ("Needs: openpyxl>=3", "openpyxl>=3"), ("Needs: openpyxl==3.*", "one exact version"), ("Needs: openpyxl==3.1.5+local", "one exact version"),
+    ("Needs: attrs[tests]", "PyPI name"), ("Needs: pip install attrs", "PyPI name"), ("Needs: attrs; python_version > '3'", "PyPI name"),
+    ("Needs: git+https://example.com/x.git", "PyPI name"), ("Needs: x @ https://example.com/x.whl", "PyPI name"), ("Needs: ./local", "PyPI name"),
+    ("Needs: --index-url=x", "PyPI name"), ("Needs: \u0430ttrs", "PyPI name"), ("Needs: attrs==\u0663", "PyPI name"), ("Needs: " + "a" * 101, "PyPI name")])
+def test_needs_that_arent_names_with_one_exact_version_refuse_the_plan(line, why):
+    with pytest.raises(PlanError, match=re.escape(why)):
+        parse(_needing(line))
+
+
+@pytest.mark.parametrize("text", [
+    _needing("Needs: openpyxl", "<<END NEO HANDOFF>>\n\n"), plan_text().replace("\n<<END NEO PLAN>>", "\nNeeds: openpyxl\n<<END NEO PLAN>>")])
+def test_needs_written_after_the_first_ticket_are_refused_and_never_dropped(text):
+    with pytest.raises(PlanError, match="before the first ticket"):
+        parse(text)
+
+
+@pytest.mark.parametrize("line", ["Needs: openpyxl", "**Needs:** openpyxl", "- Needs: openpyxl", "NEEDS: openpyxl", "needs: openpyxl",
+                                  "1. Needs: openpyxl", "  Needs: openpyxl"])
+def test_needs_written_inside_a_ticket_are_refused_and_never_run_as_its_check(line):
+    with pytest.raises(PlanError, match="before the first ticket"):
+        parse(plan_text().replace("Check: test -f _scratch/wc/test_wc.py\n", f"Check: test -f _scratch/wc/test_wc.py\n{line}\n", 1))
+
+
+@pytest.mark.parametrize("more", ["- attrs", "attrs", "\n- attrs", "1. attrs", "* attrs==24.2.0\n* lxml"])
+def test_needs_that_run_on_to_another_line_are_refused_and_never_cut(more):
+    with pytest.raises(PlanError, match="on one line"):
+        parse(_needing(f"Needs: openpyxl\n{more}"))
+
+
+@pytest.mark.parametrize("more", ["### Ticket 0: the test", "\nTicket 0 writes the test.", "\n### Ticket 0\n- it writes the test"])
+def test_needs_are_not_confused_by_what_introduces_the_first_ticket(more):
+    assert parse(_needing(f"Needs: openpyxl\n{more}")).needs == ["openpyxl"]
+
+
+WORKFLOW = "cat > ci.yml <<'Y'\njobs:\n  b:\n    needs: build\nY\npytest -q w.py"
+
+
+@pytest.mark.parametrize("check", ["```pytest -q w.py```", "`pytest -q w.py`", "\n```bash\npytest -q w.py\n```", "```bash\npytest -q w.py\n```",
+                                   "pytest -q w.py"])
+@pytest.mark.parametrize("line", ["Needs: attrs", "needs: attrs", "NEEDS: attrs", "2) Needs: attrs"])
+def test_needs_after_a_command_are_read_however_the_command_is_written(check, line):
+    plan = parse(plan_text(goal_check=f"{check}\n{line}"))
+    assert (plan.goal_check, plan.needs, plan.expected_failure) == ("pytest -q w.py", ["attrs"], "No such file or directory")
+    with pytest.raises(PlanError, match="before the first ticket"):
+        parse(plan_text(tickets=[handoff("a", check=f"{check}\n{line}"), handoff("b")]))
+
+
+def test_needs_dont_mind_a_note_under_a_tickets_own_lines():
+    text = _needing("Needs: attrs").replace("Skills: acceptance_check\n", "Skills: acceptance_check\nThis is the acceptance test.\n- It comes first.\n", 1)
+    assert parse(text).needs == ["attrs"]
+
+
+def test_needs_inside_a_code_block_that_never_ends_refuse_the_plan():
+    with pytest.raises(PlanError, match="code block that never ends"):
+        parse(plan_text(goal_check="\n```bash\npytest -q w.py\nNeeds: attrs"))
+
+
+def test_a_commands_own_needs_line_stays_in_the_command():
+    for written in (f"\n```bash\n{WORKFLOW}\n```", WORKFLOW, "\n```\n" + WORKFLOW.replace("needs:", "Needs:") + "\n```"):
+        plan = parse(plan_text(goal_check=written))
+        assert plan.needs == [] and plan.goal_check.lower() == WORKFLOW.lower() and plan.expected_failure == "No such file or directory"
+    for written in (f"\n```bash\n{WORKFLOW}\n```", f"```bash\n{WORKFLOW}\n```", WORKFLOW):
+        assert parse(plan_text(tickets=[handoff("a", check=written), handoff("b")])).tickets[0].check == WORKFLOW
+
+
+def test_needs_end_the_goal_check_and_are_never_run():
+    plan = parse(plan_text(expected=None, goal_check="cd a &&\n  run\nNeeds: attrs\nExpected failure: No such file or directory"))
+    assert plan.goal_check == "cd a &&\n  run" and plan.needs == ["attrs"]
+
+
+def test_needs_are_part_of_the_digest_and_a_plan_without_them_keeps_its_own():
+    plain, needing = parse(plan_text()), parse(_needing("Needs: attrs==24.2.0"))
+    assert len({digest(p, "h-1") for p in (plain, needing, parse(_needing("Needs: attrs==24.3.0")), parse(_needing("Needs: attrs")))}) == 4
+    assert "needs" not in plain.to_dict() and digest(parse(_needing("Needs: none")), "h-1") == digest(plain, "h-1")
+
+
+def test_needs_survive_being_stored_and_are_read_back_strictly():
+    stored = parse(_needing("Needs: attrs==24.2.0")).to_dict()
+    assert Plan.from_dict(stored).needs == ["attrs==24.2.0"] and Plan.from_dict(parse(plan_text()).to_dict()).needs == []
+    for bad in ("attrs", [1], None, ["Attrs"], ["attrs", "attrs==1"], ["x @ https://example.com/x.whl"], [f"p{n}" for n in range(13)]):
+        with pytest.raises(PlanError):
+            Plan.from_dict({**stored, "needs": bad})

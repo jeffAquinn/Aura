@@ -626,6 +626,8 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
     public let goalCheck: String
     public let expectedFailure: String
     public let limits: Limits?
+    /// The packages the plan needs beyond what Create's container has (N2). Nil or empty: none.
+    public var needs: NeoPlanNeeds? = nil
     /// P8: the server would accept "Abandon goal" now. Nil or false: the button is off.
     public var canAbandon: Bool? = nil
 
@@ -638,15 +640,41 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
     /// The card offers Approve only for a readable plan that is still waiting.
     public var canDeny: Bool { state == "proposed" && !tickets.isEmpty && digest.count == 64 }
     public var canApprove: Bool {
+        if let needs, needs.state != nil, needs.state != "ready" { return false }  // the server refuses it too
         guard let intent, intent.enforced else { return canDeny }
         return canDeny && intent.status == "resolved" && intent.ack.count == 64
     }
     /// What the loop does by itself after one of the user's messages, in the server's own numbers.
     public var limitsLine: String? {
+        let lines = [needs?.line, loopLine].compactMap { $0 }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+    private var loopLine: String? {
         guard let limits else { return nil }
         return limits.turns == 0
             ? "Create runs one turn per message here; each next ticket starts when you send one."
             : "After your approval Create starts up to \(limits.turns) further turn\(limits.turns == 1 ? "" : "s") by itself, for at most \(limits.minutes) minutes, then waits for you."
+    }
+}
+
+/// What a plan's `Needs:` come to (N2). `state`: "checking" while the server resolves and audits the
+/// packages, "ready" when all of them may be used. A plan with one that may not is refused whole.
+public struct NeoPlanNeeds: Codable, Sendable, Equatable {
+    public struct Package: Codable, Sendable, Equatable {
+        public let name: String
+        public let version: String
+    }
+    public let state: String?
+    public let packages: [Package]?
+    public let present: [String]?
+
+    /// One line for the card. Nothing installs the packages yet (N4), so it says so.
+    var line: String? {
+        guard let state else { return nil }
+        guard state == "ready" else { return "Aura is checking the packages this plan needs. You can approve it when that's done." }
+        guard let packages, !packages.isEmpty else { return "The packages this plan needs are in Create's container already." }
+        return "This plan needs packages that Create's container doesn't have and can't install yet: "
+            + packages.map { "\($0.name) \($0.version)" }.joined(separator: ", ") + ". A check that uses them will fail."
     }
 }
 

@@ -81,6 +81,7 @@ from aura.developer.engines import (
 from aura.developer.microvm_call import JOURNAL as SANDBOX_JOURNAL
 from aura.developer.workflow import Developer
 from aura.display_names import names
+from aura.governor.needs import NeedsCheck, NeedsProblem
 from aura.integrity import ANCHOR, check
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.model_replies import text_of
@@ -354,6 +355,9 @@ class AgentSession:
     proposed_digest: str = ""
     deciding_plan: bool = False  # an approval is running its whole-goal check
     plan_problem: str = ""  # why her newest plan can't be offered, in the parser's words
+    # What the proposal's (then the approved plan's) `Needs:` come to: "state" is "checking" or "ready",
+    # with the packages NeedsCheck found. Empty for a plan without needs (N2).
+    needs: dict = field(default_factory=dict)
     consults: dict[str, int] = field(default_factory=dict)  # consults asked, by ticket
     consulting: bool = False  # one consult is waiting for its answer
     consult_lines: list[str] = field(default_factory=list)  # this turn's consults, for the terminal
@@ -376,6 +380,7 @@ class HolAgent:
     def __init__(self, developer: Developer, vault: Vault, audit: AuditLog, masker: Masker | None = None):
         self.developer, self.vault, self.audit = developer, vault, audit
         self.intent = NeoIntent(developer, audit)
+        self.needs = NeedsCheck()  # a plan's packages, before its card can be approved (N2)
         self.masker = masker or PATTERNS_ONLY
         # Aura_Vault/Neo_Logs: the session history, each file a hash chain whose heads stay in the
         # data folder, out of every agent's reach (Trust Ledger T4).
@@ -2180,8 +2185,55 @@ class HolAgent:
             session.plan_problem = str(error) if isinstance(error, IntentError) else "Could not verify this intent."
             return
         session.binding = binding
+        session.needs = {"state": "checking", "packages": [], "present": []} if plan.needs else {}
         session.proposed, session.proposed_digest = plan, plan_digest(plan, session.root.name, binding)
         session.plan_problem = ""
+        self.audit.record("hol_plan_proposed", terminal=session.terminal_id, session=session.root.name, valid=True,
+                          digest=session.proposed_digest, tickets=len(plan.tickets), needs=plan.needs)
+        if plan.needs:  # it can take minutes, and Trinity's turn ends meanwhile
+            session.transcript.append(("Aura", (
+                "Trinity proposed a plan, and Aura is checking the packages it needs before the user can approve it. "
+                "None of its tickets is open, so none of its work is yours to start.")))
+            threading.Thread(target=self._check_needs, args=(session, plan), daemon=True).start()
+        else:
+            self._plan_waits(session, plan)
+
+    def _check_needs(self, session: AgentSession, plan: Plan) -> None:
+        """Resolve and audit what the plan needs. A problem ends the proposal; only then can the card be
+        approved (decide_plan). Whatever happened to the proposal meanwhile wins over the answer."""
+        def wanted() -> bool:
+            return session.proposed is plan and not session.stop.is_set()
+
+        found, problem = None, ""
+        try:
+            found = self.needs.check(plan.needs, wanted)
+        except NeedsProblem as error:
+            problem = str(error)
+        except Exception:  # what can't be checked is refused, whatever the reason
+            log.exception("a plan's needs couldn't be checked")
+            problem = "They couldn't be checked. Ask Trinity for the plan again to repeat the check."
+        with self._lock:
+            if not wanted():
+                return
+            facts = {"terminal": session.terminal_id, "session": session.root.name, "digest": session.proposed_digest}
+            if found is None:
+                # It can hold a package's own words, and Trinity and Neo read it: one line, and short.
+                problem = " ".join("".join(c if c.isprintable() else " " for c in self.masker.mask(problem)).split())[:600]
+                session.proposed, session.proposed_digest, session.binding, session.needs = None, "", None, {}
+                session.plan_problem = f"The plan needs packages that Create can't have. {problem}"
+                session.transcript.append(("Aura", (
+                    f"Trinity's plan was refused, and none of its tickets is open: it needs packages "
+                    f"({', '.join(plan.needs)}) that Create can't have. {problem}")))
+                self.audit.record("hol_plan_needs_refused", **facts, needs=plan.needs, problem=problem[:300])
+                return
+            packages = found["packages"]
+            self.audit.record("hol_plan_needs_checked", **facts, present=found["present"],
+                              packages=[f"{p['name']}=={p['version']} sha256:{p['sha256']}" for p in packages],
+                              risk="yellow" if any(p["risk"] != "green" for p in packages) else "green")
+            session.needs = {"state": "ready", **found}
+            self._plan_waits(session, plan)
+
+    def _plan_waits(self, session: AgentSession, plan: Plan) -> None:
         # Said to Neo too (the user, 2026-12-09): a card that waits for the user must say so where the
         # one who acts next is reading. Without this line Neo's prompt gave no sign that a plan existed
         # and that none of its tickets was his to start.
@@ -2190,8 +2242,6 @@ class HolAgent:
             f"Trinity proposed a plan of {count} ticket{'s' if count != 1 else ''}. It waits for the user's Approve on "
             "the plan card in ChatView. None of its tickets is open, so none of its work is yours to start: if the "
             "user writes to you before he approves, say that the plan is waiting for him.")))
-        self.audit.record("hol_plan_proposed", terminal=session.terminal_id, session=session.root.name, valid=True,
-                          digest=session.proposed_digest, tickets=len(plan.tickets))
 
     def _spec_note(self, session: AgentSession) -> str:
         """The head ticket's handoff, in every turn of that ticket. A forwarded handoff reached Neo
@@ -2230,6 +2280,7 @@ class HolAgent:
                 "problem": session.plan_problem, "tickets": tickets,
                 "goal_check": plan.goal_check if plan is not None else "",
                 "expected_failure": plan.expected_failure if plan is not None else "",
+                "needs": session.needs if plan is not None else {},
                 # The loop's real limits today. The goal's own budget and the estimate are P7's.
                 "limits": session.plan_limits if approved else {"turns": turns, "minutes": int(seconds // 60)},
                 "estimate": None, **({"can_abandon": self._abandon_problem(session) is None} if approved else {})}
@@ -2293,6 +2344,8 @@ class HolAgent:
             return {"output": [line], "changes": [self._change(change, session) for change in session.pending]}
         if session.intent_mode == "enforce" and (not session.binding or intent_ack != self._intent_ack(session)):
             raise HolAgentError("Open the current intent card before approving this plan.")
+        if plan.needs and session.needs.get("state") != "ready":
+            raise HolAgentError("Aura is still checking the packages this plan needs. Approve it when the check is done.")
         with self._lock:  # one approval at a time: the check below can take minutes
             if session.working or session.deciding_plan:
                 raise HolAgentError("Create is busy. Approve the plan when it stops.")

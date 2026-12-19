@@ -316,6 +316,27 @@ struct HOLStoreTests {
         #expect(state.plan?.state == "refused" && state.plan?.canApprove == false)
     }
 
+    /// N2: what the plan needs is said on the card, and Approve waits for the server's check of it.
+    @Test func approveWaitsForTheCheckOfWhatThePlanNeeds() throws {
+        func plan(_ needs: String) throws -> NeoPlanState {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try #require(try decoder.decode(HOLPlanAnswer.self, from: Data("""
+            {"plan": {"state": "proposed", "digest": "\(String(repeating: "a", count: 64))", "problem": "",
+              "tickets": [{"number": 0, "title": "t", "scope": [], "check": "true", "size": "small", "stages": "", "skills": [],
+                           "handoff": "Goal: t"}],
+              "goal_check": "true", "expected_failure": "No such file", "needs": \(needs), "limits": {"turns": 0, "minutes": 0}}}
+            """.utf8)).plan)
+        }
+        let checking = try plan(#"{"state": "checking", "packages": [], "present": []}"#)
+        #expect(!checking.canApprove && checking.canDeny && checking.limitsLine?.contains("checking the packages") == true)
+        let ready = try plan(#"{"state": "ready", "packages": [{"name": "openpyxl", "version": "3.1.5", "direct": true, "file": "f", "sha256": "ab", "licence": "MIT", "risk": "green", "findings": []}], "present": []}"#)
+        #expect(ready.canApprove && ready.limitsLine?.contains("openpyxl 3.1.5") == true && ready.limitsLine?.contains("one turn per message") == true)
+        #expect(try plan(#"{"state": "ready", "packages": [], "present": ["numpy==2.4.6"]}"#).limitsLine?.contains("already") == true)
+        let none = try plan("{}")
+        #expect(none.canApprove && none.limitsLine?.contains("packages") == false)
+    }
+
     @Test func launchCardDisclosesWhatLeavesThisMac() {
         let text = NeoSessionLaunchPrompt.message(vault: HOLVaultSnapshot(files: 412, bytes: 20_971_520, withinLimits: true))
         #expect(text.contains("412 files"))

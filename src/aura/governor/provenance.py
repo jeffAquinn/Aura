@@ -10,6 +10,7 @@ import difflib
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -190,17 +191,22 @@ def check_package(name: str, version: str | None = None, client: httpx.Client | 
     return report
 
 
-def resolve(requirements: list[str], uv: str | None = None) -> list[tuple[str, str]]:
+def resolve(requirements: list[str], uv: str | None = None, python: str = "3.12",
+            constraints: list[str] | None = None) -> list[tuple[str, str]]:
     """Every package the requirements pull in (indirect ones too), for the sandbox's Linux image.
-    Uses ready-built package metadata only (--no-build), so no package code runs."""
+    Uses ready-built package metadata only (--no-build), so no package code runs. `constraints` aren't
+    asked for: they hold a package to one version where something else pulls it in."""
     if not requirements:
         return []
     uv = uv or shutil.which("uv") or str(Path("~/.local/bin/uv").expanduser())
-    out = subprocess.run(
-        [uv, "pip", "compile", "-", "--no-build", "--python-version", "3.12",
-         "--python-platform", "aarch64-manylinux_2_28", "--no-header", "--no-annotate", "-q"],
-        input="\n".join(requirements), capture_output=True, text=True, timeout=120,
-    )  # fmt: skip
+    command = [uv, "pip", "compile", "-", "--no-build", "--python-version", python,
+               "--python-platform", "aarch64-manylinux_2_28", "--no-header", "--no-annotate", "-q"]  # fmt: skip
+    with tempfile.NamedTemporaryFile("w", suffix=".txt") as held:
+        if constraints:
+            held.write("\n".join(constraints))
+            held.flush()
+            command += ["--constraint", held.name]
+        out = subprocess.run(command, input="\n".join(requirements), capture_output=True, text=True, timeout=120)
     if out.returncode != 0:
         raise ValueError(out.stderr.strip()[-400:] or "dependencies could not be resolved")
     pins = []

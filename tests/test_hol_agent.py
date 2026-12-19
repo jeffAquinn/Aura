@@ -7,14 +7,15 @@ import json
 import os
 import shutil
 import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from aura.audit import AuditLog
+from aura.developer import vault_tasks as vt
 from aura.developer.container import RunOutcome
 from aura.developer.engines import Engine
-from aura.developer import vault_tasks as vt
 from aura.hol_agent import HolAgent, HolAgentError, ShipRefused
 from aura.secrets import Secrets
 from aura.tools.vault import Vault
@@ -2501,3 +2502,123 @@ def test_a_delegation_records_the_skills_its_crew_member_preloads(settings, dele
     assert [(e["skill"], e["version"], e["digest"], e["actor"]) for e in preloaded] == [
         ("spec_review", "1.2.0", digest, "Agent Jones")]  # Jones' installed own skill; acceptance_check isn't installed
     assert not [e for e in events if e["event"] == "skill_used"]
+
+
+# ── N2: what a plan needs is checked before it can be approved (create-full-cycle-2026-12-09.md) ─────
+
+
+class Needs:
+    """Stands for governor.needs.NeedsCheck: answers when the test lets it."""
+
+    def __init__(self, answer=None):
+        self.answer, self.go, self.asked, self.wanted = answer or {"packages": [PACKAGE], "present": []}, threading.Event(), [], []
+
+    def check(self, needs, wanted=lambda: True):
+        self.asked.append(needs)
+        assert self.go.wait(5)
+        self.wanted.append(wanted())
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer if self.wanted[-1] else None
+
+
+PACKAGE = {"name": "openpyxl", "version": "3.1.5", "direct": True, "file": "openpyxl-3.1.5-py3-none-any.whl", "sha256": "ab" * 32,
+           "licence": "MIT", "risk": "yellow", "findings": [{"check": "modules", "severity": "yellow", "message": "reads files", "detail": ""}]}
+
+
+def needing(settings, answer=None, needs="openpyxl"):
+    from test_neo_plan import plan_text
+    from test_neo_plan_approval import GOAL_FAILS, planning
+
+    agent, _, session, settings = planning(settings, [GOAL_FAILS, ("failed", ""), ("passed", "")])
+    agent.needs = Needs(answer)
+    text = plan_text().replace("\nSize: small", f"\nNeeds: {needs}\nSize: small", 1)
+    agent.propose_plan(session, text)
+    return agent, session, settings, text
+
+
+def settled(agent, state):
+    deadline = time.monotonic() + 5
+    while agent.plan_view("terminal")["needs"].get("state") != state and time.monotonic() < deadline:
+        time.sleep(0.01)
+    view = agent.plan_view("terminal")
+    assert view["needs"].get("state") == state, view
+    return view
+
+
+def test_needs_are_checked_away_from_trinitys_turn_and_approve_waits_for_them(settings):
+    from test_create_loop import entries
+
+    agent, session, settings, _ = needing(settings)
+    view = agent.plan_view("terminal")
+    assert view["state"] == "proposed" and view["needs"] == {"state": "checking", "packages": [], "present": []} and view["tickets"]
+    with pytest.raises(HolAgentError, match="still checking the packages"):
+        agent.decide_plan("terminal", view["digest"], True)
+    assert session.plan_state == "" and not any("waits for the user's Approve" in said for _, said in session.transcript)
+    assert "packages" in session.transcript[-1][1] and "none of its work is yours to start" in session.transcript[-1][1]
+    agent.needs.go.set()
+    view = settled(agent, "ready")
+    assert view["needs"]["packages"] == [PACKAGE] and view["problem"] == "" and agent.needs.asked == [["openpyxl"]]
+    assert sum("waits for the user's Approve" in said for _, said in session.transcript) == 1
+    checked = entries(settings, "hol_plan_needs_checked")[-1]
+    assert checked["packages"] == [f"openpyxl==3.1.5 sha256:{'ab' * 32}"] and checked["digest"] == view["digest"] and checked["risk"] == "yellow"
+    agent.decide_plan("terminal", view["digest"], True)
+    assert session.plan_state == "approved" and agent.stored_plan(session).needs == ["openpyxl"]
+    assert agent.plan_view("terminal")["needs"]["packages"] == [PACKAGE]
+    agent.stop("terminal")
+
+
+def test_needs_that_are_refused_end_the_proposal_with_the_reason(settings):
+    from test_create_loop import entries
+
+    from aura.governor.needs import NeedsProblem
+
+    agent, session, settings, _ = needing(settings, NeedsProblem("helper 1.0, which openpyxl pulls in, has a start-up hook"))
+    digest = agent.plan_view("terminal")["digest"]
+    agent.needs.go.set()
+    view = settled(agent, None)
+    assert view["state"] == "refused" and "helper 1.0" in view["problem"] and not view["tickets"] and session.binding is None
+    assert "helper 1.0" in entries(settings, "hol_plan_needs_refused")[-1]["problem"]
+    assert "helper 1.0" in session.transcript[-1][1] and "was refused" in session.transcript[-1][1]  # Trinity reads it next turn
+    with pytest.raises(HolAgentError, match="no plan to approve"):
+        agent.decide_plan("terminal", digest, True)
+    agent.stop("terminal")
+
+
+def test_needs_whose_check_breaks_refuse_the_plan(settings):
+    agent, _, _, _ = needing(settings, RuntimeError("unforeseen"))
+    agent.needs.go.set()
+    assert "couldn't be checked" in settled(agent, None)["problem"]
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("end", ["a new plan", "deny", "stop"])
+def test_needs_answered_after_the_plan_is_gone_change_nothing(settings, end):
+    from test_neo_plan import plan_text
+
+    agent, session, settings, _ = needing(settings)
+    view = agent.plan_view("terminal")
+    if end == "a new plan":
+        agent.propose_plan(session, plan_text())
+    elif end == "deny":
+        agent.decide_plan("terminal", view["digest"], False)  # it doesn't wait for the check
+    else:
+        agent.stop("terminal")
+    proposed, digest, said = session.proposed, session.proposed_digest, list(session.transcript)
+    agent.needs.go.set()
+    deadline = time.monotonic() + 5
+    while not agent.needs.wanted and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+    assert agent.needs.wanted == [False] and session.transcript == said
+    assert (session.proposed, session.proposed_digest, session.plan_problem) == (proposed, digest, "")
+    if end != "stop":
+        agent.stop("terminal")
+
+
+def test_needs_are_absent_from_a_plan_that_has_none(settings):
+    from test_neo_plan_approval import proposed
+
+    agent, _, _, _ = proposed(settings)
+    assert agent.plan_view("terminal")["needs"] == {}
+    agent.stop("terminal")

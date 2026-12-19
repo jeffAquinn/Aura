@@ -56,6 +56,19 @@ PYTHON_PACKAGES = (
     ("numpy", "2.4.6"),
     ("pandas", "3.1.2"), ("python-dateutil", "4.0.0"), ("tzdata", "2026.6"),
 )
+# The image's Python, and what Debian's python3-pip brings with it: a plan's needs (governor/needs.py)
+# are resolved for this Python and never replace one of these.
+PYTHON_VERSION = (3, 11)
+SYSTEM_PACKAGES = (("pip", "23.0.1"), ("setuptools", "66.1.1"), ("wheel", "0.38.4"))
+# What those packages put in the packages folders, and every command on the image's PATH (both listed from
+# the image, 2026-12-18): no need may place a file in the first or add one of the second.
+INSTALLED_NAMES = frozenset({
+    "_pytest", "_yaml", "certifi", "charset_normalizer", "dateutil", "idna", "iniconfig", "numpy", "numpy.libs",
+    "packaging", "pandas", "pluggy", "py", "pygments", "pytest", "requests", "ruff", "tzdata", "urllib3",
+    "yaml", "_distutils_hack", "pip", "pkg_resources", "setuptools", "wheel",
+})
+IMAGE_COMMANDS = Path(__file__).with_name("image_commands.txt")
+COMMANDS = frozenset(line.lower() for line in IMAGE_COMMANDS.read_text(encoding="utf-8").splitlines() if not line.startswith("#"))
 DOCKERFILE = f"""\
 FROM node:22-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 python-is-python3 \\

@@ -15,7 +15,8 @@ import sys
 import sysconfig
 import zipfile
 import zlib
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
@@ -50,6 +51,10 @@ class Result:
     imports: list[str] = field(default_factory=list)  # the names a skill imports it by
     licence: str = ""
     sha256: str = ""
+    file: str = ""  # the ready-built file that was read
+    metadata: str = ""  # what that file says about itself, when it says it once
+    places: list[str] = field(default_factory=list)  # where its files land in the packages folder
+    commands: list[str] = field(default_factory=list)  # the commands it adds
 
 
 def audit_standard(name: str) -> Result:
@@ -74,8 +79,12 @@ def audit_standard(name: str) -> Result:
     return result
 
 
-def audit_package(name: str, version: str, client: httpx.Client | None = None) -> Result:
-    """Where a package comes from, its licence, and what its ready-built file holds."""
+def audit_package(name: str, version: str, client: httpx.Client | None = None,
+                  choose: Callable[[list[dict[str, Any]]], dict[str, Any] | None] | None = None,
+                  known: dict[str, Result] | None = None) -> Result:
+    """Where a package comes from, its licence, and what its ready-built file holds. `choose` picks the
+    file (`for_sandbox` unless told otherwise). `known` keeps what a file held, by its hash, so an
+    unchanged file isn't read twice; what the index says about the package is asked every time."""
     http = client or httpx.Client(timeout=60)
     report = check_package(name, version, client=http)
     result = Result(normalize(name), version, list(report.findings), licence=report.licence)
@@ -88,13 +97,15 @@ def audit_package(name: str, version: str, client: httpx.Client | None = None) -
         return result  # nothing of it is fetched
     listed = http.get(f"https://pypi.org/pypi/{normalize(name)}/json")
     listed.raise_for_status()
-    chosen = for_sandbox((listed.json().get("releases") or {}).get(version) or [])
+    chosen = (choose or for_sandbox)((listed.json().get("releases") or {}).get(version) or [])
     if chosen is None:
         return red("has no ready-built file that the sandbox can install")
     address, sha256 = str(chosen.get("url") or ""), str((chosen.get("digests") or {}).get("sha256") or "")
     parts = urlsplit(address)
     if (parts.scheme, parts.netloc) != ("https", FILES_HOST) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
         return red("its file isn't served by the package index itself", address[:200])
+    if known is not None and (seen := known.get(sha256)) is not None and (seen.name, seen.version) == (result.name, version):
+        return replace(seen, findings=result.findings + seen.findings, licence=result.licence)
     data = _fetch(http, address)
     if data is None:
         return red("its file is too large to be read", str(chosen["filename"]))
@@ -119,10 +130,28 @@ def audit_package(name: str, version: str, client: httpx.Client | None = None) -
     result.imports = _import_names(files)
     if not result.imports:
         return red("holds nothing that can be imported")
-    result.sha256 = sha256
+    about = [n for n in files if re.fullmatch(r"[^/]+\.dist-info/METADATA", n)]
+    result.metadata = files[about[0]].decode("utf-8", errors="replace") if len(about) == 1 else ""
+    result.sha256, result.file = sha256, str(chosen["filename"])
+    result.places, result.commands = ["/".join(_installed(n)) for n in files], _scripts(files)
     result.findings.append(Finding("modules", "info", f"a skill imports it as {', '.join(result.imports)}", str(chosen["filename"])))
     result.findings += _read_files(files)
+    if known is not None:
+        known[sha256] = replace(result, findings=result.findings[len(report.findings):])
     return result
+
+
+def _scripts(files: dict[str, bytes]) -> list[str]:
+    """The commands an installer would add: the entries of two sections only, not a plugin's."""
+    found, section = [], ""
+    for name, data in files.items():
+        for line in data.decode("utf-8", errors="replace").splitlines() if name.endswith(".dist-info/entry_points.txt") else ():
+            line = line.strip()
+            if line.startswith("["):
+                section = line.strip("[] \t")
+            elif section in ("console_scripts", "gui_scripts") and "=" in line and line[0] not in "#;":
+                found.append(line.split("=")[0].strip())
+    return found
 
 
 def for_sandbox(files: list[dict[str, Any]]) -> dict[str, Any] | None:

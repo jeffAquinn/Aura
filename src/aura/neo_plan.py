@@ -11,6 +11,7 @@ A plan in Trinity's reply:
     <<NEO PLAN>>
     Goal check: one command that fails now and passes when the whole goal is done
     Expected failure: text the failing output must contain before the first ticket
+    Needs: openpyxl, attrs==24.2.0      (optional: PyPI packages the sandbox must have)
     Size: small | medium | large        (these three lines describe the handoff that follows)
     Stages: the loop stages the ticket goes through
     Skills: the skills it needs
@@ -41,6 +42,7 @@ MAX_HANDOFF = 4_000  # NeoHandoff.maximum in the app: a handoff is never cut, wh
 MAX_CHECK = 4_000
 MAX_EXPECTED = 300
 MIN_EXPECTED = 12
+MAX_NEEDS = 12
 SIZES = ("small", "medium", "large")
 # Trinity's handoff lines. `Expected failure` is optional (N11): the text the ticket's check must
 # print while the ticket isn't built. Being a field, it also ends the check, so it is never run.
@@ -48,6 +50,12 @@ HANDOFF_FIELDS = frozenset({"goal", "scope", "non-goals", "acceptance", "check",
 PLAN_FIELDS = frozenset({"goal check", "expected failure"})
 TICKET_FIELDS = frozenset({"size", "stages", "skills"})
 _BLOCK = re.compile(re.escape(NEO_HANDOFF_START) + r"(.*?)" + re.escape(NEO_HANDOFF_END), re.DOTALL)
+
+# A need is a PyPI name, or a name and one exact version: never a range, an extra, a link or an option.
+_NEED = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?)(?:\s*==\s*(\S+))?")
+_VERSION = re.compile(r"(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?(?:\.dev[0-9]+)?")
+_NEEDS_LINE = re.compile(r"(?:[-*•+#>`\s]|[0-9]+[.)]\s)*(needs)[*`\s]*:[*\s]*(.*)", re.IGNORECASE)
+_LISTED = re.compile(r"[-*•+]\s|[0-9]+[.)]\s")
 
 
 class PlanError(ValueError):
@@ -149,9 +157,13 @@ class Plan:
     tickets: list[PlanTicket]
     goal_check: str
     expected_failure: str
+    needs: list[str] = field(default_factory=list)  # "name" or "name==version", in PyPI's own spelling
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        record = asdict(self)
+        if not self.needs:
+            del record["needs"]  # a plan without needs keeps the digest it had before N1
+        return record
 
     @classmethod
     def from_dict(cls, raw: Any, *, forwarded: bool = False) -> Plan:
@@ -171,7 +183,10 @@ class Plan:
             # The title, check and scope are read from the handoff again, never taken from the file:
             # the check the server runs is always the one in the text Neo receives.
             tickets.append(_ticket(item["handoff"], item["size"], item["stages"], skills))
-        plan = cls(tickets, raw["goal_check"], raw["expected_failure"])
+        needs = raw.get("needs", [])
+        if not isinstance(needs, list) or not all(isinstance(need, str) for need in needs) or needs != _needs(needs):
+            raise unreadable
+        plan = cls(tickets, raw["goal_check"], raw["expected_failure"], needs)
         _validate(plan, forwarded=forwarded)
         return plan
 
@@ -181,6 +196,76 @@ def _ticket(handoff: str, size: str, stages: str, skills: list[str]) -> PlanTick
     return PlanTicket(handoff=handoff, title=fields.get("goal", ""), check=fields.get("check", ""),
                       scope=[part.strip() for part in fields.get("scope", "").split(",") if part.strip()],
                       size=size, stages=stages, skills=skills)
+
+
+def _needs(entries: list[str]) -> list[str]:
+    """The plan's needs, each name in PyPI's own spelling. Anything else refuses the plan."""
+    if len(entries) > MAX_NEEDS:
+        raise PlanError(f"A plan needs at most {MAX_NEEDS} packages.")
+    needs: dict[str, str] = {}
+    for entry in entries:
+        entry = entry.strip().strip("`").strip()
+        if not entry:
+            raise PlanError("The plan's `Needs:` line has an empty place. Name the packages, or leave the line out.")
+        found = _NEED.fullmatch(entry)
+        if found is None or not entry.isascii():
+            raise PlanError(f"The plan's `Needs:` line holds {entry[:60]!r}, which isn't a PyPI name, or a name and "
+                            "`==version`.")
+        name, version = re.sub(r"[-_.]+", "-", found[1]).lower(), found[2]
+        if version is not None and not _VERSION.fullmatch(version):
+            raise PlanError(f"The plan needs {name} at {version[:40]!r}, which isn't one exact version.")
+        if name in needs:
+            raise PlanError(f"The plan names {name} twice in `Needs:`.")
+        needs[name] = f"{name}=={version}" if version else name
+    return list(needs.values())
+
+
+def _field_name(raw: str) -> str:
+    """The name before the colon, whatever Markdown is around it ("**Size:** large", "- Size: large")."""
+    key, sep, _ = raw.strip().lstrip("-*#> \t").partition(":")
+    return " ".join(key.replace("*", "").replace("_", " ").lower().split()) if sep else ""
+
+
+def _needs_lines(text: str, fields: frozenset[str] = frozenset(), command: str = "") -> list[int]:
+    """Which lines of `text` are a `Needs:` line. One inside the field `command` is the command's own when
+    it stands in its code block, or is indented and lower-case, as in a workflow file (`needs: build`)."""
+    found, held, current, fenced, closed = [], False, "", False, False
+    for number, raw in enumerate(text.splitlines()):
+        name = _field_name(raw)
+        if name in fields and not fenced:
+            current, closed = name, False
+        if line := _NEEDS_LINE.fullmatch(raw):
+            if current == command and fenced:
+                held = True
+            elif current != command or closed or not (raw[:1].isspace() and line[1] == "needs"):
+                found.append(number)
+        if raw.count("```") % 2:
+            fenced, closed = not fenced, fenced
+    if held and fenced:
+        raise PlanError("The plan has a `Needs:` line inside a code block that never ends.")
+    return found
+
+
+def _take_needs(head: str) -> tuple[list[str], str]:
+    """The plan's needs, and the lines before the first ticket without them."""
+    lines, found = head.splitlines(), _needs_lines(head, PLAN_FIELDS | TICKET_FIELDS, "goal check")
+    if not found:
+        return [], head
+    if len(found) > 1:
+        raise PlanError("Repeated plan field 'needs'. Give one unambiguous value.")
+    at, gap = found[0], False
+    for raw in lines[at + 1:]:  # a list that runs on is refused, never cut
+        line = raw.strip()
+        if _field_name(raw) in PLAN_FIELDS | TICKET_FIELDS or line.startswith("#"):
+            break
+        if _LISTED.match(line) or (line and not gap):
+            raise PlanError("The plan's `Needs:` go on one line, with commas between them.")
+        if line:
+            break
+        gap = True
+    listed = _NEEDS_LINE.fullmatch(lines[at])[2]
+    lines[at] = ""  # it ends a command above it, as any field does
+    return [] if listed.strip("`. ").lower() == "none" else _needs(listed.split(",")), "\n".join(lines)
 
 
 def _fields(text: str, names: frozenset[str], multiline: str = "") -> dict[str, str]:
@@ -226,7 +311,11 @@ def parse(reply: str) -> Plan | None:
     if NEO_HANDOFF_START in rest or NEO_HANDOFF_END in rest or any(NEO_HANDOFF_START in b.group(1) for b in blocks):
         # a ticket with one marker missing would be dropped, or merged into its neighbour, unseen
         raise PlanError("The plan holds an unfinished handoff: every ticket needs its start and end markers.")
-    head = _fields(body[:blocks[0].start()] if blocks else body, PLAN_FIELDS, multiline="goal check")
+    needs, lead = _take_needs(body[:blocks[0].start()] if blocks else body)
+    if blocks and (_needs_lines(_BLOCK.sub("\n", body[blocks[0].start():]))
+                   or any(_needs_lines(block.group(1), HANDOFF_FIELDS, "check") for block in blocks)):
+        raise PlanError("The plan's `Needs:` line goes before the first ticket, under `Expected failure:`.")
+    head = _fields(lead, PLAN_FIELDS, multiline="goal check")
     tickets, before = [], blocks[0].start() if blocks else 0
     for number, block in enumerate(blocks):
         lead = body[before:block.start()] if number else body[:block.start()]
@@ -235,7 +324,8 @@ def parse(reply: str) -> Plan | None:
         tickets.append(_ticket(block.group(1).strip(), size, " ".join(meta.get("stages", "").split())[:300],
                                [s.strip() for s in meta.get("skills", "").split(",") if s.strip()][:12]))
         before = block.end()
-    plan = Plan(tickets, _goal_command(head.get("goal check", "")), " ".join(head.get("expected failure", "").split()))
+    plan = Plan(tickets, _goal_command(head.get("goal check", "")), " ".join(head.get("expected failure", "").split()),
+                needs)
     _validate(plan)
     return plan
 
@@ -282,7 +372,7 @@ def _validate(plan: Plan, *, forwarded: bool = False) -> None:
 
 def digest(plan: Plan, session_id: str, intent: dict | None = None) -> str:
     """What one approval covers: every handoff's whole text, the order, each ticket's size, stages
-    and skills, the whole-goal check, its expected failure, and the session. One changed character
+    and skills, the whole-goal check, its expected failure, the needs, and the session. One changed character
     is another plan."""
     return plan_record_digest(plan.to_dict(), session_id, intent)
 
