@@ -1522,21 +1522,22 @@ def test_hold_is_not_offered_in_check_first(settings):
     agent.stop("terminal")
 
 
-def test_a_failed_recheck_at_ship_reopens_the_ticket(settings):
+@pytest.mark.parametrize("status", ["failed", "unrunnable"])
+def test_a_failed_recheck_at_ship_reopens_the_ticket(settings, status):
     """H5: Allow re-runs every passed ticket's check first. A failure refuses the Ship, writes
     nothing, and reopens the ticket as a Final Integrity Check failure (Aura's ruling, Q2)."""
-    agent, developer = _reviewing(settings, ["failed", "passed", "failed"], [PASS, PASS, PASS])
+    agent, developer = _reviewing(settings, ["failed", "passed", status], [PASS, PASS, PASS])
     session = agent.sessions["terminal"]
     agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
     (ticket,) = session.ledger.tickets.values()
     assert ticket.stage == "passed"
 
-    with pytest.raises(ShipRefused, match="Final Integrity Check"):
+    with pytest.raises(ShipRefused, match="Final Integrity Check.*give a reason") as refused:
         agent.decide("terminal", [True])
 
-    assert ticket.stage == "implement"
+    assert ticket.stage == "implement" and refused.value.takes_reason
     recheck = next(e for e in session.ledger.evidence if e.stage == "ship" and e.kind == "check")
-    assert recheck.status == "failed" and recheck.ticket == ticket.id
+    assert recheck.status == status and recheck.ticket == ticket.id
     back = session.ledger.moves[-1]
     assert (back.from_stage, back.to_stage, back.actor) == ("passed", "implement", "Aura")
     assert back.reason == "Final Integrity Check failed at Ship" and back.evidence == [recheck.id]
@@ -1548,15 +1549,48 @@ def test_a_failed_recheck_at_ship_reopens_the_ticket(settings):
 @pytest.mark.parametrize("status", ["interrupted", "timed_out"])
 def test_a_recheck_that_could_not_run_keeps_the_ticket_passed(settings, status):
     """H5 review: only a check that ran and failed reopens a ticket; Docker restarting doesn't."""
-    agent, _developer = _reviewing(settings, ["failed", "passed", status], [PASS, PASS, PASS])
+    agent, _developer = _reviewing(settings, ["failed", "passed", status, status], [PASS, PASS, PASS])
     session = agent.sessions["terminal"]
     agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
     (ticket,) = session.ledger.tickets.values()
 
-    with pytest.raises(ShipRefused, match="try again"):
-        agent.decide("terminal", [True])
+    for reason in ("", "ship it anyway"):  # Aura's ruling on N4: a reason never stands in for this check
+        with pytest.raises(ShipRefused, match="try again") as refused:
+            agent.decide("terminal", [True], reason)
+        assert not refused.value.takes_reason  # so the app asks for none
 
-    assert ticket.stage == "passed"
+    assert ticket.stage == "passed" and (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    agent.stop("terminal")
+
+
+def test_a_recheck_that_couldnt_copy_the_files_is_not_a_failed_check(settings):
+    """Docker short of memory: nothing ran, so the ticket stays passed and no reason stands in for the check."""
+    from aura.developer.container import COPY_PROBLEM, CheckOutcome
+
+    agent, developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = session.ledger.tickets.values()
+    developer.container.run_check = lambda *_a, **_k: CheckOutcome("unrunnable", 125, "No space left", problem=COPY_PROBLEM)
+    with pytest.raises(ShipRefused, match="couldn't run.*couldn't copy the workspace") as refused:
+        agent.decide("terminal", [True], "ship it anyway")
+    assert not refused.value.takes_reason and ticket.stage == "passed"
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    agent.stop("terminal")
+
+
+def test_a_whole_goal_check_that_fails_at_ship_takes_no_reason(settings, monkeypatch):
+    agent, _developer = _reviewing(settings, ["failed", "passed", "passed", "failed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    monkeypatch.setattr(agent, "_ship_intent", lambda *_args: "bound")
+    monkeypatch.setattr(type(session.ledger), "event_link", lambda *_args: {})
+    session.ledger.intent = {"forwarded": False, "goal_check": "python3 whole_goal.py"}
+    with pytest.raises(ShipRefused, match="whole-goal check did not pass") as refused:
+        agent.decide("terminal", [True], "ship it anyway")
+    assert not refused.value.takes_reason
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    session.ledger.intent = {}
     agent.stop("terminal")
 
 
@@ -1602,12 +1636,19 @@ def test_a_reopen_that_cannot_be_saved_still_refuses_the_ship(settings, monkeypa
     session = agent.sessions["terminal"]
     agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
 
-    def broken(*_args, **_kwargs):
-        raise OSError("disk full")
+    (ticket,) = session.ledger.tickets.values()
+    save = session.ledger._save
 
-    monkeypatch.setattr(session.ledger, "move", broken)
-    with pytest.raises(ShipRefused):
+    def full():  # the recheck is saved; the reopen isn't
+        if ticket.stage == "implement":
+            raise OSError("disk full")
+        save()
+
+    monkeypatch.setattr(session.ledger, "_save", full)
+    with pytest.raises(ShipRefused) as refused:
         agent.decide("terminal", [True])
+    assert ticket.stage == "passed" and session.ledger.moves[-1].to_stage == "passed"  # memory says what the file says
+    assert not refused.value.takes_reason and "goes back to Implement" not in str(refused.value)  # it is still passed
     assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
     monkeypatch.undo()
     agent.stop("terminal")
@@ -2785,13 +2826,11 @@ def test_a_recheck_that_couldnt_run_says_why(settings):
     from types import SimpleNamespace
 
     from aura.developer.container import CheckOutcome
-    from aura.hol_agent import ShipRefused
-
     agent, _, _ = _ticketed(settings, [])
     ledger = SimpleNamespace(id="w", recheck=lambda *a, **k: None)
     gate = SimpleNamespace(revision=SimpleNamespace(passed=[SimpleNamespace(id="T-1", check="true")]))
     agent.developer.container.run_check = lambda *a, **k: CheckOutcome("interrupted", None, "Create's own image can't be read")
-    with pytest.raises(ShipRefused, match="Create's own image can't be read"):
+    with pytest.raises(HolAgentError, match="Create's own image can't be read"):
         agent._final_integrity_check(ledger, gate, agent.sessions["terminal"].work, threading.Event(), live=True)
     agent.stop("terminal")
 
@@ -2809,3 +2848,176 @@ def test_create_doesnt_start_when_the_goals_packages_cant_be_made_ready(settings
     agent.send("terminal", "Make it pass.")
     assert box.calls == 1 and ticket.stage != "blocked"
     agent.stop("terminal")
+
+
+# ── N9: one whole goal with a package, from the plan's card to the Vault ─────
+
+SHEET_TEST = """\
+import openpyxl
+import make_sheet
+
+make_sheet.make("/tmp/colors.xlsx")
+rows = [row[0].value for row in openpyxl.load_workbook("/tmp/colors.xlsx").active]
+assert rows == ["red", "green", "blue"], rows
+print("sheet ok")
+"""
+SHEET = """\
+import openpyxl
+
+
+def make(path):
+    book = openpyxl.Workbook()
+    for color in ("red", "green", "blue"):
+        book.active.append([color])
+    book.save(path)
+"""
+
+
+def _sheet_turn(workspace, calls):
+    """What Create writes in its turns: the test first, then the code."""
+    folder = workspace / "_scratch" / "n9"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / ("test_sheet.py" if calls == 1 else "make_sheet.py")).write_text(SHEET_TEST if calls == 1 else SHEET)
+
+
+class _SheetStub(CheckingContainer):
+    """Answers each check as the real container does for this goal: from the files, and from the packages it got."""
+
+    def __init__(self):
+        super().__init__([])
+
+    def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+        self.calls += 1
+        self.prompts.append(prompt)
+        _sheet_turn(workspace, self.calls)
+        return RunOutcome(exit_code=0, ok=True, result="Done.")
+
+    def run_check(self, workspace, command, timeout, stop, needs=None):
+        from aura.developer.container import CheckOutcome
+
+        self.checked_with.append(needs)
+        folder = workspace / "_scratch" / "n9"
+        said = ("" if (folder / "test_sheet.py").exists() else "[Errno 2] No such file or directory")
+        if not said and command.startswith("python3"):
+            said = ("ModuleNotFoundError: No module named 'openpyxl'" if not needs else
+                    "" if (folder / "make_sheet.py").exists() else "ModuleNotFoundError: No module named 'make_sheet'")
+        return CheckOutcome("failed" if said else "passed", 1 if said else 0, said or "sheet ok")
+
+
+def _sheet_box(settings, audit):
+    """The real check container and the real install. Only the engine is played: its turns cost money."""
+    from aura.developer.container import DevContainer
+    from aura.secrets import Secrets
+    from aura.tools.sandbox import Sandbox
+
+    class Box(DevContainer):
+        def __init__(self):
+            super().__init__(Sandbox("aura-sandbox:1", settings.vault_dir, 30, audit), Secrets(), audit)
+            self.calls, self.prompts, self.checked_with, self.outcomes = 0, [], [], []
+
+        def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+            return _SheetStub.run(self, engine, workspace, run_dir, prompt)
+
+        def run_check(self, workspace, command, timeout, stop, needs=None):
+            self.checked_with.append(needs)
+            self.outcomes.append((command, super().run_check(workspace, command, timeout, stop, needs=needs)))
+            return self.outcomes[-1][1]
+
+    return Box()
+
+
+@pytest.mark.parametrize("real", [False, pytest.param(True, marks=pytest.mark.live)], ids=["played", "real"])
+def test_needs_acceptance(settings, real, monkeypatch):
+    """A plan that needs openpyxl: a stale approval and a failed build open nothing; then one image gives a real
+    failure before the change and a pass after it, at every gate up to the Ship. `-m live` runs it on PyPI and Docker."""
+    from test_create_loop import entries, looping, passing_review
+    from test_neo_plan import handoff, plan_text
+
+    from aura.developer import needs_image
+
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True)
+    settings = looping(settings, turns=3)
+    audit = AuditLog(settings.audit_log)
+    developer = DeveloperStub(settings)
+    box = developer.container = _sheet_box(settings, audit) if real else _SheetStub()
+    agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
+    agent.start("terminal", "neo_session_protocol", "Work.", "codex", project)
+    session = agent.sessions["terminal"]
+    agent._review_ticket = passing_review(agent)
+    if not real:
+        agent.needs = Needs(None)
+        agent.needs.go.set()
+    run = "python3 _scratch/n9/test_sheet.py"
+    head = "Size: small\nStages: Check first, Implement, Verify, Review\nSkills: implement_spec\n"
+    plan = plan_text([head + handoff("Write the test of the sheet", "test -f _scratch/n9/test_sheet.py").replace("_scratch/wc/", "_scratch/n9/"),
+                      head + handoff("Make the sheet", run).replace("_scratch/wc/", "_scratch/n9/")], goal_check=run)
+    agent.propose_plan(session, plan.replace("\nSize: small", "\nNeeds: openpyxl\nSize: small", 1))
+    deadline = time.monotonic() + 180
+    while agent.plan_view("terminal")["needs"].get("state") == "checking" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    view = agent.plan_view("terminal")
+    assert view["state"] == "proposed" and view["needs"]["state"] == "ready", view
+    names = [p["name"] for p in view["needs"]["packages"]]
+    assert names == (["openpyxl", "et-xmlfile"] if real else ["openpyxl"])
+    ack = view["needs"]["ack"]
+
+    with pytest.raises(HolAgentError, match="Read the packages on the plan card"):  # a card that showed something else
+        agent.decide_plan("terminal", view["digest"], True, needs_ack="0" * 64)
+    with pytest.raises(HolAgentError):  # an older plan's card
+        agent.decide_plan("terminal", "0" * 64, True, needs_ack=ack)
+    if real:
+        monkeypatch.setattr(needs_image, "retire", lambda *_args: None)  # it would see none of the user's own goals
+        fetch = needs_image.fetch
+        monkeypatch.setattr(needs_image, "fetch", lambda package: fetch(package) + b"x")
+        wanted = agent._recipe(session.needs)["needs"]
+        docker = needs_image.run_docker(box.ensure_image(lambda _status: None))
+        mine = docker("image", "inspect", needs_image.tag(wanted)).returncode != 0  # a goal of the user's may have it
+        refusal = "isn't the one you approved" if mine else None
+    else:
+        box.build_problem, refusal = "The file of openpyxl couldn't be fetched", "couldn't be fetched"
+    if refusal:
+        with pytest.raises(HolAgentError, match=refusal):
+            agent.decide_plan("terminal", view["digest"], True, needs_ack=ack)
+    assert session.plan_state == "" and not session.ledger.tickets and not box.calls and not box.checked_with
+    box.build_problem = ""
+    if real:
+        monkeypatch.setattr(needs_image, "fetch", fetch)
+
+    try:
+        agent.decide_plan("terminal", view["digest"], True, needs_ack=ack)
+        first, second = session.ledger.tickets.values()
+        for _ in range(4):
+            if second.stage == "passed" or box.calls >= 4:
+                break
+            agent.hold_and_continue("terminal")  # the user's "Hold for Create's next turn"
+        assert (first.stage, second.stage) == ("passed", "passed"), [e.output for e in session.ledger.evidence]
+        assert box.calls == 2 and all("aren't in this container" in prompt for prompt in box.prompts)
+        assert sorted(change.path for change in session.pending) == ["_scratch/n9/make_sheet.py", "_scratch/n9/test_sheet.py"]
+        assert not (settings.vault_dir / "_scratch" / "n9").exists()
+        before_ship = len(box.checked_with)
+        agent.decide("terminal", [True, True])
+        assert (settings.vault_dir / "_scratch" / "n9" / "make_sheet.py").read_text() == SHEET
+        assert len(box.checked_with) >= before_ship + 2  # both tickets' checks ran again, on what was about to ship
+        recipe = box.checked_with[0]
+        assert recipe and all(needs == recipe for needs in box.checked_with)
+        assert entries(settings, "hol_ship")[-1]["reviewed"] is True
+        if real:
+            started = [e for e in entries(settings, "container_started") if e["kind"] == "check"]
+            assert len({e["needs_image"] for e in started}) == 1 and all(e["network"] == "none" for e in started)
+            ran = [(outcome.status, outcome.output) for command, outcome in box.outcomes if command == run]
+            assert ran[0][0] == "failed" and "No such file or directory" in ran[0][1]  # the goal, at Approve
+            assert ran[1][0] == "failed" and "make_sheet" in ran[1][1]  # Check first: openpyxl is there, the code isn't
+            assert all(status == "passed" and "sheet ok" in output for status, output in ran[2:]) and len(ran) >= 4
+            plain = DevContainer_run_check(box, settings.vault_dir, run)
+            assert plain.status == "failed" and "No module named 'openpyxl'" in plain.output  # and nowhere else
+    finally:
+        agent.stop("terminal")
+        if real and mine:
+            docker("image", "rm", needs_image.tag(wanted))
+
+
+def DevContainer_run_check(box, workspace, command):
+    from aura.developer.container import DevContainer
+
+    return DevContainer.run_check(box, workspace, command, 60, threading.Event())

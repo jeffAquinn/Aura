@@ -136,7 +136,7 @@ def test_neo_leads_in_hol_and_trinity_plans_and_reviews_in_chatview(settings, mo
     no_hold = client.post(f"/v1/hol/kept/{kept[0]['id']}/decide", json={"hold": True}, headers=AUTH)
     assert no_hold.status_code == 409 and "live session" in no_hold.json()["error"]  # H1: no next turn to hold for
     refused = client.post(f"/v1/hol/kept/{kept[0]['id']}/decide", json={"allowed": [True]}, headers=AUTH)
-    assert refused.status_code == 409 and refused.json()["ship_refused"] is True
+    assert refused.status_code == 409 and refused.json()["ship_refused"] is True and refused.json()["takes_reason"] is True
     assert (project / "answer.txt").read_text() == "original"
     decided = client.post(f"/v1/hol/kept/{kept[0]['id']}/decide",
                           json={"allowed": [True], "override": "Trinity reviewed it in ChatView"}, headers=AUTH).json()

@@ -367,7 +367,12 @@ class WorkflowLedger:
             move.intent = self.event_link(move.subject)
             self.moves.append(move)
             ticket.stage = to_stage
-            self._save()
+            try:
+                self._save()
+            except OSError:  # not saved, so not moved: memory never says more than the record
+                self.moves.remove(move)
+                ticket.stage = move.from_stage
+                raise
             self._announce(("workflow_move", move))
             return move
 
@@ -539,8 +544,8 @@ class WorkflowLedger:
         if ticket.stage == "passed":  # H5 (Aura's ruling, Q2), and The ONE's goals review: the two ways out
             passed_at = next(m.after for m in reversed(self.moves) if m.subject == ticket.id and m.to_stage == "passed")
             recheck, found = self._latest(ticket, "ship", "check"), self._latest(ticket, "ship", "goals")
-            causes = [e for e in (recheck, found) if e is not None and (e.kind, e.status) in (("check", "failed"),
-                                                                                              ("goals", "BLOCK"))]
+            causes = [e for e in (recheck, found) if e is not None and (e.kind, e.status) in (
+                ("check", "failed"), ("check", "unrunnable"), ("goals", "BLOCK"))]
             if not causes:
                 raise WorkflowError("A passed ticket reopens only on a failed Final Integrity Check at Ship, or on "
                                     "the goals review's BLOCK.")

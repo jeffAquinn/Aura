@@ -235,6 +235,7 @@ class CheckOutcome:
 # compares, so the check never ran again (third fpb run at The ONE, 2026-12-07).
 _GENERATED = " -o ".join(f"-name {name}" for name in sorted(BUILD_OUTPUT))  # fixed names from Aura's own list
 COPY_FAILED = "Aura could not copy the workspace for the check"
+COPY_PROBLEM = "Aura couldn't copy the workspace into the check's container"
 CHECK_SCRIPT = ('cp -a /src/. /work/ 2>/tmp/aura-copy.err || { echo "' + COPY_FAILED + ': '
                 '$(head -c 300 /tmp/aura-copy.err)"; exit 125; }; '
                 f'find /work -type d \\( {_GENERATED} \\) -prune -exec rm -rf {{}} + 2>/dev/null; '
@@ -319,7 +320,7 @@ def could_not_run(code: int | None, output: str, command: str = "") -> str:
     ticket builds. A check that exits 0 ran: a miss it tolerates (`ruff --version || true`) is its
     own business, and one it hides makes it pass before the change, which Check first refuses."""
     if code == 125 and COPY_FAILED in output:
-        return "Aura couldn't copy the workspace into the check's container"
+        return COPY_PROBLEM
     if code in (0, None):
         return ""
     words = set(_WORD.findall(command))

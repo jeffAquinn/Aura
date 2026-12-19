@@ -44,7 +44,8 @@ agents (anthropic.com/engineering/building-effective-agents), and Claude Code co
   against the spec. Outside review they keep their full tools.
 - **Ship.** The user decides each file. Allow commits to `Aura_Vault/Aura`'s history only the
   revision that passed Review, all of its files. Anything else needs the user's reason and is recorded
-  as unreviewed. Deny is never gated. The Vault history stays on this Mac.
+  as unreviewed; no check runs on it, and the box that asks for the reason says so. When every ticket passed,
+  the checks run again before the Ship, and no reason replaces one that can't run. Deny is never gated. The Vault history stays on this Mac.
   Public Synthesis changes use the [standalone checkout](HOL_WORKFLOW.md) in the GitHub menu.
 - **Stopping.** Aura, as the Oracle, can stop the loop at any gate when the user's intent is unclear.
 

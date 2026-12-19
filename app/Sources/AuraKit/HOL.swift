@@ -327,13 +327,16 @@ public struct HOLPushCheck: Codable, Sendable, Equatable {
     public var listed: [Commit] { commits.filter { needsConfirmation.contains($0.commit) } }
 }
 
-/// W8b: an Allow the server refused because the files aren't the reviewed revision. The user can
-/// leave them pending (Deny stays the default) or ship them unreviewed with a reason.
+/// W8b: an Allow the server refused at the Ship. The user can leave the files pending (Deny stays the
+/// default) or, when `takesReason`, ship them unreviewed with a reason. Otherwise a reason couldn't help.
 public struct HOLShipRefusal: Sendable, Equatable {
     public enum Target: Sendable, Equatable { case live, kept(String) }
+    /// What "Ship unreviewed" leaves out (the user, 2026-12-18).
+    public static let noCheck = "No check runs if you ship these files now. They go into your Vault unchecked and unreviewed, and your reason is recorded."
     public let reason: String
     public let target: Target
     public let allowed: [Bool]
+    public var takesReason = true
 }
 
 public struct HOLVaultSnapshot: Codable, Sendable, Equatable {
@@ -1952,24 +1955,29 @@ public final class HOLStore {
     /// Applies the user's per-file decisions for an ended Neo session's kept changes.
     public func decideKept(_ id: String, allowed: [Bool], override: String = "") async {
         guard let transport = transport() else { return }
+        var failure: String?
         busy = true
         do {
             let result = try await transport.decideKeptHOL(id, allowed: allowed, override: override)
             appendOutput(result.output)
             shipRefusal = nil
             lastError = nil
-        } catch let AuraClientError.shipRefused(message) {
-            shipRefusal = HOLShipRefusal(reason: message, target: .kept(id), allowed: allowed)
+        } catch let AuraClientError.shipRefused(message, takesReason) {
+            shipRefusal = HOLShipRefusal(reason: message, target: .kept(id), allowed: allowed, takesReason: takesReason)
             lastError = nil
-        } catch { lastError = FriendlyMessage.describe(error) }
+        } catch {
+            shipRefusal = nil  // an older refusal names other files
+            failure = FriendlyMessage.describe(error)
+        }
         busy = false
         await refresh()
+        if let failure { lastError = failure }  // the refresh clears it, and then a failed Ship looks like one that worked
     }
 
     /// Ships the refused files unreviewed, with the user's reason (W8b). The reason is recorded in
     /// the commit, the server's Ship record, the audit log and Neo_Logs.
     public func shipUnreviewed(reason: String) async {
-        guard let refusal = shipRefusal else { return }
+        guard let refusal = shipRefusal, refusal.takesReason else { return }
         let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reason.isEmpty else { return }
         switch refusal.target {
@@ -2219,11 +2227,15 @@ public final class HOLStore {
             shipRefusal = nil
             lastError = nil
             return result
-        } catch let AuraClientError.shipRefused(message) {
-            shipRefusal = HOLShipRefusal(reason: message, target: .live, allowed: allowed)
+        } catch let AuraClientError.shipRefused(message, takesReason) {
+            shipRefusal = HOLShipRefusal(reason: message, target: .live, allowed: allowed, takesReason: takesReason)
             lastError = message  // ChatView's card shows this; the HOL Terminal offers the reason field
             return nil
-        } catch { lastError = FriendlyMessage.describe(error); return nil }
+        } catch {
+            shipRefusal = nil  // an older refusal names other files
+            lastError = FriendlyMessage.describe(error)
+            return nil
+        }
     }
 
     /// Answers a ChatView-owned file card through the same HOL endpoint used by the terminal.

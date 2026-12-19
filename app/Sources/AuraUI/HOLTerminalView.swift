@@ -214,18 +214,13 @@ public struct HOLTerminalView: View {
     /// The files stay pending; the user can leave them or ship them unreviewed with a reason.
     @ViewBuilder private func shipRefusalBox(_ target: HOLShipRefusal.Target) -> some View {
         if let refusal = store.shipRefusal, refusal.target == target {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(DisplayNames.text(refusal.reason)).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                TextField("Reason to ship these files unreviewed", text: $shipReason)
-                HStack {
-                    Button("Ship unreviewed") {
-                        let reason = shipReason
-                        shipReason = ""
-                        Task { await store.shipUnreviewed(reason: reason) }
-                    }
-                    .disabled(store.busy || shipReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Cancel") { shipReason = ""; store.cancelShip() }
-                }
+            ShipRefusalBox(refusal: refusal, reason: $shipReason, busy: store.busy) {
+                let reason = shipReason
+                shipReason = ""
+                Task { await store.shipUnreviewed(reason: reason) }
+            } cancel: {
+                shipReason = ""
+                store.cancelShip()
             }
         }
     }
@@ -1975,6 +1970,33 @@ struct NeoWorkflowPanel: View {
         case "failed", "BLOCK", "unrunnable", "timed_out", "interrupted", "missing", "blocked": .red
         case "cancelled": .white.opacity(0.5)
         default: .white.opacity(0.8)
+        }
+    }
+}
+
+/// Why an Allow was refused and, where a reason can help, the field for it and what that skips.
+struct ShipRefusalBox: View {
+    let refusal: HOLShipRefusal
+    @Binding var reason: String
+    let busy: Bool
+    let ship: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(DisplayNames.text(refusal.reason)).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            if refusal.takesReason {
+                Label(HOLShipRefusal.noCheck, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                TextField("Reason to ship these files unreviewed", text: $reason)
+                HStack {
+                    Button("Ship unreviewed", action: ship)
+                        .disabled(busy || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Cancel", action: cancel)
+                }
+            } else {
+                Button("Close", action: cancel)
+            }
         }
     }
 }

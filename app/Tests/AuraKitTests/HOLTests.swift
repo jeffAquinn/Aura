@@ -129,9 +129,12 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         holds.append(id)
         return HOLMessageResult(output: ["Held 1 file for Neo's next turn."], changes: nextChanges, neo: nextNeo)
     }
+    var takesReason = true
+    var offline = false
     func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
+        if offline { throw AuraClientError.badResponse }
         if refuseUnreviewed && override.isEmpty && allowed.contains(true) {
-            throw AuraClientError.shipRefused(message: "Not shipped: No ticket was planned in this session, so nothing was reviewed.")
+            throw AuraClientError.shipRefused(message: "Not shipped: No ticket was planned in this session, so nothing was reviewed.", takesReason: takesReason)
         }
         liveDecisions.append(allowed)
         return HOLMessageResult(output: [], changes: [])
@@ -141,8 +144,9 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
     var overrides: [String] = []
     var refuseUnreviewed = false
     func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
+        if offline { throw AuraClientError.badResponse }
         if refuseUnreviewed && override.isEmpty && allowed.contains(true) {
-            throw AuraClientError.shipRefused(message: "Not shipped: No ticket was planned in this session, so nothing was reviewed.")
+            throw AuraClientError.shipRefused(message: "Not shipped: No ticket was planned in this session, so nothing was reviewed.", takesReason: takesReason)
         }
         overrides.append(override)
         keptDecisions.append((id, allowed))
@@ -848,6 +852,46 @@ struct HOLStoreTests {
         await #expect(throws: NeoLaunchIncomplete(missing: ["Choice 2 · Create engine: Claude Code isn't ready. Sign in to Claude Code."])) {
             _ = try await store.launchForChatView()
         }
+    }
+
+    /// The user, 2026-12-18: no reason is asked for where none can help, and the server's words stay on screen.
+    @Test func aRefusalNoReasonCanHelpStaysAndSendsNothing() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.refuseUnreviewed = true
+        transport.takesReason = false
+        let store = HOLStore { transport }
+        await store.decideKept("h-1234abcd", allowed: [true])
+        #expect(store.shipRefusal?.takesReason == false && store.shipRefusal?.reason.hasPrefix("Not shipped") == true)
+        await store.shipUnreviewed(reason: "ship it anyway")
+        #expect(transport.keptDecisions.isEmpty && transport.overrides.isEmpty)
+    }
+
+    /// A box left from an earlier Allow would ship that Allow's files, not the ones just chosen (code review).
+    @Test func anAllowThatFailsAnotherWayDropsTheOlderRefusal() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.refuseUnreviewed = true
+        transport.nextChanges = [HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0)]
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("change a")
+        await store.decideChanges([true])
+        #expect(store.shipRefusal?.target == .live)
+        transport.offline = true
+        await store.decideChanges([true])
+        #expect(store.shipRefusal == nil && store.lastError != nil)
+    }
+
+    /// The refresh after a kept decision cleared its error, so a failed Ship looked like one that worked.
+    @Test func aKeptAllowThatFailsSaysSoAfterTheRefresh() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        let store = HOLStore { transport }
+        transport.offline = true
+        await store.decideKept("h-1234abcd", allowed: [true])
+        #expect(store.lastError != nil && store.overview != nil)
+        transport.offline = false
+        await store.decideKept("h-1234abcd", allowed: [true])
+        #expect(store.lastError == nil)
     }
 
     @Test func cancellingARefusedAllowSendsNothing() async {

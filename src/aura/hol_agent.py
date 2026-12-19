@@ -60,7 +60,12 @@ from aura.developer.computer import (
     StandingGrant,
     parse_apps,
 )
-from aura.developer.container import CHECK_OUTPUT, CHECK_TIMEOUT, SandboxUnavailable
+from aura.developer.container import (
+    CHECK_OUTPUT,
+    CHECK_TIMEOUT,
+    COPY_PROBLEM,
+    SandboxUnavailable,
+)
 from aura.developer.engines import (
     CONSULT_MAILBOX,
     DECIDE_FOLDER,
@@ -272,8 +277,12 @@ class HolAgentError(ValueError):
 
 
 class ShipRefused(HolAgentError):
-    """Allow was refused because the files aren't the reviewed revision (W8b). The user can Deny,
-    or ship them unreviewed by giving a reason."""
+    """Allow was refused at the Ship (W8b). The user can Deny, or, when `takes_reason`, ship the files
+    unreviewed by giving a reason. Where it is False a reason would only be refused again."""
+
+    def __init__(self, message: str, takes_reason: bool = True):
+        super().__init__(message)
+        self.takes_reason = takes_reason
 
 
 @dataclass
@@ -1087,7 +1096,7 @@ class HolAgent:
                 raise IntentError()
             return ledger.event_link()
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-            raise ShipRefused("The approved intent, file scope or evidence changed. Deny or request a new plan.") from error
+            raise ShipRefused("The approved intent, file scope or evidence changed. Deny or request a new plan.", False) from error
 
     def _ship(self, session_id: str, created: str, engine: str, ledger: WorkflowLedger | None, copy: vt.Copy,
               work: Path, changes: list[vt.Change], allowed: list[bool], override: str, event: str,
@@ -1109,11 +1118,11 @@ class HolAgent:
                 result = self.developer.container.run_check(work, command, CHECK_TIMEOUT, stop or threading.Event(),
                                                            **self._goal_needs(work.parent))
                 if workspace_snapshot(work) != gate.revision.snapshot:
-                    raise ShipRefused("The workspace changed during the goal check.")
+                    raise ShipRefused("The workspace changed during the goal check.", False)
                 ledger.note("ship", "goal_check", result.status, gate.revision.snapshot,
                             f"{command}\n{result.output[-1500:]}", actor="Aura")
                 if result.status != "passed":
-                    raise ShipRefused("The approved whole-goal check did not pass. Return the plan to Trinity.")
+                    raise ShipRefused("The approved whole-goal check did not pass. Return the plan to Trinity.", False)
         # W10 F6: Deny of every file is recorded, against the revision the user saw (taken before applying)
         denied = ledger.reviewed_revision() if gate.kind == "none" and ledger is not None and changes else None
         notes = (self._release_notes(ledger, gate, vt.unified(self.vault, copy, work, changes))
@@ -1122,7 +1131,7 @@ class HolAgent:
         if link and (link != self._ship_intent(session_id, ledger, work, changes, allowed)
                      or workspace_snapshot(work) != gate.revision.snapshot
                      or vt.collect(self.vault, copy, work) != changes):
-            raise ShipRefused("The workspace changed before Ship. Review the current files.")
+            raise ShipRefused("The workspace changed before Ship. Review the current files.", False)
         lines = vt.apply(self.vault, copy, work, changes, allowed, actor="neo", by="user" if by == USER else "neo",
                          approval=by, session=session_id, tickets=list(gate.tickets))
         missed = sum(line.startswith("Not applied") for line in lines)
@@ -1181,11 +1190,13 @@ class HolAgent:
             outcome = self.developer.container.run_check(work, ticket.check, CHECK_TIMEOUT, stop, **needs)
             self._note_miss(outcome, f"{ledger.id}:{ticket.check}")
             ledger.recheck(ticket.id, outcome.status, command=ticket.check, cwd="/work", output=outcome.output)
-            if outcome.status in ("failed", "unrunnable"):  # it ran when the ticket passed: the change broke it
+            copied = outcome.problem != COPY_PROBLEM  # the files never reached the container: nothing ran
+            if outcome.status in ("failed", "unrunnable") and copied:  # it ran when the ticket passed: the change broke it
                 failed.append(ticket)
             elif outcome.status != "passed":
                 unrun.append(f"{ticket.id} ({outcome.status.replace('_', ' ')})")
-                why = self.masker.mask(outcome.output.strip())[-300:] if outcome.status == "interrupted" else why
+                why = (outcome.problem if not copied else
+                       self.masker.mask(outcome.output.strip())[-300:] if outcome.status == "interrupted" else why)
         if not failed and not unrun:
             return
         ids = [ticket.id for ticket in failed]
@@ -1197,11 +1208,15 @@ class HolAgent:
             self.audit.record("hol_final_integrity_reopen_failed", tickets=ids, error_type=type(error).__name__)
         fix = ("Deny the files, Hold them so Neo can fix it, or give a reason to ship them unreviewed." if live
                else "Deny the files, or give a reason to ship them unreviewed.")
+        if failed and ledger.reviewed_revision().reviewed:  # nothing could be reopened: the checks would only run again
+            raise ShipRefused(f"Not shipped: the Final Integrity Check failed for {', '.join(ids)}, and the record couldn't "
+                              "be saved. Deny the files, or try again.", False)
         if failed:
             raise ShipRefused(f"Not shipped: the Final Integrity Check failed for {', '.join(ids)}, which goes back "
                               f"to Implement. {fix}")
+        # A written reason never stands in for this check (Aura's ruling on N4, 2026-12-18).
         raise ShipRefused(f"Not shipped: the Final Integrity Check couldn't run for {', '.join(unrun)}. "
-                          f"{why.rstrip('.') + '. ' if why else ''}Nothing changed; try again.")
+                          f"{why.rstrip('.') + '. ' if why else ''}Nothing changed; try again.", False)
 
     @contextlib.contextmanager
     def _answering(self, session: AgentSession) -> Iterator[None]:

@@ -1347,9 +1347,9 @@ class HolDecisionIn(BaseModel):
         return self
 
 
-def _ship_refused(error: Exception) -> JSONResponse:
-    """W8b: Allow was refused (not the reviewed revision); the app offers Deny or a reason."""
-    return JSONResponse({"error": str(error), "ship_refused": True}, status_code=409)
+def _ship_refused(error: ShipRefused) -> JSONResponse:
+    """W8b: Allow was refused; the app offers Deny, or a reason where one can help."""
+    return JSONResponse({"error": str(error), "ship_refused": True, "takes_reason": error.takes_reason}, status_code=409)
 
 
 class HolComputerApp(BaseModel):
