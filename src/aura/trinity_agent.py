@@ -29,7 +29,14 @@ from aura.corrections import section
 from aura.developer import vault_tasks as vt
 from aura.developer.engines import EngineEvent, WithSandboxTool, WithWebTools
 from aura.developer.workflow import Developer
-from aura.hol_agent import AUTO, WEB_TOOLS_NOTE, AgentSession, HolAgent, reads_web
+from aura.hol_agent import (
+    AUTO,
+    CREATES,
+    WEB_TOOLS_NOTE,
+    AgentSession,
+    HolAgent,
+    reads_web,
+)
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.neo_blueprints import header as blueprint_header
 from aura.neo_plan import plan_request
@@ -274,6 +281,7 @@ class TrinityAgent:
             outcome = outcome_box[0] if outcome_box else None
             if isinstance(outcome, Exception) or outcome is None:
                 raise TrinityError(f"{engine.label} couldn't answer as Trinity.")
+            self.hol_agent._observe(session.root, CREATES, lambda: outcome.missed, session.ledger)
             if outcome.stopped or cancel.is_set():
                 return
             if outcome.timed_out:

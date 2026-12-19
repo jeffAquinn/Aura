@@ -18,6 +18,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -340,6 +341,22 @@ def could_not_run(code: int | None, output: str, command: str = "") -> str:
     return ""
 
 
+_IMPORT = re.compile(r"^(?:E +)?ModuleNotFoundError: No module named '([^'\n]{1,120})'", re.MULTILINE)
+_A_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,59}")
+
+
+def missing_names(code: int | None, output: str) -> list[str]:
+    """The tools and Python modules a command that failed says aren't there, each once (N6). An observation:
+    unlike `could_not_run` it decides nothing, so a test's own subprocess counts too. Names only."""
+    if code in (0, None):
+        return []
+    tools = [m[1].strip() for pattern in (_NOT_FOUND, _WRAPPED) for m in pattern.finditer(output)]
+    modules = [m[1].strip("'\"") for pattern in (_NO_MODULE, _IMPORT) for m in pattern.finditer(output)]
+    # `No module named 'a.b'` means that `a` is there and has no `b`: a wrong import, not a missing package.
+    found = tools + [name for name in modules if "." not in name and name not in sys.stdlib_module_names]
+    return [name for name in dict.fromkeys(found) if _A_NAME.fullmatch(name)]
+
+
 @dataclass
 class RunOutcome:
     exit_code: int | None = None
@@ -350,6 +367,7 @@ class RunOutcome:
     stopped: bool = False
     error: str | None = None  # couldn't run at all (Docker down, image build failed, ...)
     egress: list[str] = field(default_factory=list)  # the proxy's ALLOW/DENY lines
+    missed: list[str] = field(default_factory=list)  # what its failed commands said isn't there (N6)
 
 
 def _feed(pipe: IO[str], text: str) -> None:
@@ -738,6 +756,9 @@ class DevContainer:
         threading.Thread(target=watchdog, daemon=True).start()
         for line in proc.stdout:  # type: ignore[union-attr]
             for event in engine.parse(line):
+                if event.kind == "failed_command":  # read for names here, and passed to no one
+                    outcome.missed += [n for n in missing_names(1, event.text) if n not in outcome.missed]
+                    continue
                 if event.kind == "result":
                     outcome.ok, outcome.result = event.ok, event.text
                     outcome.cost_usd = event.cost_usd or outcome.cost_usd

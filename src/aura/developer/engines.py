@@ -55,7 +55,8 @@ class EngineEvent:
     #            "delegate" (Neo handed work to a crew subagent), "report" (a tool result for the lead),
     #            "model" (the model the engine runs on, when it says), "skill" (a Skill tool call:
     #            the skill's slug; tool_id is the crew member's Agent call, or "" for the lead's own;
-    #            `call` is its own id), "tool_result" (a tool call's result: `call` and `ok`)
+    #            `call` is its own id), "tool_result" (a tool call's result: `call` and `ok`),
+    #            "failed_command" (what a command that failed printed; only the container reads it, N6)
     text: str = ""
     cost_usd: float | None = None  # on "result" (Claude Code)
     ok: bool = True
@@ -107,6 +108,9 @@ class Engine:
 
     def parse(self, line: str) -> list[EngineEvent]:
         raise NotImplementedError
+
+
+FAILED_TAIL = 4000  # characters kept of what a failed command printed
 
 
 class ClaudeCode(Engine):
@@ -184,11 +188,13 @@ class ClaudeCode(Engine):
                     continue
                 call = str(part.get("tool_use_id") or "")
                 out.append(EngineEvent("tool_result", ok=not part.get("is_error"), call=call, tool_id=parent))
-                if parent:
-                    continue  # a subagent's own tool results aren't reports to the lead
                 content = part.get("content")
                 text = content if isinstance(content, str) else "\n".join(
                     str(item.get("text", "")) for item in content or [] if isinstance(item, dict))
+                if part.get("is_error") and text.startswith("Exit code "):  # a command's, never a file he read
+                    out.append(EngineEvent("failed_command", text[-FAILED_TAIL:]))
+                if parent:
+                    continue  # a subagent's own tool results aren't reports to the lead
                 out.append(EngineEvent("report", text[:2000], tool_id=str(part.get("tool_use_id") or "")))
             return out
         if e.get("type") == "result":
@@ -393,7 +399,9 @@ class Codex(Engine):
         if kind == "item.completed":
             t = item.get("type")
             if t == "command_execution":
-                return [EngineEvent("status", f"Ran: {str(item.get('command', ''))[:120]} (exit {item.get('exit_code')})")]
+                ran = EngineEvent("status", f"Ran: {str(item.get('command', ''))[:120]} (exit {item.get('exit_code')})")
+                said = str(item.get("aggregated_output") or "")[-FAILED_TAIL:]
+                return [ran, EngineEvent("failed_command", said)] if item.get("exit_code") and said else [ran]
             if t == "file_change":
                 return [EngineEvent("status", f"{c.get('kind', 'changed').capitalize()} {_short(str(c.get('path', '')))}")
                         for c in item.get("changes", [])]  # fmt: skip

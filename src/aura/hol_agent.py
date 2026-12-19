@@ -30,7 +30,7 @@ import time
 import tomllib
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -60,7 +60,12 @@ from aura.developer.computer import (
     StandingGrant,
     parse_apps,
 )
-from aura.developer.container import CHECK_OUTPUT, CHECK_TIMEOUT, SandboxUnavailable
+from aura.developer.container import (
+    CHECK_OUTPUT,
+    CHECK_TIMEOUT,
+    SandboxUnavailable,
+    missing_names,
+)
 from aura.developer.engines import (
     CONSULT_MAILBOX,
     DECIDE_FOLDER,
@@ -159,6 +164,8 @@ MAX_MESSAGE = 8_000
 # Create runs on until a person is needed (create-process-review.md, C1, C2, C7).
 MAX_SPEC = 4_000  # a handoff's own limit (NeoHandoff.maximum)
 ABANDONED = "the user abandoned the goal"
+CREATES = "Create's container"  # where Create, the reviewers and Trinity run, in the audit log's words (N6)
+MAX_MISSES = 20  # names noted from one run
 PLAN_FILE = "plan.json"  # the approved plan, beside workflow.json: neither work/ nor run/, so never mounted
 AUTO = "Aura (automatic)"  # who speaks, and who holds, in a turn the server started itself
 # Who holds after the user's "Return to Neo" (first live run at The ONE, 2026-12-07). Not USER: the
@@ -396,6 +403,7 @@ class HolAgent:
         # Neo_Logs/outcomes.log (F6): one line per event worth counting. Only this server appends.
         self.outcomes = OutcomeLog(vault.root, audit, self.masker)
         self._misses: set[tuple[str, str]] = set()  # (workflow and check, what was missing) already recorded
+        self._observed: set[tuple[str, str, str]] = set()  # (session, place, name) already in the audit log (N6)
         self.sessions: dict[str, AgentSession] = {}
         # Builds the adviser's model for a consult (the server sets it; None: no consults anywhere).
         self.adviser_factory: Callable[[Any], Any] | None = None
@@ -918,6 +926,7 @@ class HolAgent:
                                                            self.developer.timeout, on_event, session.stop,
                                                            workspace_read_only=plan_only,
                                                            extra_read_only_mount=intake_mount)
+                self._observe(session.root, CREATES, lambda: outcome.missed, session.ledger)
             finally:
                 if bridge is not None:
                     bridge.stop()
@@ -1184,7 +1193,7 @@ class HolAgent:
         needs = self._goal_needs(work.parent)
         for ticket in gate.revision.passed:
             outcome = self.developer.container.run_check(work, ticket.check, CHECK_TIMEOUT, stop, **needs)
-            self._note_miss(outcome, f"{ledger.id}:{ticket.check}")
+            self._note_miss(outcome, f"{ledger.id}:{ticket.check}", work.parent, ledger)
             ledger.recheck(ticket.id, outcome.status, command=ticket.check, cwd="/work", output=outcome.output)
             if outcome.status == "failed":
                 failed.append(ticket)
@@ -1609,6 +1618,7 @@ class HolAgent:
                 expected = self._intent_gate(session)
                 outcome = self.developer.container.run_check(session.work, ticket.check, CHECK_TIMEOUT, session.stop,
                                                             **self._goal_needs(session.root))
+                self._note_miss(outcome, f"{ledger.id}:{ticket.check}", session.root, ledger)
                 self._intent_gate(session, expected)
                 broke, unrun = (self._earlier_check(session, ticket)
                                 if stage == "verify" and outcome.status == "passed" else (None, []))
@@ -1619,7 +1629,6 @@ class HolAgent:
                 if outcome.status == "unrunnable":
                     said = (f"{heading}: {ticket.id}'s check couldn't run (`{ticket.check}`): "
                             f"{self.masker.mask(outcome.problem)}.")
-                    self._note_miss(outcome, f"{ledger.id}:{ticket.check}")
                 if broke is not None:
                     # Recorded after the ticket's own pass, so the newest check on record is the one
                     # that failed, and the ticket can't reach Review on this revision.
@@ -1668,7 +1677,7 @@ class HolAgent:
             ran.add(earlier.check)
             outcome = self.developer.container.run_check(session.work, earlier.check, CHECK_TIMEOUT, session.stop,
                                                         **self._goal_needs(session.root))
-            self._note_miss(outcome, f"{ledger.id}:{earlier.check}")
+            self._note_miss(outcome, f"{ledger.id}:{earlier.check}", session.root, ledger)
             if outcome.status in ("failed", "unrunnable"):  # it ran when that ticket passed: this change broke it
                 return (earlier, outcome), unrun
             if outcome.status != "passed":
@@ -1733,6 +1742,7 @@ class HolAgent:
                         outcome = self.developer.container.run(runner, session.work, self._run_dir(session),
                                                                prompt, 0.0, self.developer.timeout, lambda _event: None,
                                                                session.stop, workspace_read_only=True)
+                    self._observe(session.root, CREATES, lambda run=outcome: run.missed, ledger)
                 finally:
                     if sandbox is not None:
                         sandbox.stop()  # before the next reviewer: a late result reaches no one's run
@@ -1968,11 +1978,50 @@ class HolAgent:
         self.audit.record("hol_agent_review_overridden", terminal=terminal_id, ticket=ticket.id)
         return {"output": [line], "changes": [self._change(change, session) for change in session.pending]}
 
-    def _note_miss(self, outcome: Any, where: str) -> None:
+    @staticmethod
+    def _planned(goal: WorkflowLedger | Plan | None) -> str:
+        """The goal's tickets as written: a session's, or a plan's before they are opened."""
+        if goal is None:
+            return ""
+        if isinstance(goal, Plan):
+            return "\n".join(ticket.handoff for ticket in goal.tickets)
+        return "\n".join(ticket.spec for ticket in list(goal.tickets.values()))  # another thread may open one
+
+    def _observe(self, root: Path, place: str, names: Callable[[], Iterable[str]],
+                 goal: WorkflowLedger | Plan | None = None) -> None:
+        """N6: what a check, an engine's turn or a sandbox run said isn't there, once a session and place. The
+        audit log gets the name and the place, never the output; scripts/sandbox-needs-report.py counts them.
+        A name the goal plans or the workspace holds (`make_sheet.py`, `make_sheet/`) is the goal's own work.
+        It decides nothing, and `names` is read in here so nothing that goes wrong reaches the work."""
+        try:
+            if not (found := list(itertools.islice(names(), MAX_MISSES))):  # an engine writes what its commands print
+                return
+            planned = self._planned(goal)
+            for name in found:
+                key = (root.name, place, name)
+                if (key in self._observed or re.search(rf"(?<![\w.-]){re.escape(name)}(?:\.py\b|/)", planned)
+                        or self._holds(root / "work", name)):
+                    continue
+                self.audit.record("hol_sandbox_miss", session=root.name, runtime=place, name=self.masker.mask(name), actor="aura")
+                self._observed.add(key)
+        except Exception as error:  # noqa: BLE001 - see above
+            log.warning("what a sandbox was missing couldn't be noted (%s)", type(error).__name__)
+
+    @staticmethod
+    def _holds(work: Path, name: str) -> bool:
+        """Whether the workspace has a file or a Python folder by this name."""
+        return any(name in files or f"{name}.py" in files or (os.path.basename(folder) == name
+                                                             and any(file.endswith(".py") for file in files))
+                   for folder, _folders, files in os.walk(work))
+
+    def _note_miss(self, outcome: Any, where: str, root: Path | None = None,
+                   goal: WorkflowLedger | Plan | None = None) -> None:
         """F6: a check that couldn't run because the sandbox lacks something is one line in the
         outcome log. One line per miss, not per run: the same check missing the same thing in the
         same workflow (`where`) is run again after each of Neo's turns, and five retries aren't five
         gaps (code review, 2026-12-09)."""
+        if root is not None:
+            self._observe(root, "check container", lambda: missing_names(outcome.exit_code, outcome.output), goal)
         if outcome.status != "unrunnable" or not (miss := miss_from(outcome.problem)):
             return
         key = (where, miss[0])
@@ -2407,11 +2456,11 @@ class HolAgent:
             except (SandboxUnavailable, OSError, subprocess.SubprocessError) as error:
                 raise refused(self.masker.mask(str(error))[:500]) from error
         outcome = self.developer.container.run_check(session.work, plan.goal_check, CHECK_TIMEOUT, session.stop, **needs)
+        self._note_miss(outcome, f"{session.root.name}:{plan.goal_check}", session.root, plan)
         if outcome.status == "passed":
             raise refused("its whole-goal check already passes, so it can't show that the goal was built. Ask "
                           "Trinity for a check that fails now.")
         if outcome.status != "failed":
-            self._note_miss(outcome, f"{session.root.name}:{plan.goal_check}")
             why = self.masker.mask(outcome.problem) or outcome.status.replace("_", " ")
             raise refused(f"its whole-goal check couldn't run ({why}). "
                           "Ask Trinity for a check that runs in the sandbox.", outcome.output)
@@ -2748,9 +2797,12 @@ class HolAgent:
             with self._sandbox_active_lock:
                 self._sandbox_active[name] = self._sandbox_active.get(name, 0) + 1
             try:  # the workspace is always the session's own: nothing from the request but the command
-                if pull is not None:  # S5: what the user allowed, never the request's text
-                    return self.sandbox.call(name, session.work, command, stop, pull=pull)
-                return self.sandbox.call(name, session.work, command, stop)
+                # S5: the pull is what the user allowed, never the request's text
+                result = self.sandbox.call(name, session.work, command, stop, **({} if pull is None else {"pull": pull}))
+                if pull is None and (ran := result.outcome) is not None and ran.ran:  # N6: an image he named is his choice
+                    self._observe(session.root, "sandbox",
+                                  lambda: missing_names(ran.exit_code, f"{ran.stdout}\n{ran.stderr}"), session.ledger)
+                return result
             finally:  # S2 returns only when cleanup has ended: a journal still there was kept
                 self._asking.session = None
                 with self._sandbox_active_lock:
@@ -3342,6 +3394,7 @@ class HolAgent:
             codex, session.work, self._run_dir(session), prompt, 0.0, self.developer.timeout,
             lambda event: said.append(event.text) if event.kind == "message" and event.text and not event.tool_id else None,
             session.stop, workspace_read_only=True)
+        self._observe(session.root, CREATES, lambda: outcome.missed, session.ledger)
         text = outcome.result if outcome.result not in ("", "done") else (said[-1] if said else "")
         report = self.masker.mask(text or "").strip() if outcome.ok else ""
         decision = review_verdict(report, formal=True)
