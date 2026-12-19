@@ -210,9 +210,10 @@ class ClaudeCodeWithCrew(ClaudeCode):
     Only here is the Agent tool allowed; Vault tasks keep it blocked. Nesting is off, so only Neo
     delegates. The crew inherit Neo's tools, which stay confined to the container's workspace."""
 
-    def __init__(self, agents: dict[str, dict[str, Any]], verify: dict[str, str] | None = None,
+    def __init__(self, agents: dict[str, dict[str, Any]], verify: dict[str, Any] | None = None,
                  computer: bool = False):
-        """`verify`: the active ticket's {"ticket", "check"}, for the Stop-hook reminder (W4c).
+        """`verify`: the active ticket's {"ticket", "check"}, for the Stop-hook reminder (W4c), and
+        under "earlier" the same two of an earlier ticket whose check this one broke (P13).
         `computer`: the user approved Phase 5 for this session, so Neo gets the aura-computer tools
         and their mailbox (computer.py). Without it, neither exists in the container."""
         self.agents = agents

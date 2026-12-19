@@ -41,7 +41,8 @@ def looping(settings, turns=3):
     return dataclasses.replace(settings, create_auto_turns=turns)
 
 
-def ticketed(settings, statuses, container=None, extra_ticket=False):
+def ticketed(settings, statuses, container=None, extra_ticket=False, belief="medium"):
+    """`belief`: at Low the server starts nothing by itself (P5), so the loop is tested at Medium."""
     project = settings.vault_dir / "Aura"
     project.mkdir(parents=True)
     (project / "answer.txt").write_text("original")
@@ -51,6 +52,7 @@ def ticketed(settings, statuses, container=None, extra_ticket=False):
     developer.container.statuses = list(statuses)
     agent = HolAgent(developer, Vault(settings.vault_dir, audit), audit)
     agent.start("terminal", "neo_session_protocol", "Work.", "codex", project)
+    agent.sessions["terminal"].belief = belief
     ledger = agent.sessions["terminal"].ledger
     ledger.advance("explore", "outcome confirmed", "Trinity")
     ledger.advance("plan", "files named", "Neo")
@@ -76,7 +78,7 @@ def test_a_failed_verify_is_followed_by_another_turn_without_the_user(settings):
     assert developer.container.calls == 2  # the second turn was the server's
     assert session.ledger.tickets[ticket.id].stage == "review"
     text = "\n".join(result["output"])
-    assert "Aura continues (turn 2 of 4)" in text and "its check failed after the change" in text
+    assert "Aura continues (turn 2 of 7)" in text and "its check failed after the change" in text
     assert "This is not a new message from the user" in developer.container.prompts[1]
     assert "check said failed" in developer.container.prompts[1]  # what to fix is in front of Neo
     # Live run, 2026-12-06: a check passed for Neo and failed on the server's run; he saw why but filed
@@ -117,7 +119,7 @@ def test_the_loop_has_a_budget_and_zero_turns_it_off(settings):
 
 def test_the_budget_ends_the_loop_and_says_so(settings):
     script = [("failed", f"case {n} failed") for n in range(8)]
-    agent, developer, _ = ticketed(looping(settings, 2), script, container=Scripted([]))
+    agent, developer, _ = ticketed(looping(settings, 1), script, container=Scripted([]))
     result = agent.send("terminal", "Make it pass.")
     assert developer.container.calls == 3  # the user's turn and two of the server's
     assert any("2 automatic turns" in line and "your turn" in line for line in result["output"])
@@ -467,13 +469,13 @@ def test_a_blank_or_odd_loop_setting_never_stops_the_server(monkeypatch, turns, 
     assert (s.create_auto_turns, s.create_auto_seconds) == expected
 
 
-def test_above_low_belief_the_loop_gets_twice_the_turns_and_time(settings):
+def test_above_low_belief_the_loop_gets_twice_the_turns_and_time_and_at_low_none(settings):
     script = [("failed", f"case {n} failed") for n in range(12)]
-    agent, developer, _ = ticketed(looping(settings, 2), script, container=Scripted([]))
+    agent, developer, _ = ticketed(looping(settings, 2), script, container=Scripted([]), belief="low")
     session = agent.sessions["terminal"]
-    low = agent._auto_budget(session)
+    assert agent._auto_budget(session) == (0, 0.0)
     session.belief = "medium"
-    assert agent._auto_budget(session) == (2 * low[0], 2 * low[1]) == (4, 2400.0)
+    assert agent._auto_budget(session) == (4, 2400.0)
 
     result = agent.send("terminal", "Make it pass.")
 
@@ -497,8 +499,8 @@ def test_lowering_the_belief_level_mid_run_cuts_the_budget(settings):
 
     result = agent.send("terminal", "Make it pass.")
 
-    assert developer.container.calls == 3  # Low's two automatic turns, not Medium's four
-    assert any("2 automatic turns" in line for line in result["output"])
+    assert developer.container.calls == 2  # none starts after it, where Medium had two more
+    assert any("At Low belief Aura starts no retry by itself" in line for line in result["output"])
     agent.stop("terminal")
 
 
@@ -544,16 +546,65 @@ def test_a_later_ticket_that_breaks_an_earlier_tickets_check_goes_back_to_implem
     agent.stop("terminal")
 
 
-def test_at_low_belief_a_broken_earlier_check_stops_for_the_user(settings):
-    """Aura's ruling (step 3, change 2): at Low the retry after an earlier ticket's check fails is the user's."""
+def test_at_low_belief_each_retry_and_each_next_ticket_waits_for_the_users_hold(settings):
+    """The user's decision 5 and Aura's rulings Q6a and 3 (P5): one turn per press, recorded as the user's Hold."""
     ok, bad = ("passed", ""), ("failed", "")
-    agent, developer, session, first = stacked(settings, [bad, ok, bad, ok, ("failed", "first broke")], level="low")
+    agent, developer, first = ticketed(looping(settings), [bad, ("failed", "a"), ok, bad, ok, ("failed", "first broke"), ok, ok],
+                                       container=Scripted([]), extra_ticket=True, belief="low")
+    session, container = agent.sessions["terminal"], developer.container
     second = next(t for t in session.ledger.tickets.values() if t.id != first.id)
+    agent._review_ticket = passing_review(agent)
 
-    result = agent.send("terminal", "Make them pass.")
+    said = agent.send("terminal", "Make them pass.")["output"]
+    assert container.calls == 1 and not session.held
+    assert "At Low belief Aura starts no retry by itself" in said[-1] and "Hold and let Create retry" in said[-1]
+    assert agent.neo_state("terminal")["hold_retries"]
 
-    assert developer.container.calls == 2 and session.ledger.tickets[second.id].stage == "implement"
-    assert any("at Low belief" in line and "your turn" in line for line in result["output"])
+    said = agent.hold_and_continue("terminal")["output"]  # the retry: the first ticket passes
+    assert container.calls == 2 and first.stage == "passed" and second.stage == "check_first"
+    assert f"{second.id} is next. At Low belief it starts only when you press Hold" in said[-1]
+    assert not agent.neo_state("terminal")["hold_retries"]
+
+    said = agent.hold_and_continue("terminal")["output"]  # the next ticket, whose change breaks the first one's check
+    assert container.calls == 3 and second.stage == "implement"
+    assert "an earlier ticket's check failed" in said[-1] and "At Low belief" in said[-1]
+
+    agent.hold_and_continue("terminal")
+    assert container.calls == 4 and second.stage == "passed" and session.user_files
+    held = [e for e in session.ledger.evidence if e.kind == "decision" and e.status == "held"]
+    assert [e.actor for e in held] == ["User"] * 3  # never the server's own hold
+    assert not [e for e in entries(looping(settings), "hol_agent_continued") if e["reason"] != "user_hold"]
+    agent.stop("terminal")
+
+
+def test_the_stop_hook_is_given_the_earlier_ticket_whose_check_this_one_broke(settings):
+    """P13: Neo's own check passes then, so a reminder that ran only that one let his turn end."""
+    ok, bad = ("passed", ""), ("failed", "")
+    agent, _, first = ticketed(looping(settings), [bad, ok, bad, ok, ("failed", "first broke")], container=Scripted([]),
+                               extra_ticket=True, belief="low")
+    session = agent.sessions["terminal"]
+    second = next(t for t in session.ledger.tickets.values() if t.id != first.id)
+    agent._review_ticket = passing_review(agent)
+    agent.send("terminal", "Make them pass.")
+    assert agent._broken_earlier(session, second) == {}
+    agent.hold_and_continue("terminal")
+    assert agent._broken_earlier(session, second) == {"earlier": {"ticket": first.id, "check": first.check}}
+    agent.decide("terminal", [False] * len(session.pending))  # its files are gone: nothing of it is his to repair
+    assert agent._broken_earlier(session, second) == {}
+    agent.stop("terminal")
+
+
+def test_at_low_belief_held_files_are_never_answered_with_a_hold_button(settings):
+    """Belief lowered while files are held: there is no Hold to press, so the terminal names what works."""
+    ok, bad = ("passed", ""), ("failed", "")
+    agent, _, first = ticketed(looping(settings), [bad, ok], container=Scripted([]), extra_ticket=True, belief="low")
+    session = agent.sessions["terminal"]
+    agent._review_ticket = passing_review(agent)
+    mark = agent._newest_evidence(session)
+    agent.send("terminal", "Make them pass.")
+    session.held = True
+    said = agent._waits_at_low(session, mark)
+    assert "send a message" in said and "press" not in said and first.stage == "passed"
     agent.stop("terminal")
 
 

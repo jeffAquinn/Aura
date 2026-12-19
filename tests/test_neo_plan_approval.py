@@ -1422,6 +1422,7 @@ def test_budget_spent_stops_the_server_and_never_the_user(settings, key, value, 
     agent, developer, session, _ = at_the_card(settings, [("failed", ""), ("failed", "a"), ("failed", "b"), ("failed", "c"), ("failed", "d")],
                                                [{"Aura/wc.py": str(n)} for n in range(4)])
     agent.developer.settings = dataclasses.replace(agent.developer.settings, create_auto_turns=3)
+    session.belief = "medium"  # at Low the server starts nothing by itself anyway (P5)
     session.spent[key] = value
     session.neo.session_budget_used_usd = 5.0  # past the session's own cap, which the goal's budget replaces
     with pytest.raises(NeoGraphError, match="exhausted"):
@@ -1436,12 +1437,13 @@ def test_budget_spent_stops_the_server_and_never_the_user(settings, key, value, 
 
 
 def test_budget_still_open_lets_the_server_go_on(settings):
-    agent, developer, session, _ = at_the_card(settings, [("failed", ""), ("failed", "a"), ("failed", "b")],
-                                               [{"Aura/wc.py": str(n)} for n in range(2)])
+    agent, developer, session, _ = at_the_card(settings, [("failed", ""), *(("failed", c) for c in "abc")],
+                                               [{"Aura/wc.py": str(n)} for n in range(3)])
     agent.developer.settings = dataclasses.replace(agent.developer.settings, create_auto_turns=1)
+    session.belief = "medium"
     calls = developer.container.calls
     answer(agent, True)
-    assert developer.container.calls == calls + 2 and session.spent["turns"] == 3
+    assert developer.container.calls == calls + 3 and session.spent["turns"] == 4  # one turn, twice over at Medium
     agent.stop("terminal")
 
 
@@ -1484,3 +1486,27 @@ def test_estimate_is_on_the_card_and_a_log_that_cannot_be_read_never_stops_a_pla
 
 def test_the_budget_is_protected_so_create_never_approves_a_change_to_his_own_limit():
     assert protected("Aura/src/aura/goal_budget.py")
+
+
+# ── P12: where Trinity's model runs ──────────────────────────────────────────────────────────────
+
+
+def test_the_plan_card_says_which_engine_wrote_the_plan_and_keeps_it(settings):
+    agent, _, session, _ = planning(settings)
+    agent.propose_plan(session, plan_text(), "codex")
+    assert agent.plan_view("terminal")["planner"] == "codex"
+    agent.propose_plan(session, "Nothing to add.", "claude")  # no plan in it: the card still shows Codex's
+    assert agent.plan_view("terminal")["planner"] == "codex"
+    agent._offer_plan(session, parse(plan_text()))  # what a forwarded handoff does: it is her newest reply's
+    assert agent.plan_view("terminal")["planner"] == "claude"
+    agent.stop("terminal")
+
+
+def test_the_hold_button_promises_no_retry_while_the_acceptance_card_comes_first(settings, monkeypatch):
+    agent, _, session, _ = at_the_card(settings, [("failed", ""), ("failed", "a")], [{"Aura/wc.py": "1"}])
+    answer(agent, True)
+    assert agent.neo_state("terminal")["hold_retries"]
+    record = agent._acceptance(session.root)
+    monkeypatch.setattr(agent, "_acceptance_due", lambda session: record)
+    assert not agent.neo_state("terminal")["hold_retries"]
+    agent.stop("terminal")

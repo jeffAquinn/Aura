@@ -2,7 +2,8 @@
 
 Copied into the Developer container, read-only, beside managed-settings.json in /etc/claude-code,
 and run by Claude Code inside the container, never on the Mac. It runs the ticket's agreed check
-(aura-check.json, next to this file) in a throwaway copy of Neo's working folder.
+(aura-check.json, next to this file) in a throwaway copy of Neo's working folder, and then the check of
+an earlier ticket, when that is what sent this one back (P13).
 
 - The check fails and this stop is not already a hook continuation: block the stop once (exit 2).
   Claude Code passes stderr to Neo as the reason to keep working.
@@ -30,9 +31,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-TIMEOUT = 240  # seconds; the hook's own limit in managed-settings.json is longer
+TIMEOUT = 240  # seconds for both checks together; the hook's own limit in managed-settings.json is longer
 OUTPUT = 1_500  # characters of the check's output Neo sees
 # Caches and build output: left out of the copy, as the server's own check copy leaves them out, so a
 # check sees what Aura's workspace snapshot sees. The same names as aura.tools.vault.BUILD_OUTPUT (a
@@ -50,37 +52,55 @@ def main() -> int:
     check = str(agreed.get("check") or "").strip()
     if not check or event.get("stop_hook_active"):
         return 0
+    deadline, cwd = time.monotonic() + TIMEOUT, str(agreed.get("cwd") or "/work")
+    ticket = str(agreed.get("ticket") or "the ticket")
+    if failed := fails(check, cwd, deadline):
+        return remind(f"the agreed check for {ticket}, `{check}`, {failed[0]}. Fix the work so it passes before you finish.",
+                      failed[1])
+    earlier = agreed.get("earlier") if isinstance(agreed.get("earlier"), dict) else {}
+    other = str(earlier.get("check") or "").strip()
+    # It sent this ticket back, so his own check says nothing. Cut short by the time his own took, it says nothing either.
+    if other and (failed := fails(other, cwd, deadline, cut_counts=False)):
+        return remind(f"your own check passes, but the check of the earlier ticket {earlier.get('ticket') or ''}, `{other}`, "
+                      f"{failed[0]}. Your change broke it: keep {ticket}'s work and make this one pass again.", failed[1])
+    return 0
+
+
+def fails(check: str, cwd: str, deadline: float, cut_counts: bool = True) -> tuple[str, str] | None:
+    """How the check fails in a throwaway copy of `cwd`, with the end of its output; None when it
+    passes, and when there is no copy or no time: the server's own run still decides. `cut_counts`:
+    running out of time is a failure."""
+    left = deadline - time.monotonic()
+    if left < 1:
+        return None
     try:
         scratch = tempfile.mkdtemp(prefix="aura-check-")
     except OSError:
-        return 0
+        return None
     try:
         copy = Path(scratch) / "work"
         try:
-            shutil.copytree(str(agreed.get("cwd") or "/work"), copy, symlinks=True,
+            shutil.copytree(cwd, copy, symlinks=True,
                             ignore=shutil.ignore_patterns(*GENERATED))  # as the server's copy leaves them out
         except (OSError, shutil.Error):
-            return 0  # no copy, no reminder: the server's own run still decides
+            return None
         env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": "/tmp",
                "PYTHONDONTWRITEBYTECODE": "1"}
         run = subprocess.run(["sh", "-c", check], cwd=str(copy), env=env,
-                             capture_output=True, text=True, errors="replace", timeout=TIMEOUT, check=False)
+                             capture_output=True, text=True, errors="replace", timeout=left, check=False)
     except subprocess.TimeoutExpired:
-        result, output = f"did not finish within {TIMEOUT} seconds", ""
+        return (f"did not finish within {round(left)} seconds", "") if cut_counts else None
     except OSError as error:
-        result, output = f"could not run ({error})", ""
-    else:
-        if run.returncode == 0:
-            return 0
-        result, output = f"fails (exit code {run.returncode})", (run.stdout + run.stderr)[-OUTPUT:]
+        return f"could not run ({error})", ""
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    ticket = str(agreed.get("ticket") or "the ticket")
+    return None if run.returncode == 0 else (f"fails (exit code {run.returncode})", (run.stdout + run.stderr)[-OUTPUT:])
+
+
+def remind(what: str, output: str) -> int:
     sys.stderr.write(
-        f"Aura's Verify gate: the agreed check for {ticket}, `{check}`, {result}. Fix the work so it passes "
-        "before you finish. If it can't pass, say why in your summary. Aura's server runs this check itself "
-        "after your turn, and only that run counts."
-        + (f"\nCheck output (end):\n{output}" if output else "") + "\n")
+        f"Aura's Verify gate: {what} If it can't pass, say why in your summary. Aura's server runs this check itself "
+        "after your turn, and only that run counts." + (f"\nCheck output (end):\n{output}" if output else "") + "\n")
     return 2
 
 

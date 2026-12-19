@@ -1667,6 +1667,9 @@ struct NeoPlanCard: View {
         if let limits = plan.limitsLine {
             Text(DisplayNames.text(limits)).font(chat.font(0.72)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
+        if let vendor = plan.vendorLine {
+            Text(vendor).font(chat.font(0.72)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
         Text(plan.estimateLine).font(chat.font(0.72)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 

@@ -126,14 +126,14 @@ def test_without_an_agreed_check_there_is_no_hook_but_other_hooks_stay_off(tmp_p
     assert settings == {"allowManagedHooksOnly": True}
 
 
-def _hook(tmp_path, check, event, env=None):
+def _hook(tmp_path, check, event, env=None, **more):
     """Run the hook script as Claude Code would, from a copy beside its aura-check.json."""
     folder = tmp_path / "managed"
     folder.mkdir(exist_ok=True)
     shutil.copyfile(VERIFY_HOOK, folder / "verify_hook.py")
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
-    (folder / "aura-check.json").write_text(json.dumps({"ticket": "T-1", "check": check, "cwd": str(work)}))
+    (folder / "aura-check.json").write_text(json.dumps({"ticket": "T-1", "check": check, "cwd": str(work), **more}))
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir(exist_ok=True)
     return subprocess.run([sys.executable, str(folder / "verify_hook.py")],
@@ -145,6 +145,27 @@ def test_a_failing_check_blocks_the_stop_once_with_its_output(tmp_path):
     run = _hook(tmp_path, "echo 'AssertionError: expected hello' >&2; exit 1", {"stop_hook_active": False})
     assert run.returncode == 2  # Claude Code keeps Neo working
     assert "T-1" in run.stderr and "fails (exit code 1)" in run.stderr and "expected hello" in run.stderr
+
+
+def test_stop_hook_names_the_earlier_ticket_whose_check_this_one_broke(tmp_path):
+    earlier = {"ticket": "T-0", "check": "echo 'AssertionError: the first one broke' >&2; exit 3"}
+    run = _hook(tmp_path, "true", {"stop_hook_active": False}, earlier=earlier)
+    assert run.returncode == 2 and "your own check passes" in run.stderr
+    assert "earlier ticket T-0" in run.stderr and "fails (exit code 3)" in run.stderr and "the first one broke" in run.stderr
+    own_first = _hook(tmp_path, "exit 1", {"stop_hook_active": False}, earlier=earlier)
+    assert own_first.returncode == 2 and "T-1" in own_first.stderr and "T-0" not in own_first.stderr
+    assert _hook(tmp_path, "true", {"stop_hook_active": False}, earlier={**earlier, "check": "true"}).returncode == 0
+    assert _hook(tmp_path, "true", {"stop_hook_active": True}, earlier=earlier).returncode == 0
+
+
+def test_stop_hook_never_blames_the_change_for_an_earlier_check_that_was_cut_short(tmp_path):
+    from time import monotonic
+
+    from aura.developer.verify_hook import fails
+
+    soon = monotonic() + 1.5  # his own check used up the rest of the time both share
+    assert fails("sleep 5", str(tmp_path), soon, cut_counts=False) is None
+    assert "did not finish" in fails("sleep 5", str(tmp_path), monotonic() + 1.5)[0]
 
 
 def test_after_one_reminder_the_turn_may_end_so_neo_can_explain(tmp_path):

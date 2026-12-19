@@ -670,7 +670,8 @@ def test_a_failed_verify_goes_back_to_implement_and_neo_sees_why(settings):
 
     assert session.ledger.tickets[ticket.id].stage == "implement"
     assert any("back to Implement" in line for line in result["output"])
-    assert "check said failed" in session.transcript[-1][1]  # Neo's next turn reads the failure
+    assert "check said failed" in session.transcript[-2][1]  # Neo's next turn reads the failure
+    assert "At Low belief Aura starts no retry by itself" in session.transcript[-1][1]
     agent.stop("terminal")
 
 

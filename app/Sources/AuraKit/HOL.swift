@@ -669,6 +669,15 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
     public let goalCheck: String
     public let expectedFailure: String
     public let limits: Limits?
+    /// Who answers Create's consults while the plan runs, and where that model runs (P11, P12).
+    public struct Adviser: Codable, Sendable, Equatable {
+        public let provider: String
+        public let model: String
+        public let vendor: String
+    }
+    public var adviser: Adviser? = nil
+    /// The engine Trinity wrote this plan on (P12). Nil or empty: not known.
+    public var planner: String? = nil
     public var budget: Budget? = nil
     public var estimate: Estimate? = nil
     /// The packages the plan needs beyond what its checks' container has (N2). Nil or empty: none.
@@ -700,13 +709,27 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
         let lines = [needs?.line, budget?.line, loopLine].compactMap { $0 }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
+    /// P12, the user's decision 7: where Trinity's model runs, and what goes there without a further message.
+    public var vendorLine: String? {
+        var lines: [String] = []
+        if let planner, !planner.isEmpty {
+            let info = EngineInfo.named(planner)
+            lines.append("Trinity wrote this plan on \(info?.label ?? planner) (\(info?.vendor ?? "its vendor")). Your goal and the plan request went there without a further message from you.")
+        }
+        if let adviser {
+            lines.append(adviser.provider == "anthropic"
+                ? "While Create works, its consults go to Trinity's adviser on \(adviser.model) (\(adviser.vendor)), also without a further message."
+                : "While Create works, its consults go to Trinity's adviser on \(adviser.model) and stay on this Mac.")
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
+    }
     public var estimateLine: String {
         estimate?.line ?? "No estimate: there are too few past runs on this engine to go by."
     }
     private var loopLine: String? {
         guard let limits else { return nil }
         return limits.turns == 0
-            ? "Create runs one turn per message here; each next ticket starts when you send one."
+            ? "Create runs one turn per message here: each retry and each next ticket starts when you press Hold or send a message."
             : "After your approval Create starts up to \(limits.turns) further turn\(limits.turns == 1 ? "" : "s") by itself, for at most \(limits.minutes) minutes, then waits for you."
     }
 }
@@ -846,6 +869,8 @@ public struct NeoOrchestrationState: Codable, Sendable, Equatable {
     /// H1/H7: the server would accept Hold for the pending files (a failed Verify, a BLOCK, or a
     /// ticket waiting on earlier tickets' work). Nil or false: no Hold button.
     public var holdAllowed: Bool? = nil
+    /// P5: pressing Hold now starts another try at the same ticket, so the button says so.
+    public var holdRetries: Bool? = nil
     /// A reviewer blocked the ticket in Review: the server would accept "Return to Create", which
     /// sends it back without making the files the user's to decide. Nil or false: no button.
     public var returnAllowed: Bool? = nil
@@ -2299,6 +2324,9 @@ public final class HOLStore {
     /// H7: keeps Neo's files in the workspace for the next turn, and starts that turn when the next
     /// move is Create's (the user's decision, 2026-12-09), so it returns when that work stops. Nothing
     /// reaches the Vault and no file is allowed or denied; the server records the Hold in the workflow.
+    public var holdTitle: String {
+        neo?.holdRetries == true ? "Hold and let Create retry" : "Hold for Create's next turn"
+    }
     public func holdChanges() async {
         guard holdAvailable, let transport = transport(), let terminal else { return }
         busy = true

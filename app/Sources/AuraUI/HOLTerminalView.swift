@@ -1571,7 +1571,7 @@ public struct HOLTerminalView: View {
                     .help("Sends the blocked ticket back to Create with its files and starts the fix. Nothing is written to Aura_Vault, and the decision stays where it was: Create's at its belief level once the fix is verified and reviewed, or yours if you held these files.")
                 }
                 if store.holdAvailable {  // H7: never the default; nothing reaches the Vault
-                    Button("Hold for Create's next turn") {
+                    Button(store.holdTitle) {
                         Task { await store.holdChanges() }  // the same files stay listed: keep the toggles
                     }
                     .disabled(store.busy)

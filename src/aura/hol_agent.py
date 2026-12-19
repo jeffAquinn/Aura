@@ -389,6 +389,8 @@ class AgentSession:
     plan_limits: dict[str, int] = field(default_factory=dict)  # the loop's limits the card showed
     budget: dict[str, float] = field(default_factory=dict)  # the approved goal's budget, as its card showed it (P7)
     spent: dict[str, float] = field(default_factory=nothing_spent)  # by Create, its checks and reviewers since the approval
+    answered_on: str = ""  # the engine of Trinity's newest reply
+    planner: str = ""  # the one the plan on the card was written on (P12)
     estimate: dict | None = None  # what the offered plan may take, from past runs
     # Trinity's newest plan, kept by the server from her reply and waiting for the user's card.
     proposed: Any | None = None
@@ -648,7 +650,30 @@ class HolAgent:
                 result = {"output": [], "changes": [self._change(change, session) for change in session.pending]}
                 break
             output = [text for text in output if not text.endswith(WAITING_LINE)] + [line, *result["output"]]
+        if waits := self._waits_at_low(session, mark):
+            output.append(self._say(session, waits))
         return {**result, "output": output}
+
+    def _waits_at_low(self, session: AgentSession, mark: str) -> str:
+        """P5: at Low the server starts nothing by itself, not a retry and not the next ticket (the user's decision 5;
+        Aura's rulings Q6a and 3). The terminal says what waits and which press starts it."""
+        head = self._active_ticket(session)
+        if session.belief != "low" or head is None or session.blocker or self._acceptance_due(session):
+            return ""
+        can_hold = bool(session.pending) and not session.held  # held files have no Hold button: a message goes on with them
+        press = "press “Hold and let Create retry”, or Deny the files." if can_hold else "send a message."
+        if (move := self._next_move(session, mark)) is not None:
+            key, why, halt = move
+            if key == "next_ticket":
+                return f"{head.id} is next, on the files already held. At Low belief it starts when you send a message."
+            return halt or f"{why} At Low belief Aura starts no retry by itself. It's your turn: {press}"
+        ids = [item.id for item in session.ledger.evidence]
+        fresh = session.ledger.evidence[ids.index(mark) + 1 if mark in ids else 0:]
+        if (head.stage == "check_first" and can_hold
+                and any((t := session.ledger.tickets.get(e.ticket)) is not None and t.stage == "passed" for e in fresh)):
+            return (f"{head.id} is next. At Low belief it starts only when you press Hold, which keeps these files in the "
+                    "workspace for it. You can also Deny the files.")
+        return ""
 
     def _run_turn(self, terminal_id: str, message: str, staged_path: str | None = None, **how) -> dict:
         """One turn, counted against the approved goal's budget: all the time it takes, with its checks and reviewers.
@@ -713,10 +738,10 @@ class HolAgent:
         return max(0.0, min(wanted, CLIENT_WAIT - 300 - 2 * turn))
 
     def _auto_budget(self, session: AgentSession) -> tuple[int, float]:
-        """How many turns the server may start by itself after the user's, and for how long. Above
-        Low belief both are doubled (the user's choice, 2026-12-06): the level says Neo may decide
+        """How many turns the server may start by itself after the user's, and for how long. None at Low
+        (P5); above it both are doubled (the user's choice, 2026-12-06): the level says Neo may decide
         more by himself. It is read before each turn the server starts, so lowering the level takes effect."""
-        scale = 1 if session.belief == "low" else 2
+        scale = 0 if session.belief == "low" else 2
         passed = (sum(ticket.stage == "passed" for ticket in session.ledger.tickets.values())
                   if session.ledger is not None else 0)
         return (scale * max(0, int(getattr(self.developer.settings, "create_auto_turns", 0))),
@@ -763,9 +788,6 @@ class HolAgent:
                 if halt:
                     halt = (f"An earlier ticket's check failed the same way twice after {head.id}'s change, so another "
                             "try by itself would likely fail too. It's your turn: say what to change, or Deny the files.")
-                elif session.belief == "low":  # Aura's ruling, 2026-12-08: at Low the retry is the user's
-                    halt = (f"An earlier ticket's check failed after {head.id}'s change, and at Low belief the retry "
-                            "is yours to start. It's your turn: press Hold to let Neo fix it, or Deny the files.")
                 return "verify_failed", f"{head.id}: an earlier ticket's check failed after the change.", halt
             return "verify_failed", f"{head.id}: its check failed after the change.", halt
         if head.stage == "check_first" and last.ticket != head.id and session.pending and session.held:
@@ -973,7 +995,7 @@ class HolAgent:
                 active = self._active_ticket(session)
                 # The hook runs the check in his container, which never has the goal's packages: there it
                 # would fail whatever he wrote, and push him to work around it (code review, 2026-12-18).
-                remind = ({"ticket": active.id, "check": active.check}
+                remind = ({"ticket": active.id, "check": active.check, **self._broken_earlier(session, active)}
                           if active is not None and active.stage == "implement" and active.check
                           and not self._goal_needs(session.root) else None)
                 runner = ClaudeCodeWithCrew(crew_agents(self.developer.settings.project_dir, set(skills)),
@@ -1923,23 +1945,40 @@ class HolAgent:
         session.transcript.append(("Aura", line + (f"\nCheck output (end):\n{detail}" if detail else "")))
         return [line]
 
+    def _still_counts(self, session: AgentSession, ticket: Ticket) -> list[Ticket]:
+        """The other passed tickets whose files are in the workspace (held or shipped). A cancelled ticket isn't
+        passed, and one whose files the user then declined or denied is left out (create-full-cycle-design.md,
+        step 3; Aura's ruling 3)."""
+        ledger = session.ledger
+        test = self._acceptance(session.root) if session.plan_state == "approved" else None
+        # a Deny leaves the approved test in the workspace, so its check still counts
+        kept = test["ticket"] if test is not None and test["state"] == "approved" else None
+
+        def taken_out(earlier: Ticket) -> bool:
+            last = max((i for i, e in enumerate(ledger.evidence) if e.ticket == earlier.id), default=-1)
+            return earlier.id != kept and any(e.kind == "decision" and e.status in ("declined", "denied")
+                                              for e in ledger.evidence[last + 1:])
+
+        return [t for t in ledger.tickets.values() if t.id != ticket.id and t.stage == "passed" and t.check and not taken_out(t)]
+
+    def _broken_earlier(self, session: AgentSession, ticket: Ticket) -> dict:
+        """P13: the earlier ticket whose check sent this one back, for the Stop hook. Neo's own check passes then, so
+        a reminder that ran only that one let his turn end with the cause still there."""
+        last = next((e for e in reversed(session.ledger.evidence) if e.ticket == ticket.id and e.kind == "check"), None)
+        if last is None or last.stage != "verify" or last.status not in ("failed", "unrunnable") or last.command == ticket.check[:1_000]:
+            return {}
+        earlier = next((t for t in self._still_counts(session, ticket) if t.check[:1_000] == last.command), None)
+        return {"earlier": {"ticket": earlier.id, "check": earlier.check}} if earlier is not None else {}
+
     def _earlier_check(self, session: AgentSession, ticket: Ticket):
         """(the first earlier passed ticket whose check now fails on this workspace, with its outcome,
         or None; the tickets whose check couldn't run). Only a check that ran and failed counts: one
         that timed out or was stopped proves nothing about this change, and Ship's Final Integrity
-        Check runs it again. A ticket counts only while its files are in the workspace (held or
-        shipped): a cancelled ticket isn't passed, and a passed one whose files the user then
-        declined or denied is left out (create-full-cycle-design.md, step 3; Aura's ruling 3)."""
+        Check runs it again."""
         ledger, ran, unrun = session.ledger, {ticket.check}, []
-        test = self._acceptance(session.root) if session.plan_state == "approved" else None
-        # a Deny leaves the approved test in the workspace, so its check still counts
-        kept = test["ticket"] if test is not None and test["state"] == "approved" else None
-        for earlier in ledger.tickets.values():
-            if earlier.id == ticket.id or earlier.stage != "passed" or not earlier.check or earlier.check in ran:
+        for earlier in self._still_counts(session, ticket):
+            if earlier.check in ran:
                 continue
-            last = max((i for i, e in enumerate(ledger.evidence) if e.ticket == earlier.id), default=-1)
-            if earlier.id != kept and any(e.kind == "decision" and e.status in ("declined", "denied") for e in ledger.evidence[last + 1:]):
-                continue  # its files were taken out of the workspace after it passed
             ran.add(earlier.check)
             outcome = self.developer.container.run_check(session.work, earlier.check, CHECK_TIMEOUT, session.stop,
                                                         **self._goal_needs(session.root))
@@ -2520,8 +2559,10 @@ class HolAgent:
 
     # ── P3/P4: the plan card (neo_plan.py; create-full-cycle-design.md, step 1) ────────────────────
 
-    def propose_plan(self, session: AgentSession, reply: str) -> None:
+    def propose_plan(self, session: AgentSession, reply: str, engine: str = "") -> None:
+        """`engine`: the one Trinity answered on, which the plan card names with its vendor (P12)."""
         with self._lock:
+            session.answered_on = engine
             self._propose_plan(session, reply)
 
     def _propose_plan(self, session: AgentSession, reply: str) -> None:
@@ -2558,6 +2599,7 @@ class HolAgent:
         session.binding = binding
         session.needs = {"state": "checking", "packages": [], "present": []} if plan.needs else {}
         session.proposed, session.proposed_digest = plan, plan_digest(plan, session.root.name, binding)
+        session.planner = session.answered_on  # a forwarded handoff is her newest reply too
         session.plan_problem = ""
         session.estimate = self._estimate(session, plan)
         self.audit.record("hol_plan_proposed", terminal=session.terminal_id, session=session.root.name, valid=True,
@@ -2658,6 +2700,9 @@ class HolAgent:
             view["ack"] = self._intent_ack(session)
         return {**({"intent": view} if view else {}),
                 "state": "approved" if approved else "proposed" if plan is not None else "refused",
+                "planner": session.planner,  # P12: whose model wrote it, and who answers the consults while it runs
+                **({"adviser": {"provider": adviser.provider, "model": adviser.model, "vendor": neo_consult.vendor(adviser)}}
+                   if (adviser := self._adviser(session)) is not None else {}),
                 "digest": session.plan_digest if approved else session.proposed_digest,
                 "problem": session.plan_problem, "tickets": tickets,
                 "goal_check": plan.goal_check if plan is not None else "",
@@ -4173,6 +4218,10 @@ class HolAgent:
             state["workflow"] = session.ledger.state()  # the same record that is saved (A2)
             state["plan_only"] = self._plan_only(session)[0]  # W5: the next turn's workspace is read-only
             state["hold_allowed"] = self._hold_problem(session) is None  # H1: the card shows Hold only then
+            head = self._active_ticket(session)
+            state["hold_retries"] = bool(state["hold_allowed"] and head is not None and head.stage == "implement"
+                                         and not self._acceptance_due(session)  # its card comes first
+                                         and self._hold_starts(session, head, session.blocker))  # P5: what the button says
             state["return_allowed"] = self._return_problem(session) is None  # a reviewer's BLOCK: Return to Neo
             # Display names from WORKFLOW_STAGES (W3), as pairs: the app's snake-case decoder would
             # rename dictionary keys such as check_first.

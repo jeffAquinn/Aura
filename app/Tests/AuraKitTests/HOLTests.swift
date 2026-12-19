@@ -366,6 +366,22 @@ struct HOLStoreTests {
         #expect(spent.isSpent && spent.progress?.hasPrefix("Budget spent") == true)
     }
 
+    /// P12 (the user's decision 7): the plan card, like the Launch card, names the vendor of Trinity's model.
+    @Test func thePlanCardAfterTheLaunchCardNamesWhereTrinitysModelRuns() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func line(_ more: String) throws -> String? {
+            try #require(try decoder.decode(HOLPlanAnswer.self, from: Data("""
+            {"plan": {"state": "proposed", "digest": "", "problem": "", "tickets": [], "goal_check": "true", "expected_failure": "e"\(more)}}
+            """.utf8)).plan).vendorLine
+        }
+        #expect(try line("") == nil && line(#", "planner": """#) == nil)  // nothing is claimed that isn't known
+        let codex = try #require(try line(#", "planner": "codex", "adviser": {"provider": "anthropic", "model": "claude-opus-5-5", "vendor": "Anthropic"}"#))
+        #expect(codex.contains("on Codex (OpenAI)") && codex.contains("claude-opus-5-5 (Anthropic)") && codex.contains("without a further message"))
+        let local = try #require(try line(#", "planner": "claude", "adviser": {"provider": "omlx", "model": "gemma", "vendor": "this Mac"}"#))
+        #expect(local.contains("Claude Code (Anthropic)") && local.contains("gemma and stay on this Mac"))
+    }
+
     /// N2: what the plan needs is said on the card, and Approve waits for the server's check of it.
     @Test func approveWaitsForTheCheckOfWhatThePlanNeeds() throws {
         func plan(_ needs: String) throws -> NeoPlanState {

@@ -96,7 +96,7 @@ evidence that allowed each move. Only the moves the contract permits are accepte
   checks of the tickets that passed before it in this workflow, on the same workspace. If one no
   longer passes, that failure is recorded on the current ticket and it goes back to Implement.
   Above Low belief the server starts Neo's fix itself, once; the same failure twice stops for the
-  user. At Low the retry is the user's to start. A cancelled ticket, or one sent back when its
+  user. At Low every retry, and every next ticket, is the user's to start, with Hold (P5). A cancelled ticket, or one sent back when its
   files were denied, is not passed and its check isn't run (2026-12-08; until then a broken
   earlier check was found only by the Final Integrity Check at Ship).
 - **No check.** A handoff without `Check:` opens a ticket whose check is recorded as `missing`.
@@ -118,6 +118,8 @@ evidence that allowed each move. Only the moves the contract permits are accepte
 - **The Stop hook (Claude Code only).**
   - It runs the check the way the server does: in `/work`, with a bare environment that doesn't
     include the Claude token.
+  - When an earlier ticket's check sent this ticket back, the hook runs that check too, after the
+    ticket's own one passes, and the reminder names the earlier ticket (P13).
   - It blocks the end of Neo's turn once. After that, Neo is asked to explain why the check can't
     pass, but that explanation isn't checked. What is enforced is the server's run after the turn.
 

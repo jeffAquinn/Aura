@@ -46,11 +46,13 @@ A request moves through the stages above in order. Check first, Implement, Verif
 
 ### The loop runs until a person is needed (2026-12-06)
 
-One message used to be one turn. After a turn, the workflow record's new evidence says whose move is next, and when it is Neo's the server starts his next turn itself (review `Aura/docs/specs/create-process-review.md`, C1). Two cases count:
+One message used to be one turn. Above Low belief, after a turn, the workflow record's new evidence says whose move is next, and when it is Neo's the server starts his next turn itself (review `Aura/docs/specs/create-process-review.md`, C1). Two cases count:
 
 - **His change failed the agreed check.** The files are held in the workspace, as Hold does, and the next turn starts with the check's output in front of him. Nothing reaches Aura_Vault, and each file still needs an Allow.
 - **The next ticket is up and Neo held the passed ticket's files** at his belief level, so the next one stacks on them. Files still waiting are a Ship decision, and files he denied or shipped change what the next ticket starts from, so the loop stops for the user in both cases.
 - **The goals review blocked his Allow** (The ONE, 2026-12-07). The server records the review's whole reason, reopens the ticket that passed last (`passed → implement`) and holds his files. His next turn starts with that reason. The revised diff needs Verify and a fresh Review before any Allow, and a second block in a row is the user's turn.
+
+At **Low belief** the server starts no turn by itself (`create-full-cycle-design.md` P5). A retry after a failed check, and each next ticket of an approved plan, waits for the user: the terminal says what waits, and **Hold and let Create retry** (or **Hold for Create's next turn**, when the next ticket is up) keeps the files in the workspace and starts that one turn. The Hold is recorded as the user's, so Neo decides nothing about those files afterwards.
 
 The server's note to Neo is marked as the server's, never as the user's message, and each automatic turn is one `hol_agent_continued` audit entry and one line in the terminal ("Aura continues (turn 2 of 4): …"). The loop stops, and says why, when:
 
@@ -58,7 +60,7 @@ The server's note to Neo is marked as the server's, never as the user's message,
 - the check fails twice with the same output (run times aside);
 - a turn changes nothing (the check has nothing new to run on);
 - Neo reports a blocker;
-- the turn budget or the time budget runs out (`AURA_CREATE_AUTO_TURNS`, default 3 after the user's own; `AURA_CREATE_AUTO_SECONDS`, default 1200; 0 turns restores one message, one turn). Above Low belief both budgets are doubled: the user has said Neo may decide more by himself. The level is read before each turn the server starts, so lowering it mid-run cuts the budget. The app waits four hours for the reply, and the server cuts the time budget so that the last turn it starts still ends inside that wait;
+- the turn budget or the time budget runs out (`AURA_CREATE_AUTO_TURNS`, default 3 after the user's own; `AURA_CREATE_AUTO_SECONDS`, default 1200; 0 turns restores one message, one turn). Both budgets are doubled above Low belief, the only place they count: the user has said Neo may decide more by himself. The level is read before each turn the server starts, so lowering it to Low mid-run ends the loop after the turn that is running. The app waits four hours for the reply, and the server cuts the time budget so that the last turn it starts still ends inside that wait;
 - the goal's acceptance test waits for the user (P6): ticket 0 passed Review, or a later ticket changed the test that was approved. Only the user can answer that card; its route (`/plan/acceptance`) is closed to Neo. The audit log has `hol_acceptance_approved`, `hol_acceptance_denied` and `hol_acceptance_changed`, and the record is `acceptance.json` beside `plan.json`, which no container mounts;
 - the user presses Stop, or a turn fails.
 

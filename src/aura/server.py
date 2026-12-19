@@ -1877,7 +1877,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                     # A plan in her reply: the server keeps its own copy for the plan card (P3).
                     live = getattr(trinity_agent, "live_session", lambda: None)()
                     if live is not None:
-                        hol_agent.propose_plan(live, reply)
+                        hol_agent.propose_plan(live, reply, body.developer)
                 save_chat()
 
             return stream_turn(events, lifecycle, t, keeper, check_cold=False, masker=masker,
