@@ -184,7 +184,8 @@ def test_session_belief_endpoint_takes_only_the_four_levels(settings, monkeypatc
     route = f"/v1/hol/terminals/{terminal}/belief"
     assert client.post(route, json={"level": "the_one"}).status_code == 401  # the app's token only
     assert client.post(route, json={"level": "max"}, headers=auth).status_code == 422
-    assert client.post(route, json={"level": "medium"}, headers=auth).json() == {"belief": "medium"}
+    answer = client.post(route, json={"level": "medium"}, headers=auth).json()
+    assert answer["belief"] == answer["neo"]["belief"] == "medium"  # the state too: what Hold does depends on the level (P5)
     client.post(f"/v1/hol/terminals/{terminal}/stop", json={}, headers=auth)
 
 

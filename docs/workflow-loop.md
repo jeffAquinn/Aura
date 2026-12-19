@@ -54,6 +54,15 @@ agents (anthropic.com/engineering/building-effective-agents), and Claude Code co
   runs again, even when nothing changed: the Mac may only have been busy.
   Public Synthesis changes use the [standalone checkout](HOL_WORKFLOW.md) in the GitHub menu.
 - **Stopping.** Aura, as the Oracle, can stop the loop at any gate when the user's intent is unclear.
+- **The plan card.** In a session with a confirmed blueprint, Aura's server asks Trinity for the plan, and the user
+  approves it once on its card. That approval opens the tickets in order, from the stored text. It covers one cycle,
+  and each file still needs an Allow (P3 and P4, 2026-12-08).
+- **The chain.** When a cycle ships, the server asks Trinity for a Learn draft and then for the next cycle's plan, which
+  waits for its own card. A goal takes four cycles at most. It ends when the user accepts Trinity's word that it is
+  complete, or ends it; the server never ends it alone (P9 and P10, 2026-12-19). Stop on one of these requests
+  pauses the chain until the user asks for the next plan. A refused request can be sent again from the card.
+- **The consult.** In Check first or Implement, Neo can ask Trinity's adviser a question, three times a ticket. The answer
+  is advice: it opens no ticket, changes no check and overturns no verdict (P11, 2026-12-08).
 - **The acceptance test is the user's.** When ticket 0 of an approved plan passes Review, a card shows the test's
   files, and nothing else starts until the user approves it, at every belief level (P6, 2026-12-19). Approve
   locks the files by their SHA-256 and starts the next ticket; it is no Allow. Deny, the default, sends ticket 0

@@ -110,7 +110,7 @@ Neo session: you speak as Trinity (additive guidance; everything above and below
   in this form:
   {NEO_PLAN_START}
   Goal check: one shell command, run in /work, that fails now and passes when the whole goal is done
-  Expected failure: 12 to 300 characters that command prints while the goal isn't built
+  Expected failure: 12 to 300 characters that command prints now, before ticket 0 has written its files
   Needs: only when a check needs a package the check container doesn't have. All on this one line,
          12 at most, with commas between them and == for an exact version, for example `Needs: lxml, attrs==24.2.0`
   Size: small, medium or large
@@ -122,8 +122,10 @@ Neo session: you speak as Trinity (additive guidance; everything above and below
   (Size, Stages, Skills and a handoff again for each further ticket)
   {NEO_PLAN_END}
   Ticket 0 comes first and is the acceptance test: Neo writes the files the Goal check runs, and its
-  own Check is that they exist. After it come one to seven tickets that build, each a vertical slice
-  with its own Check, in the order they depend on each other. A goal that needs more than eight
+  own Check is that they exist, nothing more. Every ticket's Check runs again after each later ticket
+  and before the Ship, so it must still pass once the whole goal is built: never check that a test
+  fails, or that a later ticket's file is missing. After it come one to seven tickets that build, each
+  a vertical slice with its own Check, in the order they depend on each other. A goal that needs more than eight
   tickets is a chain of cycles: plan the first cycle and say in one line what the next will cover.
   Give no time or cost figures: Aura's server works them out from each ticket's Size and shows them
   on the plan card. Apply the Unslop rules to the plan: every line says something Neo or the user

@@ -87,6 +87,7 @@ from aura.governor.workshop import DecisionNotRecorded, WorkshopError
 from aura.hol import HolError, HolManager
 from aura import neo_blueprints
 from aura.outcomes import counts as outcome_counts
+from aura.goal_chain import asked_line
 from aura.hol_agent import HolAgent, HolAgentError, ShipRefused
 from aura.hol_terminal import HolTerminal, HolTerminalError
 from aura.connections import ConnectionsError
@@ -1324,6 +1325,12 @@ class HolAcceptanceIn(BaseModel):
     note: str = Field(default="", max_length=2_000)
 
 
+class HolGoalAnswerIn(BaseModel):
+    # The answer between two cycles (P9), for exactly what the card showed (`ack`).
+    ack: str = Field(pattern=r"^[a-f0-9]{64}$")
+    answer: Literal["complete", "next", "end"]
+
+
 class HolAbandonIn(BaseModel):
     # What the confirmation showed: the plan's digest, every file it said would be dropped, and the hash
     # of the workspace then, so a file changed since under the same name is refused.
@@ -1856,7 +1863,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 lifecycle.end(t, "refused", "no engine for the plan")
                 return _error(409, "Trinity plans on Codex or Claude Code. Choose one in Send to.")
             try:  # the server's own words, from its stored blueprint: never the client's text (Aura's ruling Q5)
-                body = body.model_copy(update={"text": trinity_agent.plan_request()})
+                due = trinity_agent.due()  # the first plan, the Learn draft or the next cycle's plan (P9, P10)
+                body = body.model_copy(update={"text": trinity_agent.plan_request(due)})
             except TrinityError as e:
                 lifecycle.end(t, "refused", str(e))
                 return _error(409, str(e))
@@ -1864,11 +1872,11 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             # A Neo session is live: Codex or Claude Code in the chat box is Trinity's engine, reading
             # Neo's workspace read-only. It never becomes a Vault task or reaches Neo by itself.
             try:
-                events = trinity_agent.turn(body.text, body.developer, t.cancel, **({"automatic": True} if body.plan else {}))
+                events = trinity_agent.turn(body.text, body.developer, t.cancel, **({"automatic": True, "due": due} if body.plan else {}))
             except TrinityError as e:
                 lifecycle.end(t, "refused", str(e))
                 return _error(409, str(e))
-            text = body.text
+            text = asked_line(due) if body.plan and due else body.text
 
             def remember(state: str, reply: str, card: ApprovalNeeded | None) -> None:
                 # Trinity's turn joins Aura's conversation, so ChatView keeps it after a restart.
@@ -1876,8 +1884,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                     aura.record_exchange(text, reply)
                     # A plan in her reply: the server keeps its own copy for the plan card (P3).
                     live = getattr(trinity_agent, "live_session", lambda: None)()
-                    if live is not None:
-                        hol_agent.propose_plan(live, reply, body.developer)
+                    if live is not None and not (body.plan and due.startswith("learn")):  # a Learn draft is never a plan
+                        hol_agent.propose_plan(live, reply, body.developer, automatic=body.plan)
                 save_chat()
 
             return stream_turn(events, lifecycle, t, keeper, check_cold=False, masker=masker,
@@ -3073,6 +3081,17 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))
 
+    @app.post("/v1/hol/terminals/{terminal_id}/plan/goal")
+    def hol_terminal_goal(terminal_id: str, body: HolGoalAnswerIn) -> Response:
+        """The user's answer between two cycles of a goal (P9). Not a route Neo may use (`neo_belief.NEO_MAY`)."""
+        try:
+            if not hol_terminal.status(terminal_id, 0)["running"]:
+                return _error(409, "This HOL terminal has stopped.")
+            result = hol_agent.answer_goal(terminal_id, body.ack, body.answer)
+            return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
+        except (HolAgentError, HolTerminalError) as e:
+            return _error(409, str(e))
+
     @app.get("/v1/hol/terminals/{terminal_id}/plan/abandon")
     def hol_terminal_goal_to_abandon(terminal_id: str) -> Response:
         """What the confirmation shows: the plan's digest and every file an Abandon would drop now."""
@@ -3165,7 +3184,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     @app.post("/v1/hol/terminals/{terminal_id}/belief")
     def hol_terminal_belief(terminal_id: str, body: HolBeliefIn) -> Response:
         try:
-            return JSONResponse(hol_agent.set_belief(terminal_id, body.level))
+            result = hol_agent.set_belief(terminal_id, body.level)
+            return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})  # the level decides what Hold does (P5)
         except HolAgentError as e:
             return _error(409, str(e))
 

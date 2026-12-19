@@ -594,8 +594,8 @@ def test_the_stop_hook_is_given_the_earlier_ticket_whose_check_this_one_broke(se
     agent.stop("terminal")
 
 
-def test_at_low_belief_held_files_are_never_answered_with_a_hold_button(settings):
-    """Belief lowered while files are held: there is no Hold to press, so the terminal names what works."""
+def test_at_low_belief_held_files_name_the_press_that_works(settings):
+    """Belief lowered while files are held: the next ticket still waits for the user's own Hold."""
     ok, bad = ("passed", ""), ("failed", "")
     agent, _, first = ticketed(looping(settings), [bad, ok], container=Scripted([]), extra_ticket=True, belief="low")
     session = agent.sessions["terminal"]
@@ -604,7 +604,83 @@ def test_at_low_belief_held_files_are_never_answered_with_a_hold_button(settings
     agent.send("terminal", "Make them pass.")
     session.held = True
     said = agent._waits_at_low(session, mark)
-    assert "send a message" in said and "press" not in said and first.stage == "passed"
+    assert "only when you press Hold" in said and "send a message" not in said and first.stage == "passed"
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("holder", [AUTO, "Neo"])
+def test_at_low_belief_a_message_never_starts_the_next_ticket_on_held_files(settings, holder):
+    """Aura's HOLD on 614ce77: the level was lowered while Neo or the server held the files, and a message started the
+    next ticket. Ruling 3: only the user's Hold does."""
+    ok, bad = ("passed", ""), ("failed", "")
+    agent, developer, first = ticketed(looping(settings), [bad, ok, bad, ok, ok], container=Scripted([]), extra_ticket=True, belief="low")
+    session, container = agent.sessions["terminal"], developer.container
+    agent._review_ticket = passing_review(agent)
+    mark = agent._newest_evidence(session)
+    agent.send("terminal", "Make them pass.")
+    assert first.stage == "passed" and container.calls == 1
+    agent._hold(session, by=holder)
+
+    with pytest.raises(HolAgentError, match="starts only when you press Hold"):
+        agent.send("terminal", "Go on.")
+    assert container.calls == 1 and session.held and "press Hold" in agent._waits_at_low(session, mark)
+    assert agent.neo_state("terminal")["hold_allowed"]
+
+    agent.hold_and_continue("terminal")
+    assert container.calls == 2
+    assert [e.actor for e in session.ledger.evidence if e.kind == "decision" and e.status == "held"][-1] == "User"
+    agent.stop("terminal")
+
+
+def test_at_low_belief_a_message_goes_on_when_the_turn_after_the_users_own_hold_didnt_start(settings):
+    """Their press was made: it is never asked for twice, and the button isn't offered again."""
+    ok, bad = ("passed", ""), ("failed", "")
+    agent, developer, _ = ticketed(looping(settings), [bad, ok, bad, ok, ok], container=Scripted([]), extra_ticket=True, belief="low")
+    agent._review_ticket = passing_review(agent)
+    agent.send("terminal", "Make them pass.")
+    agent.hold("terminal")
+    assert not agent.neo_state("terminal")["hold_allowed"]
+    agent.send("terminal", "Go on.")
+    assert developer.container.calls == 2
+    agent.stop("terminal")
+
+
+def test_at_low_belief_a_hold_for_one_ticket_never_starts_the_next(settings):
+    """Re-check of the fix: T-1 waits in Review on files the user held; the message that finishes its review ends there."""
+    ok, bad = ("passed", ""), ("failed", "")
+    agent, developer, first = ticketed(looping(settings), [bad, ok, bad, ok, ok], container=Scripted([]), extra_ticket=True, belief="low")
+    session, container = agent.sessions["terminal"], developer.container
+    agent._review_ticket = lambda current: []  # the reviewers couldn't finish
+    agent.send("terminal", "Make them pass.")
+    assert first.stage == "review" and container.calls == 1
+    agent.hold_and_continue("terminal")  # it starts nothing in Review
+    assert container.calls == 1 and session.hold_for == first.id
+
+    agent._review_ticket = passing_review(agent)
+    said = agent.send("terminal", "Finish the review.")
+    assert first.stage == "passed" and container.calls == 1  # the next ticket didn't start
+    assert "starts only when you press Hold" in said["output"][-1] and said["changes"]
+    assert agent.neo_state("terminal")["hold_allowed"]
+    with pytest.raises(HolAgentError, match="press Hold"):
+        agent.send("terminal", "Go on.")
+
+    agent.hold_and_continue("terminal")
+    assert container.calls == 2
+    agent.stop("terminal")
+
+
+def test_at_low_belief_a_turn_that_never_ran_doesnt_count_as_the_next_tickets_start(settings):
+    """Re-check of the fix: the ticket's start is saved before the engine is asked, and the engine can refuse."""
+    ok, bad = ("passed", ""), ("failed", "")
+    agent, developer, _ = ticketed(looping(settings), [bad, ok, bad, ok, ok], container=Scripted([]), extra_ticket=True, belief="low")
+    session = agent.sessions["terminal"]
+    agent._review_ticket = passing_review(agent)
+    agent.send("terminal", "Make them pass.")
+    agent._hold(session, by="Neo")
+    agent._save_ticket_start(session, agent._active_ticket(session))
+    with pytest.raises(HolAgentError, match="press Hold"):
+        agent.send("terminal", "Go on.")
+    assert agent.neo_state("terminal")["hold_allowed"] and developer.container.calls == 1
     agent.stop("terminal")
 
 

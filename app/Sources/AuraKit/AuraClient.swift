@@ -172,6 +172,8 @@ public protocol AuraTransport: ComputerChannel {
     func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult
     /// P6: the user's answer to the acceptance-test card, with what Create should change on a Deny.
     func decideHOLAcceptance(_ id: String, digest: String, approve: Bool, note: String) async throws -> HOLMessageResult
+    /// P9: the user's answer between two cycles of a goal.
+    func answerHOLGoal(_ id: String, ack: String, answer: String) async throws -> HOLMessageResult
     func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon
     func abandonHOLGoal(_ id: String, _ shown: GoalToAbandon) async throws -> HOLMessageResult
     func holHistory() async throws -> HOLHistory
@@ -191,7 +193,7 @@ public protocol AuraTransport: ComputerChannel {
     func holComputer(_ id: String) async throws -> HOLComputerGrant
     func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant
     /// Neo's belief level for this session (the user's control only); returns the level the server set.
-    func setHOLBelief(_ id: String, level: String) async throws -> String
+    func setHOLBelief(_ id: String, level: String) async throws -> HOLBeliefReply
     /// Choice 1 · Goal and Blueprint: Aura's proposal for a goal (and the staged source, described).
     func proposeHOLBlueprint(goal: String, stagedPath: String?) async throws -> NeoBlueprint
     /// The approved, enabled team skills a blueprint may name.
@@ -371,6 +373,9 @@ extension AuraTransport {
     public func decideHOLAcceptance(_ id: String, digest: String, approve: Bool, note: String) async throws -> HOLMessageResult {
         throw AuraClientError.badResponse
     }
+    public func answerHOLGoal(_ id: String, ack: String, answer: String) async throws -> HOLMessageResult {
+        throw AuraClientError.badResponse
+    }
     public func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon { throw AuraClientError.badResponse }
     public func abandonHOLGoal(_ id: String, _ shown: GoalToAbandon) async throws -> HOLMessageResult {
         throw AuraClientError.badResponse
@@ -386,7 +391,7 @@ extension AuraTransport {
     public func stopHOLTerminal(_ id: String) async throws -> HOLTerminalState { throw AuraClientError.badResponse }
     public func holComputer(_ id: String) async throws -> HOLComputerGrant { throw AuraClientError.badResponse }
     public func moveHOLComputer(_ id: String, action: String, apps: [HOLComputerGrant.App]) async throws -> HOLComputerGrant { throw AuraClientError.badResponse }
-    public func setHOLBelief(_ id: String, level: String) async throws -> String { throw AuraClientError.badResponse }
+    public func setHOLBelief(_ id: String, level: String) async throws -> HOLBeliefReply { throw AuraClientError.badResponse }
     public func proposeHOLBlueprint(goal: String, stagedPath: String?) async throws -> NeoBlueprint { throw AuraClientError.badResponse }
     public func holSkills() async throws -> [HOLSkillInfo] { [] }
     public func prepareStartupModel() async throws {}
@@ -709,6 +714,12 @@ public final class AuraClient: AuraTransport {
         return try Self.decoder.decode(HOLMessageResult.self, from: await send(r))
     }
 
+    public func answerHOLGoal(_ id: String, ack: String, answer: String) async throws -> HOLMessageResult {
+        struct Body: Encodable { let ack: String; let answer: String }
+        return try Self.decoder.decode(HOLMessageResult.self, from: await send(request(
+            "/v1/hol/terminals/\(id)/plan/goal", body: Body(ack: ack, answer: answer))))
+    }
+
     public func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon {
         try Self.decoder.decode(GoalToAbandon.self, from: await send(request("/v1/hol/terminals/\(id)/plan/abandon")))
     }
@@ -784,11 +795,10 @@ public final class AuraClient: AuraTransport {
                                        from: await send(request("/v1/hol/terminals/\(id)/computer", body: body)))
     }
 
-    public func setHOLBelief(_ id: String, level: String) async throws -> String {
+    public func setHOLBelief(_ id: String, level: String) async throws -> HOLBeliefReply {
         struct Body: Encodable { let level: String }
-        struct Reply: Decodable { let belief: String }
-        return try Self.decoder.decode(Reply.self, from: await send(request("/v1/hol/terminals/\(id)/belief",
-                                                                              body: Body(level: level)))).belief
+        return try Self.decoder.decode(HOLBeliefReply.self, from: await send(request("/v1/hol/terminals/\(id)/belief",
+                                                                                     body: Body(level: level))))
     }
 
     public func proposeHOLBlueprint(goal: String, stagedPath: String?) async throws -> NeoBlueprint {

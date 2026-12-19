@@ -61,9 +61,10 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         return nil
     }
     var beliefs: [String] = []
-    func setHOLBelief(_ id: String, level: String) async throws -> String {
+    var nextBeliefNeo: NeoOrchestrationState?
+    func setHOLBelief(_ id: String, level: String) async throws -> HOLBeliefReply {
         beliefs.append(level)
-        return level
+        return HOLBeliefReply(belief: level, neo: nextBeliefNeo)
     }
     var computerMoves: [String] = []
     var refuseComputer: String?
@@ -118,6 +119,11 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         if let refuseTest { throw AuraClientError.http(status: 409, message: refuseTest) }
         testAnswers.append("\(approve) \(digest.prefix(2)) \(note)")
         return HOLMessageResult(output: ["The user answered the test's card."], changes: nextChanges, neo: nextNeo)
+    }
+    var goalAnswers: [String] = []
+    func answerHOLGoal(_ id: String, ack: String, answer: String) async throws -> HOLMessageResult {
+        goalAnswers.append("\(answer) \(ack.prefix(2))")
+        return HOLMessageResult(output: [], changes: [], neo: nextNeo)
     }
     func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon {
         GoalToAbandon(digest: String(repeating: "a", count: 64), files: filesToAbandon, workspace: String(repeating: "b", count: 64))
@@ -527,6 +533,21 @@ struct HOLStoreTests {
         #expect(transport.holds == ["term-1"] && transport.liveDecisions.isEmpty)
         #expect(store.pendingChanges.map(\.path) == ["Aura/a.txt"])  // held, still listed
         #expect(store.changesHeld && !store.hasUndecidedChanges && !store.holdAvailable)
+
+        // P5: at Low belief the next ticket waits for the user's own Hold on files Create already held.
+        state.held = true
+        state.holdAllowed = false
+        transport.nextNeo = state
+        await store.sendMessage("a turn that ends with the files held")
+        #expect(!store.hasUndecidedChanges && !store.holdAvailable)
+        state.holdAllowed = true
+        transport.nextBeliefNeo = state
+        #expect(await store.setBelief("low"))  // lowering the level while nothing runs brings the button (re-check)
+        #expect(!store.hasUndecidedChanges && store.holdAvailable)
+        state.holdAllowed = false
+        transport.nextNeo = state
+        await store.sendMessage("held by the user: the server offers no second Hold")
+        #expect(!store.holdAvailable)
 
         // Code review: the point of Hold is that Neo's next turn can be sent.
         let sent = transport.messages.count

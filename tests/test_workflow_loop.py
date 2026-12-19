@@ -62,6 +62,18 @@ def test_the_doc_table_is_generated_from_the_code():
         "docs/workflow-loop.md is out of date: paste aura.neo_agents.workflow_markdown() between its markers.")
 
 
+def test_the_docs_describe_the_plan_card_the_chain_and_the_consult():
+    """P14: the limits the text names are the code's."""
+    from aura.goal_chain import MAX_CYCLES
+    from aura.neo_consult import CONSULTS_PER_TICKET
+
+    loop = " ".join(DOC.read_text(encoding="utf-8").split())
+    workflow = (DOC.parent / "HOL_WORKFLOW.md").read_text(encoding="utf-8")
+    assert "**The plan card.**" in loop and "**The chain.**" in loop and "**The consult.**" in loop
+    assert (MAX_CYCLES, CONSULTS_PER_TICKET) == (4, 3) and "four cycles at most" in loop and "three times a ticket" in loop
+    assert "**Chained cycles**" in workflow and "**Learn is drafted**" in workflow and "Not built yet" not in workflow
+
+
 def test_r6_r7_stage_and_role_skills():
     """skills-audit-plan.md Step 3 (R6 + R7): the stage and role maps exactly; model_context_guard
     serves Aura's chat only, and Implement stays without a skill on purpose."""

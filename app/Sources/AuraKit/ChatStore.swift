@@ -62,7 +62,11 @@ public final class ChatStore {
     }
 
     public private(set) var items: [Item] = []
-    public private(set) var phase: Phase = .idle
+    public private(set) var phase: Phase = .idle {
+        didSet {  // a request that waited for the chat to be free goes once whatever ended here is done (P9)
+            if phase == .idle, oldValue != .idle { Task { @MainActor [weak self] in self?.sendDueGoalRequest() } }
+        }
+    }
     public var connection: Connection = .starting
     /// Server-observed runtime and governance evidence, refreshed every 30 seconds while connected.
     public private(set) var health: Health?
@@ -191,7 +195,19 @@ public final class ChatStore {
     @ObservationIgnored public var onClarifyPlan: (@MainActor (CreateIntent, String) async -> String?)?
     /// P6: the acceptance-test card's answer, sent the same way.
     @ObservationIgnored public var onAcceptance: (@MainActor (AcceptanceTest, Bool, String) async -> String?)?
-    public private(set) var decidingHOLPlan = false
+    /// P9: the answer between two cycles of a goal, sent the same way.
+    @ObservationIgnored public var onGoalAnswer: (@MainActor (NeoGoal, String) async -> String?)?
+    /// The server's requests this session already sent to Trinity, so a poll never sends one twice.
+    private var sentGoalRequests: Set<String> = []
+    /// The running turn is such a request, so Stop also ends the ones that would follow by themselves.
+    @ObservationIgnored private var goalRequestRuns = false
+    @ObservationIgnored private var goalRequestsStopped = false
+    @ObservationIgnored private var startingNewChat = false
+    public private(set) var decidingHOLPlan = false {
+        didSet {  // the answer's own reply may have brought the next request (P9)
+            if oldValue, !decidingHOLPlan { Task { @MainActor [weak self] in self?.sendDueGoalRequest() } }
+        }
+    }
     public private(set) var holPlanError: String?
     /// Trinity's plan as the server holds it, while a session runs: the plan card's content.
     public var holPlan: NeoPlanState? { holSessionActive ? holNeo?.plan : nil }
@@ -214,6 +230,7 @@ public final class ChatStore {
               let sender = onDecideHOLPlan else { return }
         let bound = onBoundPlan
         if plan.bound(approve) && (shown != plan || bound == nil) { return }
+        if approve { goalRequestsStopped = false }  // the user goes on: what this cycle's Ship owes is asked for again
         decidingHOLPlan = true
         holPlanError = nil
         Task { @MainActor [weak self] in
@@ -223,6 +240,44 @@ public final class ChatStore {
             self?.holPlanError = problem
             self?.decidingHOLPlan = false
         }
+    }
+
+    public func answerGoal(_ shown: NeoGoal, _ answer: String) {
+        guard !decidingHOLPlan, holPlan?.goal == shown, shown.isBetweenCycles, let sender = onGoalAnswer else { return }
+        goalRequestsStopped = false
+        decidingHOLPlan = true
+        holPlanError = nil
+        Task { @MainActor [weak self] in
+            let problem = await sender(shown, answer)
+            self?.holPlanError = problem
+            self?.decidingHOLPlan = false
+        }
+    }
+
+    /// P9 and P10: when a cycle ships the server owes Trinity a request (the Learn draft, then the next plan). The app
+    /// only says when the chat is free: the server writes the request, and what she plans waits for its own card.
+    private func sendDueGoalRequest() {
+        guard holSessionActive, let goal = holPlan?.goal, let said = goal.dueNotice, !sentGoalRequests.contains(goal.due),
+              !goalRequestsStopped, !startingNewChat, !decidingHOLPlan, canSend, let transport else { return }
+        sentGoalRequests.insert(goal.due)
+        goalRequestRuns = true
+        var notice = Item(role: .aura, text: said)
+        notice.speaker = "notice"
+        items.append(notice)
+        trinityTurns.insert(notice.id)
+        run(transport.planChat(engine: developer ?? Self.trinityEngine(among: developerInfo?.engines)))
+    }
+
+    /// A request that went out and is still due was refused or never arrived: the user can send it again.
+    public func goalRequestFailed(_ goal: NeoGoal) -> Bool {
+        !goal.due.isEmpty && canSend && (goalRequestsStopped || sentGoalRequests.contains(goal.due))
+    }
+
+    public func retryGoalRequest(_ shown: NeoGoal) {
+        guard holPlan?.goal == shown, goalRequestFailed(shown) else { return }
+        goalRequestsStopped = false
+        sentGoalRequests.remove(shown.due)
+        sendDueGoalRequest()
     }
 
     public func decideAcceptance(_ shown: AcceptanceTest, approve: Bool, note: String) {
@@ -441,6 +496,8 @@ public final class ChatStore {
             holTranscript = nil  // a new session: never forward the last session's output
             trinityTurns = []
             forwardedTrinityTurn = nil
+            sentGoalRequests = []
+            goalRequestsStopped = false
             personaBeforeNeo = persona
             persona = PersonaInfo(
                 name: "Trinity",
@@ -502,6 +559,7 @@ public final class ChatStore {
             holPlanError = nil  // another plan or test: its own card, no old refusal
         }
         holNeo = state
+        sendDueGoalRequest()
     }
 
     /// Explicitly answers a pending Neo task through the HOL file-change approval path.
@@ -721,6 +779,7 @@ public final class ChatStore {
         // logically lock the control after one request.
         guard isBusy else { return }
         guard !isStopping else { return }
+        if goalRequestRuns { goalRequestsStopped = true }
         if let remote = remoteTurn, let transport {  // a Slack command: the feed's `done` ends it here
             phase = .stopping
             stopCleanupPending = true
@@ -1144,6 +1203,12 @@ public final class ChatStore {
 
     public func newConversation() async {
         dictationContext = UUID()
+        if goalRequestRuns { goalRequestsStopped = true }  // it ends that request, as Stop does: the server pauses the chain
+        startingNewChat = true  // the turn it cancels must not let a goal's request start under the reset
+        defer {
+            startingNewChat = false
+            sendDueGoalRequest()
+        }
         cancelTurn()
         await turnTask?.value
         try? await transport?.newConversation()
@@ -1709,6 +1774,7 @@ public final class ChatStore {
     }
 
     private func endTurn() {
+        goalRequestRuns = false
         Task {
             await refreshHealth()  // the model's state just changed (loaded, or done): show it now
             await refreshChatInputCapacity()

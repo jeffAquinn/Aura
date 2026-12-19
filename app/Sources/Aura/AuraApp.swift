@@ -87,6 +87,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let hol else { return "Create isn't running." }
             return await hol.decidePlan(approve: approve) ? nil : (hol.planError ?? "The plan wasn't decided.")
         }
+        store.onGoalAnswer = { [weak hol] shown, answer in
+            guard let hol else { return "Create isn't running." }
+            return await hol.answerGoal(shown, answer) ? nil : (hol.planError ?? "The goal wasn't answered.")
+        }
         store.onAcceptance = { [weak hol] shown, approve, note in
             guard let hol else { return "Create isn't running." }
             return await hol.decideAcceptance(shown, approve: approve, note: note) ? nil : (hol.planError ?? "The test wasn't decided.")

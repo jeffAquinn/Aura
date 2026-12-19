@@ -615,6 +615,49 @@ public struct CreateIntent: Codable, Sendable, Equatable {
     public let enforced: Bool
 }
 
+/// P9: a goal planned as a chain of Create cycles, each with its own plan card and its own Ship.
+public struct NeoGoal: Codable, Sendable, Equatable {
+    public struct Cycle: Codable, Sendable, Equatable, Identifiable {
+        public let cycle: Int
+        public let state: String
+        public let commit: String
+        public let goalCheck: String
+        public let files: Int
+        public let tickets: [String]
+        public var id: Int { cycle }
+
+        public var line: String {
+            var parts = ["Cycle \(cycle): \(state)"]
+            if state == "shipped" {
+                parts.append("\(files) file\(files == 1 ? "" : "s")")
+                if !goalCheck.isEmpty { parts.append("whole-goal check \(goalCheck)") }
+                if !commit.isEmpty { parts.append("commit \(commit)") }
+            }
+            return parts.joined(separator: " · ")
+        }
+    }
+    public let state: String
+    /// Trinity's reason that nothing is left to build, waiting for the user's answer. Empty: she gave none.
+    public let complete: String
+    public let max: Int
+    /// The request the server owes Trinity now, "learn-1" or "cycle-2.0". Empty: none.
+    public let due: String
+    /// What an answer covers: the cycles and the question as shown.
+    public let ack: String
+    public let cycles: [Cycle]
+
+    public var earlier: [Cycle] { cycles.filter { $0.state != "approved" } }
+    /// Nothing runs and the user can answer for the goal.
+    public var isBetweenCycles: Bool { state == "open" && cycles.last.map { $0.state == "shipped" } == true }
+    public var canContinue: Bool { isBetweenCycles && cycles.count < max }
+    /// Said in the chat when Aura sends a request that the user didn't type.
+    public var dueNotice: String? {
+        if due.hasPrefix("learn") { return "Cycle \(cycles.count) shipped. Aura asked Trinity to draft the handoff for the next session. Nothing is saved." }
+        if due.hasPrefix("cycle") { return "Aura asked Trinity for cycle \(cycles.count + 1) of at most \(max). Its plan waits for your Approve." }
+        return nil
+    }
+}
+
 public struct NeoPlanState: Codable, Sendable, Equatable {
     public var intent: CreateIntent? = nil
     public struct Limits: Codable, Sendable, Equatable {
@@ -669,6 +712,8 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
     public let goalCheck: String
     public let expectedFailure: String
     public let limits: Limits?
+    /// P9: the chain of cycles this goal takes, as the server records it. Nil: no cycle was approved yet.
+    public var goal: NeoGoal? = nil
     /// Who answers Create's consults while the plan runs, and where that model runs (P11, P12).
     public struct Adviser: Codable, Sendable, Equatable {
         public let provider: String
@@ -839,6 +884,13 @@ public struct AcceptanceTest: Codable, Sendable, Equatable {
 
 public struct HOLPlanAnswer: Codable, Sendable, Equatable {
     public let plan: NeoPlanState?
+}
+
+/// The server's answer to a belief change. The level decides what Hold does at Low, so the state comes with it (P5).
+public struct HOLBeliefReply: Decodable, Sendable {
+    public let belief: String
+    public let neo: NeoOrchestrationState?
+    public init(belief: String, neo: NeoOrchestrationState? = nil) { self.belief = belief; self.neo = neo }
 }
 
 public struct NeoOrchestrationState: Codable, Sendable, Equatable {
@@ -1460,8 +1512,8 @@ public final class HOLStore {
         defer { busy = false }
         do {
             let accepted = try await transport.setHOLBelief(terminal.id, level: level)
-            neo?.belief = accepted
-            chosenBelief = accepted
+            if let state = accepted.neo { publishNeo(state) } else { neo?.belief = accepted.belief }
+            chosenBelief = accepted.belief
             lastError = nil
             return true
         } catch {
@@ -2239,6 +2291,31 @@ public final class HOLStore {
         }
     }
 
+    /// P9: the user's answer between two cycles ("complete", "next" or "end"), for exactly the goal the card showed.
+    @discardableResult
+    public func answerGoal(_ shown: NeoGoal, _ answer: String) async -> Bool {
+        planError = nil
+        guard let transport = transport(), let terminal, !decidingPlan else { return false }
+        guard neo?.plan?.goal == shown else {
+            planError = "The goal changed. Read the current card."
+            return false
+        }
+        decidingPlan = true
+        defer { decidingPlan = false }
+        do {
+            let result = try await transport.answerHOLGoal(terminal.id, ack: shown.ack, answer: answer)
+            publishNeo(result.neo ?? neo)
+            appendOutput(result.output, mirrorToChat: true)
+            return true
+        } catch let AuraClientError.http(_, message) {
+            planError = message
+            return false
+        } catch {
+            planError = FriendlyMessage.holTurn(error)
+            return false
+        }
+    }
+
     /// P8: a plan the user approved is running, so the terminal shows its "Abandon goal" row.
     public var goalApproved: Bool { neo?.plan?.state == "approved" && terminal?.running == true }
 
@@ -2318,7 +2395,8 @@ public final class HOLStore {
 
     /// H7: Hold is offered only when the server says it applies; it is never the default.
     public var holdAvailable: Bool {
-        neo?.holdAllowed == true && hasUndecidedChanges && terminal != nil
+        // Held files too, when the server says so: at Low belief the next ticket waits for the user's own Hold (P5).
+        neo?.holdAllowed == true && (hasUndecidedChanges || (neo?.held == true && !pendingChanges.isEmpty)) && terminal != nil
     }
 
     /// H7: keeps Neo's files in the workspace for the next turn, and starts that turn when the next

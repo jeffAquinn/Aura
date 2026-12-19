@@ -1657,6 +1657,13 @@ struct NeoPlanCard: View {
     }
     private var short: Bool { Self.isShort(plan, panel) }
 
+    static func title(_ plan: NeoPlanState) -> String {
+        if plan.state == "shipped", let goal = plan.goal { return "Cycle \(goal.cycles.count) of this goal has shipped" }
+        if plan.tickets.isEmpty { return "Trinity's plan can't be approved" }
+        let cycle = plan.goal.map { $0.earlier.isEmpty ? "" : " · cycle \($0.cycles.count + 1) of at most \($0.max)" } ?? ""
+        return "Trinity's plan · \(plan.tickets.count) tickets\(cycle)"
+    }
+
     private var explanation: some View {
         Text("Approve it once and Create opens every ticket from the text below, in this order. Later changes to a ticket need your Forward. Each file still needs an Allow: yours, or Create's within the Belief level you chose.")
             .font(chat.font(0.76)).foregroundStyle(.secondary)
@@ -1675,8 +1682,7 @@ struct NeoPlanCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(plan.tickets.isEmpty ? "Trinity's plan can't be approved"
-                                       : "Trinity's plan · \(plan.tickets.count) tickets",
+            Label(Self.title(plan),
                   systemImage: "list.bullet.clipboard")
                 .font(chat.font(0.86, weight: .semibold))
             if !plan.problem.isEmpty {
@@ -1729,6 +1735,9 @@ struct NeoPlanCard: View {
                 }
                 .frame(maxHeight: short ? min(320, panel.height * 0.4) : 320)
                 if !short { limits }
+            }
+            if let goal = plan.goal, plan.state != "approved", !goal.earlier.isEmpty {
+                GoalChainView(store: store, goal: goal, planWaits: plan.canDeny)
             }
             if let error = store.holPlanError {
                 Label(DisplayNames.text(error), systemImage: "exclamationmark.triangle.fill")
