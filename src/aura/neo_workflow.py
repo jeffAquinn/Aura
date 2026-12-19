@@ -344,9 +344,33 @@ class WorkflowLedger:
 
     def _checks_waiting(self) -> tuple[list[Evidence], set[str]]:
         """The checks since the files now waiting began to wait, and the tickets whose recheck at Ship couldn't run."""
-        decided = max((i for i, e in enumerate(self.evidence) if e.kind == "decision" and e.status in DECIDED), default=-1)
-        checks = [e for e in self.evidence[decided + 1:] if e.kind == "check" and e.ticket in self.tickets]
+        checks = [e for e in self._since_decided() if e.kind == "check" and e.ticket in self.tickets]
         return checks, {e.ticket for e in checks if e.stage == "ship" and e.status not in RAN}
+
+    def _since_decided(self) -> list[Evidence]:
+        decided = max((i for i, e in enumerate(self.evidence) if e.kind == "decision" and e.status in DECIDED), default=-1)
+        return self.evidence[decided + 1:]
+
+    def goal_check_owed(self) -> bool:
+        """Whether the plan's whole-goal check ran at Ship for the waiting files and didn't pass (P7). From then on no
+        file ships before it passes, whatever stage its tickets are in: no written reason stands in for it."""
+        with self._lock:
+            return any(e.kind == "goal_check" and e.status != "passed" for e in self._since_decided())
+
+    def goal_failed_at_ship(self) -> tuple[Ticket, Evidence] | None:
+        """(the ticket the user's Hold sends back, that check), or None (P7). It is the ticket that passed last, as
+        for a timeout (N12). Only a check that says something about the files: with Docker down Create has nothing to fix."""
+        with self._lock:
+            found = next((e for e in reversed(self._since_decided()) if e.kind == "goal_check"), None)
+            if found is None or found.status not in ("failed", "timed_out", "unrunnable"):
+                return None  # the usual case: the workspace isn't hashed for it
+            # not only the reviewed revision: the user may have sent a file back since, and the goal then needs it again
+            passed = self._passed_in_order()
+            if (self.stage != "tickets" or not passed or any(t.stage not in TERMINAL for t in self.tickets.values())
+                    or (self.snapshot is not None and found.snapshot != self.snapshot())):
+                return None
+            last = passed[-1]
+            return (last, found) if self.evidence.index(found) >= self._passed_at(last) else None
 
     def unrun_rechecks(self) -> list[Ticket]:
         """The tickets whose check couldn't run at Ship and hasn't run since on the files as they are now: no
@@ -392,6 +416,10 @@ class WorkflowLedger:
             hung = [name for name, e in found.items() if self.evidence.index(e) >= self._passed_at(last)
                     and e.snapshot == revision.snapshot]
             return (last, hung) if hung else None
+
+    def _passed_in_order(self) -> list[Ticket]:
+        order = {m.subject: i for i, m in enumerate(self.moves) if m.to_stage == "passed"}
+        return sorted((t for t in self.tickets.values() if t.stage == "passed"), key=lambda t: order.get(t.id, -1))
 
     def _passed_at(self, ticket: Ticket) -> int:
         """How much evidence there was when the ticket last passed."""
@@ -526,8 +554,7 @@ class WorkflowLedger:
             if head := next((t for t in self.tickets.values() if t.stage not in TERMINAL), None):
                 return Revision(current, f"Ticket {head.id} ({head.title}) is in {self.stage_label(head.stage)}: "
                                          "Review hasn't passed.")
-            order = {m.subject: i for i, m in enumerate(self.moves) if m.to_stage == "passed"}
-            passed = sorted((t for t in self.tickets.values() if t.stage == "passed"), key=lambda t: order.get(t.id, -1))
+            passed = self._passed_in_order()
             if not passed:
                 return Revision(current, "Every ticket was cancelled, so nothing was reviewed.")
             check = self._latest(passed[-1], "verify", "check")
@@ -615,12 +642,15 @@ class WorkflowLedger:
             causes = [e for e in found if e is not None and (e.kind, e.status) in (
                 ("check", "failed"), ("goals", "BLOCK"), ("acceptance", "denied"))]
             if (not any(self.evidence.index(e) >= passed_at for e in causes)  # an older BLOCK was answered already
+                    and (goal := self.goal_failed_at_ship()) and goal[0] is ticket):  # the user's Hold (P7)
+                causes = [goal[1]]  # before a timeout: it runs first, so a failed one is the newest result
+            elif (not any(self.evidence.index(e) >= passed_at for e in causes)
                     and (timed_out := self.timed_out_at_ship()) and timed_out[0] is ticket):  # the user's Hold (N12)
                 causes = [self._latest(self.tickets[name], "ship", "check") for name in timed_out[1]]
             if not causes:
                 raise WorkflowError("A passed ticket reopens only on a failed Final Integrity Check at Ship, on the "
                                     "goals review's BLOCK, on the user's Deny of the acceptance test, or on the "
-                                    "user's Hold after that check timed out.")
+                                    "user's Hold after that check timed out or the whole-goal check failed.")
             cause = max(causes, key=self.evidence.index)
             if self.evidence.index(cause) < passed_at or (snapshot and cause.snapshot != snapshot):
                 raise WorkflowError(("That Final Integrity Check" if cause.kind == "check" else "That goals review")

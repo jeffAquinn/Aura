@@ -9,8 +9,15 @@ struct AbandonGoalRow: View {
 
     var body: some View {
         HStack {
-            Text("Approved plan · \(store.neo?.plan?.tickets.count ?? 0) tickets")
-                .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.78))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Approved plan · \(store.neo?.plan?.tickets.count ?? 0) tickets")
+                    .foregroundStyle(MatrixTerminalTheme.whiteGreen.opacity(0.78))
+                if let budget = store.neo?.plan?.budget, let progress = budget.progress {
+                    Text(progress)
+                        .foregroundStyle(budget.isSpent ? Color.orange : MatrixTerminalTheme.whiteGreen.opacity(0.6))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Spacer()
             Button("Abandon goal…") { Task { asked = await store.goalToAbandon() } }
                 .buttonStyle(MatrixTerminalButtonStyle())

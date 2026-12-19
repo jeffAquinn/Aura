@@ -50,6 +50,7 @@ REVIEW_PURPOSES = {
 }
 VERIFICATION_STATUSES = frozenset({"completed", "blocked"})
 # The forwarded-context types Agent Smith accepts, by wire type.
+OVER_BUDGET = "shared session budget exhausted"
 ENVELOPE_TYPES = {"reviewer_feedback": "review", "trinity_handoff": "handoff"}
 PERSONA_ROOT = "docs/neo-agents"
 META_ROLE_ROOT = "docs/meta-roles"
@@ -837,10 +838,18 @@ class NeoOrchestration:
         self._active_thread_id = thread.id
         return thread
 
+    def allow_goal(self, headroom_usd: float) -> None:
+        """An approved goal has its own budget (P7), so the session's cap leaves room for its next turn."""
+        if self.session_budget_limit_usd > 0:
+            self.session_budget_limit_usd = max(self.session_budget_limit_usd, self.session_budget_used_usd + headroom_usd)
+            for thread in self.threads:
+                if (thread.status, thread.detail) == ("blocked", OVER_BUDGET):  # by the cap that no longer applies
+                    thread.status, thread.detail = "idle", "the goal's own budget applies"
+
     def begin_thread_turn(self, thread_id: str, message_length: int) -> None:
         thread = self._thread(thread_id)
         if self.session_budget_used_usd >= self.session_budget_limit_usd > 0:
-            thread.status, thread.detail = "blocked", "shared session budget exhausted"
+            thread.status, thread.detail = "blocked", OVER_BUDGET
             thread.updated_at = self._now()
             self._emit_thread("thread_status_blocked", thread, thread.detail)
             raise NeoGraphError("Neo's shared session budget is exhausted.")

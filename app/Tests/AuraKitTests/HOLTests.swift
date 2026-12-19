@@ -337,6 +337,35 @@ struct HOLStoreTests {
         #expect(state.plan?.state == "refused" && state.plan?.canApprove == false)
     }
 
+    /// P7: the goal's budget and the estimate, as the server sends them, and what the card and the goal's row say.
+    @Test func theGoalsBudgetAndEstimateAreSaidInWords() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func plan(_ state: String, _ budget: String, _ estimate: String) throws -> NeoPlanState {
+            try #require(try decoder.decode(HOLPlanAnswer.self, from: Data("""
+            {"plan": {"state": "\(state)", "digest": "", "problem": "", "tickets": [], "goal_check": "true", "expected_failure": "e",
+              "limits": {"turns": 3, "minutes": 20}, "budget": \(budget), "estimate": \(estimate)}}
+            """.utf8)).plan)
+        }
+        let offered = try plan("proposed", #"{"turns": 10, "minutes": 40, "dollars": 2.0}"#,
+                               #"{"minutes": [2, 9], "dollars": [0.58, 2.39], "runs": 100, "priced": true}"#)
+        #expect(offered.limitsLine?.contains("10 Create turns, 40 minutes and $2.00") == true)
+        #expect(offered.budget?.progress == nil)
+        #expect(offered.estimateLine.contains("2–9 minutes and $0.58–$2.39.") && offered.estimateLine.contains("100 latest runs"))
+        let codex = try plan("proposed", "null", #"{"minutes": [2, 2], "dollars": [0.35, 1.13], "runs": 64, "priced": false}"#)
+        #expect(codex.estimateLine.contains("about 2 minutes") && codex.estimateLine.contains("reviewers alone"))
+        #expect(try plan("proposed", "null", "null").estimateLine.hasPrefix("No estimate"))
+
+        func running(_ usedUp: String) throws -> NeoPlanState.Budget? {
+            try plan("approved", """
+            {"turns": 10, "minutes": 40, "dollars": 2.0, "turns_spent": 4, "minutes_spent": 7, "dollars_spent": 0.5, "used_up": "\(usedUp)"}
+            """, "null").budget
+        }
+        #expect(try running("")?.progress == "Budget used: 4 of 10 turns · 7 of 40 min · $0.50 of $2.00")
+        let spent = try #require(try running("10 of 10 Create turns"))
+        #expect(spent.isSpent && spent.progress?.hasPrefix("Budget spent") == true)
+    }
+
     /// N2: what the plan needs is said on the card, and Approve waits for the server's check of it.
     @Test func approveWaitsForTheCheckOfWhatThePlanNeeds() throws {
         func plan(_ needs: String) throws -> NeoPlanState {

@@ -545,7 +545,7 @@ class DevContainer:
             timeout: float, on_event: Callable[[EngineEvent], None], stop: threading.Event,
             workspace_read_only: bool = False,
             extra_read_only_mount: tuple[Path, str] | None = None) -> RunOutcome:  # fmt: skip
-        outcome = RunOutcome()
+        outcome, seconds = RunOutcome(), 0.0
         try:
             docker = self.ensure(lambda s: on_event(EngineEvent("status", s)))
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
@@ -583,13 +583,14 @@ class DevContainer:
             finally:
                 # Every container that started ends in the log, even when an error escapes.
                 if started is not None:
+                    seconds = round(time.monotonic() - started, 2)
                     self.audit.record("container_finished", container=name, kind="developer",
                                       exit_code=outcome.exit_code, timed_out=outcome.timed_out,
                                       stopped=outcome.stopped, interrupted=not ended,
-                                      seconds=round(time.monotonic() - started, 2))  # fmt: skip
+                                      seconds=seconds)  # fmt: skip
         denied = [line for line in outcome.egress if line.startswith("DENY")]
         self.audit.record("developer_run", engine=engine.name, exit_code=outcome.exit_code,
-                          cost_usd=round(outcome.cost_usd, 4), timed_out=outcome.timed_out,
+                          cost_usd=round(outcome.cost_usd, 4), seconds=seconds, timed_out=outcome.timed_out,
                           stopped=outcome.stopped, egress_denied=denied[:20])  # fmt: skip
         return outcome
 

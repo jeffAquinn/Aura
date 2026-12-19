@@ -622,6 +622,46 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
         public let minutes: Int
         public init(turns: Int, minutes: Int) { self.turns = turns; self.minutes = minutes }
     }
+    /// The whole goal's budget, part of the approval (P7). The spent half comes once the plan is approved.
+    public struct Budget: Codable, Sendable, Equatable {
+        public let turns: Int
+        public let minutes: Int
+        public let dollars: Double
+        public var turnsSpent: Int? = nil
+        public var minutesSpent: Int? = nil
+        public var dollarsSpent: Double? = nil
+        /// Which limit is reached, in the server's words. Nil or empty: none is.
+        public var usedUp: String? = nil
+
+        public var isSpent: Bool { usedUp?.isEmpty == false }
+        /// For the card: what the approval covers.
+        public var line: String {
+            "Budget for the whole goal: \(turns) Create turns, \(minutes) minutes and \(money(dollars)). Once one of them is spent, "
+                + "Aura starts nothing more by itself. Your own messages still run."
+        }
+        /// For an approved goal: what it has used.
+        public var progress: String? {
+            guard let turnsSpent, let minutesSpent, let dollarsSpent else { return nil }
+            let used = "\(turnsSpent) of \(turns) turns · \(minutesSpent) of \(minutes) min · \(money(dollarsSpent)) of \(money(dollars))"
+            return isSpent ? "Budget spent: \(used). Only your own messages and Hold start a turn now." : "Budget used: \(used)"
+        }
+    }
+    /// The server's own estimate, from finished runs in its audit log (P7).
+    public struct Estimate: Codable, Sendable, Equatable {
+        public let minutes: [Int]
+        public let dollars: [Double]
+        public let runs: Int
+        /// Whether Create's engine reports what a run costs.
+        public let priced: Bool
+
+        public var line: String? {
+            guard minutes.count == 2, dollars.count == 2 else { return nil }
+            let time = minutes[0] == minutes[1] ? "about \(minutes[0])" : "\(minutes[0])–\(minutes[1])"
+            return "Estimate: \(time) minutes and \(money(dollars[0]))–\(money(dollars[1]))"
+                + (priced ? "" : " for the reviewers alone, as Create's engine reports no cost")
+                + ". It comes from the \(runs) latest runs on this Mac. Dollars are at API prices, not what a subscription is charged."
+        }
+    }
     public let state: String
     public let digest: String
     public let problem: String
@@ -629,6 +669,8 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
     public let goalCheck: String
     public let expectedFailure: String
     public let limits: Limits?
+    public var budget: Budget? = nil
+    public var estimate: Estimate? = nil
     /// The packages the plan needs beyond what its checks' container has (N2). Nil or empty: none.
     public var needs: NeoPlanNeeds? = nil
     /// P8: the server would accept "Abandon goal" now. Nil or false: the button is off.
@@ -655,8 +697,11 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
     public func bound(_ approve: Bool) -> Bool { intent?.enforced == true || (approve && needs?.toAdd.isEmpty == false) }
     /// What the loop does by itself after one of the user's messages, in the server's own numbers.
     public var limitsLine: String? {
-        let lines = [needs?.line, loopLine].compactMap { $0 }
+        let lines = [needs?.line, budget?.line, loopLine].compactMap { $0 }
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+    public var estimateLine: String {
+        estimate?.line ?? "No estimate: there are too few past runs on this engine to go by."
     }
     private var loopLine: String? {
         guard let limits else { return nil }
@@ -665,6 +710,8 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
             : "After your approval Create starts up to \(limits.turns) further turn\(limits.turns == 1 ? "" : "s") by itself, for at most \(limits.minutes) minutes, then waits for you."
     }
 }
+
+private func money(_ dollars: Double) -> String { String(format: "$%.2f", dollars) }
 
 /// What a plan's `Needs:` come to (N2). `state`: "checking" while the server resolves and audits the
 /// packages, "ready" when all of them may be used. A plan with one that may not is refused whole.
@@ -1928,6 +1975,7 @@ public final class HOLStore {
             publishNeo(result.neo ?? neo)
             appendOutput(result.output)
             pendingChanges = result.changes
+            shipRefusal = nil  // a handoff forwarded after the whole-goal check failed: those files are being built on (P7)
             lastError = nil
             return true
         } catch {

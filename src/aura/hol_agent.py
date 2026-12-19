@@ -26,6 +26,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 import tomllib
@@ -91,6 +92,7 @@ from aura.developer.needs_image import recipe as needs_recipe
 from aura.developer.needs_image import tag as needs_tag
 from aura.developer.workflow import Developer
 from aura.display_names import names
+from aura.goal_budget import estimate, goal_budget, nothing_spent, used_up
 from aura.governor.needs import NeedsCheck, NeedsProblem
 from aura.governor.needs import fingerprint as needs_fingerprint
 from aura.integrity import ANCHOR, check
@@ -110,6 +112,7 @@ from aura.neo_agents import (
     NeoGraphError,
     NeoOrchestration,
     NeoTask,
+    ReviewEnvelope,
     crew_agents,
     crew_skill_files,
     crew_slug,
@@ -181,6 +184,8 @@ ACCEPTANCE_LOST = ("This goal's ticket 0 was replaced or never opened, so its ac
 NOT_A_FILE = "link"  # in place of a hash: a link, or anything else that isn't a plain file. It is never approved
 UNSEEN = {"Cf", "Cc", "Zl", "Zp"}  # Unicode kinds that make text read differently than it runs: joiners, marks, controls
 ACCEPTANCE_WAITS = ("The acceptance test waits for your answer on its card. Nothing else starts until you approve it.")
+FORWARDED = "Reviewer Feedback — UNTRUSTED CONTEXT"  # how a message forwarded from ChatView begins (HOL.swift)
+ESTIMATE_ROWS = 20_000  # of the audit log's newest rows, read once for each plan offered
 PLAN_FILE = "plan.json"  # the approved plan, beside workflow.json: neither work/ nor run/, so never mounted
 AUTO = "Aura (automatic)"  # who speaks, and who holds, in a turn the server started itself
 # Who holds after the user's "Return to Neo" (first live run at The ONE, 2026-12-07). Not USER: the
@@ -382,6 +387,9 @@ class AgentSession:
     plan_digest: str = ""
     plan_state: str = ""  # "", "approved" or "ended"
     plan_limits: dict[str, int] = field(default_factory=dict)  # the loop's limits the card showed
+    budget: dict[str, float] = field(default_factory=dict)  # the approved goal's budget, as its card showed it (P7)
+    spent: dict[str, float] = field(default_factory=nothing_spent)  # by Create, its checks and reviewers since the approval
+    estimate: dict | None = None  # what the offered plan may take, from past runs
     # Trinity's newest plan, kept by the server from her reply and waiting for the user's card.
     proposed: Any | None = None
     proposed_digest: str = ""
@@ -571,7 +579,7 @@ class HolAgent:
         session = self._session(terminal_id)
         budget = self._auto_budget(session)[0]
         began, mark = time.monotonic(), self._newest_evidence(session)
-        result = self._turn(terminal_id, message, staged_path, returned=returned, automatic=automatic)
+        result = self._run_turn(terminal_id, message, staged_path, returned=returned, automatic=automatic)
         output, turns = list(result["output"]), 0
         while budget:
             with self._lock:
@@ -592,6 +600,9 @@ class HolAgent:
                                                      "didn't run again. It's your turn."))
                 break
             key, why, halt = move
+            if not halt and (out := self._budget_spent(session)):
+                halt = (f"The goal's budget is spent ({out}), so Aura starts nothing more by itself for it ({why}). It's "
+                        "your turn: each message you send, or press of Hold, still runs one turn.")
             if not halt and turns >= budget:
                 halt = (f"Aura stopped after {budget} automatic turn{'s' if budget != 1 else ''}, and the work isn't "
                         f"done ({why}). It's your turn: send a message, or press Hold when files wait, to go on.")
@@ -612,7 +623,7 @@ class HolAgent:
                               ticket=getattr(self._active_ticket(session), "id", ""))
             mark = self._newest_evidence(session)
             try:
-                result = self._turn(terminal_id, (
+                result = self._run_turn(terminal_id, (
                     f"This is not a new message from the user. Aura's server started this turn because {why} "
                     + ("Go on with the same work: read the check's output above, fix the cause, and stop when the "
                        "check should pass. If the cause is the server's check environment (no network, a throwaway "
@@ -639,6 +650,53 @@ class HolAgent:
             output = [text for text in output if not text.endswith(WAITING_LINE)] + [line, *result["output"]]
         return {**result, "output": output}
 
+    def _run_turn(self, terminal_id: str, message: str, staged_path: str | None = None, **how) -> dict:
+        """One turn, counted against the approved goal's budget: all the time it takes, with its checks and reviewers.
+        A handoff forwarded after the whole-goal check failed at Ship holds the waiting files first, as the user's
+        Hold does: the new ticket builds on them (the user's decision on P7). With no ticket opened they wait again."""
+        session = self._session(terminal_id)
+        builds_on, theirs = self._fixes_the_goal(session, message, **how), session.user_files
+        known = set(session.ledger.tickets) if builds_on else set()
+        if builds_on:
+            with self._answering(session):
+                session.user_files = True  # theirs until decided, as with their own Hold
+                self._hold(session)
+        counted, began = session.spent if session.plan_state == "approved" else None, time.monotonic()
+        try:
+            return self._turn(terminal_id, message, staged_path, **how)
+        finally:
+            if counted is not None:
+                counted["seconds"] += time.monotonic() - began
+            if builds_on and self._active_ticket(session) is None:
+                session.held, session.held_by = False, ""
+                if set(session.ledger.tickets) <= known:  # none opened; one that opened may have passed already
+                    session.user_files = theirs and bool(session.pending)
+
+    @staticmethod
+    def _is_forward(message: str, automatic: bool) -> bool:
+        """Whether the user forwarded this from ChatView. The app's message begins with the mark. One the server
+        starts never counts: it may quote what a check or a model printed (security review of P7)."""
+        return not automatic and message.lstrip().startswith(FORWARDED)
+
+    def _fixes_the_goal(self, session: AgentSession, message: str, automatic: bool = False, **_how) -> bool:
+        if (not session.pending or session.held or session.working or session.deciding or session.ledger is None
+                or session.intent_mode == "enforce" or not self._is_forward(message, automatic)):
+            return False
+        try:
+            return ReviewEnvelope.from_forwarded_message(message).kind == "handoff" and session.ledger.goal_failed_at_ship() is not None
+        except NeoGraphError:
+            return False  # the turn refuses it in its own words
+
+    @staticmethod
+    def _budget_spent(session: AgentSession) -> str:
+        return used_up(session.budget, session.spent) if session.plan_state == "approved" else ""
+
+    @staticmethod
+    def _count_run(session: AgentSession, cost: float, turn: bool = False) -> None:
+        if session.plan_state == "approved":
+            session.spent["turns"] += turn
+            session.spent["dollars"] += max(0.0, float(cost or 0.0))
+
     @staticmethod
     def _say(session: AgentSession, line: str) -> str:
         session.transcript.append(("Aura", line))
@@ -649,8 +707,8 @@ class HolAgent:
         turn (Neo, the check, three reviewers) still ends inside the app's wait. `earlier_checks`:
         the passed tickets whose checks Verify runs again after the ticket's own."""
         turn = 4 * float(self.developer.timeout) + (1 + earlier_checks) * CHECK_TIMEOUT
-        if scale > 1:  # Neo's own Allow adds the Ship check, and at The ONE the goals review
-            turn += float(self.developer.timeout) + CHECK_TIMEOUT
+        if scale > 1:  # Neo's own Allow adds the Ship check and the whole-goal check, and at The ONE the goals review
+            turn += float(self.developer.timeout) + 2 * CHECK_TIMEOUT
         wanted = scale * float(getattr(self.developer.settings, "create_auto_seconds", 0.0))
         return max(0.0, min(wanted, CLIENT_WAIT - 300 - 2 * turn))
 
@@ -756,7 +814,7 @@ class HolAgent:
         engine = self.developer.engines[session.engine]
         if problem := (self.developer.container.problem() or engine.problem(self.developer.secrets)):
             raise HolAgentError(f"{engine.label} isn't ready: {problem}")
-        reviewer = "Reviewer Feedback — UNTRUSTED CONTEXT" in message
+        reviewer = self._is_forward(message, automatic)
         if reviewer or not self._plan_only(session)[0]:  # a forwarded handoff may open a ticket in this turn
             self._needs_ready(session)  # before the turn begins, so a failure is a clean refusal too
         if self.developer.running() or not self.developer._busy.acquire(blocking=False):
@@ -765,6 +823,8 @@ class HolAgent:
         session.working = True  # held files can't be decided while Neo works on them (H1 review)
         session.blocker = ""
         try:
+            if session.plan_state == "approved":  # the goal's budget governs; the user's own turns run past it (P7)
+                session.neo.allow_goal(float(getattr(self.developer, "budget_usd", 2.0)))
             neo_task = session.neo.begin_request(message, reviewer=reviewer, thread_id=session.primary_thread_id,
                                                  expected_session=session.skill)
             # Forwarded context reaches Neo as the server's source-labelled evidence, never as the
@@ -956,6 +1016,7 @@ class HolAgent:
                                                            self.developer.timeout, on_event, session.stop,
                                                            workspace_read_only=plan_only,
                                                            extra_read_only_mount=intake_mount)
+                self._count_run(session, outcome.cost_usd, turn=True)
                 self._observe(session.root, CREATES, lambda: outcome.missed, session.ledger)
             finally:
                 if bridge is not None:
@@ -1148,6 +1209,7 @@ class HolAgent:
         override = self.masker.mask(override)  # it goes into the history, which is pushed to GitHub
         link = self._ship_intent(session_id, ledger, work, changes, allowed)
         lock = self._ship_lock(ledger, work, live=stop is not None) if any(allowed) else ""  # P6: before any check runs
+        self._check_goal(ledger, work, changes, allowed, stop or threading.Event(), live=stop is not None)  # P7: before any ticket's check
         if (any(allowed) and ledger is not None and ledger.unrun_rechecks()
                 and not (all(allowed) and not lock and ledger.reviewed_revision().reviewed)):  # else the Final Integrity Check runs them all
             self._run_unrun(ledger, work, stop or threading.Event())
@@ -1161,16 +1223,6 @@ class HolAgent:
             gate = ShipGate("unreviewed", gate.revision, reason[:500], gate.tickets, gate.architect, gate.checked)
         if gate.kind == "reviewed":
             self._final_integrity_check(ledger, gate, work, stop or threading.Event(), live=stop is not None)
-            if link and not ledger.intent["forwarded"]:
-                command = ledger.intent["goal_check"]
-                result = self.developer.container.run_check(work, command, CHECK_TIMEOUT, stop or threading.Event(),
-                                                           **self._goal_needs(work.parent))
-                if workspace_snapshot(work) != gate.revision.snapshot:
-                    raise ShipRefused("The workspace changed during the goal check.", False)
-                ledger.note("ship", "goal_check", result.status, gate.revision.snapshot,
-                            f"{command}\n{result.output[-1500:]}", actor="Aura")
-                if result.status != "passed":
-                    raise ShipRefused("The approved whole-goal check did not pass. Return the plan to Trinity.", False)
         # W10 F6: Deny of every file is recorded, against the revision the user saw (taken before applying)
         denied = ledger.reviewed_revision() if gate.kind == "none" and ledger is not None and changes else None
         notes = (self._release_notes(ledger, gate, vt.unified(self.vault, copy, work, changes))
@@ -1227,6 +1279,81 @@ class HolAgent:
             except Exception as error:  # noqa: BLE001 - private indexing cannot undo an applied Ship
                 log.warning("Private Synthesis skipped for reviewed Ship (%s)", type(error).__name__)
         return lines
+
+    @staticmethod
+    def _goal_command(root: Path, ledger: WorkflowLedger) -> str:
+        """The whole-goal check of the plan the user approved for this workflow, from the server's stored copy, or ""
+        with none in force (no plan, an ended one, a ticket forwarded alone, an older workflow's plan)."""
+        approved = next((e.output for e in reversed(ledger.evidence) if (e.kind, e.status) == ("plan", "approved")), "")
+        if not approved:  # plan.json may still say "approved" for a goal that ended before this workflow began
+            return ""
+        try:
+            record = json.loads((root / PLAN_FILE).read_text(encoding="utf-8"))
+            binding = record.get("intent")
+            if record["state"] != "approved" or (binding and binding["forwarded"]):
+                return ""
+            command = record["plan"]["goal_check"]
+            if (record["session"] != root.name or not isinstance(command, str) or not command.strip()
+                    or not approved.startswith(f"plan {record['digest'][:12]}:")
+                    or plan_record_digest(record["plan"], root.name, binding) != record["digest"]):
+                raise ValueError()
+            return command
+        except FileNotFoundError:
+            return ""
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            raise ShipRefused("Not shipped: the approved plan can't be read, so its whole-goal check can't run. Nothing "
+                              "changed. Deny the files, or abandon the goal.", False) from error
+
+    def _check_goal(self, ledger: WorkflowLedger | None, work: Path, changes: list[vt.Change], allowed: list[bool],
+                    stop: threading.Event, live: bool) -> None:
+        """The plan's whole-goal check on the files about to ship, once every ticket has passed (P7; Aura's third review:
+        after the lock, before the Final Integrity Check). It failed when the user approved the plan, so a pass is what
+        shows that the goal was built. Anything else refuses the Ship, and no reason is taken (the user's decision).
+        With only some files allowed it runs on a copy without the others: what it passes is what ships."""
+        if not any(allowed) or ledger is None or ledger.stage != "tickets":
+            return  # past its Ship the goal is done, though its plan stays in force until the next one
+        tickets = list(ledger.tickets.values())
+        done = all(t.stage in TERMINAL for t in tickets) and any(t.stage == "passed" for t in tickets)
+        if not (done or ledger.goal_check_owed()) or not (command := self._goal_command(work.parent, ledger)):
+            return
+        before, some = workspace_snapshot(work), not all(allowed)
+        with tempfile.TemporaryDirectory(prefix="goal-", dir=work.parent) if some else contextlib.nullcontext() as folder:
+            ships = work
+            if some:
+                ships = Path(folder) / "work"
+                shutil.copytree(work, ships, symlinks=True)
+                refused = [change for change, ok in zip(changes, allowed) if not ok]
+                for change in sorted(refused, key=lambda c: (c.kind.endswith("folder"), -len(Path(c.path).parts))):
+                    self._put_back(ships, change)
+            checked = workspace_snapshot(ships)
+            outcome = self.developer.container.run_check(ships, command, CHECK_TIMEOUT, stop, **self._goal_needs(work.parent))
+        self._note_miss(outcome, f"{ledger.id}:{command}", work.parent, ledger)
+        if workspace_snapshot(work) != before:
+            raise ShipRefused("Not shipped: the workspace changed during the whole-goal check. Nothing changed in "
+                              "Aura_Vault. Review the files, then try again.", False)
+        # the command is cut first, so the end of the output, which Create is given, is always on record
+        ledger.note("ship", "goal_check", outcome.status, checked, f"{command[:1000]}\n{outcome.output[-1500:]}", actor="Aura")
+        if outcome.status == "passed":
+            return
+        self.audit.record("hol_goal_check_failed", workflow=ledger.id, status=outcome.status)
+        what = {"failed": "failed", "timed_out": f"didn't finish in {int(CHECK_TIMEOUT)} seconds"}.get(outcome.status, "couldn't run")
+        why = self.masker.mask(outcome.problem).rstrip(".")
+        if not live:
+            ways = ("This session has ended, so Create can't fix it: Deny the files, or try again"
+                    + (" with the files you left out." if some else "."))
+        elif some and done:
+            ways = "It ran without the files you left out. Allow all of them, Deny them, or abandon the goal."
+        elif ledger.goal_failed_at_ship() is not None:
+            ways = ("Hold the files so Create can fix it, "
+                    + ("" if ledger.intent else "forward a new handoff from Trinity, ") + "Deny them, or abandon the goal.")
+        elif done:
+            ways = "Try again, Deny the files, or abandon the goal."
+        else:
+            ways = "Let Create go on with the open ticket, Deny the files, or abandon the goal."
+        shown = self.masker.mask(outcome.output.strip()[-600:])
+        raise ShipRefused(f"Not shipped: {'every ticket passed, but ' if done else ''}the plan's whole-goal check {what}"
+                          f"{f' ({why})' if why else ''}. Nothing changed, and a reason can't replace it. {ways}"
+                          + (f"\nThe check printed:\n{shown}" if shown else ""), False)
 
     def _run_unrun(self, ledger: WorkflowLedger, work: Path, stop: threading.Event) -> None:
         """Run the rechecks that couldn't run at Ship before files that aren't the reviewed revision may ship on a
@@ -1372,8 +1499,8 @@ class HolAgent:
             return (f"Hold applies in Implement or Review, or to a ticket that stacks on earlier tickets' work "
                     f"before its Check first runs. {head.id} is in {session.ledger.stage_label(head.stage)}. "
                     "Allow or Deny the files.")
-        elif not turn_end and session.ledger.timed_out_at_ship():
-            return None  # N12: the user's Hold alone, which reopens the ticket
+        elif not turn_end and (session.ledger.timed_out_at_ship() or session.ledger.goal_failed_at_ship()):
+            return None  # N12 and P7: the user's Hold alone, which reopens the ticket
         if head is None and session.ledger.stage == "tickets":
             return ("Every ticket is passed or cancelled, so these files are ready to Ship or Deny. Hold is for "
                     "work still in progress.")
@@ -1398,7 +1525,9 @@ class HolAgent:
         """N12: a Hold after a recheck that timed out gives Create a ticket in Implement to fix the cause in. Its
         start stays as it was, so its own changes are still its own."""
         ledger, head = session.ledger, HolAgent._active_ticket(session)
-        if head is None and (timed_out := ledger.timed_out_at_ship()):
+        if head is None and (goal := ledger.goal_failed_at_ship()):
+            ledger.move(goal[0].id, "implement", "the user's Hold: the plan's whole-goal check didn't pass at Ship", "Aura")
+        elif head is None and (timed_out := ledger.timed_out_at_ship()):
             ledger.move(timed_out[0].id, "implement", "the user's Hold: the Final Integrity Check timed out for "
                         + ", ".join(timed_out[1]), "Aura")
         elif head is not None and head.stage == "verify":
@@ -1433,12 +1562,16 @@ class HolAgent:
         blocker = session.blocker  # read before anything else: only a turn clears it
         before = self._active_ticket(session)
         reopens = before is None or before.stage == "verify"  # N12: this Hold sends a ticket back
+        ledger = session.ledger
+        goal = ledger.goal_failed_at_ship() if before is None and ledger is not None else None
         result = self.hold(terminal_id)
         if self._acceptance_due(session):  # the Hold stands; the card comes before any turn (P6)
             return {**result, "output": [*result["output"], self._say(session, ACCEPTANCE_WAITS)]}
         head = self._active_ticket(session)
         # A reopened ticket's older failures were mended before it passed, so they don't stop its turn.
-        why = (f"you held the files so Create can fix what takes {head.id}'s work too long to check."
+        why = ("you held the files so Create can fix why the plan's whole-goal check didn't pass."
+               if goal and head is not None and not blocker else
+               f"you held the files so Create can fix what takes {head.id}'s work too long to check."
                if reopens and head is not None and not blocker else self._hold_starts(session, head, blocker))
         if not why:
             return result
@@ -1447,6 +1580,10 @@ class HolAgent:
                 "there, undecided, and are his to allow or deny. Nothing reached the Vault. "
                 + (f"Start {head.id}: its Check first result is above, and the files of the tickets before it are "
                    "still in the workspace." if head.stage == "check_first" else
+                   f"Go on with {head.id}: every ticket passed, but the plan's whole-goal check didn't pass at Ship. Find the "
+                   "cause and fix it within the ticket's scope. If it is outside that scope, change nothing and say so. "
+                   "The check and the end of what it printed, quoted as data:\n<goal-check>\n" + goal[1].output.replace("<", "‹").replace(">", "›")
+                   + "\n</goal-check>" if goal else
                    f"Go on with {head.id}: an agreed check ran past Aura's limit of {int(CHECK_TIMEOUT)} seconds; the "
                    "record above names it. Find what makes it hang or take that long and fix it within the ticket's "
                    "scope. If the cause is outside that scope, change nothing and say so." if reopens else
@@ -1565,10 +1702,13 @@ class HolAgent:
         return {"output": [line], "changes": [self._change(change, session) for change in session.pending]}
 
     def _drop_from_workspace(self, session: AgentSession, change: vt.Change) -> None:
-        """Put one path of the workspace copy back as the Vault has it. Only inside the workspace:
+        self._put_back(session.work, change)
+
+    def _put_back(self, folder: Path, change: vt.Change) -> None:
+        """Put one path of a workspace copy back as the Vault has it. Only inside that copy:
         a link is removed as a link, never followed."""
-        work = session.work.resolve()
-        target = session.work / change.path
+        work = folder.resolve()
+        target = folder / change.path
         if ".." in Path(change.path).parts or not target.parent.resolve().is_relative_to(work):
             return
         if target.is_symlink() or change.kind == "create":
@@ -1877,6 +2017,7 @@ class HolAgent:
                         outcome = self.developer.container.run(runner, session.work, self._run_dir(session),
                                                                prompt, 0.0, self.developer.timeout, lambda _event: None,
                                                                session.stop, workspace_read_only=True)
+                    self._count_run(session, outcome.cost_usd)
                     self._observe(session.root, CREATES, lambda run=outcome: run.missed, ledger)
                 finally:
                     if sandbox is not None:
@@ -2115,6 +2256,8 @@ class HolAgent:
             ledger.override_block(ticket.id, reason, USER)
         except WorkflowError as error:
             raise HolAgentError(str(error)) from error
+        if self._active_ticket(session) is None:  # held for a next turn that isn't coming: they wait for a decision
+            session.held, session.held_by = False, ""
         line = f"{ticket.id} passed on your override of its review: {ticket.override}"
         if self._acceptance_due(session):
             line += f"\n{ACCEPTANCE_WAITS}"
@@ -2418,6 +2561,7 @@ class HolAgent:
         session.needs = {"state": "checking", "packages": [], "present": []} if plan.needs else {}
         session.proposed, session.proposed_digest = plan, plan_digest(plan, session.root.name, binding)
         session.plan_problem = ""
+        session.estimate = self._estimate(session, plan)
         self.audit.record("hol_plan_proposed", terminal=session.terminal_id, session=session.root.name, valid=True,
                           digest=session.proposed_digest, tickets=len(plan.tickets), needs=plan.needs)
         if plan.needs:  # it can take minutes, and Trinity's turn ends meanwhile
@@ -2427,6 +2571,13 @@ class HolAgent:
             threading.Thread(target=self._check_needs, args=(session, plan), daemon=True).start()
         else:
             self._plan_waits(session, plan)
+
+    def _estimate(self, session: AgentSession, plan: Plan) -> dict | None:
+        try:
+            return estimate(self.audit.recent(ESTIMATE_ROWS), [ticket.size for ticket in plan.tickets], session.engine)
+        except (OSError, ValueError, TypeError) as error:  # the card then says there is none: it never stops a plan
+            log.warning("No estimate for the plan (%s)", type(error).__name__)
+            return None
 
     def _check_needs(self, session: AgentSession, plan: Plan) -> None:
         """Resolve and audit what the plan needs. A problem ends the proposal; only then can the card be
@@ -2514,9 +2665,12 @@ class HolAgent:
                 "goal_check": plan.goal_check if plan is not None else "",
                 "expected_failure": plan.expected_failure if plan is not None else "",
                 "needs": session.needs if plan is not None else {},
-                # The loop's real limits today. The goal's own budget and the estimate are P7's.
+                # The loop's limits after one message; the budget is for the whole goal (P7).
                 "limits": session.plan_limits if approved else {"turns": turns, "minutes": int(seconds // 60)},
-                "estimate": None, **({"can_abandon": self._abandon_problem(session) is None,
+                "budget": ({**session.budget, "turns_spent": session.spent["turns"], "dollars_spent": round(session.spent["dollars"], 2),
+                            "minutes_spent": int(session.spent["seconds"] // 60), "used_up": self._budget_spent(session)} if approved
+                           else goal_budget(len(plan.tickets)) if plan is not None else None),
+                "estimate": session.estimate if plan is not None and not approved else None, **({"can_abandon": self._abandon_problem(session) is None,
                                       "acceptance": self._acceptance_view(session)} if approved else {})}
 
     @staticmethod
@@ -2648,6 +2802,7 @@ class HolAgent:
         terminal_id = session.terminal_id
         turns, seconds = self._auto_budget(session)
         limits = {"turns": turns, "minutes": int(seconds // 60)}
+        budget = goal_budget(len(plan.tickets))  # what the card showed (Aura's fourth review, 1)
         ledger = session.ledger
         if ledger.stage in ("learn", "closed"):
             self._next_workflow(session)
@@ -2656,7 +2811,8 @@ class HolAgent:
             raise HolAgentError("A new intent needs a fresh workflow.")
         record = {**({"intent": session.binding} if session.binding else {}),
                   "digest": digest, "state": "approved", "session": session.root.name, "belief": session.belief,
-                  "approved": datetime.now(UTC).isoformat(timespec="seconds"), "limits": limits, "plan": plan.to_dict()}
+                  "approved": datetime.now(UTC).isoformat(timespec="seconds"), "limits": limits, "budget": budget,
+                  "plan": plan.to_dict()}
         if needs := self._recipe(session.needs):
             record["needs"] = {**session.needs, "recipe": needs["needs"]}
         self._drop_acceptance(session.root)
@@ -2669,8 +2825,9 @@ class HolAgent:
         stored = self.stored_plan(session)  # read back: the tickets open from the file, not from memory
         session.plan, session.plan_digest, session.plan_state, session.plan_limits = stored, digest, "approved", limits
         session.proposed, session.proposed_digest, session.plan_problem = None, "", ""  # the approval is used up
+        session.budget, session.spent = budget, nothing_spent()
         self.audit.record("hol_plan_approved", terminal=terminal_id, session=session.root.name, digest=digest,
-                          tickets=len(stored.tickets), belief=session.belief, by="user", needs=session.needs.get("ack", ""), **limits)
+                          tickets=len(stored.tickets), belief=session.belief, by="user", needs=session.needs.get("ack", ""), budget=budget, **limits)
         if session.binding:
             from aura.intent_store import digest as fingerprint
 
@@ -3191,13 +3348,13 @@ class HolAgent:
             with contextlib.suppress(OSError):
                 self._drop_acceptance(session.root)
             with contextlib.suppress(OSError, ValueError):
+                # always: its whole-goal check must not hold back files of later work (P7)
                 record = json.loads((session.root / PLAN_FILE).read_text(encoding="utf-8"))
-                if record.get("needs"):
-                    tmp = session.root / (PLAN_FILE + ".tmp")
-                    tmp.write_text(json.dumps({**record, "state": "ended"}, indent=2, ensure_ascii=False), encoding="utf-8")
-                    tmp.replace(session.root / PLAN_FILE)
+                tmp = session.root / (PLAN_FILE + ".tmp")
+                tmp.write_text(json.dumps({**record, "state": "ended"}, indent=2, ensure_ascii=False), encoding="utf-8")
+                tmp.replace(session.root / PLAN_FILE)
         self.audit.record("hol_plan_ended", terminal=session.terminal_id, session=session.root.name,
-                          digest=session.plan_digest, reason=reason)
+                          digest=session.plan_digest, reason=reason, spent={k: round(v, 2) for k, v in session.spent.items()})
 
     @staticmethod
     def _abandon_problem(session: AgentSession) -> str | None:
@@ -3969,6 +4126,7 @@ class HolAgent:
             codex, session.work, self._run_dir(session), prompt, 0.0, self.developer.timeout,
             lambda event: said.append(event.text) if event.kind == "message" and event.text and not event.tool_id else None,
             session.stop, workspace_read_only=True)
+        self._count_run(session, outcome.cost_usd)
         self._observe(session.root, CREATES, lambda: outcome.missed, session.ledger)
         text = outcome.result if outcome.result not in ("", "done") else (said[-1] if said else "")
         report = self.masker.mask(text or "").strip() if outcome.ok else ""

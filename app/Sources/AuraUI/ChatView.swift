@@ -1667,8 +1667,7 @@ struct NeoPlanCard: View {
         if let limits = plan.limitsLine {
             Text(DisplayNames.text(limits)).font(chat.font(0.72)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        Text("No estimate yet: minutes and tokens per ticket come with a later build.")
-            .font(chat.font(0.72)).foregroundStyle(.secondary)
+        Text(plan.estimateLine).font(chat.font(0.72)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     var body: some View {
@@ -1715,10 +1714,10 @@ struct NeoPlanCard: View {
                         if short { explanation }
                         ForEach(plan.tickets) { ticket in NeoPlanTicketRow(ticket: ticket) }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Whole-goal check, run once when you approve, before the first ticket:")
+                            Text("Whole-goal check, run when you approve and again before anything ships:")
                                 .font(chat.font(0.72)).foregroundStyle(.secondary)
                             Text(plan.goalCheck).font(chat.font(0.78).monospaced().weight(.semibold)).textSelection(.enabled)
-                            Text("It must fail now with: \(plan.expectedFailure)")
+                            Text("It must fail now with: \(plan.expectedFailure). At the Ship it must pass, and no reason replaces it.")
                                 .font(chat.font(0.72)).foregroundStyle(.secondary)
                         }
                         if short { limits }

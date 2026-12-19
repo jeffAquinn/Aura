@@ -1606,17 +1606,15 @@ def test_one_recheck_that_never_ran_beside_a_failed_one_takes_no_reason(settings
 
 
 def test_a_whole_goal_check_that_fails_at_ship_takes_no_reason(settings, monkeypatch):
-    agent, _developer = _reviewing(settings, ["failed", "passed", "passed", "failed"], [PASS, PASS, PASS])
+    agent, _developer = _reviewing(settings, ["failed", "passed", "failed"], [PASS, PASS, PASS])
     session = agent.sessions["terminal"]
     agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
-    monkeypatch.setattr(agent, "_ship_intent", lambda *_args: "bound")
-    monkeypatch.setattr(type(session.ledger), "event_link", lambda *_args: {})
-    session.ledger.intent = {"forwarded": False, "goal_check": "python3 whole_goal.py"}
-    with pytest.raises(ShipRefused, match="whole-goal check did not pass") as refused:
+    monkeypatch.setattr(agent, "_goal_command", lambda *_: "python3 whole_goal.py")
+    with pytest.raises(ShipRefused, match="whole-goal check failed") as refused:
         agent.decide("terminal", [True], "ship it anyway")
     assert not refused.value.takes_reason
     assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
-    session.ledger.intent = {}
+    assert session.ledger.goal_check_owed()
     agent.stop("terminal")
 
 
