@@ -41,7 +41,6 @@ class ContainerStub:
         self.read_only: list[bool] = []
         self.built: list[dict] = []  # each recipe an image was asked for (N4)
         self.build_problem = ""
-        self.ran_with: list[dict | None] = []  # each engine run's recipe, None for the plain image
 
     def problem(self): return None
 
@@ -55,8 +54,7 @@ class ContainerStub:
         return "sha256:" + "b" * 64
 
     def run(self, engine, workspace, run_dir, prompt, budget, timeout, on_event, stop,
-            workspace_read_only=False, extra_read_only_mount=None, needs=None):
-        self.ran_with.append(needs)
+            workspace_read_only=False, extra_read_only_mount=None):
         self.calls += 1
         self.mounts.append(extra_read_only_mount)
         self.prompts.append(prompt)
@@ -837,9 +835,13 @@ def test_without_a_ticket_no_check_runs(settings):
     agent.stop("terminal")
 
 
-def test_on_claude_code_the_stop_hook_carries_the_implement_tickets_check(settings):
-    """W4c: while the ticket is in Implement, Neo's Claude Code run gets the Stop-hook reminder."""
+@pytest.mark.parametrize("packages", [False, True])
+def test_on_claude_code_the_stop_hook_carries_the_implement_tickets_check(settings, packages):
+    """W4c: while the ticket is in Implement, Neo's Claude Code run gets the Stop-hook reminder. Not for a goal
+    with packages: the hook runs the check in his container, which doesn't have them, so it would always fail."""
     agent, developer, ticket = _ticketed(settings, ["failed", "passed"])
+    if packages:
+        agent._goal_needs = lambda _root: {"needs": {"files": [PACKAGE]}}
     runners = []
     original = developer.container.run
 
@@ -852,7 +854,7 @@ def test_on_claude_code_the_stop_hook_carries_the_implement_tickets_check(settin
     developer.engines["claude"] = developer.engine
     agent.sessions["terminal"].engine = "claude"
     agent.send("terminal", "Make it pass.")
-    assert runners[0].verify == {"ticket": ticket.id, "check": "python3 -m unittest -q"}
+    assert runners[0].verify == (None if packages else {"ticket": ticket.id, "check": "python3 -m unittest -q"})
     assert runners[0].managed_settings()["allowManagedHooksOnly"] is True
     agent.stop("terminal")
 
@@ -2691,7 +2693,7 @@ def test_needs_image_is_part_of_what_is_approved(settings):
     agent.stop("terminal")
 
 
-def test_needs_image_holds_every_run_of_the_goal(settings):
+def test_needs_image_holds_every_check_of_the_goal_and_no_engine(settings):
     from aura.developer.needs_image import recipe
 
     agent, session, _, box, view = approved(settings)
@@ -2699,7 +2701,8 @@ def test_needs_image_holds_every_run_of_the_goal(settings):
     wanted = recipe([PACKAGE], *box.needs_base())
     assert box.built[0] == wanted  # before the whole-goal check
     assert len(box.checked_with) >= 3 and all(used == wanted for used in box.checked_with)
-    assert box.ran_with and all(used == wanted for used in box.ran_with)
+    # No engine has the packages (Aura's ruling 1), and Create is told where they are.
+    assert "openpyxl==3.1.5" in box.prompts[-1] and "aren't in this container" in box.prompts[-1]
     saved = json.loads((session.root / "plan.json").read_text())["needs"]
     assert saved["ack"] == view["needs"]["ack"] and saved["recipe"] == wanted
     agent.stop("terminal")
@@ -2753,7 +2756,7 @@ def test_needs_image_is_never_used_without_packages(settings):
     view = agent.plan_view("terminal")
     agent.decide_plan("terminal", view["digest"], True)
     box = agent.developer.container
-    assert not box.built and set(box.checked_with + box.ran_with) == {None}
+    assert not box.built and set(box.checked_with) == {None} and "aren't in this container" not in box.prompts[-1]
     assert "needs" not in json.loads((session.root / "plan.json").read_text())
     agent.stop("terminal")
 
@@ -2790,4 +2793,19 @@ def test_a_recheck_that_couldnt_run_says_why(settings):
     agent.developer.container.run_check = lambda *a, **k: CheckOutcome("interrupted", None, "Create's own image can't be read")
     with pytest.raises(ShipRefused, match="Create's own image can't be read"):
         agent._final_integrity_check(ledger, gate, agent.sessions["terminal"].work, threading.Event(), live=True)
+    agent.stop("terminal")
+
+
+def test_create_doesnt_start_when_the_goals_packages_cant_be_made_ready(settings):
+    """Its Check first couldn't run, so a change made now would later look as if the check proved nothing."""
+    agent, developer, ticket = _ticketed(settings, ["failed", "passed"])
+    agent._goal_needs = lambda _root: {"needs": {"files": [PACKAGE]}}
+    box = developer.container
+    box.build_problem = "The file of openpyxl couldn't be fetched"
+    with pytest.raises(HolAgentError, match="doesn't start.*couldn't be fetched"):
+        agent.send("terminal", "Make it pass.")
+    assert not box.calls and not box.checks and ticket.stage == "check_first"
+    box.build_problem = ""  # the connection is back: the same message works
+    agent.send("terminal", "Make it pass.")
+    assert box.calls == 1 and ticket.stage != "blocked"
     agent.stop("terminal")

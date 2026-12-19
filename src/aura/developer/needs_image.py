@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 
 from aura.developer.container import COMMANDS, PYTHON_VERSION, already_there
-from aura.governor.module_audit import HOOKS, fetch_file, places
+from aura.governor.module_audit import HOOKS, contents, fetch_file
 from aura.tools.sandbox import SandboxUnavailable
 
 REPOSITORY = "aura-dev-needs"
@@ -113,13 +113,15 @@ def build(wanted: dict[str, Any], docker: Docker, fetch: Callable[[dict[str, Any
     staged = Path(tempfile.mkdtemp(prefix="needs-", dir=scratch))
     name = f"aura-dev-needs-{uuid.uuid4().hex[:8]}"  # a prefix Aura's shutdown sweeps
     try:
-        read: set[str] = set()
+        must: set[str] = set()
+        may: set[str] = set()
         for package in wanted["files"]:
             data = fetch(package)
             if hashlib.sha256(data).hexdigest() != package["sha256"]:
                 raise SandboxUnavailable(f"The file that came for {package['name']} isn't the one you approved.")
             (staged / PurePosixPath(package["file"]).name).write_bytes(data)
-            read |= placed(data)
+            files, beside = placed(data)
+            must, may = must | files, may | files | beside
         (staged / "pins.txt").write_text("".join(
             f"{p['name']}=={p['version']} --hash=sha256:{p['sha256']}\n" for p in wanted["files"]), encoding="utf-8")
         staged.chmod(0o755)
@@ -135,8 +137,11 @@ def build(wanted: dict[str, Any], docker: Docker, fetch: Callable[[dict[str, Any
         changed = docker("diff", name)
         if changed.returncode != 0:
             raise SandboxUnavailable("Docker couldn't list what the install changed, so no image was made.")
-        if wrong := [line for line in changed.stdout.splitlines() if not allowed(line, read)]:
+        lines = changed.stdout.splitlines()
+        if wrong := [line for line in lines if not allowed(line, may)]:
             raise SandboxUnavailable(f"The install changed more than it may ({'; '.join(wrong[:3])[:200]}), so no image was made.")
+        if missing := sorted(must - {line[2:] for line in lines if line.startswith("A ")}):  # pip's word isn't enough
+            raise SandboxUnavailable(f"The install left out part of what you approved ({'; '.join(missing[:3])[:200]}), so no image was made.")
         saved = docker("commit", "--change", "USER 1000", "--change", "WORKDIR /work", "--change",
                        'ENTRYPOINT ["docker-entrypoint.sh"]', "--change", 'CMD ["node"]', "--change",
                        f"LABEL {LABEL}={digest(wanted)}", name, tag(wanted), timeout=INSTALL_TIMEOUT)  # fmt: skip
@@ -149,30 +154,29 @@ def build(wanted: dict[str, Any], docker: Docker, fetch: Callable[[dict[str, Any
         shutil.rmtree(staged, ignore_errors=True)
 
 
-def placed(data: bytes) -> set[str]:
-    """What installing an approved file may add to the packages folder: the files Aura read in it, their folders,
-    and the notes pip leaves beside its description."""
-    files = places(data)
-    files |= {f"{top}/{note}" for top in {f.split("/")[0] for f in files} if top.endswith(".dist-info") for note in PIP_NOTES}
-    return files | {str(folder) for f in files for folder in PurePosixPath(f).parents}
+def placed(data: bytes) -> tuple[set[str], set[str]]:
+    """What installing an approved file must add to the image: each file Aura read in it and each command it
+    declares. And what may come with them: their folders, and the notes pip leaves beside its description."""
+    files, commands = contents(data)
+    notes = {f"{top}/{note}" for top in {f.split("/")[0] for f in files} if top.endswith(".dist-info") for note in PIP_NOTES}
+    folders = {str(folder) for f in files for folder in PurePosixPath(f).parents if folder != PurePosixPath(".")}
+    return {str(SITE / f) for f in files} | {str(BIN / c) for c in commands}, {str(SITE / f) for f in notes | folders}
 
 
-def allowed(line: str, read: set[str]) -> bool:
-    """One line of `docker diff` after an install: a new file that Aura read in an approved package, a new
-    command, or a folder marked changed because one of those was added."""
+def allowed(line: str, may: set[str]) -> bool:
+    """One line of `docker diff` after an install: something an approved package brings, or a folder marked
+    changed because of it. Never a start-up hook, or a name that is the base image's own."""
     kind, _, path = line.partition(" ")
-    place = PurePosixPath(path)
     if kind == "C":
         return path in PARENTS
-    if kind != "A" or ".." in place.parts:
+    if kind != "A":
         return False
     if path == "/wheels":  # where the files were mounted: an empty folder
         return True
+    place = PurePosixPath(path)
+    if path not in may or ".." in place.parts:
+        return False
     if place.parent == BIN:  # /usr/local/bin comes before the system's own commands
         return place.name.lower() not in COMMANDS
-    if not place.is_relative_to(SITE) or place == SITE:
-        return False
-    inside = place.relative_to(SITE)
-    top = inside.parts[0]  # this folder comes before the system's own packages
-    return (str(inside) in read and not place.name.lower().endswith(".pth") and top.lower().split(".")[0] not in HOOKS
-            and not already_there(top))
+    top = place.relative_to(SITE).parts[0]  # this folder comes before the system's own packages
+    return not place.name.lower().endswith(".pth") and top.lower().split(".")[0] not in HOOKS and not already_there(top)

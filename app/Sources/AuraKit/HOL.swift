@@ -701,7 +701,7 @@ public struct NeoPlanNeeds: Codable, Sendable, Equatable {
         return "Read the warnings below before you press Approve: approving the plan accepts them. They are about \(names.joined(separator: ", "))."
     }
     /// What Approve does with them (N4).
-    public static let onApprove = "Approve installs exactly these files for this goal. If that fails, nothing is approved."
+    public static let onApprove = "Approve installs exactly these files, only where this goal's checks run. If that fails, nothing is approved."
 
     /// One line among the plan's limits, when there is no list to show.
     var line: String? {

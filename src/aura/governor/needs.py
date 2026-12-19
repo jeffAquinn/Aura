@@ -61,11 +61,10 @@ def fingerprint(found: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(covered, sort_keys=True).encode("ascii")).hexdigest()
 
 
-# The audit's own words are about a skill in its sandbox. A need runs in Create's container, beside the
-# engine. The rule is said, not a list: every list of what Create's turn holds was short of something
-# (code reviews, 2026-12-18).
-_REACH = ("In Create's container it could do anything Create can in that session: use the engine's sign-in, the web pages "
-          "and Mac apps you allowed, and Create's own say over files at the Belief level you chose.")
+# The audit's own words are about a skill in its sandbox. A need runs in the check container alone, never
+# beside an engine (Aura's ruling 1 on N4, 2026-12-18).
+_REACH = ("It runs only in this goal's checks, on a throwaway copy of the files, with no sign-in and no network. "
+          "There it could make a check pass that should fail.")
 _WHY = {"its own code": f"It shows what this package is able to do. {_REACH}",
         "holds compiled code": f"Nobody can read what compiled code does. {_REACH}"}
 

@@ -150,10 +150,11 @@ def audit_package(name: str, version: str, client: httpx.Client | None = None,
 
 
 def _scripts(files: dict[str, bytes]) -> list[str]:
-    """The commands an installer would add: the entries of two sections only, not a plugin's."""
+    """The commands an installer would add: the entries of two sections only, not a plugin's, and only of the
+    package's own description, not of one carried in its folders."""
     found, section = [], ""
     for name, data in files.items():
-        for line in data.decode("utf-8", errors="replace").splitlines() if name.endswith(".dist-info/entry_points.txt") else ():
+        for line in data.decode("utf-8", errors="replace").splitlines() if re.fullmatch(r"[^/]+\.dist-info/entry_points\.txt", name) else ():
             line = line.strip()
             if line.startswith("["):
                 section = line.strip("[] \t")
@@ -183,9 +184,10 @@ def _until_312(python: str) -> bool:
     return any(int(m[1]) <= 12 for m in re.finditer(r"cp3(\d+)", python))
 
 
-def places(data: bytes) -> set[str]:
-    """Where the files of an archive that passed the audit land in the packages folder."""
-    return {"/".join(_installed(name)) for name in _unpacked(data) or {}}
+def contents(data: bytes) -> tuple[set[str], set[str]]:
+    """Where the files of an archive that passed the audit land in the packages folder, and its commands."""
+    files = _unpacked(data) or {}
+    return {"/".join(_installed(name)) for name in files}, set(_scripts(files))
 
 
 def fetch_file(address: str) -> bytes:

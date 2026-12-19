@@ -526,13 +526,10 @@ class DevContainer:
     def run(self, engine: Engine, workspace: Path, run_dir: Path, prompt: str, budget_usd: float,
             timeout: float, on_event: Callable[[EngineEvent], None], stop: threading.Event,
             workspace_read_only: bool = False,
-            extra_read_only_mount: tuple[Path, str] | None = None,
-            needs: dict[str, Any] | None = None) -> RunOutcome:  # fmt: skip
-        """`needs` is the recipe of a goal's approved packages (N4): the run gets the image that holds them."""
+            extra_read_only_mount: tuple[Path, str] | None = None) -> RunOutcome:  # fmt: skip
         outcome = RunOutcome()
         try:
             docker = self.ensure(lambda s: on_event(EngineEvent("status", s)))
-            image = self.needs_image(needs, lambda s: on_event(EngineEvent("status", s))) if needs else IMAGE
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             outcome.error = str(e)
             return outcome
@@ -545,16 +542,14 @@ class DevContainer:
             proxy = self._start_proxy(docker, engine.hosts)
             limits = named_network(container_limits(self.argv(docker, name, engine, workspace, run_dir, [],
                                                               workspace_read_only, extra_read_only_mount,
-                                                              proxy_ip=proxy.ip, network=proxy.network, image=image)))
+                                                              proxy_ip=proxy.ip, network=proxy.network)))
             self.audit.record("container_started", container=name, kind="developer", engine=engine.name,
                               allowed_hosts=list(engine.hosts),
-                              workspace="read-only" if workspace_read_only else "read-write",
-                              **({"needs_image": image} if needs else {}), **limits)  # fmt: skip
+                              workspace="read-only" if workspace_read_only else "read-write", **limits)  # fmt: skip
             started = time.monotonic()
             outcome = self._run_engine(docker, name, engine, workspace, run_dir, prompt, budget_usd,
                                        timeout, on_event, stop, workspace_read_only,
-                                       extra_read_only_mount, proxy_ip=proxy.ip, network=proxy.network,
-                                       image=image)  # fmt: skip
+                                       extra_read_only_mount, proxy_ip=proxy.ip, network=proxy.network)  # fmt: skip
             ended = True
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             outcome.error = str(e)
@@ -658,7 +653,9 @@ class DevContainer:
                   needs: dict[str, Any] | None = None) -> CheckOutcome:
         """Run an agreed check against `workspace` in its own container (W4a). Only this run's
         result becomes Verify evidence: Neo can't write it, and the check can't change the files
-        (it runs in a throwaway copy; the workspace itself is mounted read-only). `needs` as in `run`."""
+        (it runs in a throwaway copy; the workspace itself is mounted read-only). `needs` is the recipe
+        of a goal's approved packages (N4): only a check gets them, never an engine, whose container holds
+        its sign-in and what the user allowed it (Aura's ruling, 2026-12-18)."""
         try:
             docker = self.ensure_image(lambda _status: None)  # no network: none of its checks apply
             image = self.needs_image(needs) if needs else IMAGE
@@ -681,7 +678,7 @@ class DevContainer:
     def argv(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path,
              command: list[str], workspace_read_only: bool = False,
              extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "",
-             stdin: bool = False, network: str = "", image: str = IMAGE) -> list[str]:  # fmt: skip
+             stdin: bool = False, network: str = "") -> list[str]:  # fmt: skip
         """The isolated `docker run` for an engine (the leak test runs plain commands in it too).
         `proxy_ip` is this run's own allowlist; without one the vendor hosts reach nothing. `network`
         is the checked Developer network's full ID (`_network`), never its name. `stdin` adds `-i`,
@@ -705,17 +702,16 @@ class DevContainer:
                 # No bytecode cache in the workspace: a __pycache__ never ships, but a reviewer reading
                 # /work took it for a new folder and blocked the ticket (fourth fpb run, 2026-12-07).
                 "-e", "PYTHONDONTWRITEBYTECODE=1",
-                image, *command]  # fmt: skip
+                IMAGE, *command]  # fmt: skip
 
     def _run_engine(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path, prompt: str,
                     budget_usd: float, timeout: float, on_event: Callable[[EngineEvent], None],
                     stop: threading.Event, workspace_read_only: bool = False,
                     extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "",
-                    network: str = "", image: str = IMAGE) -> RunOutcome:  # fmt: skip
+                    network: str = "") -> RunOutcome:  # fmt: skip
         outcome = RunOutcome()
         argv = self.argv(docker, name, engine, workspace, run_dir, engine.command(budget_usd),
-                         workspace_read_only, extra_read_only_mount, proxy_ip=proxy_ip, stdin=True, network=network,
-                         image=image)
+                         workspace_read_only, extra_read_only_mount, proxy_ip=proxy_ip, stdin=True, network=network)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", ""),
                **engine.env_values(self.secrets)}  # fmt: skip
         # UTF-8 whatever the server's locale, as a prompt in argv always was. A prompt that can't be

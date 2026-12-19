@@ -120,8 +120,34 @@ def test_an_install_that_touches_the_base_image_saves_no_image(tmp_path, line):
     assert not docker.named("commit") and docker.named("rm")
 
 
-def test_a_new_command_is_allowed(tmp_path):
-    assert build(Docker(changed=CLEAN + "C /usr/local/bin\nA /usr/local/bin/unheard-of-tool\n"), tmp_path) == (MADE, True)
+def test_only_a_command_the_package_declares_is_allowed(tmp_path):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("openpyxl/cell.py", "x = 1\n")
+        archive.writestr("openpyxl-3.1.5.dist-info/entry_points.txt", "[console_scripts]\nsheet-tool = openpyxl:main\n[a.plugin]\nother-tool = x:y\n")
+        # Another package's description, carried inside: pip makes no command from it (code review).
+        archive.writestr("openpyxl/_vendor/wheel-0.46.3.dist-info/entry_points.txt", "[console_scripts]\nvendored-tool = wheel:main\n")
+    wheel = out.getvalue()
+    recipe = ni.recipe([PACKAGE | {"sha256": hashlib.sha256(wheel).hexdigest()}], BASE, "linux/arm64")
+    files = f"C {SITE}\nA {SITE}/openpyxl\nA {SITE}/openpyxl/cell.py\nA {INFO}\nA {INFO}/entry_points.txt\nA {INFO}/RECORD\nC /usr/local/bin\n"
+    inside = f"{SITE}/openpyxl/_vendor"
+    files += f"A {inside}\nA {inside}/wheel-0.46.3.dist-info\nA {inside}/wheel-0.46.3.dist-info/entry_points.txt\n"
+    declared = files + "A /usr/local/bin/sheet-tool\n"
+    assert build(Docker(changed=declared), tmp_path, recipe, lambda _p: wheel) == (MADE, True)
+    for undeclared in ("unheard-of-tool", "other-tool", "Sheet-Tool", "vendored-tool"):
+        with pytest.raises(SandboxUnavailable, match=f"changed more than it may.*{undeclared}"):
+            build(Docker(changed=declared + f"A /usr/local/bin/{undeclared}\n"), tmp_path, recipe, lambda _p: wheel)
+    with pytest.raises(SandboxUnavailable, match="left out.*sheet-tool"):
+        build(Docker(changed=files), tmp_path, recipe, lambda _p: wheel)
+
+
+@pytest.mark.parametrize("changed", ["", "A /wheels\n", CLEAN.replace(f"A {SITE}/openpyxl/cell.py\n", ""), CLEAN.replace(f"A {INFO}/METADATA\n", "")])
+def test_an_install_that_leaves_something_out_saves_no_image(tmp_path, changed):
+    """pip can end well and have installed nothing (Aura's review of N4, 2026-12-18)."""
+    docker = Docker(changed=changed)
+    with pytest.raises(SandboxUnavailable, match="left out"):
+        build(docker, tmp_path)
+    assert not docker.named("commit") and docker.named("rm")
 
 
 def test_a_failed_install_saves_no_image(tmp_path):
@@ -235,14 +261,12 @@ def test_a_check_runs_on_the_goals_image_or_not_at_all(monkeypatch, tmp_path):
     assert outcome.status == "interrupted" and "no image was made" in outcome.output and len(ran) == 2
 
 
-def test_an_engine_run_gets_the_goals_image_or_doesnt_start(monkeypatch, tmp_path):
-    from aura.developer.engines import Codex
+def test_no_engine_run_can_be_given_the_packages():
+    """Aura's ruling 1 on N4: an engine's container holds its sign-in and what the user allowed it."""
+    import inspect
 
-    _, box = _box(monkeypatch, tmp_path)
-    argv = box.argv("docker", "aura-dev-x", Codex(), tmp_path, tmp_path, ["true"], proxy_ip="172.30.99.2", network="f" * 64, image=MADE)
-    assert argv[-2:] == [MADE, "true"]
-    monkeypatch.setattr(box, "ensure", lambda _status: "docker")
-    def broken(*_a, **_k): raise SandboxUnavailable("no image was made")
-    monkeypatch.setattr(box, "needs_image", broken)
-    outcome = box.run(Codex(), tmp_path, tmp_path, "x", 0, 5, lambda _e: None, threading.Event(), needs={"files": []})
-    assert outcome.error == "no image was made" and outcome.exit_code is None
+    from aura.developer.container import DevContainer
+
+    for method in (DevContainer.run, DevContainer._run_engine, DevContainer.argv):
+        assert not {"needs", "image"} & set(inspect.signature(method).parameters)
+

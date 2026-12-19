@@ -347,13 +347,13 @@ def test_a_warning_that_is_cut_says_so():
     assert "in 8 places" in warning["message"] and len(warning["detail"]) == 500 and warning["detail"].endswith("…")
 
 
-def test_a_findings_reason_is_about_creates_container_and_its_text_is_safe_to_show():
+def test_a_findings_reason_is_about_the_check_container_and_its_text_is_safe_to_show():
     shop = Index(built("helper", "1.0", files={"helper/a.py": b"import socket\n", "helper/\u202ebad.py": b"import socket\n",
                                                  "helper/b\u3164.py": b"import socket\n"}))
     (package,) = check(shop, ("helper", "1.0")).check(["helper"])["packages"]
     (warning,) = [f for f in package["findings"] if f["severity"] == "yellow"]
-    assert "Create's container" in warning["why"] and "sandbox" not in warning["why"]
-    assert all(said in warning["why"] for said in ("anything Create can", "sign-in", "Mac apps", "Belief level"))
+    assert "sandbox" not in warning["why"]
+    assert all(said in warning["why"] for said in ("only in this goal's checks", "no sign-in", "no network", "make a check pass"))
     assert all(c.isprintable() for f in package["findings"] for text in f.values() for c in text)
     assert "\u3164" not in warning["detail"] and "helper/b" in warning["detail"]  # a blank that counts as printable
     assert all(f["why"] == "" for f in package["findings"] if f["severity"] in ("pass", "info"))

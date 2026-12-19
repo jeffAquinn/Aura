@@ -720,9 +720,11 @@ class HolAgent:
         engine = self.developer.engines[session.engine]
         if problem := (self.developer.container.problem() or engine.problem(self.developer.secrets)):
             raise HolAgentError(f"{engine.label} isn't ready: {problem}")
+        reviewer = "Reviewer Feedback — UNTRUSTED CONTEXT" in message
+        if reviewer or not self._plan_only(session)[0]:  # a forwarded handoff may open a ticket in this turn
+            self._needs_ready(session)  # before the turn begins, so a failure is a clean refusal too
         if self.developer.running() or not self.developer._busy.acquire(blocking=False):
             raise HolAgentError("Claude Code or Codex is busy with another Aura job; wait for it to finish.")
-        reviewer = "Reviewer Feedback — UNTRUSTED CONTEXT" in message
         user_held = session.user_files or (session.held and session.held_by == USER)  # stays the user's whatever Neo decides
         session.working = True  # held files can't be decided while Neo works on them (H1 review)
         session.blocker = ""
@@ -846,7 +848,7 @@ class HolAgent:
             task = (self._turn_prompt(session, message, intake_mount is not None, automatic)
                     + self._left_out_note(session) + self._notes_section(session) + self._belief_note(session)
                     + (self._consult_note(session) if not plan_only else "") + self._spec_note(session)
-                    + self._ending(session))
+                    + self._needs_note(session.root) + self._ending(session))
             session.consult_lines, session.consult_refusals, session.consulting = [], 0, False
             session.consult_turn += 1
             session.sandbox_slot.new_turn()
@@ -867,8 +869,11 @@ class HolAgent:
             skills = self._install_skills(session)  # on either engine: Trinity reads them from this workspace too
             if engine.name == "claude":
                 active = self._active_ticket(session)
+                # The hook runs the check in his container, which never has the goal's packages: there it
+                # would fail whatever he wrote, and push him to work around it (code review, 2026-12-18).
                 remind = ({"ticket": active.id, "check": active.check}
-                          if active is not None and active.stage == "implement" and active.check else None)
+                          if active is not None and active.stage == "implement" and active.check
+                          and not self._goal_needs(session.root) else None)
                 runner = ClaudeCodeWithCrew(crew_agents(self.developer.settings.project_dir, set(skills)),
                                             verify=remind,  # the Stop-hook reminder (W4c)
                                             computer=session.computer.state == "approved")  # Phase 5
@@ -904,12 +909,11 @@ class HolAgent:
                     bridge.start()
                 if not plan_only:
                     self._intent_gate(session)
-                needs = self._goal_needs(session.root)
                 with acting_as("neo"):  # B5: what his engine does is recorded as his
                     outcome = self.developer.container.run(runner, session.work, self._run_dir(session), task, 0.0,
                                                            self.developer.timeout, on_event, session.stop,
                                                            workspace_read_only=plan_only,
-                                                           extra_read_only_mount=intake_mount, **needs)
+                                                           extra_read_only_mount=intake_mount)
             finally:
                 if bridge is not None:
                     bridge.stop()
@@ -1711,15 +1715,14 @@ class HolAgent:
                                                   late="review run")
                     if sandbox is not None:
                         runner = WithSandboxTool(runner)
-                    prompt = review_prompt(name, ticket.spec + ticket_note(ticket), session.review_diff, evidence, earlier,
+                    prompt = review_prompt(name, ticket.spec + ticket_note(ticket) + self._needs_note(session.root), session.review_diff, evidence, earlier,
                                            self.developer.settings.project_dir, *self._stacked_context(session, ticket),
                                            sandbox=sandbox is not None)  # S7: he is told what he has
                     self._intent_gate(session, passed.snapshot)
-                    needs = self._goal_needs(session.root)
                     with acting_as(name):  # B5: the crew member's run is recorded as theirs
                         outcome = self.developer.container.run(runner, session.work, self._run_dir(session),
                                                                prompt, 0.0, self.developer.timeout, lambda _event: None,
-                                                               session.stop, workspace_read_only=True, **needs)
+                                                               session.stop, workspace_read_only=True)
                 finally:
                     if sandbox is not None:
                         sandbox.stop()  # before the next reviewer: a late result reaches no one's run
@@ -2471,13 +2474,12 @@ class HolAgent:
 
     @staticmethod
     def _recipe(needs: dict) -> dict:
-        """The packages a card showed, as the container's `run` and `run_check` take them, or {} for none."""
+        """The packages a card showed, as the container's `run_check` takes them, or {} for none."""
         return {"needs": needs_recipe(needs["packages"], needs["base"], needs["platform"])} if needs.get("packages") else {}
 
     def _goal_needs(self, root: Path) -> dict:
-        """The approved packages of the goal whose files are in this session's folder, live or kept, for every
-        container that works on it: Create, each reviewer and each check (N4). {} when it has none. They come
-        from plan.json, and only as the user approved them."""
+        """The approved packages of the goal whose files are in this session's folder, live or kept, for each
+        check of it (N4). {} when it has none. They come from plan.json, and only as the user approved them."""
         try:
             record = json.loads((root / PLAN_FILE).read_text(encoding="utf-8"))
             if record.get("state") != "approved" or not (kept := record.get("needs")):
@@ -2491,6 +2493,25 @@ class HolAgent:
             raise HolAgentError("The record of the approved packages can't be read or was changed, so nothing runs "
                                 "with them. Abandon the goal and ask Trinity for the plan again.") from error
         return recipe
+
+    def _needs_ready(self, session: AgentSession) -> None:
+        """Before a build turn: without the goal's image no check can run, so Create doesn't start (N4)."""
+        if not (needs := self._goal_needs(session.root)):
+            return
+        try:
+            self.developer.container.needs_image(needs["needs"])
+        except (SandboxUnavailable, OSError, subprocess.SubprocessError) as error:
+            raise HolAgentError("The packages you approved for this goal can't be made ready, so its checks can't run and "
+                                f"Create doesn't start: {self.masker.mask(str(error))[:500]}") from error
+
+    def _needs_note(self, root: Path) -> str:
+        """Where a goal's packages are, for an engine, which never has them (Aura's ruling 1 on N4)."""
+        if not (needs := self._goal_needs(root)):
+            return ""
+        names = ", ".join(f"{f['name']}=={f['version']}" for f in needs["needs"]["files"])
+        return (f"\n\nPackages the user approved for this goal: {names}. They are installed only where Aura runs the "
+                "agreed checks. They aren't in this container, so importing one fails here: that is expected, not a fault "
+                "in the work. Don't install, copy or imitate them; the agreed check's result shows whether the code runs.")
 
     def _needs_in_use(self) -> set[str]:
         """The images that goals in any session's folder still need, a kept one's Ship included."""
@@ -3305,12 +3326,12 @@ class HolAgent:
             asked = ("<session-goal>\n" + HEADING.sub("", asked.replace("<", "‹").replace(">", "›"))
                      + "\n</session-goal>")
         prompt = goals_prompt("\n\n".join(change.describe() for change in session.pending)[:40_000],
-                              "\n\n".join(specs)[:8_000], "\n\n".join(goals), asked)
+                              "\n\n".join(specs)[:8_000] + self._needs_note(session.root), "\n\n".join(goals), asked)
         said: list[str] = []  # Codex gives its reply as message events; its result is only "done"
         outcome = self.developer.container.run(
             codex, session.work, self._run_dir(session), prompt, 0.0, self.developer.timeout,
             lambda event: said.append(event.text) if event.kind == "message" and event.text and not event.tool_id else None,
-            session.stop, workspace_read_only=True, **self._goal_needs(session.root))
+            session.stop, workspace_read_only=True)
         text = outcome.result if outcome.result not in ("", "done") else (said[-1] if said else "")
         report = self.masker.mask(text or "").strip() if outcome.ok else ""
         decision = review_verdict(report, formal=True)
