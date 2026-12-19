@@ -60,12 +60,7 @@ from aura.developer.computer import (
     StandingGrant,
     parse_apps,
 )
-from aura.developer.container import (
-    CHECK_OUTPUT,
-    CHECK_TIMEOUT,
-    COPY_PROBLEM,
-    SandboxUnavailable,
-)
+from aura.developer.container import CHECK_OUTPUT, CHECK_TIMEOUT, SandboxUnavailable
 from aura.developer.engines import (
     CONSULT_MAILBOX,
     DECIDE_FOLDER,
@@ -1180,8 +1175,9 @@ class HolAgent:
     def _final_integrity_check(self, ledger: WorkflowLedger, gate: ShipGate, work: Path, stop: threading.Event,
                                live: bool) -> None:
         """Run every passed ticket's agreed check again on the revision about to ship, before anything
-        is written (H5). A check that ran and failed reopens its ticket (`passed → implement`); one that
-        couldn't run (Docker, a timeout, Stop) leaves the ticket passed. Either refuses the Ship."""
+        is written (H5). A check that ran and failed reopens its ticket (`passed → implement`). Either way the
+        Ship is refused. While one couldn't run (Docker, a missing tool, a timeout, Stop) nothing reopens and no
+        reason helps: a reopened ticket's files can ship on a reason, with that check never run (Aura, N9)."""
         failed: list[Ticket] = []
         unrun: list[str] = []
         why = ""  # the last reason a check couldn't run, in its own words
@@ -1190,17 +1186,20 @@ class HolAgent:
             outcome = self.developer.container.run_check(work, ticket.check, CHECK_TIMEOUT, stop, **needs)
             self._note_miss(outcome, f"{ledger.id}:{ticket.check}")
             ledger.recheck(ticket.id, outcome.status, command=ticket.check, cwd="/work", output=outcome.output)
-            copied = outcome.problem != COPY_PROBLEM  # the files never reached the container: nothing ran
-            if outcome.status in ("failed", "unrunnable") and copied:  # it ran when the ticket passed: the change broke it
+            if outcome.status == "failed":
                 failed.append(ticket)
             elif outcome.status != "passed":
                 unrun.append(f"{ticket.id} ({outcome.status.replace('_', ' ')})")
-                why = (outcome.problem if not copied else
-                       self.masker.mask(outcome.output.strip())[-300:] if outcome.status == "interrupted" else why)
+                why = (self.masker.mask(outcome.output.strip())[-300:] if outcome.status == "interrupted"
+                       else self.masker.mask(outcome.problem) or why)
         if not failed and not unrun:
             return
         ids = [ticket.id for ticket in failed]
         self.audit.record("hol_final_integrity_check_failed", tickets=ids, unrun=len(unrun))
+        if unrun:
+            also = f"; it failed for {', '.join(ids)}" if failed else ""
+            raise ShipRefused(f"Not shipped: the Final Integrity Check couldn't run for {', '.join(unrun)}{also}. "
+                              f"{why.rstrip('.') + '. ' if why else ''}Nothing changed; try again.", False)
         try:
             for ticket in failed:
                 ledger.move(ticket.id, "implement", "Final Integrity Check failed at Ship", "Aura")
@@ -1208,15 +1207,11 @@ class HolAgent:
             self.audit.record("hol_final_integrity_reopen_failed", tickets=ids, error_type=type(error).__name__)
         fix = ("Deny the files, Hold them so Neo can fix it, or give a reason to ship them unreviewed." if live
                else "Deny the files, or give a reason to ship them unreviewed.")
-        if failed and ledger.reviewed_revision().reviewed:  # nothing could be reopened: the checks would only run again
+        if ledger.reviewed_revision().reviewed:  # nothing could be reopened: the checks would only run again
             raise ShipRefused(f"Not shipped: the Final Integrity Check failed for {', '.join(ids)}, and the record couldn't "
                               "be saved. Deny the files, or try again.", False)
-        if failed:
-            raise ShipRefused(f"Not shipped: the Final Integrity Check failed for {', '.join(ids)}, which goes back "
-                              f"to Implement. {fix}")
-        # A written reason never stands in for this check (Aura's ruling on N4, 2026-12-18).
-        raise ShipRefused(f"Not shipped: the Final Integrity Check couldn't run for {', '.join(unrun)}. "
-                          f"{why.rstrip('.') + '. ' if why else ''}Nothing changed; try again.", False)
+        raise ShipRefused(f"Not shipped: the Final Integrity Check failed for {', '.join(ids)}, which goes back "
+                          f"to Implement. {fix}")
 
     @contextlib.contextmanager
     def _answering(self, session: AgentSession) -> Iterator[None]:

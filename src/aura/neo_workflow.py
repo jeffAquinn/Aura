@@ -544,8 +544,8 @@ class WorkflowLedger:
         if ticket.stage == "passed":  # H5 (Aura's ruling, Q2), and The ONE's goals review: the two ways out
             passed_at = next(m.after for m in reversed(self.moves) if m.subject == ticket.id and m.to_stage == "passed")
             recheck, found = self._latest(ticket, "ship", "check"), self._latest(ticket, "ship", "goals")
-            causes = [e for e in (recheck, found) if e is not None and (e.kind, e.status) in (
-                ("check", "failed"), ("check", "unrunnable"), ("goals", "BLOCK"))]
+            causes = [e for e in (recheck, found) if e is not None and (e.kind, e.status) in (("check", "failed"),
+                                                                                              ("goals", "BLOCK"))]
             if not causes:
                 raise WorkflowError("A passed ticket reopens only on a failed Final Integrity Check at Ship, or on "
                                     "the goals review's BLOCK.")

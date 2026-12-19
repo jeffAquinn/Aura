@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -1522,11 +1523,10 @@ def test_hold_is_not_offered_in_check_first(settings):
     agent.stop("terminal")
 
 
-@pytest.mark.parametrize("status", ["failed", "unrunnable"])
-def test_a_failed_recheck_at_ship_reopens_the_ticket(settings, status):
+def test_a_failed_recheck_at_ship_reopens_the_ticket(settings):
     """H5: Allow re-runs every passed ticket's check first. A failure refuses the Ship, writes
     nothing, and reopens the ticket as a Final Integrity Check failure (Aura's ruling, Q2)."""
-    agent, developer = _reviewing(settings, ["failed", "passed", status], [PASS, PASS, PASS])
+    agent, developer = _reviewing(settings, ["failed", "passed", "failed"], [PASS, PASS, PASS])
     session = agent.sessions["terminal"]
     agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
     (ticket,) = session.ledger.tickets.values()
@@ -1537,7 +1537,7 @@ def test_a_failed_recheck_at_ship_reopens_the_ticket(settings, status):
 
     assert ticket.stage == "implement" and refused.value.takes_reason
     recheck = next(e for e in session.ledger.evidence if e.stage == "ship" and e.kind == "check")
-    assert recheck.status == status and recheck.ticket == ticket.id
+    assert recheck.status == "failed" and recheck.ticket == ticket.id
     back = session.ledger.moves[-1]
     assert (back.from_stage, back.to_stage, back.actor) == ("passed", "implement", "Aura")
     assert back.reason == "Final Integrity Check failed at Ship" and back.evidence == [recheck.id]
@@ -1546,7 +1546,7 @@ def test_a_failed_recheck_at_ship_reopens_the_ticket(settings, status):
     agent.stop("terminal")
 
 
-@pytest.mark.parametrize("status", ["interrupted", "timed_out"])
+@pytest.mark.parametrize("status", ["interrupted", "timed_out", "unrunnable"])
 def test_a_recheck_that_could_not_run_keeps_the_ticket_passed(settings, status):
     """H5 review: only a check that ran and failed reopens a ticket; Docker restarting doesn't."""
     agent, _developer = _reviewing(settings, ["failed", "passed", status, status], [PASS, PASS, PASS])
@@ -1563,18 +1563,43 @@ def test_a_recheck_that_could_not_run_keeps_the_ticket_passed(settings, status):
     agent.stop("terminal")
 
 
-def test_a_recheck_that_couldnt_copy_the_files_is_not_a_failed_check(settings):
-    """Docker short of memory: nothing ran, so the ticket stays passed and no reason stands in for the check."""
-    from aura.developer.container import COPY_PROBLEM, CheckOutcome
+@pytest.mark.parametrize("problem", ["Aura couldn't copy the workspace into the check's container", "`ruff` isn't installed where checks run"])
+def test_a_recheck_that_never_ran_says_why(settings, problem):
+    from aura.developer.container import CheckOutcome
 
     agent, developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
     session = agent.sessions["terminal"]
     agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
     (ticket,) = session.ledger.tickets.values()
-    developer.container.run_check = lambda *_a, **_k: CheckOutcome("unrunnable", 125, "No space left", problem=COPY_PROBLEM)
-    with pytest.raises(ShipRefused, match="couldn't run.*couldn't copy the workspace") as refused:
+    developer.container.run_check = lambda *_a, **_k: CheckOutcome("unrunnable", 125, "No space left", problem=problem)
+    with pytest.raises(ShipRefused, match=f"couldn't run.*{problem}") as refused:
         agent.decide("terminal", [True], "ship it anyway")
     assert not refused.value.takes_reason and ticket.stage == "passed"
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("statuses", [("failed", "interrupted"), ("unrunnable", "failed"), ("failed", "timed_out")])
+def test_one_recheck_that_never_ran_beside_a_failed_one_takes_no_reason(settings, statuses):
+    """Aura's HOLD on N9: the failed one reopened its ticket, and a reason then shipped the files with the other
+    recheck never run. Nothing reopens until every recheck has run."""
+    from aura.developer.container import CheckOutcome
+
+    agent, developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    ledger, (ticket,) = session.ledger, session.ledger.tickets.values()
+    twin = dataclasses.replace(ticket, id="T-twin")
+    ledger.tickets[twin.id] = twin
+    ledger.moves += [dataclasses.replace(m, subject=twin.id) for m in ledger.moves if m.subject == ticket.id]
+    ledger.evidence += [dataclasses.replace(e, id=f"X{e.id}", ticket=twin.id) for e in ledger.evidence if e.ticket == ticket.id]
+    assert ledger.reviewed_revision().reviewed and len(ledger.reviewed_revision().passed) == 2
+    for reason in ("", "ship it anyway"):
+        answers = iter(statuses)
+        developer.container.run_check = lambda *_a, said=answers, **_k: CheckOutcome(next(said), 1, "said so")
+        with pytest.raises(ShipRefused, match="couldn't run for .*; it failed for ") as refused:
+            agent.decide("terminal", [True], reason)
+        assert not refused.value.takes_reason and {t.stage for t in ledger.tickets.values()} == {"passed"}
     assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
     agent.stop("terminal")
 
@@ -2967,18 +2992,19 @@ def test_needs_acceptance(settings, real, monkeypatch):
     with pytest.raises(HolAgentError):  # an older plan's card
         agent.decide_plan("terminal", "0" * 64, True, needs_ack=ack)
     if real:
-        monkeypatch.setattr(needs_image, "retire", lambda *_args: None)  # it would see none of the user's own goals
+        # The test's own image name: the user's goals keep theirs, and the failed build below is always reached.
+        monkeypatch.setattr(needs_image, "REPOSITORY", f"aura-dev-needs-n9-{os.getpid()}")
         fetch = needs_image.fetch
         monkeypatch.setattr(needs_image, "fetch", lambda package: fetch(package) + b"x")
         wanted = agent._recipe(session.needs)["needs"]
         docker = needs_image.run_docker(box.ensure_image(lambda _status: None))
-        mine = docker("image", "inspect", needs_image.tag(wanted)).returncode != 0  # a goal of the user's may have it
-        refusal = "isn't the one you approved" if mine else None
+        assert docker("image", "inspect", needs_image.tag(wanted)).returncode != 0
+        refusal = "isn't the one you approved"
     else:
         box.build_problem, refusal = "The file of openpyxl couldn't be fetched", "couldn't be fetched"
-    if refusal:
-        with pytest.raises(HolAgentError, match=refusal):
-            agent.decide_plan("terminal", view["digest"], True, needs_ack=ack)
+    with pytest.raises(HolAgentError, match=refusal):
+        agent.decide_plan("terminal", view["digest"], True, needs_ack=ack)
+    assert not real or docker("image", "inspect", needs_image.tag(wanted)).returncode != 0  # and it left no image
     assert session.plan_state == "" and not session.ledger.tickets and not box.calls and not box.checked_with
     box.build_problem = ""
     if real:
@@ -3013,7 +3039,7 @@ def test_needs_acceptance(settings, real, monkeypatch):
             assert plain.status == "failed" and "No module named 'openpyxl'" in plain.output  # and nowhere else
     finally:
         agent.stop("terminal")
-        if real and mine:
+        if real:
             docker("image", "rm", needs_image.tag(wanted))
 
 
