@@ -1681,7 +1681,8 @@ class HolAgent:
             return []
         if before_turn and ticket.stage != "check_first":
             return []
-        again = ticket.stage == "implement" and bool(ledger.unrun_rechecks())  # N12: what hung may have been the Mac
+        again = (ticket.stage == "implement"  # N12: what hung may have been the Mac
+                 and (bool(ledger.unrun_rechecks()) or ledger.hung_now(ticket)))
         if not before_turn and ticket.stage in ("check_first", "implement") and not (changed or again):
             return []
         outcome = None

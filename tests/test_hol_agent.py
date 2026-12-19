@@ -1852,6 +1852,33 @@ def test_recheck_timeout_hold_applies_when_it_is_the_earlier_tickets_check_that_
     agent.stop("terminal")
 
 
+def test_recheck_timeout_hold_stays_for_the_open_ticket_once_the_earlier_check_finished(settings):
+    """Aura's HOLD on N12, 2026-12-19: the Allow ran the earlier ticket's check, nothing was owed any more, and Hold
+    went away while the last ticket still hung in Verify."""
+    agent, developer = _reviewing(settings, ["failed", "passed", "timed_out", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    ledger, _first, last = _with_an_earlier_ticket(session)
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True])
+    agent.hold("terminal")
+    (session.work / "Aura" / "answer.txt").write_text("changed by his turn")
+    ledger.move(last.id, "verify", "Neo changed files", "Neo")
+    ledger.record(last.id, "check", "timed_out", command=last.check, actor="Aura")
+    session.held = False
+    developer.container.statuses = ["passed"]
+    with pytest.raises(ShipRefused, match="give a reason"):
+        agent.decide("terminal", [True])
+    assert not ledger.unrun_rechecks() and last.stage == "verify"
+    assert agent.hold_applies("terminal")
+    agent.hold("terminal")
+    assert last.stage == "implement"
+    developer.container.statuses = ["passed"]
+    agent._check_ticket(session, changed=False)  # his turn changed nothing: what hung may have been the Mac
+    assert last.stage == "review"
+    agent.stop("terminal")
+
+
 def test_recheck_timeout_hold_counts_a_run_only_for_the_files_it_ran_on(settings):
     agent, developer, session, ticket = _timed_out_at_ship(settings)
     agent.hold("terminal")

@@ -342,15 +342,18 @@ class WorkflowLedger:
                                          self._current(snapshot), ticket.check, command[:MAX_CHECK if self.intent else 1_000], cwd[:500],
                                          self.masker.mask(output)[:MAX_OUTPUT], CHECK_ACTOR, _now()))
 
+    def _checks_waiting(self) -> tuple[list[Evidence], set[str]]:
+        """The checks since the files now waiting began to wait, and the tickets whose recheck at Ship couldn't run."""
+        decided = max((i for i, e in enumerate(self.evidence) if e.kind == "decision" and e.status in DECIDED), default=-1)
+        checks = [e for e in self.evidence[decided + 1:] if e.kind == "check" and e.ticket in self.tickets]
+        return checks, {e.ticket for e in checks if e.stage == "ship" and e.status not in RAN}
+
     def unrun_rechecks(self) -> list[Ticket]:
         """The tickets whose check couldn't run at Ship and hasn't run since on the files as they are now: no
         written reason stands in for such a check (Aura, N9 and N12). A decision that takes the files out of the
         workspace, or ships them, ends it."""
         with self._lock:
-            decided = max((i for i, e in enumerate(self.evidence) if e.kind == "decision" and e.status in DECIDED),
-                          default=-1)
-            checks = [e for e in self.evidence[decided + 1:] if e.kind == "check" and e.ticket in self.tickets]
-            owed = {e.ticket for e in checks if e.stage == "ship" and e.status not in RAN}
+            checks, owed = self._checks_waiting()
             if not owed:
                 return []  # the usual case: the workspace isn't hashed for it
             current, waiting = self._current(None), dict.fromkeys(e.ticket for e in checks if e.ticket in owed)
@@ -362,10 +365,13 @@ class WorkflowLedger:
             return [self.tickets[name] for name in waiting]
 
     def hung_now(self, head: Ticket) -> bool:
-        """Whether a check that is still owed, or the open ticket's, timed out on the files as they are now."""
+        """Whether a check that is still owed, or the open ticket's, timed out on the files as they are now. Only
+        after a recheck at Ship that couldn't run, and also once that one has finished: the open ticket may still
+        hang (Aura's HOLD on N12)."""
         with self._lock:
-            if not (unrun := self.unrun_rechecks()):
+            if not self._checks_waiting()[1]:
                 return False
+            unrun = self.unrun_rechecks()
             current = self._current(None)
             last = [next((e for e in reversed(self.evidence) if e.ticket == t.id and e.kind == "check"), None)
                     for t in (*unrun, head)]
