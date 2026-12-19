@@ -19,7 +19,13 @@ from aura.developer.container import (
     SYSTEM_PACKAGES,
 )
 from aura.governor import provenance as prov
-from aura.governor.needs import MAX_PACKAGES, NeedsCheck, NeedsProblem, wheel_for
+from aura.governor.needs import (
+    MAX_PACKAGES,
+    NeedsCheck,
+    NeedsProblem,
+    fingerprint,
+    wheel_for,
+)
 from aura.neo_belief import protected
 
 PURE = "py3-none-any"
@@ -268,3 +274,38 @@ def test_needs_that_dont_resolve_say_why(monkeypatch):
 
 def test_the_needs_code_is_a_protected_file():
     assert protected("Aura/src/aura/governor/needs.py")
+
+
+def test_what_the_user_approves_has_one_fingerprint_that_covers_every_part_of_it():
+    """N3: a warning, a licence, a version or a hash that differs is another thing to approve."""
+    def found(**changes):
+        package = {"name": "helper", "version": "1.0", "direct": False, "file": "helper-1.0-py3-none-any.whl", "sha256": "ab" * 32,
+                   "licence": "MIT", "risk": "yellow", "findings": [{"severity": "yellow", "message": "its own code uses the network"}]}
+        return {"packages": [package | changes], "present": []}
+
+    same = fingerprint(found())
+    assert same == fingerprint(found()) and len(same) == 64
+    assert fingerprint({"state": "ready", "ack": "x", **found()}) == same  # the view's own fields aren't part of it
+    others = [fingerprint(found(**change)) for change in (
+        {"version": "1.1"}, {"sha256": "cd" * 32}, {"licence": "BSD"}, {"direct": True}, {"findings": []})]
+    assert len({same, *others}) == 6
+
+
+def test_a_warning_that_is_cut_says_so():
+    deep = {f"helper/{'x' * 150}{n}.py": b"import socket\n" for n in range(8)}
+    (package,) = check(Index(built("helper", "1.0", files=deep)), ("helper", "1.0")).check(["helper"])["packages"]
+    (warning,) = [f for f in package["findings"] if f["severity"] == "yellow"]
+    assert "in 8 places" in warning["message"] and len(warning["detail"]) == 500 and warning["detail"].endswith("…")
+
+
+def test_a_findings_reason_is_about_creates_container_and_its_text_is_safe_to_show():
+    shop = Index(built("helper", "1.0", files={"helper/a.py": b"import socket\n", "helper/\u202ebad.py": b"import socket\n",
+                                                 "helper/b\u3164.py": b"import socket\n"}))
+    (package,) = check(shop, ("helper", "1.0")).check(["helper"])["packages"]
+    (warning,) = [f for f in package["findings"] if f["severity"] == "yellow"]
+    assert "Create's container" in warning["why"] and "sandbox" not in warning["why"]
+    assert all(said in warning["why"] for said in ("anything Create can", "sign-in", "Mac apps", "Belief level"))
+    assert all(c.isprintable() for f in package["findings"] for text in f.values() for c in text)
+    assert "\u3164" not in warning["detail"] and "helper/b" in warning["detail"]  # a blank that counts as printable
+    assert all(f["why"] == "" for f in package["findings"] if f["severity"] in ("pass", "info"))
+    assert not any("skill" in f["message"] for f in package["findings"])  # nothing here is about a skill

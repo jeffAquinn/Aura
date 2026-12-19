@@ -12,6 +12,8 @@ Nothing is installed here and no code of a package runs: the files are read in m
 
 from __future__ import annotations
 
+import hashlib
+import json
 import subprocess
 from collections.abc import Callable
 from pathlib import PurePosixPath
@@ -32,9 +34,10 @@ from aura.developer.container import (
     PYTHON_VERSION,
     SYSTEM_PACKAGES,
 )
-from aura.governor import AuditReport
+from aura.governor import AuditReport, Finding
 from aura.governor.module_audit import Result, audit_package
 from aura.governor.provenance import normalize, resolve
+from aura.governor.quarantine import FILLERS
 
 PYTHON = ".".join(map(str, PYTHON_VERSION))
 MAX_PACKAGES = 40  # each one is fetched and read whole
@@ -49,6 +52,36 @@ RUNTIME = {"python_version": PYTHON, "python_full_version": f"{PYTHON}.2", "os_n
 
 class NeedsProblem(ValueError):
     """Why a plan's needs can't be met; the message is for the user and for Trinity."""
+
+
+def fingerprint(found: dict[str, Any]) -> str:
+    """One hash over everything the plan card shows of the packages to add: the user's approval names it,
+    so it covers each file, licence and warning exactly as they were read (N3)."""
+    return hashlib.sha256(json.dumps(found["packages"], sort_keys=True).encode("ascii")).hexdigest()
+
+
+# The audit's own words are about a skill in its sandbox. A need runs in Create's container, beside the
+# engine. The rule is said, not a list: every list of what Create's turn holds was short of something
+# (code reviews, 2026-12-18).
+_REACH = ("In Create's container it could do anything Create can in that session: use the engine's sign-in, the web pages "
+          "and Mac apps you allowed, and Create's own say over files at the Belief level you chose.")
+_WHY = {"its own code": f"It shows what this package is able to do. {_REACH}",
+        "holds compiled code": f"Nobody can read what compiled code does. {_REACH}"}
+
+
+def _for_card(finding: Finding) -> dict[str, str]:
+    """A finding as the plan card shows it. Its text can hold a package's own file names: one line, and
+    nothing a screen would hide."""
+    said = finding.public()
+    if said["why"]:
+        said["why"] = next((why for start, why in _WHY.items() if finding.message.startswith(start)), said["why"])
+    said["message"] = said["message"].replace("a skill imports it as", "imported as")
+    return {key: _line(text, 500) for key, text in said.items()}
+
+
+def _line(text: str, most: int) -> str:
+    text = "".join(c if c.isprintable() and ord(c) not in FILLERS else " " for c in text)
+    return text if len(text) <= most else text[:most - 1] + "…"
 
 
 def wheel_for(files: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -115,8 +148,8 @@ class NeedsCheck:
         if not wanted():
             return None
         return {"packages": [{"name": r.name, "version": r.version, "direct": r.name in asked, "file": r.file, "sha256": r.sha256,
-                              "licence": r.licence, "risk": AuditReport(r.name, findings=r.findings).risk,
-                              "findings": [f.public() for f in r.findings]} for r in results],
+                              "licence": _line(r.licence, 80), "risk": AuditReport(r.name, findings=r.findings).risk,
+                              "findings": [_for_card(f) for f in r.findings]} for r in results],
                 "present": [f"{name}=={base[name]}" for name in sorted(asked) if name in base]}
 
 
@@ -157,7 +190,7 @@ def _misfit(found: Result, complete: dict[str, str]) -> str:
 
 def _shown(texts: list[str]) -> str:
     """A package's own words for a refusal: short, and on one line."""
-    return ", ".join("".join(c if c.isprintable() else " " for c in text)[:60] for text in texts[:3])
+    return ", ".join(_line(text, 60) for text in texts[:3])
 
 
 def _modules(places: list[str]) -> tuple[set[str], set[str]]:

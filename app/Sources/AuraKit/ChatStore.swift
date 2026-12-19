@@ -211,12 +211,12 @@ public final class ChatStore {
         guard !decidingHOLPlan, let plan = holPlan, approve ? plan.canApprove : plan.canDeny,
               let sender = onDecideHOLPlan else { return }
         let bound = onBoundPlan
-        if plan.intent?.enforced == true && (shown != plan || bound == nil) { return }
+        if plan.bound(approve) && (shown != plan || bound == nil) { return }
         decidingHOLPlan = true
         holPlanError = nil
         Task { @MainActor [weak self] in
             let problem: String?
-            if plan.intent?.enforced == true, let bound { problem = await bound(plan, approve) }
+            if plan.bound(approve), let bound { problem = await bound(plan, approve) }
             else { problem = await sender(approve) }
             self?.holPlanError = problem
             self?.decidingHOLPlan = false

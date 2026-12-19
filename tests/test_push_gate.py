@@ -189,6 +189,38 @@ def test_ship_pushes_nothing_when_the_branch_moved_during_verify(repo, env, monk
     assert origin_main(env) == before
 
 
+def test_ship_takes_a_patch_for_a_file_that_also_holds_someone_elses_change(repo, env):
+    start = "".join(f"line {n}\n" for n in range(20))
+    (repo / "a.txt").write_text(start)
+    git(repo, "commit", "-q", "-am", "long")
+    assert stamp(repo).returncode == 0
+    git(repo, "push", "-q", "origin", "main")
+    mine = start.replace("line 18", "MINE")
+    (repo / "a.txt").write_text(mine)
+    patch = env / "mine.patch"
+    patch.write_text(git(repo, "diff", "--", "a.txt").stdout)
+    both = mine.replace("line 1\n", "THEIRS\n")
+    (repo / "a.txt").write_text(both)
+    (repo / "b.txt").write_text("new\n")
+
+    def with_patch(*paths):
+        return subprocess.run(["scripts/ship-from-clone.sh", "-m", "mine", "-p", str(patch), "--", *paths],
+                              cwd=repo, capture_output=True, text=True, check=False)
+
+    run = with_patch("b.txt")
+    assert run.returncode == 0, run.stderr
+    assert origin_main(env) == head(repo) and git(repo, "show", "HEAD:a.txt").stdout == mine
+    assert (repo / "a.txt").read_text() == both  # theirs is still here, uncommitted
+    assert git(repo, "status", "--porcelain").stdout.strip() == "M a.txt"
+    assert "+THEIRS" in git(repo, "diff").stdout and "MINE" not in git(repo, "diff", "-U0").stdout
+
+    # A patch that isn't in this tree would leave the tree undoing what was just shipped.
+    before = head(repo)
+    patch.write_text(patch.read_text().replace("MINE", "SOMETHING ELSE"))
+    run = with_patch()
+    assert run.returncode == 1 and "isn't in this tree" in run.stderr and head(repo) == before
+
+
 def test_ship_with_nothing_changed_ships_nothing(repo, env):
     run = ship(repo, "a.txt")
     assert run.returncode == 1 and "nothing to ship" in run.stderr

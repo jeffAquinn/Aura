@@ -168,7 +168,7 @@ public protocol AuraTransport: ComputerChannel {
     /// The plan card's content for a running session, and the user's answer to it (P3/P4).
     func holPlan(_ id: String) async throws -> HOLPlanAnswer
     func clarifyHOLPlan(_ id: String, intent: CreateIntent, answer: String) async throws -> HOLPlanAnswer
-    func decideBoundPlan(_ id: String, digest: String, approve: Bool, ack: String) async throws -> HOLMessageResult
+    func decideBoundPlan(_ id: String, digest: String, approve: Bool, ack: String, needs: String) async throws -> HOLMessageResult
     func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult
     func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon
     func abandonHOLGoal(_ id: String, _ shown: GoalToAbandon) async throws -> HOLMessageResult
@@ -362,7 +362,7 @@ extension AuraTransport {
     public func clarifyHOLPlan(_ id: String, intent: CreateIntent, answer: String) async throws -> HOLPlanAnswer {
         throw AuraClientError.badResponse
     }
-    public func decideBoundPlan(_ id: String, digest: String, approve: Bool, ack: String) async throws -> HOLMessageResult {
+    public func decideBoundPlan(_ id: String, digest: String, approve: Bool, ack: String, needs: String) async throws -> HOLMessageResult {
         throw AuraClientError.badResponse
     }
     public func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
@@ -673,7 +673,7 @@ public final class AuraClient: AuraTransport {
     }
 
     public func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult {
-        try await decideBoundPlan(id, digest: digest, approve: approve, ack: "")
+        try await decideBoundPlan(id, digest: digest, approve: approve, ack: "", needs: "")
     }
 
     public func clarifyHOLPlan(_ id: String, intent: CreateIntent, answer: String) async throws -> HOLPlanAnswer {
@@ -682,9 +682,9 @@ public final class AuraClient: AuraTransport {
         return try Self.decoder.decode(HOLPlanAnswer.self, from: await send(request("/v1/hol/terminals/\(id)/plan/clarify", body: body)))
     }
 
-    public func decideBoundPlan(_ id: String, digest: String, approve: Bool, ack: String) async throws -> HOLMessageResult {
-        struct Body: Encodable { let digest: String; let approve: Bool; let intent_ack: String? }
-        let body = Body(digest: digest, approve: approve, intent_ack: ack.isEmpty ? nil : ack)
+    public func decideBoundPlan(_ id: String, digest: String, approve: Bool, ack: String, needs: String) async throws -> HOLMessageResult {
+        struct Body: Encodable { let digest: String; let approve: Bool; let intent_ack: String?; let needs_ack: String? }
+        let body = Body(digest: digest, approve: approve, intent_ack: ack.isEmpty ? nil : ack, needs_ack: needs.isEmpty ? nil : needs)
         var r = request("/v1/hol/terminals/\(id)/plan", body: body)
         r.timeoutInterval = 14_400  // Approve starts Create's turn: the same wait as a message (CLIENT_WAIT)
         return try Self.decoder.decode(HOLMessageResult.self, from: await send(r))

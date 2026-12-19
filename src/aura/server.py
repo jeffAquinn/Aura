@@ -1310,6 +1310,7 @@ class HolClarificationIn(BaseModel):
 
 class HolPlanIn(BaseModel):
     intent_ack: str = Field(default="", max_length=64)
+    needs_ack: str = Field(default="", max_length=64)  # the fingerprint of the packages the card showed (N3)
     # The plan card's answer: the digest the card showed, and Approve (False: Deny, the default).
     digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     approve: bool = False
@@ -3044,7 +3045,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 hol_agent.stop(terminal_id)
                 sync_trinity()
                 return _error(409, "This HOL terminal has stopped.")
-            result = hol_agent.decide_plan(terminal_id, body.digest, body.approve, body.intent_ack)
+            result = hol_agent.decide_plan(terminal_id, body.digest, body.approve, body.intent_ack, body.needs_ack)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))

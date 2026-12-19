@@ -82,6 +82,7 @@ from aura.developer.microvm_call import JOURNAL as SANDBOX_JOURNAL
 from aura.developer.workflow import Developer
 from aura.display_names import names
 from aura.governor.needs import NeedsCheck, NeedsProblem
+from aura.governor.needs import fingerprint as needs_fingerprint
 from aura.integrity import ANCHOR, check
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.model_replies import text_of
@@ -2230,7 +2231,7 @@ class HolAgent:
             self.audit.record("hol_plan_needs_checked", **facts, present=found["present"],
                               packages=[f"{p['name']}=={p['version']} sha256:{p['sha256']}" for p in packages],
                               risk="yellow" if any(p["risk"] != "green" for p in packages) else "green")
-            session.needs = {"state": "ready", **found}
+            session.needs = {"state": "ready", **found, "ack": needs_fingerprint(found)}
             self._plan_waits(session, plan)
 
     def _plan_waits(self, session: AgentSession, plan: Plan) -> None:
@@ -2323,10 +2324,10 @@ class HolAgent:
         except (KeyError, TypeError, ValueError, OSError) as error:
             raise HolAgentError("The intent, selection or workspace changed. Read a new plan.") from error
 
-    def decide_plan(self, terminal_id: str, digest: str, approve: bool, intent_ack: str = "") -> dict:
+    def decide_plan(self, terminal_id: str, digest: str, approve: bool, intent_ack: str = "", needs_ack: str = "") -> dict:
         """The user's answer to the plan card. Deny drops the proposal. Approve checks that the card
-        is still the newest plan, runs the whole-goal check (it must fail, for the expected reason),
-        stores the plan where no container reaches it, opens every ticket from the stored text, and
+        is still the newest plan and showed the packages it adds as they are (`needs_ack`), runs the
+        whole-goal check (it must fail, for the expected reason), stores the plan where no container reaches it, opens every ticket from the stored text, and
         starts Neo. Only the user's request reaches this (the server refuses Neo's actor header)."""
         session = self._session(terminal_id)
         plan = session.proposed
@@ -2346,6 +2347,8 @@ class HolAgent:
             raise HolAgentError("Open the current intent card before approving this plan.")
         if plan.needs and session.needs.get("state") != "ready":
             raise HolAgentError("Aura is still checking the packages this plan needs. Approve it when the check is done.")
+        if session.needs.get("packages") and needs_ack != session.needs["ack"]:
+            raise HolAgentError("Read the packages on the plan card before you approve it: the approval covers them and their warnings.")
         with self._lock:  # one approval at a time: the check below can take minutes
             if session.working or session.deciding_plan:
                 raise HolAgentError("Create is busy. Approve the plan when it stops.")
@@ -2422,7 +2425,7 @@ class HolAgent:
         session.plan, session.plan_digest, session.plan_state, session.plan_limits = stored, digest, "approved", limits
         session.proposed, session.proposed_digest, session.plan_problem = None, "", ""  # the approval is used up
         self.audit.record("hol_plan_approved", terminal=terminal_id, session=session.root.name, digest=digest,
-                          tickets=len(stored.tickets), belief=session.belief, by="user", **limits)
+                          tickets=len(stored.tickets), belief=session.belief, by="user", needs=session.needs.get("ack", ""), **limits)
         if session.binding:
             from aura.intent_store import digest as fingerprint
 

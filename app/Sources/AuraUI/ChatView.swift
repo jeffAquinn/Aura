@@ -1671,8 +1671,10 @@ struct NeoPlanCard: View {
                 Text("Approve it once and Create opens every ticket from the text below, in this order. Later changes to a ticket need your Forward. Each file still needs an Allow: yours, or Create's within the Belief level you chose.")
                     .font(chat.font(0.76)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let needs = plan.needs, !needs.toAdd.isEmpty { NeoPlanNeedsSummary(needs: needs) }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
+                        if let needs = plan.needs, !needs.toAdd.isEmpty { NeoPlanNeedsList(needs: needs) }
                         ForEach(plan.tickets) { ticket in NeoPlanTicketRow(ticket: ticket) }
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Whole-goal check, run once when you approve, before the first ticket:")

@@ -103,6 +103,14 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
     var refuseAbandon: Error?
     var filesToAbandon: [String] = []
     var polledPlan: NeoPlanState?
+    var planAnswers: [String] = []
+    func decideBoundPlan(_ id: String, digest: String, approve: Bool, ack: String, needs: String) async throws -> HOLMessageResult {
+        planAnswers.append("\(approve) \(needs)")
+        return HOLMessageResult(output: [], changes: [], neo: nextNeo)
+    }
+    func decideHOLPlan(_ id: String, digest: String, approve: Bool) async throws -> HOLMessageResult {
+        try await decideBoundPlan(id, digest: digest, approve: approve, ack: "", needs: "")
+    }
     func holPlan(_ id: String) async throws -> HOLPlanAnswer { HOLPlanAnswer(plan: polledPlan) }
     func holGoalToAbandon(_ id: String) async throws -> GoalToAbandon {
         GoalToAbandon(digest: String(repeating: "a", count: 64), files: filesToAbandon, workspace: String(repeating: "b", count: 64))
@@ -330,8 +338,8 @@ struct HOLStoreTests {
         }
         let checking = try plan(#"{"state": "checking", "packages": [], "present": []}"#)
         #expect(!checking.canApprove && checking.canDeny && checking.limitsLine?.contains("checking the packages") == true)
-        let ready = try plan(#"{"state": "ready", "packages": [{"name": "openpyxl", "version": "3.1.5", "direct": true, "file": "f", "sha256": "ab", "licence": "MIT", "risk": "green", "findings": []}], "present": []}"#)
-        #expect(ready.canApprove && ready.limitsLine?.contains("openpyxl 3.1.5") == true && ready.limitsLine?.contains("one turn per message") == true)
+        let ready = try plan(#"{"state": "ready", "packages": [{"name": "openpyxl", "version": "3.1.5", "direct": true, "file": "f", "sha256": "ab", "licence": "MIT", "risk": "green", "findings": []}], "present": [], "ack": "\#(String(repeating: "c", count: 64))"}"#)
+        #expect(ready.canApprove && ready.needs?.toAdd.first?.title == "openpyxl 3.1.5" && ready.limitsLine?.contains("one turn per message") == true)
         #expect(try plan(#"{"state": "ready", "packages": [], "present": ["numpy==2.4.6"]}"#).limitsLine?.contains("already") == true)
         let none = try plan("{}")
         #expect(none.canApprove && none.limitsLine?.contains("packages") == false)

@@ -6,6 +6,10 @@
 #
 #   scripts/ship-from-clone.sh -m "message" -- path ...
 #   scripts/ship-from-clone.sh -F message-file -- path ...
+#   scripts/ship-from-clone.sh -F message-file -p my.patch -- path ...
+#
+# -p is for a file that also holds someone else's uncommitted change: a git patch against HEAD with only
+# the part to ship. The file isn't named among the paths, and the rest of it stays here, uncommitted.
 #
 # Each path's changes against HEAD go in, new files too; nothing else does. The verify log is kept
 # in AURA_SHIP_LOGS (or ~/Library/Logs/aura-ship), named by the commit. The clone is removed at the end.
@@ -13,18 +17,26 @@ set -eu
 set -o pipefail
 repo="${0:A:h:h}"
 message=""
+patch=""
 while (( $# )); do
   case "$1" in
     -m) message="$2"; shift 2 ;;
     -F) message="$(<"$2")"; shift 2 ;;
+    -p) patch="${2:A}"; shift 2 ;;
     --) shift; break ;;
     *) break ;;
   esac
 done
 paths=("$@")
-if [[ -z "$message" || ${#paths} -eq 0 ]]; then
-  echo "usage: ship-from-clone.sh -m message | -F file -- path ..." >&2
+patched=()
+if [[ -z "$message" || ( ${#paths} -eq 0 && -z "$patch" ) ]]; then
+  echo "usage: ship-from-clone.sh -m message | -F file [-p patch] -- path ..." >&2
   exit 2
+fi
+
+if [[ -n "$patch" ]] && ! git -C "$repo" apply --check --reverse "$patch"; then
+  echo "ship: what $patch changes isn't in this tree, so the tree would undo it" >&2
+  exit 1
 fi
 
 if [[ ! -x "$repo/.git/hooks/pre-push" ]]; then
@@ -47,17 +59,23 @@ git -C "$clone" remote set-url origin "$(git -C "$repo" remote get-url origin)" 
 git -C "$clone" remote set-url --push origin "no-push:ship-from-the-main-checkout"  # the clone never pushes
 
 # The named paths: changes to tracked files as one patch, then new files copied as they are.
-git -C "$repo" diff --binary HEAD -- "${paths[@]}" > "$work/changes.patch"
+if [[ -n "$patch" ]]; then
+  git -C "$clone" apply --index "$patch"
+  patched=("${(0)$(git -C "$clone" diff --cached --no-renames --name-only -z)%$'\0'}")
+fi
+if (( ${#paths} )); then
+  git -C "$repo" diff --binary HEAD -- "${paths[@]}"
+fi > "$work/changes.patch"
 if [[ -s "$work/changes.patch" ]]; then
   git -C "$clone" apply --index "$work/changes.patch"
 fi
-git -C "$repo" ls-files --others --exclude-standard -z -- "${paths[@]}" | while IFS= read -r -d '' file; do
+(( ${#paths} )) && git -C "$repo" ls-files --others --exclude-standard -z -- "${paths[@]}" | while IFS= read -r -d '' file; do
   mkdir -p "$clone/${file:h}"
   cp -p "$repo/$file" "$clone/$file"
   git -C "$clone" add -- "$file"
 done
 if git -C "$clone" diff --cached --quiet; then
-  echo "ship: nothing to ship in ${paths[*]}" >&2
+  echo "ship: nothing to ship in ${paths[*]} $patch" >&2
   exit 1
 fi
 git -C "$clone" -c core.hooksPath=/dev/null commit -q -m "$message"
@@ -93,6 +111,6 @@ if [[ "$(git -C "$repo" rev-parse HEAD)" != "$start" ]]; then
 fi
 # Move the branch, then set only the shipped paths' index entries: others' staged and unstaged work stays.
 git -C "$repo" update-ref "refs/heads/$branch" "$sha" "$start"
-git -C "$repo" reset -q "$sha" -- "${paths[@]}"
+git -C "$repo" reset -q "$sha" -- "${paths[@]}" "${patched[@]}"
 git -C "$repo" push -q origin "$branch"
 echo "ship: pushed ${sha:0:7} to origin/$branch (verify passed; log: $log)"

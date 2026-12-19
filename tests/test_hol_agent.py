@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -2562,9 +2563,34 @@ def test_needs_are_checked_away_from_trinitys_turn_and_approve_waits_for_them(se
     assert sum("waits for the user's Approve" in said for _, said in session.transcript) == 1
     checked = entries(settings, "hol_plan_needs_checked")[-1]
     assert checked["packages"] == [f"openpyxl==3.1.5 sha256:{'ab' * 32}"] and checked["digest"] == view["digest"] and checked["risk"] == "yellow"
-    agent.decide_plan("terminal", view["digest"], True)
+    agent.decide_plan("terminal", view["digest"], True, needs_ack=view["needs"]["ack"])
     assert session.plan_state == "approved" and agent.stored_plan(session).needs == ["openpyxl"]
+    assert entries(settings, "hol_plan_approved")[-1]["needs"] == view["needs"]["ack"]
     assert agent.plan_view("terminal")["needs"]["packages"] == [PACKAGE]
+    agent.stop("terminal")
+
+
+def test_needs_are_approved_only_as_the_card_showed_them(settings):
+    """N3: one approval covers the packages with their warnings, so it names exactly what was read."""
+    agent, session, _, _ = needing(settings)
+    agent.needs.go.set()
+    view = settled(agent, "ready")
+    assert re.fullmatch("[0-9a-f]{64}", view["needs"]["ack"])
+    for ack in ("", "0" * 64):
+        with pytest.raises(HolAgentError, match="Read the packages on the plan card"):
+            agent.decide_plan("terminal", view["digest"], True, needs_ack=ack)
+    assert session.plan_state == "" and session.proposed is not None  # still there to approve
+    agent.decide_plan("terminal", view["digest"], False)  # Deny needs no more than the plan's digest
+    assert session.proposed is None
+    agent.stop("terminal")
+
+
+def test_needs_that_create_already_has_ask_for_nothing_more(settings):
+    agent, session, _, _ = needing(settings, {"packages": [], "present": ["numpy==2.4.6"]}, needs="numpy")
+    agent.needs.go.set()
+    view = settled(agent, "ready")
+    agent.decide_plan("terminal", view["digest"], True)
+    assert session.plan_state == "approved"
     agent.stop("terminal")
 
 

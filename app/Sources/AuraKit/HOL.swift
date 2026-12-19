@@ -640,10 +640,12 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
     /// The card offers Approve only for a readable plan that is still waiting.
     public var canDeny: Bool { state == "proposed" && !tickets.isEmpty && digest.count == 64 }
     public var canApprove: Bool {
-        if let needs, needs.state != nil, needs.state != "ready" { return false }  // the server refuses it too
+        if let needs, needs.state != nil, !needs.canApprove { return false }  // the server refuses it too
         guard let intent, intent.enforced else { return canDeny }
         return canDeny && intent.status == "resolved" && intent.ack.count == 64
     }
+    /// The answer must name the very card the user read: its intent, or the packages an approval adds (N3).
+    public func bound(_ approve: Bool) -> Bool { intent?.enforced == true || (approve && needs?.toAdd.isEmpty == false) }
     /// What the loop does by itself after one of the user's messages, in the server's own numbers.
     public var limitsLine: String? {
         let lines = [needs?.line, loopLine].compactMap { $0 }
@@ -663,18 +665,47 @@ public struct NeoPlanNeeds: Codable, Sendable, Equatable {
     public struct Package: Codable, Sendable, Equatable {
         public let name: String
         public let version: String
+        public let direct: Bool?
+        public let sha256: String?
+        public let licence: String?
+        public let risk: String?
+        public let findings: [Finding]?
+
+        public var title: String { "\(name) \(version)" }
+        /// What the approval covers besides the warnings.
+        public var facts: String {
+            [direct == true ? "the plan asks for it" : "another package pulls it in",
+             (licence ?? "").isEmpty ? "licence not stated" : "licence \(licence!)",
+             "sha256 \((sha256 ?? "").isEmpty ? "unknown" : String(sha256!.prefix(12)))"].joined(separator: " · ")
+        }
+        /// Everything that isn't a pass or a plain note, so a severity this app doesn't know is a warning too.
+        public var warnings: [Finding] { (findings ?? []).filter { !["pass", "info"].contains($0.severity) } }
+        public var notes: [Finding] { (findings ?? []).filter { $0.severity == "info" } }
+        public var isCalm: Bool { risk == "green" && warnings.isEmpty }
     }
     public let state: String?
     public let packages: [Package]?
     public let present: [String]?
+    /// The server's fingerprint of `packages` as shown: Approve sends it back (N3).
+    public let ack: String?
 
-    /// One line for the card. Nothing installs the packages yet (N4), so it says so.
+    public var toAdd: [Package] { packages ?? [] }
+    var canApprove: Bool { state == "ready" && (toAdd.isEmpty || ack?.count == 64) }
+
+    public var heading: String { "This plan adds \(toAdd.count) package\(toAdd.count == 1 ? "" : "s") to Create's container" }
+    public var warning: String? {
+        let names = toAdd.filter { !$0.isCalm }.map(\.name)
+        guard !names.isEmpty else { return nil }
+        return "Read the warnings below before you press Approve: approving the plan accepts them. They are about \(names.joined(separator: ", "))."
+    }
+    /// Nothing installs the packages yet (N4).
+    public static let notYet = "Create can't install packages yet, so a check that uses them will fail."
+
+    /// One line among the plan's limits, when there is no list to show.
     var line: String? {
-        guard let state else { return nil }
-        guard state == "ready" else { return "Aura is checking the packages this plan needs. You can approve it when that's done." }
-        guard let packages, !packages.isEmpty else { return "The packages this plan needs are in Create's container already." }
-        return "This plan needs packages that Create's container doesn't have and can't install yet: "
-            + packages.map { "\($0.name) \($0.version)" }.joined(separator: ", ") + ". A check that uses them will fail."
+        guard let state, toAdd.isEmpty else { return nil }
+        return state == "ready" ? "The packages this plan needs are in Create's container already."
+            : "Aura is checking the packages this plan needs. You can approve it when that's done."
     }
 }
 
@@ -2030,7 +2061,7 @@ public final class HOLStore {
         planError = nil  // an earlier plan's refusal is never reported for this one
         guard let transport = transport(), let terminal, let plan = neo?.plan,
               approve ? plan.canApprove : plan.canDeny, !decidingPlan else { return false }
-        if plan.intent?.enforced == true && shown != plan {
+        if plan.bound(approve) && shown != plan {
             planError = "The plan changed. Review the current card."
             return false
         }
@@ -2039,8 +2070,10 @@ public final class HOLStore {
         defer { decidingPlan = false; busy = false }
         do {
             let result: HOLMessageResult
-            if let intent = plan.intent, intent.enforced {
-                result = try await transport.decideBoundPlan(terminal.id, digest: plan.digest, approve: approve, ack: intent.ack)
+            if plan.bound(approve) {
+                result = try await transport.decideBoundPlan(terminal.id, digest: plan.digest, approve: approve,
+                                                             ack: plan.intent?.enforced == true ? plan.intent!.ack : "",
+                                                             needs: approve ? plan.needs?.ack ?? "" : "")
             } else {
                 result = try await transport.decideHOLPlan(terminal.id, digest: plan.digest, approve: approve)
             }
