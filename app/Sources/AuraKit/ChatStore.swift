@@ -386,7 +386,7 @@ public final class ChatStore {
 
     /// The user's messages that went to Trinity (code review, 2026-12-03): her replies are the ones
     /// that answer these, wherever the list is cleared or reloaded.
-    private var trinityTurns: Set<UUID> = []
+    var trinityTurns: Set<UUID> = []  // not private: a test draws the Forward card with a reply
     /// The Trinity turn whose reply was last forwarded to Neo, so a later note doesn't resend it.
     private var forwardedTrinityTurn: UUID?
 

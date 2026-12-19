@@ -39,6 +39,8 @@ public struct ChatView: View {
     @AppStorage(ChatAppearance.auraBubbleBorderKey) private var auraBubbleBorder = ChatAppearance.defaultAuraBubbleBorder
     @AppStorage(ChatAppearance.userBubbleBorderTransparencyKey) private var userBubbleBorderTransparency = ChatAppearance.defaultUserBubbleBorderTransparency
     @AppStorage(ChatAppearance.auraBubbleBorderTransparencyKey) private var auraBubbleBorderTransparency = ChatAppearance.defaultAuraBubbleBorderTransparency
+    @State private var panelSize = CGSize(width: CGFloat.infinity, height: .infinity)
+    @State private var forwardNote = ""  // here, so it outlives its card, which steps aside for a plan
     @State private var dropTargeted = false  // a file is being dragged over ChatView (T4)
     private var selectedTheme: Theme { Theme(rawValue: themeRaw) ?? .glass }
     private var selectedSoftUIVariant: SoftUIVariant { SoftUIVariant(rawValue: softUIVariantRaw) ?? .light }
@@ -114,7 +116,9 @@ public struct ChatView: View {
                     // Keep the reviewer card and composer in the panel's layout lane. A
                     // safe-area inset can leave a translucent card over a scroll view; a real
                     // sibling below the flexible transcript makes its top edge the hard limit.
-                    bottomControls
+                    // A plan with packages to read takes its room first: otherwise the two share the window
+                    // in halves, and its packages and warnings had two lines or none (2026-12-18).
+                    bottomControls.layoutPriority(store.holPlan?.addsPackages == true && !store.decidingHOLPlan ? 1 : 0)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -163,6 +167,7 @@ public struct ChatView: View {
         // intrinsic content height replace the user's carefully chosen window geometry.
         .frame(minWidth: 360, maxWidth: .infinity, minHeight: 440, maxHeight: .infinity,
                alignment: .top)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { panelSize = $0 }
         // Theme selection owns the ChatView surface in every state, including the empty/welcome
         // state. Clean Glass stays native, Aura Starfield uses the bundled image, and My Background
         // is the only theme that reads the user's imported background path.
@@ -180,12 +185,14 @@ public struct ChatView: View {
         VStack(spacing: 0) {
             // While a plan is approved the card is put away, unless the server has something to say about it.
             if let plan = store.holPlan, plan.state != "approved" || !plan.problem.isEmpty {
-                NeoPlanCard(store: store, plan: plan)
+                NeoPlanCard(store: store, plan: plan, panel: panelSize)
                     .padding(.top, ChatLayout.transcriptBottomPadding)
                     .transition(.opacity)
             }
-            if store.canForwardHOLFeedback || store.forwardingHOLFeedback {
-                ReviewerFeedbackCard(store: store)
+            // In a short window it steps aside until the plan is answered, or the buttons would be pushed out.
+            if store.canForwardHOLFeedback || store.forwardingHOLFeedback,
+               store.holPlan.map({ NeoPlanCard.isShort($0, panelSize) }) != true {
+                ReviewerFeedbackCard(store: store, annotation: $forwardNote)
                     .padding(.top, ChatLayout.transcriptBottomPadding)
                     .transition(.opacity)
             }
@@ -1634,8 +1641,30 @@ struct NeoPlanCard: View {
 
     let store: ChatStore
     let plan: NeoPlanState
+    var panel = CGSize(width: CGFloat.infinity, height: .infinity)
     @State private var clarification = ""
     @Environment(\.chatText) private var chat
+
+    /// A window too small for the card's fixed text beside its packages (in a narrow one that text is tall):
+    /// all of it scrolls, the warning first, and only the title, the intent and the buttons stay in place.
+    static func isShort(_ plan: NeoPlanState, _ panel: CGSize) -> Bool {
+        plan.addsPackages && (panel.height < 1100 || panel.width < 700)
+    }
+    private var short: Bool { Self.isShort(plan, panel) }
+
+    private var explanation: some View {
+        Text("Approve it once and Create opens every ticket from the text below, in this order. Later changes to a ticket need your Forward. Each file still needs an Allow: yours, or Create's within the Belief level you chose.")
+            .font(chat.font(0.76)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var limits: some View {
+        if let limits = plan.limitsLine {
+            Text(DisplayNames.text(limits)).font(chat.font(0.72)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        Text("No estimate yet: minutes and tokens per ticket come with a later build.")
+            .font(chat.font(0.72)).foregroundStyle(.secondary)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1668,13 +1697,17 @@ struct NeoPlanCard: View {
                 }
             }
             if !plan.tickets.isEmpty {
-                Text("Approve it once and Create opens every ticket from the text below, in this order. Later changes to a ticket need your Forward. Each file still needs an Allow: yours, or Create's within the Belief level you chose.")
-                    .font(chat.font(0.76)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let needs = plan.needs, !needs.toAdd.isEmpty { NeoPlanNeedsSummary(needs: needs) }
+                if !short {
+                    explanation
+                    if let needs = plan.needs, !needs.toAdd.isEmpty { NeoPlanNeedsSummary(needs: needs) }
+                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        if let needs = plan.needs, !needs.toAdd.isEmpty { NeoPlanNeedsList(needs: needs) }
+                        if let needs = plan.needs, !needs.toAdd.isEmpty {
+                            if short { NeoPlanNeedsSummary(needs: needs) }
+                            NeoPlanNeedsList(needs: needs)
+                        }
+                        if short { explanation }
                         ForEach(plan.tickets) { ticket in NeoPlanTicketRow(ticket: ticket) }
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Whole-goal check, run once when you approve, before the first ticket:")
@@ -1683,15 +1716,12 @@ struct NeoPlanCard: View {
                             Text("It must fail now with: \(plan.expectedFailure)")
                                 .font(chat.font(0.72)).foregroundStyle(.secondary)
                         }
+                        if short { limits }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 320)
-                if let limits = plan.limitsLine {
-                    Text(DisplayNames.text(limits)).font(chat.font(0.72)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                Text("No estimate yet: minutes and tokens per ticket come with a later build.")
-                    .font(chat.font(0.72)).foregroundStyle(.secondary)
+                .frame(maxHeight: short ? min(320, panel.height * 0.4) : 320)
+                if !short { limits }
             }
             if let error = store.holPlanError {
                 Label(DisplayNames.text(error), systemImage: "exclamationmark.triangle.fill")
@@ -1762,7 +1792,7 @@ struct NeoPlanTicketRow: View {
 
 struct ReviewerFeedbackCard: View {
     let store: ChatStore
-    @State private var annotation = ""
+    @Binding var annotation: String
     @Environment(\.chatText) private var chat
     @Environment(\.bubbles) private var bubbles
 

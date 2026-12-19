@@ -639,6 +639,8 @@ public struct NeoPlanState: Codable, Sendable, Equatable {
 
     /// The card offers Approve only for a readable plan that is still waiting.
     public var canDeny: Bool { state == "proposed" && !tickets.isEmpty && digest.count == 64 }
+    /// It waits for an answer and brings packages to read first, so its card needs room.
+    public var addsPackages: Bool { canDeny && needs?.toAdd.isEmpty == false }
     public var canApprove: Bool {
         if let needs, needs.state != nil, !needs.canApprove { return false }  // the server refuses it too
         guard let intent, intent.enforced else { return canDeny }
