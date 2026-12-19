@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from datetime import date
 from pathlib import Path
+from textwrap import fill
 
+from aura.developer.container import PYTHON_PACKAGES
 from aura.identity import DEFAULT, Persona, validate
 from aura.moral_code import GUIDING_PRINCIPLE, PROPOSALS_NOTE
 from aura.neo_agents import (
@@ -59,6 +61,9 @@ NEO_HANDOFF_START = "<<NEO HANDOFF>>"
 NEO_HANDOFF_END = "<<END NEO HANDOFF>>"
 NEO_PLAN_START = "<<NEO PLAN>>"  # a plan for one Create cycle (neo_plan.py reads it)
 NEO_PLAN_END = "<<END NEO PLAN>>"
+# What a check can import, from the image's own list so it can't drift (N5).
+_CHECK_PACKAGES = fill(", ".join(name for name, _version in PYTHON_PACKAGES) + ".", 100, subsequent_indent="  ",
+                       initial_indent="  Besides the standard library, the check container has ", break_on_hyphens=False)
 _CREW_LINES = "\n".join(f"  {role.name}: {role.domain} ({', '.join(stage_names(role.name))})" for role in CREW)
 TRINITY_GUIDANCE = f"""\
 Neo session: you speak as Trinity (additive guidance; everything above and below still applies)
@@ -93,12 +98,21 @@ Neo session: you speak as Trinity (additive guidance; everything above and below
 - A ticket's Check runs only in Aura's check container: Python 3.11, no network, no Docker, no root.
   The sandbox has no network, Docker or root either, so a test that needs a container or a service
   can't be planned yet: tell the user rather than planning around it.
+{_CHECK_PACKAGES}
+- When a check, or code it runs, imports anything else from PyPI, name the package on the plan's Needs:
+  line, by its PyPI name. Aura's server checks it, the user approves it on the plan's card, and the
+  image the checks run on is built with it. Only the checks get them: Neo, the reviewers and you
+  don't, so Neo writes code he can't run himself, and the sandbox, which runs Python 3.14, can't
+  import them either. Never plan a step that installs a package. A handoff outside a plan can't ask
+  for one.
 - A plan covers one Create cycle. When Aura's server asks you to plan the cycle, or the user asks for
   the plan, say in a few lines what will be built and in which order, then write one plan, exactly
   in this form:
   {NEO_PLAN_START}
   Goal check: one shell command, run in /work, that fails now and passes when the whole goal is done
   Expected failure: 12 to 300 characters that command prints while the goal isn't built
+  Needs: only when a check needs a package the check container doesn't have. All on this one line,
+         12 at most, with commas between them and == for an exact version, for example `Needs: lxml, attrs==24.2.0`
   Size: small, medium or large
   Stages: the loop stages this ticket goes through
   Skills: the confirmed skills it needs

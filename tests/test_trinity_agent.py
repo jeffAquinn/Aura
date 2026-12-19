@@ -16,7 +16,7 @@ from aura.brain import Status, Text
 from aura.developer.container import RunOutcome
 from aura.developer.engines import EngineEvent
 from aura.hol_agent import HolAgent
-from aura.persona import TRINITY_GUIDANCE
+from aura.persona import NEO_HANDOFF_END, NEO_HANDOFF_START, TRINITY_GUIDANCE
 from aura.server import create_app
 from aura.tools.vault import Vault
 from aura.trinity_agent import TrinityAgent, TrinityError
@@ -364,6 +364,26 @@ def test_a_plan_turn_sends_the_servers_request_never_the_clients_text(settings, 
     aura.trinity = False
     ended = client.post("/v1/chat", json={"text": "x", "trinity": True, "plan": True}, headers=AUTH)
     assert ended.status_code == 409
+
+
+def test_trinity_is_told_what_the_check_sandbox_has_and_how_a_plan_asks_for_more():
+    """N5: the list is the image's own, so it can't drift, and the form she is shown is one the server reads."""
+    from aura.developer.container import PYTHON_PACKAGES
+    from aura.neo_plan import PLAN_END, PLAN_START, parse
+
+    words = " ".join(TRINITY_GUIDANCE.split())
+    assert f"Besides the standard library, the check container has {', '.join(name for name, _ in PYTHON_PACKAGES)}." in words
+    for said in ("Only the checks get them", "Never plan a step that installs a package", "Python 3.14"):
+        assert said in words, said
+    form = TRINITY_GUIDANCE[TRINITY_GUIDANCE.index(f"  {PLAN_START}\n"):TRINITY_GUIDANCE.index(f"  {PLAN_END}\n")]
+    fields = [line.strip().partition(":")[0] for line in form.splitlines()]
+    assert fields.index("Expected failure") < fields.index("Needs") < fields.index("Size")
+    example = form.partition("for example `")[2].partition("`")[0]
+    ticket = (f"Size: small\n{NEO_HANDOFF_START}\nGoal: Write it\nScope: _scratch/x/\nNon-goals: nothing\n"
+              f"Acceptance: it is there\nCheck: test -f _scratch/x/a.py\nCrew: agent-smith\n{NEO_HANDOFF_END}\n")
+    plan = parse(f"{PLAN_START}\nGoal check: python3 _scratch/x/a.py\nExpected failure: No such file or directory\n"
+                 f"{example}\n{ticket}{ticket}{PLAN_END}")
+    assert len(plan.needs) == 2 and not {need.split("==")[0] for need in plan.needs} & set(dict(PYTHON_PACKAGES))
 
 
 def test_s7_trinity_is_told_a_check_never_needs_the_sandbox():
