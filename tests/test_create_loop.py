@@ -28,9 +28,10 @@ class Scripted(CheckingContainer):
         (workspace / "Aura" / "answer.txt").write_text(f"edit {self.calls}")
         return outcome
 
-    def run_check(self, workspace, command, timeout, stop):
+    def run_check(self, workspace, command, timeout, stop, needs=None):
         from aura.developer.container import CheckOutcome
 
+        self.checked_with.append(needs)
         self.checks.append((workspace, command))
         status, output = self.statuses.pop(0)
         return CheckOutcome(status, 0 if status == "passed" else 1, output)

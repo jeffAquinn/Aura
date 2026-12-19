@@ -19,6 +19,7 @@ from aura.developer.container import RunOutcome
 from aura.developer.engines import Engine
 from aura.hol_agent import HolAgent, HolAgentError, ShipRefused
 from aura.secrets import Secrets
+from aura.tools.sandbox import SandboxUnavailable
 from aura.tools.vault import Vault
 
 
@@ -38,11 +39,24 @@ class ContainerStub:
         self.mounts: list[tuple[Path, str] | None] = []
         self.prompts: list[str] = []
         self.read_only: list[bool] = []
+        self.built: list[dict] = []  # each recipe an image was asked for (N4)
+        self.build_problem = ""
+        self.ran_with: list[dict | None] = []  # each engine run's recipe, None for the plain image
 
     def problem(self): return None
 
+    def needs_base(self): return "sha256:" + "a" * 64, "linux/arm64"
+
+    def needs_image(self, recipe, on_status=lambda _status: None, in_use=None):
+        self.built.append(recipe)
+        self.in_use = in_use
+        if self.build_problem:
+            raise self.build_problem if isinstance(self.build_problem, Exception) else SandboxUnavailable(self.build_problem)
+        return "sha256:" + "b" * 64
+
     def run(self, engine, workspace, run_dir, prompt, budget, timeout, on_event, stop,
-            workspace_read_only=False, extra_read_only_mount=None):
+            workspace_read_only=False, extra_read_only_mount=None, needs=None):
+        self.ran_with.append(needs)
         self.calls += 1
         self.mounts.append(extra_read_only_mount)
         self.prompts.append(prompt)
@@ -601,10 +615,12 @@ class CheckingContainer(ContainerStub):
     def __init__(self, statuses):
         super().__init__()
         self.statuses, self.checks = list(statuses), []
+        self.checked_with: list[dict | None] = []
 
-    def run_check(self, workspace, command, timeout, stop):
+    def run_check(self, workspace, command, timeout, stop, needs=None):
         from aura.developer.container import CheckOutcome
 
+        self.checked_with.append(needs)
         self.checks.append((workspace, command))
         status = self.statuses.pop(0)
         return CheckOutcome(status, 0 if status == "passed" else 1, f"check said {status}")
@@ -2523,7 +2539,8 @@ class Needs:
         return self.answer if self.wanted[-1] else None
 
 
-PACKAGE = {"name": "openpyxl", "version": "3.1.5", "direct": True, "file": "openpyxl-3.1.5-py3-none-any.whl", "sha256": "ab" * 32,
+PACKAGE = {"name": "openpyxl", "version": "3.1.5", "direct": True, "file": "openpyxl-3.1.5-py3-none-any.whl",
+           "url": "https://files.pythonhosted.org/x/openpyxl-3.1.5-py3-none-any.whl", "sha256": "ab" * 32,
            "licence": "MIT", "risk": "yellow", "findings": [{"check": "modules", "severity": "yellow", "message": "reads files", "detail": ""}]}
 
 
@@ -2647,4 +2664,130 @@ def test_needs_are_absent_from_a_plan_that_has_none(settings):
 
     agent, _, _, _ = proposed(settings)
     assert agent.plan_view("terminal")["needs"] == {}
+    agent.stop("terminal")
+
+
+# ── N4: the approved packages are in every container of the goal, and in no other ─────
+
+
+def approved(settings, statuses=(("failed", ""), ("passed", ""))):
+    from test_neo_plan_approval import GOAL_FAILS
+
+    agent, session, settings, _ = needing(settings)
+    box = agent.developer.container
+    box.statuses = [GOAL_FAILS, *statuses]
+    agent.needs.go.set()
+    view = settled(agent, "ready")
+    return agent, session, settings, box, view
+
+
+def test_needs_image_is_part_of_what_is_approved(settings):
+    agent, _, _, box, view = approved(settings)
+    assert view["needs"]["base"] == box.needs_base()[0] and view["needs"]["platform"] == "linux/arm64"
+    from aura.governor.needs import fingerprint
+
+    assert fingerprint(view["needs"] | {"base": "sha256:" + "c" * 64}) != view["needs"]["ack"]
+    assert fingerprint(view["needs"] | {"platform": "linux/amd64"}) != view["needs"]["ack"]
+    agent.stop("terminal")
+
+
+def test_needs_image_holds_every_run_of_the_goal(settings):
+    from aura.developer.needs_image import recipe
+
+    agent, session, _, box, view = approved(settings)
+    agent.decide_plan("terminal", view["digest"], True, needs_ack=view["needs"]["ack"])
+    wanted = recipe([PACKAGE], *box.needs_base())
+    assert box.built[0] == wanted  # before the whole-goal check
+    assert len(box.checked_with) >= 3 and all(used == wanted for used in box.checked_with)
+    assert box.ran_with and all(used == wanted for used in box.ran_with)
+    saved = json.loads((session.root / "plan.json").read_text())["needs"]
+    assert saved["ack"] == view["needs"]["ack"] and saved["recipe"] == wanted
+    agent.stop("terminal")
+    assert agent._goal_needs(session.root) == {"needs": wanted}  # Ship's rechecks of a kept session too
+
+
+@pytest.mark.parametrize("problem", ["No space left on device", OSError(28, "No space left on device")])
+def test_needs_image_that_cant_be_built_opens_nothing(settings, problem):
+    from test_create_loop import entries
+
+    agent, session, settings, box, view = approved(settings)
+    box.build_problem = problem
+    with pytest.raises(HolAgentError, match="No space left on device"):
+        agent.decide_plan("terminal", view["digest"], True, needs_ack=view["needs"]["ack"])
+    assert session.plan_state == "" and not session.ledger.tickets and not (session.root / "plan.json").exists()
+    assert not box.checks and not box.calls and not entries(settings, "hol_plan_approved")
+    assert agent.plan_view("terminal")["state"] == "proposed"  # it can be approved again when that is mended
+    assert "No space left" in entries(settings, "hol_plan_refused")[-1]["reason"]
+    agent.stop("terminal")
+
+
+def test_needs_image_whose_record_was_changed_runs_nothing(settings):
+    agent, session, _, box, view = approved(settings)
+    agent.decide_plan("terminal", view["digest"], True, needs_ack=view["needs"]["ack"])
+    path = session.root / "plan.json"
+    record = json.loads(path.read_text())
+    record["needs"]["recipe"]["files"][0]["sha256"] = "0" * 64
+    path.write_text(json.dumps(record))
+    runs = box.calls, len(box.checks)
+    session.pending = []  # as after the user's answer
+    with pytest.raises(HolAgentError, match="approved packages"):
+        agent._goal_needs(session.root)
+    with pytest.raises(HolAgentError, match="approved packages"):
+        agent.send("terminal", "Go on.")
+    assert (box.calls, len(box.checks)) == runs
+    agent.stop("terminal")
+
+
+def test_needs_image_ends_with_its_goal(settings):
+    agent, session, _, _, view = approved(settings)
+    agent.decide_plan("terminal", view["digest"], True, needs_ack=view["needs"]["ack"])
+    agent._end_plan(session, "its workflow shipped")
+    assert agent._goal_needs(session.root) == {}
+    agent.stop("terminal")
+
+
+def test_needs_image_is_never_used_without_packages(settings):
+    from test_neo_plan_approval import GOAL_FAILS, proposed
+
+    agent, _, session, _ = proposed(settings, [GOAL_FAILS, ("failed", ""), ("passed", "")])
+    view = agent.plan_view("terminal")
+    agent.decide_plan("terminal", view["digest"], True)
+    box = agent.developer.container
+    assert not box.built and set(box.checked_with + box.ran_with) == {None}
+    assert "needs" not in json.loads((session.root / "plan.json").read_text())
+    agent.stop("terminal")
+
+
+def test_needs_image_whose_base_cant_be_read_refuses_the_plan(settings, monkeypatch):
+    agent, _, _, _ = needing(settings)
+    def down(): raise SandboxUnavailable("Docker isn't running. Start Docker Desktop and try again.")
+    monkeypatch.setattr(agent.developer.container, "needs_base", down)
+    agent.needs.go.set()
+    assert "Docker isn't running" in settled(agent, None)["problem"]
+    agent.stop("terminal")
+
+
+def test_needs_image_of_a_kept_goal_is_not_removed_by_another(settings):
+    from aura.developer.needs_image import recipe, tag
+
+    agent, session, _, box, view = approved(settings)
+    agent.decide_plan("terminal", view["digest"], True, needs_ack=view["needs"]["ack"])
+    agent.stop("terminal")
+    assert agent._needs_in_use() == {tag(recipe([PACKAGE], *box.needs_base()))}
+    (session.root / "plan.json").write_text("damaged")
+    assert agent._needs_in_use() == set()
+
+
+def test_a_recheck_that_couldnt_run_says_why(settings):
+    from types import SimpleNamespace
+
+    from aura.developer.container import CheckOutcome
+    from aura.hol_agent import ShipRefused
+
+    agent, _, _ = _ticketed(settings, [])
+    ledger = SimpleNamespace(id="w", recheck=lambda *a, **k: None)
+    gate = SimpleNamespace(revision=SimpleNamespace(passed=[SimpleNamespace(id="T-1", check="true")]))
+    agent.developer.container.run_check = lambda *a, **k: CheckOutcome("interrupted", None, "Create's own image can't be read")
+    with pytest.raises(ShipRefused, match="Create's own image can't be read"):
+        agent._final_integrity_check(ledger, gate, agent.sessions["terminal"].work, threading.Event(), live=True)
     agent.stop("terminal")

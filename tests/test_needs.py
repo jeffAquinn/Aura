@@ -196,6 +196,55 @@ def test_a_plugins_entry_is_not_a_command_and_two_needs_cant_add_the_same_one():
         check(Index(*pair), ("one", "1.0"), ("two", "1.0")).check(["one", "two"])
 
 
+@pytest.mark.parametrize("place, text", [
+    ("goodlib-1.0.dist-info", "[pytest11]\ngood = goodlib\n"), ("goodlib-1.0.dist-info", "[pytest11]\n[evil = goodlib\n"),
+    ("goodlib-1.0.dist-info", "[pytest11]\n;evil = goodlib\n"), ("goodlib-1.0.egg-info", "[pytest11]\ngood = goodlib\n"),
+    ("goodlib-1.0.DIST-INFO", "[pytest11]\ngood = goodlib\n"), ("goodlib-1.0.dist-info", "[ pytest11 ]\ngood = goodlib\n")])
+def test_a_package_that_pytest_would_load_by_itself_is_refused(place, text):
+    """N4: such a plugin runs in every check, so it could make one pass. However it is written (security review)."""
+    wheel = built("goodlib", "1.0", files={"goodlib/__init__.py": b"", f"{place}/entry_points.txt": text.encode()})
+    with pytest.raises(NeedsProblem, match=r"goodlib 1\.0 "):
+        check(Index(wheel), ("goodlib", "1.0")).check(["goodlib"])
+
+
+@pytest.mark.parametrize("second", [b"goodlib/notes.txt", b"goodlib/notes/"])
+def test_a_file_under_two_names_is_refused(second):
+    """The zip format can give an entry a second name. This Python reads that one and the image's Python the first,
+    so what was read would not be what is installed (security review, 2026-12-18)."""
+    import io
+    import struct
+    import zipfile
+    import zlib
+
+    from aura.governor.module_audit import _unpacked
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        entry = zipfile.ZipInfo("goodlib/hook.py")
+        body = struct.pack("<BL", 1, zlib.crc32(b"goodlib/hook.py")) + second
+        entry.extra = struct.pack("<HH", 0x7075, len(body)) + body
+        archive.writestr(entry, "x = 1")
+    with pytest.raises(ValueError, match="two names"):
+        _unpacked(out.getvalue())
+
+
+@pytest.mark.parametrize("ending", ["a comment", "a ZIP64 record", "bytes after it"])
+def test_an_archive_whose_end_could_be_read_in_two_ways_is_refused(ending):
+    """Two versions of Python can find different file lists in one archive (code review, 2026-12-18)."""
+    from aura.governor.module_audit import _unpacked
+
+    data = built("goodlib", "1.0")[1]
+    assert _unpacked(data)
+    if ending == "a comment":
+        data = data[:-2] + b"\x02\x00hi"
+    elif ending == "a ZIP64 record":
+        data = data[:-22] + b"PK\x06\x07" + bytes(16) + data[-22:]
+    else:
+        data += b"\x00"
+    with pytest.raises(ValueError, match="ends in a way"):
+        _unpacked(data)
+
+
 @pytest.mark.parametrize("one, two", [("shared.py", "shared/__init__.py"), ("shared/x.py", "shared.py"), ("google/a.py", "google/a/__init__.py"),
                                       ("shared.py", "shared.cpython-311-aarch64-linux-gnu.so")])
 def test_two_needs_cant_hide_each_others_module(one, two):

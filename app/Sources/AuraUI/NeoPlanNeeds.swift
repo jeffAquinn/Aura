@@ -14,7 +14,7 @@ struct NeoPlanNeedsSummary: View {
                 Label { Text(verbatim: warning) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
                     .font(chat.font(0.76)).foregroundStyle(.orange)
             }
-            Text(NeoPlanNeeds.notYet).font(chat.font(0.72)).foregroundStyle(.secondary)
+            Text(NeoPlanNeeds.onApprove).font(chat.font(0.72)).foregroundStyle(.secondary)
         }
         .fixedSize(horizontal: false, vertical: true)
     }

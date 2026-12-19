@@ -52,9 +52,11 @@ class Result:
     licence: str = ""
     sha256: str = ""
     file: str = ""  # the ready-built file that was read
+    url: str = ""  # where the index serves it
     metadata: str = ""  # what that file says about itself, when it says it once
     places: list[str] = field(default_factory=list)  # where its files land in the packages folder
     commands: list[str] = field(default_factory=list)  # the commands it adds
+    pytest_plugin: bool = False  # it names itself to pytest, which would load it in every run
 
 
 def audit_standard(name: str) -> Result:
@@ -123,6 +125,9 @@ def audit_package(name: str, version: str, client: httpx.Client | None = None,
     hooks = [n for n in files if n.lower().endswith(".pth") or _installed(n)[0].split(".")[0] in HOOKS]
     if hooks:
         return red("has a start-up hook, which runs by itself whenever Python starts", ", ".join(hooks[:SHOWN]))
+    odd = [n for n in files if (top := _installed(n)[0]).lower().endswith((".egg-info", ".dist-info")) and not top.endswith(".dist-info")]
+    if odd:
+        return red("describes itself in a folder that Python reads and this check doesn't", ", ".join(odd[:SHOWN]))
     commands = [m[1] for n, data in files.items() if n.endswith(".dist-info/entry_points.txt")
                 for m in re.finditer(r"(?m)^\s*([^\s=\[#;]+)\s*=", data.decode("utf-8", errors="replace"))]
     if taken := [c for c in commands if NEEDED.fullmatch(c.lower()) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", c)]:
@@ -132,8 +137,11 @@ def audit_package(name: str, version: str, client: httpx.Client | None = None,
         return red("holds nothing that can be imported")
     about = [n for n in files if re.fullmatch(r"[^/]+\.dist-info/METADATA", n)]
     result.metadata = files[about[0]].decode("utf-8", errors="replace") if len(about) == 1 else ""
-    result.sha256, result.file = sha256, str(chosen["filename"])
-    result.places, result.commands = ["/".join(_installed(n)) for n in files], _scripts(files)
+    result.sha256, result.file, result.url = sha256, str(chosen["filename"]), address
+    result.places = ["/".join(_installed(n)) for n in files]
+    result.commands = _scripts(files)
+    # By its name alone: Python's reader of these files is looser than any rule written here (security review, 2026-12-18).
+    result.pytest_plugin = any(b"pytest11" in data for n, data in files.items() if _installed(n)[-1].lower() == "entry_points.txt")
     result.findings.append(Finding("modules", "info", f"a skill imports it as {', '.join(result.imports)}", str(chosen["filename"])))
     result.findings += _read_files(files)
     if known is not None:
@@ -175,6 +183,23 @@ def _until_312(python: str) -> bool:
     return any(int(m[1]) <= 12 for m in re.finditer(r"cp3(\d+)", python))
 
 
+def places(data: bytes) -> set[str]:
+    """Where the files of an archive that passed the audit land in the packages folder."""
+    return {"/".join(_installed(name)) for name in _unpacked(data) or {}}
+
+
+def fetch_file(address: str) -> bytes:
+    """A package's file from the index's own file host, for an install whose hash is already known (N4)."""
+    parts = urlsplit(address)
+    if (parts.scheme, parts.netloc) != ("https", FILES_HOST):
+        raise ValueError("not the package index's file host")
+    with httpx.Client(timeout=60) as http:
+        data = _fetch(http, address)
+    if data is None:
+        raise ValueError("the file is too large")
+    return data
+
+
 def _fetch(http: httpx.Client, address: str) -> bytes | None:
     data = bytearray()
     with http.stream("GET", address, follow_redirects=False) as response:
@@ -192,7 +217,13 @@ def _unpacked(data: bytes) -> dict[str, bytes] | None:
     """Every file in the archive, in memory. None when there is more than may be read: the sizes an archive
     states can be false, so what comes out is counted."""
     files, total = {}, 0
+    # What is read here is installed by another Python (the image's). An archive they could read differently is
+    # refused: one that doesn't end in the plain record alone, or a file with a second name (reviews, 2026-12-18).
+    if data[-22:-18] != b"PK\x05\x06" or data[-2:] != b"\x00\x00" or data[-42:-38] == b"PK\x06\x07":
+        raise ValueError("it ends in a way that can be read differently")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if any(e.filename != e.orig_filename for e in archive.infolist()):
+            raise ValueError("a file with two names")
         entries = [e for e in archive.infolist() if not e.is_dir()]
         if len(entries) > MAX_ENTRIES:
             return None

@@ -94,9 +94,9 @@ class NeoLog:
     def events(self, session_id: str, created: str) -> list[dict[str, Any]]:
         path = self.path(session_id, created)
         try:
-            with gzip.open(path, "rt", encoding="utf-8") as handle:
+            with self._lock, gzip.open(path, "rt", encoding="utf-8") as handle:  # never half of an append
                 return [json.loads(line) for line in handle if line.strip()]
-        except (OSError, ValueError):
+        except (OSError, EOFError, ValueError):
             return []
 
     def verify(self) -> dict[str, Any]:

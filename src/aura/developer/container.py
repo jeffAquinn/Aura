@@ -18,13 +18,14 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 from aura.audit import AuditLog
 from aura.developer.engines import CLAUDE_VERSION, CODEX_VERSION, Engine, EngineEvent
@@ -67,6 +68,13 @@ INSTALLED_NAMES = frozenset({
     "packaging", "pandas", "pluggy", "py", "pygments", "pytest", "requests", "ruff", "tzdata", "urllib3",
     "yaml", "_distutils_hack", "pip", "pkg_resources", "setuptools", "wheel",
 })
+
+
+def already_there(top: str) -> bool:
+    """Whether a name at the top of a packages folder is the image's own, or a module that would stand in for it."""
+    return (top.split(".")[0] if top.endswith((".py", ".pyi", ".so")) else top).lower() in INSTALLED_NAMES
+
+
 IMAGE_COMMANDS = Path(__file__).with_name("image_commands.txt")
 COMMANDS = frozenset(line.lower() for line in IMAGE_COMMANDS.read_text(encoding="utf-8").splitlines() if not line.startswith("#"))
 DOCKERFILE = f"""\
@@ -94,6 +102,7 @@ NETWORK, PROXY = "aura-dev", "aura-dev-egress"
 # other's allowlist; it doesn't isolate them (all proxies share the internal network).
 PROXY_SLOTS = 32
 _proxy_lock = threading.Lock()
+_needs_lock = threading.Lock()
 _proxy_slots: set[int] = set()
 
 
@@ -232,7 +241,7 @@ CHECK_SCRIPT = ('cp -a /src/. /work/ 2>/tmp/aura-copy.err || { echo "' + COPY_FA
                 'exec sh -c "$1"')
 
 
-def check_argv(docker: str, name: str, workspace: Path, command: str) -> list[str]:
+def check_argv(docker: str, name: str, workspace: Path, command: str, image: str = IMAGE) -> list[str]:
     """The container an agreed check runs in: Neo's image, but no engine, no credentials and no
     network at all. The workspace is mounted read-only at /src, so the check can't change what it
     measures; it runs in /work, a copy held in the container's memory and gone with the container,
@@ -243,7 +252,7 @@ def check_argv(docker: str, name: str, workspace: Path, command: str) -> list[st
             "--memory", "2g", "--cpus", "2", "--pids-limit", "256",
             "--read-only", "--tmpfs", "/tmp:rw,size=256m", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
             "-v", f"{workspace}:/src:ro", "--tmpfs", "/work:rw,exec,size=768m,uid=1000,gid=1000", "-w", "/work",
-            IMAGE, "sh", "-c", CHECK_SCRIPT, "aura-check", command]  # fmt: skip
+            image, "sh", "-c", CHECK_SCRIPT, "aura-check", command]  # fmt: skip
 
 
 def execute_check(argv: list[str], timeout: float, stop: threading.Event, kill: Callable[[], None]) -> CheckOutcome:
@@ -404,6 +413,28 @@ class DevContainer:
             retire_old_images(docker, IMAGE, self.audit)
         return docker
 
+    def needs_base(self) -> tuple[str, str]:
+        """The ID and platform of the image a plan's packages would be added to: part of what the user approves (N4)."""
+        from aura.developer import needs_image
+
+        return needs_image.base_of(needs_image.run_docker(self.ensure_image(lambda _status: None)), IMAGE)
+
+    def needs_image(self, recipe: dict[str, Any], on_status: Callable[[str], None] = lambda _status: None,
+                    in_use: set[str] | None = None) -> str:
+        """The ID of the image with a goal's approved packages (needs_image.py), built when it isn't there.
+        `in_use`, given at an approval, names the images other goals still need; old ones beside them go."""
+        from aura.developer import needs_image
+
+        docker = needs_image.run_docker(self.ensure_image(on_status))
+        with _needs_lock:  # one build at a time: two runs of one goal may ask for it together
+            image, built = needs_image.build(recipe, docker, needs_image.fetch, Path(tempfile.gettempdir()))
+        if built:
+            self.audit.record("needs_image_built", image=needs_image.tag(recipe), id=image, digest=needs_image.digest(recipe),
+                              packages=[f"{f['name']}=={f['version']}" for f in recipe["files"]])
+        if in_use is not None:
+            needs_image.retire(docker, in_use | {needs_image.tag(recipe)})
+        return image
+
     def _network(self, docker: str) -> str:
         """The internal Developer network (created once, on the first free subnet); returns the
         address the egress allowlist takes on it, and records the network's full ID in `network_id`.
@@ -495,10 +526,13 @@ class DevContainer:
     def run(self, engine: Engine, workspace: Path, run_dir: Path, prompt: str, budget_usd: float,
             timeout: float, on_event: Callable[[EngineEvent], None], stop: threading.Event,
             workspace_read_only: bool = False,
-            extra_read_only_mount: tuple[Path, str] | None = None) -> RunOutcome:  # fmt: skip
+            extra_read_only_mount: tuple[Path, str] | None = None,
+            needs: dict[str, Any] | None = None) -> RunOutcome:  # fmt: skip
+        """`needs` is the recipe of a goal's approved packages (N4): the run gets the image that holds them."""
         outcome = RunOutcome()
         try:
             docker = self.ensure(lambda s: on_event(EngineEvent("status", s)))
+            image = self.needs_image(needs, lambda s: on_event(EngineEvent("status", s))) if needs else IMAGE
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             outcome.error = str(e)
             return outcome
@@ -511,14 +545,16 @@ class DevContainer:
             proxy = self._start_proxy(docker, engine.hosts)
             limits = named_network(container_limits(self.argv(docker, name, engine, workspace, run_dir, [],
                                                               workspace_read_only, extra_read_only_mount,
-                                                              proxy_ip=proxy.ip, network=proxy.network)))
+                                                              proxy_ip=proxy.ip, network=proxy.network, image=image)))
             self.audit.record("container_started", container=name, kind="developer", engine=engine.name,
                               allowed_hosts=list(engine.hosts),
-                              workspace="read-only" if workspace_read_only else "read-write", **limits)  # fmt: skip
+                              workspace="read-only" if workspace_read_only else "read-write",
+                              **({"needs_image": image} if needs else {}), **limits)  # fmt: skip
             started = time.monotonic()
             outcome = self._run_engine(docker, name, engine, workspace, run_dir, prompt, budget_usd,
                                        timeout, on_event, stop, workspace_read_only,
-                                       extra_read_only_mount, proxy_ip=proxy.ip, network=proxy.network)  # fmt: skip
+                                       extra_read_only_mount, proxy_ip=proxy.ip, network=proxy.network,
+                                       image=image)  # fmt: skip
             ended = True
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             outcome.error = str(e)
@@ -618,18 +654,21 @@ class DevContainer:
                 _proxy_slots.discard(proxy.slot)
         return [line for line in logs.splitlines() if line.startswith(("ALLOW", "DENY"))]
 
-    def run_check(self, workspace: Path, command: str, timeout: float, stop: threading.Event) -> CheckOutcome:
+    def run_check(self, workspace: Path, command: str, timeout: float, stop: threading.Event,
+                  needs: dict[str, Any] | None = None) -> CheckOutcome:
         """Run an agreed check against `workspace` in its own container (W4a). Only this run's
         result becomes Verify evidence: Neo can't write it, and the check can't change the files
-        (it runs in a throwaway copy; the workspace itself is mounted read-only)."""
+        (it runs in a throwaway copy; the workspace itself is mounted read-only). `needs` as in `run`."""
         try:
             docker = self.ensure_image(lambda _status: None)  # no network: none of its checks apply
+            image = self.needs_image(needs) if needs else IMAGE
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             return CheckOutcome("interrupted", None, str(e))
         name = f"aura-check-{uuid.uuid4().hex[:8]}"
-        self.audit.record("container_started", container=name, kind="check", network="none", workspace="throwaway copy")
+        self.audit.record("container_started", container=name, kind="check", network="none", workspace="throwaway copy",
+                          **({"needs_image": image} if needs else {}))
         try:
-            outcome = execute_check(check_argv(docker, name, workspace, command), timeout, stop,
+            outcome = execute_check(check_argv(docker, name, workspace, command, image), timeout, stop,
                                     kill=lambda: subprocess.run([docker, "kill", name], capture_output=True, check=False))
         except (OSError, subprocess.SubprocessError) as e:
             outcome = CheckOutcome("interrupted", None, str(e))
@@ -642,7 +681,7 @@ class DevContainer:
     def argv(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path,
              command: list[str], workspace_read_only: bool = False,
              extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "",
-             stdin: bool = False, network: str = "") -> list[str]:  # fmt: skip
+             stdin: bool = False, network: str = "", image: str = IMAGE) -> list[str]:  # fmt: skip
         """The isolated `docker run` for an engine (the leak test runs plain commands in it too).
         `proxy_ip` is this run's own allowlist; without one the vendor hosts reach nothing. `network`
         is the checked Developer network's full ID (`_network`), never its name. `stdin` adds `-i`,
@@ -666,16 +705,17 @@ class DevContainer:
                 # No bytecode cache in the workspace: a __pycache__ never ships, but a reviewer reading
                 # /work took it for a new folder and blocked the ticket (fourth fpb run, 2026-12-07).
                 "-e", "PYTHONDONTWRITEBYTECODE=1",
-                IMAGE, *command]  # fmt: skip
+                image, *command]  # fmt: skip
 
     def _run_engine(self, docker: str, name: str, engine: Engine, workspace: Path, run_dir: Path, prompt: str,
                     budget_usd: float, timeout: float, on_event: Callable[[EngineEvent], None],
                     stop: threading.Event, workspace_read_only: bool = False,
                     extra_read_only_mount: tuple[Path, str] | None = None, proxy_ip: str = "",
-                    network: str = "") -> RunOutcome:  # fmt: skip
+                    network: str = "", image: str = IMAGE) -> RunOutcome:  # fmt: skip
         outcome = RunOutcome()
         argv = self.argv(docker, name, engine, workspace, run_dir, engine.command(budget_usd),
-                         workspace_read_only, extra_read_only_mount, proxy_ip=proxy_ip, stdin=True, network=network)
+                         workspace_read_only, extra_read_only_mount, proxy_ip=proxy_ip, stdin=True, network=network,
+                         image=image)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", ""),
                **engine.env_values(self.secrets)}  # fmt: skip
         # UTF-8 whatever the server's locale, as a prompt in argv always was. A prompt that can't be

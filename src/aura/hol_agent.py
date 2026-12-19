@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import threading
 import time
 import tomllib
@@ -59,7 +60,7 @@ from aura.developer.computer import (
     StandingGrant,
     parse_apps,
 )
-from aura.developer.container import CHECK_OUTPUT, CHECK_TIMEOUT
+from aura.developer.container import CHECK_OUTPUT, CHECK_TIMEOUT, SandboxUnavailable
 from aura.developer.engines import (
     CONSULT_MAILBOX,
     DECIDE_FOLDER,
@@ -79,6 +80,8 @@ from aura.developer.engines import (
     WithWebTools,
 )
 from aura.developer.microvm_call import JOURNAL as SANDBOX_JOURNAL
+from aura.developer.needs_image import recipe as needs_recipe
+from aura.developer.needs_image import tag as needs_tag
 from aura.developer.workflow import Developer
 from aura.display_names import names
 from aura.governor.needs import NeedsCheck, NeedsProblem
@@ -901,11 +904,12 @@ class HolAgent:
                     bridge.start()
                 if not plan_only:
                     self._intent_gate(session)
+                needs = self._goal_needs(session.root)
                 with acting_as("neo"):  # B5: what his engine does is recorded as his
                     outcome = self.developer.container.run(runner, session.work, self._run_dir(session), task, 0.0,
                                                            self.developer.timeout, on_event, session.stop,
                                                            workspace_read_only=plan_only,
-                                                           extra_read_only_mount=intake_mount)
+                                                           extra_read_only_mount=intake_mount, **needs)
             finally:
                 if bridge is not None:
                     bridge.stop()
@@ -1098,7 +1102,8 @@ class HolAgent:
             self._final_integrity_check(ledger, gate, work, stop or threading.Event(), live=stop is not None)
             if link and not ledger.intent["forwarded"]:
                 command = ledger.intent["goal_check"]
-                result = self.developer.container.run_check(work, command, CHECK_TIMEOUT, stop or threading.Event())
+                result = self.developer.container.run_check(work, command, CHECK_TIMEOUT, stop or threading.Event(),
+                                                           **self._goal_needs(work.parent))
                 if workspace_snapshot(work) != gate.revision.snapshot:
                     raise ShipRefused("The workspace changed during the goal check.")
                 ledger.note("ship", "goal_check", result.status, gate.revision.snapshot,
@@ -1166,14 +1171,17 @@ class HolAgent:
         couldn't run (Docker, a timeout, Stop) leaves the ticket passed. Either refuses the Ship."""
         failed: list[Ticket] = []
         unrun: list[str] = []
+        why = ""  # the last reason a check couldn't run, in its own words
+        needs = self._goal_needs(work.parent)
         for ticket in gate.revision.passed:
-            outcome = self.developer.container.run_check(work, ticket.check, CHECK_TIMEOUT, stop)
+            outcome = self.developer.container.run_check(work, ticket.check, CHECK_TIMEOUT, stop, **needs)
             self._note_miss(outcome, f"{ledger.id}:{ticket.check}")
             ledger.recheck(ticket.id, outcome.status, command=ticket.check, cwd="/work", output=outcome.output)
             if outcome.status in ("failed", "unrunnable"):  # it ran when the ticket passed: the change broke it
                 failed.append(ticket)
             elif outcome.status != "passed":
                 unrun.append(f"{ticket.id} ({outcome.status.replace('_', ' ')})")
+                why = self.masker.mask(outcome.output.strip())[-300:] if outcome.status == "interrupted" else why
         if not failed and not unrun:
             return
         ids = [ticket.id for ticket in failed]
@@ -1188,8 +1196,8 @@ class HolAgent:
         if failed:
             raise ShipRefused(f"Not shipped: the Final Integrity Check failed for {', '.join(ids)}, which goes back "
                               f"to Implement. {fix}")
-        raise ShipRefused(f"Not shipped: the Final Integrity Check couldn't run for {', '.join(unrun)}. Nothing "
-                          "changed; try again.")
+        raise ShipRefused(f"Not shipped: the Final Integrity Check couldn't run for {', '.join(unrun)}. "
+                          f"{why.rstrip('.') + '. ' if why else ''}Nothing changed; try again.")
 
     @contextlib.contextmanager
     def _answering(self, session: AgentSession) -> Iterator[None]:
@@ -1585,7 +1593,8 @@ class HolAgent:
                 if stage == "check_first":
                     self._save_ticket_start(session, ticket)  # H4: once, before its first check
                 expected = self._intent_gate(session)
-                outcome = self.developer.container.run_check(session.work, ticket.check, CHECK_TIMEOUT, session.stop)
+                outcome = self.developer.container.run_check(session.work, ticket.check, CHECK_TIMEOUT, session.stop,
+                                                            **self._goal_needs(session.root))
                 self._intent_gate(session, expected)
                 broke, unrun = (self._earlier_check(session, ticket)
                                 if stage == "verify" and outcome.status == "passed" else (None, []))
@@ -1643,7 +1652,8 @@ class HolAgent:
             if any(e.kind == "decision" and e.status in ("declined", "denied") for e in ledger.evidence[last + 1:]):
                 continue  # its files were taken out of the workspace after it passed
             ran.add(earlier.check)
-            outcome = self.developer.container.run_check(session.work, earlier.check, CHECK_TIMEOUT, session.stop)
+            outcome = self.developer.container.run_check(session.work, earlier.check, CHECK_TIMEOUT, session.stop,
+                                                        **self._goal_needs(session.root))
             self._note_miss(outcome, f"{ledger.id}:{earlier.check}")
             if outcome.status in ("failed", "unrunnable"):  # it ran when that ticket passed: this change broke it
                 return (earlier, outcome), unrun
@@ -1705,10 +1715,11 @@ class HolAgent:
                                            self.developer.settings.project_dir, *self._stacked_context(session, ticket),
                                            sandbox=sandbox is not None)  # S7: he is told what he has
                     self._intent_gate(session, passed.snapshot)
+                    needs = self._goal_needs(session.root)
                     with acting_as(name):  # B5: the crew member's run is recorded as theirs
                         outcome = self.developer.container.run(runner, session.work, self._run_dir(session),
                                                                prompt, 0.0, self.developer.timeout, lambda _event: None,
-                                                               session.stop, workspace_read_only=True)
+                                                               session.stop, workspace_read_only=True, **needs)
                 finally:
                     if sandbox is not None:
                         sandbox.stop()  # before the next reviewer: a late result reaches no one's run
@@ -2208,10 +2219,13 @@ class HolAgent:
         found, problem = None, ""
         try:
             found = self.needs.check(plan.needs, wanted)
-        except NeedsProblem as error:
-            problem = str(error)
+            if found is not None and found["packages"]:  # the approval covers the image they are added to (N4)
+                found = dict(found, **dict(zip(("base", "platform"), self.developer.container.needs_base(), strict=True)))
+        except (NeedsProblem, SandboxUnavailable) as error:
+            found, problem = None, str(error)
         except Exception:  # what can't be checked is refused, whatever the reason
             log.exception("a plan's needs couldn't be checked")
+            found = None
             problem = "They couldn't be checked. Ask Trinity for the plan again to repeat the check."
         with self._lock:
             if not wanted():
@@ -2373,7 +2387,13 @@ class HolAgent:
             return HolAgentError(f"The plan wasn't approved: {why}" + (f"\nThe check printed:\n{shown}" if shown else ""))
 
         self._check_card(session, plan, digest)
-        outcome = self.developer.container.run_check(session.work, plan.goal_check, CHECK_TIMEOUT, session.stop)
+        needs = self._recipe(session.needs)
+        if needs:  # before anything opens: what can't be installed as approved is not approved (N4)
+            try:
+                self.developer.container.needs_image(needs["needs"], in_use=self._needs_in_use())
+            except (SandboxUnavailable, OSError, subprocess.SubprocessError) as error:
+                raise refused(self.masker.mask(str(error))[:500]) from error
+        outcome = self.developer.container.run_check(session.work, plan.goal_check, CHECK_TIMEOUT, session.stop, **needs)
         if outcome.status == "passed":
             raise refused("its whole-goal check already passes, so it can't show that the goal was built. Ask "
                           "Trinity for a check that fails now.")
@@ -2418,6 +2438,8 @@ class HolAgent:
         record = {**({"intent": session.binding} if session.binding else {}),
                   "digest": digest, "state": "approved", "session": session.root.name, "belief": session.belief,
                   "approved": datetime.now(UTC).isoformat(timespec="seconds"), "limits": limits, "plan": plan.to_dict()}
+        if needs := self._recipe(session.needs):
+            record["needs"] = {**session.needs, "recipe": needs["needs"]}
         tmp = session.root / (PLAN_FILE + ".tmp")
         tmp.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(session.root / PLAN_FILE)
@@ -2446,6 +2468,38 @@ class HolAgent:
             lines.append(self._say(session, f"Ticket {ticket.id} opened from the approved plan (ticket {number}): "
                                             f"{ticket.title}, with agreed check `{ticket.check}`."))
         return lines, stored
+
+    @staticmethod
+    def _recipe(needs: dict) -> dict:
+        """The packages a card showed, as the container's `run` and `run_check` take them, or {} for none."""
+        return {"needs": needs_recipe(needs["packages"], needs["base"], needs["platform"])} if needs.get("packages") else {}
+
+    def _goal_needs(self, root: Path) -> dict:
+        """The approved packages of the goal whose files are in this session's folder, live or kept, for every
+        container that works on it: Create, each reviewer and each check (N4). {} when it has none. They come
+        from plan.json, and only as the user approved them."""
+        try:
+            record = json.loads((root / PLAN_FILE).read_text(encoding="utf-8"))
+            if record.get("state") != "approved" or not (kept := record.get("needs")):
+                return {}
+            recipe = self._recipe(kept)
+            if recipe != {"needs": kept["recipe"]} or needs_fingerprint(kept) != kept["ack"]:
+                raise ValueError()
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            raise HolAgentError("The record of the approved packages can't be read or was changed, so nothing runs "
+                                "with them. Abandon the goal and ask Trinity for the plan again.") from error
+        return recipe
+
+    def _needs_in_use(self) -> set[str]:
+        """The images that goals in any session's folder still need, a kept one's Ship included."""
+        found = set()
+        for path in self.sessions_dir.glob(f"h-*/{PLAN_FILE}"):
+            with contextlib.suppress(HolAgentError):  # one that can't be read can't be used either
+                if needs := self._goal_needs(path.parent):
+                    found.add(needs_tag(needs["needs"]))
+        return found
 
     def stored_plan(self, session: AgentSession) -> Plan:
         """The approved plan as stored: read strictly, and refused when its text no longer matches
@@ -2480,6 +2534,13 @@ class HolAgent:
         if session.plan_state != "approved":
             return
         session.plan_state = "ended"
+        if reason != "the session ended":  # a kept session's Ship still needs the goal's packages
+            with contextlib.suppress(OSError, ValueError):
+                record = json.loads((session.root / PLAN_FILE).read_text(encoding="utf-8"))
+                if record.get("needs"):
+                    tmp = session.root / (PLAN_FILE + ".tmp")
+                    tmp.write_text(json.dumps({**record, "state": "ended"}, indent=2, ensure_ascii=False), encoding="utf-8")
+                    tmp.replace(session.root / PLAN_FILE)
         self.audit.record("hol_plan_ended", terminal=session.terminal_id, session=session.root.name,
                           digest=session.plan_digest, reason=reason)
 
@@ -3249,7 +3310,7 @@ class HolAgent:
         outcome = self.developer.container.run(
             codex, session.work, self._run_dir(session), prompt, 0.0, self.developer.timeout,
             lambda event: said.append(event.text) if event.kind == "message" and event.text and not event.tool_id else None,
-            session.stop, workspace_read_only=True)
+            session.stop, workspace_read_only=True, **self._goal_needs(session.root))
         text = outcome.result if outcome.result not in ("", "done") else (said[-1] if said else "")
         report = self.masker.mask(text or "").strip() if outcome.ok else ""
         decision = review_verdict(report, formal=True)

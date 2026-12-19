@@ -111,3 +111,25 @@ def test_a_log_cut_short_by_a_crash_still_records_and_reports_the_break(tmp_path
     assert path.stat().st_size > cut  # the new event was appended
     assert fresh.verify()["broken"][0]["why"] == "the file can't be read to its end"
 
+
+def test_a_log_read_while_it_is_written_never_breaks_a_stop(tmp_path):
+    """Reading raced an append and met half a gzip member, and the error left `stop` (2026-12-18)."""
+    import threading
+
+    from aura.neo_log import NeoLog
+
+    log, created = NeoLog(tmp_path), "2026-12-18T00:00:00"
+    log.record("h-1", created, "session_started", engine="codex")
+    path = log.path("h-1", created)
+    whole, found = path.read_bytes(), []
+    reader = threading.Thread(target=lambda: found.append(log.events("h-1", created)))
+    with log._lock:  # an append is half done
+        path.write_bytes(whole + whole[:-9])
+        reader.start()
+        reader.join(0.2)
+        assert not found  # it waits for the writer
+        path.write_bytes(whole)
+    reader.join(5)
+    assert [e["event"] for e in found[0]] == ["session_started"]
+    path.write_bytes(whole + whole[:-9])  # cut short for good, by a crash
+    assert log.events("h-1", created) == [] and log.summarize("h-1", created) is None

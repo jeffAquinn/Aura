@@ -29,10 +29,10 @@ from packaging.version import Version
 
 from aura.developer.container import (
     COMMANDS,
-    INSTALLED_NAMES,
     PYTHON_PACKAGES,
     PYTHON_VERSION,
     SYSTEM_PACKAGES,
+    already_there,
 )
 from aura.governor import AuditReport, Finding
 from aura.governor.module_audit import Result, audit_package
@@ -56,8 +56,9 @@ class NeedsProblem(ValueError):
 
 def fingerprint(found: dict[str, Any]) -> str:
     """One hash over everything the plan card shows of the packages to add: the user's approval names it,
-    so it covers each file, licence and warning exactly as they were read (N3)."""
-    return hashlib.sha256(json.dumps(found["packages"], sort_keys=True).encode("ascii")).hexdigest()
+    so it covers each file, licence and warning exactly as they were read (N3), and the image they are added to (N4)."""
+    covered = {key: found.get(key, "") for key in ("packages", "base", "platform")}
+    return hashlib.sha256(json.dumps(covered, sort_keys=True).encode("ascii")).hexdigest()
 
 
 # The audit's own words are about a skill in its sandbox. A need runs in Create's container, beside the
@@ -142,12 +143,12 @@ class NeedsCheck:
             red = next((f for f in found.findings if f.severity == "red"), None)
             if red is not None:
                 raise NeedsProblem(f"{who} {red.message.removeprefix(f'{found.name} {found.version} ')}" + (f" ({red.detail[:200]})" if red.detail else ""))
-            if why := _misfit(found, complete) or _replaces(found, before):
+            if why := _misfit(found, complete) or _replaces(found, before) or _hooks(found):
                 raise NeedsProblem(f"{who} {why}")
             before.append(found)
         if not wanted():
             return None
-        return {"packages": [{"name": r.name, "version": r.version, "direct": r.name in asked, "file": r.file, "sha256": r.sha256,
+        return {"packages": [{"name": r.name, "version": r.version, "direct": r.name in asked, "file": r.file, "url": r.url, "sha256": r.sha256,
                               "licence": _line(r.licence, 80), "risk": AuditReport(r.name, findings=r.findings).risk,
                               "findings": [_for_card(f) for f in r.findings]} for r in results],
                 "present": [f"{name}=={base[name]}" for name in sorted(asked) if name in base]}
@@ -188,6 +189,11 @@ def _misfit(found: Result, complete: dict[str, str]) -> str:
     return ""
 
 
+def _hooks(found: Result) -> str:
+    """pytest loads every installed plugin by itself, so one could change what a check reports (N4)."""
+    return "adds a pytest plugin, which would run by itself in every check" if found.pytest_plugin else ""
+
+
 def _shown(texts: list[str]) -> str:
     """A package's own words for a refusal: short, and on one line."""
     return ", ".join(_line(text, 60) for text in texts[:3])
@@ -210,8 +216,7 @@ def _replaces(found: Result, before: list[Result]) -> str:
     for place in found.places:
         top = place.split("/")[0]
         foreign = top.endswith((".dist-info", ".egg-info")) and normalize(top.split("-")[0]) != found.name
-        module = top.split(".")[0] if top.endswith((".py", ".pyi", ".so")) else top
-        if foreign or module.lower() in INSTALLED_NAMES or place.lower() in placed:
+        if foreign or already_there(top) or place.lower() in placed:
             over.append(place)
     if over or hidden:
         return f"places files over another package's ({_shown(over or sorted(hidden))})"

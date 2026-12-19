@@ -700,8 +700,8 @@ public struct NeoPlanNeeds: Codable, Sendable, Equatable {
         guard !names.isEmpty else { return nil }
         return "Read the warnings below before you press Approve: approving the plan accepts them. They are about \(names.joined(separator: ", "))."
     }
-    /// Nothing installs the packages yet (N4).
-    public static let notYet = "Create can't install packages yet, so a check that uses them will fail."
+    /// What Approve does with them (N4).
+    public static let onApprove = "Approve installs exactly these files for this goal. If that fails, nothing is approved."
 
     /// One line among the plan's limits, when there is no list to show.
     var line: String? {
