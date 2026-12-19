@@ -45,7 +45,13 @@ agents (anthropic.com/engineering/building-effective-agents), and Claude Code co
 - **Ship.** The user decides each file. Allow commits to `Aura_Vault/Aura`'s history only the
   revision that passed Review, all of its files. Anything else needs the user's reason and is recorded
   as unreviewed; no check runs on it, and the box that asks for the reason says so. When every ticket passed,
-  the checks run again before the Ship, and no reason replaces one that can't run. Deny is never gated. The Vault history stays on this Mac.
+  the checks run again before the Ship, and no reason replaces one that can't run: before files ship on a
+  reason, the server runs that check again, and while it still can't run the Ship is refused. Deny is never
+  gated. The Vault history stays on this Mac.
+- **A check that times out at Ship.** The user can Deny, try again, or Hold the files. Hold sends the ticket
+  that passed last back to Implement and starts Neo's turn on what takes so long (N12, 2026-12-19). An
+  earlier ticket's check passed on that ticket's own work, so the cause came later. After that turn the check
+  runs again, even when nothing changed: the Mac may only have been busy.
   Public Synthesis changes use the [standalone checkout](HOL_WORKFLOW.md) in the GitHub menu.
 - **Stopping.** Aura, as the Oracle, can stop the loop at any gate when the user's intent is unclear.
 

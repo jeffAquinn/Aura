@@ -130,11 +130,13 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
         return HOLMessageResult(output: ["Held 1 file for Neo's next turn."], changes: nextChanges, neo: nextNeo)
     }
     var takesReason = true
+    var holdAfterRefusal: Bool?
     var offline = false
     func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
         if offline { throw AuraClientError.badResponse }
         if refuseUnreviewed && override.isEmpty && allowed.contains(true) {
-            throw AuraClientError.shipRefused(message: "Not shipped: No ticket was planned in this session, so nothing was reviewed.", takesReason: takesReason)
+            throw AuraClientError.shipRefused(message: "Not shipped: No ticket was planned in this session, so nothing was reviewed.", takesReason: takesReason,
+                                              holdAllowed: holdAfterRefusal)
         }
         liveDecisions.append(allowed)
         return HOLMessageResult(output: [], changes: [])
@@ -561,6 +563,32 @@ struct HOLStoreTests {
         await store.sendBackFlagged()
         #expect(transport.sentBack.count == 1 && store.pendingChanges == [plain] && !store.hasFlaggedChanges)
         #expect(store.decisions([:]) == [false])  // what is left is still at Deny
+    }
+
+    /// N12: after a recheck that timed out the server's words name Hold, so the card offers it.
+    @Test func aRefusedAllowOffersHoldWhenTheServerSaysItApplies() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        transport.nextChanges = [HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0)]
+        var state = NeoOrchestrationState(dispatchPolicy: "sequential", humanApprovalRequired: true, mandate: "safe",
+                                          budget: nil, threads: nil, agents: [], tasks: [], events: [])
+        state.holdAllowed = false
+        transport.nextNeo = state
+        transport.refuseUnreviewed = true
+        transport.takesReason = false
+        transport.holdAfterRefusal = true
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("change a")
+        #expect(!store.holdAvailable)
+        await store.decideChanges([true])
+        #expect(store.holdAvailable && store.shipRefusal?.takesReason == false)
+        transport.holdAfterRefusal = nil  // an older server says nothing: the offer stays as it was
+        await store.decideChanges([true])
+        #expect(store.holdAvailable)
+        transport.holdAfterRefusal = false
+        await store.decideChanges([true])
+        #expect(!store.holdAvailable)
     }
 
     @Test func aRefusedHoldStopsOfferingHold() async {

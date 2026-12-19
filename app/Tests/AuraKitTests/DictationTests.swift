@@ -19,13 +19,16 @@ private final class DictationCapture: WhisperInputCapturing, @unchecked Sendable
 private final class DictationRecognizer: WhisperStreamingBinding {
     let words: String
     let pause: TimeInterval
-    init(_ words: String, pause: TimeInterval) { self.words = words; self.pause = pause }
+    let gate: DispatchSemaphore?  // the decode ends only when the test says so
+    init(_ words: String, pause: TimeInterval, gate: DispatchSemaphore? = nil) {
+        self.words = words; self.pause = pause; self.gate = gate
+    }
     func load(modelURL: URL, threads: Int, prompt: String) throws {}
     func reset() {}
     func close() {}
     func push(samples: [Float], finalize: Bool) throws -> String? {
         if !finalize { return "partial" }
-        Thread.sleep(forTimeInterval: pause)
+        if let gate { _ = gate.wait(timeout: .now() + 30) } else { Thread.sleep(forTimeInterval: pause) }
         return words
     }
 }
@@ -33,11 +36,12 @@ private final class DictationRecognizer: WhisperStreamingBinding {
 @MainActor
 struct DictationTests {
     private func fixture(_ words: String = "send", granted: Bool = true, pause: TimeInterval = 0,
-                         timeout: Duration = .seconds(3)) -> (WhisperInputController, DictationCapture) {
+                         timeout: Duration = .seconds(3),
+                         gate: DispatchSemaphore? = nil) -> (WhisperInputController, DictationCapture) {
         let capture = DictationCapture()
         let engine = WhisperStreamingEngine(
             configuration: .medium(modelURL: URL(fileURLWithPath: #filePath)),
-            binding: DictationRecognizer(words, pause: pause))
+            binding: DictationRecognizer(words, pause: pause, gate: gate))
         let input = WhisperInputController(engine: engine, capture: capture, requestPermission: { granted },
                                            dictationTimeout: timeout)
         input.setInputDevice(7)
@@ -270,13 +274,17 @@ struct DictationTests {
     }
 
     @Test func slowDecodeCannotPublishAfterTimeout() async throws {
-        let (input, capture) = fixture("late", pause: 0.2, timeout: .milliseconds(80))
+        // Ship check, 2026-12-19: with a decode of 0.2 s, a timer that woke late on a busy Mac let the decode win.
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let (input, capture) = fixture("late", timeout: .milliseconds(80), gate: gate)
         var edits = [String]()
         input.startDictation { edits.append($0) }
         try await wait { capture.frame != nil || input.failureMessage != nil }
         capture.frame?(DictationCapture.sample())
         input.stop()
         try await wait { input.failureMessage != nil }
+        gate.signal()  // the late words arrive now
         try await Task.sleep(for: .milliseconds(220))
         #expect(capture.frame == nil && edits.isEmpty && input.failureMessage != nil)
     }

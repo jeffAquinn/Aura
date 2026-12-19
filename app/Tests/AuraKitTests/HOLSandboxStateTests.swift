@@ -92,6 +92,17 @@ private final class SandboxHTTP: URLProtocol, @unchecked Sendable {
         #expect(!missing.installed && !missing.tool && !missing.keychainLink)
     }
 
+    /// N12 (code review): an Allow runs the checks again first, 300 seconds each at most. With the ordinary wait of 300
+    /// the app gave up as a hung check ended, so neither the refusal nor Hold was ever shown.
+    @Test func anAllowWaitsForTheChecksAndItsRefusalSaysWhetherHoldApplies() async throws {
+        SandboxHTTP.seen = []
+        SandboxHTTP.answer = (409, #"{"error": "Not shipped", "ship_refused": true, "takes_reason": false, "hold_allowed": true}"#)
+        let refused = AuraClientError.shipRefused(message: "Not shipped", takesReason: false, holdAllowed: true)
+        await #expect(throws: refused) { _ = try await SandboxHTTP.client().decideHOLChanges("t", allowed: [true], override: "") }
+        await #expect(throws: refused) { _ = try await SandboxHTTP.client().decideKeptHOL("h", allowed: [true], override: "") }
+        #expect(SandboxHTTP.seen.count == 2 && SandboxHTTP.seen.allSatisfy { $0.timeoutInterval == 14_400 })
+    }
+
     @Test func theClientReadsTheStateAndPostsCheckAgainForOneSession() async throws {
         SandboxHTTP.seen = []
         SandboxHTTP.answer = (200, #"{"installed": true, "tool": true, "keychain_link": false, "journals": [], "jobs": []}"#)

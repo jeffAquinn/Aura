@@ -419,7 +419,8 @@ final class TurnIDs: @unchecked Sendable {
 public enum AuraClientError: Error, LocalizedError, Equatable {
     case http(status: Int, message: String)
     /// W8b: Allow was refused because the files aren't the reviewed revision; the message says why.
-    case shipRefused(message: String, takesReason: Bool = true)
+    /// `holdAllowed`: whether Hold applies to the live files now; a refusal can change that (N12).
+    case shipRefused(message: String, takesReason: Bool = true, holdAllowed: Bool? = nil)
     /// W8b: Push was refused until the user confirms Dozer's current list.
     case pushCheck(message: String, check: HOLPushCheck)
     /// T8: an Undo met a later change; the file now, for the user to look at and confirm.
@@ -429,7 +430,7 @@ public enum AuraClientError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case let .http(status, message): "Aura Server said \(status): \(message)"
-        case let .shipRefused(message, _), let .pushCheck(message, _), let .changeConflict(message, _, _): message
+        case let .shipRefused(message, _, _), let .pushCheck(message, _), let .changeConflict(message, _, _): message
         case .badResponse: "Aura Server sent an unexpected response."
         }
     }
@@ -641,14 +642,20 @@ public final class AuraClient: AuraTransport {
 
     private struct Decision: Encodable { let allowed: [Bool]; let override: String }
 
+    /// An Allow runs every passed ticket's check again before the server answers, up to 300 seconds each
+    /// (CHECK_TIMEOUT): with the ordinary wait the app gave up just as a hung check ended, and its refusal was lost.
+    func decision(_ path: String, _ allowed: [Bool], _ override: String) -> URLRequest {
+        var r = request(path, body: Decision(allowed: allowed, override: override))
+        r.timeoutInterval = 14_400  // the same wait as a message (CLIENT_WAIT)
+        return r
+    }
+
     public func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
-        try Self.decoder.decode(HOLMessageResult.self, from: await send(request(
-            "/v1/hol/terminals/\(id)/decide", body: Decision(allowed: allowed, override: override))))
+        try Self.decoder.decode(HOLMessageResult.self, from: await send(decision("/v1/hol/terminals/\(id)/decide", allowed, override)))
     }
 
     public func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
-        try Self.decoder.decode(HOLMessageResult.self, from: await send(request(
-            "/v1/hol/kept/\(id)/decide", body: Decision(allowed: allowed, override: override))))
+        try Self.decoder.decode(HOLMessageResult.self, from: await send(decision("/v1/hol/kept/\(id)/decide", allowed, override)))
     }
 
     public func holdHOLChanges(_ id: String) async throws -> HOLMessageResult {
@@ -1250,7 +1257,7 @@ public final class AuraClient: AuraTransport {
         guard let http = response as? HTTPURLResponse else { throw AuraClientError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
             struct ErrorBody: Decodable {
-                let error: String; let shipRefused: Bool?; let takesReason: Bool?; let pushCheck: HOLPushCheck?
+                let error: String; let shipRefused: Bool?; let takesReason: Bool?; let holdAllowed: Bool?; let pushCheck: HOLPushCheck?
                 let current: String?; let currentSha256: String?
             }
             let parsed = try? Self.decoder.decode(ErrorBody.self, from: body)
@@ -1258,7 +1265,10 @@ public final class AuraClient: AuraTransport {
                 throw AuraClientError.changeConflict(message: parsed.error, current: parsed.current,
                                                      currentSha256: parsed.currentSha256)
             }
-            if let parsed, parsed.shipRefused == true { throw AuraClientError.shipRefused(message: parsed.error, takesReason: parsed.takesReason ?? true) }
+            if let parsed, parsed.shipRefused == true { 
+                throw AuraClientError.shipRefused(message: parsed.error, takesReason: parsed.takesReason ?? true,
+                                                  holdAllowed: parsed.holdAllowed)
+            }
             if let parsed, let check = parsed.pushCheck { throw AuraClientError.pushCheck(message: parsed.error, check: check) }
             let message = parsed?.error ?? String(decoding: body, as: UTF8.self)
             throw AuraClientError.http(status: http.statusCode, message: message)

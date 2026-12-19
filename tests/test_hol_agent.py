@@ -1680,6 +1680,361 @@ def test_a_reopen_that_cannot_be_saved_still_refuses_the_ship(settings, monkeypa
     agent.stop("terminal")
 
 
+# ── N12: Hold after a recheck at Ship that timed out ──
+
+
+def _timed_out_at_ship(settings, after=(), reports=()):
+    """A passed ticket whose check hangs at Ship; `after` is what the checks say from then on."""
+    agent, developer = _reviewing(settings, ["failed", "passed", "timed_out", *after], [PASS, PASS, PASS, *reports])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    (ticket,) = session.ledger.tickets.values()
+    assert ticket.stage == "passed" and not agent.hold_applies("terminal")  # every ticket passed: Ship or Deny
+    with pytest.raises(ShipRefused, match="timed out.*Deny the files.*Hold them") as refused:
+        agent.decide("terminal", [True])
+    assert not refused.value.takes_reason and ticket.stage == "passed" and agent.hold_applies("terminal")
+    return agent, developer, session, ticket
+
+
+def test_recheck_timeout_hold_reopens_the_ticket_and_starts_creates_turn(settings):
+    agent, developer, session, ticket = _timed_out_at_ship(settings, ["passed", "passed"], [PASS, PASS, PASS])
+    turns = []
+    run = developer.container.run
+
+    def fixing(engine, workspace, run_dir, prompt, *args, **kwargs):
+        outcome = run(engine, workspace, run_dir, prompt, *args, **kwargs)
+        if len(developer.container.reviews) == 3:  # Create's turn, not a reviewer's: the first three reviews are done
+            turns.append(prompt)
+            (workspace / "Aura" / "answer.txt").write_text("fixed")
+        return outcome
+
+    developer.container.run = fixing
+
+    agent.hold_and_continue("terminal")
+
+    back = next(m for m in session.ledger.moves if m.from_stage == "passed")
+    assert (back.to_stage, back.actor) == ("implement", "Aura") and "timed out" in back.reason
+    assert next(e for e in session.ledger.evidence if e.id == back.evidence[0]).status == "timed_out"
+    assert "ran past" in turns[0] and session.user_files  # the files are the user's to decide
+    assert ticket.stage == "passed" and (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    agent.decide("terminal", [True])  # its recheck runs now, and passes
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "fixed"
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("reopened", [False, True])
+def test_recheck_timeout_hold_never_lets_a_reason_stand_in(settings, reopened):
+    """Aura's condition: the reopened ticket isn't reviewed, so a reason would have shipped it with that check never run."""
+    agent, developer, session, ticket = _timed_out_at_ship(settings, ["timed_out", "timed_out"])
+    if reopened:
+        agent.hold("terminal")
+        assert ticket.stage == "implement"
+    else:  # part of a reviewed revision ships on a reason too
+        session.ledger.reviewed_revision = lambda: dataclasses.replace(
+            type(session.ledger).reviewed_revision(session.ledger), why="Only some of the files are allowed.")
+    for reason in ("", "ship it anyway"):
+        with pytest.raises(ShipRefused, match="a reason can't replace it") as refused:
+            agent.decide("terminal", [True], reason)
+        assert not refused.value.takes_reason
+        assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    developer.container.statuses = ["failed"]  # it ran: the reason now covers what it says, as for any failed check
+    agent.decide("terminal", [True], "ship it anyway")
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() != "original"
+    agent.stop("terminal")
+
+
+def test_recheck_timeout_hold_also_holds_in_an_ended_session(settings):
+    agent, developer, session, _ticket = _timed_out_at_ship(settings, ["timed_out"])
+    agent.hold("terminal")
+    root = session.root
+    agent.stop("terminal")
+    with pytest.raises(ShipRefused, match="a reason can't replace it") as refused:
+        agent.decide_kept(root.name, [True], "ship it anyway")
+    assert not refused.value.takes_reason and "Hold" not in str(refused.value)
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    developer.container.statuses = ["passed"]  # the way out: the server runs it, and then the reason counts
+    agent.decide_kept(root.name, [True], "ship it anyway")
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() != "original"
+
+
+def test_recheck_timeout_hold_ends_with_a_deny(settings):
+    """The files are gone, so later work answers for itself."""
+    agent, _developer, session, _ticket = _timed_out_at_ship(settings)
+    assert session.ledger.unrun_rechecks()
+    agent.decide("terminal", [False])
+    assert not session.ledger.unrun_rechecks() and not agent.hold_applies("terminal")
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("status,takes", [("failed", True), ("passed", True), ("timed_out", False)])
+def test_recheck_timeout_hold_takes_a_reason_once_the_check_has_run(settings, status, takes):
+    agent, _developer, session, ticket = _timed_out_at_ship(settings, ["timed_out"])
+    agent.hold("terminal")
+    session.ledger.move(ticket.id, "verify", "Neo changed files", "Neo")
+    session.ledger.record(ticket.id, "check", status, command=ticket.check, actor="Aura")
+    with pytest.raises(ShipRefused) as refused:
+        agent.decide("terminal", [True])
+    assert refused.value.takes_reason is takes
+    agent.stop("terminal")
+
+
+def test_recheck_timeout_hold_works_again_when_the_check_hangs_at_verify(settings):
+    """Otherwise the files could only be denied: no reason is taken, and Verify is no resting stage."""
+    agent, _developer, session, ticket = _timed_out_at_ship(settings)
+    agent.hold("terminal")
+    session.ledger.move(ticket.id, "verify", "Neo changed files", "Neo")
+    session.ledger.record(ticket.id, "check", "timed_out", command=ticket.check, actor="Aura")
+    session.held = False  # as after his turn
+    assert agent.hold_applies("terminal")
+    agent.hold("terminal")
+    assert ticket.stage == "implement"
+    session.ledger.move(ticket.id, "verify", "Neo changed files", "Neo")
+    session.ledger.record(ticket.id, "check", "interrupted", command=ticket.check, actor="Aura")
+    session.held = False
+    assert not agent.hold_applies("terminal")  # Docker went down: nothing for Create to fix
+    agent.stop("terminal")
+
+
+def test_recheck_timeout_hold_runs_the_check_again_when_create_changes_nothing(settings):
+    """What hung may have been a busy Mac. Without a new run the ticket stayed in Implement for good."""
+    agent, developer, _session, ticket = _timed_out_at_ship(settings, ["passed", "passed"], [PASS, PASS, PASS])
+    run, engine_runs = developer.container.run, []
+
+    def idle(engine, workspace, run_dir, prompt, *args, **kwargs):
+        before = (workspace / "Aura" / "answer.txt").read_text()
+        outcome = run(engine, workspace, run_dir, prompt, *args, **kwargs)
+        (workspace / "Aura" / "answer.txt").write_text(before)
+        engine_runs.append(prompt)
+        return outcome
+
+    developer.container.run = idle
+    agent.hold_and_continue("terminal")
+    assert engine_runs and ticket.stage == "passed"
+    agent.decide("terminal", [True])
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() != "original"
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("status,stage", [("failed", "implement"), ("passed", "review")])
+def test_recheck_timeout_hold_stays_after_an_allow_ran_the_check(settings, status, stage):
+    """The run left the ticket in Verify with nothing owed, so Hold went away and only Deny or a reason was left."""
+    agent, developer, session, ticket = _timed_out_at_ship(settings)
+    agent.hold("terminal")
+    session.ledger.move(ticket.id, "verify", "Neo changed files", "Neo")
+    session.ledger.record(ticket.id, "check", "timed_out", command=ticket.check, actor="Aura")
+    session.held = False
+    developer.container.statuses = [status]
+    with pytest.raises(ShipRefused, match="give a reason"):
+        agent.decide("terminal", [True])
+    assert ticket.stage == stage and agent.hold_applies("terminal")
+    agent.stop("terminal")
+
+
+def test_recheck_timeout_hold_applies_when_it_is_the_earlier_tickets_check_that_hangs(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed", "timed_out", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    ledger, _first, last = _with_an_earlier_ticket(session)
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True])
+    agent.hold("terminal")
+    (session.work / "Aura" / "answer.txt").write_text("changed by his turn")
+    ledger.move(last.id, "verify", "Neo changed files", "Neo")
+    ledger.record(last.id, "check", "interrupted", command=last.check, actor="Aura")
+    session.held = False
+    assert not agent.hold_applies("terminal")  # the hang was on older files: nothing says these hang too
+    developer.container.statuses = ["timed_out"]
+    with pytest.raises(ShipRefused, match="still can't for T-first.*Hold them"):
+        agent.decide("terminal", [True], "ship it anyway")
+    assert agent.hold_applies("terminal")
+    agent.hold("terminal")
+    assert last.stage == "implement"
+    agent.stop("terminal")
+
+
+def test_recheck_timeout_hold_counts_a_run_only_for_the_files_it_ran_on(settings):
+    agent, developer, session, ticket = _timed_out_at_ship(settings)
+    agent.hold("terminal")
+    _back_to_review(session.ledger, ticket)
+    assert not session.ledger.unrun_rechecks()
+    (session.work / "Aura" / "answer.txt").write_text("changed after a BLOCK")
+    assert session.ledger.unrun_rechecks() == [ticket]
+    developer.container.statuses = ["timed_out"]
+    with pytest.raises(ShipRefused, match="a reason can't replace it") as refused:
+        agent.decide("terminal", [True], "ship it anyway")
+    assert not refused.value.takes_reason
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    agent.stop("terminal")
+
+
+def test_recheck_timeout_hold_is_named_only_where_it_applies(settings):
+    agent, _developer = _reviewing(settings, ["failed", "passed", "timed_out"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    session.held = True  # held in Review, then the user passed its BLOCK
+    with pytest.raises(ShipRefused) as refused:
+        agent.decide("terminal", [True])
+    assert "Hold" not in str(refused.value) and not agent.hold_applies("terminal")
+    agent.stop("terminal")
+
+
+def test_recheck_timeout_hold_files_left_after_a_send_back_can_ship_once_the_check_ran(settings):
+    """Without the flagged files the workspace isn't the reviewed revision, and no ticket is open: the check could
+    never run again, and no reason was taken."""
+    agent, _developer = _reviewing(settings, ["failed", "passed", "interrupted", "interrupted", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True])
+    (session.work / "Aura" / "other.txt").write_text("as after a send back")
+    with pytest.raises(ShipRefused, match="still can't") as refused:
+        agent.decide("terminal", [True], "ship it anyway")
+    assert not refused.value.takes_reason
+    agent.decide("terminal", [True], "ship it anyway")
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() != "original"
+    agent.stop("terminal")
+
+
+def _with_an_earlier_ticket(session):
+    """The session's one passed ticket, and the same passed before it as T-first."""
+    ledger, (last,) = session.ledger, session.ledger.tickets.values()
+    first = dataclasses.replace(last, id="T-first")
+    earlier = [dataclasses.replace(e, id=f"X{e.id}", ticket=first.id) for e in ledger.evidence if e.ticket == last.id]
+    ledger.tickets = {first.id: first, last.id: last}
+    ledger.moves = ([dataclasses.replace(m, subject=first.id) for m in ledger.moves if m.subject == last.id]
+                    + [dataclasses.replace(m, after=m.after + len(earlier)) for m in ledger.moves])
+    ledger.evidence = earlier + ledger.evidence
+    return ledger, first, last
+
+
+def _back_to_review(ledger, ticket):
+    ledger.move(ticket.id, "verify", "Neo changed files", "Neo")
+    ledger.record(ticket.id, "check", "passed", command=ticket.check, output="again", actor="Aura")
+    ledger.move(ticket.id, "review", "the agreed check passed", "Aura")
+
+
+def _pass_again(ledger, ticket):
+    _back_to_review(ledger, ticket)
+    for name in ("Agent Smith", "Agent Jones", "Agent Brown"):
+        ledger.record(ticket.id, "verdict", "PASS", output="again", actor=name)
+    ledger.move(ticket.id, "passed", "three PASS verdicts", "Aura")
+
+
+def test_recheck_timeout_hold_is_not_replaced_by_the_reason_that_passed_a_block(settings, monkeypatch):
+    """Security review: in an intent-bound session the reason given for a reviewer's BLOCK made the Ship unreviewed
+    before its checks ran, so it stood in for the one that had hung."""
+    agent, developer = _reviewing(settings, ["failed", "passed", "timed_out", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    ledger, _first, last = _with_an_earlier_ticket(session)
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True])
+    agent.hold("terminal")
+    _back_to_review(ledger, last)
+    ledger.record(last.id, "verdict", "BLOCK", output="Not tested.", actor="Agent Smith")
+    agent.override("terminal", "it is tested elsewhere")
+    monkeypatch.setattr(agent, "_ship_intent", lambda *_args: "bound")
+    developer.container.statuses = ["timed_out", "passed"]
+    with pytest.raises(ShipRefused, match="T-first .timed out") as refused:
+        agent.decide("terminal", [True], "ship it anyway")
+    assert not refused.value.takes_reason
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() == "original"
+    developer.container.statuses = ["passed", "passed"]
+    agent.decide("terminal", [True])  # they ran: the user's reason now covers the BLOCK, and only that
+    assert (settings.vault_dir / "Aura" / "answer.txt").read_text() != "original"
+    agent.stop("terminal")
+
+
+def test_recheck_timeout_hold_is_not_offered_again_for_a_timeout_already_answered(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed", "timed_out", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    ledger, _first, last = _with_an_earlier_ticket(session)
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True])
+    agent.hold("terminal")
+    _pass_again(ledger, last)
+    session.held = False  # as after his turn
+    assert not agent.hold_applies("terminal")  # Allow runs the checks again
+    developer.container.statuses = ["timed_out", "passed"]
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True])
+    agent.hold("terminal")  # a new timeout, so it applies again
+    assert last.stage == "implement"
+    agent.stop("terminal")
+
+
+def test_recheck_timeout_hold_is_not_stopped_by_an_older_goals_block(settings):
+    agent, developer = _reviewing(settings, ["failed", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    ledger, (ticket,) = session.ledger, session.ledger.tickets.values()
+    ledger.goals(ticket.id, "BLOCK", output="Off the goal.")
+    ledger.move(ticket.id, "implement", "the goals review's BLOCK", "Aura")
+    _pass_again(ledger, ticket)
+    developer.container.statuses = ["timed_out"]
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True])
+    agent.hold("terminal")
+    assert ticket.stage == "implement"
+    agent.stop("terminal")
+
+
+def test_recheck_timeout_hold_keeps_the_start_when_the_last_tickets_check_failed_beside_it(settings):
+    agent, _developer = _reviewing(settings, ["failed", "passed", "timed_out", "failed", "timed_out"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    _ledger, _first, last = _with_an_earlier_ticket(session)
+    started = agent._start_manifest(session, last)
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True])
+    agent.hold("terminal")
+    with pytest.raises(ShipRefused):
+        agent.decide("terminal", [True])
+    assert last.stage == "implement" and agent._start_manifest(session, last) == started
+    agent.stop("terminal")
+
+
+def test_recheck_timeout_hold_reopens_the_ticket_that_passed_last(settings):
+    """An earlier check that hangs passed on its own ticket's work, so the cause came later: only the later ticket's
+    scope can fix it. That ticket keeps its own start."""
+    agent, developer = _reviewing(settings, ["failed", "passed", "timed_out", "passed"], [PASS, PASS, PASS])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    _ledger, first, last = _with_an_earlier_ticket(session)
+    started = agent._start_manifest(session, last)
+    with pytest.raises(ShipRefused, match="T-first .timed out"):
+        agent.decide("terminal", [True])
+    agent.hold("terminal")
+    assert (first.stage, last.stage) == ("passed", "implement")
+    developer.container.statuses = ["timed_out"]
+    with pytest.raises(ShipRefused, match="still can't for T-first"):
+        agent.decide("terminal", [True], "ship it anyway")
+    assert agent._start_manifest(session, last) == started
+    agent.stop("terminal")
+
+
+def test_recheck_timeout_hold_waits_for_an_allow_that_is_being_applied(settings):
+    agent, _developer, session, ticket = _timed_out_at_ship(settings)
+    session.deciding = True  # a second Allow is running the checks again
+    with pytest.raises(HolAgentError, match="still being applied"):
+        agent.hold("terminal")
+    assert ticket.stage == "passed"
+    session.deciding = False
+    agent.stop("terminal")
+
+
+@pytest.mark.parametrize("status", ["interrupted", "unrunnable"])
+def test_recheck_timeout_hold_is_only_for_a_timeout(settings, status):
+    """Create can't fix Docker."""
+    agent, _developer = _reviewing(settings, ["failed", "passed", status], [PASS, PASS, PASS])
+    agent.send("terminal", _handoff("Check: python3 -m unittest\n"))
+    with pytest.raises(ShipRefused) as refused:
+        agent.decide("terminal", [True])
+    assert "Hold" not in str(refused.value) and not agent.hold_applies("terminal")
+    agent.stop("terminal")
+
+
 BLOCK_SCOPE = "VERDICT: BLOCK\nREADME.md is out of scope."
 
 

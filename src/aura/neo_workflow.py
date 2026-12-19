@@ -58,6 +58,8 @@ TICKET_MOVES: dict[str, set[str]] = {
     "cancelled": set(),
 }
 TERMINAL = {"passed", "cancelled"}
+RAN = frozenset({"passed", "failed"})  # a check that ran to its end, whatever it said
+DECIDED = frozenset({"declined", "denied", "shipped", "unreviewed", "abandoned"})  # the waiting files are gone
 
 
 class WorkflowError(ValueError):
@@ -340,6 +342,55 @@ class WorkflowLedger:
                                          self._current(snapshot), ticket.check, command[:MAX_CHECK if self.intent else 1_000], cwd[:500],
                                          self.masker.mask(output)[:MAX_OUTPUT], CHECK_ACTOR, _now()))
 
+    def unrun_rechecks(self) -> list[Ticket]:
+        """The tickets whose check couldn't run at Ship and hasn't run since on the files as they are now: no
+        written reason stands in for such a check (Aura, N9 and N12). A decision that takes the files out of the
+        workspace, or ships them, ends it."""
+        with self._lock:
+            decided = max((i for i, e in enumerate(self.evidence) if e.kind == "decision" and e.status in DECIDED),
+                          default=-1)
+            checks = [e for e in self.evidence[decided + 1:] if e.kind == "check" and e.ticket in self.tickets]
+            owed = {e.ticket for e in checks if e.stage == "ship" and e.status not in RAN}
+            if not owed:
+                return []  # the usual case: the workspace isn't hashed for it
+            current, waiting = self._current(None), dict.fromkeys(e.ticket for e in checks if e.ticket in owed)
+            for e in checks:  # in order: a later one that couldn't run puts the ticket back
+                if e.ticket in owed and e.status in RAN and e.snapshot == current:
+                    waiting.pop(e.ticket, None)
+                elif e.ticket in owed and e.stage == "ship" and e.status not in RAN:
+                    waiting[e.ticket] = None
+            return [self.tickets[name] for name in waiting]
+
+    def hung_now(self, head: Ticket) -> bool:
+        """Whether a check that is still owed, or the open ticket's, timed out on the files as they are now."""
+        with self._lock:
+            if not (unrun := self.unrun_rechecks()):
+                return False
+            current = self._current(None)
+            last = [next((e for e in reversed(self.evidence) if e.ticket == t.id and e.kind == "check"), None)
+                    for t in (*unrun, head)]
+            return any(e is not None and e.status == "timed_out" and e.snapshot == current for e in last)
+
+    def timed_out_at_ship(self) -> tuple[Ticket, list[str]] | None:
+        """(the ticket the user's Hold sends back, the tickets whose recheck timed out), or None (N12). It is the
+        ticket that passed last, as after a goals review's BLOCK: an earlier check passed on its own ticket's work,
+        so what makes it hang came later, and only a later ticket's scope can fix it."""
+        with self._lock:
+            hung = [t.id for t in self.unrun_rechecks() if t.stage == "passed"
+                    and self._latest(t, "ship", "check").status == "timed_out"]
+            revision = self.reviewed_revision() if hung else None  # it hashes the workspace: only when needed
+            if revision is None or not revision.reviewed:
+                return None
+            last = revision.passed[-1]  # a timeout from before it passed was this Hold's cause once already
+            found = {name: self._latest(self.tickets[name], "ship", "check") for name in hung}
+            hung = [name for name, e in found.items() if self.evidence.index(e) >= self._passed_at(last)
+                    and e.snapshot == revision.snapshot]
+            return (last, hung) if hung else None
+
+    def _passed_at(self, ticket: Ticket) -> int:
+        """How much evidence there was when the ticket last passed."""
+        return next(m.after for m in reversed(self.moves) if m.subject == ticket.id and m.to_stage == "passed")
+
     def goals(self, ticket_id: str, status: str, snapshot: str | None = None, *, output: str = "") -> Evidence:
         """Save The ONE's goals review of a passed ticket's revision: the second model's verdict on
         the change Neo asked to allow. Recorded at the workflow's Ship stage, like the Final Integrity
@@ -542,13 +593,16 @@ class WorkflowLedger:
         if to_stage in ("blocked", "cancelled") or (ticket.stage == "blocked"):
             return []
         if ticket.stage == "passed":  # H5 (Aura's ruling, Q2), and The ONE's goals review: the two ways out
-            passed_at = next(m.after for m in reversed(self.moves) if m.subject == ticket.id and m.to_stage == "passed")
+            passed_at = self._passed_at(ticket)
             recheck, found = self._latest(ticket, "ship", "check"), self._latest(ticket, "ship", "goals")
             causes = [e for e in (recheck, found) if e is not None and (e.kind, e.status) in (("check", "failed"),
                                                                                               ("goals", "BLOCK"))]
+            if (not any(self.evidence.index(e) >= passed_at for e in causes)  # an older BLOCK was answered already
+                    and (timed_out := self.timed_out_at_ship()) and timed_out[0] is ticket):  # the user's Hold (N12)
+                causes = [self._latest(self.tickets[name], "ship", "check") for name in timed_out[1]]
             if not causes:
-                raise WorkflowError("A passed ticket reopens only on a failed Final Integrity Check at Ship, or on "
-                                    "the goals review's BLOCK.")
+                raise WorkflowError("A passed ticket reopens only on a failed Final Integrity Check at Ship, on the "
+                                    "goals review's BLOCK, or on the user's Hold after that check timed out.")
             cause = max(causes, key=self.evidence.index)
             if self.evidence.index(cause) < passed_at or (snapshot and cause.snapshot != snapshot):
                 raise WorkflowError(("That Final Integrity Check" if cause.kind == "check" else "That goals review")

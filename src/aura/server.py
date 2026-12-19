@@ -1347,9 +1347,10 @@ class HolDecisionIn(BaseModel):
         return self
 
 
-def _ship_refused(error: ShipRefused) -> JSONResponse:
-    """W8b: Allow was refused; the app offers Deny, or a reason where one can help."""
-    return JSONResponse({"error": str(error), "ship_refused": True, "takes_reason": error.takes_reason}, status_code=409)
+def _ship_refused(error: ShipRefused, hold_allowed: bool = False) -> JSONResponse:
+    """W8b: Allow was refused; the app offers Deny, a reason where one can help, or Hold where it now applies (N12)."""
+    return JSONResponse({"error": str(error), "ship_refused": True, "takes_reason": error.takes_reason,
+                         "hold_allowed": hold_allowed}, status_code=409)
 
 
 class HolComputerApp(BaseModel):
@@ -3084,7 +3085,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                           else hol_agent.decide(terminal_id, body.allowed or [], body.override))
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except ShipRefused as e:
-            return _ship_refused(e)
+            return _ship_refused(e, hol_agent.hold_applies(terminal_id))
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))
 

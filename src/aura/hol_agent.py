@@ -141,6 +141,7 @@ from aura.neo_plan import parse as parse_plan
 from aura.neo_workflow import (
     ARCHITECT_FLAG,
     MAX_OUTPUT,
+    RAN,
     TERMINAL,
     Revision,
     Ticket,
@@ -221,6 +222,7 @@ CLIENT_WAIT = 14_400.0
 MAX_NOTES = 4_000  # of Neo's own notes, the newest part, in his prompt
 MAX_BLOCKER = 1_500
 WAITING_LINE = "waiting for your HOL review."
+FAILED_AT_SHIP = "Final Integrity Check failed at Ship"  # why a passed ticket is back in Implement
 TIMINGS = re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds|m|min)\b")  # a run's duration is not its reason
 EDIT_STAGES = frozenset(stage.key for stage in WORKFLOW_STAGES if stage.edits)  # Check first, Implement (W5)
 # A handoff block in Trinity's ChatView conversation (unfinished blocks too, to the end of her reply).
@@ -287,9 +289,10 @@ class ShipRefused(HolAgentError):
     """Allow was refused at the Ship (W8b). The user can Deny, or, when `takes_reason`, ship the files
     unreviewed by giving a reason. Where it is False a reason would only be refused again."""
 
-    def __init__(self, message: str, takes_reason: bool = True):
+    def __init__(self, message: str, takes_reason: bool = True, hung: bool = False):
         super().__init__(message)
         self.takes_reason = takes_reason
+        self.hung = hung  # a check timed out: Create may fix that, and not a Docker that is down (N12)
 
 
 @dataclass
@@ -1050,6 +1053,10 @@ class HolAgent:
             tickets = [t.id for t in revision.passed]
             return ShipGate("reviewed", revision, tickets=tickets, architect=ledger.architect_review_required(tickets),
                             checked=ledger.security_checked(tickets))
+        if unrun := ledger.unrun_rechecks() if ledger is not None else []:
+            names = ", ".join(ticket.id for ticket in unrun)
+            raise ShipRefused(f"Not shipped: {revision.why} {names}'s check couldn't run at Ship, and no finished run is on record since, "
+                              "and a reason can't replace it. Deny the files, or let the check run first.", False)
         if not override.strip():
             raise ShipRefused(f"Not shipped: {revision.why} Deny the files, or give a reason to ship them unreviewed.")
         tickets = list(ledger.tickets) if ledger is not None else []
@@ -1118,11 +1125,16 @@ class HolAgent:
         first, before anything is written; then the commit, the Ship record, the ledger and the logs."""
         override = self.masker.mask(override)  # it goes into the history, which is pushed to GitHub
         link = self._ship_intent(session_id, ledger, work, changes, allowed)
+        if (any(allowed) and ledger is not None and ledger.unrun_rechecks()
+                and not (all(allowed) and ledger.reviewed_revision().reviewed)):  # else the Final Integrity Check runs them all
+            self._run_unrun(ledger, work, stop or threading.Event())
         gate = self._ship_gate(ledger, allowed, override)
         if link and gate.kind == "reviewed" and any(t.override or t.stage != "passed" for t in ledger.tickets.values()):
             reason = override.strip() or next((t.override for t in ledger.tickets.values() if t.override), "")
             if not reason:
                 raise ShipRefused("Incomplete intent evidence. Deny or give an unreviewed Ship reason.")
+            if ledger.unrun_rechecks():  # a reason, this BLOCK's included, never replaces a recheck that didn't run
+                self._final_integrity_check(ledger, gate, work, stop or threading.Event(), live=stop is not None)
             gate = ShipGate("unreviewed", gate.revision, reason[:500], gate.tickets, gate.architect, gate.checked)
         if gate.kind == "reviewed":
             self._final_integrity_check(ledger, gate, work, stop or threading.Event(), live=stop is not None)
@@ -1190,6 +1202,28 @@ class HolAgent:
                 log.warning("Private Synthesis skipped for reviewed Ship (%s)", type(error).__name__)
         return lines
 
+    def _run_unrun(self, ledger: WorkflowLedger, work: Path, stop: threading.Event) -> None:
+        """Run the rechecks that couldn't run at Ship before files that aren't the reviewed revision may ship on a
+        reason (N12). A reason then covers what those checks say; it never replaces one that didn't run, so while one
+        still can't, the Ship is refused and none is asked for."""
+        needs, unrun, hung = self._goal_needs(work.parent), [], False
+        for ticket in ledger.unrun_rechecks():
+            outcome = self.developer.container.run_check(work, ticket.check, CHECK_TIMEOUT, stop, **needs)
+            self._note_miss(outcome, f"{ledger.id}:{ticket.check}", work.parent, ledger)
+            if ticket.stage == "passed":
+                ledger.recheck(ticket.id, outcome.status, command=ticket.check, cwd="/work", output=outcome.output)
+            else:  # sent back since: the record keeps it at the stage the ticket is in
+                ledger.record(ticket.id, "check", outcome.status, command=ticket.check, cwd="/work",
+                              output=outcome.output, actor="Aura")
+                if ticket.stage == "verify" and outcome.status in RAN:  # its Verify run, so it moves as after one
+                    self._after_check(ledger, ticket, "verify", outcome.status, "")
+            if outcome.status not in RAN:
+                unrun.append(f"{ticket.id} ({outcome.status.replace('_', ' ')})")
+                hung = hung or outcome.status == "timed_out"
+        if unrun:
+            raise ShipRefused(f"Not shipped: the check that couldn't run at Ship still can't for {', '.join(unrun)}, and "
+                              "a reason can't replace it. Nothing changed. Deny the files, or try again.", False, hung)
+
     def _final_integrity_check(self, ledger: WorkflowLedger, gate: ShipGate, work: Path, stop: threading.Event,
                                live: bool) -> None:
         """Run every passed ticket's agreed check again on the revision about to ship, before anything
@@ -1198,6 +1232,7 @@ class HolAgent:
         reason helps: a reopened ticket's files can ship on a reason, with that check never run (Aura, N9)."""
         failed: list[Ticket] = []
         unrun: list[str] = []
+        hung = False
         why = ""  # the last reason a check couldn't run, in its own words
         needs = self._goal_needs(work.parent)
         for ticket in gate.revision.passed:
@@ -1208,6 +1243,7 @@ class HolAgent:
                 failed.append(ticket)
             elif outcome.status != "passed":
                 unrun.append(f"{ticket.id} ({outcome.status.replace('_', ' ')})")
+                hung = hung or outcome.status == "timed_out"
                 why = (self.masker.mask(outcome.output.strip())[-300:] if outcome.status == "interrupted"
                        else self.masker.mask(outcome.problem) or why)
         if not failed and not unrun:
@@ -1217,10 +1253,11 @@ class HolAgent:
         if unrun:
             also = f"; it failed for {', '.join(ids)}" if failed else ""
             raise ShipRefused(f"Not shipped: the Final Integrity Check couldn't run for {', '.join(unrun)}{also}. "
-                              f"{why.rstrip('.') + '. ' if why else ''}Nothing changed; try again.", False)
+                              f"{why.rstrip('.') + '. ' if why else ''}Nothing changed. Deny the files, or try again.",
+                              False, hung)
         try:
             for ticket in failed:
-                ledger.move(ticket.id, "implement", "Final Integrity Check failed at Ship", "Aura")
+                ledger.move(ticket.id, "implement", FAILED_AT_SHIP, "Aura")
         except (WorkflowError, OSError) as error:  # the Ship is refused whatever the record managed to save
             self.audit.record("hol_final_integrity_reopen_failed", tickets=ids, error_type=type(error).__name__)
         fix = ("Deny the files, Hold them so Neo can fix it, or give a reason to ship them unreviewed." if live
@@ -1258,13 +1295,16 @@ class HolAgent:
         try:
             lines = self._ship(session.root.name, session.created, session.engine, session.ledger, session.copy,
                                session.work, session.pending, allowed, override, "decision", session.stop, by=by)
-        except ShipRefused:
+        except ShipRefused as error:
             # H4 review: a ticket the Final Integrity Check reopened starts again from this revision,
             # so later tickets' changes never count as its own.
             for ticket in (session.ledger.tickets.values() if session.ledger is not None else []):
                 last = next((m for m in reversed(session.ledger.moves) if m.subject == ticket.id), None)
-                if ticket.stage == "implement" and last is not None and last.from_stage == "passed":
+                if ticket.stage == "implement" and last is not None and last.reason == FAILED_AT_SHIP:
+                    # sent back another way (the user's Hold, the goals review), it keeps its own start
                     self._save_ticket_start(session, ticket, replace=True)
+            if error.hung and self._hold_problem(session) is None:
+                raise ShipRefused(f"{error} Or Hold them, so Neo can fix what takes so long.", False, True) from error
             raise
         session.neo.resolve_file_review(any(allowed))
         session.neo.review_changes(len(allowed), sum(allowed))
@@ -1299,10 +1339,14 @@ class HolAgent:
                        and any(t.stage == "passed" for t in session.ledger.tickets.values()))
             if head.stage in ("implement", "review") or waiting:
                 return None
+            if head.stage == "verify" and not turn_end and session.ledger.hung_now(head):
+                return None  # no reason is taken for these files, so a check that hangs again needs a way back (N12)
             return (f"Hold applies in Implement or Review, or to a ticket that stacks on earlier tickets' work "
                     f"before its Check first runs. {head.id} is in {session.ledger.stage_label(head.stage)}. "
                     "Allow or Deny the files.")
-        if session.ledger.stage == "tickets":
+        elif not turn_end and session.ledger.timed_out_at_ship():
+            return None  # N12: the user's Hold alone, which reopens the ticket
+        if head is None and session.ledger.stage == "tickets":
             return ("Every ticket is passed or cancelled, so these files are ready to Ship or Deny. Hold is for "
                     "work still in progress.")
         return "Hold is for a ticket's work in progress, and no ticket is open. Allow or Deny the files."
@@ -1311,10 +1355,31 @@ class HolAgent:
         """The user's Hold: the pending files stay in the workspace, undecided, and nothing reaches the
         Vault. Each file still needs Allow before it does; the card still defaults to Deny."""
         session = self._session(terminal_id)
-        if problem := self._hold_problem(session):
-            raise HolAgentError(problem)
-        session.user_files = True  # theirs until decided, whoever holds them next (Neo, or the server's loop)
-        return self._hold(session)
+        with self._answering(session):  # never while an Allow runs the checks again on these files
+            if problem := self._hold_problem(session):
+                raise HolAgentError(problem)
+            try:
+                self._reopen_for_hold(session)
+            except (WorkflowError, OSError) as error:
+                raise HolAgentError(f"The files couldn't be held: {error}") from error
+            session.user_files = True  # theirs until decided, whoever holds them next (Neo, or the server's loop)
+            return self._hold(session)
+
+    @staticmethod
+    def _reopen_for_hold(session: AgentSession) -> None:
+        """N12: a Hold after a recheck that timed out gives Create a ticket in Implement to fix the cause in. Its
+        start stays as it was, so its own changes are still its own."""
+        ledger, head = session.ledger, HolAgent._active_ticket(session)
+        if head is None and (timed_out := ledger.timed_out_at_ship()):
+            ledger.move(timed_out[0].id, "implement", "the user's Hold: the Final Integrity Check timed out for "
+                        + ", ".join(timed_out[1]), "Aura")
+        elif head is not None and head.stage == "verify":
+            ledger.move(head.id, "implement", "the user's Hold: the agreed check didn't finish", "Aura")
+
+    def hold_applies(self, terminal_id: str) -> bool:
+        """Whether the card offers Hold now. A refused Allow can change that (N12)."""
+        session = self.sessions.get(terminal_id)
+        return session is not None and self._hold_problem(session) is None
 
     def hold_and_continue(self, terminal_id: str) -> dict:
         """The user's "Hold for Create's next turn" (his decision, 2026-12-09): the Hold, then the turn
@@ -1338,9 +1403,13 @@ class HolAgent:
 
     def _hold_and_continue(self, session: AgentSession, terminal_id: str) -> dict:
         blocker = session.blocker  # read before anything else: only a turn clears it
+        before = self._active_ticket(session)
+        reopens = before is None or before.stage == "verify"  # N12: this Hold sends a ticket back
         result = self.hold(terminal_id)
         head = self._active_ticket(session)
-        why = self._hold_starts(session, head, blocker)
+        # A reopened ticket's older failures were mended before it passed, so they don't stop its turn.
+        why = (f"you held the files so Create can fix what takes {head.id}'s work too long to check."
+               if reopens and head is not None and not blocker else self._hold_starts(session, head, blocker))
         if not why:
             return result
         line = self._say(session, f"Aura continues: {why}")
@@ -1348,6 +1417,9 @@ class HolAgent:
                 "there, undecided, and are his to allow or deny. Nothing reached the Vault. "
                 + (f"Start {head.id}: its Check first result is above, and the files of the tickets before it are "
                    "still in the workspace." if head.stage == "check_first" else
+                   f"Go on with {head.id}: an agreed check ran past Aura's limit of {int(CHECK_TIMEOUT)} seconds; the "
+                   "record above names it. Find what makes it hang or take that long and fix it within the ticket's "
+                   "scope. If the cause is outside that scope, change nothing and say so." if reopens else
                    f"Go on with {head.id}: the record above says why it is back in Implement. Fix that cause within "
                    "the ticket's scope, and stop when the check should pass.")
                 + " If you can't go on, report the blocker as your instructions describe.")
@@ -1609,12 +1681,14 @@ class HolAgent:
             return []
         if before_turn and ticket.stage != "check_first":
             return []
-        if not before_turn and ticket.stage in ("check_first", "implement") and not changed:
+        again = ticket.stage == "implement" and bool(ledger.unrun_rechecks())  # N12: what hung may have been the Mac
+        if not before_turn and ticket.stage in ("check_first", "implement") and not (changed or again):
             return []
         outcome = None
         try:
             if ticket.stage == "implement":
-                ledger.move(ticket.id, "verify", "Neo changed files", HOL_DIVER_LEAD)
+                ledger.move(ticket.id, "verify", "Neo changed files" if changed else
+                            "nothing changed: the check that timed out runs again", HOL_DIVER_LEAD)
             stage = ticket.stage
             heading = "Check first" if stage == "check_first" else "Verify"
             if not ticket.check:  # the ledger takes the workspace snapshot itself (finding 4)

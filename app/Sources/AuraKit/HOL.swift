@@ -1962,7 +1962,7 @@ public final class HOLStore {
             appendOutput(result.output)
             shipRefusal = nil
             lastError = nil
-        } catch let AuraClientError.shipRefused(message, takesReason) {
+        } catch let AuraClientError.shipRefused(message, takesReason, _) {
             shipRefusal = HOLShipRefusal(reason: message, target: .kept(id), allowed: allowed, takesReason: takesReason)
             lastError = nil
         } catch {
@@ -2227,7 +2227,11 @@ public final class HOLStore {
             shipRefusal = nil
             lastError = nil
             return result
-        } catch let AuraClientError.shipRefused(message, takesReason) {
+        } catch let AuraClientError.shipRefused(message, takesReason, holdAllowed) {
+            if let holdAllowed, var state = neo {  // N12: a recheck that timed out makes Hold apply
+                state.holdAllowed = holdAllowed
+                publishNeo(state)
+            }
             shipRefusal = HOLShipRefusal(reason: message, target: .live, allowed: allowed, takesReason: takesReason)
             lastError = message  // ChatView's card shows this; the HOL Terminal offers the reason field
             return nil
