@@ -59,8 +59,8 @@ agents (anthropic.com/engineering/building-effective-agents), and Claude Code co
   and each file still needs an Allow (P3 and P4, 2026-12-08).
 - **The chain.** When a cycle ships, the server asks Trinity for a Learn draft and then for the next cycle's plan, which
   waits for its own card. A goal takes four cycles at most. It ends when the user accepts Trinity's word that it is
-  complete, or ends it; the server never ends it alone (P9 and P10, 2026-12-19). Stop on one of these requests
-  pauses the chain until the user asks for the next plan. A refused request can be sent again from the card.
+  complete, or ends it; the server never ends it alone (P9 and P10, 2026-12-19). A request that
+  ends without an answer (Stop, or an engine's failure) is still owed: the card asks again, or skips the draft.
 - **The consult.** In Check first or Implement, Neo can ask Trinity's adviser a question, three times a ticket. The answer
   is advice: it opens no ticket, changes no check and overturns no verdict (P11, 2026-12-08).
 - **The acceptance test is the user's.** When ticket 0 of an approved plan passes Review, a card shows the test's

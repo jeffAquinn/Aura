@@ -1538,6 +1538,12 @@ def ship_a_cycle(settings):
     return agent, developer, session, settings
 
 
+def ask_trinity(agent, session, due):
+    """One of the server's requests, asked and answered."""
+    agent.goal_asked(session, due)
+    agent.goal_answered(session, due)
+
+
 def goal_view(agent):
     return agent.plan_view("terminal")["goal"]
 
@@ -1548,12 +1554,15 @@ def test_chain_records_the_shipped_cycle_and_owes_learn_then_the_next_plan(setti
     assert view["state"] == "shipped" and view["tickets"] == [] and view["goal"]["due"] == "learn-1"
     (cycle,) = view["goal"]["cycles"]
     assert cycle["state"] == "shipped" and cycle["goal_check"] == "passed" and cycle["commit"] and cycle["files"] == 2
-    assert cycle["tickets"][0] == "Write the acceptance test for wc.py"
+    first = cycle["tickets"][0]  # ruling 14: the approved plan whole, and what came of it
+    assert first["title"] == "Write the acceptance test for wc.py" and first["handoff"] == session.plan.tickets[0].handoff
+    assert cycle["goal_command"] == session.plan.goal_check and "Aura/wc.py +1 −0" in cycle["paths"]
+    assert len(cycle["outcomes"]) == 2 and all("passed; its check" in line for line in cycle["outcomes"])
     stored = json.loads((session.root / "goal.json").read_text())
     assert stored["cycles"][0]["digest"] == session.plan_digest and stored["cycles"][0]["files"][-1] == ["Aura/wc.py", 1, 0]
-    agent.goal_asked(session, "learn-1")
+    ask_trinity(agent, session, "learn-1")
     assert goal_view(agent)["due"] == "cycle-2.0" and session.plan_state == "approved"
-    agent.goal_asked(session, "cycle-2.0")
+    ask_trinity(agent, session, "cycle-2.0")
     assert session.plan_state == "ended" and goal_view(agent)["due"] == ""  # asked once; the old approval is over
     assert [r["cycle"] for r in entries(settings, "hol_cycle_shipped")] == [1]
     agent.stop("terminal")
@@ -1576,8 +1585,8 @@ def test_chain_asks_for_the_next_plan_from_the_servers_records_alone(settings):
 
 def test_chain_next_plan_waits_for_its_own_card_and_the_old_approval_covers_nothing(settings):
     agent, developer, session, _ = ship_a_cycle(settings)
-    agent.goal_asked(session, "learn-1")
-    agent.goal_asked(session, "cycle-2.0")
+    ask_trinity(agent, session, "learn-1")
+    ask_trinity(agent, session, "cycle-2.0")
     old, calls = session.plan_digest, developer.container.calls
     agent.propose_plan(session, plan_text(), "codex", automatic=True)
     view = agent.plan_view("terminal")
@@ -1598,10 +1607,10 @@ def test_chain_next_plan_waits_for_its_own_card_and_the_old_approval_covers_noth
 
 def test_chain_ends_only_when_the_user_accepts_that_the_goal_is_complete(settings):
     agent, _, session, settings = ship_a_cycle(settings)
-    agent.goal_asked(session, "learn-1")
+    ask_trinity(agent, session, "learn-1")
     agent.propose_plan(session, "<<GOAL COMPLETE>> typed elsewhere", "codex")  # not an answer to the server's request
     assert goal_view(agent)["complete"] == ""
-    agent.goal_asked(session, "cycle-2.0")
+    ask_trinity(agent, session, "cycle-2.0")
     agent.propose_plan(session, "Nothing is left.\n<<GOAL COMPLETE>> wc.py counts words, and its check passes.", "codex", automatic=True)
     view = goal_view(agent)
     assert view["complete"] == "wc.py counts words, and its check passes." and view["state"] == "open" and view["due"] == ""
@@ -1612,7 +1621,7 @@ def test_chain_ends_only_when_the_user_accepts_that_the_goal_is_complete(setting
     assert view["due"] == "cycle-2.1" and session.goal.not_yet
     with pytest.raises(HolAgentError, match="hasn't said"):
         agent.answer_goal("terminal", view["ack"], "complete")
-    agent.goal_asked(session, "cycle-2.1")
+    ask_trinity(agent, session, "cycle-2.1")
     agent.propose_plan(session, "<<GOAL COMPLETE>> it is done", "codex", automatic=True)
     agent.answer_goal("terminal", goal_view(agent)["ack"], "complete")
     assert session.goal.state == "complete" and agent.plan_view("terminal") is None
@@ -1624,8 +1633,8 @@ def test_chain_ends_only_when_the_user_accepts_that_the_goal_is_complete(setting
 
 def test_chain_ended_by_the_user_drops_the_waiting_plan_and_keeps_what_shipped(settings):
     agent, _, session, settings = ship_a_cycle(settings)
-    agent.goal_asked(session, "learn-1")
-    agent.goal_asked(session, "cycle-2.0")
+    ask_trinity(agent, session, "learn-1")
+    ask_trinity(agent, session, "cycle-2.0")
     agent.propose_plan(session, plan_text(), "codex", automatic=True)
     view = goal_view(agent)
     with pytest.raises(HolAgentError, match="already waits"):
@@ -1638,10 +1647,10 @@ def test_chain_ended_by_the_user_drops_the_waiting_plan_and_keeps_what_shipped(s
 
 def test_chain_stops_after_four_cycles(settings):
     agent, _, session, _ = ship_a_cycle(settings)
-    agent.goal_asked(session, "learn-1")
+    ask_trinity(agent, session, "learn-1")
     session.goal.cycles = [{**session.goal.cycles[0], "cycle": n} for n in (1, 2, 3, 4)]
     assert agent.goal_due(session) == "learn-4"
-    agent.goal_asked(session, "learn-4")
+    ask_trinity(agent, session, "learn-4")
     assert agent.goal_due(session) == ""  # no fifth plan is asked for
     with pytest.raises(HolAgentError, match="4 cycles"):
         agent.answer_goal("terminal", goal_view(agent)["ack"], "next")
@@ -1680,7 +1689,7 @@ def test_chain_record_keeps_each_file_name_on_its_own_line(settings):
 def test_chain_never_ends_a_forwarded_ticket_that_runs_between_two_cycles(settings):
     """With intents enforced a forwarded handoff is an approved plan, but no cycle: its card and its plan stay."""
     agent, _, session, _ = ship_a_cycle(settings)
-    agent.goal_asked(session, "learn-1")
+    ask_trinity(agent, session, "learn-1")
     ack = goal_view(agent)["ack"]
     session.ledger.stage = "tickets"  # the forwarded ticket's own workflow
     view = agent.plan_view("terminal")
@@ -1697,7 +1706,7 @@ def test_chain_asks_nothing_while_a_forwarded_ticket_is_open_with_intents_off(se
     from aura.neo_workflow import WorkflowLedger
 
     agent, _, session, _ = ship_a_cycle(settings)
-    agent.goal_asked(session, "learn-1")
+    ask_trinity(agent, session, "learn-1")
     assert goal_view(agent)["due"] == "cycle-2.0"
     session.ledger = WorkflowLedger(session.root / "forwarded.json", "wf-forwarded")
     ticket = session.ledger.accept_handoff("Fix wc.py", "true", ["Aura/wc.py"])
@@ -1707,4 +1716,54 @@ def test_chain_asks_nothing_while_a_forwarded_ticket_is_open_with_intents_off(se
         agent.answer_goal("terminal", goal_view(agent)["ack"], "next")
     session.ledger.move(ticket.id, "cancelled", "dropped", "User")
     assert goal_view(agent)["due"] == "cycle-2.0"
+    agent.stop("terminal")
+
+
+def test_chain_request_holds_every_earlier_plan_and_path_whole(settings):
+    """Aura's review, round 1: a 1,000-character cut could drop a non-goal, and a 40-file limit a shipped path."""
+    from aura.goal_chain import next_request
+
+    agent, _, session, _ = ship_a_cycle(settings)
+    session.goal.cycles[0]["plan"]["tickets"][0]["handoff"] = "Goal: x\n" + "y" * 3_900 + "\nNon-goals: LAST-LINE"
+    session.goal.cycles[0]["files"] = [[f"Aura/f{n}.py", 1, 0] for n in range(90)]
+    text = next_request(session.goal, "g", "Build", [])
+    assert "Non-goals: LAST-LINE" in text and "Aura/f89.py +1 −0" in text and "cut here" not in text
+    assert len(goal_view(agent)["cycles"][0]["paths"]) == 90
+    agent.stop("terminal")
+
+
+def test_chain_view_has_the_keys_the_app_decodes(settings):
+    """None of them is optional in the app's NeoGoal: a renamed one would hide the whole plan card."""
+    agent, _, _, _ = ship_a_cycle(settings)
+    view = goal_view(agent)
+    assert set(view) == {"state", "complete", "max", "due", "paused", "ack", "cycles"}
+    assert set(view["cycles"][0]) == {"cycle", "state", "commit", "goal_check", "goal_command", "files", "paths", "outcomes", "tickets"}
+    assert set(view["cycles"][0]["tickets"][0]) == {"title", "handoff"}
+    agent.stop("terminal")
+
+
+def test_chain_answer_never_skips_a_learn_draft_the_card_didnt_name(settings):
+    """Review of round 1: the card showed nothing owed while the Ship's turn ended, and the answer came just after."""
+    agent, _, session, _ = ship_a_cycle(settings)
+    session.working = True
+    shown = goal_view(agent)
+    assert shown["due"] == ""
+    session.working = False
+    with pytest.raises(HolAgentError, match="changed since the card"):
+        agent.answer_goal("terminal", shown["ack"], "next")
+    assert goal_view(agent)["due"] == "learn-1"
+    agent.goal_asked(session, "learn-1")  # sent, and nothing came back
+    assert goal_view(agent)["due"] == "learn-1" and goal_view(agent)["paused"]
+    said = agent.answer_goal("terminal", goal_view(agent)["ack"], "next")["output"]
+    assert "without the Learn draft" in said[0] and goal_view(agent)["due"] == "cycle-2.1" and not goal_view(agent)["paused"]
+    agent.stop("terminal")
+
+
+def test_chain_a_late_learn_failure_never_pauses_the_next_cycle(settings):
+    agent, developer, session, _ = ship_a_cycle(settings)
+    agent.propose_plan(session, plan_text(), "codex")  # the user's own planning, while Learn is asked for
+    agent.goal_asked(session, "learn-1")
+    developer.container.statuses = [GOAL_FAILS, ("failed", ""), ("passed", "")]
+    agent.decide_plan("terminal", session.proposed_digest, True)
+    assert session.goal.running() and not session.goal.paused  # whatever becomes of the Learn turn now
     agent.stop("terminal")

@@ -2765,14 +2765,20 @@ class HolAgent:
         return session.goal.due(session.proposed is not None)
 
     def goal_asked(self, session: AgentSession, due: str) -> None:
-        """A request reached Trinity. For the next plan, the shipped one's approval ends first (ruling 13)."""
+        """Trinity is being asked. For the next plan, the shipped one's approval ends first (ruling 13). The request stays
+        owed until `goal_answered`: an engine's failure must not pass over the Learn draft (Aura's review, round 1)."""
         with self._lock:
             if self.goal_due(session) != due:
                 raise HolAgentError("The goal changed before Trinity was asked.")
-            session.goal.asked.add(due)
+            session.goal.paused = True
             if due.startswith("cycle"):
                 session.plan_problem = ""
                 self._end_plan(session, "its workflow shipped")
+
+    def goal_answered(self, session: AgentSession, due: str) -> None:
+        with self._lock:
+            session.goal.asked.add(due)
+            session.goal.paused = False
 
     def answer_goal(self, terminal_id: str, ack: str, answer: str) -> dict:
         """The user's answer between two cycles: "complete" accepts Trinity's word that nothing is left, "next" asks
@@ -2788,7 +2794,7 @@ class HolAgent:
                                     "plan would know nothing of it.")
             if session.working or session.deciding or session.deciding_plan:
                 raise HolAgentError("Create is busy. Answer when it stops.")
-            if ack != goal.ack(session.proposed_digest):
+            if ack != goal.ack(session.proposed_digest, self.goal_due(session)):
                 raise HolAgentError("The goal changed since the card was shown. Read the card again.")
             if answer == "next":
                 if goal.full():
@@ -2796,9 +2802,11 @@ class HolAgent:
                 if session.proposed is not None:
                     raise HolAgentError("The next plan already waits for your answer.")
                 goal.not_yet, goal.complete = goal.not_yet or bool(goal.complete), ""
+                learn = f"learn-{len(goal.cycles)}"
+                said = ("The user asked for the next cycle's plan" + ("" if learn in goal.asked else ", without the Learn draft") + ".")
+                goal.asked.add(learn)
                 goal.tries += 1
                 goal.paused = False
-                said = "The user asked for the next cycle's plan."
             elif answer == "complete" and not goal.complete:
                 raise HolAgentError("Trinity hasn't said that the goal is complete.")
             else:

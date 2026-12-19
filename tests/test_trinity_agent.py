@@ -838,9 +838,44 @@ def test_chain_pauses_when_the_user_stops_one_of_its_requests(settings):
     next(events)
     stop.set()
     list(events)
-    assert trinity.due() == "" and session.goal.paused
-    hol_agent.answer_goal("terminal", session.goal.ack(""), "next")  # the user's word starts it again
-    assert trinity.due() == "cycle-2.1"
+    assert trinity.due() == "learn-1" and session.goal.paused  # still owed: the app sends nothing by itself while paused
+    hol_agent.answer_goal("terminal", session.goal.ack("", "learn-1"), "next")  # the user skips the draft and goes on
+    assert trinity.due() == "cycle-2.1" and not session.goal.paused
+    hol_agent.stop("terminal")
+
+
+@pytest.mark.parametrize("failure", ["error", "timeout", "crash", "empty"])
+def test_learn_stays_owed_when_the_engine_fails_and_can_be_asked_again(settings, failure):
+    """Aura's review, round 1: the draft counted as asked before it came, so a failure passed over it."""
+    trinity, hol_agent, session, _ = shipped_cycle(settings)
+    works = trinity.developer.container.run
+
+    def fails(*args, **kwargs):
+        if failure == "crash":
+            raise OSError("gone")
+        return RunOutcome(exit_code=1, ok=False, result="", error="overloaded" if failure == "error" else "", timed_out=failure == "timeout")
+
+    trinity.developer.container.run = fails
+    with pytest.raises(TrinityError):
+        list(trinity.turn(trinity.plan_request("learn-1"), "codex", threading.Event(), automatic=True, due="learn-1"))
+    assert trinity.due() == "learn-1" and session.goal.paused  # never the next plan
+    trinity.developer.container.run = works
+    list(trinity.turn(trinity.plan_request("learn-1"), "codex", threading.Event(), automatic=True, due="learn-1"))
+    assert trinity.due() == "cycle-2.0" and not session.goal.paused
+    hol_agent.stop("terminal")
+
+
+def test_learn_stays_owed_when_stop_comes_as_the_draft_arrives_or_before_the_turn_begins(settings):
+    from aura.brain import Text
+
+    trinity, hol_agent, session, _ = shipped_cycle(settings)
+    trinity.turn(trinity.plan_request("learn-1"), "codex", threading.Event(), automatic=True, due="learn-1").close()
+    assert trinity.due() == "learn-1" and session.goal.paused  # never begun: no cleanup of the turn runs
+    stop = threading.Event()
+    for event in trinity.turn(trinity.plan_request("learn-1"), "codex", stop, automatic=True, due="learn-1"):
+        if isinstance(event, Text):
+            stop.set()  # the chat drops what arrives now
+    assert trinity.due() == "learn-1" and session.goal.paused
     hol_agent.stop("terminal")
 
 

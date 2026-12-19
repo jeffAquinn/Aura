@@ -622,9 +622,18 @@ public struct NeoGoal: Codable, Sendable, Equatable {
         public let state: String
         public let commit: String
         public let goalCheck: String
+        /// The whole-goal check's command, as approved.
+        public let goalCommand: String
         public let files: Int
-        public let tickets: [String]
+        /// Each changed path with its line counts, each ticket's result, and the approved plan's tickets whole (ruling 14).
+        public let paths: [String]
+        public let outcomes: [String]
+        public let tickets: [Ticket]
         public var id: Int { cycle }
+        public struct Ticket: Codable, Sendable, Equatable {
+            public let title: String
+            public let handoff: String
+        }
 
         public var line: String {
             var parts = ["Cycle \(cycle): \(state)"]
@@ -642,6 +651,8 @@ public struct NeoGoal: Codable, Sendable, Equatable {
     public let max: Int
     /// The request the server owes Trinity now, "learn-1" or "cycle-2.0". Empty: none.
     public let due: String
+    /// Her last request ended without an answer: it is still owed, and only the user sends it again.
+    public let paused: Bool
     /// What an answer covers: the cycles and the question as shown.
     public let ack: String
     public let cycles: [Cycle]

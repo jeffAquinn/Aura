@@ -319,7 +319,10 @@ class TrinityAgent:
             if outcome.error:
                 raise TrinityError(self.masker.mask(outcome.error) or f"{engine.label} couldn't answer as Trinity.")
             raw = outcome.result if outcome.result not in ("", "done") else (spoken[-1] if spoken else "")
-            answer = self.masker.mask(raw).strip() or "I have nothing to add yet."
+            answer = self.masker.mask(raw).strip()
+            if due and not answer:
+                raise TrinityError(f"{engine.label} ended without an answer.")
+            answer = answer or "I have nothing to add yet."
             # Shared with Neo, who reads it each turn on another thread: replaced in one step, never
             # changed in place.
             turns = session.chatview + [(asked_by, asked_line(due) if due else text), ("Trinity", answer)]
@@ -330,9 +333,9 @@ class TrinityAgent:
             self.hol_agent.log.record(session.root.name, session.created, "trinity_turn", engine=engine.name,
                                       message=text, answer=answer)
             yield Text(answer)
+            if due and not cancel.is_set():  # after it was taken: a Stop at the last moment keeps the request owed
+                self.hol_agent.goal_answered(session, due)
         finally:
-            if due and cancel.is_set():  # the user's Stop ends the chain's automatic requests too
-                session.goal.paused = True
             shutil.rmtree(run_dir, ignore_errors=True)
             if current is not None:
                 shutil.rmtree(current, ignore_errors=True)
