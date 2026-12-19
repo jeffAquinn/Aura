@@ -390,6 +390,8 @@ class WorkflowLedger:
                 self.evidence.append(item)
                 for ticket in stages:
                     self.tickets[ticket].stage = "cancelled"
+                if not live.exists():
+                    before.replace(live)  # an earlier undo couldn't
                 before.unlink(missing_ok=True)
                 os.link(live, before)
                 live.replace(kept)
@@ -402,13 +404,14 @@ class WorkflowLedger:
                     self.tickets[ticket].stage = stage
                 if self.path == kept:
                     self.path = live
-                    before.replace(live)
-                    kept.unlink(missing_ok=True)
-                    kept.with_suffix(".tmp").unlink(missing_ok=True)
+                    for undo in (lambda: before.replace(live), kept.unlink, kept.with_suffix(".tmp").unlink):
+                        with contextlib.suppress(OSError):
+                            undo()
                 raise
             finally:
-                with contextlib.suppress(OSError):
-                    before.unlink(missing_ok=True)
+                if self.path.exists():  # else `before` is the only copy left (Aura's P8 review, round 3)
+                    with contextlib.suppress(OSError):
+                        before.unlink(missing_ok=True)
             self._announce(*(("workflow_move", move) for move in moves), ("workflow_evidence", item))
             return list(stages)
 

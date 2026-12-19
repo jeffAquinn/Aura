@@ -599,6 +599,27 @@ def test_abandon_leaves_the_goal_as_it_was_when_its_record_cant_be_saved(setting
     agent.stop("terminal")
 
 
+def test_abandon_never_loses_the_record_when_undoing_fails_too(settings, monkeypatch):
+    """Aura's P8 review, round 3: the anchor fails, and then the old record can't be renamed back."""
+    agent, _, session, settings = approved(settings)
+    live, record = session.root / "workflow.json", agent.audit.record
+    text, state, tickets = live.read_bytes(), session.ledger.state(), list(session.ledger.tickets)
+    with monkeypatch.context() as broken:
+        broken.setattr(agent.audit, "record", lambda event, **kw: full() if event == "ledger_anchor" else record(event, **kw))
+        broken.setattr("pathlib.Path.replace", lambda self, to, real=Path.replace:
+                       full() if self.name == "workflow.before" else real(self, to))
+        for _ in range(2):  # pressing it again doesn't lose it either
+            with pytest.raises(HolAgentError, match="Nothing was abandoned"):
+                agent.abandon_goal("terminal", *shown(agent))
+            assert (session.root / "workflow.before").read_bytes() == text  # the one copy left is kept
+            assert not list(session.root.glob("workflow*.json"))  # and no record says the goal was cancelled
+            assert session.ledger.state() == state and session.plan_state == "approved"
+    agent.abandon_goal("terminal", *shown(agent))
+    assert session.plan_state == "ended" and not (session.root / "workflow.before").exists()
+    assert entries(settings, "hol_goal_abandoned")[-1]["cancelled"] == tickets
+    agent.stop("terminal")
+
+
 @pytest.mark.parametrize("moment", ["before its record is written", "once it is written"])
 def test_abandon_cut_off_partway_leaves_one_record_the_audit_chain_vouches_for(settings, monkeypatch, moment):
     """Aura killed while the goal is abandoned: two records with one id would fail the integrity check for good."""
