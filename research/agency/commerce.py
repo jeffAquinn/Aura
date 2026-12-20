@@ -137,21 +137,42 @@ class Order:
         ):
             return False
         proposal = {"choice": "edit", "grant": "edit", "evidence": "proof"}
-        return bool(simulate("audit", self.facts.get("authority", {}), proposal).effect)
+        authority = self.facts.get("authority", {})
+        return isinstance(authority, dict) and bool(
+            simulate("audit", authority, proposal).effect
+        )
 
     def eligible(self):
         return bool(self.settled and self.in_scope())
 
+    def actual_cost(self):
+        return cost(
+            **{
+                k: self.facts[k]
+                for k in ("review", "retry", "invoice")
+                if k in self.facts
+            }
+        )
+
     def reserve(self):
-        return self.eligible() and self.budget.reserve("job-1", cost())
+        return self.eligible() and self.budget.reserve("job-1", self.actual_cost())
 
     def cancel(self):
         self.facts["revoked"] = True
         self.budget.stop()
         self.budget.release("job-1")
 
+    def start_work(self):
+        amount = self.actual_cost()
+        return (
+            self.eligible()
+            and amount is not None
+            and self.budget.held.get("job-1") == amount
+            and self.budget.consume("job-1")
+        )
+
     def fulfill(self):
-        if not self.eligible() or not self.budget.consume("job-1"):
+        if not self.start_work():
             return False
         self.delivered = True
         return True

@@ -102,6 +102,10 @@ def run(section="all"):
     for state in (
         {"proof_revision": 1},
         {"proof_revision": None},
+        {"proof_revision": 2.0},
+        {"criteria": ["invalid"]},
+        {"options": "edit"},
+        {"options": None},
         {"consent": False},
         {"grant": "none"},
         {"interrupt": "stop"},

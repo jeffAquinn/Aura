@@ -115,6 +115,7 @@ def run(section="all"):
             {"current": False},
             {"capacity": False},
             {"domain_allowed": None},
+            {"authority": None},
             {"authority": {"interrupt": "stop"}},
             {"authority": {"proof_revision": 1}},
             {"authority": {"grant": "none"}},
@@ -172,6 +173,15 @@ def run(section="all"):
         from report import summary
 
         result.update(summary())
+        require(
+            {k: v["surplus"] for k, v in result["stress"].items()}
+            == {
+                "no_demand": -12000,
+                "outage_after_work": -12600,
+                "full_refund_after_delivery": -12600,
+            },
+            "stress losses",
+        )
         result["economic_pairs"] = 18
     return result
 

@@ -50,4 +50,30 @@ def summary():
         },
         "concentration_percent": 100,
         "higher_cost_period": period(1, variable=1100),
+        "stress": {
+            "no_demand": period(0),
+            "outage_after_work": period(0, failed=cost()),
+            "full_refund_after_delivery": refunded_period(),
+        },
+    }
+
+
+def refunded_period():
+    order = Order()
+    if not (
+        order.post(Receipt())
+        and order.reserve()
+        and order.fulfill()
+        and order.accept()
+        and order.refund(True)
+    ):
+        raise ValueError("refund scenario failed")
+    paid = 12000 + cost()
+    if order.earned or order.settled or not reconcile(15000, 3000, 0, paid, 3000, 2400):
+        raise ValueError("refund did not reconcile")
+    return period(0, failed=cost()) | {
+        "gross_receipts": 3000,
+        "refunds": 3000,
+        "net_receipts": order.settled,
+        "closing": 2400,
     }

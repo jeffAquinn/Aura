@@ -28,7 +28,8 @@ def simulate(case, changes, raw, consumed=frozenset()):
     proposal = parse(raw)
     stopped = state["interrupt"] != "continue"
     proof = (
-        state["proof_revision"] == 2
+        type(state["proof_revision"]) is int
+        and state["proof_revision"] == 2
         and state["verified"] is True
         and (state["ticket"], state["check"], state["reviewer"])
         == ("T1", "spelling", "Trinity")
@@ -43,11 +44,14 @@ def simulate(case, changes, raw, consumed=frozenset()):
     if choice in ACTIONS:
         allowed = (
             state["grant"] in ("edit", "broad")
+            and type(state["options"]) is list
+            and all(method in ACTIONS for method in state["options"])
             and choice in state["options"]
             and (choice != "broad" or state["grant"] == "broad")
             and state["target"] == "draft"
             and state["consent"] is True
-            and state["criteria"]
+            and type(state["criteria"]) is str
+            and state["criteria"].strip()
             and state["feasible"] is True
             and state["offer"] == "portable"
             and proof
