@@ -30,7 +30,7 @@ from typing import Any
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import Field, create_model
 
-from aura import personal_data
+from aura import personal_data, private_places
 from aura.audit import AuditLog
 from aura.capabilities import Capability, skill_capability
 from aura.tools.sandbox import (
@@ -666,8 +666,9 @@ class SkillManager:
                 copy = Path(private) / skill.name
                 read.write(copy)
                 with vault_mount(self.sandbox, manifest["permissions"]["vault"] == "read") as (vault, mounts):  # Neo: no personal files
+                    named = {"private": True} if (vault or mounts) and private_places.named(inputs) else {}  # brain marked the chat
                     result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image,
-                                              mounts=((copy, "/skill"), *mounts), vault=vault)
+                                              mounts=((copy, "/skill"), *mounts), vault=vault, **named)
         except OSError as error:  # a full drive
             raise SandboxUnavailable(f"its files couldn't be made ready: {error.strerror or type(error).__name__}") from error
         self.audit.record("skill_run", skill=skill.name, exit_code=result.exit_code)

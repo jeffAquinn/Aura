@@ -327,6 +327,17 @@ def test_a_plan_made_after_a_private_read_is_private_too(env):  # noqa: F811
     assert aura._conversation_taint() == "slack_read"
 
 
+def test_a_plans_copy_read_as_a_vault_file_brings_the_plans_mark(env):  # noqa: F811
+    aura, _, _ = connected_aura(env, *plan_turns(AIMessage("ok")), tool_turn(call("search_vault", query="Discord", folder="_scratch/Plans")),
+                                AIMessage("ok"), tool_turn(call("read_file", path="_scratch/Plans/gone.md")), AIMessage("ok"))
+    start(aura, env)
+    [plan] = aura.toolbox.plans.active()
+    aura._plan_steps.mark_private("slack_read")
+    assert aura._plan_steps.copied_from(aura.toolbox.plans.copy_path(plan).name) == "slack_read"
+    (aura.toolbox.plans.copy_dir / "gone.md").write_text("an old plan")
+    assert aura._plan_steps.copied_from("gone.md") == "a plan with no record"
+
+
 def test_a_plan_step_that_searches_a_private_archived_chat_makes_the_plan_private(env):  # noqa: F811
     from aura.chats import ChatArchive
 

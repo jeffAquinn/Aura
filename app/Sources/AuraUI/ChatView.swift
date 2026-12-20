@@ -358,18 +358,18 @@ struct HeaderView: View {
         ChatsMenu(store: store)
         GitHubMenu(vaultPath: store.health?.vault)
         Menu {
-            Button("Settings…") { showSettings = true }
-            Button("Models…") { openModels(nil) }
+            Button("Settings") { showSettings = true }
+            Button("Models") { openModels(nil) }
             Divider()
-            Button("Connections…") { openConnections(nil) }
-            Button("Open Workshop…") { openWorkshop(nil) }
-            Button("Open HOL Terminal…", action: onOpenHOLTerminal)
-            Button("Open Workstation…", action: onOpenWorkstation)
-            Button("Open Onion of Understanding…", action: onOpenOnion)
+            Button("Connections") { openConnections(nil) }
+            Button("Workshop") { openWorkshop(nil) }
+            Button("HOL Terminal", action: onOpenHOLTerminal)
+            Button("Workstation", action: onOpenWorkstation)
+            Button("Onion of Understanding", action: onOpenOnion)
             Divider()
-            Button("Open Vault in Finder", action: onOpenVault)
-            Button("Open Observer…", action: onOpenObserver)
-            Button("Open Audit Log", action: onOpenAuditLog)
+            Button("Vault in Finder", action: onOpenVault)
+            Button("Observer", action: onOpenObserver)
+            Button("Audit Log", action: onOpenAuditLog)
             Divider()
             Button("Restart Aura Server") { confirmRestart = true }
         } label: {

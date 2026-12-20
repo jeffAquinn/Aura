@@ -6,13 +6,15 @@ import threading
 import time
 
 import pytest
+from conftest import make_aura
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
+from test_model_routing import AUTH, TOKEN, NoopKeeper
 
 from aura.chats import ChatArchive, title_of
+from aura.developer import vault_tasks as vt
 from aura.server import create_app
-from conftest import make_aura
-from test_model_routing import AUTH, TOKEN, NoopKeeper
+from aura.tools.sandbox import RunResult, Sandbox
 
 
 def test_a_chat_round_trips_through_a_readable_markdown_file(tmp_path):
@@ -375,6 +377,132 @@ def test_an_archived_chat_isnt_shown_when_its_mark_cant_be_recorded(settings, mo
     monkeypatch.setattr(aura, "_taint_conversation", broken)
     list(aura.stream("What did we say about the harbour?"))
     assert "PRIVATE harbour." not in str(model.calls[-1]) and "isn't shown" in str(model.calls[-1])
+
+
+def _reads(settings, mark, name, **args):
+    """A conversation that opens a saved chat (not archived) as an ordinary Vault file."""
+    aura, model = make_aura(settings, AIMessage("", tool_calls=[{"name": name, "args": args, "id": "call_r", "type": "tool_call"}]),
+                            AIMessage("ok"))
+    path = ChatArchive(settings.vault_dir).save("old-chat", [{"role": "user", "text": "Where is the harbour?"},
+                                                              {"role": "aura", "text": "PRIVATE harbour."}])
+    if mark:
+        aura.toolbox.state.put_record(aura.CHAT_MARK, "old-chat", *mark)
+    return aura, model, path
+
+
+@pytest.mark.parametrize("name", ["read_file", "search_vault"])
+@pytest.mark.parametrize(("mark", "tainted", "read"), [
+    (("tainted", {"by": "onion"}), "onion", "onion"), (None, "an older chat with no record", "an older chat with no record"),
+    (("read", {"by": "gmail_read"}), None, "gmail_read"), (("clean", {}), None, None)])
+def test_a_saved_chat_read_as_a_vault_file_brings_its_private_mark(settings, name, mark, tainted, read):
+    args = {"query": "PRIVATE harbour"}
+    if name == "read_file":  # the Mac's disk ignores letter case, so a different spelling is the same file
+        path = ChatArchive(settings.vault_dir).save("old-chat", [{"role": "user", "text": "Where is the harbour?"}])
+        args = {"path": f"chats/{path.name}"}
+    aura, model, _ = _reads(settings, mark, name, **args)
+    list(aura.stream("Open the note about the harbour in my vault."))
+    assert "PRIVATE harbour." in str(model.calls[-1])
+    assert aura._conversation_taint() == tainted and aura._conversation_read() == read
+
+
+def test_an_ordinary_note_marks_nothing_and_a_chat_file_without_an_id_is_private(settings):
+    (settings.vault_dir / "Chats").mkdir(parents=True, exist_ok=True)
+    (settings.vault_dir / "harbour.md").write_text("Chats about the harbour.")
+    aura, _, _ = _reads(settings, ("clean", {}), "read_file", path="harbour.md")
+    list(aura.stream("Open harbour.md in my vault."))
+    assert aura._conversation_read() is None
+    (settings.vault_dir / "Chats" / "loose.md").write_text("pasted")
+    aura, _, _ = _reads(settings, ("clean", {}), "read_file", path="Chats/loose.md")
+    list(aura.stream("Open Chats/loose.md in my vault."))
+    assert aura._conversation_taint() == "an older chat with no record"
+
+
+def test_a_saved_chats_file_isnt_shown_when_its_mark_cant_be_recorded(settings, monkeypatch):
+    aura, model, _ = _reads(settings, ("tainted", {"by": "onion"}), "search_vault", query="PRIVATE harbour")
+
+    def broken(_by):
+        raise OSError("disk full")
+    monkeypatch.setattr(aura, "_taint_conversation", broken)
+    list(aura.stream("Search my vault for the harbour."))
+    assert "PRIVATE harbour." not in str(model.calls[-1]) and "isn't shown" in str(model.calls[-1])
+
+
+@pytest.mark.parametrize(("code", "private"), [
+    ("print(open('/vault/Chats/a.md').read())", True), ("import os\nprint(os.listdir('/vault/chats'))", True),
+    ("open('/vault/_scratch/Plans/p.md')", True), ("open('/vault/budget.csv')", False),
+    ("plans = 3  # the chatsworth plans", False)])
+def test_code_gets_the_private_folders_only_when_it_names_them_and_then_marks_the_conversation(settings, code, private):
+    aura, _ = make_aura(settings, AIMessage("", tool_calls=[
+        {"name": "run_python", "args": {"code": code}, "id": "call_p", "type": "tool_call"}]), AIMessage("ok"))
+    ran = []
+
+    def run(code, on_status=None, **how):
+        ran.append(how)
+        return RunResult("", "", 0, False, 0.1, "c")
+    aura.toolbox.sandbox.run = run
+    list(aura.stream("Run this Python code in the sandbox."))
+    if not ran:  # the tool waits for a card
+        list(aura.resume([True]))
+    assert ran == ([{"private": True}] if private else [{}])
+    assert (aura._conversation_taint() == "saved chats or plans") is private
+
+
+@pytest.mark.parametrize(("name", "args", "opens"), [
+    ("run_python", {"code": "open('/vault/Chats/a.md')"}, True), ("skill_synthesize", {"scope": "Chats"}, True),
+    ("ask_developer", {"task": "tidy", "folder": "Chats"}, True), ("ask_developer", {"task": "tidy", "folder": "Old talks"}, True),
+    ("ask_developer", {"task": "mention chats", "folder": "."}, False),
+    ("write_file", {"path": "Chats/a.md"}, False)])
+def test_a_call_that_opens_a_private_folder_needs_the_mark_saved_first(settings, monkeypatch, name, args, opens):
+    aura, _ = make_aura(settings, AIMessage("ok"))
+    (settings.vault_dir / "Chats").mkdir(parents=True, exist_ok=True)
+    (settings.vault_dir / "Old talks").symlink_to("Chats")
+    assert aura._may_open(name, args) is True
+    assert (aura._conversation_taint() is not None) is opens
+    aura.new_conversation()
+
+    def broken(*_args):
+        raise OSError("disk full")
+    monkeypatch.setattr(aura.toolbox.state, "put_record", broken)
+    assert aura._may_open(name, args) is not opens  # refused when it can't be recorded
+
+
+def test_a_developer_job_gets_the_private_folders_only_when_aimed_at_one(settings, tmp_path):
+    aura, _ = make_aura(settings, AIMessage("ok"))
+    vault = aura.toolbox.vault
+    for path in ("Chats/a.md", "_scratch/Plans/p.md", "_scratch/draft.md", "Notes/n.md"):
+        (vault.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault.root / path).write_text("text")
+    whole = vt.prepare(vault, ".", tmp_path / "work")
+    assert {"Notes/n.md", "_scratch/draft.md"} <= set(whole.files)
+    assert not any(f.startswith(("Chats/", "_scratch/Plans/")) for f in whole.files)
+    assert vt.collect(vault, whole, tmp_path / "work") == []  # what was left out never looks deleted
+    assert set(vt.prepare(vault, "_scratch", tmp_path / "work").files) == {"draft.md"}
+    for task, folder in (("Fix Chats/a.md", "."), ("Read _scratch/Plans/p.md", "_scratch"), ("Tidy _scratch/Plans", ".")):
+        with pytest.raises(vt.VaultTaskError, match="set the folder to"):  # never a silent run without them
+            vt.check_scope(task, folder)
+    for task, folder in (("Fix a.md in Chats/", "Chats"), ("Chats about the harbour: tidy them", "Notes"), ("Read plans/p.md", ".")):
+        vt.check_scope(task, folder)
+    copy = vt.prepare(vault, ".", tmp_path / "work")
+    (tmp_path / "work" / "Chats").mkdir()
+    (tmp_path / "work" / "Chats" / "new.md").write_text("x")
+    note = vt.left_behind(vault, copy, tmp_path / "work")
+    assert "saved chats" in note and "Workshop" not in note
+    assert "Never put anything in" not in vt.prompt("tidy", "_scratch", vault)  # that line is about skill folders only
+    assert set(vt.prepare(vault, "Chats", tmp_path / "work").files) == {"a.md"}
+
+
+def test_the_sandbox_hides_the_private_folders_unless_it_is_told_otherwise(tmp_path):
+    for folder in ("Chats", "_scratch/Plans", "Notes"):
+        (tmp_path / folder).mkdir(parents=True)
+    sandbox = Sandbox("image", tmp_path, 30, None)
+    hidden = [arg for arg in sandbox.command("docker", "n") if arg.startswith("/vault/")]
+    assert hidden == ["/vault/Chats:ro,size=4k", "/vault/_scratch/Plans:ro,size=4k"]
+    assert not any(arg.startswith("/vault/") for arg in sandbox.command("docker", "n", private=True))
+    assert not any(arg.startswith("/vault/") for arg in sandbox.command("docker", "n", vault=False))
+    copy = sandbox.command("docker", "n", vault=False, mounts=((tmp_path, "/vault"),))  # the copy made for Neo
+    assert [arg for arg in copy if arg.startswith("/vault/")] == hidden
+    (tmp_path / "Chats").rmdir()  # nothing to hide: Docker can't make the folder in a read-only vault
+    assert "/vault/Chats:ro,size=4k" not in sandbox.command("docker", "n")
 
 
 def test_a_private_read_whose_note_failed_is_still_saved_with_the_chat(settings, monkeypatch):

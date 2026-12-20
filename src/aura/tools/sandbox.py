@@ -24,7 +24,7 @@ from typing import Any
 
 from langchain_core.tools import BaseTool, tool
 
-from aura import personal_data
+from aura import personal_data, private_places
 from aura.audit import AuditLog
 from aura.tools.vault import BUILD_OUTPUT, SOURCE_MIRROR
 
@@ -183,13 +183,18 @@ class Sandbox:
 
     def command(
         self, docker: str, name: str, image: str | None = None,
-        mounts: tuple[tuple[Path, str], ...] = (), vault: bool = True, pull_never: bool = False,
+        mounts: tuple[tuple[Path, str], ...] = (), vault: bool = True, pull_never: bool = False, private: bool = False,
     ) -> list[str]:
         extra: list[str] = []
         if vault:
             extra += ["--mount", f"type=bind,source={self.vault_dir},target=/vault,readonly"]
         for source, target in mounts:  # always read-only
             extra += ["--mount", f"type=bind,source={source},target={target},readonly"]
+        shown = self.vault_dir if vault else next((source for source, target in mounts if target == "/vault"), None)
+        if shown is not None and not private:  # saved chats and plan copies: an empty folder in their place (private_places)
+            for place in private_places.PLACES:
+                if (Path(shown) / place).is_dir():
+                    extra += ["--tmpfs", f"/vault/{place}:ro,size=4k"]
         return [
             docker, "run", "--rm", "-i", "--name", name,
             "--network", "none",                              # no internet, no LAN
@@ -288,13 +293,13 @@ class Sandbox:
 
     def run(
         self, code: str, on_status: Callable[[str], None] = lambda _: None, image: str | None = None,
-        mounts: tuple[tuple[Path, str], ...] = (), vault: bool = True, pull_never: bool = False,
+        mounts: tuple[tuple[Path, str], ...] = (), vault: bool = True, pull_never: bool = False, private: bool = False,
     ) -> RunResult:
         docker = find_docker()
         if image is None:
             self.ensure_image(docker, on_status)
         name = f"aura-run-{uuid.uuid4().hex[:12]}"
-        command = self.command(docker, name, image, mounts, vault, pull_never)
+        command = self.command(docker, name, image, mounts, vault, pull_never, private)
         self.audit.record("container_started", container=name, kind="sandbox", image=image or self.image,
                           vault="read-only" if vault else "none", **container_limits(command))  # fmt: skip
         start = time.monotonic()
@@ -413,11 +418,14 @@ def sandbox_tools(sandbox: Sandbox, emit_status: Callable[[str], None]) -> list[
         """Run Python 3.12 code in an isolated sandbox and return its output; use print() to show
         results. numpy and pandas are installed. The user's vault is mounted read-only at /vault
         (e.g. pd.read_csv('/vault/budget.csv')). No internet; nothing persists between runs;
-        30-second limit."""
+        30-second limit. Saved chats and plan copies look empty unless the code names their folder
+        (/vault/Chats, /vault/_scratch/Plans)."""
         try:
             with vault_mount(sandbox) as (vault, mounts):
-                neo = {"vault": vault, "mounts": mounts} if mounts else {}  # the user's own run: as always
-                return format_result(sandbox.run(code, on_status=emit_status, **neo), sandbox.timeout)
+                how = {"vault": vault, "mounts": mounts} if mounts else {}  # the user's own run: the vault itself
+                if private_places.named({"code": code}):  # the conversation was marked (brain._may_open)
+                    how["private"] = True
+                return format_result(sandbox.run(code, on_status=emit_status, **how), sandbox.timeout)
         except SandboxUnavailable as e:
             return f"Couldn't run the code: the sandbox is unavailable. {e}"  # a failure to a step's check
         except VaultCopyRefused as e:

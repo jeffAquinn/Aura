@@ -765,6 +765,15 @@ class PlanSteps:
         shown = [up or newest] if text is None else [p for p in (up, newest) if p is not None and p.id in text]
         return next((by for p in shown if p is not None and (by := self._private_by(p))), None)
 
+    def copied_from(self, name: str) -> str | None:
+        """The private read behind the plan whose Markdown copy is the file `name`, or None. A copy of a plan
+        that is no longer kept counts as private. Raises if the plans can't be read."""
+        for plan in self.store.all() if self.store is not None else []:
+            path = self.store.copy_path(plan)
+            if path is not None and path.name.casefold() == name.casefold():
+                return self._private_by(plan)
+        return "a plan with no record"
+
     def writes(self, tool_name: str, result: str | None = None) -> bool:
         """Can this call write what the conversation knows into the running plan? make_plan is asked about
         its `result`, which names the plan it made. Raises if the plans can't be read."""

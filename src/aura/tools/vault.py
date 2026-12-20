@@ -761,10 +761,11 @@ class Vault:
         more = f"\n  ... and {len(entries) - LIST_LIMIT} more" if len(entries) > LIST_LIMIT else ""
         return f"Contents of '{self.rel(d)}' ({len(entries)} items):\n" + "\n".join(lines) + more
 
-    def read(self, path: str, offset: int = 0) -> str:
+    def read(self, path: str, offset: int = 0, shown: set[str] | None = None) -> str:
         """The file's text from character `offset`, at most READ_LIMIT of it. A longer file says
         exactly how to read its next part, so a model reads on instead of asking again for the
-        same part (a 16k-character spec once stopped Aura's loop guard that way)."""
+        same part (a 16k-character spec once stopped Aura's loop guard that way). `shown` collects the
+        file's path when its text is returned."""
         f = self.resolve(path)
         if not f.is_file():
             return f"'{path}' is a folder; use list_vault." if f.is_dir() else f"'{path}' does not exist."
@@ -777,6 +778,8 @@ class Vault:
         offset = max(0, int(offset))
         if offset >= len(text) and text:
             return f"'{self.rel(f)}' has {len(text)} characters; offset {offset} is past its end."
+        if shown is not None:
+            shown.add(rel)
         part, end = text[offset:offset + READ_LIMIT], min(len(text), offset + READ_LIMIT)
         if offset == 0 and end == len(text):
             return part
@@ -791,12 +794,12 @@ class Vault:
             self.audit.record("personal_data_refused", path=rel, reason=why, actor="neo")
             raise VaultError(personal_data.refusal(why))
 
-    def search(self, query: str, folder: str = ".", limit: int = 50) -> str:
+    def search(self, query: str, folder: str = ".", limit: int = 50, shown_files: set[str] | None = None) -> str:
         """Search the vault's files (docs/retrieval.md), best file first: files holding more of the
         words (in their text or name) first, then the exact phrase (any letter case), a name match,
         and more hits. Each file shows how it matched, its hits and its first line, then its matching
         lines with context; a short file near the top is shown in full, so it needn't be read again.
-        `limit` caps the lines shown. Skips build output, binary files, files over 2 MB and links."""
+        `limit` caps the lines shown; `shown_files` collects the paths of the files whose lines they are. Skips build output, binary files, files over 2 MB and links."""
         words = [w.casefold() for w in re.findall(r"\S+", query)]
         if not words:
             return "Give some words to search for."
@@ -872,6 +875,8 @@ class Vault:
                            "or narrow the search")
             budget -= min(budget, len(numbers))
             shown += 1
+            if shown_files is not None:
+                shown_files.add(m.path)
             if budget <= 0:
                 break
         if shown < len(found):
@@ -1338,15 +1343,18 @@ def vault_tools(vault: Vault) -> list[BaseTool]:
         Paths are relative to the vault root."""
         return _guard(vault, "list_vault", path, lambda: vault.list(path))
 
-    @tool
-    def read_file(path: str, offset: int = 0) -> str:
+    # The files a result quotes go with it: a saved chat or a plan's copy brings its private mark (brain._carried).
+    @tool(response_format="content_and_artifact")
+    def read_file(path: str, offset: int = 0) -> tuple[str, dict]:
         """Read a text file (a note, Markdown, CSV, code) from the Aura Vault and return its
         contents, to open, quote or summarise it. `path` is relative to the vault root. A long file
         comes in parts: its note gives the `offset` that reads the next part. A file the user
         dropped into the chat and let you read where it is: give its full path."""
         if (dropped := vault.dropped.covers(path)) is not None:
-            return _guard(vault, "read_file", path, lambda: vault.dropped.read(dropped, offset))
-        return _guard(vault, "read_file", path, lambda: vault.read(path, offset))
+            return _guard(vault, "read_file", path, lambda: vault.dropped.read(dropped, offset)), {}
+        shown: set[str] = set()
+        text = _guard(vault, "read_file", path, lambda: vault.read(path, offset, shown))
+        return text, {"files": sorted(shown)}
 
     @tool
     def search_knowledge(query: str, limit: int = 5) -> str:
@@ -1378,13 +1386,15 @@ def vault_tools(vault: Vault) -> list[BaseTool]:
         approves this before it runs."""
         return _guard(vault, "delete_path", path, lambda: vault.delete(path))
 
-    @tool
-    def search_vault(query: str, folder: str = ".", limit: int = 50) -> str:
+    @tool(response_format="content_and_artifact")
+    def search_vault(query: str, folder: str = ".", limit: int = 50) -> tuple[str, dict]:
         """Search the files in the user's vault (or in `folder`) by their text and names: the best
         files first, each with its matching lines and their line numbers. Use it to find which notes,
         specs or code mention something; then read_file to open one, unless it was "shown in full".
         (search_knowledge searches only the Knowledge library, with citations.)"""
-        return _guard(vault, "search_vault", folder, lambda: vault.search(query, folder, limit))
+        shown: set[str] = set()
+        text = _guard(vault, "search_vault", folder, lambda: vault.search(query, folder, limit, shown))
+        return text, {"files": sorted(shown)}
 
     @tool
     def find_clutter(folder: str = ".") -> str:

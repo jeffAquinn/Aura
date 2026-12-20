@@ -63,6 +63,11 @@ class ChatArchive:
                 return path
         return None
 
+    def id_of(self, name: str) -> str:
+        """The id of the chat saved in the file `name`, or "" when the file doesn't say."""
+        path = self.root / name
+        return _front(path.read_text(encoding="utf-8", errors="replace")[:2000]).get("aura-chat", "") if path.is_file() else ""
+
     def save(self, chat_id: str, messages: list[dict[str, str]]) -> Path | None:
         """Write (or rewrite) the chat's file. A chat with nothing from the user isn't saved."""
         messages = [m for m in messages if m.get("role") in _LABEL and m.get("text", "").strip()]

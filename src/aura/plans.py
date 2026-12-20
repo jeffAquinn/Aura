@@ -564,6 +564,9 @@ class PlanStore:
         """The ended plans still kept, oldest first."""
         return [Plan.from_dict(data) for _, _, data in self.state.records(KIND, [ENDED])]
 
+    def all(self) -> list[Plan]:
+        return [Plan.from_dict(data) for _, _, data in self.state.records(KIND)]
+
     def newest(self) -> Plan | None:
         """The plan changed most recently, running or ended; None when there is none."""
         found = self.state.records(KIND)

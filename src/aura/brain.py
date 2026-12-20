@@ -49,7 +49,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command, Interrupt
 
-from aura import onion, path_planner, reasoning
+from aura import onion, path_planner, private_places, reasoning
 from aura import wisdom as aura_wisdom
 from aura.capabilities import (
     FINDER,
@@ -67,6 +67,7 @@ from aura.capabilities import (
     select as select_capabilities,
 )
 from aura.chat_skills import command, direct_arguments
+from aura.chats import ChatArchive
 from aura.config import Settings
 from aura.connections.actions import (
     OUTWARD,
@@ -81,6 +82,7 @@ from aura.context_capacity import MIN_WORKING_WINDOW, ContextProfiles
 from aura.context_capacity import resolve as resolve_context
 from aura.context_meter import ContextMeter
 from aura.corrections import section as correction_section
+from aura.developer import vault_tasks
 from aura.developer.workflow import describe_build, describe_task
 from aura.llama_server import API_KEY as LLAMA_API_KEY
 from aura.llama_server import LocalModelError, llama_window
@@ -515,6 +517,7 @@ class Status:
 
 
 log = logging.getLogger(__name__)
+QUOTES_CHATS = ("search_archived_chats", "read_file", "search_vault")  # tools whose result can quote a saved chat
 
 
 @dataclass(frozen=True)
@@ -1152,7 +1155,8 @@ class Aura:
                                        self._private_read,
                                        intent_problem=self._plan_steps.intent_problem,
                                        advance=self._plan_steps.advance if self.settings.guided_path else None,
-                                       guard=guard_reminders, carried=self._carried, ready=self._plan_takes_mark),
+                                       guard=guard_reminders, carried=self._carried, ready=self._plan_takes_mark,
+                                       may_open=self._may_open),
                 ],
                 checkpointer=self._checkpointer,
             )
@@ -1870,14 +1874,49 @@ class Aura:
             return False
         return True
 
+    def _may_open(self, name: str, args: dict) -> bool:
+        """A call whose code or inputs name a folder of saved chats or plan copies is shown it (private_places),
+        and can print any file there: the conversation, and a running plan, are marked private first. False if
+        that can't be recorded: the call must not run. For any other call those folders are hidden."""
+        if name == "ask_developer":  # its copy follows the folder alone, links resolved
+            try:
+                folder, _ = vault_tasks.source_folder(self.toolbox.vault, str(args.get("folder") or "."))
+            except vault_tasks.VaultTaskError:
+                return True  # the job itself is refused
+            opens = private_places.place_of(folder + "/") is not None
+        else:
+            opens = (name == "run_python" or name.startswith("skill_")) and private_places.named(args)
+        if not opens:
+            return True
+        try:
+            self._taint_conversation(private_places.NAMED)
+            if self._plan_steps.running():
+                self._plan_steps.mark_private(private_places.NAMED)
+        except Exception:  # fail closed
+            log.warning("couldn't record that %s opens private folders", name, exc_info=True)
+            return False
+        return True
+
+    def _quoted_chats(self, result: ToolMessage) -> list[str]:
+        """The ids of the saved chats a search or a read quotes ("" for a chat file without one)."""
+        found = result.artifact if isinstance(result.artifact, dict) else {}
+        archive = ChatArchive(self.toolbox.vault.root)
+        return [*found.get("chats", []), *(archive.id_of(path.partition("/")[2]) for path in found.get("files", [])
+                                           if private_places.place_of(path) == private_places.CHATS)]
+
     def _carried(self, result: ToolMessage) -> bool:
-        """A tool result may quote other conversations: archived chats, or a plan that read private data. This
+        """A tool result may quote other conversations: saved chats, or a plan that read private data. This
         one takes on their mark before the model sees the text. False if that can't be recorded: don't show it."""
         try:
             if result.name in PLAN_TOOLS and (by := self._plan_steps.private_source(result.text)):
                 self._taint_conversation(by)
-            if result.name == "search_archived_chats":
-                for chat in (result.artifact or {}).get("chats", []):
+            if result.name in ("read_file", "search_vault"):
+                for path in (result.artifact or {}).get("files", []):
+                    if (private_places.place_of(path) == private_places.PLANS
+                            and (by := self._plan_steps.copied_from(path.rpartition("/")[2]))):
+                        self._taint_conversation(by)
+            if result.name in QUOTES_CHATS:
+                for chat in self._quoted_chats(result):
                     mark, data = self.toolbox.state.record(self.CHAT_MARK, chat) or ("tainted", {"by": self.NO_RECORD})
                     by = str(data.get("by", self.NO_RECORD))
                     if mark == "tainted":
@@ -1885,7 +1924,7 @@ class Aura:
                     elif mark == "read" and not self._private_read(by):
                         return False
             # A plan just made, or the step this search is about to finish.
-            return (result.name not in ("make_plan", "search_archived_chats")
+            return (result.name not in ("make_plan", *QUOTES_CHATS)
                     or self._plan_takes_mark(result.name, result.text))
         except Exception:  # fail closed
             log.warning("couldn't take on the private mark of what %s quotes", result.name, exc_info=True)

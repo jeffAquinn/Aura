@@ -436,9 +436,11 @@ class PlanStepMiddleware(AgentMiddleware):
                  guard: Callable[[str], str] = lambda text: text,
                  intent_problem: Callable[[str, dict], str | None] | None = None,
                  carried: Callable[[ToolMessage], bool] = lambda result: True,
-                 ready: Callable[[str], bool] = lambda name: True) -> None:
+                 ready: Callable[[str], bool] = lambda name: True,
+                 may_open: Callable[[str, dict], bool] = lambda name, args: True) -> None:
         super().__init__()
         self.started = started
+        self.may_open = may_open  # R2: marks the conversation when a call opens a folder of saved chats or plan copies
         self.ready = ready  # R2: the running plan takes on the conversation's mark before a tool can write to it
         self.carried = carried  # R2: marks the conversation when a result quotes a private chat or plan
         self.intent_problem = intent_problem
@@ -456,7 +458,8 @@ class PlanStepMiddleware(AgentMiddleware):
                                "data.", tool_call_id=request.tool_call["id"], name=name, status="error")
         # R2 across a plan (T8): during a plan, a private read first taints the conversation. If that
         # can't be recorded, the read doesn't run: Aura must never hold private data it doesn't know of.
-        if name in self.private_reads and not self.read_private(name):
+        if ((name in self.private_reads and not self.read_private(name))
+                or not self.may_open(name, request.tool_call.get("args", {}))):
             return ToolMessage(f"Error: {name} didn't run: Aura couldn't record that this conversation reads "
                                "private data, so it won't read any.", tool_call_id=request.tool_call["id"],
                                name=name, status="error")  # fmt: skip

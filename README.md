@@ -464,7 +464,7 @@ alone may leave Git without access. Keep Vault history in the HOL Terminal.
 
 ### The Onion of Understanding
 
-**Open Onion of Understanding…** in the menu bar (or the panel's header menu) opens your growth
+**Open Onion of Understanding…** in the menu bar (or **Onion of Understanding** in the panel's ⋯ menu) opens your growth
 journal. Each note you log adds XP to one of three layers: Core Loop, Inference Filter and Value
 Alignment. A layer opens at 100 XP in the one before it, and its ring gains color as you get closer.
 The Core opens last and reflects all three. **Export Cycle Audit** saves a Markdown file with each
@@ -500,7 +500,7 @@ To use the S.O.P. in a chat, copy it there.
 
 ### The Observer
 
-**Open Observer…** in the menu bar (or the panel's header menu) opens a live, read-only log of
+**Open Observer…** in the menu bar (or **Observer** in the panel's ⋯ menu) opens a live, read-only log of
 Aura's own activity:
 
 - turns and approvals

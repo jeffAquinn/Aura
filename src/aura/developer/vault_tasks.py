@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from aura import private_places
 from aura.moral_code import with_code
 from aura.personal_data import open_plain, read_plain
 from aura.tools.vault import (
@@ -156,8 +157,9 @@ def _excluded(root: Path, folder: Path, name: str, profile: str) -> bool:
 
 def _guarded(vault: Vault, folder: str) -> frozenset[tuple[str, ...]]:
     """The skill folders inside a vault folder, relative to it. Only the Workshop changes them, so a copy
-    never holds one: the user would be asked to approve a change that can't be applied."""
-    return frozenset(rest for guarded in vault.skill_folders if (rest := within(folder, guarded)))
+    never holds one: the user would be asked to approve a change that can't be applied. Nor the folders of
+    saved chats and plan copies, unless the job is aimed at one: the Developer's answer could quote them (R2)."""
+    return frozenset(rest for guarded in (*vault.skill_folders, *private_places.PARTS) if (rest := within(folder, guarded)))
 
 
 def _left_out(vault: Vault, copy: Copy) -> frozenset[tuple[str, ...]]:
@@ -167,15 +169,20 @@ def _left_out(vault: Vault, copy: Copy) -> frozenset[tuple[str, ...]]:
 
 
 def left_behind(vault: Vault, copy: Copy, work: Path) -> str:
-    """What to tell the user about work in a skill folder, which is never brought back. Empty when none."""
+    """What to tell the user about work in a folder the copy was made without, which is never brought back. Empty
+    when none."""
     def has_files(folder: Path) -> bool:  # on the host, in what a container left: no link is followed
         if any(path.is_symlink() for path in (folder, *folder.parents) if path != work and path.is_relative_to(work)):
             return False
         return any(names for _, _, names in os.walk(folder))
 
     held = sorted("/".join(rest) for rest in _left_out(vault, copy) if has_files(work.joinpath(*rest)))
-    return "" if not held else ("Not brought back: files in " + ", ".join(f"'{name}/'" for name in held)
-                                + ". Only the Workshop changes Aura's skills.")
+    if not held:
+        return ""
+    private = {"/".join(rest) for parts in private_places.PARTS if (rest := within(copy.folder, parts))}
+    why = ([" Only the Workshop changes Aura's skills."] if set(held) - private else []) + (
+        [" A job changes saved chats or plan copies only when its folder is set to theirs."] if private & set(held) else [])
+    return "Not brought back: files in " + ", ".join(f"'{name}/'" for name in held) + "." + "".join(why)
 
 
 def _walk(root: Path, profile: str = "task",
@@ -219,6 +226,10 @@ def check_scope(task: str, folder: str) -> None:
     if (folder or ".").strip().strip("/").split("/")[0].casefold() == SOURCE_MIRROR.casefold():
         raise VaultTaskError(f"'{SOURCE_MIRROR}' is a read-only mirror of Aura's source: nothing a task changes "
                              "there is kept. Change the repository, and the mirror follows the next commit")
+    for place, parts in zip(private_places.PLACES, private_places.PARTS):  # left out by _guarded
+        if within((folder or ".").strip(), parts) and re.search(rf"(?<![\w.-]){re.escape(place)}(?![\w-])/?", task):
+            raise VaultTaskError(f"'{place}/' isn't part of this job's copy (saved chats and plan copies can hold private "
+                                 f"text); set the folder to '{place}' to work on it")
     if (folder or ".").strip() not in ("", "."):
         return
     if match := _SYSTEM_PATH.search(task):
@@ -379,7 +390,7 @@ def prompt(task: str, folder: str = ".", vault: Vault | None = None) -> str:
              f"It is the current directory, and it is the vault folder '{folder}'. A path in the task that starts "
              f"with '{folder}/' means the same place here without that prefix: for '{folder}/notes/a.md', write "
              "'notes/a.md'. Never create a folder of that name inside this one")
-    limits = sorted("/".join(rest) for rest in _guarded(vault, folder)) if vault and folder not in ("", ".") else []
+    limits = sorted("/".join(rest) for guarded in vault.skill_folders if (rest := within(folder, guarded))) if vault and folder not in ("", ".") else []
     limit = (f"Never put anything in {', '.join(f"'{name}/'" for name in limits)}: Aura's skills change only through "
              "her Workshop, and files there are not brought back.\n\n") if limits else ""
     return with_code(

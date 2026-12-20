@@ -38,7 +38,8 @@ def developer_tools(developer: Developer, vault: Vault) -> list[BaseTool]:
         change anything outside it, not even this conversation; to move notes between folders, use
         their common parent. The whole-vault copy leaves out Aura's own folders (Aura/, Skills Inbox,
         Neo_Logs, the audit folders) and hidden folders: for Aura's project or a spec in
-        Aura/docs/specs, set folder to "Aura". Write `task` as complete, self-contained instructions. The user approves
+        Aura/docs/specs, set folder to "Aura". Saved chats and plan copies are left out too, unless `folder` is "Chats" or
+        "_scratch/Plans". Write `task` as complete, self-contained instructions. The user approves
         sending it, then allows or denies each file it changed."""
         engine = engine_name(engine)
         label = developer.engines[engine].label if engine in developer.engines else engine
