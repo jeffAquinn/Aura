@@ -202,6 +202,14 @@
       border: 1px solid var(--border);
     }
 
+    .tag button { border: none; background: none; padding: 0 0 0 6px; color: var(--muted); }
+    .tag button:hover, .tag button:focus-visible { color: var(--accent); }
+    .tag.quiet { opacity: 0.6; }
+    .idea { margin-top: 10px; font-size: 0.84rem; }
+    .idea button { padding: 3px 9px; margin: 4px 4px 0 0; }
+    #interestForm { display: flex; gap: 8px; margin-top: 10px; }
+    #interestForm input { flex: 1; min-width: 0; }
+
     .log-item {
       border-bottom: 1px solid var(--border);
       padding: 9px 0;
@@ -229,13 +237,7 @@
     </div>
     <div class="controls">
       <label class="muted">Interest:
-        <select id="interestSelect">
-          <option value="AI Architecture">AI Architecture</option>
-          <option value="Quantitative Trading">Quantitative Trading</option>
-          <option value="Engineering">Engineering</option>
-          <option value="Ethics">Ethics</option>
-          <option value="Art">Art</option>
-        </select>
+        <select id="interestSelect"></select>
       </label>
       <label class="muted">
         <input type="checkbox" id="strictPeelToggle" checked /> Strict Peel Gate
@@ -296,6 +298,13 @@
       <div style="width:100%">
         <h3>Interest Linkage Map</h3>
         <div class="interest-bars" id="interestMap"></div>
+        <div id="interestIdeas"></div>
+        <form id="interestForm">
+          <input id="interestInput" list="interestCatalog" maxlength="40" autocomplete="off" placeholder="Add an interest" aria-label="Add an interest" />
+          <datalist id="interestCatalog"></datalist>
+          <button type="submit">Add</button>
+        </form>
+        <p class="muted" id="interestRule"></p>
       </div>
     </section>
 
@@ -413,7 +422,24 @@
       { min: 500, label: "Mastery (Reflexive Design)" }
     ];
 
-    const INTERESTS = [...document.getElementById("interestSelect").options].map((o) => o.value);
+    const DEFAULT_INTERESTS = ["AI Architecture", "Quantitative Trading", "Engineering", "Ethics", "Art"];
+    const INTEREST_CATALOG = [
+      "Astronomy", "Biology", "Business", "Cooking", "Design", "Economics", "Education", "Film", "Fitness", "Gaming",
+      "Gardening", "Health", "History", "Languages", "Leadership", "Mathematics", "Music", "Nature", "Philosophy",
+      "Photography", "Physics", "Productivity", "Psychology", "Reading", "Spirituality", "Sports", "Travel", "Writing"
+    ];
+    const MAX_INTERESTS = 40;
+
+    /* How an interest comes in, after what the platforms publish (12-19 research, README):
+       - stated beats inferred: the user can type one in, and an inferred one is only ever suggested;
+       - an idea is suggested once it is in enough notes, on more than one day, inside the window;
+       - an interest fades with time instead of being dropped: e^(-0.01 a day), about half in 69 days;
+       - "Not interested" is final, until the user types that interest in again. */
+    const IDEA_NOTES = 3;
+    const IDEA_DAYS = 2;
+    const IDEA_WINDOW_DAYS = 90;
+    const IDEAS_SHOWN = 3;
+    const FADE_PER_DAY = 0.01;
     const LAYER_IDS = Object.keys(LAYERS);
     const UNLOCK_XP = 100;
 
@@ -421,18 +447,30 @@
       return {
         selectedLayer: "l1",
         selectedMetric: LAYERS.l1.metrics[0],
-        activeInterest: INTERESTS[0],
+        interests: [...DEFAULT_INTERESTS],
+        dismissed: [],
+        activeInterest: DEFAULT_INTERESTS[0],
         strictPeel: true,
         stance: "Reflective",
         reflectionRequirement: null,
         socraticPrompt: null,
         depth: {
           progression_depth: Object.fromEntries(LAYER_IDS.map((id) => [id, 0])),
-          interest_tag_map: Object.fromEntries(INTERESTS.map((i) => [i, 0]))
+          interest_tag_map: tagMap(DEFAULT_INTERESTS, () => 0)
         },
         logs: []
       };
     }
+
+    // Without a prototype, so an interest may have any name ("constructor").
+    function tagMap(names, amountOf) {
+      const map = Object.create(null);
+      for (const name of names) map[name] = amountOf(name);
+      return map;
+    }
+
+    const tidy = (name) => String(name).replace(/\s+/g, " ").trim().slice(0, 40).trim();
+    const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
     const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
     const $ = (id) => document.getElementById(id);
@@ -475,9 +513,15 @@
       const words = (w) => (typeof w === "string" && w ? w : null);
       const depth = saved.depth || {};
       for (const id of LAYER_IDS) fresh.depth.progression_depth[id] = amount(depth.progression_depth?.[id]);
-      for (const i of INTERESTS) fresh.depth.interest_tag_map[i] = amount(depth.interest_tag_map?.[i]);
+      const names = (list) => (Array.isArray(list) ? list : []).filter((n) => typeof n === "string").map(tidy)
+        .filter((n, at, all) => n && all.findIndex((m) => same(m, n)) === at);
+      const kept = names(saved.interests).slice(0, MAX_INTERESTS);
+      if (kept.length) fresh.interests = kept;
+      fresh.dismissed = names(saved.dismissed);
+      fresh.activeInterest = fresh.interests[0];
+      fresh.depth.interest_tag_map = tagMap(fresh.interests, (i) => amount(depth.interest_tag_map?.[i]));
       if (LAYERS[saved.selectedLayer] || saved.selectedLayer === "core") fresh.selectedLayer = saved.selectedLayer;
-      if (INTERESTS.includes(saved.activeInterest)) fresh.activeInterest = saved.activeInterest;
+      if (fresh.interests.includes(saved.activeInterest)) fresh.activeInterest = saved.activeInterest;
       fresh.selectedMetric = words(saved.selectedMetric) || fresh.selectedMetric;
       fresh.strictPeel = saved.strictPeel !== false;
       fresh.reflectionRequirement = words(saved.reflectionRequirement);
@@ -508,6 +552,101 @@
     }
 
     const interestGain = (xp) => Math.round(xp * 0.6);
+    const ageInDays = (ts) => Math.max(0, (Date.now() - Date.parse(ts)) / 86400000);
+
+    // What an interest has gained, each note counting less as it ages.
+    function strengthOf(interest) {
+      return state.logs.filter((l) => same(l.interest, interest) && !Number.isNaN(Date.parse(l.ts)))
+        .reduce((sum, l) => sum + interestGain(l.xp) * Math.exp(-FADE_PER_DAY * ageInDays(l.ts)), 0);
+    }
+
+    // Not used for as long as a note takes to lose half its weight.
+    function isQuiet(interest) {
+      return !state.logs.some((l) => same(l.interest, interest) && ageInDays(l.ts) < Math.LN2 / FADE_PER_DAY);
+    }
+
+    const byStrength = () => state.interests.map((name) => ({ name, strength: strengthOf(name) }))
+      .sort((a, b) => b.strength - a.strength);
+
+    function addInterest(raw) {
+      const name = tidy(raw);
+      if (!name) return say("Type an interest to add it.");
+      const known = state.interests.find((i) => same(i, name));
+      if (!known && state.interests.length >= MAX_INTERESTS) return say(`There is room for ${MAX_INTERESTS} interests. Remove one first.`);
+      if (!known) {
+        state.interests.push(name);
+        state.depth.interest_tag_map[name] = state.logs.filter((l) => same(l.interest, name))
+          .reduce((sum, l) => sum + interestGain(l.xp), 0);  // an interest that comes back keeps what it had
+      }
+      state.dismissed = state.dismissed.filter((d) => !same(d, name));
+      state.activeInterest = known || name;
+      say(known ? `${known} is already one of your interests. It's selected now.` : `${name} added and selected.`);
+      saveState();
+      render();
+    }
+
+    function removeInterest(name) {
+      if (state.interests.length === 1) return say("Keep at least one interest.");
+      state.interests = state.interests.filter((i) => i !== name);
+      delete state.depth.interest_tag_map[name];
+      dismiss(name);
+      if (state.activeInterest === name) state.activeInterest = state.interests[0];
+      say(`${name} removed. Its notes are kept.`);
+      saveState();
+      render();
+    }
+
+    function dismiss(name) {
+      if (!state.dismissed.some((d) => same(d, name))) state.dismissed.push(name.toLowerCase());
+    }
+
+    const COMMON_WORDS = new Set(("about above after again against align aligned alignment already also although always another anything around asked back "
+      + "because been before being better between bias both came cannot caught change changed choice chose chosen could decided decision "
+      + "different does doing done down during each early else enough even event every everything evidence felt finally find first focus "
+      + "found from full gave getting give goal goals going gone good great growth have having help helped here however idea inside instead "
+      + "into itself just keep kept knew know last later layer learn learned learning less like little logged long look looked made make "
+      + "making many maybe mean might mistake more most much must myself need needed never next note noted notes nothing noticed often only "
+      + "other ours over part pivot probably question quite rather realised realized really reason reflection right said same saved "
+      + "session should since small some something started step still stop stopped such sure take taken tell than that their them then "
+      + "there these they thing things think thinking this those though thought through time times today together tomorrow tonight took "
+      + "toward tried trying under understand understanding until used user using very want wanted week well went were what when where "
+      + "which while will with within without work worked working would wrong yesterday your").split(" "));
+
+    /* Words and pairs of words that come back across the notes. This is counting, not understanding:
+       it proposes, and the user decides. */
+    function interestIdeas() {
+      const seen = new Map();
+      for (const log of state.logs) {
+        if (Number.isNaN(Date.parse(log.ts)) || ageInDays(log.ts) > IDEA_WINDOW_DAYS) continue;
+        const day = new Date(log.ts).toDateString();
+        const terms = new Set();
+        for (const phrase of log.note.toLowerCase().replace(/(https?:\/\/|www\.)\S+/g, " . ").replace(/’/g, "'")
+          .split(/[^\p{L}\p{N}\s'-]+/u)) {
+          const words = phrase.split(/\s+/).map((w) => w.replace(/^['-]+|['-]+$/g, "").replace(/'s$/, ""));
+          const telling = words.map((w) => w.length >= 4 && w.length <= 20 && /\p{L}/u.test(w) && !w.includes("'") && !COMMON_WORDS.has(w));
+          words.forEach((w, i) => {
+            if (telling[i]) terms.add(w);
+            if (telling[i] && telling[i + 1] && w !== words[i + 1] && `${w} ${words[i + 1]}`.length <= 40) terms.add(`${w} ${words[i + 1]}`);
+          });
+        }
+        // A note with a declined topic in it says nothing for that topic's single words.
+        for (const declined of state.dismissed.filter((d) => d.includes(" ") && terms.has(d))) {
+          for (const word of declined.split(" ")) terms.delete(word);
+        }
+        for (const term of terms) {
+          const entry = seen.get(term) || { term, notes: 0, days: new Set(), strength: 0 };
+          entry.notes += 1;
+          entry.days.add(day);
+          entry.strength += interestGain(log.xp) * Math.exp(-FADE_PER_DAY * ageInDays(log.ts));
+          seen.set(term, entry);
+        }
+      }
+      const has = (text, word) => ` ${text.toLowerCase()} `.includes(` ${word} `);
+      const ready = [...seen.values()].filter((e) => e.notes >= IDEA_NOTES && e.days.size >= IDEA_DAYS
+        && !state.interests.some((i) => has(i, e.term)) && !state.dismissed.includes(e.term));
+      return ready.filter((e) => e.term.includes(" ") || !ready.some((o) => o !== e && has(o.term, e.term)))
+        .sort((a, b) => b.strength - a.strength || b.notes - a.notes).slice(0, IDEAS_SHOWN);
+    }
 
     // Phase 1: Progress = (Current_Ring_Tier_Progression + User_Interest_Density) / Total_Tasks, each
     // counted for this ring alone: work in one layer must not lower another layer's grade.
@@ -515,7 +654,7 @@
       const events = state.logs.filter((l) => l.layer === layerId);
       if (!events.length) return { score: 0, grade: "–" };
       const ringXp = events.reduce((sum, l) => sum + l.xp, 0);
-      const interestDensity = events.reduce((sum, l) => sum + interestGain(l.xp), 0) / INTERESTS.length;
+      const interestDensity = events.reduce((sum, l) => sum + interestGain(l.xp), 0) / DEFAULT_INTERESTS.length;  // fixed: adding an interest must not lower a grade
       const score = (ringXp + interestDensity) / events.length;
 
       let grade = "D";
@@ -575,8 +714,8 @@
     }
 
     function capturedInterests() {
-      return Object.entries(state.depth.interest_tag_map).filter(([, v]) => v > 0)
-        .sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} (${v})`).join(", ") || "None yet";
+      return byStrength().map(({ name }) => [name, state.depth.interest_tag_map[name]]).filter(([, v]) => v > 0)
+        .map(([k, v]) => `${k} (${v})`).join(", ") || "None yet";
     }
 
     // Phase 3: Onion-Aware S.O.P. with Value-Proof for Inner Ring requests
@@ -650,6 +789,8 @@
 
     function render() {
       applyPeelVisuals();
+      const ranked = byStrength();
+      $("interestSelect").innerHTML = ranked.map(({ name }) => `<option value="${esc(name)}">${esc(name)}</option>`).join("");
       $("interestSelect").value = state.activeInterest;
       $("strictPeelToggle").checked = state.strictPeel;
 
@@ -665,10 +806,18 @@
       }).join("");
 
       // Interest map
-      const interestMap = document.getElementById("interestMap");
-      interestMap.innerHTML = Object.entries(state.depth.interest_tag_map)
-        .map(([k, v]) => `<span class="tag">${k}: <strong>${v}</strong></span>`)
-        .join("");
+      $("interestMap").innerHTML = ranked.map(({ name }) => {
+        const total = state.depth.interest_tag_map[name];
+        const quiet = total > 0 && isQuiet(name);
+        return `<span class="tag ${quiet ? "quiet" : ""}">${esc(name)}: <strong>${total}</strong>${quiet ? " · quiet lately" : ""}` +
+          `<button type="button" data-remove="${esc(name)}" aria-label="Remove ${esc(name)}" title="Remove">×</button></span>`;
+      }).join("");
+      $("interestIdeas").innerHTML = interestIdeas().map(({ term, notes }) => `<div class="idea">
+        “${esc(term)}” is in ${notes} of your notes. Add it as an interest?<br>
+        <button type="button" data-add="${esc(term)}">Add</button><button type="button" data-dismiss="${esc(term)}">Not interested</button>
+      </div>`).join("");
+      $("interestCatalog").innerHTML = INTEREST_CATALOG.filter((c) => !state.interests.some((i) => same(i, c)))
+        .map((c) => `<option value="${c}"></option>`).join("");
 
       // Socratic card
       const socraticEl = document.getElementById("socraticContainer");
@@ -775,6 +924,25 @@
       render();
     });
 
+    $("interestRule").textContent = `A topic in ${IDEA_NOTES} notes, on ${IDEA_DAYS} different days, is suggested here. Nothing is added until you press Add.`;
+    $("interestForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      addInterest($("interestInput").value);
+      $("interestInput").value = "";
+    });
+    $("interestMap").addEventListener("click", (e) => {
+      const name = e.target.closest("[data-remove]")?.dataset.remove;
+      if (name) removeInterest(name);
+    });
+    $("interestIdeas").addEventListener("click", (e) => {
+      const { add, dismiss: no } = e.target.closest("button")?.dataset || {};
+      if (add) addInterest(add.replace(/(^|\s)\p{L}/gu, (c) => c.toUpperCase()));
+      if (!no) return;
+      dismiss(no);
+      saveState();
+      render();
+    });
+
     $("metricSelect").addEventListener("change", (e) => {
       state.selectedMetric = e.target.value;
       saveState();
@@ -840,7 +1008,7 @@
         .then((saved) => say(saved ? "Cycle Audit exported." : ""), (error) => say(`Not exported: ${error?.message || error}`));
     });
 
-    // Reset erases every note, so it takes a second press within four seconds.
+    // Reset erases every note and all XP, so it takes a second press within four seconds.
     let resetArmed = null;
     function disarmReset() {
       clearTimeout(resetArmed);
@@ -849,12 +1017,13 @@
     }
     $("resetBtn").addEventListener("click", () => {
       if (!resetArmed) {
-        $("resetBtn").textContent = "Erase all notes?";
+        $("resetBtn").textContent = "Erase all notes and XP?";
         resetArmed = setTimeout(disarmReset, 4000);
         return;
       }
       disarmReset();
-      state = defaultState();
+      // The interests and the "Not interested" answers are the user's settings, not notes.
+      state = cleaned({ interests: state.interests, dismissed: state.dismissed, strictPeel: state.strictPeel });
       saveState();
       render();
     });

@@ -470,6 +470,13 @@ Alignment. A layer opens at 100 XP in the one before it, and its ring gains colo
 The Core opens last and reflects all three. **Export Cycle Audit** saves a Markdown file with each
 layer's depth and grade, so you can compare cycles.
 
+Interests are yours to change. Type one in or pick a starter, and press × to remove one; its notes
+stay. A topic found in 3 notes on 2 different days within 90 days is suggested, and nothing is added
+until you press **Add**. Topics come from counting repeated words, so some suggestions will miss.
+**Not interested** keeps a topic away unless you add it yourself. The list is ordered by recent
+strength: a note's weight halves in about 69 days (the rate Pinterest found best in its
+[PinnerSage paper](https://arxiv.org/abs/2007.03634)), while XP never drops.
+
 The journal is one file on this Mac, `onion-journal.json` in Aura's data folder. The page has no
 network access. Aura and her agents don't read the journal: to use the S.O.P. in a chat, copy it there.
 

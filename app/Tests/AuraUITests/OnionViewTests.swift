@@ -237,6 +237,157 @@ struct OnionViewTests {
         #expect(top >= 0 && top < 300 && height > 0)
     }
 
+    /// A journal whose notes are `days` old, one each.
+    private func journal(_ notes: [(days: Double, note: String)], interest: String = "Art", extra: String = "") throws -> String {
+        let logs = notes.map { entry in
+            ["id": 1, "layer": "l1", "metric": "Reactionary Depth", "interest": interest, "xp": 50, "inhibitory": false,
+             "note": entry.note, "ts": ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -entry.days * 86400))] as [String: Any]
+        }
+        let data = try JSONSerialization.data(withJSONObject: logs)
+        return "{\"logs\":\(String(data: data, encoding: .utf8)!)\(extra)}"
+    }
+
+    private let ideas = "document.getElementById('interestIdeas').innerText"
+    private let interests = "state.interests.join('|')"
+
+    @Test func aTopicIsSuggestedOnlyPastTheThreshold() async throws {
+        let music = "Practised jazz piano slowly."
+        // Enough notes on one day, or enough days with too few notes, or notes too old: nothing yet.
+        for days in [[0.0, 0, 0], [0, 3], [0, 100, 120]] {
+            let page = try await Page(saved: journal(days.map { (days: $0, note: music) }))
+            #expect(try await page.text(ideas).isEmpty, "\(days)")
+        }
+        let page = try await Page(saved: journal([(0, music), (2, music), (4, "More jazz piano today.")]))
+        let idea = try await page.text(ideas)
+        #expect(idea.contains("jazz piano") && idea.contains("3 of your notes"))
+        #expect(try await !page.text(interests).lowercased().contains("jazz"))  // suggested, never added by itself
+        try await page.js("document.querySelector('[data-add]').click(); null")
+        #expect(try await page.text(interests).hasSuffix("|Jazz Piano"))
+        #expect(try await page.text("state.activeInterest") == "Jazz Piano")
+        #expect(try await page.text(ideas).isEmpty)
+    }
+
+    @Test func notInterestedStaysSaid() async throws {
+        let notes = [(days: 0.0, note: "jazz piano"), (days: 2.0, note: "jazz piano"), (days: 4.0, note: "jazz piano")]
+        let first = try await Page(saved: journal(notes))
+        try await first.js("document.querySelector('[data-dismiss]').click(); null")
+        #expect(try await first.text(ideas).isEmpty)
+        try await first.until("the answer is saved") { (try? first.journal.load())?.json?.contains("\"dismissed\":[\"jazz piano\"]") == true }
+        let second = try await Page(saved: try #require(try first.journal.load().json))
+        #expect(try await second.text(ideas).isEmpty)
+        try await second.js("addInterest('Jazz Piano'); null")  // typing it in takes the answer back
+        #expect(try await second.number("state.dismissed.length") == 0)
+    }
+
+    @Test func theUserAddsAndRemovesInterests() async throws {
+        let page = try await Page()
+        let add = { (name: String) in
+            try await page.js("document.getElementById('interestInput').value = \"\(name)\"; document.getElementById('interestForm').requestSubmit(); null")
+        }
+        try await add("  Music   theory ")
+        #expect(try await page.text("document.getElementById('interestSelect').value") == "Music theory")
+        try await add("music THEORY")  // the same one again
+        #expect(try await page.number("state.interests.length") == 6)
+        try await page.log(50)
+        #expect(try await page.number("state.depth.interest_tag_map['Music theory']") == 30)
+        try await page.js("document.querySelector('[data-remove=\"Music theory\"]').click(); null")
+        #expect(try await page.number("state.interests.length") == 5)
+        #expect(try await page.number("state.logs.length") == 1)
+        try await add("Music theory")
+        #expect(try await page.number("state.depth.interest_tag_map['Music theory']") == 30)  // what it had comes back
+        for _ in 0..<5 { try await page.js("document.querySelector('[data-remove]').click(); null") }
+        try await page.js("document.querySelector('[data-remove]').click(); null")
+        #expect(try await page.number("state.interests.length") == 1)  // never none
+    }
+
+    @Test func anInterestsNameIsTextAndMayBeAnything() async throws {
+        let page = try await Page()
+        try await page.js("addInterest('<b id=planted>\"x'); addInterest('constructor'); addInterest('__proto__'); null")
+        #expect(try await page.js("document.getElementById('planted') === null") as? Bool == true)
+        try await page.log(50)
+        #expect(try await page.number("state.depth.interest_tag_map['__proto__']") == 30)
+        try await page.until("it is saved") { (try? page.journal.load())?.json?.contains("\"__proto__\":30") == true }
+        let again = try await Page(saved: try #require(try page.journal.load().json))
+        #expect(try await again.number("state.depth.interest_tag_map['__proto__']") == 30)
+        #expect(try await again.number("state.depth.interest_tag_map['constructor']") == 0)
+    }
+
+    @Test func anOlderInterestFadesInRankButKeepsItsXP() async throws {
+        let old = try journal([(200, "a"), (201, "b")], interest: "Art",
+                              extra: ",\"depth\":{\"progression_depth\":{\"l1\":100},\"interest_tag_map\":{\"Art\":60}}")
+        let page = try await Page(saved: old)  // a journal from before interests could change
+        #expect(try await page.number("state.interests.length") == 5)
+        try await page.log(50)  // AI Architecture, today: 30 against Art's faded 60
+        #expect(try await page.text("document.getElementById('interestSelect').options[0].value") == "AI Architecture")
+        #expect(try await page.text("document.getElementById('interestMap').innerText").contains("quiet lately"))
+        #expect(try await page.text("capturedInterests()") == "AI Architecture (30), Art (60)")
+    }
+
+    @Test func addingAnInterestLeavesGradesAlone() async throws {
+        let page = try await Page()
+        try await page.log(100)
+        let before = try await page.text("JSON.stringify(computeProgressivity('l1'))")
+        try await page.js("INTEREST_CATALOG.forEach(addInterest); null")
+        #expect(try await page.text("JSON.stringify(computeProgressivity('l1'))") == before)
+    }
+
+    /// The same note today, two and four days ago: past the threshold.
+    private func thrice(_ note: String, extra: String = "") throws -> String {
+        try journal([0.0, 2, 4].map { (days: $0, note: note) }, extra: extra)
+    }
+
+    @Test func anInterestComesBackWhateverItsCapitals() async throws {
+        let page = try await Page()
+        try await page.js("addInterest('Music'); null")
+        try await page.log(50)
+        try await page.js("removeInterest('Music'); addInterest('music'); null")
+        #expect(try await page.number("state.depth.interest_tag_map['music']") == 30)
+        #expect(try await page.number("strengthOf('music')") > 29)
+    }
+
+    @Test func contractionsAndLinksAreNotTopics() async throws {
+        let page = try await Page(saved: thrice("I didn’t react, they're calm, can't say. See https://example.com/abcd?q=wxyz or www.sample.org/page"))
+        #expect(try await page.text("interestIdeas().map(i => i.term).join()") == "react,calm")
+        let owner = try await Page(saved: thrice("Beethoven's sonatas"))
+        #expect(try await owner.text("interestIdeas().map(i => i.term).join()") == "beethoven sonatas")
+    }
+
+    @Test func anInterestUsedTodayIsNotQuiet() async throws {
+        let page = try await Page(saved: journal([(days: 300, note: "a"), (days: 301, note: "b"), (days: 0, note: "c")],
+                                                 extra: ",\"depth\":{\"interest_tag_map\":{\"Art\":660}}"))
+        #expect(try await !page.text("document.getElementById('interestMap').innerText").contains("quiet"))
+    }
+
+    @Test func decliningATopicLeavesOthersAlone() async throws {
+        let declined = ",\"dismissed\":[\"morning music\",\"engineering\"]"
+        let terms = "interestIdeas().map(i => i.term).join()"
+        // Only ever seen inside the declined pair, its words aren't offered one by one.
+        let pair = try await Page(saved: thrice("morning music", extra: declined))
+        #expect(try await pair.text(terms) == "")
+        let wider = try await Page(saved: journal([0.0, 2, 4].map { (days: $0, note: "morning music") }
+                                                  + [1.0, 3, 5].map { (days: $0, note: "music") }, extra: declined))
+        #expect(try await wider.text(terms) == "music")
+        // Two declined pairs that share a word don't add up to it.
+        let two = try await Page(saved: journal([0.0, 2, 4].map { (days: $0, note: "morning music") }
+                                                + [1.0, 3, 5].map { (days: $0, note: "evening music") },
+                                                extra: ",\"dismissed\":[\"morning music\",\"evening music\"]"))
+        #expect(try await two.text(terms) == "")
+        let narrower = try await Page(saved: thrice("prompt engineering", extra: declined))
+        #expect(try await narrower.text(terms) == "prompt engineering")
+    }
+
+    @Test func resetErasesNotesButKeepsTheUsersInterests() async throws {
+        let page = try await Page()
+        try await page.js("addInterest('Music'); dismiss('jazz'); null")
+        try await page.log(50)
+        try await page.click("resetBtn")
+        try await page.click("resetBtn")
+        #expect(try await page.number("state.logs.length") == 0)
+        #expect(try await page.number("state.depth.interest_tag_map['Music']") == 0)
+        #expect(try await page.text(interests).hasSuffix("|Music"))
+        #expect(try await page.text("state.dismissed.join()") == "jazz")
+    }
+
     @Test func thePageCannotReachTheNetworkOrLeave() async throws {
         let page = try await Page()
         let fetched = try await page.view.callAsyncJavaScript(
