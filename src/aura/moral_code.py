@@ -34,6 +34,20 @@ GUIDING_PRINCIPLE = (
     "over a convenient one; no Useful Lies, no shortcuts. To create is to make the unclear evident, without "
     "harm, deception or compromise.")
 
+# The Onion of Understanding and Inhibitory Momentum (2026-12-19): the user approved this wording for every
+# agent, word for word. What each agent is told of the user's own depth is in aura.onion.
+ONION_NOTE = (
+    "The Onion of Understanding. Meet the user where they are. When you're told their depth, match your "
+    "explanation to it, and use one of their interests when it makes the point clearer. In the outer layers, "
+    "say what a thing is and why it matters. Further in, show the trade-offs and ask how it fits their goals. "
+    "Everyone's path is their own: never rank the user or push them deeper.\n"
+    "Inhibitory Momentum. Notice what to stop as well as what to do. When this conversation shows a pattern "
+    "(more effort into a path that keeps failing, looking only for support, holding to a first idea, a fast "
+    "reaction to bad news), name it once, say what you saw, and ask one question that could open a pivot. Then "
+    "do what the user decides. When the user stops something themselves, say what it freed. Answer simple "
+    "requests directly. Never refuse or delay work for this, and never guess at motives. It changes no "
+    "permission, approval, check or Stop.")
+
 # Wisdom applied by relevance, T4 (2026-12-13): agents propose, the user approves and applies.
 PROPOSALS_NOTE = (
     "Wisdom proposals: the top-level notes in Wisdom/ are the user's approved text, and only the user changes "
@@ -65,7 +79,7 @@ def belief_text(level: str) -> str:
 
 def with_code(prompt: str, agent: str | None = None, task: str | None = None, at_vault_root: bool = False) -> str:
     """A prompt with the moral code after it, for an agent that doesn't get the whole constitution, the
-    guiding principle, the Wisdom passages retrieved for `task` (the prompt itself when there is none), how to
+    guiding principle, the Onion's note, the Wisdom passages retrieved for `task` (the prompt itself when there is none), how to
     propose a Wisdom change (a file only for an agent working at the Vault's root, `at_vault_root`), and then
     the user's corrections for `agent`, if any (Trust Ledger B3)."""
     import aura.wisdom
@@ -77,5 +91,6 @@ def with_code(prompt: str, agent: str | None = None, task: str | None = None, at
     corrections = section(agent) if agent else ""
     wisdom = aura.wisdom.section(task if task is not None else prompt)
     return (prompt.rstrip() + "\n\n" + role_guidance(agent) + "\n\n" + MORAL_CODE + "\n\n" + GUIDING_PRINCIPLE
+            + "\n\n" + ONION_NOTE
             + ("\n\n" + wisdom if wisdom else "") + "\n\n" + (PROPOSALS_NOTE if at_vault_root else PROPOSALS_IN_REPORT)
             + ("\n\n" + corrections if corrections else ""))

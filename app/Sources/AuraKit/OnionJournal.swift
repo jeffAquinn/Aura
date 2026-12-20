@@ -1,7 +1,8 @@
 import Foundation
 
 /// The Onion of Understanding's saved journal: one JSON file in Aura's data folder, written only by
-/// the Onion window. No agent reads it. The page owns the format; this keeps the file whole.
+/// the Onion window. Aura reads a layer and interest names from it, never a note (src/aura/onion.py).
+/// The page owns the format; this keeps the file whole.
 public struct OnionJournal: Sendable {
     public enum Failure: Error, Equatable { case notAnObject, tooLarge }
 

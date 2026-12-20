@@ -40,6 +40,7 @@ from aura.hol_agent import (
     reads_web,
 )
 from aura.masking import PATTERNS_ONLY, Masker
+from aura.moral_code import ONION_NOTE
 from aura.neo_blueprints import header as blueprint_header
 from aura.neo_plan import plan_request
 from aura.persona import TRINITY_GUIDANCE, UNSLOP_CHAT_GUIDANCE
@@ -366,7 +367,7 @@ class TrinityAgent:
             f"on {label}.\n\n"
             f"{TRINITY_GUIDANCE}\n{PLAN}\n"
             + (f"When reviewing, {REVIEW}\n" if session.pending else "")
-            + f"{UNSLOP_CHAT_GUIDANCE}\n"
+            + f"{UNSLOP_CHAT_GUIDANCE}\n{ONION_NOTE}\n\n"
             + ((corrections + "\n\n") if (corrections := section("trinity")) else "")  # Trust Ledger B3
             + "The current directory (/work) is a read-only copy of Neo's working snapshot of the user's Aura_Vault, "
             "including Neo's changes the user has not reviewed yet. You cannot change files and must not try. Read "

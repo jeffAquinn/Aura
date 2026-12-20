@@ -13,7 +13,7 @@ from textwrap import fill
 
 from aura.developer.container import PYTHON_PACKAGES
 from aura.identity import DEFAULT, Persona, validate
-from aura.moral_code import GUIDING_PRINCIPLE, PROPOSALS_NOTE
+from aura.moral_code import GUIDING_PRINCIPLE, ONION_NOTE, PROPOSALS_NOTE
 from aura.neo_agents import (
     CHATVIEW_LEAD,
     CREW,
@@ -257,6 +257,7 @@ def system_prompt(
         ORACLE_GUIDANCE,
         "Your constitution (permanent)\n" + CONSTITUTION,
         GUIDING_PRINCIPLE,  # the user's approved Wisdom note, as every agent carries it
+        ONION_NOTE,  # the user's approved wording, as every agent carries it
         PROPOSALS_NOTE,  # how to propose a Wisdom change: only the user applies one
         corrections,  # the user's corrections for Aura (Trust Ledger B3), under the constitution
         "Your expression (adjustable persona settings)\n" + p.render(),

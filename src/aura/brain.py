@@ -48,7 +48,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command, Interrupt
 
-from aura import path_planner, reasoning
+from aura import onion, path_planner, reasoning
 from aura import wisdom as aura_wisdom
 from aura.capabilities import (
     FINDER,
@@ -123,6 +123,7 @@ from aura.model_settings import (
     clear_task_settings,
     explicit_budget,
     ollama_quantization,
+    ollama_runs_here,
     ollama_window,
     reply_tokens,
     request_options,
@@ -874,6 +875,7 @@ class Aura:
         self._planner_lock = threading.Lock()
         self._capped: tuple[str, int] | None = None  # the last budget cap recorded (once per change)
         self._omlx_reply_cap: int | None = None  # warning-state cap, scoped to the active turn
+        self._runs_here: dict[str, tuple[float, bool]] = {}  # whether Ollama runs a model on this Mac, briefly kept
         self._windows: dict[str, tuple[float, int | None]] = {}  # Ollama's window per model, briefly kept
         self.context_source = "cap"  # where the last budget worked out came from (context_capacity.py)
         self._omlx_seen: dict[str, tuple[float, int | None, int | None]] = {}  # oMLX's maximum and memory fit, briefly kept
@@ -953,6 +955,17 @@ class Aura:
                     log.warning("couldn't record the entries as private data: left out of this turn", exc_info=True)
                 else:
                     prompt += "\n\n" + learned
+            # The user's depth and interests: only for a model on this Mac (aura.onion).
+            if own and (layer := onion.layer_line(self.settings.data_dir)) and self._on_this_mac():
+                prompt += "\n\n" + layer
+                if onion.wants_interests(_latest_user_text(request.messages)) and (
+                        interests := onion.interests_line(self.settings.data_dir)):
+                    try:  # private data, as for Wisdom above
+                        self._taint_conversation("onion")
+                    except Exception:
+                        log.warning("couldn't record the interests as private data: left out of this turn", exc_info=True)
+                    else:
+                        prompt += " " + interests
             return prompt
 
         def describe(tool_call: dict, state: Any, runtime: Any) -> str:
@@ -1740,6 +1753,17 @@ class Aura:
         """The private read that tainted this conversation (R2 applies from then on), or None."""
         found = self.toolbox.state.record(self.R2_TAINT, self.thread_id)
         return str(found[1].get("by", "private data")) if found and found[0] == "tainted" else None
+
+    def _on_this_mac(self) -> bool:
+        """The answering model runs on this Mac. Ollama is asked, since it also serves cloud models; the other
+        local servers are refused anywhere else when the model is built (model_routing.local_root)."""
+        choice = self.active_model
+        if choice.provider != "ollama":
+            return choice.provider in LOCAL_PROVIDERS
+        seen = self._runs_here.get(choice.model)
+        if seen is None or time.monotonic() - seen[0] > 30:  # one turn can build the prompt many times
+            seen = self._runs_here[choice.model] = (time.monotonic(), ollama_runs_here(self.settings, choice.model))
+        return seen[1]
 
     def _conversation_read(self) -> str | None:
         """The first private read this conversation made, plan or not (it stays in context, even when

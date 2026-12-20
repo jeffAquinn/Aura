@@ -210,6 +210,23 @@
     #interestForm { display: flex; gap: 8px; margin-top: 10px; }
     #interestForm input { flex: 1; min-width: 0; }
 
+    #pivotFields { margin-top: 10px; padding: 12px; border: 1px solid rgba(14, 165, 233, 0.5); border-radius: 10px; }
+    #pivotFields input, #pivotFields select { width: 100%; margin-top: 4px; }
+    #pivotFields label { display: block; }
+
+    #densityMap { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 10px; }
+    @media (max-width: 720px) { #densityMap { grid-template-columns: 1fr; } }
+    .density { background: var(--panel-2); border-radius: 10px; padding: 10px; font-size: 0.82rem; }
+    .density svg { width: 100%; height: auto; display: block; margin: 6px 0; }
+    .bar.added, .key.added { fill: #d97706; background: #d97706; }
+    .bar.let-go, .key.let-go { fill: #0ea5e9; background: #0ea5e9; }
+    .baseline { stroke: var(--muted); stroke-width: 1; opacity: 0.6; }
+    .week { fill: transparent; }
+    .week:hover { fill: rgba(255, 255, 255, 0.07); }
+    .key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin: 0 5px 0 12px; }
+    #densityTable table { border-collapse: collapse; margin-top: 6px; }
+    #densityTable th, #densityTable td { padding: 3px 10px 3px 0; text-align: right; font-weight: normal; }
+
     .log-item {
       border-bottom: 1px solid var(--border);
       padding: 9px 0;
@@ -337,17 +354,40 @@
               </select>
             </label>
           </div>
+          <div id="pivotFields" style="display:none;">
+            <div class="grid-2">
+              <label class="muted">What I stopped
+                <input id="stoppedInput" maxlength="200" placeholder="adding features nobody asked for" />
+              </label>
+              <label class="muted">The pull behind it
+                <select id="patternSelect"></select>
+              </label>
+            </div>
+            <label class="muted" style="margin-top:10px;">It conflicted with (optional, completes the pivot)
+              <input id="whyInput" maxlength="200" placeholder="the long-term goal it was working against" />
+            </label>
+            <div class="muted" id="momentumHint" style="margin-top:10px;"></div>
+          </div>
           <label class="muted" style="display:block;margin-top:10px;">
-            Growth Note / Evidence (required for Consistency Check)
+            <span id="noteLabel">Growth Note / Evidence (required for Consistency Check)</span>
             <textarea id="noteInput" rows="2" style="width:100%;margin-top:4px;" placeholder="Describe the bias caught, pivot made, or constraint synthesized..."></textarea>
           </label>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;flex-wrap:wrap;">
             <label class="muted">
-              <input type="checkbox" id="inhibitoryFlag" /> Flag as Inhibitory Resilience / Pivot
+              <input type="checkbox" id="inhibitoryFlag" /> This is a pivot: I stopped something
             </label>
             <button type="submit" class="primary">Log Growth Event</button>
           </div>
         </form>
+      </div>
+
+      <div class="card">
+        <h3>Growth Density Map</h3>
+        <div class="muted">The last eight weeks in each layer.
+          <span class="key added"></span>added <span class="key let-go"></span>let go (pivots, with their bonus)</div>
+        <div id="densityMap"></div>
+        <div id="patternList" class="muted" style="margin-top:10px;"></div>
+        <details class="muted" style="margin-top:8px;"><summary>Show the numbers</summary><div id="densityTable"></div></details>
       </div>
 
       <div class="grid-2">
@@ -469,7 +509,78 @@
       return map;
     }
 
+    /* Inhibitory Momentum (Project Synthesis): growth is also what was let go. A pivot names what was
+       stopped; its XP carries a bonus that grows with the pivots of the last 30 days, up to double. The
+       bonus adds depth only, so it can't raise a grade or an interest. */
+    const PATTERNS = ["Sunk cost", "Confirmation bias", "Anchoring", "Reactionary velocity", "Another habit"];
+    const MOMENTUM_DAYS = 30;
+    const RECURRING = 3;
+    const WEEKS = 8;
+
+    const pivots = () => state.logs.filter((l) => l.pivot);
+    const pivotsBetween = (from, to, pattern) => pivots().filter((l) => ageInDays(l.ts) >= from && ageInDays(l.ts) < to
+      && (!pattern || l.pivot.pattern === pattern)).length;
+    const momentum = () => Math.min(2, 1.25 + 0.25 * pivotsBetween(0, MOMENTUM_DAYS));
+    const times = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+    // Only a pivot that says what, why and into what has a synthesis.
+    function synthesisOf(log) {
+      const end = (text) => text.replace(/[.\s]+$/, "");
+      return log?.pivot?.why
+        ? `I stopped ${end(log.pivot.stopped)} because it conflicted with ${end(log.pivot.why)}. It became: ${end(log.note)}.` : "";
+    }
+
+    function weeksOf(layerId) {
+      const weeks = Array.from({ length: WEEKS }, () => ({ added: 0, letGo: 0 }));
+      for (const l of state.logs) {
+        const week = WEEKS - 1 - Math.floor(ageInDays(l.ts) / 7);
+        if (l.layer !== layerId || !weeks[week]) continue;
+        if (l.pivot) weeks[week].letGo += l.xp + l.pivot.bonus;
+        else weeks[week].added += l.xp;
+      }
+      return weeks;
+    }
+
+    function drawGrowth() {
+      const layers = LAYER_IDS.map((id) => ({ id, weeks: weeksOf(id) }));
+      const most = Math.max(1, ...layers.flatMap(({ weeks }) => weeks.flatMap((w) => [w.added, w.letGo])));  // one scale for all three
+      const when = (i) => (i === WEEKS - 1 ? "This week" : i === WEEKS - 2 ? "Last week" : `${WEEKS - 1 - i} weeks ago`);
+      const bar = (i, value, up) => {
+        if (!value) return "";
+        const x = i * 25 + 5, h = Math.max(4, (value / most) * 40), y = up ? 44 - h : 46 + h, r = up ? 3 : -3;
+        return `<path class="bar ${up ? "added" : "let-go"}" d="M${x} ${up ? 44 : 46}V${y + r}Q${x} ${y} ${x + 3} ${y}H${x + 12}Q${x + 15} ${y} ${x + 15} ${y + r}V${up ? 44 : 46}Z"/>`;
+      };
+      $("densityMap").innerHTML = layers.map(({ id, weeks }) => {
+        const pace = (part) => part.reduce((sum, w) => sum + w.added + w.letGo, 0);
+        return `<div class="density"><strong>${LAYERS[id].short}</strong>
+          <svg viewBox="0 0 200 90" role="img" aria-label="${LAYERS[id].short}, last ${WEEKS} weeks. The numbers are in the table below.">
+            ${weeks.map((w, i) => `<rect class="week" x="${i * 25}" y="0" width="25" height="90"><title>${when(i)}: ${w.added} XP added, ${w.letGo} XP let go</title></rect>`).join("")}
+            <g style="pointer-events:none">${weeks.map((w, i) => bar(i, w.added, true) + bar(i, w.letGo, false)).join("")}
+            <line class="baseline" x1="0" x2="200" y1="45" y2="45"/></g>
+          </svg>
+          <span class="muted">Pace: ${pace(weeks.slice(-4))} XP in 4 weeks, ${pace(weeks.slice(0, -4))} in the 4 before</span></div>`;
+      }).join("");
+      $("densityTable").innerHTML = `<table><tr><th>Week</th>${layers.map(({ id }) => `<th>${id.toUpperCase()} added</th><th>${id.toUpperCase()} let go</th>`).join("")}</tr>${
+        Array.from({ length: WEEKS }, (_, i) => `<tr><td>${when(i)}</td>${layers.map(({ weeks }) => `<td>${weeks[i].added}</td><td>${weeks[i].letGo}</td>`).join("")}</tr>`).reverse().join("")}</table>`;
+      const caught = patternCounts();
+      $("patternList").textContent = caught.length
+        ? `Old pulls you caught: ${caught.map((c) => `${c.pattern} ${c.recent} in 30 days (${c.earlier} in the 30 before${c.recent + c.earlier ? "" : ", quiet now"})`).join(" · ")}`
+        : "Log a pivot to see which old pulls you catch, and how often.";
+    }
+
+    const patternCounts = () => PATTERNS.filter((p) => pivots().some((l) => l.pivot.pattern === p)).map((pattern) => ({
+      pattern, recent: pivotsBetween(0, MOMENTUM_DAYS, pattern), earlier: pivotsBetween(MOMENTUM_DAYS, 2 * MOMENTUM_DAYS, pattern)
+    }));
+
+    function showPivotFields() {
+      const on = $("inhibitoryFlag").checked;
+      $("pivotFields").style.display = on ? "" : "none";
+      $("noteLabel").textContent = on ? "What it became (required)" : "Growth Note / Evidence (required for Consistency Check)";
+      $("momentumHint").textContent = `Inhibitory Momentum: x${momentum()} depth for this pivot (${times(pivotsBetween(0, MOMENTUM_DAYS), "pivot")} in ${MOMENTUM_DAYS} days).`;
+    }
+
     const tidy = (name) => String(name).replace(/\s+/g, " ").trim().slice(0, 40).trim();
+    const tidyLine = (text) => String(text).replace(/\s+/g, " ").trim();
     const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
     const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -528,7 +639,11 @@
       fresh.socraticPrompt = words(saved.socraticPrompt);
       fresh.logs = (Array.isArray(saved.logs) ? saved.logs : []).filter((l) => l && LAYERS[l.layer]).map((l) => ({
         id: l.id, layer: l.layer, metric: String(l.metric ?? ""), interest: String(l.interest ?? ""), xp: amount(l.xp),
-        inhibitory: l.inhibitory === true, note: String(l.note ?? ""), ts: String(l.ts ?? "")
+        inhibitory: l.inhibitory === true, note: String(l.note ?? ""), ts: String(l.ts ?? ""),
+        pivot: words(l.pivot?.stopped) ? {
+          stopped: l.pivot.stopped, why: words(l.pivot.why) || "", bonus: amount(l.pivot.bonus),
+          pattern: PATTERNS.includes(l.pivot.pattern) ? l.pivot.pattern : PATTERNS.at(-1)
+        } : null
       }));
       return fresh;
     }
@@ -732,6 +847,7 @@
         `Interest Anchor: ${topInterest}`,
         `Progression Depth: ${LAYER_IDS.map((id) => `${id.toUpperCase()} ${state.depth.progression_depth[id]} XP, ${tierForXp(state.depth.progression_depth[id])}`).join(" | ")}`,
         `Interests Captured: ${capturedInterests()}`,
+        `Inhibitory Momentum: x${momentum()}, ${times(pivotsBetween(0, MOMENTUM_DAYS), "pivot")} in ${MOMENTUM_DAYS} days`,
         `Pending Reflection Gate: ${state.reflectionRequirement || "None"}`,
         valueProofClause
       ].join("\n");
@@ -754,9 +870,21 @@
         return;
       }
 
+      const stopped = tidyLine($("stoppedInput").value);
+      if ($("inhibitoryFlag").checked && !stopped) {
+        say("Say what you stopped, or untick the pivot box.");
+        return;
+      }
+      if ($("inhibitoryFlag").checked && !$("patternSelect").value) {
+        say("Choose the pull behind it. “Another habit” is fine when none of them fits.");
+        return;
+      }
+      const pivot = $("inhibitoryFlag").checked ? {
+        pattern: $("patternSelect").value, stopped, why: tidyLine($("whyInput").value), bonus: Math.round(xp * (momentum() - 1))
+      } : null;
+
       const interest = state.activeInterest;
-      state.depth.progression_depth[state.selectedLayer] =
-        (state.depth.progression_depth[state.selectedLayer] || 0) + xp;
+      state.depth.progression_depth[state.selectedLayer] += xp + (pivot?.bonus || 0);
       state.depth.interest_tag_map[interest] =
         (state.depth.interest_tag_map[interest] || 0) + interestGain(xp);
 
@@ -767,12 +895,20 @@
         interest,
         xp,
         inhibitory,
+        pivot,
         note,
         ts: new Date().toISOString()
       });
 
       if (inhibitory) {
-        state.socraticPrompt = `You just logged a pivot/reflection on "${metric}" (${interest}). How does this action preserve long-term integrity and align with your goal of ${interest}?`;
+const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
+        state.socraticPrompt = [
+          synthesisOf(state.logs[0]),
+          again >= RECURRING && pivot.pattern !== PATTERNS.at(-1)
+            ? `You have caught ${pivot.pattern} ${again} times in ${MOMENTUM_DAYS} days. What keeps inviting it back?`
+            : pivot ? `What does letting this go make room for in ${interest}?`
+              : `You just logged a reflection on "${metric}" (${interest}). How does this action preserve long-term integrity and align with your goal of ${interest}?`
+        ].filter(Boolean).join(" ");
         state.reflectionRequirement = `Verify alignment for ${interest} on your next turn.`;
         if (isLayerUnlocked("core")) state.selectedLayer = "core";
       } else {
@@ -783,12 +919,15 @@
       updateStance();
       saveState();
       document.getElementById("noteInput").value = "";
-      document.getElementById("inhibitoryFlag").checked = false;
+      $("stoppedInput").value = $("whyInput").value = $("patternSelect").value = "";
+      $("inhibitoryFlag").checked = false;
       render();
     }
 
     function render() {
       applyPeelVisuals();
+      drawGrowth();
+      showPivotFields();
       const ranked = byStrength();
       $("interestSelect").innerHTML = ranked.map(({ name }) => `<option value="${esc(name)}">${esc(name)}</option>`).join("");
       $("interestSelect").value = state.activeInterest;
@@ -887,7 +1026,8 @@
       document.getElementById("logFeed").innerHTML = state.logs.slice(0, 8).map((l) => `
         <div class="log-item">
           <strong>${esc(l.metric)}</strong> <span class="muted">(${l.layer.toUpperCase()} · +${l.xp} XP · ${esc(l.interest)})</span>
-          ${l.inhibitory ? '<span class="badge" style="margin-left:6px;">Inhibitory</span>' : ""}
+          ${l.pivot ? `<span class="badge" style="margin-left:6px;">Pivot +${l.pivot.bonus}</span>` : l.inhibitory ? '<span class="badge" style="margin-left:6px;">Inhibitory</span>' : ""}
+          ${l.pivot ? `<div class="muted">Stopped: ${esc(l.pivot.stopped)}</div>` : ""}
           <div>${esc(l.note)}</div>
         </div>
       `).join("");
@@ -943,6 +1083,17 @@
       render();
     });
 
+    $("patternSelect").innerHTML = `<option value="">Choose one</option>` + PATTERNS.map((p) => `<option>${p}</option>`).join("");
+    $("inhibitoryFlag").addEventListener("change", showPivotFields);
+    // Enter in a one-line field would log the event half filled in: it moves on instead.
+    for (const [from, to] of [["stoppedInput", "patternSelect"], ["whyInput", "noteInput"]]) {
+      $(from).addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.isComposing) return;
+        e.preventDefault();
+        $(to).focus();
+      });
+    }
+
     $("metricSelect").addEventListener("change", (e) => {
       state.selectedMetric = e.target.value;
       saveState();
@@ -986,10 +1137,24 @@
         }),
         `| Core Mirror | | | | | ${isLayerUnlocked("core") ? "yes" : "no"} |`,
         ``,
+        `## Inhibitory Momentum`,
+        ``,
+        `- Pivots: ${pivots().length}, of which full-scale: ${pivots().filter(synthesisOf).length}`,
+        `- Next pivot's depth: x${momentum()}`,
+        ``,
+        `| Old pull | Caught in 30 days | In the 30 before |`,
+        `|---|---|---|`,
+        ...patternCounts().map((c) => `| ${c.pattern} | ${c.recent} | ${c.earlier} |`),
+        ``,
+        `## Socratic Synthesis`,
+        ``,
+        ...(pivots().some(synthesisOf) ? pivots().filter(synthesisOf).slice(0, 5).map((l) => `- ${l.ts.slice(0, 10)}: ${oneLine(synthesisOf(l))}`)
+          : ["None yet. A pivot that says what it conflicted with completes one."]),
+        ``,
         `## Latest Growth Events`,
         ``,
         ...(state.logs.length ? state.logs.slice(0, 20).map((l) =>
-          `- ${l.ts.slice(0, 10)} ${l.layer.toUpperCase()} ${l.metric} (+${l.xp} XP, ${l.interest}${l.inhibitory ? ", inhibitory" : ""}): ${oneLine(l.note)}`)
+          `- ${l.ts.slice(0, 10)} ${l.layer.toUpperCase()} ${l.metric} (+${l.xp} XP, ${l.interest}${l.pivot ? `, pivot +${l.pivot.bonus}, ${l.pivot.pattern}` : l.inhibitory ? ", inhibitory" : ""}): ${l.pivot ? `stopped ${oneLine(l.pivot.stopped)}; ` : ""}${oneLine(l.note)}`)
           : ["None yet."]),
         ``,
         `## Onion-Aware S.O.P.`,

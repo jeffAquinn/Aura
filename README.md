@@ -470,6 +470,13 @@ Alignment. A layer opens at 100 XP in the one before it, and its ring gains colo
 The Core opens last and reflects all three. **Export Cycle Audit** saves a Markdown file with each
 layer's depth and grade, so you can compare cycles.
 
+Growth is also what you let go. Tick **This is a pivot** to say what you stopped, the pull behind it
+and what it became. A pivot's depth carries a bonus, from x1.25 up to x2 with your pivots of the last 30
+days; grades don't change. Say what it conflicted with, and the page answers with a Socratic Synthesis:
+"I stopped … because it conflicted with …". The **Growth Density Map** shows what you added and what you
+let go in each layer over eight weeks, your pace, and how often you caught each old pull. You score your
+own notes, so read it as a mirror, not a measurement.
+
 Interests are yours to change. Type one in or pick a starter, and press × to remove one; its notes
 stay. A topic found in 3 notes on 2 different days within 90 days is suggested, and nothing is added
 until you press **Add**. Topics come from counting repeated words, so some suggestions will miss.
@@ -477,8 +484,14 @@ until you press **Add**. Topics come from counting repeated words, so some sugge
 strength: a note's weight halves in about 69 days (the rate Pinterest found best in its
 [PinnerSage paper](https://arxiv.org/abs/2007.03634)), while XP never drops.
 
-The journal is one file on this Mac, `onion-journal.json` in Aura's data folder. The page has no
-network access. Aura and her agents don't read the journal: to use the S.O.P. in a chat, copy it there.
+The journal is one file on this Mac, `onion-journal.json` in Aura's data folder, and the page has no
+network access. Every agent is asked to meet you at your depth and to notice what to stop. Only Aura, in
+your own chat on a local model, is told your layer; when you ask her to explain something or help you
+decide, she is also told your three strongest interests. From then on in that conversation, anything that
+would leave this Mac asks you first. Cloud models are told neither, and no agent
+gets your notes or pivots. If you switch the same conversation to a cloud model, though, it receives the
+earlier replies, which may mention an interest; start a new chat first to avoid that. To use the S.O.P. in
+a chat, copy it there.
 
 ### The Observer
 

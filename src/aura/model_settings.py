@@ -465,3 +465,16 @@ def request_options(settings: Settings, choice: ModelChoice, values: dict[str, A
     if extra := {profile.names.get(name, name): values[name] for name in profile.extra if name in values}:
         options["extra_body"] = {**options.get("extra_body", {}), **extra}
     return options
+
+
+def ollama_runs_here(settings: Settings, model: str) -> bool:
+    """Ollama runs this model on this Mac. Its daemon here also serves cloud models, forwarding each request to
+    Ollama's servers; /api/show names the remote host for those. False when that can't be established: another
+    machine's address (AURA_BASE_URL), no answer, or an answer that isn't a model's details."""
+    try:
+        r = httpx.post(f"{local_root(settings.base_url)}/api/show", json={"model": model}, timeout=2)
+        r.raise_for_status()
+        info = r.json()
+    except (httpx.HTTPError, ValueError):
+        return False
+    return isinstance(info, dict) and not info.get("remote_host") and not info.get("remote_model")

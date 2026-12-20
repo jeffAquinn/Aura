@@ -54,6 +54,10 @@ struct OnionViewTests {
                 document.getElementById('xpSelect').value = '\(xp)';
                 document.getElementById('noteInput').value = \(String(data: JSONEncoder().encode(note), encoding: .utf8)!);
                 document.getElementById('inhibitoryFlag').checked = \(pivot);
+                if (\(pivot)) {
+                  document.getElementById('stoppedInput').value = 'defending the first draft';
+                  document.getElementById('patternSelect').value = 'Anchoring';
+                }
                 document.getElementById('logForm').requestSubmit(); null
                 """)
         }
@@ -97,7 +101,7 @@ struct OnionViewTests {
         #expect(try await page.text("state.selectedLayer") == "l1")
         try await page.log(50, "caught a bias", pivot: true)  // the reflection card appears, and the gate holds
         #expect(try await page.text("state.selectedLayer") == "l1")
-        #expect(try await page.text("document.getElementById('socraticContainer').innerText").contains("long-term integrity"))
+        #expect(try await page.text("document.getElementById('socraticContainer').innerText").contains("make room for"))
         try await page.js("state.depth.progression_depth = {l1: 100, l2: 100, l3: 100}; render()")
         try await page.click("ring-core")
         #expect(try await page.text("state.selectedLayer") == "core")
@@ -386,6 +390,116 @@ struct OnionViewTests {
         #expect(try await page.number("state.depth.interest_tag_map['Music']") == 0)
         #expect(try await page.text(interests).hasSuffix("|Music"))
         #expect(try await page.text("state.dismissed.join()") == "jazz")
+    }
+
+    /// A full pivot, through the form: what was stopped, why, and what it became.
+    private func pivot(_ page: Page, _ xp: Int = 100, stopped: String = "patching the old parser", why: String = "shipping something that lasts",
+                       pattern: String = "Sunk cost") async throws {
+        try await page.js("""
+            document.getElementById('inhibitoryFlag').click();
+            document.getElementById('patternSelect').value = '\(pattern)';
+            document.getElementById('stoppedInput').value = '\(stopped)';
+            document.getElementById('whyInput').value = '\(why)';
+            document.getElementById('xpSelect').value = '\(xp)';
+            document.getElementById('noteInput').value = 'a smaller parser with tests';
+            document.getElementById('logForm').requestSubmit(); null
+            """)
+    }
+
+    @Test func aPivotSaysWhatWasStopped() async throws {
+        let page = try await Page()
+        let shown = "getComputedStyle(document.getElementById('pivotFields')).display"
+        #expect(try await page.text(shown) == "none")
+        try await page.click("inhibitoryFlag")
+        #expect(try await page.text(shown) != "none")
+        try await page.js("document.getElementById('noteInput').value = 'x'; document.getElementById('logForm').requestSubmit(); null")
+        #expect(try await page.number("state.logs.length") == 0)  // a pivot from nothing isn't one
+        #expect(try await page.text("document.getElementById('status').textContent").contains("what you stopped"))
+        #expect(try await page.text("document.getElementById('noteInput').value") == "x")
+    }
+
+    @Test func thePullIsChosenNeverAssumed() async throws {
+        let page = try await Page()
+        try await pivot(page, pattern: "Anchoring")
+        try await page.click("inhibitoryFlag")
+        #expect(try await page.text("document.getElementById('patternSelect').value") == "")  // not the last one again
+        try await page.js("""
+            document.getElementById('stoppedInput').value = 'x'; document.getElementById('noteInput').value = 'y';
+            document.getElementById('logForm').requestSubmit(); null
+            """)
+        #expect(try await page.number("state.logs.length") == 1)
+        #expect(try await page.text("document.getElementById('status').textContent").contains("pull"))
+    }
+
+    @Test func enterMovesOnInsteadOfLogging() async throws {
+        let page = try await Page()
+        let enter = { (id: String) in
+            try await page.js("document.getElementById('\(id)').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}))") as? Bool
+        }
+        try await page.click("inhibitoryFlag")
+        #expect(try await enter("stoppedInput") == false)  // false: the form's own submit is prevented
+        #expect(try await page.text("document.activeElement.id") == "patternSelect")
+        #expect(try await enter("whyInput") == false)
+        #expect(try await page.text("document.activeElement.id") == "noteInput")
+    }
+
+    @Test func momentumGrowsWithRecentPivotsAndHasALimit() async throws {
+        let page = try await Page()
+        try await page.log(100)
+        let grade = try await page.text("computeProgressivity('l1').grade")
+        var depth = 100.0
+        for bonus in [25.0, 50, 75, 100, 100] {
+            try await pivot(page)
+            depth += 100 + bonus
+            #expect(try await page.number("state.depth.progression_depth.l1") == depth)
+        }
+        #expect(try await page.text("computeProgressivity('l1').grade") == grade)  // the bonus adds depth, not grade
+        #expect(try await page.number("state.depth.interest_tag_map['AI Architecture']") == 360)
+    }
+
+    @Test func oldPivotsNoLongerCarryMomentum() async throws {
+        let ts = ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -40 * 86400))
+        let page = try await Page(saved: """
+            {"logs":[{"layer":"l1","xp":50,"note":"n","ts":"\(ts)","pivot":{"pattern":"Anchoring","stopped":"s","why":"w","bonus":12}}]}
+            """)
+        #expect(try await page.number("momentum()") == 1.25)
+        #expect(try await page.text("document.getElementById('patternList').innerText").contains("Anchoring"))
+    }
+
+    @Test func aFullPivotIsAnsweredWithASynthesis() async throws {
+        let page = try await Page()
+        try await pivot(page, stopped: "<b id=planted>patching</b>")
+        let words = "I stopped <b id=planted>patching</b> because it conflicted with shipping something that lasts"
+        #expect(try await page.text("document.getElementById('socraticContainer').innerText").contains(words))
+        #expect(try await page.js("document.getElementById('planted') === null") as? Bool == true)
+        #expect(try await page.text("buildOnionAwareSOP()").contains("Inhibitory Momentum: x1.5, 1 pivot in 30 days"))
+        let audit = try await page.text("buildCycleAudit(new Date())")
+        #expect(audit.contains("## Socratic Synthesis") && audit.contains(words) && audit.contains("a smaller parser with tests"))
+        #expect(audit.contains("| Sunk cost | 1 | 0 |"))
+        try await page.until("it is saved") { (try? page.journal.load())?.json?.contains("shipping something that lasts") == true }
+        let again = try await Page(saved: try #require(try page.journal.load().json))
+        #expect(try await again.text("synthesisOf(state.logs[0])").contains(words))
+    }
+
+    @Test func aPatternThatKeepsComingBackIsNamed() async throws {
+        let page = try await Page()
+        for _ in 0..<2 { try await pivot(page) }
+        #expect(try await !page.text("document.getElementById('socraticContainer').innerText").contains("third time"))
+        try await pivot(page)
+        let card = try await page.text("document.getElementById('socraticContainer').innerText")
+        #expect(card.contains("Sunk cost") && card.contains("3 times in 30 days"))
+    }
+
+    @Test func theGrowthMapShowsWhatWasAddedAndWhatWasLetGo() async throws {
+        let page = try await Page()
+        #expect(try await page.number("document.querySelectorAll('#densityMap svg').length") == 3)
+        #expect(try await page.number("document.querySelectorAll('#densityMap .bar').length") == 0)
+        try await page.log(50)
+        try await pivot(page)
+        #expect(try await page.text("JSON.stringify(weeksOf('l1').at(-1))") == #"{"added":50,"letGo":125}"#)
+        #expect(try await page.number("document.querySelectorAll('#densityMap .bar.added').length") == 1)
+        #expect(try await page.number("document.querySelectorAll('#densityMap .bar.let-go').length") == 1)
+        #expect(try await page.text("document.getElementById('densityTable').textContent").contains("125"))
     }
 
     @Test func thePageCannotReachTheNetworkOrLeave() async throws {

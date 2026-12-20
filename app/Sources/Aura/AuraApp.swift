@@ -619,7 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppLog.write("workstation opened")
     }
 
-    /// The Onion of Understanding: the user's own growth journal. No agent reads it.
+    /// The Onion of Understanding: the user's own growth journal.
     @objc private func openOnion() {
         if onionWindow == nil {
             guard let page = Bundle.main.url(forResource: "onion", withExtension: "html") else {

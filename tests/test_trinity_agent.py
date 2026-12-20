@@ -17,6 +17,7 @@ from aura.developer.container import RunOutcome
 from aura.developer.engines import EngineEvent
 from aura.goal_chain import asked_line
 from aura.hol_agent import HolAgent
+from aura.moral_code import ONION_NOTE
 from aura.persona import NEO_HANDOFF_END, NEO_HANDOFF_START, TRINITY_GUIDANCE
 from aura.server import create_app
 from aura.tools.vault import Vault
@@ -236,6 +237,7 @@ def test_the_next_sessions_trinity_reads_the_last_sessions_chatview_and_neo_does
     session = hol_agent.sessions["second"]
     prompt = trinity._prompt(session, "Carry on.", "Codex")
     assert "the Create session before this one" in prompt and "Rule agreed: words are runs of letters." in prompt
+    assert prompt.count(ONION_NOTE) == 1  # on a Developer engine too, not only through system_prompt
     assert "they win" in prompt  # background: the files and the user's words now come first
     assert session.chatview == [] and "Rule agreed" not in hol_agent.chatview_text(session)  # never Neo's
     hol_agent.stop("second")  # no ChatView turns in it: the earlier record stays
