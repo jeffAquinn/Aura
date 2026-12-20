@@ -1,6 +1,6 @@
 # Supervised defensive engineering
 
-The Developer container adds **Defensive Analysis** before every work prompt, including retries and read-only reviews. The fixed connection probe stays unchanged. The audit event records that Aura required the step. It cannot prove the engine reasoned correctly. The paid pilot separately requires human review of integrity, authorization, resilience and a passing regression check before accepting work.
+The Developer container adds **Defensive Analysis** before every work prompt, including retries and read-only reviews. The fixed connection probe stays unchanged. The audit event records that Aura required the step. It cannot prove the engine reasoned correctly. The paid pilot separately requires human review of integrity, authorization and resilience, and it reads the before and after test reports itself: nobody types in that the regression check passed.
 
 Use the operator console from the project root. It has no marketplace account, agent dispatch, payment or submission tool. It cannot stop work done outside this workflow. The operator checks the real agreement and enters only approved metadata. No client text, paths, code, receipts, names or credentials belong in these inputs. Use integer USD cents and nonoverlapping minutes. All commands below use the existing Aura installation.
 
@@ -37,12 +37,11 @@ Run `uv run python -m aura.agency assess offer.json` for the boundary card and f
 {
   "change": "deduplicate",
   "integrity_checked": true, "authorization_checked": true, "resilience_checked": true,
-  "regression_passed": true,
   "evidence_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 }
 ```
 
-Run `uv run python -m aura.agency review SCOPE_DIGEST review.json`. Replace SCOPE_DIGEST with the approved scope hash. Check the authorized change and tests before confirming. A changed deliverable needs a new review. The operator alone handles any external submission and financial decisions.
+Run `uv run python -m aura.agency review SCOPE_DIGEST review.json --before before.xml --after after.xml`. Replace SCOPE_DIGEST with the approved scope hash. The two files are JUnit XML reports of the same test suite (`pytest --junitxml=before.xml`, or any runner's equivalent): one run against the revision with the defect, one against the deliverable. The review is refused unless at least one test failed before, every test passes after, and no test from the first report is missing from the second. A test that errored counts as failed. A skipped test is neither: skipped before, it isn't a demonstrated fix, and skipped after, it isn't a pass. The card shows each report's SHA-256 and the counts of tests, fixed and added. The ledger keeps those and no test names, and the same after file can't close a second job (a byte-for-byte check: it catches a reused file, not rerun results). The console can't tell where a report came from: the operator runs both suites, or watches them run, and confirms the digests on the card match those files. Check the authorized change and tests before confirming. A changed deliverable needs a new review. The operator alone handles any external submission and financial decisions.
 
 `outcome.json`
 

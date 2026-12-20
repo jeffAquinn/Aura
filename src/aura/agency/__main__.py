@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import secrets
@@ -10,6 +11,7 @@ import tempfile
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from xml.etree import ElementTree
 
 import httpx
 from pydantic import ValidationError
@@ -27,6 +29,36 @@ def decode(raw):
         return obj
 
     return json.loads(raw, object_pairs_hook=unique)
+
+
+def junit(path):
+    """A JUnit XML report as (digest, {test id: True passed, False failed or errored, None skipped})."""
+    raw = path.read_bytes()
+    # No entity definitions, in any encoding: a NUL byte means a wide encoding hid them from this check.
+    if len(raw) > 5_000_000 or any(
+        x in raw for x in (b"<!DOCTYPE", b"<!ENTITY", b"\x00")
+    ):
+        raise ValueError("Unsupported test report")
+    try:
+        cases = list(ElementTree.fromstring(raw).iter("testcase"))
+    except ElementTree.ParseError:
+        raise ValueError("Unreadable test report") from None
+    tests = {}
+    for case in cases:
+        name = f"{case.get('classname', '')}::{case.get('name') or ''}"
+        if not case.get("name") or name in tests:
+            raise ValueError("Unnamed or repeated test in report")
+        kinds = {child.tag for child in case}
+        tests[name] = (
+            False
+            if kinds & {"failure", "error"}
+            else None
+            if "skipped" in kinds
+            else True
+        )
+    if not tests:
+        raise ValueError("Empty test report")
+    return hashlib.sha256(raw).hexdigest(), tests
 
 
 def show(value):
@@ -162,6 +194,8 @@ def execute(args, root, settings):
             offer = pilot.Offer.model_validate(data)
             if action == "assess":
                 return offer.card()
+        if action == "review":
+            proof = pilot.prove(junit(args.before), junit(args.after))
     with ledger(root) as state:
         if action == "start":
             return pilot.start(state, offer, qa.route_for(settings), confirm)
@@ -170,6 +204,7 @@ def execute(args, root, settings):
                 state,
                 args.scope,
                 pilot.Review.model_validate(data),
+                proof,
                 qa.route_for(settings),
                 confirm,
             )
@@ -209,6 +244,9 @@ def main():
         if action in ("review", "finish"):
             command.add_argument("scope")
         command.add_argument("file", type=Path)
+        if action == "review":
+            command.add_argument("--before", type=Path, required=True)
+            command.add_argument("--after", type=Path, required=True)
     sub.add_parser("promote").add_argument("principle", choices=pilot.PRINCIPLES)
     sub.add_parser("snapshot")
     status = sub.add_parser("status")

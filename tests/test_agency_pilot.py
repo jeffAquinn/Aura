@@ -47,9 +47,11 @@ CHECKS = pilot.Review(
     integrity_checked=True,
     authorization_checked=True,
     resilience_checked=True,
-    regression_passed=True,
     evidence_sha256="b" * 64,
 )
+BEFORE = {"t::retry": False, "t::kept": True}
+AFTER = {"t::retry": True, "t::kept": True, "t::added": True}
+PROOF = pilot.prove(("c" * 64, BEFORE), ("d" * 64, AFTER))
 RESULT = pilot.Outcome(
     result="accepted",
     received=1200,
@@ -62,6 +64,15 @@ RESULT = pilot.Outcome(
 
 def yes(_):
     return True
+
+
+def junit(path, tests):
+    cases = "".join(
+        f'<testcase classname="t" name="{name[3:]}">{"" if ok else "<failure/>"}</testcase>'
+        for name, ok in tests.items()
+    )
+    path.write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>")
+    return path
 
 
 def run(role):
@@ -131,6 +142,10 @@ def test_dispatch_before_engine(tmp_path, monkeypatch, engine, read_only):
         assert message.startswith("Mandatory first step")
         assert all(x in message for x in ("Integrity", "Authorization", "Resilience"))
         assert ("Review only" in message) == read_only
+        # The preamble must not invite a leading section (verdicts are read from line one)
+        # or forbid a tool the task grants.
+        assert "keep a required first line or output schema exactly" in message
+        assert "contact third parties" not in message and "stay available" in message
     with pytest.raises(ValueError):
         prepare_task("nul\x00", read_only=True)
 
@@ -215,7 +230,6 @@ def test_one_job_scope_and_evidence(ready):
     with pytest.raises(ValueError):
         pilot.finish(ready, OFFER.scope_sha256, RESULT, yes)
     for changed in (
-        {"regression_passed": False},
         {"integrity_checked": False},
         {"authorization_checked": False},
         {"resilience_checked": False},
@@ -223,11 +237,35 @@ def test_one_job_scope_and_evidence(ready):
     ):
         with pytest.raises(ValueError):
             pilot.review(
-                ready, OFFER.scope_sha256, CHECKS.model_copy(update=changed), ROUTE, yes
+                ready,
+                OFFER.scope_sha256,
+                CHECKS.model_copy(update=changed),
+                PROOF,
+                ROUTE,
+                yes,
             )
+    with pytest.raises(ValidationError):
+        pilot.Review.model_validate(CHECKS.model_dump() | {"regression_passed": True})
     with pytest.raises(ValueError):
-        pilot.review(ready, OFFER.scope_sha256, CHECKS, ROUTE, lambda _: False)
-    assert not pilot.review(ready, OFFER.scope_sha256, CHECKS, ROUTE, yes)["submitted"]
+        pilot.review(ready, OFFER.scope_sha256, CHECKS, PROOF, ROUTE, lambda _: False)
+    shown = []
+    reviewed = pilot.review(
+        ready,
+        OFFER.scope_sha256,
+        CHECKS,
+        PROOF,
+        ROUTE,
+        lambda c: shown.append(c) or True,
+    )
+    assert not reviewed["submitted"]
+    assert shown[0]["tests"] == {
+        "before_sha256": "c" * 64,
+        "after_sha256": "d" * 64,
+        "tests": 3,
+        "fixed": 1,
+        "added": 1,
+    }
+    assert ready["review"]["tests"] == shown[0]["tests"]
     for changed in ({"refunds": 1201}, {"evidence_sha256": "e" * 64}):
         with pytest.raises(ValueError):
             pilot.finish(
@@ -247,6 +285,7 @@ def test_tripartite_transfer_and_economics(tmp_path, ready):
             ready,
             offer.scope_sha256,
             CHECKS.model_copy(update={"evidence_sha256": outcome.evidence_sha256}),
+            PROOF.model_copy(update={"after_sha256": str(i) * 64}),
             ROUTE,
             yes,
         )
@@ -265,6 +304,67 @@ def test_tripartite_transfer_and_economics(tmp_path, ready):
     assert len(json.loads((Path(path) / "Work_Logs/records.json").read_text())) == 4
 
 
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ({"t::kept": True}, AFTER),  # nothing failed before: no demonstrated fix
+        ({"t::added": False}, {"t::added": False}),  # still failing
+        (BEFORE, AFTER | {"t::kept": False}),  # the change broke a passing test
+        (BEFORE, {"t::retry": True}),  # a test was removed
+        (BEFORE | {"t::gone": False}, AFTER),  # the failing test was deleted, not fixed
+        ({}, AFTER),
+        (BEFORE, {}),
+        ({"t::retry": None, "t::kept": True}, AFTER),  # skipped before is not a failure
+        (BEFORE, AFTER | {"t::kept": None}),  # skipped after is not a pass
+    ],
+)
+def test_no_review_without_a_demonstrated_fix(before, after):
+    with pytest.raises(ValueError):
+        pilot.prove(("c" * 64, before), ("d" * 64, after))
+
+
+def test_reports_are_read_not_typed(tmp_path, ready):
+    before = console.junit(junit(tmp_path / "before.xml", BEFORE))
+    after = console.junit(junit(tmp_path / "after.xml", AFTER))
+    assert before[1] == BEFORE and after[1] == AFTER and before[0] != after[0]
+    proof = pilot.prove(before, after)
+    assert (proof.tests, proof.fixed, proof.added) == (3, 1, 1)
+    with pytest.raises(ValueError):
+        pilot.prove(before, before)
+    for kind, read in (("error", False), ("failure", False), ("skipped", None)):
+        path = tmp_path / "x.xml"
+        path.write_text(
+            f'<testsuite><testcase classname="t" name="a"><{kind}/></testcase></testsuite>'
+        )
+        assert console.junit(path)[1] == {"t::a": read}
+    for bad in (
+        "<testsuite/>",
+        "not a report",
+        '<!DOCTYPE x [<!ENTITY a "b">]><testsuite><testcase classname="t" name="a"/></testsuite>',
+        '<testsuite><testcase classname="t" name="a"/><testcase classname="t" name="a"/></testsuite>',
+        '<testsuite><testcase classname="t"/></testsuite>',
+        '<testsuite><testcase classname="t" name="a"/></testsuite>'.encode("utf-16"),
+    ):
+        path.write_bytes(bad if isinstance(bad, bytes) else bad.encode())
+        with pytest.raises(ValueError):
+            console.junit(path)
+    # The same passing report cannot close a second job.
+    pilot.start(ready, OFFER, ROUTE, yes)
+    pilot.review(ready, OFFER.scope_sha256, CHECKS, proof, ROUTE, yes)
+    pilot.finish(ready, OFFER.scope_sha256, RESULT, yes)
+    other = OFFER.model_copy(update={"scope_sha256": "9" * 64, "domain": "education"})
+    pilot.start(ready, other, ROUTE, yes)
+    with pytest.raises(ValueError, match="already used"):
+        pilot.review(
+            ready,
+            other.scope_sha256,
+            CHECKS.model_copy(update={"evidence_sha256": "8" * 64}),
+            proof,
+            ROUTE,
+            yes,
+        )
+
+
 def test_console_round_trip_from_documented_cards(tmp_path, monkeypatch, ready):
     docs = (Path(__file__).parents[1] / "docs/defensive-pilot.md").read_text()
     offer, checks, outcome = re.findall(r"```json\n(.*?)\n```", docs, re.DOTALL)
@@ -274,7 +374,13 @@ def test_console_round_trip_from_documented_cards(tmp_path, monkeypatch, ready):
 
     def invoke(action, data):
         card.write_text(data)
-        args = SimpleNamespace(action=action, file=card, scope="a" * 64)
+        args = SimpleNamespace(
+            action=action,
+            file=card,
+            scope="a" * 64,
+            before=junit(tmp_path / "before.xml", BEFORE),
+            after=junit(tmp_path / "after.xml", AFTER),
+        )
         return console.execute(args, root, None)
 
     assert invoke("assess", offer)["estimated"]["hourly_cents"] == 6500
@@ -288,7 +394,8 @@ def test_console_round_trip_from_documented_cards(tmp_path, monkeypatch, ready):
         invoke("start", offer)
     monkeypatch.setattr(console, "confirm", yes)
     assert invoke("start", offer)["status"] == "Revenue"
-    assert invoke("review", checks)["submitted"] is False
+    reviewed = invoke("review", checks)
+    assert reviewed["submitted"] is False and reviewed["tests"]["fixed"] == 1
     assert invoke("finish", outcome)["actual"]["net_cents"] == 26000
     with pytest.raises(ValueError):
         invoke("start", offer)

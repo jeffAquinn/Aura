@@ -6,8 +6,11 @@ User scope is a working, supervised defensive pilot without changing the Vault o
 
 * Developer dispatch now prepares a mandatory Defensive Analysis instruction and records the requirement. The connection probe keeps its exact protocol. There is no proof of model compliance from that event alone.
 * `src/aura/agency/` implements a Python console with local synthetic qualification, human-attested Neo and Trinity answers, scope and delivery review, one active job, evidence-bound closure, effort and financial reporting, and three private record views. No native UI change.
+* The paid review gate reads two JUnit XML reports (`review SCOPE review.json --before … --after …`) and derives the regression proof itself: a test failed before, every test passes after, none went missing. The typed `regression_passed` flag is gone and is rejected. The ledger keeps report digests and counts only.
+* Aura reviewed that change in chat on Gemma 4 (December 20): it closes her Proof of Compliance finding for the paid gate. Her remaining point is provenance: the console can't tell where a report came from, so a forged before report would pass. The operator attests to both runs. Tying a report to one authentic run (a signed digest or a task identifier inside the report) is the next bounded task, not part of this one.
+* Still open, and disclosed in the guide: the Developer dispatch records that Defensive Analysis was required, not that the engine did it.
 * One disposable local Gemma exercise scored 20/20. No real qualification persisted. Neo and Trinity have not been qualified. Revenue remains locked. Do not use the assisted research replay as qualification.
-* A restricted run failed at the Neo terminal fixture. The normal integration run passed 1,206 with 14 live tests excluded. The subsequent focused suite passed 22 including the guide example. The 20 legacy research tests passed. New files pass Ruff. The two existing Developer modules retain their previous lint counts.
+* The integration selection below passed 1,215 with 14 live tests excluded, and the focused suite passed 32, including the guide's example cards. Ruff is clean on the new files.
 
 Verification commands from the root
 
@@ -17,4 +20,4 @@ uv run python -B -m unittest discover -s research/agency
 uv run python -m aura.agency --help
 ```
 
-At checkpoint, request Aura's read-only adversarial review of the tested result using the existing chat. Address concrete defects only. Avoid a normal post-commit mirror refresh or ship script while the no-Vault-write instruction applies. No deployment or restart is implied.
+Next steps, in the user's order: run the real Phase A qualification for Aura, Neo and Trinity (an operator sits at the terminal for the last two), then report provenance. Nothing here deploys, submits or pays.

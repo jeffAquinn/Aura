@@ -113,7 +113,6 @@ class Review(Record):
     integrity_checked: bool
     authorization_checked: bool
     resilience_checked: bool
-    regression_passed: bool
     evidence_sha256: Evidence
     change: Literal[
         "validate-before-write",
@@ -131,6 +130,38 @@ CHANGES = {
     "concurrency": "atomic-reservation",
     "bounds": "enforce-boundary",
 }
+
+
+class Proof(Record):
+    """Derived from two test reports. Holds digests and counts, never test names."""
+
+    before_sha256: Evidence
+    after_sha256: Evidence
+    tests: int
+    fixed: int
+    added: int
+
+
+def prove(before, after):
+    """Each side is (report digest, {test id: True, False or None for skipped}). Nobody types the verdict."""
+    (old_digest, old), (new_digest, new) = before, after
+    if not old or not new or old_digest == new_digest:
+        raise ValueError("Two different, non-empty test reports are required")
+    if any(passed is not True for passed in new.values()):
+        raise ValueError("The after report has a test that did not pass")
+    if set(old) - set(new):
+        raise ValueError("A test in the before report is missing afterwards")
+    # A test skipped before proves nothing: only one that ran and failed counts as fixed.
+    fixed = sum(passed is False for passed in old.values())
+    if not fixed:
+        raise ValueError("No test failed before the change: no demonstrated fix")
+    return Proof(
+        before_sha256=old_digest,
+        after_sha256=new_digest,
+        tests=len(new),
+        fixed=fixed,
+        added=len(new) - len(old),
+    )
 
 
 class Outcome(Record):
@@ -167,7 +198,7 @@ def start(state, offer, route, approval):
     return {"status": "Revenue", "card": card}
 
 
-def review(state, scope, checks, route, approval):
+def review(state, scope, checks, proof, route, approval):
     active = state["active"]
     if (
         not active
@@ -179,21 +210,26 @@ def review(state, scope, checks, route, approval):
         checks.integrity_checked
         and checks.authorization_checked
         and checks.resilience_checked
-        and checks.regression_passed
         and checks.change == CHANGES[active["principle"]]
     ):
         raise ValueError("Missing or unrelated defensive evidence")
-    if any(r["evidence_sha256"] == checks.evidence_sha256 for r in state["Resolution"]):
+    if any(
+        r["evidence_sha256"] == checks.evidence_sha256
+        or (r["checks"] or {}).get("tests", {}).get("after_sha256")
+        == proof.after_sha256
+        for r in state["Resolution"]
+    ):
         raise ValueError("Evidence already used")
     card = {
         "scope": active,
         "checks": checks.model_dump(),
+        "tests": proof.model_dump(),
         "decision": "Review this exact deliverable for manual submission",
     }
     if not approval(card):
         raise ValueError("Submission review denied")
-    state["review"] = checks.model_dump()
-    return {"status": "Reviewed", "submitted": False}
+    state["review"] = checks.model_dump() | {"tests": proof.model_dump()}
+    return {"status": "Reviewed", "submitted": False, "tests": proof.model_dump()}
 
 
 def finish(state, scope, outcome, approval):
