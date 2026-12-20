@@ -370,12 +370,14 @@ class WebBridge(ComputerBridge):
             return self._refuse(tool, url, "", str(e))
         # Which part of the page to show. Used on this Mac only, so neither needs a card. A position a
         # client wrote as "5500" or 5500.0 is read as one; anything else is refused, never read as 0.
+        from aura.tools.web import clean_find  # here: aura.tools imports this module
+
         start, find = args.get("start"), args.get("find")
         if (isinstance(start, str) and start.strip().isdigit()) or (type(start) is float and start.is_integer()):
             start = int(start)
         if start is not None and (type(start) is not int or start < 0):
             return self._refuse(tool, url, host, "start must be a character position: a whole number, 0 or more.")
-        part = {"start": start or 0, "find": find[:200] if isinstance(find, str) else ""}
+        part = {"start": start or 0, "find": clean_find(find)}  # cleaned once: the same text is used, recorded and shown
         # R2 on the bridge: Neo and Trinity always hold private Vault content, so an address with a query
         # or fragment (where data can ride along) needs the user's card each time, even for an approved site.
         parts = urlsplit(url)
@@ -386,7 +388,9 @@ class WebBridge(ComputerBridge):
                                                  + (" at that address." if carries else "."))
         if self.stopped():
             return self._refuse(tool, url, host, "The run ended before the read.")
-        self.on_action({"tool": tool, "url": url, "host": host, "allowed": True})
+        # The record says which part was asked for, as it was understood (a plain read adds nothing).
+        asked = {k: v for k, v in part.items() if v} if tool == "read_page" else {}
+        self.on_action({"tool": tool, "url": url, "host": host, "allowed": True, **asked})
         return {"ok": True, "text": self.reading.read(tool, url, **(part if tool == "read_page" else {}))}
 
     def _refuse(self, tool: str, url: str, host: str, reason: str) -> dict:

@@ -6,6 +6,7 @@ answered for this exact query, and a query with characters the card can't show i
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -157,6 +158,7 @@ def web_tools(search: WebSearch) -> list[BaseTool]:
 
 # ── The Web Reader's tools (spec firecrawl-web-reader-design.md, T4) ──────────────────────────
 
+log = logging.getLogger(__name__)
 READ_PAGE_CHARS = 5_500  # one part of a page: under untrusted()'s 6,000-character cut (the model's window)
 PAGE_KEPT_SECONDS = 600.0  # a read page stays in memory this long, so its next part isn't fetched again
 PAGES_KEPT = 4
@@ -168,6 +170,16 @@ CRAWL_TOTAL_CHARS = 5_500  # a crawl's summary: each page's title, address and o
 CRAWL_PAGE_CHARS = 160
 MAP_SHOWN = 200
 NOT_READ = "Not read: {reason} Nothing left this Mac."
+
+
+def clean_find(find: object) -> str:
+    """A `find` as it is used, recorded and shown: one line of visible characters, 200 at most. The
+    text comes from a model that may have read a hostile page, so no line break or hidden character
+    of its choosing reaches the terminal or the log."""
+    if not isinstance(find, str):
+        return ""
+    visible = "".join(c if c.isprintable() or c.isspace() else "" for c in find)
+    return " ".join(visible.split())[:FIND_CHARS]
 
 
 class WebReading:
@@ -233,7 +245,10 @@ class WebReading:
     def read(self, tool: str, url: str, limit: int | None = None, start: int = 0, find: str = "") -> str:
         """`start` and `find` choose which part of a page comes back. They are used here, on the text
         already read: neither is ever part of what is sent to the site."""
-        result = self.outcome(tool, url, limit, kept=bool(start or find))
+        find = clean_find(find)
+        start = max(0, int(start))
+        part = tool == "read_page" and bool(start or find)  # decided once: the kept copy, and the record
+        result = self.outcome(tool, url, limit, kept=part)
         if isinstance(result, str):
             return result
         notes = []
@@ -246,8 +261,10 @@ class WebReading:
             page = result.pages[0]
             whole, prefix = page.markdown, ""
             start = max(0, min(int(start), len(whole)))
-            if find := " ".join(str(find).split())[:FIND_CHARS]:
+            found = None
+            if find:
                 at = _find(whole, find, start)  # from `start` on, so find and start together still move forward
+                found = at >= 0
                 if at >= 0:
                     start = at
                 elif start:
@@ -269,6 +286,15 @@ class WebReading:
                 top = f"Part: {position}: the end of the page.\n\n"
                 bottom = f"\n… ({position}: the end of the page.)"
             text = head + top + prefix + whole[start:end] + bottom
+            if part:
+                # Which part was shown and the phrase looked for, not the page's body. A part can come
+                # from the kept copy, with no fetch and so no web_read of its own. The page is already
+                # read, so a row that can't be written doesn't take the part back.
+                try:
+                    self.audit.record("web_read_part", url=url, start=start, end=end, of=len(whole),
+                                      **({"find": find, "found": found} if find else {}))  # fmt: skip
+                except OSError:
+                    log.exception("couldn't record web_read_part")
         elif tool == "map_site":
             shown: list[str] = []
             for link in result.links[:MAP_SHOWN]:  # whole addresses only, within the model's budget

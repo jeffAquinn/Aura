@@ -2603,7 +2603,8 @@ class HolAgent:
     def _web_action(self, session: AgentSession, who: str, row: dict, report) -> None:
         """Every web read Neo or Trinity asks for, allowed or refused: audited, logged and shown."""
         if row.get("allowed"):
-            report(f"{who} → {row['tool']} {row['url']}")
+            part = "".join(f" ({key} {row[key]!r})" for key in ("find", "start") if row.get(key))
+            report(f"{who} → {row['tool']} {row['url']}{part}")
         else:
             report(f"Refused: {who} → {row['tool']} {row['url']}: {row['reason']}")
         self.audit.record("hol_web_read", terminal=session.terminal_id, who=who, **row)
