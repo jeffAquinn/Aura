@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from aura.audit import AuditLog
+from aura.developer.defense import prepare_task
 from aura.developer.engines import CLAUDE_VERSION, CODEX_VERSION, Engine, EngineEvent
 from aura.secrets import Secrets
 from aura.tools.sandbox import (
@@ -546,6 +547,14 @@ class DevContainer:
             workspace_read_only: bool = False,
             extra_read_only_mount: tuple[Path, str] | None = None) -> RunOutcome:  # fmt: skip
         outcome, seconds = RunOutcome(), 0.0
+        try:
+            prepared = prepare_task(prompt, read_only=workspace_read_only)
+        except ValueError as error:
+            outcome.error = str(error)
+            return outcome
+        if prepared != prompt:
+            self.audit.record("defensive_analysis_required", engine=engine.name, read_only=workspace_read_only)
+        prompt = prepared
         try:
             docker = self.ensure(lambda s: on_event(EngineEvent("status", s)))
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:

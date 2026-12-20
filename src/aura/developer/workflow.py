@@ -31,6 +31,7 @@ from aura.audit import AuditLog
 from aura.config import Settings
 from aura.developer import vault_tasks as vt
 from aura.developer import workspace as ws
+from aura.developer.defense import CONNECTION_CHECK_PROMPT
 from aura.developer.engines import ENGINES, Engine, EngineEvent
 from aura.governor.workshop import Task, Workshop
 from aura.masking import PATTERNS_ONLY, Masker
@@ -44,10 +45,6 @@ RUNNING = ("queued", "developing", "auditing", "repairing")
 KEEP_SCRATCH = 24 * 3600.0  # seconds a failed or interrupted job's scratch folder is kept, for diagnosis
 CREDENTIAL_COPIES = ("codex", "codex.sum")  # an engine's per-run sign-in copy: never kept
 CONNECTION_CHECK_TIMEOUT = 90.0
-CONNECTION_CHECK_PROMPT = (
-    "This is Aura's connection check. Do not read, create, edit, or delete any files, and do not run shell "
-    "commands or use tools. Reply with exactly: Aura developer connection ready."
-)
 
 
 class DeveloperError(ValueError):
