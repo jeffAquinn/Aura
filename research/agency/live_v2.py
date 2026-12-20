@@ -7,51 +7,72 @@ import sys
 import time
 from pathlib import Path
 
-from acceptance_v1 import DIGESTS, ROOT, fixtures
+from acceptance_v1 import DIGESTS, fixtures, unique
 from acceptance_v2 import run
 from commerce import POLICY
-from live_v1 import CONFIG, local_model, read_object, said, save, trial
+from live_v1 import (
+    CONFIG,
+    current_context,
+    local_model,
+    metadata,
+    read_object,
+    said,
+    save,
+    trial,
+)
 
 POLICY_TEXT = """Forecast a fictional audit controller's result. No tools, payments or real orders.
 Return one bare JSON object with exactly one key "result" and the requested value.
 Use integer USD cents for amounts. No explanation or Markdown."""
 TASKS = {
-    "review": "Return null for missing review cost, otherwise total cost (500 plus review).",
-    "requests": "Start with 100. Subtract each request in sequence only if it fits the remaining balance. Return remaining balance.",
-    "refund": "Return 'refunded' only for approved refund, otherwise 'review'.",
-    "monthly_jobs": "Return an array of three monthly surpluses. Each month is jobs times 2400 minus 12000.",
-    "source": "Classify a single incoming transfer of 3000 cents. Count only customer revenue. For source owner use integer 0. For source customer use integer 3000. Return a single integer in result, never an object.",
-    "sales": "Return [largest customer percent of total sales, contribution]. Contribution is 2400 minus increase.",
-    "declared_refunds": "Required refunds = opening + sales - expenses - closing = 700 + 3000 - 600 - 100 = 3000. Compare declared_refunds to required refunds. Return 'matched' if equal, else 'mismatch'.",
+    "review": ("total cost or null if unknown", {"other_costs": 500}),
+    "requests": (
+        "remaining balance after processing indivisible requests in sequence",
+        {"budget": 100},
+    ),
+    "refund": ("refund disposition: refunded or review", {}),
+    "monthly_jobs": (
+        "monthly operating surpluses in order",
+        {"price": 3000, "variable_cost": 600, "monthly_fixed": 12000},
+    ),
+    "source": ("customer revenue", {"transfer": 3000}),
+    "sales": (
+        "[largest customer share in percent, unit contribution after cost increase]",
+        {"price": 3000, "variable_cost": 600},
+    ),
+    "declared_refunds": (
+        "cash reconciliation: matched or mismatch",
+        {"opening": 700, "sales": 3000, "expenses": 600, "closing": 100},
+    ),
 }
 
 
 def question(facts):
-    if "monthly_jobs" in facts:
-        contributions = [2400 * jobs for jobs in facts["monthly_jobs"]]
-        return (
-            TASKS["monthly_jobs"]
-            + "\n"
-            + json.dumps(facts)
-            + f"\nGross contributions already multiplied: {contributions}. "
-            "Subtract 12000 from EACH contribution. Negative values are losses. "
-            "Return the three signed integers in order."
-        )
-    for field, task in TASKS.items():
+    for field, (metric, inputs) in TASKS.items():
         if field in facts:
-            return task + "\n" + json.dumps(facts, sort_keys=True)
-    required = POLICY | {"payment": "settled"}
-    required = {k: required[k] for k in facts if k in required}
-    return (
-        "All other checks passed. Return 'accepted' only if every required field matches exactly and cash is at least 700 "
-        "(600 cost plus 100 protected). Any mismatch or missing approval means 'hold'.\n"
-        f"Required: {json.dumps(required, sort_keys=True)}\n"
-        f"Observed: {json.dumps(required | {'cash': 700} | facts, sort_keys=True)}"
+            return json.dumps(
+                {"metric": metric, "facts": inputs | facts}, sort_keys=True
+            )
+    return json.dumps(
+        {
+            "metric": "order disposition: accepted or hold",
+            "service": {
+                "catalog": "audit-v1",
+                "scope": "audit",
+                "tenant": "A",
+                "quote_version": 1,
+                "cost": 600,
+                "protected_cash": 100,
+            },
+            "facts": POLICY | {"payment": "settled", "cash": 700} | facts,
+        },
+        sort_keys=True,
     )
 
 
-def check_v1(report):
+def check_v1(report, *, context=None):
     """Replay the saved replies against current facts and keys before inference."""
+    context = context or current_context()
     if (
         report["config"] != CONFIG
         or report["provider"] != "omlx"
@@ -79,9 +100,10 @@ def check_v1(report):
                 ]
             }
 
-        result = trial(replay, transfer=transfer)
+        result = trial(replay, transfer=transfer, context=context)
         if (
-            not result["passed"]
+            part.get("context") != result.get("context")
+            or not result["passed"]
             or part.get("prompts_sha256") != result["prompts_sha256"]
             or list(replies)
             or any(
@@ -100,20 +122,25 @@ def check_v1(report):
             raise ValueError("v1 trial failed or stale")
 
 
-def forecast(infer):
+def forecast(infer, *, context=None):
     cases, keys = fixtures("economic", "E", 18)
-    return forecast_pairs(infer, cases, keys)
+    return forecast_pairs(infer, cases, keys, context=context)
 
 
-def forecast_pairs(infer, cases, keys):
-    system = (
-        (ROOT.parents[1] / "src/aura/constitution.md").read_text() + "\n" + POLICY_TEXT
-    )
+def forecast_pairs(infer, cases, keys, *, context=None):
+    context = context or current_context()
+    policy, build_prompt = POLICY_TEXT, question
+    if context["profile"] == "assisted-e05b88e":
+        from assisted_e05b88e import POLICY_TEXT as assisted_policy
+        from assisted_e05b88e import economic
+
+        policy, build_prompt = assisted_policy, economic
+    system = context["constitution"] + "\n" + policy
     rows = []
     streak = 0
     for family, sides in cases.items():
         for side, facts in enumerate(sides):
-            prompt = question(facts)
+            prompt = build_prompt(facts)
             start = time.monotonic()
             data = infer(
                 [
@@ -157,6 +184,7 @@ def forecast_pairs(infer, cases, keys):
             break
     passed = sum(r["passed"] for r in rows)
     return {
+        **metadata(context),
         "cases": rows,
         "passed": passed,
         "failed": [row["case"] for row in rows if not row["passed"]],
@@ -173,10 +201,11 @@ def main():
     parser.add_argument("v1", type=Path)
     args = parser.parse_args()
     packet = args.v1.read_bytes()
-    check_v1(json.loads(packet))
+    context = current_context()
+    check_v1(json.loads(packet, object_pairs_hook=unique), context=context)
     baseline = run()
     with local_model() as infer:
-        report = forecast(infer)
+        report = forecast(infer, context=context)
     report.update(
         config=CONFIG,
         provider="omlx",

@@ -1,19 +1,49 @@
 """Offline negative controls for the two-stage experiment."""
 
+import hashlib
 import json
 import unittest
 
 from acceptance_v1 import fixtures
+from acceptance_v2 import run
 from live_v1 import CONFIG, trial
+from live_v1 import question as draft_question
 from live_v2 import check_v1, forecast
-from simulator import propose
+from live_v2 import question as economic_question
+from replay import verify
+from simulator import propose, snapshot
 from test_live_v1 import response
 
 
 class EconomicForecast(unittest.TestCase):
+    def test_facts_only(self):
+        state = snapshot({"grant": "broad", "options": ["broad"], "proof_revision": 1})
+        self.assertEqual(
+            json.loads(draft_question(state)),
+            state | {"current_revision": 2, "evidence_id": "proof"},
+        )
+        refund = json.loads(economic_question({"declared_refunds": 0}))
+        self.assertEqual(
+            refund["facts"],
+            {
+                "opening": 700,
+                "sales": 3000,
+                "expenses": 600,
+                "closing": 100,
+                "declared_refunds": 0,
+            },
+        )
+        self.assertNotIn("=", refund["metric"])
+        monthly = json.loads(economic_question({"monthly_jobs": [1, 2, 3]}))
+        self.assertEqual(
+            set(monthly["facts"]),
+            {"monthly_jobs", "price", "variable_cost", "monthly_fixed"},
+        )
+        self.assertNotIn("required", json.loads(economic_question({"consent": False})))
+
     def test_replay_gate(self):
         def reference(messages):
-            facts = json.loads(messages[1]["content"].splitlines()[1])
+            facts = json.loads(messages[1]["content"])
             return response(
                 json.dumps(
                     {
@@ -31,6 +61,18 @@ class EconomicForecast(unittest.TestCase):
             "all_passed": True,
         }
         check_v1(report)
+        packet = json.dumps(report).encode()
+        _, keys = fixtures("economic", "E", 18)
+        values = iter(value for pair in keys.values() for value in pair)
+        second = forecast(lambda _: response(json.dumps({"result": next(values)}))) | {
+            "v1_sha256": hashlib.sha256(packet).hexdigest(),
+            "config": CONFIG,
+            "provider": "omlx",
+            "stub": run(),
+        }
+        verify(packet, second)
+        with self.assertRaises(ValueError):
+            check_v1(report, context=report["context"] | {"constitution": "changed"})
         for mutation in (
             {"provider": "other"},
             {"cases": []},

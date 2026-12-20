@@ -1,12 +1,13 @@
 """Deterministic example period. No actual customer or provider data."""
 
-from commerce import Order
+from commerce import Period
 from economics import cost, period
 from reconciliation import Receipt, reconcile
 
 
 def summary():
-    order = Order()
+    month = Period()
+    order = month.order()
     if not (
         order.post(Receipt()) and order.reserve() and order.fulfill() and order.accept()
     ):
@@ -59,13 +60,14 @@ def summary():
 
 
 def refunded_period():
-    order = Order()
+    month = Period()
+    order = month.order()
     if not (
         order.post(Receipt())
         and order.reserve()
         and order.fulfill()
         and order.accept()
-        and order.refund(True)
+        and order.refund(month.approve_refund("job-1", "receipt-1", 3000))
     ):
         raise ValueError("refund scenario failed")
     paid = 12000 + cost()

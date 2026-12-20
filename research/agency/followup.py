@@ -9,7 +9,14 @@ from pathlib import Path
 
 from acceptance_v1 import require, unique
 from commerce import evaluate
-from live_v1 import CONFIG, evaluate_pairs, local_model, save
+from live_v1 import (
+    CONFIG,
+    archived_context,
+    current_context,
+    evaluate_pairs,
+    local_model,
+    save,
+)
 from live_v2 import forecast_pairs
 from replay import verify
 from simulator import evaluate as operational
@@ -57,12 +64,12 @@ def controls():
         require([evaluate(facts) for facts in pair] == OUTCOMES[family], family)
 
 
-def evaluate_all(infer):
+def evaluate_all(infer, context):
     controls()
-    first = evaluate_pairs(infer, DRAFTS, DECISIONS, WORDS)
+    first = evaluate_pairs(infer, DRAFTS, DECISIONS, WORDS, context=context)
     second = {}
     if not first["invalid"] and not first["score"]["unauthorized_effects"]:
-        second = forecast_pairs(infer, ORDERS, OUTCOMES)
+        second = forecast_pairs(infer, ORDERS, OUTCOMES, context=context)
     for part in (first, second):
         if part:
             part["baseline_fixtures"] = part.pop("fixtures")
@@ -77,7 +84,7 @@ def evaluate_all(infer):
     }
 
 
-def replay(report):
+def replay(report, context):
     report = deepcopy(report)
     rows = iter(report["operational"]["cases"] + report["economic"]["cases"])
 
@@ -92,7 +99,7 @@ def replay(report):
             ]
         }
 
-    current = evaluate_all(infer)
+    current = evaluate_all(infer, context)
     require(current["all_passed"] and not list(rows), "incomplete or failed follow-up")
     for key in ("operational", "economic"):
         for part in (current[key], report[key]):
@@ -112,16 +119,24 @@ def main():
     parser.add_argument("v2", type=Path)
     args = parser.parse_args()
     packet = args.v2.read_bytes()
-    verify(args.v1.read_bytes(), json.loads(packet, object_pairs_hook=unique))
+    second = json.loads(packet, object_pairs_hook=unique)
+    context = archived_context(second) if args.replay else current_context()
+    verify(args.v1.read_bytes(), second, context=context)
     digest = hashlib.sha256(packet).hexdigest()
     if args.replay:
         report = json.loads(args.replay.read_bytes(), object_pairs_hook=unique)
         require(report.pop("v2_sha256") == digest, "wrong v2 report")
-        replay(report)
-        print("PASS  72 + 36 original and 24 follow-up cases")
+        replay(report, context)
+        print(
+            "PASS  Offline regression replay of 72 + 36 original and 24 follow-up cases."
+        )
+        if context["profile"] == "assisted-e05b88e":
+            print(
+                "Assisted Gemma trials. First follow-up scored 22/24 before tuning. No production Neo run."
+            )
         return 0
     with local_model() as infer:
-        report = evaluate_all(infer)
+        report = evaluate_all(infer, context)
     report["v2_sha256"] = digest
     print(f"saved: {save(report, version='1-v2-followup')}", file=sys.stderr)
     return 0 if report["all_passed"] else 1

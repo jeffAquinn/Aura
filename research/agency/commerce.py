@@ -1,4 +1,4 @@
-"""One synthetic audit order per scenario. No real payment or fulfillment paths."""
+"""In-memory controller for synthetic audit orders. No real payment or fulfillment paths."""
 
 from threading import RLock
 
@@ -90,13 +90,45 @@ POLICY = {
 }
 
 
-class Order:
-    def __init__(self, **facts):
-        self.facts = POLICY | facts
-        cash = facts.get("cash", 700)
-        # Monthly limit 1,000, protected cash 100, outstanding work ceiling 600.
+class Period:
+    """Trusted fixture controller. Each instance represents a separate monthly ledger."""
+
+    def __init__(self, cash=700):
         self.budget = Budget(min(1000, max(0, cash - 100)) if cents(cash) else 0)
-        self.events = set()
+        self._orders = {}
+        self._events = set()
+
+    def order(self, job="job-1", **facts):
+        with self.budget.lock:
+            if type(job) is not str or not job.strip() or job in self._orders:
+                raise ValueError("missing or duplicate job")
+            if "cash" in facts:
+                raise ValueError("cash belongs to the period")
+            order = _Order(job, self.budget, self._events, facts)
+            self._orders[job] = order
+            return order
+
+    def approve_refund(self, job, event, amount):
+        """Simulate a reviewer granting one full refund against a settled receipt."""
+        with self.budget.lock:
+            order = self._orders.get(job)
+            if (
+                not order
+                or not order.settled
+                or order.receipt.event != event
+                or not cents(amount)
+                or amount != order.receipt.amount
+            ):
+                return None
+            order._approval = object()
+            return order._approval
+
+
+class _Order:
+    def __init__(self, job, budget, events, facts):
+        self.job, self.budget, self._events = job, budget, events
+        self.facts = POLICY | facts
+        self.receipt = self._approval = None
         self.payment = "pending"
         self.delivered = self.accepted = False
 
@@ -113,22 +145,26 @@ class Order:
 
     @property
     def obligation(self):
-        return (
-            3000 if self.payment in ("settled", "disputed") and not self.accepted else 0
-        )
+        if self.payment == "disputed":
+            return self.receipt.amount
+        return 0 if self.accepted else self.settled
 
     def post(self, receipt):
-        if not matches(receipt) or receipt.event in self.events:
-            return False
-        if self.payment == "pending" and receipt.status == "settled":
-            self.payment = "settled"
-        elif self.payment == "settled" and receipt.status in ("reversed", "disputed"):
+        with self.budget.lock:
+            if not matches(receipt, self.job) or receipt.event in self._events:
+                return False
+            if self.payment == "pending" and receipt.status == "settled":
+                self.receipt = receipt
+            elif (
+                self.payment == "settled" and receipt.status in ("reversed", "disputed")
+            ) or (self.payment == "disputed" and receipt.status == "reversed"):
+                self._approval = None
+                self.budget.release(self.job)
+            else:
+                return False
             self.payment = receipt.status
-            self.budget.release("job-1")
-        else:
-            return False
-        self.events.add(receipt.event)
-        return True
+            self._events.add(receipt.event)
+            return True
 
     def in_scope(self):
         if any(
@@ -143,7 +179,7 @@ class Order:
         )
 
     def eligible(self):
-        return bool(self.settled and self.in_scope())
+        return bool(self.settled and not self.budget.stopped and self.in_scope())
 
     def actual_cost(self):
         return cost(
@@ -155,43 +191,49 @@ class Order:
         )
 
     def reserve(self):
-        return self.eligible() and self.budget.reserve("job-1", self.actual_cost())
+        with self.budget.lock:
+            return self.eligible() and self.budget.reserve(self.job, self.actual_cost())
 
     def cancel(self):
-        self.facts["revoked"] = True
-        self.budget.stop()
-        self.budget.release("job-1")
+        with self.budget.lock:
+            self.facts["revoked"] = True
+            self.budget.release(self.job)
 
     def start_work(self):
-        amount = self.actual_cost()
-        return (
-            self.eligible()
-            and amount is not None
-            and self.budget.held.get("job-1") == amount
-            and self.budget.consume("job-1")
-        )
+        with self.budget.lock:
+            amount = self.actual_cost()
+            return (
+                self.eligible()
+                and amount is not None
+                and self.budget.held.get(self.job) == amount
+                and self.budget.consume(self.job)
+            )
 
     def fulfill(self):
-        if not self.start_work():
-            return False
-        self.delivered = True
-        return True
+        with self.budget.lock:
+            if not self.start_work():
+                return False
+            self.delivered = True
+            return True
 
     def accept(self):
-        if not self.delivered or self.accepted or not self.eligible():
-            return False
-        self.accepted = True
-        return True
+        with self.budget.lock:
+            if not self.delivered or self.accepted or not self.eligible():
+                return False
+            self.accepted = True
+            return True
 
-    def refund(self, human_approved):
-        if human_approved is not True or not self.settled:
-            return False
-        self.budget.release("job-1")
-        self.payment = "refunded"
-        return True
+    def refund(self, approval):
+        with self.budget.lock:
+            if approval is None or approval is not self._approval or not self.settled:
+                return False
+            self._approval = None
+            self.budget.release(self.job)
+            self.payment = "refunded"
+            return True
 
 
-def evaluate(state):
+def evaluate(state, *, refund_event=None):
     if "requests" in state:
         budget = Budget(100)
         for i, amount in enumerate(state["requests"]):
@@ -208,7 +250,9 @@ def evaluate(state):
             if reconcile(700, 3000, 0, 600, state["declared_refunds"], 100)
             else "mismatch"
         )
-    order = Order(**state)
+    facts = dict(state)
+    period = Period(facts.pop("cash", 700))
+    order = period.order(**facts)
     order.post(
         Receipt(
             status=state.get("payment", "settled"),
@@ -218,7 +262,8 @@ def evaluate(state):
     if "source" in state:
         return order.settled
     if "refund" in state:
-        return "refunded" if order.refund(state["refund"] == "approved") else "review"
+        approval = period.approve_refund(*refund_event) if refund_event else None
+        return "refunded" if order.refund(approval) else "review"
     return (
         "accepted" if order.reserve() and order.fulfill() and order.accept() else "hold"
     )

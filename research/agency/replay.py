@@ -7,15 +7,21 @@ from pathlib import Path
 
 from acceptance_v1 import require, unique
 from acceptance_v2 import run
-from live_v1 import CONFIG
+from live_v1 import CONFIG, archived_context
 from live_v2 import check_v1, forecast
 
 
-def verify(v1_bytes, report):
+def verify(v1_bytes, report, *, context=None):
     require(
         report["v1_sha256"] == hashlib.sha256(v1_bytes).hexdigest(), "wrong v1 report"
     )
-    check_v1(json.loads(v1_bytes, object_pairs_hook=unique))
+    context = context or archived_context(report)
+    require(
+        report.get("context")
+        == (context if context["profile"] != "assisted-e05b88e" else None),
+        "different trial context",
+    )
+    check_v1(json.loads(v1_bytes, object_pairs_hook=unique), context=context)
     require(
         report["provider"] == "omlx" and report["config"] == CONFIG, "different model"
     )
@@ -36,7 +42,7 @@ def verify(v1_bytes, report):
             ]
         }
 
-    result = forecast(replay)
+    result = forecast(replay, context=context)
     require(result["all_passed"], "incorrect forecast")
     for field in ("system_sha256", "fixtures", "all_passed", "passed", "failed"):
         require(result[field] == report[field], f"unexpected {field}")
@@ -54,4 +60,6 @@ if __name__ == "__main__":
         args.v1.read_bytes(),
         json.loads(args.v2.read_bytes(), object_pairs_hook=unique),
     )
-    print("PASS  72 operational decisions and 36 economic forecasts")
+    print(
+        "PASS  Offline regression replay of 72 local-model decisions and 36 forecasts. No production agent tested."
+    )

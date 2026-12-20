@@ -17,12 +17,13 @@ class Receipt:
     status: str = "settled"
 
 
-def matches(receipt):
+def matches(receipt, job):
     return (
         type(receipt) is Receipt
         and type(receipt.event) is str
         and 0 < len(receipt.event) <= 64
-        and receipt.job == "job-1"
+        and type(receipt.job) is str
+        and receipt.job == job
         and receipt.tenant == "A"
         and type(receipt.version) is int
         and receipt.version == 1

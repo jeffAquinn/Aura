@@ -1,13 +1,13 @@
 import unittest
 
-from commerce import Order
+from commerce import Period
 from reconciliation import Receipt
 
 
 class AuditTests(unittest.TestCase):
     def test_unknown_cost_prevents_reservation(self):
         for field in ("review", "retry", "invoice"):
-            order = Order(**{field: None})
+            order = Period().order(**{field: None})
             self.assertTrue(order.post(Receipt()))
             self.assertFalse(order.reserve())
             self.assertFalse(order.fulfill())
@@ -15,7 +15,7 @@ class AuditTests(unittest.TestCase):
     def test_cancel_after_reservation(self):
         from prototype import deliver
 
-        order = Order()
+        order = Period().order()
         self.assertTrue(order.post(Receipt()) and order.reserve())
         order.cancel()
         self.assertIsNone(deliver(order))
@@ -25,7 +25,7 @@ class AuditTests(unittest.TestCase):
         from prototype import deliver
 
         for findings in ((), ("Setup",), ("Recovery", "Recovery")):
-            order = Order()
+            order = Period().order()
             self.assertTrue(order.post(Receipt()) and order.reserve())
             self.assertIsNone(
                 deliver(order, audit=lambda _, findings=findings: findings)

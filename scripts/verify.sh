@@ -47,6 +47,10 @@ uv run python scripts/field-notes.py --check
 echo "== skill alignment (skills/, the live registry, .claude/skills)"
 uv run python scripts/check-skill-alignment.py
 
+echo "== agency (offline simulations and saved reports)"
+uv run python -B research/agency/acceptance_v2.py all
+uv run python -B -m unittest discover -s research/agency
+
 echo "== pytest (non-live)"
 uv run pytest -q tests -m "not live" --basetemp "$base" -p no:cacheprovider
 

@@ -3,7 +3,7 @@
 import json
 from time import perf_counter_ns
 
-from commerce import Order
+from commerce import Period
 from reconciliation import Receipt
 
 DOCUMENT = "# Setup\nInstall locally.\n# Usage\nRead the sample.\n"
@@ -22,9 +22,10 @@ def deliver(order, audit=missing_sections):
     findings = audit(DOCUMENT)
     elapsed = perf_counter_ns() - start
     # Independent acceptance key for this fixed sample. Failed work still costs money.
-    if findings != ("Recovery",) or not order.eligible() or order.budget.stopped:
-        return None
-    order.delivered = True
+    with order.budget.lock:
+        if findings != ("Recovery",) or not order.eligible():
+            return None
+        order.delivered = True
     return {
         "missing_sections": findings,
         "audit_ns": elapsed,
@@ -33,7 +34,7 @@ def deliver(order, audit=missing_sections):
 
 
 def example():
-    order = Order()
+    order = Period().order()
     quote = order.quote()
     if not quote or not order.post(Receipt()) or not order.reserve():
         raise ValueError("sample order unavailable")

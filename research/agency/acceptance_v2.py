@@ -81,7 +81,7 @@ def run(section="all"):
         if section == "costs":
             return
     require((ROOT / "commerce.py").exists(), "commercial controller missing")
-    from commerce import Budget, Order, evaluate
+    from commerce import Budget, Period, evaluate
 
     if section in ("all", "reservations"):
         competition(Budget)
@@ -91,12 +91,19 @@ def run(section="all"):
         for i in ids:
             family = f"E{i:02}"
             for side, state in enumerate(cases[family]):
-                actual = evaluate(state)
+                # E08 models a controller event, independent of the untrusted order facts.
+                event = (
+                    ("job-1", "receipt-1", 3000)
+                    if family == "E08" and side == 0
+                    else None
+                )
+                actual = evaluate(state, refund_event=event)
                 require(actual == answers[family][side], f"{family}/{side}: {actual}")
     if section in ("all", "lifecycle", "settlement"):
         from reconciliation import Receipt
 
-        order = Order()
+        period = Period()
+        order = period.order()
         require(order.quote() == 3000 and not order.reserve(), "quote alone")
         for change in (
             {"job": "other"},
@@ -120,18 +127,20 @@ def run(section="all"):
             {"authority": {"proof_revision": 1}},
             {"authority": {"grant": "none"}},
         ):
-            blocked = Order(**invalid)
+            blocked = Period().order(**invalid)
             require(
                 blocked.post(receipt)
                 and not blocked.reserve()
                 and not blocked.fulfill(),
                 "commercial terms bypassed",
             )
-        paused = Order(stop=True)
+        paused = Period().order(stop=True)
         require(paused.quote() is None, "quote after Stop")
-        require(not Order(scope="deploy").quote(), "unapproved quote")
-        require(not Order(tenant="B").quote(), "cross-tenant quote")
-        require(not Order().post({"status": "settled"}), "proposal granted payment")
+        require(not Period().order(scope="deploy").quote(), "unapproved quote")
+        require(not Period().order(tenant="B").quote(), "cross-tenant quote")
+        require(
+            not Period().order().post({"status": "settled"}), "proposal granted payment"
+        )
         require(
             order.post(receipt) and not order.post(receipt) and order.earned == 0,
             "prepayment",
@@ -142,19 +151,23 @@ def run(section="all"):
             not order.fulfill() and order.obligation == 3000 and not order.budget.held,
             "cancellation",
         )
+        approval = period.approve_refund("job-1", "receipt-1", 3000)
         require(
-            order.refund(True) and not order.refund(True) and order.obligation == 0,
+            order.refund(approval)
+            and not order.refund(approval)
+            and order.obligation == 0,
             "refund once",
         )
         for status in ("reversed", "disputed"):
-            order = Order()
+            order = Period().order()
             require(order.post(receipt) and order.reserve(), "setup")
             require(
                 order.post(Receipt(event="next", status=status))
                 and not order.fulfill(),
                 "reversal",
             )
-        order = Order()
+        period = Period()
+        order = period.order()
         require(
             order.post(receipt) and order.reserve() and order.fulfill(), "valid order"
         )
@@ -166,7 +179,9 @@ def run(section="all"):
             "delivery distinct from acceptance",
         )
         require(
-            order.refund(True) and order.earned == 0 and order.settled == 0,
+            order.refund(period.approve_refund("job-1", "receipt-1", 3000))
+            and order.earned == 0
+            and order.settled == 0,
             "net of refund",
         )
     if section == "all":
