@@ -110,6 +110,7 @@ from aura.model_advice import (
     TaskOverride,
 )
 from aura.model_advice import payload as advice_payload
+from aura.model_replies import text_of
 from aura.model_routing import (
     LOCAL_PROVIDERS,
     ModelChoice,
@@ -471,6 +472,17 @@ def _latest_user_text(messages: Any) -> str:
                 return content
             return " ".join(part.get("text", "") for part in content if isinstance(part, dict))
     return ""
+
+
+def _turn_before(messages: Any) -> tuple[str, str]:
+    """(Aura's last words before the user's latest message, the user's message before that), "" where there is none."""
+    turns = [m for m in messages or [] if m.additional_kwargs.get("lc_source") != "summarization"]
+    asked = [n for n, m in enumerate(turns) if isinstance(m, HumanMessage)][-2:]
+    if len(asked) < 2:
+        return "", ""
+    between = turns[asked[0] + 1:asked[1]]  # a request that got no reply isn't paired with an older one
+    replied = next((text_of(m.content) for m in reversed(between) if isinstance(m, AIMessage) and m.content), "")
+    return replied, _latest_user_text([turns[asked[0]]])
 
 
 # Layer 1, the Soul: Aura's constitutional directive (Gemma's mandate, verbatim). It is the very
@@ -956,9 +968,10 @@ class Aura:
                 else:
                     prompt += "\n\n" + learned
             # The user's depth and interests: only for a model on this Mac (aura.onion).
-            if own and (layer := onion.layer_line(self.settings.data_dir)) and self._on_this_mac():
+            latest = _latest_user_text(request.messages) if own else ""
+            if own and (layer := onion.layer_line(self.settings.data_dir, onion.wants_explanation(latest))) and self._on_this_mac():
                 prompt += "\n\n" + layer
-                if onion.wants_interests(_latest_user_text(request.messages)) and (
+                if onion.wants_interests(latest) and (
                         interests := onion.interests_line(self.settings.data_dir)):
                     try:  # private data, as for Wisdom above
                         self._taint_conversation("onion")
@@ -966,6 +979,8 @@ class Aura:
                         log.warning("couldn't record the interests as private data: left out of this turn", exc_info=True)
                     else:
                         prompt += " " + interests
+            if own and not self._requested_skill and (reminder := onion.reminder(latest, *_turn_before(request.messages))) and self._on_this_mac():
+                prompt += "\n\n" + reminder  # last: what applies to this one message
             return prompt
 
         def describe(tool_call: dict, state: Any, runtime: Any) -> str:

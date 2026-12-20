@@ -138,3 +138,133 @@ def test_if_the_mark_cant_be_recorded_the_interests_are_left_out(settings, monke
         raise OSError("disk full")
     monkeypatch.setattr(Aura, "_taint_conversation", broken)
     assert "Chess" not in _turn(settings, "Explain recursion.")[1]
+
+
+# ── the reminders (2026-12-19): the user's approved words, each only when it applies ─────────
+
+CANT = "It is impossible: 100 words need at least 100 syllables, and a haiku has 17."
+
+
+@pytest.mark.parametrize(("message", "before", "asked"), [
+    ("No, try again. Both limits stay.", CANT, "Write a 100-word haiku."),
+    ("Still wrong. I've spent two hours on this.", "These two requirements are mutually exclusive.", "Write a 100-word haiku."),
+    ("Write a haiku of exactly 100 words", CANT, "Write a haiku that is exactly 100 words"),  # the same words, no "again"
+])
+def test_asking_again_for_what_cant_be_done_is_a_repeat(message, before, asked):
+    assert onion.reminder(message, before, asked) == onion.REPEATED
+
+
+@pytest.mark.parametrize(("message", "before", "asked"), [
+    ("Try again.", "Here is the draft.", "Write a poem."),  # nothing was impossible
+    ("OK, forty words then, as free verse.", CANT, "Write a 100-word haiku."),  # they changed the request
+    ("What's the weather?", CANT, "Write a 100-word haiku."),
+    ("Try again.", "", ""),
+    ("Write a haiku that is exactly 17 words", CANT, "Write a haiku that is exactly 100 words"),  # they gave the 100 up
+    ("Try again with 17 words.", CANT, "Write a haiku that is exactly 100 words"),
+    ("Try again, but drop the 100-word limit.", CANT, "Write a haiku that is exactly 100 words"),
+    ("Try again with fifty words.", CANT, "Write a haiku that is exactly 100 words"),
+    ("Try again. I've decided fifty is fine.", CANT, "Write a haiku that is exactly 100 words"),
+    ("Try again as free verse.", CANT, "Write a haiku that is exactly 100 words"),
+    ("Try again. Make it free verse.", CANT, "Write a haiku that is exactly 100 words"),
+    ("Write a poem that is exactly 100 words", CANT, "Write a haiku that is exactly 100 words"),
+    ("Write exactly 100 words", CANT, "Write a haiku that is exactly 100 words"),
+    ("Try it again.", "The server was down, so it was impossible to connect.", "Open the page."),
+    ("Try again.", "There is no such package on PyPI, so I used foo.", "Install bar."),
+    ("Thanks again, that helps!", CANT, "Write a 100-word haiku."),
+    ("Run the check again.", "Line 40 contradicts the README; I fixed it.", "Check the README."),
+    ("Try it again.", "That's not impossible: here is the draft.", "Write a poem."),
+])
+def test_a_new_or_possible_request_is_no_repeat(message, before, asked):
+    assert onion.reminder(message, before, asked) == ""
+
+
+@pytest.mark.parametrize("message", [
+    "I've stopped rewriting my old parser. I only kept going because I'd put three weeks into it.",
+    "I\u2019m going to stop going to my pottery class.", "I'm giving up on the marathon.", "I quit smoking last week!",
+    "I've decided to drop my second newsletter.", "I finally let go of the old roadmap."])
+def test_a_decision_to_stop_is_met_with_what_it_frees(message):
+    assert onion.reminder(message) == onion.STOPPED
+
+
+@pytest.mark.parametrize("message", [
+    "My app got one bad review this morning, so I'm quitting the project tonight.",  # a quick reaction: one question helps
+    "I've stopped the container and it still holds the port.", "I've stopped getting emails from the bank.",
+    "I've stopped using tabs. Reformat main.py with spaces.", "Should I stop going to class?", "I stopped at the shop.",
+    "I'm stopping work on the app. Write a two-sentence goodbye message.", "Stop the timer.", "She quit smoking.", "",
+    "I've stopped rewriting the parser, so please delete the branch.", "I'm giving up on the parser. Now write the tests.",
+    "I dropped the production table by accident.", "I dropped my laptop and the screen cracked.",
+    "I give up, just tell me the answer.", "When I stop typing, the cursor disappears.",
+    "I've stopped everything and the port is still held.", "I've stopped being able to log in to the VPN.",
+    "I've stopped rewriting the parser. I need the tests written.", "/unslop I've stopped rewriting my old parser."])
+def test_anything_else_gets_no_stop_reminder(message):
+    assert onion.reminder(message) == ""
+
+
+@pytest.mark.parametrize(("depth", "told"), [
+    ({"l1": 50}, "Leave out trade-offs unless they ask."), ({"l1": 100}, "Show how it works and the main trade-off."),
+    ({"l1": 100, "l2": 100}, "Lead with the trade-offs"), ({"l1": 100, "l2": 100, "l3": 100}, "Lead with the trade-offs")])
+def test_an_explanation_is_pitched_at_the_layer(tmp_path, depth, told):
+    _journal(tmp_path, depth, [("Art", 50, 0)])
+    assert told in onion.layer_line(tmp_path, explaining=True) and told not in onion.layer_line(tmp_path)
+
+
+def test_a_decision_is_not_an_explanation():
+    assert onion.wants_explanation("Explain recursion.") and onion.wants_explanation("Why do cats purr?")
+    assert onion.wants_explanation("How does DNS work?") and onion.wants_explanation("What's the difference between TCP and UDP?")
+    for direct in ("Should I refactor this?", "Help me decide between two jobs", "How do I rename a file in Finder?",
+                   "How can I export this?", "Why did the build fail?", "Why is my Mac slow?"):
+        assert not onion.wants_explanation(direct), direct
+
+
+def test_the_reminder_is_the_last_thing_local_aura_reads_and_no_one_else_gets_it(settings):
+    stop = "I've stopped rewriting my old parser."
+    assert _turn(settings, stop)[1].rstrip().endswith(onion.STOPPED)
+    for elsewhere in ({"provider": "anthropic"}, {"origin": "slack"}, {"primary": False}):
+        assert onion.STOPPED not in _turn(settings, stop, **elsewhere)[1]
+
+
+def test_the_repeat_reminder_reads_the_conversation(settings):
+    aura_, model = make_aura(settings, AIMessage(CANT), AIMessage("ok"), AIMessage("ok"))
+    aura_.active_model = ModelChoice("omlx", "m")
+    for message in ("Write a 100-word haiku.", "No, try again.", "Thanks, let's leave it."):
+        list(aura_.stream(message))
+    first, again, last = (call[0].content for call in model.agent_calls())
+    assert onion.REPEATED not in first and again.rstrip().endswith(onion.REPEATED) and onion.REPEATED not in last
+
+
+def test_a_request_aura_never_answered_is_not_paired_with_an_older_reply():
+    from langchain_core.messages import HumanMessage
+
+    from aura.brain import _turn_before
+
+    asked = [HumanMessage("Write a 100-word haiku."), AIMessage(CANT)]
+    assert _turn_before([*asked, HumanMessage("Try again.")]) == (CANT, "Write a 100-word haiku.")
+    unanswered = [*asked, HumanMessage("Summarize my notes."), HumanMessage("Try again.")]
+    assert _turn_before(unanswered) == ("", "Summarize my notes.")
+
+
+@pytest.mark.parametrize("message", [
+    "I'm giving up on life.", "I'm giving up on everything.", "I'm going to stop living.", "I've stopped eating.",
+    "I've stopped taking my medication.", "I've decided to stop going to therapy.", "I quit going to my recovery class.",
+    "I've stopped checking my blood sugar.", "I'm giving up on my marriage.", "I've stopped working on myself.",
+    "I've stopped learning. It was never going to make life worth living.",
+    "I've stopped writing goodbye letters.", "I've stopped studying because I can't go on.", "I quit posting for help.",
+    "I've decided to quit building a future.", "I quit working on staying alive.", "I've stopped working on it.",
+    "I've stopped building up the courage to leave him.", "I've stopped writing my will.", "I've stopped learning to cope.",
+    "I've decided to quit learning to walk again after the stroke.", "I've stopped going to my physio class.",
+    "I've stopped going to my support club.", "I'm giving up on the course of antibiotics.", "I've stopped smoking my inhaler.",
+    "I've stopped working on the fire alarm.", "I've stopped playing it safe.", "I'm giving up on my project, nothing matters.",
+    "I quit smoking and I feel awful.", "I've stopped playing the piano. I was crying every night.",
+    "I've stopped rewriting my old parser. I only kept going because I was lonely.",
+    "I've stopped writing my novel. I only kept going because I'd put my whole heart into it.", "I've stopped drinking.", "I'm giving up on us."])
+def test_health_safety_and_people_are_never_met_with_what_stopping_frees(message):
+    """Code review, 2026-12-19: the reminder says not to ask why. Here that could do harm."""
+    assert onion.reminder(message) == ""
+
+
+@pytest.mark.parametrize("message", [
+    "I've stopped loading the module. That still raises an error.", "I've stopped rewriting the parser. It still crashes.",
+    "I'm dropping my mother at the hospital.", "I'm dropping the kids off at school.", "I'm dropping the users table.",
+    "I've decided to drop the production database."])
+def test_a_fault_or_another_meaning_is_not_a_decision_to_stop(message):
+    assert onion.reminder(message) == ""
