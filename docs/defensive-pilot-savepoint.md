@@ -8,7 +8,7 @@ User scope is a working, supervised defensive pilot without changing the Vault o
 * `src/aura/agency/` implements a Python console with local synthetic qualification, human-attested Neo and Trinity answers, scope and delivery review, one active job, evidence-bound closure, effort and financial reporting, and three private record views. No native UI change.
 * The paid review gate takes no report from anyone. `prove SCOPE --before DIR --after DIR --command …` runs the job's tests on both revisions in Aura's no-network check container, logs each run's code and report digests as `agency_report_run`, and stores the derived proof in the ledger; `review` uses only that. This answers Aura's December 20 provenance finding (her earlier Proof of Compliance finding was closed by the report comparison).
 * What it doesn't show: that the tests mean anything, or that the code submitted is the code that was run. The operator checks both. The local OS account is trusted.
-* Still open, and disclosed in the guide: the Developer dispatch records that Defensive Analysis was required, not that the engine did it. Not checked live: that reviewer first-line verdicts and Trinity's web reads behave with the preamble.
+* Still open, and disclosed in the guide: the Developer dispatch records that Defensive Analysis was required, not that the engine did it. Checked live on December 20 (one Review session, Trinity on `claude`, read-only): with the preamble in place she read an allowed web page twice and began her reply with the required `VERDICT:` line, which Aura's verdict parser read. Her verdict was BLOCK for an unrelated reason: the page reader returned 5,500 of the page's 30,496 characters, short of the section she needed. The crew's own reviewer chain was not run.
 * Phase A is complete in the real ledger (December 20): Aura 19/20 on `gemma-4-12B-it-4bit`, Neo and Trinity 20/20 by operator attestation, valid for 30 days on that model and the `claude` engine. No assignment has been started.
 * The integration selection below and the focused suite pass; the full gate is `scripts/verify.sh`. A real sandbox run on two synthetic revisions gave tests 2, fixed 1.
 
@@ -20,4 +20,4 @@ uv run python -B -m unittest discover -s research/agency
 uv run python -m aura.agency --help
 ```
 
-Next steps, in the user's order: the first supervised assignment (the user finds and approves it), then a live check of the preamble on a reviewer turn and a Trinity web read. Nothing here deploys, submits or pays.
+Next steps, in the user's order: the first supervised assignment (the user finds and approves it), then, if wanted, the page reader's length limit. Nothing here deploys, submits or pays.
