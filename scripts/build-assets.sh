@@ -1,11 +1,12 @@
 #!/bin/sh
 # Build Aura's UI assets from the source artwork and dedicated theme backgrounds.
-#   scripts/build-assets.sh <output-dir>   ->  Avatar.png, Welcome.png, Header.png, AppIcon.icns
+#   scripts/build-assets.sh <output-dir>   ->  Avatar.png, Welcome.png, Header.png, AppIcon.icns, onion.html
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$1"
 mkdir -p "$OUT"
 cp "$ROOT/assets/GitHub.svg" "$ROOT/assets/Octicons-LICENSE.txt" "$OUT/"
+cp "$ROOT/assets/onion.html" "$OUT/"  # the Onion of Understanding window
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 

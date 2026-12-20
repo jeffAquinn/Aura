@@ -129,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let observer = ObserverStore()  // Aura's own activity, live (docs/observer.md)
     private let ledger = ChangesStore()  // the Trust Ledger's Changes view and integrity badge (T8)
     private var observerWindow: NSWindow?
+    private var onionWindow: NSWindow?
     private var observerClosing: NSObjectProtocol?
     private lazy var connections = ConnectionsStore(transport: { [weak self] in self?.store.transport },
                                                     openURL: { NSWorkspace.shared.open($0) })  // the user's browser
@@ -171,6 +172,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.openAuditLog()
         }, onOpenObserver: { [weak self] in
             self?.openObserver()
+        }, onOpenOnion: { [weak self] in
+            self?.openOnion()
         }, speechInput: speechInput, audioRouting: audioRouting)
         .environment(\.openWorkshop, OpenWorkshopAction { [weak self] taskID in self?.openWorkshop(taskID) })
         .environment(\.openConnections, OpenConnectionsAction { [weak self] id in self?.openConnections(id) })
@@ -491,6 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Open Workshop…", #selector(openWorkshopFromMenu))
         add("Open HOL Terminal…", #selector(openHOLTerminal))
         add("Open Workstation…", #selector(openWorkstation))
+        add("Open Onion of Understanding…", #selector(openOnion))
         add("Open Observer…", #selector(openObserver))
         add("Connections…", #selector(openConnectionsFromMenu))
         add("Models…", #selector(openModelsFromMenu))
@@ -613,6 +617,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         workstationWindow?.makeKeyAndOrderFront(nil)
         Task { await workshop.refresh() }
         AppLog.write("workstation opened")
+    }
+
+    /// The Onion of Understanding: the user's own growth journal. No agent reads it.
+    @objc private func openOnion() {
+        if onionWindow == nil {
+            guard let page = Bundle.main.url(forResource: "onion", withExtension: "html") else {
+                return AppLog.write("onion: the page is missing from this build")
+            }
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1180, height: 820),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered, defer: false)
+            window.title = "Onion of Understanding"
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: OnionView(page: page).frame(minWidth: 520, minHeight: 480))
+            window.setFrameAutosaveName("AuraOnion")
+            if window.frame.origin == .zero { window.center() }
+            onionWindow = window
+        }
+        NSApp.activate()
+        onionWindow?.makeKeyAndOrderFront(nil)
+        AppLog.write("onion opened")
     }
 
     private func observerClosed() {

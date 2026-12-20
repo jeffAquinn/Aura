@@ -462,6 +462,17 @@ existing credentials and repository configuration, including hooks. If GitHub de
 check that Git has permission to read or write that repository. Signing in to the website
 alone may leave Git without access. Keep Vault history in the HOL Terminal.
 
+### The Onion of Understanding
+
+**Open Onion of Understanding…** in the menu bar (or the panel's header menu) opens your growth
+journal. Each note you log adds XP to one of three layers: Core Loop, Inference Filter and Value
+Alignment. A layer opens at 100 XP in the one before it, and its ring gains color as you get closer.
+The Core opens last and reflects all three. **Export Cycle Audit** saves a Markdown file with each
+layer's depth and grade, so you can compare cycles.
+
+The journal is one file on this Mac, `onion-journal.json` in Aura's data folder. The page has no
+network access. Aura and her agents don't read the journal: to use the S.O.P. in a chat, copy it there.
+
 ### The Observer
 
 **Open Observer…** in the menu bar (or the panel's header menu) opens a live, read-only log of

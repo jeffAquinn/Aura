@@ -22,6 +22,7 @@ public struct ChatView: View {
     let onOpenVault: () -> Void
     let onOpenAuditLog: () -> Void
     let onOpenObserver: () -> Void
+    let onOpenOnion: () -> Void
     let speechInput: WhisperInputController?
     let audioRouting: AuraAudioRouting?
     @Environment(\.colorScheme) private var systemColorScheme
@@ -75,7 +76,8 @@ public struct ChatView: View {
                 wordmark: Image? = nil, onRestart: @escaping () -> Void,
                 onOpenHOLTerminal: @escaping () -> Void = {}, onOpenWorkstation: @escaping () -> Void = {},
                 onOpenVault: @escaping () -> Void = {}, onOpenAuditLog: @escaping () -> Void = {},
-                onOpenObserver: @escaping () -> Void = {}, speechInput: WhisperInputController? = nil,
+                onOpenObserver: @escaping () -> Void = {}, onOpenOnion: @escaping () -> Void = {},
+                speechInput: WhisperInputController? = nil,
                 audioRouting: AuraAudioRouting? = nil) {
         self.store = store
         self.avatar = avatar
@@ -87,6 +89,7 @@ public struct ChatView: View {
         self.onOpenVault = onOpenVault
         self.onOpenAuditLog = onOpenAuditLog
         self.onOpenObserver = onOpenObserver
+        self.onOpenOnion = onOpenOnion
         self.speechInput = speechInput
         self.audioRouting = audioRouting
     }
@@ -95,7 +98,7 @@ public struct ChatView: View {
         VStack(spacing: 0) {
             HeaderView(store: store, avatar: displayedAvatar, wordmark: wordmark, onRestart: onRestart, onOpenHOLTerminal: onOpenHOLTerminal,
                        onOpenWorkstation: onOpenWorkstation, onOpenVault: onOpenVault, onOpenAuditLog: onOpenAuditLog,
-                       onOpenObserver: onOpenObserver, audioRouting: audioRouting)
+                       onOpenObserver: onOpenObserver, onOpenOnion: onOpenOnion, audioRouting: audioRouting)
             if case let .offline(message) = store.connection {
                 OfflineBanner(message: message, onRestart: onRestart)
             }
@@ -248,6 +251,7 @@ struct HeaderView: View {
     let onOpenVault: () -> Void
     let onOpenAuditLog: () -> Void
     let onOpenObserver: () -> Void
+    let onOpenOnion: () -> Void
     let audioRouting: AuraAudioRouting?
     @State private var showSettings = false
     @State private var confirmRestart = false
@@ -263,7 +267,8 @@ struct HeaderView: View {
     init(store: ChatStore, avatar: Image?, wordmark: Image? = nil, onRestart: @escaping () -> Void = {},
          onOpenHOLTerminal: @escaping () -> Void = {}, onOpenWorkstation: @escaping () -> Void = {},
          onOpenVault: @escaping () -> Void = {}, onOpenAuditLog: @escaping () -> Void = {},
-         onOpenObserver: @escaping () -> Void = {}, audioRouting: AuraAudioRouting? = nil) {
+         onOpenObserver: @escaping () -> Void = {}, onOpenOnion: @escaping () -> Void = {},
+         audioRouting: AuraAudioRouting? = nil) {
         self.store = store
         self.avatar = avatar
         self.wordmark = wordmark
@@ -273,6 +278,7 @@ struct HeaderView: View {
         self.onOpenVault = onOpenVault
         self.onOpenAuditLog = onOpenAuditLog
         self.onOpenObserver = onOpenObserver
+        self.onOpenOnion = onOpenOnion
         self.audioRouting = audioRouting
     }
 
@@ -359,6 +365,7 @@ struct HeaderView: View {
             Button("Open Workshop…") { openWorkshop(nil) }
             Button("Open HOL Terminal…", action: onOpenHOLTerminal)
             Button("Open Workstation…", action: onOpenWorkstation)
+            Button("Open Onion of Understanding…", action: onOpenOnion)
             Divider()
             Button("Open Vault in Finder", action: onOpenVault)
             Button("Open Observer…", action: onOpenObserver)

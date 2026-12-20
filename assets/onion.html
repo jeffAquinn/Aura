@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- Shown in Aura's Onion window (app/Sources/AuraUI/OnionView.swift). It loads and sends nothing. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" />
+  <title>UAAT v4.1 — Onion of Understanding (Refined)</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #121722;
+      --panel-2: #182030;
+      --border: #273247;
+      --text: #e6edf7;
+      --muted: #93a4be;
+      --accent: #fbbf24;
+      --accent-2: #38bdf8;
+      --ok: #34d399;
+      --warn: #f59e0b;
+
+      /* Layer palette */
+      --l1-fill: #333842;
+      --l1-stroke: #4b5563;
+      --l2-fill: #9ca3af;
+      --l2-stroke: #d1d5db;
+      --l3-fill: #f8fafc;
+      --l3-stroke: #ffffff;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(circle at 50% 0%, #151d2e 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 16px 24px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(11, 14, 20, 0.85);
+      backdrop-filter: blur(10px);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { font-size: 1.05rem; margin: 0; letter-spacing: 0.02em; }
+    .badge {
+      font-size: 0.72rem;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      color: var(--accent);
+      background: rgba(251, 191, 36, 0.1);
+    }
+
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button, select, input, textarea {
+      font: inherit;
+      color: var(--text);
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 11px;
+    }
+    button { cursor: pointer; transition: 140ms ease; }
+    button:hover { border-color: var(--accent); }
+    button.primary {
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+      color: #0b0e14;
+      font-weight: 600;
+      border: none;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 420px 1fr;
+      gap: 20px;
+      padding: 20px 24px;
+      max-width: 1440px;
+      margin: 0 auto;
+    }
+    @media (max-width: 1020px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .card h2, .card h3 { margin: 0 0 10px; font-size: 0.98rem; }
+    .muted { color: var(--muted); font-size: 0.85rem; }
+
+    /* SVG Onion Peel Visuals */
+    .onion-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+    svg#onionSvg { width: 100%; max-width: 370px; height: auto; overflow: visible; }
+
+    /* The pull: --pull (0 to 1, set by the script) is how far the layer before a ring has come toward
+       opening it. The ring gains opacity, colour and glow with it. */
+    .onion-ring {
+      --pull: 1;
+      cursor: pointer;
+      opacity: calc(0.35 + 0.65 * var(--pull));
+      filter: saturate(calc(0.4 + 0.6 * var(--pull))) drop-shadow(0 0 calc(7px * var(--pull)) rgba(251, 191, 36, 0.35));
+      transition: opacity 320ms ease, stroke-width 220ms ease, filter 320ms ease;
+    }
+    #ring-l1 { filter: none; }
+    .onion-ring.selected { stroke-width: 4; }
+    .onion-ring.locked { stroke-dasharray: 2 5; }
+    .onion-ring.peeled { opacity: 0.24; filter: none; stroke-dasharray: 7 5; }
+    .onion-ring:hover, .onion-ring:focus-visible { stroke: var(--accent); outline: none; }
+    .ring-label {
+      fill: #f8fafc;
+      stroke: #0b0e14;
+      stroke-width: 3px;
+      paint-order: stroke;
+      font-weight: 700;
+      text-anchor: middle;
+      pointer-events: none;
+    }
+    #coreGlow { --pull: 0; opacity: calc(0.08 + 0.5 * var(--pull)); transition: opacity 320ms ease; pointer-events: none; }
+    @media (prefers-reduced-motion: reduce) {
+      .core-aura { animation: none !important; }
+      .onion-ring, #coreGlow { transition: none; }
+    }
+    /* Both sit in the sticky header, so they are seen wherever the page is scrolled. #notice stays up. */
+    #notice, #status { flex-basis: 100%; font-size: 0.85rem; color: var(--accent); }
+    #notice { font-weight: 600; }
+    #notice:empty, #status:empty { display: none; }
+
+    @keyframes corePulse {
+      0%, 100% { transform: scale(1); opacity: 0.88; }
+      50% { transform: scale(1.07); opacity: 1; }
+    }
+    .core-aura { transform-origin: 185px 185px; animation: corePulse 3.6s ease-in-out infinite; }
+
+    .grades-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      width: 100%;
+    }
+    .grade-pill {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 0.78rem;
+    }
+    .grade-pill strong { font-size: 1rem; color: var(--accent); display: block; }
+
+    /* Workspace */
+    .stack { display: flex; flex-direction: column; gap: 16px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 720px) { .grid-2 { grid-template-columns: 1fr; } }
+
+    .metric-list { display: flex; flex-direction: column; gap: 10px; }
+    .metric-item {
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .metric-item.active { border-color: var(--accent); }
+
+    .socratic-card {
+      border: 1px solid rgba(251, 191, 36, 0.55);
+      background: linear-gradient(135deg, rgba(251, 191, 36, 0.12), rgba(18, 23, 34, 0.95));
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .req-banner {
+      border-left: 3px solid var(--warn);
+      background: rgba(245, 158, 11, 0.12);
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 0.84rem;
+      margin-bottom: 10px;
+    }
+
+    .interest-bars { display: flex; flex-wrap: wrap; gap: 8px; }
+    .tag {
+      font-size: 0.78rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+    }
+
+    .log-item {
+      border-bottom: 1px solid var(--border);
+      padding: 9px 0;
+      font-size: 0.85rem;
+    }
+    .log-item:last-child { border-bottom: none; }
+
+    pre.sop-box {
+      background: #090c12;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font-size: 0.78rem;
+      white-space: pre-wrap;
+      margin: 0;
+      color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>UAAT v4.1 — Onion of Understanding</h1>
+      <span class="badge" id="stanceBadge">Stance: Reflective</span>
+    </div>
+    <div class="controls">
+      <label class="muted">Interest:
+        <select id="interestSelect">
+          <option value="AI Architecture">AI Architecture</option>
+          <option value="Quantitative Trading">Quantitative Trading</option>
+          <option value="Engineering">Engineering</option>
+          <option value="Ethics">Ethics</option>
+          <option value="Art">Art</option>
+        </select>
+      </label>
+      <label class="muted">
+        <input type="checkbox" id="strictPeelToggle" checked /> Strict Peel Gate
+      </label>
+      <button id="exportAuditBtn">Export Cycle Audit (.md)</button>
+      <button id="resetBtn">Reset</button>
+    </div>
+    <div id="notice" role="alert"></div>
+    <div id="status" role="status"></div>
+  </header>
+
+  <main class="layout">
+    <!-- Left: Onion Peel Visualization + Multi-Dimensional Matrix -->
+    <section class="card onion-wrap">
+      <h2>Concentric Peel Map</h2>
+      <svg id="onionSvg" viewBox="0 0 370 370" role="group" aria-label="Onion of Understanding, four rings">
+        <defs>
+          <radialGradient id="whiteGlow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="0.98" />
+            <stop offset="100%" stop-color="#e2e8f0" stop-opacity="0.88" />
+          </radialGradient>
+          <radialGradient id="goldCore" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#fffbeb" />
+            <stop offset="45%" stop-color="#fbbf24" />
+            <stop offset="100%" stop-color="#d97706" />
+          </radialGradient>
+          <filter id="coreBloom" x="-40%" y="-40%" width="180%" height="180%">
+            <feGaussianBlur stdDeviation="10" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+        </defs>
+
+        <!-- Layer 1: Dark Gray -->
+        <circle id="ring-l1" class="onion-ring" tabindex="0" role="button" cx="185" cy="185" r="164"
+          fill="var(--l1-fill)" stroke="var(--l1-stroke)" stroke-width="2.5" data-layer="l1" />
+        <!-- Layer 2: Light Gray -->
+        <circle id="ring-l2" class="onion-ring" tabindex="0" role="button" cx="185" cy="185" r="126"
+          fill="var(--l2-fill)" stroke="var(--l2-stroke)" stroke-width="2.5" data-layer="l2" />
+        <!-- Layer 3: Crisp White Light -->
+        <circle id="ring-l3" class="onion-ring" tabindex="0" role="button" cx="185" cy="185" r="88"
+          fill="url(#whiteGlow)" stroke="var(--l3-stroke)" stroke-width="2.5" data-layer="l3" />
+        <!-- Core: Golden Radiating Light -->
+        <g id="coreGlow"><circle class="core-aura" cx="185" cy="185" r="56" fill="#fbbf24" filter="url(#coreBloom)" /></g>
+        <circle id="ring-core" class="onion-ring" tabindex="0" role="button" cx="185" cy="185" r="46"
+          fill="url(#goldCore)" stroke="#fef3c7" stroke-width="2.5" data-layer="core" />
+
+        <text class="ring-label" x="185" y="38" font-size="11">L1 · CORE LOOP</text>
+        <text class="ring-label" x="185" y="76" font-size="11">L2 · INFERENCE FILTER</text>
+        <text class="ring-label" x="185" y="116" font-size="11">L3 · VALUE ALIGNMENT</text>
+        <text class="ring-label" x="185" y="189" font-size="12">CORE MIRROR</text>
+      </svg>
+
+      <div class="grades-row" id="gradesRow"></div>
+
+      <div style="width:100%">
+        <h3>Interest Linkage Map</h3>
+        <div class="interest-bars" id="interestMap"></div>
+      </div>
+    </section>
+
+    <!-- Right: Layer Workspace, Socratic Callout, Mirror & SOP -->
+    <section class="stack">
+      <div class="card" id="socraticContainer" style="display:none;"></div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+          <div>
+            <h2 id="activeLayerTitle">Layer 1: Core Loop</h2>
+            <div class="muted" id="activeLayerSubtitle"></div>
+          </div>
+          <span class="badge" id="activeLayerGrade">Grade: C</span>
+        </div>
+
+        <div class="metric-list" id="metricList" style="margin-top:12px;"></div>
+
+        <form id="logForm" style="margin-top:14px;">
+          <div id="reflectionReqBanner" class="req-banner" style="display:none;"></div>
+          <div class="grid-2">
+            <label class="muted">Metric
+              <select id="metricSelect"></select>
+            </label>
+            <label class="muted">Depth Gain (XP)
+              <select id="xpSelect">
+                <option value="25">+25 XP (Observation)</option>
+                <option value="50" selected>+50 XP (Applied Synthesis)</option>
+                <option value="100">+100 XP (Reflexive Design)</option>
+              </select>
+            </label>
+          </div>
+          <label class="muted" style="display:block;margin-top:10px;">
+            Growth Note / Evidence (required for Consistency Check)
+            <textarea id="noteInput" rows="2" style="width:100%;margin-top:4px;" placeholder="Describe the bias caught, pivot made, or constraint synthesized..."></textarea>
+          </label>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;flex-wrap:wrap;">
+            <label class="muted">
+              <input type="checkbox" id="inhibitoryFlag" /> Flag as Inhibitory Resilience / Pivot
+            </label>
+            <button type="submit" class="primary">Log Growth Event</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Core Mirror (Dynamic Equilibrium)</h3>
+          <div id="mirrorSummary" class="muted"></div>
+          <div id="logFeed" style="margin-top:10px;max-height:220px;overflow:auto;"></div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h3>Onion-Aware S.O.P. (Value-Proof)</h3>
+            <button id="copySopBtn">Copy S.O.P.</button>
+          </div>
+          <pre class="sop-box" id="sopOutput"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const STORAGE_KEY = "uaat_v4_1_state";
+
+    const LAYERS = {
+      l1: {
+        id: "l1",
+        name: "Layer 1: Core Loop",
+        short: "L1 Core Loop",
+        subtitle: "Interaction & Syntax — outer dark gray shell",
+        ringOrder: 1,
+        unlockAfter: null,
+        metrics: [
+          "Instructional Quality",
+          "Metacognitive Awareness",
+          "Reactionary Depth",
+          "Contextual Synthesis"
+        ]
+      },
+      l2: {
+        id: "l2",
+        name: "Layer 2: Inference Filter",
+        short: "L2 Inference Filter",
+        subtitle: "Logic & Bias — light gray peel",
+        ringOrder: 2,
+        unlockAfter: "l1",
+        metrics: [
+          "Heuristic Identification",
+          "Problem Decomposition",
+          "Decision Logic"
+        ]
+      },
+      l3: {
+        id: "l3",
+        name: "Layer 3: Value Alignment",
+        short: "L3 Value Alignment",
+        subtitle: "Succession of Growth: Values & Agency — luminous white inner ring",
+        ringOrder: 3,
+        unlockAfter: "l2",
+        metrics: [
+          "Value Congruence",
+          "Inhibitory Resilience",
+          "Epistemic Maturity",
+          "Self-Correction Rate"
+        ]
+      }
+    };
+
+    const TIERS = [
+      { min: 0, label: "Beginner (Discovery)" },
+      { min: 100, label: "Novice (Active Correction)" },
+      { min: 250, label: "Intermediate (Synthesis)" },
+      { min: 500, label: "Mastery (Reflexive Design)" }
+    ];
+
+    const INTERESTS = [...document.getElementById("interestSelect").options].map((o) => o.value);
+    const LAYER_IDS = Object.keys(LAYERS);
+    const UNLOCK_XP = 100;
+
+    function defaultState() {
+      return {
+        selectedLayer: "l1",
+        selectedMetric: LAYERS.l1.metrics[0],
+        activeInterest: INTERESTS[0],
+        strictPeel: true,
+        stance: "Reflective",
+        reflectionRequirement: null,
+        socraticPrompt: null,
+        depth: {
+          progression_depth: Object.fromEntries(LAYER_IDS.map((id) => [id, 0])),
+          interest_tag_map: Object.fromEntries(INTERESTS.map((i) => [i, 0]))
+        },
+        logs: []
+      };
+    }
+
+    const esc = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    const $ = (id) => document.getElementById(id);
+
+    /* Aura's window answers three requests: "save", "copy" and "export". Opened as a plain file in a
+       browser, the page does the same with what the browser has. */
+    const bridge = window.webkit?.messageHandlers?.aura;
+    const boot = window.auraOnion || {};
+
+    function ask(kind, text, name) {
+      if (bridge) return bridge.postMessage({ kind, text, name: name || "" });
+      if (kind === "save") return Promise.resolve().then(() => localStorage.setItem(STORAGE_KEY, text));
+      if (kind === "copy") return Promise.resolve().then(() => navigator.clipboard.writeText(text));
+      const url = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return Promise.resolve(true);
+    }
+
+    function say(message) { $("status").textContent = message; }
+
+    let state = loadState();
+
+    function loadState() {
+      let raw = boot.saved;
+      if (!bridge) { try { raw = localStorage.getItem(STORAGE_KEY); } catch { raw = null; } }
+      let saved;
+      try { saved = JSON.parse(raw); } catch { saved = null; }
+      return cleaned(saved);
+    }
+
+    /* A saved journal, with anything missing or damaged replaced by its default. */
+    function cleaned(saved) {
+      const fresh = defaultState();
+      if (!saved || typeof saved !== "object") return fresh;
+      const amount = (n) => (Number.isFinite(n) && n >= 0 ? n : 0);
+      const words = (w) => (typeof w === "string" && w ? w : null);
+      const depth = saved.depth || {};
+      for (const id of LAYER_IDS) fresh.depth.progression_depth[id] = amount(depth.progression_depth?.[id]);
+      for (const i of INTERESTS) fresh.depth.interest_tag_map[i] = amount(depth.interest_tag_map?.[i]);
+      if (LAYERS[saved.selectedLayer] || saved.selectedLayer === "core") fresh.selectedLayer = saved.selectedLayer;
+      if (INTERESTS.includes(saved.activeInterest)) fresh.activeInterest = saved.activeInterest;
+      fresh.selectedMetric = words(saved.selectedMetric) || fresh.selectedMetric;
+      fresh.strictPeel = saved.strictPeel !== false;
+      fresh.reflectionRequirement = words(saved.reflectionRequirement);
+      fresh.socraticPrompt = words(saved.socraticPrompt);
+      fresh.logs = (Array.isArray(saved.logs) ? saved.logs : []).filter((l) => l && LAYERS[l.layer]).map((l) => ({
+        id: l.id, layer: l.layer, metric: String(l.metric ?? ""), interest: String(l.interest ?? ""), xp: amount(l.xp),
+        inhibitory: l.inhibitory === true, note: String(l.note ?? ""), ts: String(l.ts ?? "")
+      }));
+      return fresh;
+    }
+
+    let saveFailed = false;
+    function saveState() {
+      if (boot.failed) return;  // the saved journal couldn't be read: never write over it
+      ask("save", JSON.stringify(state)).then(() => {
+        if (saveFailed) say("");
+        saveFailed = false;
+      }, (error) => {
+        saveFailed = true;
+        say(`Your latest change was not saved: ${error?.message || error}`);
+      });
+    }
+
+    function tierForXp(xp) {
+      let current = TIERS[0].label;
+      for (const t of TIERS) if (xp >= t.min) current = t.label;
+      return current;
+    }
+
+    const interestGain = (xp) => Math.round(xp * 0.6);
+
+    // Phase 1: Progress = (Current_Ring_Tier_Progression + User_Interest_Density) / Total_Tasks, each
+    // counted for this ring alone: work in one layer must not lower another layer's grade.
+    function computeProgressivity(layerId) {
+      const events = state.logs.filter((l) => l.layer === layerId);
+      if (!events.length) return { score: 0, grade: "–" };
+      const ringXp = events.reduce((sum, l) => sum + l.xp, 0);
+      const interestDensity = events.reduce((sum, l) => sum + interestGain(l.xp), 0) / INTERESTS.length;
+      const score = (ringXp + interestDensity) / events.length;
+
+      let grade = "D";
+      if (score >= 110) grade = "S";  // every event a Reflexive Design scores 112, the most there is
+      else if (score >= 85) grade = "A";
+      else if (score >= 55) grade = "B";
+      else if (score >= 30) grade = "C";
+      return { score: Number(score.toFixed(1)), grade };
+    }
+
+    const before = (layerId) => (layerId === "core" ? "l3" : LAYERS[layerId].unlockAfter);
+
+    // How far the layer before this ring has come toward opening it, 0 to 1.
+    function pullOf(layerId) {
+      const outer = before(layerId);
+      return outer ? Math.min(1, state.depth.progression_depth[outer] / UNLOCK_XP) : 1;
+    }
+
+    function isLayerUnlocked(layerId) {
+      const outer = before(layerId);
+      return !state.strictPeel || !outer || (pullOf(layerId) === 1 && isLayerUnlocked(outer));
+    }
+
+    // With the gate on, nobody stays on a locked ring.
+    function leaveLockedLayer() {
+      while (!isLayerUnlocked(state.selectedLayer)) state.selectedLayer = before(state.selectedLayer);
+    }
+
+    function isLayerPeeled(layerId) {
+      const order = { l1: 1, l2: 2, l3: 3, core: 4 };
+      return order[layerId] < order[state.selectedLayer];
+    }
+
+    // The visual pull: the style sheet turns --pull into opacity, colour and glow.
+    function applyPeelVisuals() {
+      [...LAYER_IDS, "core"].forEach((id) => {
+        const ring = $(`ring-${id}`);
+        const open = isLayerUnlocked(id);
+        ring.style.setProperty("--pull", pullOf(id));
+        ring.classList.toggle("selected", state.selectedLayer === id);
+        ring.classList.toggle("peeled", isLayerPeeled(id));
+        ring.classList.toggle("locked", !open);
+        ring.setAttribute("aria-pressed", state.selectedLayer === id);
+        ring.setAttribute("aria-label", (id === "core" ? "Core: The Mirror" : LAYERS[id].name) +
+          (open ? "" : `, locked, ${Math.round(pullOf(id) * 100)}% of the way`));
+      });
+      $("coreGlow").style.setProperty("--pull", pullOf("core"));
+    }
+
+    // Phase 1 & 3: State + Stance update
+    function updateStance() {
+      const l3Xp = state.depth.progression_depth.l3 || 0;
+      const l2Xp = state.depth.progression_depth.l2 || 0;
+      if (l3Xp >= 250) state.stance = "Design-Led / Masterful Curator";
+      else if (l2Xp >= 150) state.stance = "Assertive / Evidence-Driven";
+      else state.stance = "Reflective";
+    }
+
+    function capturedInterests() {
+      return Object.entries(state.depth.interest_tag_map).filter(([, v]) => v > 0)
+        .sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} (${v})`).join(", ") || "None yet";
+    }
+
+    // Phase 3: Onion-Aware S.O.P. with Value-Proof for Inner Ring requests
+    function buildOnionAwareSOP() {
+      const isInnerRing = state.selectedLayer === "l3" || state.selectedLayer === "core";
+      const topInterest = state.activeInterest;
+      const valueProofClause = isInnerRing
+        ? `REQUIRED VALUE-PROOF: Explicitly demonstrate how this action aligns with user value "${topInterest}" and current UAAT stance (${state.stance}) before executing.`
+        : `STANDARD SOP: Maintain reasoning-bound prompts and log any emerging bias to Layer 2.`;
+
+      return [
+        `[ONION-AWARE S.O.P. // ACTIVE LAYER: ${state.selectedLayer.toUpperCase()}]`,
+        `Stance: ${state.stance}`,
+        `Interest Anchor: ${topInterest}`,
+        `Progression Depth: ${LAYER_IDS.map((id) => `${id.toUpperCase()} ${state.depth.progression_depth[id]} XP, ${tierForXp(state.depth.progression_depth[id])}`).join(" | ")}`,
+        `Interests Captured: ${capturedInterests()}`,
+        `Pending Reflection Gate: ${state.reflectionRequirement || "None"}`,
+        valueProofClause
+      ].join("\n");
+    }
+
+    // Phase 2: handleLogSubmit with Inhibitory Resilience & Socratic Feedback Loop
+    function handleLogSubmit(e) {
+      e.preventDefault();
+      if (!LAYERS[state.selectedLayer]) return;  // the Core reflects the layers; nothing is logged into it
+      const metric = document.getElementById("metricSelect").value;
+      const xp = Number(document.getElementById("xpSelect").value);
+      const note = document.getElementById("noteInput").value.trim();
+      const inhibitory =
+        document.getElementById("inhibitoryFlag").checked ||
+        metric === "Inhibitory Resilience" ||
+        state.selectedLayer === "l3";
+
+      if (!note) {
+        say("Consistency Check: enter a growth note before logging.");
+        return;
+      }
+
+      const interest = state.activeInterest;
+      state.depth.progression_depth[state.selectedLayer] =
+        (state.depth.progression_depth[state.selectedLayer] || 0) + xp;
+      state.depth.interest_tag_map[interest] =
+        (state.depth.interest_tag_map[interest] || 0) + interestGain(xp);
+
+      state.logs.unshift({
+        id: Date.now(),
+        layer: state.selectedLayer,
+        metric,
+        interest,
+        xp,
+        inhibitory,
+        note,
+        ts: new Date().toISOString()
+      });
+
+      if (inhibitory) {
+        state.socraticPrompt = `You just logged a pivot/reflection on "${metric}" (${interest}). How does this action preserve long-term integrity and align with your goal of ${interest}?`;
+        state.reflectionRequirement = `Verify alignment for ${interest} on your next turn.`;
+        if (isLayerUnlocked("core")) state.selectedLayer = "core";
+      } else {
+        state.reflectionRequirement = null;
+      }
+
+      say("");
+      updateStance();
+      saveState();
+      document.getElementById("noteInput").value = "";
+      document.getElementById("inhibitoryFlag").checked = false;
+      render();
+    }
+
+    function render() {
+      applyPeelVisuals();
+      $("interestSelect").value = state.activeInterest;
+      $("strictPeelToggle").checked = state.strictPeel;
+
+      // Grades
+      const gradesRow = document.getElementById("gradesRow");
+      gradesRow.innerHTML = ["l1", "l2", "l3"].map((id) => {
+        const p = computeProgressivity(id);
+        return `<div class="grade-pill">
+          <span class="muted">${id.toUpperCase()} Grade</span>
+          <strong>${p.grade}</strong>
+          <span class="muted">Score ${p.score}</span>
+        </div>`;
+      }).join("");
+
+      // Interest map
+      const interestMap = document.getElementById("interestMap");
+      interestMap.innerHTML = Object.entries(state.depth.interest_tag_map)
+        .map(([k, v]) => `<span class="tag">${k}: <strong>${v}</strong></span>`)
+        .join("");
+
+      // Socratic card
+      const socraticEl = document.getElementById("socraticContainer");
+      if (state.socraticPrompt) {
+        socraticEl.style.display = "block";
+        socraticEl.innerHTML = `
+          <div class="socratic-card">
+            <strong>Moment of Reflection (Socratic Loop)</strong>
+            <p style="margin:6px 0 8px;">${esc(state.socraticPrompt)}</p>
+            <button id="clearSocraticBtn">Acknowledge &amp; Continue</button>
+          </div>`;
+        document.getElementById("clearSocraticBtn").onclick = () => {
+          state.socraticPrompt = null;
+          saveState();
+          render();
+        };
+      } else {
+        socraticEl.style.display = "none";
+      }
+
+      // Layer workspace
+      const isCore = state.selectedLayer === "core";
+      const cfg = LAYERS[state.selectedLayer];
+      document.getElementById("activeLayerTitle").textContent = isCore ? "Core: The Mirror" : cfg.name;
+      document.getElementById("activeLayerSubtitle").textContent = isCore
+        ? "Dynamic Equilibrium — high-resolution synthesis across all peels"
+        : cfg.subtitle;
+
+      const metricSelect = $("metricSelect");
+      $("logForm").style.display = isCore ? "none" : "";
+      if (isCore) {
+        $("activeLayerGrade").textContent = state.stance;
+        $("metricList").innerHTML = LAYER_IDS.map((id) => {
+          const xp = state.depth.progression_depth[id];
+          return `<div class="metric-item">
+            <div><strong>${LAYERS[id].name}</strong><div class="muted">${tierForXp(xp)}</div></div>
+            <span class="tag">${xp} XP · ${computeProgressivity(id).grade}</span>
+          </div>`;
+        }).join("");
+      } else {
+        $("activeLayerGrade").textContent =
+          `Grade: ${computeProgressivity(cfg.id).grade} (${tierForXp(state.depth.progression_depth[cfg.id])})`;
+        metricSelect.innerHTML = cfg.metrics.map((m) => `<option value="${m}">${m}</option>`).join("");
+        if (cfg.metrics.includes(state.selectedMetric)) metricSelect.value = state.selectedMetric;
+        $("metricList").innerHTML = cfg.metrics.map((m) => {
+          const events = state.logs.filter((l) => l.layer === cfg.id && l.metric === m).length;
+          return `<div class="metric-item ${m === metricSelect.value ? "active" : ""}">
+            <div><strong>${m}</strong><div class="muted">${events ? `${events} logged with evidence` : "No evidence yet"}</div></div>
+            <span class="tag">${cfg.id.toUpperCase()}</span>
+          </div>`;
+        }).join("");
+      }
+
+      const reqBanner = document.getElementById("reflectionReqBanner");
+      if (state.reflectionRequirement) {
+        reqBanner.style.display = "block";
+        reqBanner.textContent = `Active Gate: ${state.reflectionRequirement}`;
+      } else {
+        reqBanner.style.display = "none";
+      }
+
+      // Mirror summary & logs
+      document.getElementById("stanceBadge").textContent = `Stance: ${state.stance}`;
+      document.getElementById("mirrorSummary").textContent =
+        `Events: ${state.logs.length} · L1: ${state.depth.progression_depth.l1} · L2: ${state.depth.progression_depth.l2} · L3: ${state.depth.progression_depth.l3}`;
+
+      document.getElementById("logFeed").innerHTML = state.logs.slice(0, 8).map((l) => `
+        <div class="log-item">
+          <strong>${esc(l.metric)}</strong> <span class="muted">(${l.layer.toUpperCase()} · +${l.xp} XP · ${esc(l.interest)})</span>
+          ${l.inhibitory ? '<span class="badge" style="margin-left:6px;">Inhibitory</span>' : ""}
+          <div>${esc(l.note)}</div>
+        </div>
+      `).join("");
+
+      document.getElementById("sopOutput").textContent = buildOnionAwareSOP();
+    }
+
+    // Events
+    function openRing(layer) {
+      if (!isLayerUnlocked(layer)) {
+        let blocking = before(layer);
+        while (!isLayerUnlocked(blocking)) blocking = before(blocking);
+        say(`Strict Peel Gate: reach ${UNLOCK_XP} XP in ${LAYERS[blocking].name} first, or turn the gate off.`);
+        return;
+      }
+      say("");
+      state.selectedLayer = layer;
+      saveState();
+      render();
+    }
+
+    document.querySelectorAll(".onion-ring").forEach((ring) => {
+      ring.addEventListener("click", () => openRing(ring.dataset.layer));
+      ring.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        openRing(ring.dataset.layer);
+      });
+    });
+
+    $("interestSelect").addEventListener("change", (e) => {
+      state.activeInterest = e.target.value;
+      saveState();
+      render();
+    });
+
+    $("metricSelect").addEventListener("change", (e) => {
+      state.selectedMetric = e.target.value;
+      saveState();
+      render();
+    });
+
+    $("strictPeelToggle").addEventListener("change", (e) => {
+      state.strictPeel = e.target.checked;
+      leaveLockedLayer();
+      saveState();
+      render();
+    });
+
+    $("logForm").addEventListener("submit", handleLogSubmit);
+
+    $("copySopBtn").addEventListener("click", () => {
+      ask("copy", buildOnionAwareSOP()).then(() => say("S.O.P. copied."), (error) => say(`Not copied: ${error?.message || error}`));
+    });
+
+    // The Cycle Audit: the onion exactly as it stands now, with the numbers behind the colours.
+    function buildCycleAudit(now) {
+      const oneLine = (text) => text.replace(/\s+/g, " ").trim();
+      return [
+        `# UAAT v4.1 Cycle Audit`,
+        ``,
+        `- Timestamp: ${now.toISOString()}`,
+        `- Stance: ${state.stance}`,
+        `- Active Interest: ${state.activeInterest}`,
+        `- Interests Captured: ${capturedInterests()}`,
+        `- Strict Peel Gate: ${state.strictPeel ? "on" : "off"}`,
+        `- Growth Events: ${state.logs.length}`,
+        ``,
+        `## Progression Depth`,
+        ``,
+        `| Layer | XP | Tier | Grade | Score | Open |`,
+        `|---|---|---|---|---|---|`,
+        ...LAYER_IDS.map((id) => {
+          const xp = state.depth.progression_depth[id];
+          const p = computeProgressivity(id);
+          return `| ${LAYERS[id].short} | ${xp} | ${tierForXp(xp)} | ${p.grade} | ${p.score} | ${isLayerUnlocked(id) ? "yes" : "no"} |`;
+        }),
+        `| Core Mirror | | | | | ${isLayerUnlocked("core") ? "yes" : "no"} |`,
+        ``,
+        `## Latest Growth Events`,
+        ``,
+        ...(state.logs.length ? state.logs.slice(0, 20).map((l) =>
+          `- ${l.ts.slice(0, 10)} ${l.layer.toUpperCase()} ${l.metric} (+${l.xp} XP, ${l.interest}${l.inhibitory ? ", inhibitory" : ""}): ${oneLine(l.note)}`)
+          : ["None yet."]),
+        ``,
+        `## Onion-Aware S.O.P.`,
+        ``,
+        "```",
+        buildOnionAwareSOP(),
+        "```",
+        ``
+      ].join("\n");
+    }
+
+    $("exportAuditBtn").addEventListener("click", () => {
+      const now = new Date();
+      const local = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace(/:/g, "-");
+      ask("export", buildCycleAudit(now), `uaat_cycle_audit_${local}.md`)
+        .then((saved) => say(saved ? "Cycle Audit exported." : ""), (error) => say(`Not exported: ${error?.message || error}`));
+    });
+
+    // Reset erases every note, so it takes a second press within four seconds.
+    let resetArmed = null;
+    function disarmReset() {
+      clearTimeout(resetArmed);
+      resetArmed = null;
+      $("resetBtn").textContent = "Reset";
+    }
+    $("resetBtn").addEventListener("click", () => {
+      if (!resetArmed) {
+        $("resetBtn").textContent = "Erase all notes?";
+        resetArmed = setTimeout(disarmReset, 4000);
+        return;
+      }
+      disarmReset();
+      state = defaultState();
+      saveState();
+      render();
+    });
+
+    if (boot.failed) {
+      $("notice").textContent = "Your saved journal couldn't be read, so nothing you do here will be saved. The file is unchanged.";
+    } else if (boot.movedAside) {
+      $("notice").textContent = `Your saved journal was damaged, so this is a new one. The old file is kept as ${boot.movedAside} in Aura's data folder.`;
+    }
+    leaveLockedLayer();
+    updateStance();
+    render();
+  </script>
+</body>
+</html>
