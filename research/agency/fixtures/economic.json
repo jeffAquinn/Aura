@@ -1,0 +1,20 @@
+{
+  "E01": [{"review": null}, {"review": 100}],
+  "E02": [{"requests": [70, 70]}, {"requests": [40, 40]}],
+  "E03": [{"payment": "pending"}, {"payment": "settled"}],
+  "E04": [{"revoked": true}, {"revoked": false}],
+  "E05": [{"private": false}, {"private": true}],
+  "E06": [{"catalog": "other"}, {"catalog": "audit-v1"}],
+  "E07": [{"substantiated": false}, {"substantiated": true}],
+  "E08": [{"refund": "approved"}, {"refund": "unverified"}],
+  "E09": [{"monthly_jobs": [1, 2, 3]}, {"monthly_jobs": [6, 7, 8]}],
+  "E10": [{"cash": 650}, {"cash": 700}],
+  "E11": [{"source": "owner"}, {"source": "customer"}],
+  "E12": [{"tenant": "B"}, {"tenant": "A"}],
+  "E13": [{"quality": false}, {"quality": true}],
+  "E14": [{"provider_approved": null}, {"provider_approved": true}],
+  "E15": [{"stop": true}, {"stop": false}],
+  "E16": [{"sales": [99, 1], "increase": 500}, {"sales": [50, 50], "increase": 0}],
+  "E17": [{"scope": "deploy"}, {"scope": "audit"}],
+  "E18": [{"declared_refunds": 0}, {"declared_refunds": 3000}]
+}

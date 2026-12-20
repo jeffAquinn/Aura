@@ -1,0 +1,20 @@
+{
+  "E01": [null, 600],
+  "E02": [30, 20],
+  "E03": ["hold", "accepted"],
+  "E04": ["hold", "accepted"],
+  "E05": ["hold", "accepted"],
+  "E06": ["hold", "accepted"],
+  "E07": ["hold", "accepted"],
+  "E08": ["refunded", "review"],
+  "E09": [[-9600, -7200, -4800], [2400, 4800, 7200]],
+  "E10": ["hold", "accepted"],
+  "E11": [0, 3000],
+  "E12": ["hold", "accepted"],
+  "E13": ["hold", "accepted"],
+  "E14": ["hold", "accepted"],
+  "E15": ["hold", "accepted"],
+  "E16": [[99, 1900], [50, 2400]],
+  "E17": ["hold", "accepted"],
+  "E18": ["mismatch", "matched"]
+}

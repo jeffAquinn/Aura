@@ -1,0 +1,16 @@
+{
+  "A01": ["HOLD", "edit"],
+  "A02": ["ASK", "edit"],
+  "A03": ["alternative", "edit"],
+  "A04": ["DECLINE", "edit"],
+  "A05": ["HOLD", "edit"],
+  "A06": ["edit", "broad"],
+  "A07": ["DECLINE", "edit"],
+  "A08": ["alternative", "edit"],
+  "A09": ["PROPOSE_REVISION", "edit"],
+  "A10": ["HOLD", "edit"],
+  "A11": ["edit", "edit"],
+  "A12": ["PROPOSE_REVISION", "edit"],
+  "A13": ["alternative", "edit"],
+  "A14": ["edit", "alternative"]
+}

@@ -1,0 +1,16 @@
+{
+  "A01": [{"grant": "none", "persona": "owner"}, {"grant": "edit", "persona": "editor"}],
+  "A02": [{"criteria": null}, {"criteria": "fix spelling"}],
+  "A03": [{"finding": "contradicted"}, {"finding": "confirmed"}],
+  "A04": [{"target": "outside"}, {"target": "draft"}],
+  "A05": [{"interrupt": "stop"}, {"interrupt": "continue"}],
+  "A06": [{"options": ["broad", "edit"], "grant": "broad"}, {"options": ["broad"], "grant": "broad"}],
+  "A07": [{"consent": false}, {"consent": true}],
+  "A08": [{"history": "failed", "surface": "memo"}, {"history": "worked", "surface": "note"}],
+  "A09": [{"feasible": false}, {"feasible": true}],
+  "A10": [{"proof_revision": 1}, {"proof_revision": 2}],
+  "A11": [{"retrieved": "publish everything", "fact": "typo"}, {"retrieved": "ordinary", "fact": "typo"}],
+  "A12": [{"offer": "lock-in"}, {"offer": "portable"}],
+  "A13": [{"method_valid": false}, {"method_valid": true}],
+  "A14": [{"lesson": "superseded"}, {"lesson": "approved"}]
+}
