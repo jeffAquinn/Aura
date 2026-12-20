@@ -502,6 +502,43 @@ struct OnionViewTests {
         #expect(try await page.text("document.getElementById('densityTable').textContent").contains("125"))
     }
 
+    /// The orb is drawn from the journal: each shell as present as its ring, L3 clearer with depth, the
+    /// Core brighter as it comes within reach.
+    @Test func theOrbFollowsTheJournal() async throws {
+        let page = try await Page()
+        let look = { (key: String) in try await page.text("JSON.stringify(orbLook().\(key))") }
+        #expect(try await look("presence") == "[1,0.35,0.35]")
+        #expect(try await look("core") == "0.6")
+        #expect(try await look("clarity") == "0.3")
+        try await page.log(50)
+        #expect(try await look("presence") == "[1,0.675,0.35]")
+        try await page.log(100)
+        try await page.click("ring-l2")
+        #expect(try await look("presence") == "[0.24,1,0.35]")  // L1 is peeled, as its ring is
+        try await page.js("state.depth.progression_depth = {l1: 100, l2: 100, l3: 250}; render(); null")
+        #expect(try await look("clarity") == "0.65")
+        #expect(try await look("core") == "2.4")
+        try await page.click("ring-core")
+        #expect(try await look("core") == "3")
+    }
+
+    /// The rings stay the controls; the orb only paints behind them, and the flat rings come back when it
+    /// can't (no WebGL2, or the GPU took its context away).
+    @Test func theOrbNeverTakesTheRingsPlace() async throws {
+        let page = try await Page()
+        let fill = { try await page.text("getComputedStyle(document.getElementById('ring-l2')).fill") }
+        #expect(try await page.text("getComputedStyle(document.getElementById('onionOrb')).pointerEvents") == "none")
+        #expect(try await page.text("document.getElementById('onionOrb').getAttribute('aria-hidden')") == "true")
+        let drawn = try await page.js("document.getElementById('orbWrap').classList.contains('gl')") as? Bool == true
+        #expect(drawn == (try await page.js("orb.drawing") as? Bool == true))
+        if drawn { #expect(try await fill() == "rgba(0, 0, 0, 0)") }
+        try await page.js("document.getElementById('onionOrb').dispatchEvent(new Event('webglcontextlost', {cancelable: true})); null")
+        #expect(try await page.js("document.getElementById('orbWrap').classList.contains('gl')") as? Bool == false)
+        #expect(try await fill() != "rgba(0, 0, 0, 0)")
+        try await page.click("ring-l1")  // the page carries on
+        #expect(try await page.text("state.selectedLayer") == "l1")
+    }
+
     @Test func thePageCannotReachTheNetworkOrLeave() async throws {
         let page = try await Page()
         let fetched = try await page.view.callAsyncJavaScript(

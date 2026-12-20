@@ -106,6 +106,15 @@
     .onion-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; }
     svg#onionSvg { width: 100%; max-width: 370px; height: auto; overflow: visible; }
 
+    /* The orb: the rings drawn as refractive shells around a glowing core, in WebGL2, behind the SVG.
+       The SVG rings stay the controls (click, keyboard, labels); with the orb running ("gl") they only
+       lose their flat fills. Without WebGL2, or when the GPU takes the context away, the flat rings stay. */
+    .orb { position: relative; width: 100%; max-width: 370px; aspect-ratio: 1; }
+    .orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .orb svg#onionSvg { position: relative; display: block; max-width: none; }
+    .orb.gl .onion-ring { fill: transparent; }
+    .orb.gl #coreGlow { display: none; }
+
     /* The pull: --pull (0 to 1, set by the script) is how far the layer before a ring has come toward
        opening it. The ring gains opacity, colour and glow with it. */
     .onion-ring {
@@ -270,6 +279,8 @@
     <!-- Left: Onion Peel Visualization + Multi-Dimensional Matrix -->
     <section class="card onion-wrap">
       <h2>Concentric Peel Map</h2>
+      <div class="orb" id="orbWrap">
+      <canvas id="onionOrb" aria-hidden="true"></canvas>
       <svg id="onionSvg" viewBox="0 0 370 370" role="group" aria-label="Onion of Understanding, four rings">
         <defs>
           <radialGradient id="whiteGlow" cx="50%" cy="50%" r="50%">
@@ -309,6 +320,7 @@
         <text class="ring-label" x="185" y="116" font-size="11">L3 · VALUE ALIGNMENT</text>
         <text class="ring-label" x="185" y="189" font-size="12">CORE MIRROR</text>
       </svg>
+      </div>
 
       <div class="grades-row" id="gradesRow"></div>
 
@@ -817,6 +829,19 @@
           (open ? "" : `, locked, ${Math.round(pullOf(id) * 100)}% of the way`));
       });
       $("coreGlow").style.setProperty("--pull", pullOf("core"));
+      orb.show();
+    }
+
+    /* What the orb draws, from the same numbers as the rings: each shell as present as its ring (a
+       peeled one as faint), Layer 3 clearer as it deepens (glass at Mastery, 500 XP), the Core brighter
+       as it comes within reach and brightest when it is open in front of you. */
+    function orbLook() {
+      const round = (n) => Number(n.toFixed(3));
+      return {
+        presence: LAYER_IDS.map((id) => (isLayerPeeled(id) ? 0.24 : round(0.35 + 0.65 * pullOf(id)))),
+        clarity: round(0.3 + 0.7 * Math.min(1, state.depth.progression_depth.l3 / 500)),
+        core: round(0.6 + 1.8 * pullOf("core") + (state.selectedLayer === "core" ? 0.6 : 0))
+      };
     }
 
     // Phase 1 & 3: State + Stance update
@@ -1192,6 +1217,171 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
       saveState();
       render();
     });
+
+    /* The orb's renderer. One triangle covers the canvas; each pixel follows a ray through the three
+       shells (Fresnel rim, a slow shimmer, a little refraction, absorption) to the core's glow, then ACES
+       tone mapping back to sRGB. The shells sit exactly under the SVG rings (radii 164, 126, 88 and 46
+       of 185). It draws at most 30 times a second, only while the orb is on screen, and once per change
+       when the system asks for reduced motion. */
+    const orb = (() => {
+      const canvas = $("onionOrb"), wrap = $("orbWrap");
+      const still = matchMedia("(prefers-reduced-motion: reduce)");
+      const self = { drawing: false, show };
+      const start = performance.now();
+      let gl = null, uniforms = null, look = null, frame = 0, last = -Infinity, shown = true;
+
+      const VERTEX = `#version 300 es
+        out vec2 v_p;
+        void main() {
+          v_p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)) * 2.0 - 1.0;
+          gl_Position = vec4(v_p, 0.0, 1.0);
+        }`;
+      const FRAGMENT = `#version 300 es
+        precision highp float;
+        in vec2 v_p;
+        out vec4 o_color;
+        uniform float u_time, u_clarity, u_core, u_px;
+        uniform vec3 u_presence;
+
+        const float R[3] = float[3](0.886, 0.681, 0.476);
+        const float CORE_R = 0.249;
+        const float IOR[3] = float[3](1.32, 1.42, 1.50);
+        const float ABSORB[3] = float[3](0.55, 0.32, 0.14);
+        const vec3 TINT[3] = vec3[3](vec3(0.200, 0.220, 0.259), vec3(0.612, 0.639, 0.686), vec3(0.973, 0.980, 0.988));
+        const vec3 GOLD = vec3(0.984, 0.749, 0.141);
+        const vec3 BACK = vec3(0.071, 0.090, 0.133);
+
+        vec3 linear(vec3 c) { return pow(c, vec3(2.2)); }
+        float fresnel(float cosine, float ior) {
+          float r0 = (1.0 - ior) / (1.0 + ior);
+          r0 *= r0;
+          return r0 + (1.0 - r0) * pow(1.0 - cosine, 5.0);
+        }
+        vec2 sphere(vec3 ro, vec3 rd, float r) {
+          float b = dot(ro, rd), h = b * b - dot(ro, ro) + r * r;
+          if (h < 0.0) return vec2(-1.0);
+          h = sqrt(h);
+          return vec2(-b - h, -b + h);
+        }
+        float shimmer(vec3 p, float t) {
+          float a = sin(p.x * 9.0 + t) * cos(p.y * 9.0 - t * 0.8);
+          float b = sin((p.x + p.y + p.z) * 5.5 - t * 1.3);
+          return 0.5 + 0.5 * (0.6 * a + 0.4 * b);
+        }
+        vec3 aces(vec3 x) {
+          return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+        }
+
+        void main() {
+          vec3 ro = vec3(v_p, 2.0), rd = vec3(0.0, 0.0, -1.0);
+          vec3 acc = vec3(0.0);
+          float through = 1.0;
+          for (int i = 0; i < 3; ++i) {
+            vec2 hit = sphere(ro, rd, R[i]);
+            if (hit.x <= 0.0) continue;
+            float present = u_presence[i];
+            float clarity = i == 2 ? u_clarity : (i == 1 ? 0.52 : 0.25);
+            vec3 pos = ro + rd * hit.x, n = normalize(pos);
+            float rim = fresnel(clamp(dot(n, -rd), 0.0, 1.0), IOR[i]);
+            vec3 tint = linear(TINT[i]);
+            vec3 body = mix(tint * 0.65, tint * 1.35, shimmer(n * (2.0 + float(i)), u_time));
+            vec3 edge = mix(vec3(0.85, 0.92, 1.0), linear(GOLD), 0.25 * float(i));
+            float alpha = clamp((0.3 + 0.55 * rim) * present * (1.15 - 0.35 * clarity), 0.0, 0.9);
+            acc += through * (body * alpha + edge * rim * 0.45 * present);
+            through *= (1.0 - alpha) * mix(1.0, exp(-ABSORB[i] * (hit.y - hit.x) * 0.35), present);
+            ro = pos;  // the next shell is met from here, along the bent ray
+            rd = normalize(mix(rd, refract(rd, n, 1.0 / IOR[i]), 0.18 * (1.0 - 0.5 * clarity) * present));
+          }
+          float d = length(cross(ro, rd));  // how close the ray passes to the centre
+          float pulse = 0.85 + 0.15 * sin(u_time * 1.745);  // the SVG core's 3.6 s breath
+          float glow = exp(-pow(d / CORE_R, 1.6)) * u_core * pulse;
+          float disk = 1.0 - smoothstep(CORE_R * 0.25, CORE_R, d);
+          acc += through * (linear(GOLD) * (glow + 1.8 * disk * min(1.0, u_core / 2.4)) + linear(BACK));
+          float inside = 1.0 - smoothstep(R[0] - u_px, R[0] + u_px, length(v_p));
+          o_color = vec4(pow(aces(acc), vec3(1.0 / 2.2)) * inside, inside);  // premultiplied
+        }`;
+
+      function compile(type, source) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+        return shader;
+      }
+
+      function setUp() {
+        try {
+          gl = canvas.getContext("webgl2", { antialias: false, depth: false, powerPreference: "low-power" });
+          if (!gl || gl.isContextLost()) return stop();
+          const program = gl.createProgram();
+          gl.attachShader(program, compile(gl.VERTEX_SHADER, VERTEX));
+          gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAGMENT));
+          gl.linkProgram(program);
+          if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+          gl.useProgram(program);
+          gl.bindVertexArray(gl.createVertexArray());
+          uniforms = Object.fromEntries(["u_time", "u_clarity", "u_core", "u_px", "u_presence"]
+            .map((name) => [name, gl.getUniformLocation(program, name)]));
+        } catch (error) {
+          console.warn("Onion orb: the flat rings stay.", error);
+          return stop();
+        }
+        self.drawing = true;
+        wrap.classList.add("gl");
+        last = -Infinity;
+        request();
+      }
+
+      function stop() {
+        self.drawing = false;
+        wrap.classList.remove("gl");
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+
+      function paint(seconds) {
+        const size = Math.round(canvas.clientWidth * Math.min(window.devicePixelRatio || 1, 2));
+        if (!size || !look) return;
+        if (canvas.width !== size || canvas.height !== size) canvas.width = canvas.height = size;
+        gl.viewport(0, 0, size, size);
+        gl.uniform1f(uniforms.u_time, seconds);
+        gl.uniform1f(uniforms.u_clarity, look.clarity);
+        gl.uniform1f(uniforms.u_core, look.core);
+        gl.uniform1f(uniforms.u_px, 2 / size);
+        gl.uniform3fv(uniforms.u_presence, look.presence);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+
+      function tick(now) {
+        frame = 0;
+        if (!self.drawing) return;
+        const moving = !still.matches;
+        if (!moving || now - last >= 32) {
+          last = now;
+          paint(moving ? (now - start) / 1000 : 0);
+        }
+        if (moving && shown && !document.hidden) frame = requestAnimationFrame(tick);
+      }
+
+      function request() {
+        if (self.drawing && !frame) frame = requestAnimationFrame(tick);
+      }
+
+      // render() calls this after every change.
+      function show() {
+        look = orbLook();
+        request();
+      }
+
+      canvas.addEventListener("webglcontextlost", (event) => { event.preventDefault(); stop(); });
+      canvas.addEventListener("webglcontextrestored", setUp);
+      document.addEventListener("visibilitychange", request);
+      still.addEventListener("change", request);
+      new ResizeObserver(() => { last = -Infinity; request(); }).observe(canvas);
+      new IntersectionObserver(([entry]) => { shown = entry.isIntersecting; request(); }).observe(wrap);
+      setUp();
+      return self;
+    })();
 
     if (boot.failed) {
       $("notice").textContent = "Your saved journal couldn't be read, so nothing you do here will be saved. The file is unchanged.";
