@@ -6,6 +6,7 @@ answered for this exact query, and a query with characters the card can't show i
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,7 +16,7 @@ from typing import Annotated
 from langchain_core.tools import BaseTool, InjectedToolCallId, tool
 
 from aura.audit import AuditLog
-from aura.connections.actions import untrusted
+from aura.connections.actions import MAX_CHARS, untrusted
 from aura.tools.egress import EgressGate, HiddenCharacters, PermissionDenied
 
 FALLBACK_NOTICE = "I'm using my fallback search mode to find that for you."
@@ -156,7 +157,13 @@ def web_tools(search: WebSearch) -> list[BaseTool]:
 
 # ── The Web Reader's tools (spec firecrawl-web-reader-design.md, T4) ──────────────────────────
 
-READ_PAGE_CHARS = 5_500  # under untrusted()'s 6,000-character cut (the model's window)
+READ_PAGE_CHARS = 5_500  # one part of a page: under untrusted()'s 6,000-character cut (the model's window)
+PAGE_KEPT_SECONDS = 600.0  # a read page stays in memory this long, so its next part isn't fetched again
+PAGES_KEPT = 4
+FIND_CHARS = 200
+TITLE_CHARS = 200
+POSITION_ROOM = 320  # the two lines that say which part this is and how to read on
+CITE = "\n\nCite the address of what you use."
 CRAWL_TOTAL_CHARS = 5_500  # a crawl's summary: each page's title, address and opening lines
 CRAWL_PAGE_CHARS = 160
 MAP_SHOWN = 200
@@ -171,6 +178,8 @@ class WebReading:
         self.reader = reader  # aura.developer.web_reader.WebReader (a stand-in in tests)
         self.sites = sites
         self.audit = audit
+        self._kept: dict[str, tuple[float, object]] = {}  # address -> (when, the reader's result), in memory only
+        self._kept_lock = threading.Lock()
 
     def host(self, url: str) -> str | None:
         """The URL's host, or None if the reader would refuse the address."""
@@ -186,7 +195,7 @@ class WebReading:
         host = self.host(url) if isinstance(url, str) else None
         return host is not None and not self.sites.approved(host)
 
-    def outcome(self, tool: str, url: str, limit: int | None = None):
+    def outcome(self, tool: str, url: str, limit: int | None = None, kept: bool = False):
         """The reader's result for an approved host, or a refusal (a string)."""
         from aura.developer.web_reader import WebReaderError, host_of
 
@@ -200,13 +209,31 @@ class WebReading:
         if self.reader is None:
             return NOT_READ.format(reason="the web reader isn't available on this Mac.")
         if tool == "read_page":
-            return self.reader.scrape(url)
+            return self._page(url, kept)  # after the approval check above: a kept page is no way around it
         if tool == "map_site":
             return self.reader.map(url, **({"limit": limit} if limit is not None else {}))
         return self.reader.crawl(url, **({"limit": limit} if limit is not None else {}))
 
-    def read(self, tool: str, url: str, limit: int | None = None) -> str:
-        result = self.outcome(tool, url, limit)
+    def _page(self, url: str, part: bool):
+        """One page's read, kept briefly so a later part (`start`, `find`) comes from the same fetch.
+        A plain read always asks the site again: nobody is shown an old copy as the page."""
+        now = time.monotonic()
+        with self._kept_lock:
+            kept = self._kept.get(url)
+            if part and kept and now - kept[0] < PAGE_KEPT_SECONDS:
+                return kept[1]
+        result = self.reader.scrape(url)
+        if result.pages and not result.error:
+            with self._kept_lock:
+                self._kept[url] = (now, result)
+                for old in sorted(self._kept, key=lambda k: self._kept[k][0])[:-PAGES_KEPT]:
+                    del self._kept[old]
+        return result
+
+    def read(self, tool: str, url: str, limit: int | None = None, start: int = 0, find: str = "") -> str:
+        """`start` and `find` choose which part of a page comes back. They are used here, on the text
+        already read: neither is ever part of what is sent to the site."""
+        result = self.outcome(tool, url, limit, kept=bool(start or find))
         if isinstance(result, str):
             return result
         notes = []
@@ -217,10 +244,31 @@ class WebReading:
             return untrusted(url, f"Nothing was read: {result.error}" + ("\n" + "\n".join(notes) if notes else ""))
         if tool == "read_page":
             page = result.pages[0]
-            body = page.markdown[:READ_PAGE_CHARS]
-            if len(page.markdown) > READ_PAGE_CHARS:
-                body += f"\n… (cut at {READ_PAGE_CHARS:,} of {len(page.markdown):,} characters)"
-            text = f"# {page.title}\n{page.url or url}\n\n{body}" if page.title else body
+            whole, prefix = page.markdown, ""
+            start = max(0, min(int(start), len(whole)))
+            if find := " ".join(str(find).split())[:FIND_CHARS]:
+                at = _find(whole, find, start)  # from `start` on, so find and start together still move forward
+                if at >= 0:
+                    start = at
+                elif start:
+                    prefix = f"'{find}' isn't on this page after character {start:,}. Reading on from there.\n\n"
+                else:
+                    prefix = f"'{find}' isn't on this page. This is its start.\n\n"
+            head = f"# {page.title[:TITLE_CHARS]}\n{page.url or url}\n\n" if page.title else ""
+            # Everything around the part comes out of its size, so the lines that say how to read on
+            # are never the ones untrusted() cuts.
+            room = MAX_CHARS - len(head) - len(prefix) - POSITION_ROOM - len(CITE) - sum(len(n) + 2 for n in notes)
+            end = min(start + max(500, min(READ_PAGE_CHARS, room)), len(whole))
+            position = f"characters {start:,} to {end:,} of {len(whole):,}"
+            top = bottom = ""
+            if end < len(whole):  # said first and last: a request cut to fit a small window keeps the first
+                top = f"Part: {position}; next start={end}.\n\n"
+                bottom = (f"\n… ({position}. For the next part call read_page with start={end}; "
+                          "to jump to a section, with find=<its heading>.)")
+            elif start:
+                top = f"Part: {position}: the end of the page.\n\n"
+                bottom = f"\n… ({position}: the end of the page.)"
+            text = head + top + prefix + whole[start:end] + bottom
         elif tool == "map_site":
             shown: list[str] = []
             for link in result.links[:MAP_SHOWN]:  # whole addresses only, within the model's budget
@@ -237,7 +285,21 @@ class WebReading:
             text = "\n".join(lines)[:CRAWL_TOTAL_CHARS]
         if notes:
             text += "\n\n" + "\n".join(notes)
-        return untrusted(url, text + "\n\n" + "Cite the address of what you use.")
+        return untrusted(url, text + CITE)
+
+
+def _find(markdown: str, wanted: str, begin: int = 0) -> int:
+    """Where `wanted` starts at or after `begin`, any case and spacing: a heading that holds it if
+    there is one, else its first appearance. -1 when it isn't there."""
+    import re
+
+    words = [re.escape(word) for word in wanted.split()]
+    if not words:
+        return -1
+    pattern = r"\s+".join(words)
+    heading = re.compile(rf"^#{{1,6}}[^\n]*{pattern}", re.IGNORECASE | re.MULTILINE).search(markdown, begin)
+    found = heading or re.compile(pattern, re.IGNORECASE).search(markdown, begin)
+    return found.start() if found else -1
 
 
 STAGED_PAGE_BYTES = 2 * 1024 * 1024  # one staged page's markdown, at most
@@ -292,11 +354,12 @@ def stage_site(reading: WebReading, url: str, incoming: Path) -> dict:
 
 def reading_tools(reading: WebReading) -> list[BaseTool]:
     @tool
-    def read_page(url: str) -> str:
+    def read_page(url: str, start: int = 0, find: str = "") -> str:
         """Read one public web page (https only) as text: documentation, an article, a README.
         The first read from a site shows the user an approval card for that site; once approved,
-        its pages are read without asking. Cite the page's address."""
-        return reading.read("read_page", url)
+        its pages are read without asking. A long page comes in parts: `start` reads on from a
+        character position, and `find` jumps to a heading or phrase. Cite the page's address."""
+        return reading.read("read_page", url, start=start, find=find)
 
     @tool
     def map_site(url: str) -> str:

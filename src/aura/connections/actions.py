@@ -514,8 +514,11 @@ def describe_r2(name: str, args: dict[str, Any], tainted_by: str) -> str:
     where = "the internet" if row.egress == "internet" else f"your {row.family} account"
     # Every argument in full, hidden or non-ASCII characters written as \u codes: what the card shows
     # is exactly what leaves (the Egress Gatekeeper's rule for queries).
-    sent = json.dumps(args, ensure_ascii=True, sort_keys=True)
-    return (f"{name}: sends exactly this to {where}: {sent}\n"
+    # read_page's start and find pick a part of the text once it is read: they never leave.
+    local = {k: v for k, v in args.items() if name == "read_page" and k in ("start", "find")}
+    sent = json.dumps({k: v for k, v in args.items() if k not in local}, ensure_ascii=True, sort_keys=True)
+    stays = f"These stay on this Mac: {json.dumps(local, ensure_ascii=True, sort_keys=True)}\n" if local else ""
+    return (f"{name}: sends exactly this to {where}: {sent}\n{stays}"
             f"Asking because this conversation read your private data ({tainted_by}) while a plan ran: "
             "from then on, anything that leaves this Mac waits for you (R2). Check it contains nothing private.")
 
