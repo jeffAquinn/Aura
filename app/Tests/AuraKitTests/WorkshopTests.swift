@@ -44,6 +44,13 @@ final class FakeWorkshop: AuraTransport, @unchecked Sendable {
         return task
     }
 
+    func auditAgain(_ skill: String) async throws -> TaskInfo {
+        actions.append("audit again \(skill)")
+        let task = TaskInfo(id: "t2", skill: skill, stage: "auditing", message: "", report: nil)
+        taskList = [task]
+        return task
+    }
+
     func requestModule(_ name: String, version: String) async throws -> TaskInfo {
         actions.append("module \(name) \(version)")
         taskList = [TaskInfo(id: "m1", skill: "\(name) \(version)", kind: "module", stage: "auditing", message: "")]
@@ -133,6 +140,14 @@ struct WorkshopStoreTests {
         await store.decide(approve: false)  // the default answer
         #expect(fake.decisions.count == 1 && fake.decisions[0] == ("t1", false))
         #expect(store.tasks.first?.stage == "rejected")
+    }
+
+    @Test func auditingAnInstalledSkillAgainAsksTheServerAndSelectsItsCard() async {
+        let fake = FakeWorkshop()
+        let store = WorkshopStore { fake }
+        await store.auditAgain("diff_scope_review")
+        #expect(fake.actions == ["audit again diff_scope_review"])
+        #expect(store.selectedTaskID == "t2")
     }
 
     @Test func onlyASuccessfulApprovalSignalsOtherSurfacesToRefresh() async {

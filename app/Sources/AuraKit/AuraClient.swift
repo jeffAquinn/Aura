@@ -58,6 +58,8 @@ public protocol AuraTransport: ComputerChannel {
     func toggleSkill(_ name: String, enabled: Bool) async throws
     func prepareHOLSession(_ name: String) async throws -> HOLSessionCandidate
     func propose(_ skill: String) async throws -> TaskInfo
+    /// Audit an installed, unchanged skill again, so its approval is made anew (the Workshop's "Audit again").
+    func auditAgain(_ skill: String) async throws -> TaskInfo
     func proposeAgent(_ name: String) async throws -> TaskInfo
     func requestModule(_ name: String, version: String) async throws -> TaskInfo
     func tasks() async throws -> [TaskInfo]
@@ -278,6 +280,7 @@ extension AuraTransport {
     public func toggleSkill(_ name: String, enabled: Bool) async throws {}
     public func prepareHOLSession(_ name: String) async throws -> HOLSessionCandidate { throw AuraClientError.badResponse }
     public func propose(_ skill: String) async throws -> TaskInfo { throw AuraClientError.badResponse }
+    public func auditAgain(_ skill: String) async throws -> TaskInfo { throw AuraClientError.badResponse }
     public func proposeAgent(_ name: String) async throws -> TaskInfo { throw AuraClientError.badResponse }
     public func requestModule(_ name: String, version: String) async throws -> TaskInfo { throw AuraClientError.badResponse }
     public func tasks() async throws -> [TaskInfo] { [] }
@@ -1025,6 +1028,10 @@ public final class AuraClient: AuraTransport {
 
     public func propose(_ skill: String) async throws -> TaskInfo {
         try Self.decoder.decode(TaskInfo.self, from: await send(request("/v1/tasks", body: ["skill": skill])))
+    }
+
+    public func auditAgain(_ skill: String) async throws -> TaskInfo {
+        try Self.decoder.decode(TaskInfo.self, from: await send(request("/v1/skills/\(skill)/audit", body: [String: String]())))
     }
 
     public func prepareHOLSession(_ name: String) async throws -> HOLSessionCandidate {

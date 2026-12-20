@@ -169,6 +169,7 @@ class Task:
     test_image: str = ""  # the image its tests run in; removed if no approved skill or open audit uses it
     image_id: str = ""  # that image's immutable ID when its tests ran (R13); the approval binds only this one
     origin: dict[str, Any] | None = None  # set for Developer builds: engine, round, cost, specification
+    again: bool = False  # an Audit again of an installed skill: its Inbox copy is Aura's own (audit_again)
     progress: int = 0  # 0–100: a phase estimate, not a claim that an uninterruptible process stopped
     phase: str = "Waiting to start"
     error: str = ""
@@ -347,7 +348,7 @@ class Workshop:
     # ── propose -> stage -> audit ──────────────────────────────────────────────────────────
 
     def propose(self, name: str, wait: bool = False, source: Path | None = None,
-                origin: dict[str, Any] | None = None, kind: str = "skill") -> Task:  # fmt: skip
+                origin: dict[str, Any] | None = None, kind: str = "skill", again: bool = False) -> Task:  # fmt: skip
         """Stage and audit a skill from the Skills Inbox or a Developer scratch workspace.
 
         Developer output is copied into the Inbox before the audit starts.  This is the only
@@ -367,7 +368,7 @@ class Workshop:
             source = self._stage_developer_source(name, source, origin)
         if self._open_task(name) is not None:
             raise WorkshopError(f"'{name}' is already being reviewed")
-        task = Task(id=self._new_id(), skill=name, kind=kind, source=source, origin=origin)
+        task = Task(id=self._new_id(), skill=name, kind=kind, source=source, origin=origin, again=again)
         with suppress(OSError):  # taken here too: a copy that then fails to be staged still makes way for the next
             task.source_print = quarantine.fingerprint(source)
         self.tasks[task.id] = task
@@ -718,6 +719,62 @@ class Workshop:
             return False
         return candidate.is_dir()
 
+    def audit_again(self, name: str, wait: bool = False) -> Task:
+        """The user pressed Audit again on an installed skill. Only a person starts this, from the Workshop;
+        no model has a tool for it. It is for a skill that is approved, switched on and unchanged, whose
+        approval should be made again: one made before the image ID was recorded can't be used by the
+        crew's run_skill (R13). A copy of exactly the approved bytes goes to the Skills Inbox and takes the
+        ordinary path: the audit, its card, the user's decision. Until that decision the approval, the
+        switch and the live files stay as they are, and a card that isn't approved leaves them so and takes
+        Aura's copy out of the Inbox again. The audit itself is on record either way: the provenance check
+        (scripts/skill-provenance.py) reads the newest audit of this content, a rejected one included."""
+        inbox = self.settings.skills_inbox
+        candidate = inbox / name
+        with self._changed_reconcile:
+            self._plain_candidate(inbox, name, "skill")
+            skill = next((s for s in self.manager.scan() if s.name == name), None)
+            if skill is None or skill.status != "approved":
+                raise WorkshopError(f"'{name}' isn't an installed skill that is approved and unchanged, "
+                                    "so there is nothing to audit again")
+            if not skill.loaded:  # switched off or flagged: its approval isn't made again behind that
+                raise WorkshopError(f"switch '{name}' on before auditing it again")
+            if self._open_task(name) is not None:
+                raise WorkshopError(f"'{name}' is already being reviewed")
+
+            def exact(copy: Path) -> None:  # the candidate is the approved content, or there is none
+                if evidence.digest(copy)[:2] != (skill.digest, True):
+                    raise WorkshopError(f"'{name}' changed while it was being copied; try again")
+
+            def failed(error: OSError) -> WorkshopError:
+                return WorkshopError(f"'{name}' couldn't be audited again, and nothing was changed: "
+                                     f"{error.strerror or type(error).__name__}")
+
+            try:
+                # A copy an earlier Audit again left (its card ended with a restart) is Aura's own, and goes.
+                if candidate.exists() and not self._put_away_own_copy(name, candidate):
+                    raise WorkshopError(f"the Skills Inbox already contains a candidate for '{name}': audit that one")
+                self._unlinked(skill.path)
+                self._into_inbox(skill.path, candidate, "__pycache__", ".DS_Store", finish=exact)
+            except OSError as error:
+                raise failed(error) from error
+            self._remember_own_copy(name, candidate)
+            try:
+                self.audit.record("skill_audit_again", skill=name, digest=skill.digest[:12])
+                return self.propose(name, wait=wait, again=True)
+            except (OSError, WorkshopError) as error:  # no card: the copy made for it doesn't stay
+                self._drop_own_copy(name)
+                raise (failed(error) if isinstance(error, OSError) else error) from error
+
+    def _drop_own_copy(self, name: str) -> None:
+        """Take out of the Inbox the copy Aura put there for an Audit again, only while it is still exactly
+        that copy: nothing the user put in the Inbox, or changed there, is ever removed."""
+        candidate = self.settings.skills_inbox / name
+        try:
+            if self._really_ours(candidate) and quarantine.fingerprint(candidate) == self._own_copies().get(name):
+                shutil.rmtree(candidate)
+        except OSError:
+            log.warning("the copy made to audit '%s' again couldn't be removed from the Skills Inbox", name)
+
     def start_audit(self, name: str, wait: bool = False) -> Task:
         """The user pressed Audit on a row of the Skills Inbox. An edit of the installed copy is copied into the
         inbox now, with a higher version, unless another candidate waits there: then that one is audited."""
@@ -915,6 +972,7 @@ class Workshop:
                 task.message = "Cancelled. Nothing was installed."
                 self._record_end(task, "cancelled")
                 self._cleanup(task)
+                self._ended_unapproved(task)
                 self._drop_test_image(task)
             except Exception as e:  # noqa: BLE001: any failure ends the task safely
                 detail = str(e).strip() or type(e).__name__
@@ -923,6 +981,7 @@ class Workshop:
                 task.message = f"The audit couldn't finish during {failed_phase.lower()}: {task.error}"
                 self._record_end(task, "failed", error=task.error, progress=task.progress)
                 self._cleanup(task)
+                self._ended_unapproved(task)
                 self._drop_test_image(task)
 
     def _record_end(self, task: Task, how: str, **fields: Any) -> None:
@@ -1311,6 +1370,7 @@ class Workshop:
             return self._decide_module(task, approve)
         if not approve:
             self._cleanup(task)
+            self._ended_unapproved(task)
             task.stage, task.message = "rejected", "Rejected. Nothing was installed."
             self._drop_test_image(task)
             try:
@@ -1569,9 +1629,15 @@ class Workshop:
         if task.origin:
             self._clear_inbox_source(task)  # while what was audited is still there to compare with
         self._cleanup(task)
+        self._ended_unapproved(task)
         task.stage, task.message = "discarded", message
         self._drop_test_image(task)
         self.audit.record("skill_discarded", skill=task.skill, task=task.id)
+
+    def _ended_unapproved(self, task: Task) -> None:
+        """A card ended without an approval. For an Audit again, the copy Aura made for it leaves the Inbox."""
+        if task.again:
+            self._drop_own_copy(task.skill)
 
     def _image_id(self, tag: str) -> str:
         """The audited image's immutable ID for the approval (R13), or "" when Docker can't say: such an
@@ -1618,9 +1684,24 @@ class Workshop:
         # approval as idempotent instead of leaving the card stuck on a failed empty commit.
         already_live = live.is_dir() and evidence.digest(live)[:2] == (task.digest, True)
         if already_live:
+            # The approval of this same content is made again. What the user or the Continuous Audit did
+            # to it since the audit started holds: a flag refuses the approval (red blocks, no override),
+            # and a skill switched off stays off.
+            current = self._kept_approvals(self.manager).get(name) or {}
+            same = current.get("digest") == task.digest
+            if same and current.get("flag"):
+                raise WorkshopError(f"'{name}' has a flag from the Continuous Audit, so its approval can't be made again. "
+                                    "Reject this card, and deal with the flag first.")
+            image_id = self._approved_image_id(task)
+            if not image_id and same and current.get("image") == task.report.image:
+                image_id = str(current.get("image_id") or "")  # unread now (Docker), not changed: a run checks it anyway
             self.manager.approve(name, task.digest, task.report.version, task.report.image, packages=task.pins,
-                                 image_id=self._approved_image_id(task), exact=task.digest_exact)
+                                 image_id=image_id, exact=task.digest_exact)
+            if same and current.get("enabled") is False:
+                self.manager.set_enabled(name, False, task.digest)
             self._clear_inbox_source(task)
+            if old_image and old_image != task.report.image:  # no approval names it now
+                self._remove_or_remember(old_image)
             self._cleanup(task)
             self.on_deployed()
             _, ok = self._verify_live(task, live)
@@ -1628,10 +1709,14 @@ class Workshop:
             self._drop_test_image(task)  # approved: the image is in use, so this only ends its record
             task.message = ("Already installed and verified in the live registry."
                             if ok else "Already installed, but its live tests failed; it has been disabled.")
+            if ok and not image_id:
+                task.message += (" Its image's ID couldn't be read, so the crew's run_skill still refuses it: "
+                                 "audit it again with Docker running.")
             if not ok:
                 self.manager.set_enabled(name, False, task.digest)
                 self.on_deployed()
-            self.audit.record("skill_deployed", skill=name, task=task.id, verified=ok, existing=True)
+            self.audit.record("skill_deployed", skill=name, task=task.id, verified=ok, existing=True,
+                              image_bound=bool(image_id))
             return
         staged = task.worktree / "skills" / name
         with LIVE_SKILLS:

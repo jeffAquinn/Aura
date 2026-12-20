@@ -206,6 +206,10 @@ struct WorkshopSidebar: View {
                                         .disabled(skill.status != "approved" || skill.loaded != true)
                                         .help("Stage this installed skill in Skills Inbox for the normal audit and human approval flow")
                                 }
+                                Button("Audit again") { Task { await store.auditAgain(skill.name) } }
+                                    .controlSize(.small)
+                                    .disabled(skill.status != "approved" || skill.loaded != true)
+                                    .help("Run the audit on this installed skill as it is. Approving its card makes the approval anew and installs nothing.")
                                 if skill.canUninstall {
                                     Button("Uninstall…", role: .destructive) { onUninstall(skill.name) }
                                         .controlSize(.small)

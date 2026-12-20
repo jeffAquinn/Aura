@@ -587,6 +587,19 @@ public final class WorkshopStore {
         }
     }
 
+    /// Audit an installed, unchanged skill again. Its card appears like any other; approving it makes
+    /// the approval anew and installs nothing.
+    public func auditAgain(_ skill: String) async {
+        guard let t = transport() else { return }
+        do {
+            let task = try await t.auditAgain(skill)
+            await refresh()
+            selectedTaskID = task.id
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+        }
+    }
+
     /// Copy an approved, enabled live skill into the Skills Inbox with a declarative HOL block.
     /// The server keeps it out of the live registry until the ordinary audit and human decision.
     public func prepareHOLSession(_ skill: String) async {

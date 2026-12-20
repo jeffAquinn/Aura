@@ -3738,6 +3738,18 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return _error(409, str(e))
         return JSONResponse(task.public(), status_code=202)
 
+    @app.post("/v1/skills/{name}/audit", status_code=202)
+    def audit_skill_again(name: str) -> Response:
+        """The Workshop's "Audit again" on an installed skill. No model's tool reaches this."""
+        build = developer.running()
+        if build is not None and build.skill == name:  # its candidate would be in that build's way at hand-off
+            return _error(409, f"A Developer is working on '{name}' now. Audit it again when that build has ended.")
+        try:
+            task = workshop.audit_again(name)
+        except WorkshopError as e:
+            return _error(409, str(e))
+        return JSONResponse(task.public(), status_code=202)
+
     @app.post("/v1/modules", status_code=202)
     def request_module(body: ModuleIn) -> Response:
         """The user asks for a module to join the approved list. No model's tool reaches this."""

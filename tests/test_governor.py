@@ -16,6 +16,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -2504,3 +2505,206 @@ def test_a_source_folder_that_cant_be_listed_never_stops_the_start(env):
     finally:
         source.chmod(0o755)
     assert entries_of(workshop, "skill_offer_refused")
+
+
+# ── Audit again: refresh the approval of an installed skill that hasn't changed (2026-12-20) ──
+# R13's run_skill needs the image ID in the approval, and 21 skills were approved before it was recorded.
+# The only way to add it was to copy the skill's folder into the Skills Inbox by hand.
+
+
+def _installed(env):
+    settings, workshop, manager, sandbox = env
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    return settings, workshop, manager, sandbox
+
+
+def test_audit_again_refreshes_the_approval_of_an_unchanged_installed_skill(env):
+    settings, workshop, manager, sandbox = _installed(env)
+    before = manager.approvals()["pdf_text"]
+    assert before["image_id"] == ""  # as if approved before image IDs were recorded
+    live = {p.name: p.read_bytes() for p in (settings.skills_dir / "pdf_text").iterdir() if p.is_file()}
+    sandbox.image_id = lambda tag: "sha256:" + "a" * 64
+
+    task = workshop.audit_again("pdf_text", wait=True)
+    assert task.stage == "awaiting" and not task.report.blocked
+    candidate = settings.skills_inbox / "pdf_text"
+    assert {p.name: p.read_bytes() for p in candidate.iterdir() if p.is_file()} == live  # exactly the approved bytes
+    assert manager.approvals()["pdf_text"] == before  # nothing changes until the user decides
+
+    workshop.decide(task.id, approve=True)
+    after = manager.approvals()["pdf_text"]
+    assert task.stage == "deployed" and "Already installed" in task.message
+    assert after["image_id"] == "sha256:" + "a" * 64 and after["enabled"] is True
+    assert (after["digest"], after["version"]) == (before["digest"], before["version"])
+    assert not candidate.exists() and workshop.inbox() == []
+    assert {p.name: p.read_bytes() for p in (settings.skills_dir / "pdf_text").iterdir() if p.is_file()} == live
+    assert sh(settings.project_dir, "status", "--porcelain").strip() == ""
+    events = [e for e in AuditLog(settings.audit_log).entries() if e["event"] == "skill_audit_again"]
+    assert [(e["skill"], e["digest"]) for e in events] == [("pdf_text", before["digest"][:12])]
+
+
+def test_a_rejected_audit_again_changes_nothing(env):
+    settings, workshop, manager, _ = _installed(env)
+    before = manager.approvals()["pdf_text"]
+    task = workshop.audit_again("pdf_text", wait=True)
+    workshop.decide(task.id, approve=False)
+    assert manager.approvals()["pdf_text"] == before and manager.scan()[0].status == "approved"
+    assert (settings.skills_dir / "pdf_text" / "skill.py").exists()
+    assert not (settings.skills_inbox / "pdf_text").exists() and workshop.inbox() == []  # Aura's copy goes with the card
+    assert workshop.audit_again("pdf_text", wait=True).stage == "awaiting"  # and nothing is in the way of another
+
+
+def test_an_audit_again_that_cant_finish_leaves_no_candidate(env, monkeypatch):
+    settings, workshop, _, sandbox = _installed(env)
+    inbox = settings.skills_inbox / "pdf_text"
+    real = workshop.audit.record
+
+    def full_drive(event, **fields):
+        if event == "skill_audit_again":
+            raise OSError(28, "No space left on device")
+        return real(event, **fields)
+
+    monkeypatch.setattr(workshop.audit, "record", full_drive)
+    with pytest.raises(WorkshopError, match="No space left"):
+        workshop.audit_again("pdf_text")  # said as a reason, never an unhandled error
+    assert not inbox.exists() and workshop._open_task("pdf_text") is None
+    monkeypatch.setattr(workshop.audit, "record", real)
+    monkeypatch.setattr(ws.shutil, "copytree", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError(2, "gone")))
+    with pytest.raises(WorkshopError):
+        workshop.audit_again("pdf_text")
+    monkeypatch.undo()
+    # a card whose audit is cancelled, and a copy a restart left behind, are both out of the way
+    task = workshop.audit_again("pdf_text", wait=True)
+    assert inbox.is_dir()
+    del workshop.tasks[task.id]  # as after a restart: the copy is there, its card is not
+    again = workshop.audit_again("pdf_text", wait=True)
+    assert again.stage == "awaiting" and inbox.is_dir()
+    workshop.discard(again.id, "ended")
+    assert not inbox.exists()
+    monkeypatch.setattr(sandbox, "build_image", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("Docker is down")))
+    sandbox.built.clear()
+    failed = workshop.audit_again("pdf_text", wait=True)
+    assert failed.stage == "failed" and not inbox.exists()  # an audit that couldn't run leaves nothing either
+
+
+def test_approving_an_audit_again_never_switches_a_skill_on_or_clears_its_flag(env):
+    settings, workshop, manager, _ = _installed(env)
+    digest = manager.approvals()["pdf_text"]["digest"]
+    task = workshop.audit_again("pdf_text", wait=True)
+    manager.set_enabled("pdf_text", False)  # the user switched it off while the card waited
+    workshop.decide(task.id, approve=True)
+    assert manager.approvals()["pdf_text"]["enabled"] is False and task.stage == "deployed"
+    manager.set_enabled("pdf_text", True)
+    task = workshop.audit_again("pdf_text", wait=True)
+    manager.flag("pdf_text", "deep", [{"message": "red"}], digest)  # the Continuous Audit turned it red meanwhile
+    with pytest.raises(WorkshopError, match="flag"):
+        workshop.decide(task.id, approve=True)
+    assert manager.approvals()["pdf_text"]["flag"]["findings"] == [{"message": "red"}]  # red blocks, no override
+    assert not manager.scan()[0].loaded and task.stage == "awaiting"
+    workshop.decide(task.id, approve=False)
+    assert manager.approvals()["pdf_text"]["flag"] and not (settings.skills_inbox / "pdf_text").exists()
+
+
+def test_an_audit_again_says_when_no_image_id_was_recorded_and_tidies_the_old_image(env):
+    settings, workshop, manager, sandbox = _installed(env)
+    digest = manager.approvals()["pdf_text"]["digest"]
+    task = workshop.audit_again("pdf_text", wait=True)  # this sandbox can't read an image's ID, like Docker down
+    workshop.decide(task.id, approve=True)
+    assert manager.approvals()["pdf_text"]["image_id"] == ""
+    assert "run_skill" in task.message and "audit it again" in task.message  # not "verified" and nothing more
+    deployed = [e for e in AuditLog(settings.audit_log).entries() if e["event"] == "skill_deployed"][-1]
+    assert deployed["existing"] is True and deployed["image_bound"] is False
+    sandbox.image_id = lambda tag: "sha256:" + "b" * 64
+    task = workshop.audit_again("pdf_text", wait=True)
+    workshop.decide(task.id, approve=True)
+    assert manager.approvals()["pdf_text"]["image_id"] == "sha256:" + "b" * 64 and "run_skill" not in task.message
+    del sandbox.image_id  # Docker can't answer at the next approval: a good ID for the same image is kept
+    task = workshop.audit_again("pdf_text", wait=True)
+    workshop.decide(task.id, approve=True)
+    assert manager.approvals()["pdf_text"]["image_id"] == "sha256:" + "b" * 64
+    manager._update("pdf_text", lambda a: a.update(image="aura-skill-pdf_text:old"), digest)  # approved on an older image
+    task = workshop.audit_again("pdf_text", wait=True)
+    workshop.decide(task.id, approve=True)
+    assert manager.approvals()["pdf_text"]["image"] != "aura-skill-pdf_text:old"
+    assert "aura-skill-pdf_text:old" in sandbox.removed  # no approval uses it now
+    assert manager.approvals()["pdf_text"]["image_id"] == ""  # another image: the old ID isn't carried over
+
+
+def test_audit_again_is_only_for_an_installed_enabled_unchanged_skill(env):
+    settings, workshop, manager, _ = env
+    inbox = settings.skills_inbox / "pdf_text"
+    with pytest.raises(WorkshopError):
+        workshop.audit_again("pdf_text")  # in the Inbox, never installed
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    for name in ("nope", "../pdf_text", "pdf_text/", "", "PDF_TEXT"):
+        with pytest.raises(WorkshopError):
+            workshop.audit_again(name)
+    manager.set_enabled("pdf_text", False)
+    with pytest.raises(WorkshopError, match="on"):
+        workshop.audit_again("pdf_text")  # approving the card would switch it back on unasked
+    manager.set_enabled("pdf_text", True)
+    skill = settings.skills_dir / "pdf_text" / "skill.py"
+    original = skill.read_bytes()
+    skill.write_bytes(original + b"\n# edited\n")
+    with pytest.raises(WorkshopError):
+        workshop.audit_again("pdf_text")  # an edit takes the Workshop's own path for edits
+    skill.write_bytes(original)
+    (settings.skills_dir / "pdf_text" / "link").symlink_to("/etc/hosts")
+    with pytest.raises(WorkshopError):
+        workshop.audit_again("pdf_text")
+    (settings.skills_dir / "pdf_text" / "link").unlink()
+    assert not inbox.exists()  # no refusal left a candidate behind
+    inbox.mkdir()
+    (inbox / "note.txt").write_text("the user's own candidate")
+    with pytest.raises(WorkshopError, match="Inbox"):
+        workshop.audit_again("pdf_text")
+    assert [p.name for p in inbox.iterdir()] == ["note.txt"]  # never replaced
+    shutil.rmtree(inbox)
+    first = workshop.audit_again("pdf_text", wait=True)
+    with pytest.raises(WorkshopError):
+        workshop.audit_again("pdf_text")  # its card is open
+    assert first.stage == "awaiting"
+    assert not any(e["event"] == "skill_audit_again" and e["skill"] != "pdf_text"
+                   for e in AuditLog(settings.audit_log).entries())  # fmt: skip
+
+
+def test_no_model_tool_starts_an_audit_again(env):
+    """Only the app's control reaches it (the user's rule, 2026-12-16): no tool names it."""
+    from aura import capabilities
+
+    assert not any("audit" in c.name for c in capabilities.CAPABILITIES)
+    source = (Path(__file__).parents[1] / "src" / "aura").rglob("*.py")
+    callers = sorted(p.name for p in source if "audit_again(" in p.read_text() and p.name != "workshop.py")
+    assert callers == ["server.py"]
+
+
+def test_the_audit_again_route_starts_a_card_and_refuses_what_is_not_installed(env):
+    import time
+
+    client, auth, aura = workshop_client(env)
+    assert client.post("/v1/skills/pdf_text/audit", json={}, headers=auth).status_code == 409  # only in the Inbox so far
+    assert client.post("/v1/skills/pdf_text/audit", json={}).status_code in (401, 403)  # the app's token, or nothing
+    workshop = aura.toolbox.workshop
+    workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    started = client.post("/v1/skills/pdf_text/audit", json={}, headers=auth)
+    assert started.status_code == 202 and started.json()["skill"] == "pdf_text"
+    for _ in range(300):
+        if client.get(f"/v1/tasks/{started.json()['id']}", headers=auth).json()["stage"] == "awaiting":
+            break
+        time.sleep(0.02)
+    assert client.post("/v1/skills/pdf_text/audit", json={}, headers=auth).status_code == 409  # its card is open
+    workshop.decide(started.json()["id"], approve=False)
+    building = SimpleNamespace(skill="pdf_text", stage="developing")
+    aura.toolbox.developer.builds["b1"] = building  # a Developer is improving this skill right now
+    busy = client.post("/v1/skills/pdf_text/audit", json={}, headers=auth)
+    assert busy.status_code == 409 and "Developer" in busy.json()["error"]
+    assert not (workshop.settings.skills_inbox / "pdf_text").exists()
+    del aura.toolbox.developer.builds["b1"]
+    started = client.post("/v1/skills/pdf_text/audit", json={}, headers=auth)
+    assert started.status_code == 202
+    for _ in range(300):
+        if client.get(f"/v1/tasks/{started.json()['id']}", headers=auth).json()["stage"] == "awaiting":
+            break
+        time.sleep(0.02)
+    done = client.post(f"/v1/tasks/{started.json()['id']}/decision", json={"approve": True}, headers=auth)
+    assert done.status_code == 200 and done.json()["stage"] == "deployed"
