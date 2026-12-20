@@ -23,6 +23,7 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
     private(set) var developers: [String?] = []  // the chat box's choice, per message
     private(set) var selectedModels: [ModelChoice?] = []  // explicit one-turn Aura model overrides
     private(set) var approvals: [[Bool]] = []
+    private(set) var answeredCards: [String?] = []  // the approval id each answer named
     private(set) var newConversations = 0
 
     init(chat: [[AuraEvent]] = [], approve: [[AuraEvent]] = []) {
@@ -69,6 +70,11 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
     func trinityChat(_ text: String, engine: String) -> AsyncThrowingStream<AuraEvent, Error> {
         trinityTurns.append(engine)
         return chat(text, developer: engine, model: nil)
+    }
+
+    func approve(decisions: [ApprovalDecision], approvalID: String?) -> AsyncThrowingStream<AuraEvent, Error> {
+        answeredCards.append(approvalID)
+        return approve(decisions.map(\.approved))
     }
 
     func approve(_ approvals: [Bool]) -> AsyncThrowingStream<AuraEvent, Error> {
@@ -722,6 +728,77 @@ struct ChatStoreTests {
         await s.turnTask?.value
         #expect(decisions == [[true]] && fake.approvals.isEmpty)
         #expect(s.items.last { $0.role == .approval }?.decisions == nil)  // Aura's card still waits
+        s.decide([false], on: s.items.last { $0.role == .approval }!.id)  // and can still be answered
+        await s.turnTask?.value
+        #expect(decisions == [[true]] && fake.approvals == [[false]] && s.phase == .idle)
+    }
+
+    /// An older card's files may have been decided in the HOL Terminal: a press on it answers nothing, and
+    /// never Aura's own approval.
+    @Test func aDeveloperCardThatWasReplacedAnswersNothing() async {
+        let delete = PendingAction(tool: "delete_path", description: "Delete Old.md", args: [:])
+        let fake = FakeTransport()
+        var decisions: [[Bool]] = []
+        let s = await waitingDeveloperCard(fake) { decisions.append($0) }
+        let old = s.items.last!
+        s.applyMirror(MirrorFrame(kind: "turn", seq: 1, turnID: "r", origin: "slack", said: nil, place: nil, event: nil, approvalID: nil))
+        s.applyMirror(MirrorFrame(kind: "approval", seq: 2, turnID: "r", origin: "slack", said: nil, place: nil, event: .approval([delete]), approvalID: "a-1"))
+        s.applyMirror(MirrorFrame(kind: "done", seq: 3, turnID: "r", origin: "slack", said: nil, place: nil, event: nil, approvalID: nil))
+        s.onDeveloperDecision = nil  // nothing can take the Developer's answer
+        s.decide([true], on: old.id)
+        await s.turnTask?.value
+        #expect(decisions.isEmpty && fake.approvals.isEmpty && s.items.first { $0.id == old.id }?.decisions == nil)
+    }
+
+    /// Slack answered card A and Aura asked B while a Developer's turn ran here. B is drawn, A is closed, and
+    /// an answer names the request on its own card, so the server can refuse any other.
+    @Test func anAnswerNamesItsOwnRequest() async {
+        let delete = SSEParser.decode("approval", Data(#"{"actions": [{"tool": "delete_path", "description": "Delete Old.md"}], "approval_id": "a-1"}"#.utf8))
+        let wipe = SSEParser.decode("approval", Data(#"{"actions": [{"tool": "delete_path", "description": "Delete All"}], "approval_id": "b-2"}"#.utf8))
+        func frame(_ kind: String, _ seq: Int, _ turn: String, _ event: AuraEvent? = nil) -> MirrorFrame {
+            MirrorFrame(kind: kind, seq: seq, turnID: turn, origin: "slack", said: nil, place: nil, event: event, approvalID: nil)
+        }
+        let fake = FakeTransport()
+        weak var during: ChatStore?
+        let s = await waitingDeveloperCard(fake) { _ in
+            during?.applyMirror(frame("turn", 4, "r2"))
+            during?.applyMirror(frame("answered", 5, "r2"))
+            during?.applyMirror(frame("approval", 6, "r2", wipe))
+            during?.applyMirror(frame("done", 7, "r2"))
+        }
+        during = s
+        let developers = s.items.last!
+        s.applyMirror(frame("turn", 1, "r"))
+        s.applyMirror(frame("approval", 2, "r", delete))
+        s.applyMirror(frame("done", 3, "r"))
+        let a = s.items.last!
+        s.decide([true], on: developers.id)
+        await s.turnTask?.value
+        #expect(s.items.first { $0.id == a.id }?.decisions == [])
+        s.decide([true], on: a.id)
+        #expect(fake.approvals.isEmpty)
+        #expect(s.items.last?.actions.first?.description == "Delete All" && s.phase == .awaitingApproval)
+        s.decide([false], on: s.items.last!.id)
+        await s.turnTask?.value
+        #expect(fake.approvals == [[false]] && fake.answeredCards == ["b-2"])
+    }
+
+    @Test func aLostConnectionExpiresEveryWaitingCard() async {
+        let s = await waitingDeveloperCard(FakeTransport()) { _ in }
+        s.applyMirror(MirrorFrame(kind: "turn", seq: 1, turnID: "r", origin: "slack", said: nil, place: nil, event: nil, approvalID: nil))
+        s.applyMirror(MirrorFrame(kind: "approval", seq: 2, turnID: "r", origin: "slack", said: nil, place: nil,
+                                  event: .approval([PendingAction(tool: "delete_path", description: "Delete Old.md", args: [:])]), approvalID: "a-1"))
+        s.connectionLost("restarting")
+        #expect(s.items.filter { $0.role == .approval }.allSatisfy { $0.decisions == [] } && s.phase == .idle)
+    }
+
+    @Test func aRefusedNewChatLeavesARunningSlackTurnAlone() async {
+        let fake = FakeTransport()
+        fake.refusesNewChat = true
+        let s = store(fake)
+        s.applyMirror(MirrorFrame(kind: "turn", seq: 1, turnID: "r", origin: "slack", said: "hi", place: nil, event: nil, approvalID: nil))
+        await s.newConversation()
+        #expect(s.isBusy && s.isAnsweringElsewhere)
     }
 
     @Test func aRefusedNewChatKeepsTheDevelopersCardAnswerable() async {

@@ -10,6 +10,8 @@ public struct PendingAction: Codable, Sendable, Equatable {
     public let plan: PlanProposal?
     /// A card raised during a plan: the step it serves (T6).
     public let step: PlanStepRef?
+    /// The request this action belongs to (the server's id): an answer names it, so it can't approve another.
+    public var approvalID: String? = nil
 
     public init(tool: String, description: String, args: [String: JSONValue]? = nil, plan: PlanProposal? = nil,
                 step: PlanStepRef? = nil) {
@@ -24,6 +26,12 @@ public struct PendingAction: Codable, Sendable, Equatable {
     public var build: BuildProposal? { BuildProposal(self) }
     /// A job in the vault Aura is asking to hand to Claude Code or Codex, if this is one.
     public var developerTask: DeveloperTask? { DeveloperTask(self) }
+}
+
+extension [PendingAction] {
+    func bound(to approval: String?) -> [PendingAction] {
+        map { var action = $0; action.approvalID = approval; return action }
+    }
 }
 
 /// Any JSON value (tool arguments arrive untyped).
@@ -787,7 +795,7 @@ public struct SSEParser: LineParser {
 
     static func decode(_ kind: String, _ data: Data) -> AuraEvent? {
         struct TextBody: Decodable { let text: String }
-        struct ApprovalBody: Decodable { let actions: [PendingAction] }
+        struct ApprovalBody: Decodable { let actions: [PendingAction]; let approval_id: String? }
         struct ErrorBody: Decodable { let message: String }
         let json = JSONDecoder()
         switch kind {
@@ -801,7 +809,7 @@ public struct SSEParser: LineParser {
         case "done": return .done
         case "status": return (try? json.decode(TextBody.self, from: data)).map { .status($0.text) }
         case "text": return (try? json.decode(TextBody.self, from: data)).map { .text($0.text) }
-        case "approval": return (try? json.decode(ApprovalBody.self, from: data)).map { .approval($0.actions) }
+        case "approval": return (try? json.decode(ApprovalBody.self, from: data)).map { .approval($0.actions.bound(to: $0.approval_id)) }
         case "error": return (try? json.decode(ErrorBody.self, from: data)).map { .error($0.message) }
         case "stopped":
             struct StoppedBody: Decodable { let partial: Bool? }

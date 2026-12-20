@@ -8,6 +8,8 @@ public protocol AuraTransport: ComputerChannel {
     func approve(_ approvals: [Bool]) -> AsyncThrowingStream<AuraEvent, Error>
     /// The same, where an answer can approve with edits (the Specification Approval card).
     func approve(decisions: [ApprovalDecision]) -> AsyncThrowingStream<AuraEvent, Error>
+    /// The same, naming the request on the card that was pressed: the server refuses any other.
+    func approve(decisions: [ApprovalDecision], approvalID: String?) -> AsyncThrowingStream<AuraEvent, Error>
     func newConversation() async throws
     /// Files dropped into ChatView (T4): copy them into the Vault, or let Aura read them where they are.
     func attachFiles(_ paths: [String], mode: DropMode) async throws -> [DroppedFileResult]
@@ -291,6 +293,10 @@ extension AuraTransport {
     public func approve(decisions: [ApprovalDecision]) -> AsyncThrowingStream<AuraEvent, Error> {
         approve(decisions.map(\.approved))
     }
+    public func approve(decisions: [ApprovalDecision], approvalID: String?) -> AsyncThrowingStream<AuraEvent, Error> {
+        let edited = decisions.contains { if case .allowEdited = $0 { true } else { false } }
+        return edited ? approve(decisions: decisions) : approve(decisions.map(\.approved))
+    }
     public func developer() async throws -> DeveloperInfo { throw AuraClientError.badResponse }
     public func checkDeveloper(_ engine: String) async throws -> EngineInfo { throw AuraClientError.badResponse }
     public func startBuild(_ request: BuildRequest) async throws -> BuildInfo { throw AuraClientError.badResponse }
@@ -493,7 +499,11 @@ public final class AuraClient: AuraTransport {
     }
 
     public func approve(decisions: [ApprovalDecision]) -> AsyncThrowingStream<AuraEvent, Error> {
-        stream("/v1/approvals", body: Answer(approvals: decisions, approval_id: ids.approval))
+        approve(decisions: decisions, approvalID: nil)
+    }
+
+    public func approve(decisions: [ApprovalDecision], approvalID: String?) -> AsyncThrowingStream<AuraEvent, Error> {
+        stream("/v1/approvals", body: Answer(approvals: decisions, approval_id: approvalID ?? ids.approval))
     }
 
     public func stopTurn() async throws -> Bool {

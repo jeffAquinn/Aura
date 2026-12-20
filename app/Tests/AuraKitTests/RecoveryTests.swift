@@ -66,7 +66,7 @@ struct RecoveryTests {
         s.transport = fake
         await s.restoreConversation()
         #expect(s.items.map(\.role) == [.user, .aura, .approval])
-        #expect(s.items.last?.actions == [action])
+        #expect(s.items.last?.actions == [action].bound(to: "a-1"))
         #expect(s.phase == .awaitingApproval)
         await s.restoreConversation()  // only ever into an empty chat
         #expect(s.items.count == 3)

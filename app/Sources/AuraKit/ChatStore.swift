@@ -25,6 +25,7 @@ public final class ChatStore {
         public var text: String
         public var actions: [PendingAction] = []
         public var decisions: [Bool]?  // approval cards: nil until the user answers
+        public var fromDeveloper = false  // a Developer's file changes: never answered as Aura's own approval
         public var edited = false  // approved with the user's edits (the Specification Approval card)
         public var incoming: IncomingMessage?  // a live Slack or Discord message
         public var developer: String?  // the user's message went to this Developer ("claude", "codex")
@@ -770,6 +771,8 @@ public final class ChatStore {
               let i = items.lastIndex(where: { $0.role == .approval && $0.decisions == nil && (card == nil || $0.id == card) }),
               decisions.count == items[i].actions.count
         else { return }
+        // A Developer's card that was replaced, or that nothing can take the answer of: refused, never sent to Aura.
+        if items[i].fromDeveloper, items[i].id != developerCard || onDeveloperDecision == nil { return }
         let edited = decisions.contains { if case .allowEdited = $0 { true } else { false } }
         items[i].decisions = decisions.map(\.approved)
         items[i].edited = edited
@@ -779,7 +782,7 @@ public final class ChatStore {
             developerCard = nil
             runDeveloperDecision(decisions.map(\.approved), decide: onDeveloperDecision)
         } else if let transport {
-            run(edited ? transport.approve(decisions: decisions) : transport.approve(decisions.map(\.approved)))
+            run(transport.approve(decisions: decisions, approvalID: items[i].actions.first?.approvalID))
         }
     }
 
@@ -880,7 +883,7 @@ public final class ChatStore {
             items.append(Item(role: .status, text: note))
         }
         if let pending = info.pending, !pending.actions.isEmpty {
-            items.append(Item(role: .approval, text: "", actions: pending.actions))
+            items.append(Item(role: .approval, text: "", actions: pending.actions.bound(to: pending.approvalId)))
             phase = .awaitingApproval
         }
     }
@@ -939,11 +942,11 @@ public final class ChatStore {
         }
         guard let remote = remoteTurn, frame.turnID == remote else { return }  // a turn from before we joined
         if frame.kind == "answered" {  // the owner answered the waiting card from Slack
-            if let i = items.lastIndex(where: { $0.role == .approval && $0.decisions == nil && $0.id != developerCard }) {
+            if let i = items.lastIndex(where: { $0.role == .approval && $0.decisions == nil && !$0.fromDeveloper }) {
                 items[i].decisions = []
                 items[i].answeredElsewhere = "slack"
             }
-            cardWasWaiting = false
+            cardWasWaiting = resting == .awaitingApproval  // a Developer's card Slack can't answer
             return
         }
         if frame.kind == "done" {
@@ -1207,9 +1210,10 @@ public final class ChatStore {
         cancelTurn()
         stopMirror()
         remoteTurn = nil
-        if let i = items.lastIndex(where: { $0.role == .approval && $0.decisions == nil }) {
+        for i in items.indices where items[i].role == .approval && items[i].decisions == nil {
             items[i].decisions = []  // expired
         }
+        developerCard = nil
         phase = .idle
         transport = nil
         connection = .offline(reason)
@@ -1225,10 +1229,11 @@ public final class ChatStore {
         }
         cancelTurn()
         await turnTask?.value
+        let ended = turnTask
         do {
             try await transport?.newConversation()
         } catch {  // Aura is still in this chat, so it stays on screen, its waiting card included
-            phase = items.contains { $0.role == .approval && $0.decisions == nil } ? .awaitingApproval : .idle
+            if remoteTurn == nil, turnTask == ended { phase = resting }  // not over a turn that runs now
             return await showRefusal(error)
         }
         dictationContext = UUID()
@@ -1528,9 +1533,8 @@ public final class ChatStore {
                 self?.items.append(Item(role: .error, text: FriendlyMessage.describe(error)))
             }
             self?.developerTurnActive = false
-            if self?.phase != .awaitingApproval && self?.phase != .stopping {
-                self?.phase = .idle
-            }
+            if let self, phase != .awaitingApproval && phase != .stopping { phase = resting }
+            self?.drawDeferredFrames()
         }
     }
 
@@ -1644,10 +1648,14 @@ public final class ChatStore {
                 self?.items.append(Item(role: .error, text: FriendlyMessage.describe(error)))
             }
             self?.developerTurnActive = false
-            if self?.phase != .awaitingApproval && self?.phase != .stopping {
-                self?.phase = .idle
-            }
+            if let self, phase != .awaitingApproval && phase != .stopping { phase = resting }
+            self?.drawDeferredFrames()
         }
+    }
+
+    /// Between turns: a card still waiting (two can wait at once) keeps its buttons working.
+    private var resting: Phase {
+        items.contains { $0.role == .approval && $0.decisions == nil } ? .awaitingApproval : .idle
     }
 
     private func applyDeveloperResult(_ result: HOLMessageResult, developer: String) {
@@ -1667,12 +1675,14 @@ public final class ChatStore {
                 PendingAction(tool: "apply_change", description: change.description,
                               args: ["path": .string(change.path), "change": .string(change.kind)])
             }
-            let card = Item(role: .approval, text: "", actions: actions)
+            for i in items.indices where items[i].fromDeveloper && items[i].decisions == nil { items[i].decisions = [] }  // replaced
+            var card = Item(role: .approval, text: "", actions: actions)
+            card.fromDeveloper = true
             items.append(card)
             developerCard = card.id
             phase = .awaitingApproval
         } else if phase != .stopping {
-            phase = .idle
+            phase = resting
         }
     }
 
@@ -1829,17 +1839,21 @@ public final class ChatStore {
         flushPendingText()
         if phase != .awaitingApproval && !stopCleanupPending {
             finishSpokenSegment()
-            phase = .idle
+            phase = resting
         }
         if !held.isEmpty, !isBusy {
             items += held.map(Item.message)
             held.removeAll()
         }
-        if !deferredFrames.isEmpty, !isBusy, remoteTurn == nil {  // a Slack turn that began as ours ended
-            let frames = deferredFrames
-            deferredFrames.removeAll()
-            frames.forEach(applyMirror)
-        }
+        drawDeferredFrames()
+    }
+
+    /// A Slack turn that began while ours, or a Developer's, was ending.
+    private func drawDeferredFrames() {
+        guard !deferredFrames.isEmpty, !isBusy, remoteTurn == nil else { return }
+        let frames = deferredFrames
+        deferredFrames.removeAll()
+        frames.forEach(applyMirror)
     }
 }
 
