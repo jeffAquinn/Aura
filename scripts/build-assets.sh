@@ -9,9 +9,9 @@ cp "$ROOT/assets/GitHub.svg" "$ROOT/assets/Octicons-LICENSE.txt" "$OUT/"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# Aura.jpeg is the square, close Oracle portrait. Keep the source framing intact so the
-# centered badge reaches the top edge without reintroducing a dark halo or wordmark crop.
-sips -s format png -Z 560 "$ROOT/assets/Aura.jpeg" --out "$TMP/square.png" >/dev/null
+# The tightly framed portrait has a transparent background. Preserve its alpha for
+# both the chat avatar and app icon; JPEG would reintroduce an opaque background.
+cp "$ROOT/assets/Aura.png" "$TMP/square.png"
 
 # Avatar: 256 px is 2x+ for the 22-30 pt circles used by ChatView.
 sips -Z 256 "$TMP/square.png" --out "$OUT/Avatar.png" >/dev/null

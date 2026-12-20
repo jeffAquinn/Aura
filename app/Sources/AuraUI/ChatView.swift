@@ -223,7 +223,7 @@ struct AvatarView: View {
                 Image(systemName: "sparkle").resizable().scaledToFit().padding(size * 0.22)
             }
         }
-        .frame(width: size, height: size)
+        .frame(width: size * 1.12, height: size * 1.12)
         .clipShape(Circle())
         .shadow(color: .cyan.opacity(pulsing ? (bright ? 0.9 : 0.15) : 0), radius: pulsing ? size / 3 : 0)
         .scaleEffect(pulsing && bright ? 1.06 : 1)
