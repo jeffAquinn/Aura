@@ -1,8 +1,8 @@
 # Supervised defensive engineering
 
-The Developer container adds **Defensive Analysis** before every work prompt, including retries and read-only reviews. The fixed connection probe stays unchanged. The audit event records that Aura required the step. It cannot prove the engine reasoned correctly. The paid pilot separately requires human review of integrity, authorization and resilience, and it reads the before and after test reports itself: nobody types in that the regression check passed.
+The Developer container adds **Defensive Analysis** before every work prompt, including retries and read-only reviews. The fixed connection probe stays unchanged. The audit event records that Aura required the step. It cannot prove the engine reasoned correctly. The paid pilot separately requires human review of integrity, authorization and resilience, and it runs the before and after tests itself, in Aura's sandbox: nobody types in that the regression check passed, and nobody hands it a report.
 
-Use the operator console from the project root. It has no marketplace account, agent dispatch, payment or submission tool. It cannot stop work done outside this workflow. The operator checks the real agreement and enters only approved metadata. No client text, paths, code, receipts, names or credentials belong in these inputs. Use integer USD cents and nonoverlapping minutes. All commands below use the existing Aura installation.
+Use the operator console from the project root. It has no marketplace account, agent dispatch, payment or submission tool. The one thing it runs is a job's test command, in the no-network check container (`prove`, below). It cannot stop work done outside this workflow. The operator checks the real agreement and enters only approved metadata. No client text, paths, code, receipts, names or credentials belong in these inputs. Use integer USD cents and nonoverlapping minutes. All commands below use the existing Aura installation.
 
 ## Phase A
 
@@ -41,7 +41,20 @@ Run `uv run python -m aura.agency assess offer.json` for the boundary card and f
 }
 ```
 
-Run `uv run python -m aura.agency review SCOPE_DIGEST review.json --before before.xml --after after.xml`. Replace SCOPE_DIGEST with the approved scope hash. The two files are JUnit XML reports of the same test suite (`pytest --junitxml=before.xml`, or any runner's equivalent): one run against the revision with the defect, one against the deliverable. The review is refused unless at least one test failed before, every test passes after, and no test from the first report is missing from the second. A test that errored counts as failed. A skipped test is neither: skipped before, it isn't a demonstrated fix, and skipped after, it isn't a pass. The card shows each report's SHA-256 and the counts of tests, fixed and added. The ledger keeps those and no test names, and the same after file can't close a second job (a byte-for-byte check: it catches a reused file, not rerun results). The console can't tell where a report came from: the operator runs both suites, or watches them run, and confirms the digests on the card match those files. Check the authorized change and tests before confirming. A changed deliverable needs a new review. The operator alone handles any external submission and financial decisions.
+Before the review, run the job's tests on both revisions:
+
+```sh
+uv run python -m aura.agency prove SCOPE_DIGEST --before PATH_TO_DEFECTIVE --after PATH_TO_DELIVERABLE \
+  --command 'python3 -m pytest -q --junitxml="$AURA_REPORT"'
+```
+
+Replace SCOPE_DIGEST with the approved scope hash. The two paths are folders holding the same test suite: the revision with the defect, and the deliverable. The command is the suite's own, and must write a JUnit XML report to `$AURA_REPORT`. For each folder the console takes a private copy (without `.git` and caches, links never followed), runs the command on it in Aura's check container (no network, no credentials, the code mounted read-only, two CPUs and 2 GB of memory, stopped after `--timeout` seconds, 600 unless given), reads the report, and deletes the copy. Docker must be running and Aura's Developer container prepared. Starting `prove` clears any earlier proof and review for the job, so a deliverable whose new run fails can't be closed on an old one. If the console is killed mid-run, the next `prove` removes the copy and container it left.
+
+`prove` is refused unless at least one test ran and failed before, every test passes after and that run exits cleanly, no test from the first report is missing from the second, and the two folders differ. A test that errored counts as failed. A skipped test is neither: skipped before, it isn't a demonstrated fix, and skipped after, it isn't a pass. Each container's start and end are written to Aura's audit log, a stopped run included, and each completed run as `agency_report_run` with the digests of the code and the report: no command, output or test name. The ledger keeps the same digests and the counts, and neither one deliverable nor one after report can close two jobs.
+
+This shows where a report came from: that exact code, run in the sandbox, at the logged time. It doesn't show that the tests mean anything. A test written to fail before and pass after would satisfy it, so read the test that was fixed. Check that the after digest on the card is the code you submit: the console can't see what you send.
+
+Run `uv run python -m aura.agency review SCOPE_DIGEST review.json`. It takes no report files and uses only what `prove` recorded for this scope. The card shows the digests and the counts of tests, fixed and added. Running `prove` again clears the review. Check the authorized change and tests before confirming. A changed deliverable needs a new `prove` and a new review. The operator alone handles any external submission and financial decisions.
 
 `outcome.json`
 

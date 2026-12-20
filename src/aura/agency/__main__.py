@@ -6,11 +6,14 @@ import hashlib
 import json
 import os
 import secrets
+import signal
+import stat
 import sys
 import tempfile
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from shutil import rmtree
 from xml.etree import ElementTree
 
 import httpx
@@ -18,7 +21,11 @@ from pydantic import ValidationError
 
 from aura.agency import pilot
 from aura.agency import qualification as qa
+from aura.audit import AuditLog
 from aura.config import Settings
+from aura.developer.container import IMAGE, REPORT_LIMIT, clear_reports, run_report
+from aura.tools.sandbox import SandboxUnavailable, find_docker, inspect_image
+from aura.tools.vault import BUILD_OUTPUT
 
 
 def decode(raw):
@@ -31,11 +38,10 @@ def decode(raw):
     return json.loads(raw, object_pairs_hook=unique)
 
 
-def junit(path):
+def parse_report(raw):
     """A JUnit XML report as (digest, {test id: True passed, False failed or errored, None skipped})."""
-    raw = path.read_bytes()
     # No entity definitions, in any encoding: a NUL byte means a wide encoding hid them from this check.
-    if len(raw) > 5_000_000 or any(
+    if len(raw) > REPORT_LIMIT or any(
         x in raw for x in (b"<!DOCTYPE", b"<!ENTITY", b"\x00")
     ):
         raise ValueError("Unsupported test report")
@@ -59,6 +65,139 @@ def junit(path):
     if not tests:
         raise ValueError("Empty test report")
     return hashlib.sha256(raw).hexdigest(), tests
+
+
+SKIPPED = BUILD_OUTPUT | {
+    ".git"
+}  # never copied, never counted: the sandbox drops caches too
+
+
+def snapshot_tree(source, target, limit=500_000_000):
+    """Copy a job's code to a private folder and return the digest of exactly what was copied.
+    Links are copied as links, never followed. Anything else that isn't a file or folder is refused."""
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError("The code to test must be a real folder")
+    digest, size = hashlib.sha256(), 0
+    target.mkdir(mode=0o700)
+    for folder, dirs, files in os.walk(source):
+        dirs[:] = sorted(d for d in dirs if d not in SKIPPED)
+        here = Path(folder)
+        # A worktree's or submodule's .git is a file that names a path on this Mac: left out too.
+        for name in sorted(dirs + [f for f in files if f not in SKIPPED]):
+            path = here / name
+            rel = path.relative_to(source)
+            info = path.lstat()
+            mode = info.st_mode
+            if stat.S_ISLNK(mode):
+                link = os.readlink(path)
+                os.symlink(link, target / rel)
+                entry = b"link\0" + link.encode()
+                dirs[:] = [d for d in dirs if d != name]
+            elif stat.S_ISDIR(mode):
+                (target / rel).mkdir(mode=0o700)
+                entry = b"dir"
+            elif stat.S_ISREG(mode):
+                if size + info.st_size > limit:  # by its size, before a byte is read
+                    raise ValueError("The code to test is too large for the sandbox")
+                content = hashlib.sha256()
+                with path.open("rb") as read, (target / rel).open("xb") as write:
+                    while chunk := read.read(1 << 20):
+                        size += len(chunk)
+                        if size > limit:  # it grew while it was copied
+                            raise ValueError(
+                                "The code to test is too large for the sandbox"
+                            )
+                        content.update(chunk)
+                        write.write(chunk)
+                (target / rel).chmod(0o700 if mode & 0o100 else 0o600)
+                entry = (b"exec\0" if mode & 0o100 else b"file\0") + content.digest()
+            else:
+                raise ValueError(
+                    "The code to test holds something that isn't a file, folder or link"
+                )
+            digest.update(str(rel).encode() + b"\0" + entry + b"\n")
+    return digest.hexdigest()
+
+
+def sandbox_ready():
+    docker = find_docker()
+    if inspect_image(docker, IMAGE).returncode != 0:
+        raise ValueError(
+            "The Developer container isn't prepared: start a build in Aura once, with Docker running"
+        )
+    return docker
+
+
+def plain(text):
+    """Job output for the operator's terminal: no control characters, which could redraw the screen."""
+    return "".join(c if c in "\n\t" or c.isprintable() else "?" for c in text)
+
+
+COPY = "prove-"  # a job's private copy in the Agency folder, while its run lasts
+
+
+def prove_job(root, scope, before, after, command, timeout, route, audit):
+    """Run the job's tests on both revisions in the sandbox and record what came out. Only this
+    writes a proof: `review` takes no report from anyone."""
+
+    def held(state):
+        active = state["active"]
+        if (
+            not active
+            or active["scope_sha256"] != scope
+            or not qa.qualified(state["runs"], route)
+        ):
+            raise ValueError("Inactive scope or qualification expired")
+
+    # From here the job has no proof and no review until these runs succeed: a deliverable whose
+    # new run fails can't be closed on an earlier one's.
+    with ledger(root) as state:
+        held(state)
+        state["proof"] = state["review"] = None
+    with os.fdopen(
+        os.open(root / ".prove.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600),
+        "r+",
+    ) as lock:
+        fcntl.flock(
+            lock, fcntl.LOCK_EX | fcntl.LOCK_NB
+        )  # one prove at a time, so what's left over is nobody's
+        docker = sandbox_ready()
+        clear_reports(docker)
+        for left in root.glob(COPY + "*"):
+            if left.is_dir() and not left.is_symlink():
+                rmtree(left, ignore_errors=True)
+        runs = []
+        for side, source in (("before", before), ("after", after)):
+            work = Path(tempfile.mkdtemp(dir=root, prefix=COPY))
+            try:
+                tree = snapshot_tree(source, work / "src")
+                outcome, raw = run_report(
+                    docker, work / "src", command, timeout, audit.record
+                )
+            finally:
+                rmtree(work, ignore_errors=True)
+            report = hashlib.sha256(raw).hexdigest() if raw else None
+            # Digests and the run's status only: never the command, its output or a test name.
+            audit.record("agency_report_run", actor="operator", side=side, scope_sha256=scope, tree_sha256=tree,
+                         report_sha256=report, status=outcome.status, exit_code=outcome.exit_code, seconds=outcome.seconds)  # fmt: skip
+            if outcome.status not in ("passed", "failed") or not raw:
+                print(plain(outcome.output), file=sys.stderr)
+                raise ValueError(
+                    f"The {side} run left no report ({outcome.status}). {outcome.problem}".strip()
+                )
+            if side == "after" and outcome.status != "passed":
+                print(plain(outcome.output), file=sys.stderr)
+                raise ValueError("The after run did not exit cleanly")
+            runs.append((tree, parse_report(raw)))
+        (old_tree, old), (new_tree, new) = runs
+        proof = pilot.prove(
+            old, new, (old_tree, new_tree), hashlib.sha256(command.encode()).hexdigest()
+        ).model_dump()
+        with ledger(root) as state:
+            held(state)
+            state["proof"] = {"scope_sha256": scope} | proof
+            state["review"] = None
+    return proof
 
 
 def show(value):
@@ -124,8 +263,6 @@ def ledger(root):
 
 def snapshot(root, state):
     # A single rename publishes all three views, with no arbitrary destination paths.
-    from shutil import rmtree
-
     staging = Path(tempfile.mkdtemp(dir=root))
     destination = root / ("records-" + secrets.token_hex(8))
     try:
@@ -188,14 +325,15 @@ def execute(args, root, settings):
         return pilot.CHANNELS
     if action == "qualify":
         return qualify(root, args.role, qa.route_for(settings))
+    if action == "prove":
+        return prove_job(root, args.scope, args.before, args.after, args.command, args.timeout,
+                         qa.route_for(settings), AuditLog(settings.audit_log))  # fmt: skip
     if action in ("assess", "start", "review", "finish"):
         data = decode(args.file.read_bytes())
         if action in ("assess", "start"):
             offer = pilot.Offer.model_validate(data)
             if action == "assess":
                 return offer.card()
-        if action == "review":
-            proof = pilot.prove(junit(args.before), junit(args.after))
     with ledger(root) as state:
         if action == "start":
             return pilot.start(state, offer, qa.route_for(settings), confirm)
@@ -204,7 +342,6 @@ def execute(args, root, settings):
                 state,
                 args.scope,
                 pilot.Review.model_validate(data),
-                proof,
                 qa.route_for(settings),
                 confirm,
             )
@@ -244,15 +381,23 @@ def main():
         if action in ("review", "finish"):
             command.add_argument("scope")
         command.add_argument("file", type=Path)
-        if action == "review":
-            command.add_argument("--before", type=Path, required=True)
-            command.add_argument("--after", type=Path, required=True)
+    prove = sub.add_parser("prove")
+    prove.add_argument("scope")
+    prove.add_argument("--before", type=Path, required=True)
+    prove.add_argument("--after", type=Path, required=True)
+    prove.add_argument("--command", required=True)
+    prove.add_argument("--timeout", type=float, default=600)
     sub.add_parser("promote").add_argument("principle", choices=pilot.PRINCIPLES)
     sub.add_parser("snapshot")
     status = sub.add_parser("status")
     status.add_argument("--reserve", type=int, default=0)
     status.add_argument("--required", type=int, default=0)
     args = parser.parse_args()
+    for ended in (
+        signal.SIGTERM,
+        signal.SIGHUP,
+    ):  # a closed terminal still removes a job's copy and container
+        signal.signal(ended, lambda number, _frame: sys.exit(128 + number))
     settings = Settings.from_env()
     root = Path.home() / "Library/Application Support/Aura/Agency"
     try:
@@ -274,6 +419,7 @@ def main():
         KeyError,
         TypeError,
         EOFError,
+        SandboxUnavailable,
         httpx.HTTPError,
     ) as error:
         parser.exit(2, f"Hold: {error}\n")

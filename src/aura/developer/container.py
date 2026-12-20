@@ -243,7 +243,23 @@ CHECK_SCRIPT = ('cp -a /src/. /work/ 2>/tmp/aura-copy.err || { echo "' + COPY_FA
                 'exec sh -c "$1"')
 
 
-def check_argv(docker: str, name: str, workspace: Path, command: str, image: str = IMAGE) -> list[str]:
+# A check whose JUnit report Aura reads itself (the supervised pilot's `prove`). The command is told
+# where to write it (AURA_REPORT). Its own output goes to a file in the container's memory, so what
+# reaches the host is short: the end of that output, a marker line, then the report. The marker only
+# separates the two; code in the container can learn it, and can write any report anyway. The host
+# reads the stream with its own cap (run_report).
+REPORT_CONTAINER = "aura-prove-"
+REPORT_PATH = "/tmp/aura-report.xml"
+REPORT_LIMIT = 5_000_000
+REPORT_SCRIPT = CHECK_SCRIPT.replace(
+    'exec sh -c "$1"',
+    f'AURA_REPORT={REPORT_PATH} sh -c "$1" >/tmp/aura-check.out 2>&1; code=$?; '
+    f'tail -c {CHECK_OUTPUT} /tmp/aura-check.out; printf "\\n%s\\n" "$2"; '
+    f'head -c {REPORT_LIMIT + 1} {REPORT_PATH} 2>/dev/null; exit $code')  # fmt: skip
+
+
+def check_argv(docker: str, name: str, workspace: Path, command: str, image: str = IMAGE, *,
+               script: str = CHECK_SCRIPT, extra: tuple[str, ...] = ()) -> list[str]:  # fmt: skip
     """The container an agreed check runs in: Neo's image, but no engine, no credentials and no
     network at all. The workspace is mounted read-only at /src, so the check can't change what it
     measures; it runs in /work, a copy held in the container's memory and gone with the container,
@@ -254,7 +270,75 @@ def check_argv(docker: str, name: str, workspace: Path, command: str, image: str
             "--memory", "2g", "--cpus", "2", "--pids-limit", "256",
             "--read-only", "--tmpfs", "/tmp:rw,size=256m", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
             "-v", f"{workspace}:/src:ro", "--tmpfs", "/work:rw,exec,size=768m,uid=1000,gid=1000", "-w", "/work",
-            image, "sh", "-c", CHECK_SCRIPT, "aura-check", command]  # fmt: skip
+            image, "sh", "-c", script, "aura-check", command, *extra]  # fmt: skip
+
+
+def run_report(docker: str, workspace: Path, command: str, timeout: float,
+               record: Callable[..., None] = lambda event, **fields: None) -> tuple[CheckOutcome, bytes]:  # fmt: skip
+    """Run `command` on `workspace` in the check container and return the JUnit report it wrote to
+    $AURA_REPORT, as bytes (empty: none, or too large). The report is whatever that code produced when
+    it ran there: this shows where a report came from, not that its tests mean anything. `record` is
+    the audit log's: the container's start and end are written even when the run is stopped."""
+    name = f"{REPORT_CONTAINER}{uuid.uuid4().hex[:8]}"
+    marker = f"aura-report-{uuid.uuid4().hex}"
+    argv = check_argv(docker, name, workspace, command, script=REPORT_SCRIPT, extra=(marker,))
+    started = time.monotonic()
+
+    def spent() -> float:
+        return round(time.monotonic() - started, 2)
+
+    outcome, report = CheckOutcome("interrupted", None, ""), b""
+    record("container_started", container=name, kind="report", network="none", workspace="private copy")
+    try:
+        # One stream, read as it comes and cut off at a cap: code in the container can reach this
+        # pipe directly (/proc/1/fd), so the script's own limits aren't the host's.
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "")})  # fmt: skip
+        data, over = bytearray(), threading.Event()
+
+        def read() -> None:
+            while chunk := proc.stdout.read(65536):  # type: ignore[union-attr]
+                data.extend(chunk)
+                if len(data) > REPORT_LIMIT + CHECK_OUTPUT + 4096:
+                    over.set()
+                    return
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        timed_out = False
+        while proc.poll() is None:
+            if over.is_set() or (timed_out := time.monotonic() > started + timeout):
+                subprocess.run([docker, "kill", name], capture_output=True, check=False)
+                proc.kill()
+                break
+            time.sleep(0.05)
+        code = proc.wait()
+        reader.join(timeout=2)
+        if over.is_set():
+            outcome = CheckOutcome("unrunnable", None, "", spent(), "the run wrote more output than a report run may")
+        elif timed_out:
+            outcome = CheckOutcome("timed_out", None, "", spent())
+        else:
+            shown, found, report = bytes(data).rpartition(f"\n{marker}\n".encode())
+            output = (shown if found else bytes(data)).decode(errors="replace")[-CHECK_OUTPUT:]
+            problem = could_not_run(code, output, command)
+            status = "unrunnable" if problem or not found else "passed" if code == 0 else "failed"
+            if len(report) > REPORT_LIMIT:
+                report = b""
+            outcome = CheckOutcome(status, code, output, spent(), problem)
+    finally:
+        subprocess.run([docker, "rm", "-f", name], capture_output=True, check=False)
+        record("container_finished", container=name, kind="report", status=outcome.status,
+               exit_code=outcome.exit_code, seconds=spent())  # fmt: skip
+    return outcome, report
+
+
+def clear_reports(docker: str) -> None:
+    """Remove report containers a killed console left running. Only `prove` makes them, one at a time."""
+    found = subprocess.run([docker, "ps", "-aq", "--filter", f"name={REPORT_CONTAINER}"],
+                           capture_output=True, text=True, timeout=30, check=False)  # fmt: skip
+    if names := found.stdout.split():
+        subprocess.run([docker, "rm", "-f", *names], capture_output=True, timeout=60, check=False)
 
 
 def execute_check(argv: list[str], timeout: float, stop: threading.Event, kill: Callable[[], None]) -> CheckOutcome:

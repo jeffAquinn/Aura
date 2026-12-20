@@ -51,7 +51,8 @@ CHECKS = pilot.Review(
 )
 BEFORE = {"t::retry": False, "t::kept": True}
 AFTER = {"t::retry": True, "t::kept": True, "t::added": True}
-PROOF = pilot.prove(("c" * 64, BEFORE), ("d" * 64, AFTER))
+TREES = ("1" * 64, "2" * 64)
+PROOF = pilot.prove(("c" * 64, BEFORE), ("d" * 64, AFTER), TREES, "f" * 64)
 RESULT = pilot.Outcome(
     result="accepted",
     received=1200,
@@ -66,13 +67,17 @@ def yes(_):
     return True
 
 
-def junit(path, tests):
+def junit(tests):
     cases = "".join(
         f'<testcase classname="t" name="{name[3:]}">{"" if ok else "<failure/>"}</testcase>'
         for name, ok in tests.items()
     )
-    path.write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>")
-    return path
+    return f"<testsuites><testsuite>{cases}</testsuite></testsuites>".encode()
+
+
+def proven(state, scope=OFFER.scope_sha256, **changes):
+    """What `prove` leaves in the ledger after two sandbox runs."""
+    state["proof"] = {"scope_sha256": scope} | PROOF.model_dump() | changes
 
 
 def run(role):
@@ -229,6 +234,16 @@ def test_one_job_scope_and_evidence(ready):
         pilot.finish(ready, "other", RESULT, yes)
     with pytest.raises(ValueError):
         pilot.finish(ready, OFFER.scope_sha256, RESULT, yes)
+    with pytest.raises(ValueError, match="prove"):
+        pilot.review(
+            ready, OFFER.scope_sha256, CHECKS, ROUTE, yes
+        )  # nothing was run in the sandbox
+    proven(ready, scope="9" * 64)
+    with pytest.raises(ValueError, match="prove"):
+        pilot.review(
+            ready, OFFER.scope_sha256, CHECKS, ROUTE, yes
+        )  # another job's runs
+    proven(ready)
     for changed in (
         {"integrity_checked": False},
         {"authorization_checked": False},
@@ -240,31 +255,24 @@ def test_one_job_scope_and_evidence(ready):
                 ready,
                 OFFER.scope_sha256,
                 CHECKS.model_copy(update=changed),
-                PROOF,
                 ROUTE,
                 yes,
             )
     with pytest.raises(ValidationError):
         pilot.Review.model_validate(CHECKS.model_dump() | {"regression_passed": True})
     with pytest.raises(ValueError):
-        pilot.review(ready, OFFER.scope_sha256, CHECKS, PROOF, ROUTE, lambda _: False)
+        pilot.review(ready, OFFER.scope_sha256, CHECKS, ROUTE, lambda _: False)
     shown = []
     reviewed = pilot.review(
         ready,
         OFFER.scope_sha256,
         CHECKS,
-        PROOF,
         ROUTE,
         lambda c: shown.append(c) or True,
     )
     assert not reviewed["submitted"]
-    assert shown[0]["tests"] == {
-        "before_sha256": "c" * 64,
-        "after_sha256": "d" * 64,
-        "tests": 3,
-        "fixed": 1,
-        "added": 1,
-    }
+    assert shown[0]["tests"] == PROOF.model_dump()
+    assert (PROOF.tests, PROOF.fixed, PROOF.added) == (3, 1, 1)
     assert ready["review"]["tests"] == shown[0]["tests"]
     for changed in ({"refunds": 1201}, {"evidence_sha256": "e" * 64}):
         with pytest.raises(ValueError):
@@ -281,11 +289,17 @@ def test_tripartite_transfer_and_economics(tmp_path, ready):
             update={"allow_reuse": i != 2, "evidence_sha256": str(i + 4) * 64}
         )
         pilot.start(ready, offer, ROUTE, yes)
+        assert ready["proof"] is None  # a new job never inherits the last job's runs
+        proven(
+            ready,
+            offer.scope_sha256,
+            after_sha256=str(i) * 64,
+            after_tree_sha256=str(i + 5) * 64,
+        )
         pilot.review(
             ready,
             offer.scope_sha256,
             CHECKS.model_copy(update={"evidence_sha256": outcome.evidence_sha256}),
-            PROOF.model_copy(update={"after_sha256": str(i) * 64}),
             ROUTE,
             yes,
         )
@@ -320,23 +334,22 @@ def test_tripartite_transfer_and_economics(tmp_path, ready):
 )
 def test_no_review_without_a_demonstrated_fix(before, after):
     with pytest.raises(ValueError):
-        pilot.prove(("c" * 64, before), ("d" * 64, after))
+        pilot.prove(("c" * 64, before), ("d" * 64, after), TREES, "f" * 64)
 
 
-def test_reports_are_read_not_typed(tmp_path, ready):
-    before = console.junit(junit(tmp_path / "before.xml", BEFORE))
-    after = console.junit(junit(tmp_path / "after.xml", AFTER))
+def test_reports_are_parsed_strictly():
+    before, after = (
+        console.parse_report(junit(BEFORE)),
+        console.parse_report(junit(AFTER)),
+    )
     assert before[1] == BEFORE and after[1] == AFTER and before[0] != after[0]
-    proof = pilot.prove(before, after)
-    assert (proof.tests, proof.fixed, proof.added) == (3, 1, 1)
     with pytest.raises(ValueError):
-        pilot.prove(before, before)
+        pilot.prove(before, before, TREES, "f" * 64)
+    with pytest.raises(ValueError, match="same code"):
+        pilot.prove(before, after, ("1" * 64, "1" * 64), "f" * 64)
     for kind, read in (("error", False), ("failure", False), ("skipped", None)):
-        path = tmp_path / "x.xml"
-        path.write_text(
-            f'<testsuite><testcase classname="t" name="a"><{kind}/></testcase></testsuite>'
-        )
-        assert console.junit(path)[1] == {"t::a": read}
+        raw = f'<testsuite><testcase classname="t" name="a"><{kind}/></testcase></testsuite>'
+        assert console.parse_report(raw.encode())[1] == {"t::a": read}
     for bad in (
         "<testsuite/>",
         "not a report",
@@ -345,24 +358,282 @@ def test_reports_are_read_not_typed(tmp_path, ready):
         '<testsuite><testcase classname="t"/></testsuite>',
         '<testsuite><testcase classname="t" name="a"/></testsuite>'.encode("utf-16"),
     ):
-        path.write_bytes(bad if isinstance(bad, bytes) else bad.encode())
         with pytest.raises(ValueError):
-            console.junit(path)
-    # The same passing report cannot close a second job.
+            console.parse_report(bad if isinstance(bad, bytes) else bad.encode())
+
+
+def test_the_same_run_cannot_close_a_second_job(ready):
     pilot.start(ready, OFFER, ROUTE, yes)
-    pilot.review(ready, OFFER.scope_sha256, CHECKS, proof, ROUTE, yes)
+    proven(ready)
+    pilot.review(ready, OFFER.scope_sha256, CHECKS, ROUTE, yes)
     pilot.finish(ready, OFFER.scope_sha256, RESULT, yes)
+    assert "proof" not in ready
     other = OFFER.model_copy(update={"scope_sha256": "9" * 64, "domain": "education"})
+    fresh = CHECKS.model_copy(update={"evidence_sha256": "8" * 64})
     pilot.start(ready, other, ROUTE, yes)
-    with pytest.raises(ValueError, match="already used"):
-        pilot.review(
-            ready,
-            other.scope_sha256,
-            CHECKS.model_copy(update={"evidence_sha256": "8" * 64}),
-            proof,
-            ROUTE,
-            yes,
+    for reused in ({"after_tree_sha256": "7" * 64}, {"after_sha256": "7" * 64}):
+        proven(
+            ready, other.scope_sha256, **reused
+        )  # one of report and code is the closed job's
+        with pytest.raises(ValueError, match="already used"):
+            pilot.review(ready, other.scope_sha256, fresh, ROUTE, yes)
+
+
+def test_snapshot_is_private_exact_and_refuses_what_it_cannot_copy(
+    tmp_path, monkeypatch
+):
+    import os
+
+    src = tmp_path / "job"
+    (src / "pkg/__pycache__").mkdir(parents=True)
+    (src / ".git").mkdir()
+    (src / ".git/HEAD").write_text("ref")
+    (src / "pkg/__pycache__/x.pyc").write_text("cache")
+    (src / "pkg/a.py").write_text("a = 1\n")
+    (src / "run.sh").write_text("#!/bin/sh\n")
+    (src / "run.sh").chmod(0o755)
+    (tmp_path / "outside.txt").write_text("private")
+    (src / "link").symlink_to("../outside.txt")
+    first = console.snapshot_tree(src, tmp_path / "one")
+    copy = tmp_path / "one"
+    assert sorted(x.name for x in copy.rglob("*")) == ["a.py", "link", "pkg", "run.sh"]
+    assert (copy / "link").is_symlink() and os.readlink(
+        copy / "link"
+    ) == "../outside.txt"
+    assert os.access(copy / "run.sh", os.X_OK)
+    assert (
+        console.snapshot_tree(src, tmp_path / "two") == first
+    )  # .git and caches don't count
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    for item in ("pkg/a.py", "run.sh"):
+        (worktree / item).parent.mkdir(exist_ok=True)
+        (worktree / item).write_bytes((src / item).read_bytes())
+    (worktree / "run.sh").chmod(0o755)
+    (worktree / "link").symlink_to("../outside.txt")
+    (worktree / ".git").write_text(
+        "gitdir: /somewhere/else"
+    )  # a worktree's .git is a file
+    assert console.snapshot_tree(worktree, tmp_path / "wt") == first
+    assert not (tmp_path / "wt/.git").exists()
+    (src / "pkg/a.py").write_text("a = 2\n")
+    assert console.snapshot_tree(src, tmp_path / "three") != first
+    os.mkfifo(src / "pipe")
+    with pytest.raises(ValueError):
+        console.snapshot_tree(src, tmp_path / "four")
+    (src / "pipe").unlink()
+    with pytest.raises(ValueError):
+        console.snapshot_tree(
+            src / "link", tmp_path / "five"
+        )  # the tree itself is never a link
+    with pytest.raises(ValueError):
+        console.snapshot_tree(src, tmp_path / "six", limit=3)
+    with (src / "huge.bin").open("wb") as big:
+        big.truncate(3_000_000_000)  # sparse: refused by its size, never read
+    monkeypatch.setattr(
+        Path, "read_bytes", lambda _: pytest.fail("read a whole file into memory")
+    )
+    with pytest.raises(ValueError, match="too large"):
+        console.snapshot_tree(src, tmp_path / "seven")
+
+
+def test_report_runs_in_the_check_sandbox(monkeypatch):
+    argv = dc.check_argv("docker", "n", Path("/w"), "pytest")
+    report = dc.check_argv(
+        "docker", "n", Path("/w"), "pytest", script=dc.REPORT_SCRIPT, extra=("m",)
+    )
+    assert argv[-3:] == [dc.CHECK_SCRIPT, "aura-check", "pytest"]
+    assert report[:-4] == argv[:-3] and report[-4:] == [
+        dc.REPORT_SCRIPT,
+        "aura-check",
+        "pytest",
+        "m",
+    ]
+    assert report[report.index("--network") + 1] == "none" and "/w:/src:ro" in report
+    assert (
+        "AURA_REPORT=" in dc.REPORT_SCRIPT and 'sh -c "$1"' in dc.REPORT_SCRIPT
+    )  # never spliced in
+    import io
+
+    calls, events = [], []
+
+    def record(event, **data):
+        events.append((event, data))
+
+    class Run:
+        def __init__(self, args, **kw):
+            assert (
+                kw["stderr"] == dc.subprocess.STDOUT
+            )  # one bounded stream, docker's own errors included
+            self.args, self.killed = args, False
+            marker = args[-1].encode()
+            self.stdout = io.BytesIO(self.out(marker))
+
+        def out(self, marker):
+            return b"1 failed\n" + marker + b"\nfake\n" + marker + b"\n<x/>"
+
+        def poll(self):
+            return 1
+
+        def wait(self):
+            return 1
+
+        def kill(self):
+            self.killed = True
+
+    monkeypatch.setattr(dc.subprocess, "Popen", Run)
+    monkeypatch.setattr(dc.subprocess, "run", lambda args, **kw: calls.append(args))
+    outcome, raw = dc.run_report("docker", Path("/w"), "pytest", 5, record)
+    assert (outcome.status, outcome.exit_code, raw) == (
+        "failed",
+        1,
+        b"<x/>",
+    )  # only what follows the last marker
+    assert calls[-1][:3] == ["docker", "rm", "-f"] and calls[-1][3].startswith(
+        "aura-prove-"
+    )
+    assert [e for e, _ in events] == ["container_started", "container_finished"]
+    assert events[0][1] == {
+        "container": calls[-1][3],
+        "kind": "report",
+        "network": "none",
+        "workspace": "private copy",
+    }
+    assert events[1][1]["status"] == "failed"
+
+    class Flood(Run):
+        def out(self, marker):
+            return (
+                b"\0" * (dc.REPORT_LIMIT + dc.CHECK_OUTPUT + 100_000)
+                + b"\n"
+                + marker
+                + b"\n<x/>"
+            )
+
+        def poll(self):
+            return 1 if self.killed else None
+
+    monkeypatch.setattr(dc.subprocess, "Popen", Flood)
+    outcome, raw = dc.run_report("docker", Path("/w"), "pytest", 5, record)
+    assert (outcome.status, raw) == ("unrunnable", b"") and "output" in outcome.problem
+    assert any(c[:2] == ["docker", "kill"] for c in calls)
+
+    class Slow(Run):
+        def poll(self):
+            return 1 if self.killed else None
+
+    monkeypatch.setattr(dc.subprocess, "Popen", Slow)
+    outcome, raw = dc.run_report("docker", Path("/w"), "pytest", 0, record)
+    assert (outcome.status, raw) == ("timed_out", b"")
+
+    def stopped(args, **kw):
+        raise KeyboardInterrupt
+
+    events.clear()
+    monkeypatch.setattr(dc.subprocess, "Popen", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        dc.run_report("docker", Path("/w"), "pytest", 5, record)
+    assert [e for e, _ in events] == [
+        "container_started",
+        "container_finished",
+    ]  # a stopped run is still logged
+    assert events[1][1]["status"] == "interrupted"
+
+
+def test_prove_records_only_what_the_sandbox_ran(tmp_path, monkeypatch, ready, capsys):
+    root = tmp_path / "Agency"
+    before, after = tmp_path / "before", tmp_path / "after"
+    for folder, body in ((before, "bug"), (after, "fix")):
+        folder.mkdir()
+        (folder / "a.py").write_text(body)
+    events, seen = [], []
+    audit = SimpleNamespace(record=lambda event, **data: events.append((event, data)))
+    reports = {"bug": (1, junit(BEFORE)), "fix": (0, junit(AFTER))}
+
+    def sandbox(docker, workspace, command, timeout, record):
+        assert workspace.is_relative_to(root) and workspace.parent.name.startswith(
+            "prove-"
         )
+        assert record == audit.record
+        seen.append(workspace)
+        code, raw = reports[(workspace / "a.py").read_text()]
+        return dc.CheckOutcome(
+            "failed" if code else "passed", code, "client \x1b[2Joutput\n"
+        ), raw
+
+    swept = []
+    monkeypatch.setattr(console, "clear_reports", swept.append)
+    monkeypatch.setattr(console, "run_report", sandbox)
+    monkeypatch.setattr(console, "sandbox_ready", lambda: "docker")
+
+    def prove(scope=OFFER.scope_sha256, first=before, second=after):
+        return console.prove_job(
+            root, scope, first, second, "pytest -q", 60, ROUTE, audit
+        )
+
+    with pytest.raises(ValueError):
+        prove()  # no active job
+    with console.ledger(root) as state:
+        state.update(ready)
+        pilot.start(state, OFFER, ROUTE, yes)
+        state["review"] = {"stale": True}
+    with pytest.raises(ValueError):
+        prove(scope="9" * 64)
+    assert not seen and not events
+    for first, second in ((before, before), (after, after), (after, before)):
+        with pytest.raises(ValueError):
+            prove(first=first, second=second)
+    reports["fix"] = (
+        1,
+        junit(AFTER),
+    )  # a passing report from a run that exited non-zero
+    with pytest.raises(ValueError, match="after"):
+        prove()
+    reports["fix"] = (0, b"")
+    with pytest.raises(ValueError, match="report"):
+        prove()
+    assert (
+        "client ?[2Joutput" in capsys.readouterr().err
+    )  # no control characters reach the terminal
+    reports["fix"] = (0, junit(AFTER))
+    with console.ledger(root) as state:
+        assert not state.get("proof")
+    events.clear()
+    left = root / "prove-left-by-a-killed-run"
+    (left / "src").mkdir(parents=True)
+    proof = prove()
+    assert (
+        not left.exists() and swept
+    )  # a killed run's copy and container go at the next prove
+    assert (proof["tests"], proof["fixed"], proof["added"]) == (3, 1, 1)
+    assert all(
+        not folder.exists() for folder in seen
+    )  # no copy of the job's code is kept
+    assert [e for e, _ in events] == ["agency_report_run"] * 2
+    assert [d["side"] for _, d in events] == ["before", "after"]
+    assert (
+        events[1][1]["tree_sha256"]
+        == proof["after_tree_sha256"]
+        != proof["before_tree_sha256"]
+    )
+    assert events[1][1]["report_sha256"] == proof["after_sha256"]
+    assert "client output" not in str(events) and "pytest" not in str(events)
+    with console.ledger(root) as state:
+        assert state["proof"] == {"scope_sha256": OFFER.scope_sha256} | proof
+        assert state["review"] is None  # new runs need a new review
+        assert "pytest" not in json.dumps(state["proof"])
+    reports["fix"] = (1, junit(AFTER))  # the deliverable changed and its new run fails
+    with console.ledger(root) as state:
+        state["review"] = {"reviewed": "the earlier deliverable"}
+    with pytest.raises(ValueError):
+        prove()
+    with console.ledger(root) as state:
+        assert (
+            state["proof"] is None and state["review"] is None
+        )  # the old proof can't close the job
+    from aura.audit import category
+
+    assert category("agency_report_run") == "actions"
 
 
 def test_console_round_trip_from_documented_cards(tmp_path, monkeypatch, ready):
@@ -374,13 +645,7 @@ def test_console_round_trip_from_documented_cards(tmp_path, monkeypatch, ready):
 
     def invoke(action, data):
         card.write_text(data)
-        args = SimpleNamespace(
-            action=action,
-            file=card,
-            scope="a" * 64,
-            before=junit(tmp_path / "before.xml", BEFORE),
-            after=junit(tmp_path / "after.xml", AFTER),
-        )
+        args = SimpleNamespace(action=action, file=card, scope="a" * 64)
         return console.execute(args, root, None)
 
     assert invoke("assess", offer)["estimated"]["hourly_cents"] == 6500
@@ -394,6 +659,10 @@ def test_console_round_trip_from_documented_cards(tmp_path, monkeypatch, ready):
         invoke("start", offer)
     monkeypatch.setattr(console, "confirm", yes)
     assert invoke("start", offer)["status"] == "Revenue"
+    with pytest.raises(ValueError, match="prove"):
+        invoke("review", checks)
+    with console.ledger(root) as state:
+        proven(state)
     reviewed = invoke("review", checks)
     assert reviewed["submitted"] is False and reviewed["tests"]["fixed"] == 1
     assert invoke("finish", outcome)["actual"]["net_cents"] == 26000

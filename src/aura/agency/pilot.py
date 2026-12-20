@@ -137,14 +137,19 @@ class Proof(Record):
 
     before_sha256: Evidence
     after_sha256: Evidence
+    before_tree_sha256: Evidence
+    after_tree_sha256: Evidence
+    command_sha256: Evidence
     tests: int
     fixed: int
     added: int
 
 
-def prove(before, after):
+def prove(before, after, trees, command_sha256):
     """Each side is (report digest, {test id: True, False or None for skipped}). Nobody types the verdict."""
     (old_digest, old), (new_digest, new) = before, after
+    if trees[0] == trees[1]:
+        raise ValueError("Both runs used the same code")
     if not old or not new or old_digest == new_digest:
         raise ValueError("Two different, non-empty test reports are required")
     if any(passed is not True for passed in new.values()):
@@ -158,6 +163,9 @@ def prove(before, after):
     return Proof(
         before_sha256=old_digest,
         after_sha256=new_digest,
+        before_tree_sha256=trees[0],
+        after_tree_sha256=trees[1],
+        command_sha256=command_sha256,
         tests=len(new),
         fixed=fixed,
         added=len(new) - len(old),
@@ -195,10 +203,11 @@ def start(state, offer, route, approval):
     state["active"] = offer.model_dump()
     state["attempts"] = card["phase_a_attempts"]
     state["review"] = None
+    state["proof"] = None
     return {"status": "Revenue", "card": card}
 
 
-def review(state, scope, checks, proof, route, approval):
+def review(state, scope, checks, route, approval):
     active = state["active"]
     if (
         not active
@@ -213,10 +222,17 @@ def review(state, scope, checks, proof, route, approval):
         and checks.change == CHANGES[active["principle"]]
     ):
         raise ValueError("Missing or unrelated defensive evidence")
+    recorded = state.get("proof")
+    if not recorded or recorded["scope_sha256"] != scope:
+        raise ValueError("No sandbox runs recorded for this scope: run prove first")
+    proof = Proof.model_validate(
+        {k: v for k, v in recorded.items() if k != "scope_sha256"}
+    )
     if any(
         r["evidence_sha256"] == checks.evidence_sha256
-        or (r["checks"] or {}).get("tests", {}).get("after_sha256")
+        or (tests := (r["checks"] or {}).get("tests", {})).get("after_sha256")
         == proof.after_sha256
+        or tests.get("after_tree_sha256") == proof.after_tree_sha256
         for r in state["Resolution"]
     ):
         raise ValueError("Evidence already used")
@@ -277,6 +293,7 @@ def finish(state, scope, outcome, approval):
         }
     )
     state["active"] = None
+    state.pop("proof", None)
     return {
         "status": outcome.result,
         "actual": metrics,
