@@ -57,8 +57,8 @@ struct PlanCard: View {
             } else {
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("Start Plan") { store.decide([true]) }
-                    Button("Deny") { store.decide([false]) }
+                    Button("Start Plan") { store.decide([true], on: item.id) }
+                    Button("Deny") { store.decide([false], on: item.id) }
                         .keyboardShortcut(.defaultAction)
                 }
                 .controlSize(.regular)
@@ -171,8 +171,8 @@ struct ReviewCard: View {
             } else {
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("Continue") { store.decide([true]) }
-                    Button("Stop Plan") { store.decide([false]) }
+                    Button("Continue") { store.decide([true], on: item.id) }
+                    Button("Stop Plan") { store.decide([false], on: item.id) }
                         .keyboardShortcut(.defaultAction)
                 }
                 .controlSize(.regular)

@@ -76,7 +76,16 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
         return play(approveScripts.isEmpty ? [] : approveScripts.removeFirst())
     }
 
-    func newConversation() async throws { newConversations += 1 }
+    var refusesNewChat = false
+    var kept: ConversationInfo?  // what the server holds
+    func conversation() async throws -> ConversationInfo {
+        guard let kept else { throw AuraClientError.badResponse }
+        return kept
+    }
+    func newConversation() async throws {
+        if refusesNewChat { throw AuraClientError.http(status: 500, message: "Not saved.") }
+        newConversations += 1
+    }
     var attachReplies: [[DroppedFileResult]] = []
     private(set) var attached: [([String], DropMode)] = []
     func attachFiles(_ paths: [String], mode: DropMode) async throws -> [DroppedFileResult] {
@@ -664,6 +673,68 @@ struct ChatStoreTests {
         #expect(decisions == [[true]])
         #expect(s.phase == .idle)
         #expect(s.items.last?.text == "review complete")
+    }
+
+    /// A Developer's file changes are waiting on their card; `decisions` records what reaches the Developer.
+    private func waitingDeveloperCard(_ fake: FakeTransport, decided: @escaping @MainActor ([Bool]) -> Void) async -> ChatStore {
+        let s = store(fake)
+        let change = HOLChange(path: "Notes.md", kind: "modify", description: "Notes.md (+1 −0)", added: 1, removed: 0)
+        s.onDeveloperMessage = { _, _ in HOLMessageResult(output: [], changes: [change]) }
+        s.onDeveloperDecision = { allowed in
+            decided(allowed)
+            return HOLMessageResult(output: [], changes: [])
+        }
+        s.developer = "codex"
+        s.send("Change it")
+        await s.turnTask?.value
+        s.developer = nil
+        return s
+    }
+
+    /// Code review, 2026-12-19: the app knew only that some Developer card was waiting, so the next card's
+    /// Allow was sent to the Developer and applied file changes that were no longer on screen.
+    @Test func anAnswerNeverReachesACardThatIsNoLongerThere() async {
+        let delete = PendingAction(tool: "delete_path", description: "Delete Old.md", args: [:])
+        let fake = FakeTransport()
+        var decisions: [[Bool]] = []
+        let s = await waitingDeveloperCard(fake) { decisions.append($0) }
+        await s.newConversation()  // the Developer's card goes with the chat
+        fake.kept = ConversationInfo(messages: [], pending: PendingApproval(approvalId: "a", actions: [delete]), recoveryNote: nil)
+        await s.restoreConversation()  // Aura's own card
+        #expect(s.phase == .awaitingApproval)
+        s.decide([true])
+        await s.turnTask?.value
+        #expect(decisions.isEmpty && fake.approvals == [[true]])
+    }
+
+    /// Two cards can wait at once: a press answers the card it was on, whichever came last.
+    @Test func aPressAnswersItsOwnCard() async {
+        let delete = PendingAction(tool: "delete_path", description: "Delete Old.md", args: [:])
+        let fake = FakeTransport()
+        var decisions: [[Bool]] = []
+        let s = await waitingDeveloperCard(fake) { decisions.append($0) }
+        let developers = s.items.last!
+        s.applyMirror(MirrorFrame(kind: "turn", seq: 1, turnID: "r", origin: "slack", said: nil, place: nil, event: nil, approvalID: nil))
+        s.applyMirror(MirrorFrame(kind: "approval", seq: 2, turnID: "r", origin: "slack", said: nil, place: nil, event: .approval([delete]), approvalID: "a-1"))
+        s.applyMirror(MirrorFrame(kind: "done", seq: 3, turnID: "r", origin: "slack", said: nil, place: nil, event: nil, approvalID: nil))
+        #expect(s.items.filter { $0.role == .approval && $0.decisions == nil }.count == 2 && s.phase == .awaitingApproval)
+        s.decide([true], on: developers.id)
+        await s.turnTask?.value
+        #expect(decisions == [[true]] && fake.approvals.isEmpty)
+        #expect(s.items.last { $0.role == .approval }?.decisions == nil)  // Aura's card still waits
+    }
+
+    @Test func aRefusedNewChatKeepsTheDevelopersCardAnswerable() async {
+        let fake = FakeTransport()
+        fake.refusesNewChat = true
+        fake.kept = ConversationInfo(messages: [], pending: nil, recoveryNote: nil)
+        var decisions: [[Bool]] = []
+        let s = await waitingDeveloperCard(fake) { decisions.append($0) }
+        await s.newConversation()
+        #expect(s.phase == .awaitingApproval && s.items.contains { $0.isFileChanges && $0.decisions == nil })
+        s.decide([false])
+        await s.turnTask?.value
+        #expect(decisions == [[false]] && fake.approvals.isEmpty)
     }
 
     @Test func aChatModelOverrideAppliesToAuraButNotDeveloperTurns() async {

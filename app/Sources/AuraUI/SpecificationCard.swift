@@ -104,15 +104,15 @@ struct SpecificationApprovalCard: View {
                 Spacer()
                 Button("Approve & Build") { approve() }
                     .disabled(!problems.isEmpty)
-                Button("Deny") { store.decide(decisions: [.deny]) }
+                Button("Deny") { store.decide(decisions: [.deny], on: item.id) }
                 // No Return shortcut while editing: Return types a new line in the specification.
             }
             .controlSize(.regular)
         } else {
             HStack(spacing: 8) {
                 Spacer()
-                Button("Approve & Build") { store.decide(decisions: [.allow]) }
-                Button("Deny") { store.decide(decisions: [.deny]) }
+                Button("Approve & Build") { store.decide(decisions: [.allow], on: item.id) }
+                Button("Deny") { store.decide(decisions: [.deny], on: item.id) }
                     .keyboardShortcut(.defaultAction)
             }
             .controlSize(.regular)
@@ -130,7 +130,7 @@ struct SpecificationApprovalCard: View {
         var args: [String: String] = [:]
         if specChanged { args["specification"] = draft.trimmingCharacters(in: .whitespacesAndNewlines) }
         if engineChanged { args["engine"] = engine }
-        store.decide(decisions: [args.isEmpty ? .allow : .allowEdited(args)])
+        store.decide(decisions: [args.isEmpty ? .allow : .allowEdited(args)], on: item.id)
     }
 
     /// The server's summary; if the user picked the other Developer, restated for it (the new

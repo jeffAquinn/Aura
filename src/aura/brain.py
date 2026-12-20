@@ -14,9 +14,10 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from types import MappingProxyType
 from typing import Any
 
 from langchain.agents import create_agent
@@ -1151,7 +1152,7 @@ class Aura:
                                        self._private_read,
                                        intent_problem=self._plan_steps.intent_problem,
                                        advance=self._plan_steps.advance if self.settings.guided_path else None,
-                                       guard=guard_reminders),
+                                       guard=guard_reminders, carried=self._carried, ready=self._plan_takes_mark),
                 ],
                 checkpointer=self._checkpointer,
             )
@@ -1228,7 +1229,15 @@ class Aura:
     def _turn_gate(self, name: str) -> str | None:
         if self._requested_skill and name.startswith("skill_") and name != self._requested_skill:
             return f"The user selected only {self._requested_skill} for this turn."
-        return off_path(self.toolbox.plans, name) if self.settings.guided_path else None
+        why = off_path(self.toolbox.plans, name) if self.settings.guided_path else None
+        if why is not None:  # it describes the plan, maybe one another conversation made private (R2)
+            try:
+                if by := self._plan_steps.private_source():
+                    self._taint_conversation(by)
+            except Exception:  # fail closed
+                log.warning("couldn't take on the plan's private mark", exc_info=True)
+                return "The running plan has another step up now. Call plan_status."
+        return why
 
     def _select_turn_tools(self, text: str, developer: str | None = None) -> list[Any]:
         """Refresh the registered tools (rebuilding the agent only if they changed: a skill
@@ -1655,6 +1664,34 @@ class Aura:
             self._settle("The user stopped the plan before answering this card; nothing was carried out.")
         return stopped.id if stopped is not None else None
 
+    CHAT_MARK = "chat_mark"  # state.sqlite record kind: a saved chat's R2 mark, by chat id
+    _MARKS = ("clean", "read", "tainted")  # in rising order
+    _unnoted: Mapping[str, str] = MappingProxyType({})  # a private read whose note failed, by conversation
+    NO_RECORD = "an older chat with no record"
+
+    def keep_chat_mark(self, chat: str) -> None:
+        """Save this conversation's R2 mark for its saved chat, before the chat's text is. It only ever rises.
+        Here and not in the chat's file: a Vault file can be edited, and an edit must not lift it."""
+        kept = self.toolbox.state.record(self.CHAT_MARK, chat)
+        if kept is None and chat != self.thread_id:  # a reopened chat nothing is known about: private, live too
+            self._taint_conversation(self.NO_RECORD)
+        if by := self._unnoted.get(self.thread_id):  # a private read whose note couldn't be written then
+            self._note_read(by)
+        found = self.toolbox.state.record(self.R2_TAINT, self.thread_id) or ("clean", {})
+        if kept is None or self._MARKS.index(found[0]) > self._MARKS.index(kept[0]):
+            self.toolbox.state.put_record(self.CHAT_MARK, chat, *found)
+
+    def open_chat(self, chat: str, messages: list[dict[str, str]]) -> None:
+        """A fresh conversation that carries on a saved chat. Its R2 mark comes back before any of its text;
+        if that fails, no text does. A chat with no mark on record counts as private."""
+        mark, data = self.toolbox.state.record(self.CHAT_MARK, chat) or ("tainted", {"by": self.NO_RECORD})
+        self.new_conversation()
+        if mark == "read":
+            self.toolbox.state.put_record(self.R2_TAINT, self.thread_id, mark, data)
+        elif mark != "clean":
+            self._taint_conversation(str(data.get("by", self.NO_RECORD)))
+        self.seed(messages)
+
     def seed(self, messages: list[dict[str, str]]) -> None:
         """Give a fresh conversation an opened chat's messages (yours and Aura's replies), so the
         next turn carries on from them. Tool calls and results aren't part of a saved chat."""
@@ -1787,7 +1824,7 @@ class Aura:
         """The first private read this conversation made, plan or not (it stays in context, even when
         a summary replaces its message), or None. Taint only once a plan runs."""
         found = self.toolbox.state.record(self.R2_TAINT, self.thread_id)
-        return str(found[1].get("by", "private data")) if found else None
+        return str(found[1].get("by", "private data")) if found else self._unnoted.get(self.thread_id)
 
     def _taint_conversation(self, by: str) -> None:
         """Durably mark this conversation as holding private data (until a new conversation)."""
@@ -1800,8 +1837,8 @@ class Aura:
     def _note_read(self, by: str) -> None:
         """Remember a private read with no plan running: it asks nothing now, but a plan started later
         in this conversation counts it (the read's message may be summarised away by then)."""
-        if self._conversation_read() is None:
-            self.toolbox.state.put_record(self.R2_TAINT, self.thread_id, "read", {"by": by})
+        if self.toolbox.state.record(self.R2_TAINT, self.thread_id) is None:
+            self.toolbox.state.put_record(self.R2_TAINT, self.thread_id, "read", {"by": self._conversation_read() or by})
             self.toolbox.state.prune_records(self.R2_TAINT, keep_states=[], keep=100)
 
     def _private_read(self, name: str) -> bool:
@@ -1812,14 +1849,47 @@ class Aura:
             running = self._plan_steps.running()
             if running:
                 self._taint_conversation(name)
+                self._plan_steps.mark_private(name)
             else:
                 self._note_read(name)
         except Exception:  # noqa: BLE001
             log.warning("couldn't record the private read %s", name, exc_info=True)
+            if not running:  # it goes ahead, so it is remembered here until the chat's mark is saved
+                self._unnoted = {self.thread_id: name}
             return not running
-        if running:
-            self._plan_steps.note_private_read(name)  # the plan's copy says so (display only)
         return True
+
+    def _plan_takes_mark(self, tool: str, result: str | None = None) -> bool:
+        """The running plan takes on this conversation's private mark, before a tool can write what the
+        conversation knows into it. False if that can't be saved: the tool must not run."""
+        try:
+            if (by := self._conversation_read()) and self._plan_steps.writes(tool, result):
+                self._plan_steps.mark_private(by)
+        except Exception:  # fail closed
+            log.warning("couldn't mark the running plan as private", exc_info=True)
+            return False
+        return True
+
+    def _carried(self, result: ToolMessage) -> bool:
+        """A tool result may quote other conversations: archived chats, or a plan that read private data. This
+        one takes on their mark before the model sees the text. False if that can't be recorded: don't show it."""
+        try:
+            if result.name in PLAN_TOOLS and (by := self._plan_steps.private_source(result.text)):
+                self._taint_conversation(by)
+            if result.name == "search_archived_chats":
+                for chat in (result.artifact or {}).get("chats", []):
+                    mark, data = self.toolbox.state.record(self.CHAT_MARK, chat) or ("tainted", {"by": self.NO_RECORD})
+                    by = str(data.get("by", self.NO_RECORD))
+                    if mark == "tainted":
+                        self._taint_conversation(by)
+                    elif mark == "read" and not self._private_read(by):
+                        return False
+            # A plan just made, or the step this search is about to finish.
+            return (result.name not in ("make_plan", "search_archived_chats")
+                    or self._plan_takes_mark(result.name, result.text))
+        except Exception:  # fail closed
+            log.warning("couldn't take on the private mark of what %s quotes", result.name, exc_info=True)
+            return False
 
     def _site_card(self, args: dict) -> bool:
         """A Web Reader call whose host the user hasn't approved yet (a bad address gets no card: the

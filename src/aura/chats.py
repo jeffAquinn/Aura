@@ -131,8 +131,9 @@ class ChatArchive:
         path.unlink()
         return True
 
-    def search_archived(self, query: str, limit: int = 20) -> str:
-        """Search archived transcripts and return bounded, role-labelled evidence.
+    def search_archived(self, query: str, limit: int = 20, quoted: set[str] | None = None) -> str:
+        """Search archived transcripts and return bounded, role-labelled evidence. `quoted` collects the ids of
+        the chats it quotes, whose private marks come with their text (R2).
 
         Chat files are the source of truth. Searching parsed messages rather than Markdown
         formatting prevents a heading or front-matter marker from being mistaken for a reply.
@@ -156,6 +157,8 @@ class ChatArchive:
         lines = [f"Archived chat matches for '{query}' (transcripts are source material):"]
         shown = 0
         for _, chat, messages in matches[:max(1, min(limit, 50))]:
+            if quoted is not None:
+                quoted.add(chat["id"])
             lines.append(f"\n- {chat['title']} · id={chat['id']} · archived · updated={chat['updated']}")
             for message in messages:
                 text = message["text"].strip()

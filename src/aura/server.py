@@ -20,10 +20,12 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import asdict
@@ -1563,11 +1565,33 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     def chat_id() -> str:
         return aura.toolbox.state.get_meta("chat:mac") or aura.thread_id
 
-    def save_chat() -> None:
+    chat_lock = threading.RLock()  # one save, or one change of chat, at a time: a save never mixes two chats
+
+    def save_chat() -> bool:
+        """Save the open chat. False if it couldn't be: then don't leave it."""
+        with chat_lock:
+            try:
+                chat, messages = chat_id(), aura.transcript(limit=100_000, full=True)
+                aura.keep_chat_mark(chat)  # read after the text and saved before it: never the older of the two (R2)
+                archive.save(chat, messages)
+            except (OSError, sqlite3.Error):
+                log.exception("couldn't save the chat")
+                return False
+            return True
+
+    if chat_id() != aura.thread_id:  # a reopened chat: marked before its first message, not at its first save
         try:
-            archive.save(chat_id(), aura.transcript(limit=100_000, full=True))
-        except OSError:
-            log.exception("couldn't save the chat")
+            aura.keep_chat_mark(chat_id())
+        except (OSError, sqlite3.Error):
+            log.exception("couldn't check the open chat's private mark")
+
+    def let_go_of_chat() -> None:
+        """The open chat's file is safe from here on, whatever fails next: later turns save under a new id.
+        Raises, before anything is deleted, if that can't be recorded."""
+        aura.toolbox.state.set_meta("chat:mac", uuid.uuid4().hex)
+
+    UNSAVED_CHAT = "This chat couldn't be saved, so Aura stayed in it. Check that the Vault's disk has space, then try again."
+
     app.state.last_active = 0.0  # time.monotonic() of the last chat or approval
     sleeper: IdleSleep | None = None  # set below for the installed app (not tests)
     app.state.sleeper = None  # the same, where Sleep Mode changes read it (a test can stand one in)
@@ -2162,10 +2186,13 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         if not turn.acquire(blocking=False):
             return busy()
         try:
-            save_chat()  # the chat being left stays in Chats/
-            aura.new_conversation(end_plan=True)
-            hol_agent.forget_earlier_chat()  # a new chat: the next Create session's Trinity starts clean
-            aura.toolbox.state.set_meta("chat:mac", aura.thread_id)
+            with chat_lock:
+                if not save_chat():  # the chat being left stays in Chats/
+                    return _error(500, UNSAVED_CHAT)
+                let_go_of_chat()
+                aura.new_conversation(end_plan=True)
+                hol_agent.forget_earlier_chat()  # a new chat: the next Create session's Trinity starts clean
+                aura.toolbox.state.set_meta("chat:mac", aura.thread_id)
         finally:
             turn.release()
         return Response(status_code=204)
@@ -2263,11 +2290,17 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             messages = archive.load(body.id)
             if messages is None:
                 return _error(404, "There's no saved chat with that id.")
-            save_chat()
-            aura.new_conversation()
-            hol_agent.forget_earlier_chat()  # another conversation: the Create one before it isn't its background
-            aura.seed(messages)
-            aura.toolbox.state.set_meta("chat:mac", body.id)
+            with chat_lock:
+                if not save_chat():
+                    return _error(500, UNSAVED_CHAT)
+                try:
+                    let_go_of_chat()
+                    hol_agent.forget_earlier_chat()  # another conversation: the Create one before it isn't its background
+                    aura.open_chat(body.id, messages)
+                    aura.toolbox.state.set_meta("chat:mac", body.id)
+                except Exception:  # e.g. its private mark couldn't be restored (R2), so its text wasn't either
+                    log.exception("couldn't open the chat")
+                    return _error(500, "That chat couldn't be opened. Nothing in it was lost. Try again.")
         finally:
             turn.release()
         # The generic conversation endpoint intentionally returns a bounded, display-safe
@@ -2296,14 +2329,21 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         if not turn.acquire(blocking=False):
             return busy()
         try:
-            current = body.id == chat_id()
-            save_chat()
-            if not archive.delete(body.id):
-                return _error(404, "There's no saved chat with that id.")
-            if current:
-                aura.new_conversation(end_plan=True)
-                hol_agent.forget_earlier_chat()  # the deleted chat's Create turns go with it
-                aura.toolbox.state.set_meta("chat:mac", aura.thread_id)
+            with chat_lock:
+                current = body.id == chat_id()
+                save_chat()
+                if archive.load(body.id) is None:
+                    return _error(404, "There's no saved chat with that id.")
+                if current:  # left first, so no later save can bring the deleted chat back
+                    let_go_of_chat()
+                    aura.new_conversation(end_plan=True)
+                    hol_agent.forget_earlier_chat()  # the deleted chat's Create turns go with it
+                    aura.toolbox.state.set_meta("chat:mac", aura.thread_id)
+                archive.delete(body.id)
+                try:
+                    aura.toolbox.state.delete_record(aura.CHAT_MARK, body.id)
+                except (OSError, sqlite3.Error):  # a mark with no chat does no harm
+                    log.warning("couldn't delete the chat's mark", exc_info=True)
         finally:
             turn.release()
         return JSONResponse(conversation())

@@ -2150,8 +2150,8 @@ struct ApprovalCard: View {
             } else {
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("Allow") { store.decide(Array(repeating: true, count: item.actions.count)) }
-                    Button("Deny") { store.decide(Array(repeating: false, count: item.actions.count)) }
+                    Button("Allow") { store.decide(Array(repeating: true, count: item.actions.count), on: item.id) }
+                    Button("Deny") { store.decide(Array(repeating: false, count: item.actions.count), on: item.id) }
                         .keyboardShortcut(.defaultAction)
                 }
                 .controlSize(.regular)
@@ -2741,8 +2741,8 @@ struct DeveloperTaskCard: View {
             } else {
                 HStack(spacing: 8) {
                     Spacer()
-                    Button("Send to \(label)") { store.decide([true]) }
-                    Button("Deny") { store.decide([false]) }
+                    Button("Send to \(label)") { store.decide([true], on: item.id) }
+                    Button("Deny") { store.decide([false], on: item.id) }
                         .keyboardShortcut(.defaultAction)
                 }
                 .controlSize(.regular)
@@ -2824,9 +2824,9 @@ struct FileChangesCard: View {
                     Button("Allow All") { allowed = Array(repeating: true, count: changes.count) }
                         .disabled(decisions.allSatisfy { $0 })
                     Spacer()
-                    Button("Deny All") { store.decide(Array(repeating: false, count: changes.count)) }
+                    Button("Deny All") { store.decide(Array(repeating: false, count: changes.count), on: item.id) }
                         .keyboardShortcut(.defaultAction)  // safety first, as on every approval card
-                    Button(applyTitle) { store.decide(decisions) }
+                    Button(applyTitle) { store.decide(decisions, on: item.id) }
                         .disabled(!decisions.contains(true))
                 }
                 .controlSize(.regular)

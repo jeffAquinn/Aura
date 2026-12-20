@@ -1184,7 +1184,7 @@ about = "The test that holds the cards to the registry, against a fixed list of 
 
 [[approval-cards.cite]]
 path = "app/Sources/AuraUI/ChatView.swift"
-start = '                    Button("Allow") { store.decide(Array(repeating: true, count: item.actions.count)) }'
+start = '                    Button("Allow") { store.decide(Array(repeating: true, count: item.actions.count), on: item.id) }'
 lines = 4
 about = "The card itself: Return presses Deny."
 

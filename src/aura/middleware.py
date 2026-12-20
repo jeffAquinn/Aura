@@ -434,9 +434,13 @@ class PlanStepMiddleware(AgentMiddleware):
                  read_private: Callable[[str], bool] = lambda name: True,
                  advance: Callable[[str, str, str, bool], str | None] | None = None,
                  guard: Callable[[str], str] = lambda text: text,
-                 intent_problem: Callable[[str, dict], str | None] | None = None) -> None:
+                 intent_problem: Callable[[str, dict], str | None] | None = None,
+                 carried: Callable[[ToolMessage], bool] = lambda result: True,
+                 ready: Callable[[str], bool] = lambda name: True) -> None:
         super().__init__()
         self.started = started
+        self.ready = ready  # R2: the running plan takes on the conversation's mark before a tool can write to it
+        self.carried = carried  # R2: marks the conversation when a result quotes a private chat or plan
         self.intent_problem = intent_problem
         self.advance = advance  # code moves the plan on when a step's tool returns (guided-path-design.md)
         self.guard = guard  # defuses a reminder marker inside the tool's own output (R5)
@@ -447,6 +451,9 @@ class PlanStepMiddleware(AgentMiddleware):
         name = request.tool_call["name"]
         if self.intent_problem and (why := self.intent_problem(name, request.tool_call.get("args", {}))):
             return ToolMessage(f"Error: {why}", tool_call_id=request.tool_call["id"], name=name, status="error")
+        if not self.ready(name):
+            return ToolMessage(f"Error: {name} didn't run: Aura couldn't record that the running plan holds private "
+                               "data.", tool_call_id=request.tool_call["id"], name=name, status="error")
         # R2 across a plan (T8): during a plan, a private read first taints the conversation. If that
         # can't be recorded, the read doesn't run: Aura must never hold private data it doesn't know of.
         if name in self.private_reads and not self.read_private(name):
@@ -455,9 +462,14 @@ class PlanStepMiddleware(AgentMiddleware):
                                name=name, status="error")  # fmt: skip
         self.started(name)
         result = handler(request)
+        if isinstance(result, ToolMessage) and not self.carried(result):  # it ran; only its text is held back
+            result = ToolMessage(f"Error: {name} ran, but its result isn't shown: Aura couldn't record that this "
+                                 "conversation now holds private data. Don't call it again; tell the user.",
+                                 tool_call_id=request.tool_call["id"], name=name, status="error")
         if self.advance is not None and isinstance(result, ToolMessage):
             note = self.advance(name, request.tool_call["id"], result.text, result.status == "error")
-            if note:  # what the plan made of this result, and what comes next: Aura's own text, marked as such
+            if note and self.carried(ToolMessage(note, tool_call_id=request.tool_call["id"], name="plan_status")):
+                # what the plan made of this result, and what comes next: Aura's own text, marked as such
                 result = result.model_copy(update={"content": f"{self.guard(result.text)}\n\n{note}"})
         return result
 

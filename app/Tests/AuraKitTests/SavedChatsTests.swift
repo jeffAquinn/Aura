@@ -10,14 +10,24 @@ private final class ChatsTransport: AuraTransport, @unchecked Sendable {
     ])
     private(set) var opened: [String] = []
     private(set) var newChats = 0
+    var refusal: Error?
+    var kept: ConversationInfo?  // what the server still holds after a refusal
+    func conversation() async throws -> ConversationInfo {
+        guard let kept else { throw AuraClientError.badResponse }
+        return kept
+    }
 
     func chat(_ text: String) -> AsyncThrowingStream<AuraEvent, Error> { AsyncThrowingStream { $0.finish() } }
     func approve(_ approvals: [Bool]) -> AsyncThrowingStream<AuraEvent, Error> { AsyncThrowingStream { $0.finish() } }
-    func newConversation() async throws { newChats += 1 }
+    func newConversation() async throws {
+        if let refusal { throw refusal }
+        newChats += 1
+    }
     func warmup() async throws {}
     func health() async throws -> Health { throw URLError(.notConnectedToInternet) }
     func chats() async throws -> SavedChats { saved }
     func openChat(_ id: String) async throws -> ConversationInfo {
+        if let refusal { throw refusal }
         opened.append(id)
         saved = SavedChats(current: id, chats: saved.chats)
         return ConversationInfo(messages: [.init(role: "user", text: "Weather in London?"),
@@ -48,6 +58,55 @@ struct SavedChatsTests {
         store.transport = transport
         await store.newConversation()
         #expect(store.items.isEmpty && transport.newChats == 1 && store.savedChats != nil)
+    }
+
+    /// Aura is still in the old chat, so it stays on screen: an empty one would hide that (code review, 2026-12-19).
+    @Test func aRefusedChangeOfChatKeepsTheConversationAndSaysWhy() async {
+        let transport = ChatsTransport()
+        transport.refusal = AuraClientError.http(status: 500, message: "This chat couldn't be saved.")
+        let store = ChatStore(items: [ChatStore.Item(role: .user, text: "Remember milk.")])
+        store.transport = transport
+        await store.loadChats()
+        await store.newConversation()
+        #expect(store.items.map(\.text) == ["Remember milk.", "This chat couldn't be saved."])
+        #expect(store.items.last?.role == .error && store.phase == .idle)
+        await store.openChat("old")
+        #expect(store.items.count == 3 && store.items.first?.text == "Remember milk." && store.savedChats?.current == "now")
+    }
+
+    @Test func aCardStillWaitingAfterARefusalCanBeAnswered() async {
+        let transport = ChatsTransport()
+        transport.refusal = AuraClientError.http(status: 500, message: "This chat couldn't be saved.")
+        let store = ChatStore(items: [ChatStore.Item(role: .approval, text: "", actions: [])])
+        store.transport = transport
+        await store.newConversation()
+        #expect(store.phase == .awaitingApproval)
+    }
+
+    /// Aura never left the chat, so nothing the server doesn't hold (status lines, Developer replies) is wiped.
+    @Test func aRefusedOpenLeavesTheScreenAlone() async {
+        let transport = ChatsTransport()
+        transport.refusal = AuraClientError.http(status: 409, message: "Busy.")
+        transport.kept = ConversationInfo(messages: [], pending: nil, recoveryNote: nil)
+        let store = ChatStore(items: [ChatStore.Item(role: .status, text: "Neo launched.")])
+        store.transport = transport
+        await store.loadChats()
+        await store.openChat("old")
+        #expect(store.items.map(\.text) == ["Neo launched.", "Busy."])
+    }
+
+    /// A failed open can leave Aura in a new, empty chat: the old one's bubbles must not stand for it.
+    @Test func aFailedOpenShowsTheConversationAuraIsReallyIn() async {
+        let transport = ChatsTransport()
+        transport.refusal = AuraClientError.http(status: 500, message: "That chat couldn't be opened.")
+        let store = ChatStore(items: [ChatStore.Item(role: .user, text: "Remember milk.")])
+        store.transport = transport
+        await store.loadChats()
+        transport.kept = ConversationInfo(messages: [], pending: nil, recoveryNote: nil)
+        transport.saved = SavedChats(current: "fresh", chats: transport.saved.chats)
+        await store.openChat("old")
+        #expect(store.items.map(\.text) == ["That chat couldn't be opened."] && store.phase == .idle)
+        #expect(store.savedChats?.current == "fresh")  // so a click on the chat that was left opens it
     }
 
     @Test func aSavedChatSaysWhenItWasLastUsed() {

@@ -269,3 +269,149 @@ def test_outside_a_plan_a_private_read_asks_nothing_more(env):  # noqa: F811
     list(aura.stream("Read Slack #general."))
     events = list(aura.stream("List Discord channels."))
     assert not any(isinstance(e, ApprovalNeeded) for e in events)  # R2 outside plans is as before
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_asking_about_a_private_plan_marks_another_conversation(env, ended):  # noqa: F811
+    """Code review, 2026-12-19: a step's summary can quote what the plan read, in whichever chat asks."""
+    aura, _, _ = connected_aura(env, *plan_turns(tool_turn(call("plan_status")), AIMessage("ok")))
+    start(aura, env)
+    [plan] = aura.toolbox.plans.active()
+    if ended:
+        aura.toolbox.plans.change(plan.id, lambda p: setattr(p, "escalated", "a step failed twice"))
+    aura.new_conversation()
+    list(aura.stream("How did the plan go?"))
+    assert plan.id in results(aura, "plan_status")[-1].text
+    assert aura._conversation_taint() == "slack_read"
+
+
+def test_a_private_plan_isnt_shown_when_the_mark_cant_be_recorded(env, monkeypatch):  # noqa: F811
+    aura, _, _ = connected_aura(env, *plan_turns(tool_turn(call("plan_status")), AIMessage("ok")))
+    start(aura, env)
+    [plan] = aura.toolbox.plans.active()
+    aura.new_conversation()
+
+    def broken(_by):
+        raise OSError("disk full")
+    monkeypatch.setattr(aura, "_taint_conversation", broken)
+    list(aura.stream("How did the plan go?"))
+    assert plan.id not in results(aura, "plan_status")[-1].text
+
+
+def test_no_running_plan_marks_nothing_even_after_a_private_one(env):  # noqa: F811
+    aura, _, _ = connected_aura(env, *plan_turns(tool_turn(call("plan_status")), AIMessage("ok")))
+    start(aura, env)
+    aura.stop_plan()
+    aura.new_conversation()
+    list(aura.stream("How did the plan go?"))
+    assert results(aura, "plan_status")[-1].text == "No plan is running." and aura._conversation_taint() is None
+
+
+# ── a plan takes on the mark of the chat that works on it (security review, 2026-12-19) ─────
+
+
+LATER = [{"does": "List Discord channels", "tool": "discord_read", "done_when": "listed"}]
+
+
+def test_a_plan_made_after_a_private_read_is_private_too(env):  # noqa: F811
+    aura, _, _ = connected_aura(env, tool_turn(call("slack_read", channel="#general")), AIMessage("Read it."),
+                                tool_turn(call("make_plan", goal="Discord", steps=LATER)), AIMessage("ok"),
+                                tool_turn(call("plan_status")), AIMessage("ok"))
+    aura.new_conversation()
+    list(aura.stream("Read Slack #general."))
+    list(aura.stream("Now make a plan: list Discord channels."))
+    list(aura.resume([True]))
+    assert aura.toolbox.plans.active()[0].tainted_by == "slack_read"  # its goal and steps can quote what was read
+    aura.new_conversation()
+    list(aura.stream("How did the plan go?"))
+    assert aura._conversation_taint() == "slack_read"
+
+
+def test_a_plan_step_that_searches_a_private_archived_chat_makes_the_plan_private(env):  # noqa: F811
+    from aura.chats import ChatArchive
+
+    steps = [{"does": "Find the harbour", "tool": "search_archived_chats", "done_when": "found"}]
+    aura, _, _ = connected_aura(env, tool_turn(call("make_plan", goal="Harbour", steps=steps)),
+                                tool_turn(call("search_archived_chats", query="harbour")), AIMessage("ok"))
+    archive = ChatArchive(aura.toolbox.vault.root)
+    archive.save("old-chat", [{"role": "user", "text": "Where is the harbour?"}])
+    archive.set_archived("old-chat")
+    aura.toolbox.state.put_record(aura.CHAT_MARK, "old-chat", "tainted", {"by": "onion"})
+    aura.new_conversation()
+    list(aura.stream("Make a plan: search my archived chats for the harbour."))
+    list(aura.resume([True]))
+    assert aura._conversation_taint() == "onion" and aura.toolbox.plans.newest().tainted_by == "onion"
+
+
+def test_a_tool_doesnt_run_for_a_plan_that_cant_be_marked(env, monkeypatch):  # noqa: F811
+    aura, _, _ = connected_aura(env, *plan_turns(tool_turn(call("finish_step", step="s2", outcome="failed", summary="SECRET")),
+                                                 AIMessage("ok")))
+    start(aura, env)
+    [plan] = aura.toolbox.plans.active()
+    aura.toolbox.plans.change(plan.id, lambda p: setattr(p, "tainted_by", ""))
+
+    def broken(_by):
+        raise OSError("disk full")
+    monkeypatch.setattr(aura._plan_steps, "mark_private", broken)
+    list(aura.stream("go on"))
+    assert "didn't run" in results(aura, "finish_step")[-1].text
+    assert "SECRET" not in str(aura.toolbox.plans.newest().to_dict())
+
+
+def test_the_message_about_detours_marks_the_chat_that_sees_it(env, monkeypatch):  # noqa: F811
+    aura, _, _ = connected_aura(env, *plan_turns())
+    start(aura, env)
+    aura.new_conversation()
+    answers = [aura._turn_gate("list_vault") for _ in range(5)]
+    assert answers[:4] == [None] * 4 and "made no progress" in answers[4]
+    assert aura._conversation_taint() == "slack_read"
+
+    aura.new_conversation()
+
+    def broken(_by):
+        raise OSError("disk full")
+    monkeypatch.setattr(aura, "_taint_conversation", broken)
+    held = [a for a in (aura._turn_gate("list_vault") for _ in range(9)) if a]
+    assert held and not any("Plan " in a or "#general" in a for a in held)
+
+
+def test_an_unrelated_tool_in_a_private_chat_leaves_an_ordinary_plan_alone(env):  # noqa: F811
+    aura, _, _ = connected_aura(env, tool_turn(call("make_plan", goal="Discord", steps=LATER)), AIMessage("ok"),
+                                tool_turn(call("list_vault")), AIMessage("ok"))
+    aura.new_conversation()
+    list(aura.stream("Make a plan: list Discord channels."))
+    list(aura.resume([True]))
+    aura.new_conversation()
+    aura._taint_conversation("onion")
+    list(aura.stream("What is in my Vault?"))
+    assert results(aura, "list_vault") and aura._plan_steps.tainted_by() is None
+
+
+def test_a_plans_mark_holds_even_when_the_plan_itself_cant_be_saved(env, monkeypatch):  # noqa: F811
+    """Two tools can save the plan at once, and an expired approval refuses every save of it."""
+    from aura.plans import PlanError
+
+    aura, _, _ = connected_aura(env, tool_turn(call("make_plan", goal="Discord", steps=LATER)), AIMessage("ok"))
+    aura.new_conversation()
+    list(aura.stream("Make a plan: list Discord channels."))
+    list(aura.resume([True]))
+
+    def refused(*_args):
+        raise PlanError(["changed meanwhile"])
+    monkeypatch.setattr(aura.toolbox.plans, "change", refused)
+    aura._plan_steps.mark_private("onion")
+    plan = aura.toolbox.plans.active()[0]
+    assert aura._plan_steps.tainted_by() == "onion" and aura._plan_steps.private_source(f"Plan {plan.id}: …") == "onion"
+
+
+def test_a_detour_from_an_ordinary_plan_isnt_blamed_on_the_private_one_it_replaced(env, monkeypatch):  # noqa: F811
+    from aura.plans import Plan
+
+    aura, _, _ = connected_aura(env, *plan_turns())
+    start(aura, env)
+    store, [old] = aura.toolbox.plans, aura.toolbox.plans.active()
+    data = old.to_dict() | {"id": "plan-new", "tainted_by": ""}
+    store.create(Plan.from_dict(data))
+    store.change(old.id, lambda p: p.stop())
+    monkeypatch.setattr(store, "newest", lambda: store.get(old.id))  # it was saved last
+    assert store.active()[-1].id == "plan-new" and aura._plan_steps.private_source() is None

@@ -378,7 +378,8 @@ public final class ChatStore {
     /// returns, otherwise an immediate retry can race the server's turn lock and receive 409.
     @ObservationIgnored private var stopCleanupTask: Task<Void, Never>?
     @ObservationIgnored private var stopCleanupPending = false
-    @ObservationIgnored private var developerApprovalPending = false
+    /// The card that holds a Developer's file changes. Only its own answer goes to the Developer.
+    @ObservationIgnored private var developerCard: UUID?
     @ObservationIgnored private var developerTurnActive = false
 
     public init() {}
@@ -757,15 +758,16 @@ public final class ChatStore {
     }
 
     /// Answer the pending approval card: one decision per action.
-    public func decide(_ approvals: [Bool]) {
-        decide(decisions: approvals.map { $0 ? .allow : .deny })
+    /// `card`: the item whose button was pressed. Two cards can wait at once, and an answer must reach only its own.
+    public func decide(_ approvals: [Bool], on card: UUID? = nil) {
+        decide(decisions: approvals.map { $0 ? .allow : .deny }, on: card)
     }
 
     /// The same, where an answer can approve with edits (only fields the tool allows; the server
     /// checks).
-    public func decide(decisions: [ApprovalDecision]) {
+    public func decide(decisions: [ApprovalDecision], on card: UUID? = nil) {
         guard phase == .awaitingApproval,
-              let i = items.lastIndex(where: { $0.role == .approval && $0.decisions == nil }),
+              let i = items.lastIndex(where: { $0.role == .approval && $0.decisions == nil && (card == nil || $0.id == card) }),
               decisions.count == items[i].actions.count
         else { return }
         let edited = decisions.contains { if case .allowEdited = $0 { true } else { false } }
@@ -773,8 +775,8 @@ public final class ChatStore {
         items[i].edited = edited
         speech?.stop()
         speech?.beginReply()
-        if developerApprovalPending, let onDeveloperDecision {
-            developerApprovalPending = false
+        if items[i].id == developerCard, let onDeveloperDecision {
+            developerCard = nil
             runDeveloperDecision(decisions.map(\.approved), decide: onDeveloperDecision)
         } else if let transport {
             run(edited ? transport.approve(decisions: decisions) : transport.approve(decisions.map(\.approved)))
@@ -937,7 +939,7 @@ public final class ChatStore {
         }
         guard let remote = remoteTurn, frame.turnID == remote else { return }  // a turn from before we joined
         if frame.kind == "answered" {  // the owner answered the waiting card from Slack
-            if let i = items.lastIndex(where: { $0.role == .approval && $0.decisions == nil }) {
+            if let i = items.lastIndex(where: { $0.role == .approval && $0.decisions == nil && $0.id != developerCard }) {
                 items[i].decisions = []
                 items[i].answeredElsewhere = "slack"
             }
@@ -1223,7 +1225,12 @@ public final class ChatStore {
         }
         cancelTurn()
         await turnTask?.value
-        try? await transport?.newConversation()
+        do {
+            try await transport?.newConversation()
+        } catch {  // Aura is still in this chat, so it stays on screen, its waiting card included
+            phase = items.contains { $0.role == .approval && $0.decisions == nil } ? .awaitingApproval : .idle
+            return await showRefusal(error)
+        }
         dictationContext = UUID()
         items.removeAll()
         messageForTrinity = nil  // it belonged to the conversation just left
@@ -1408,13 +1415,35 @@ public final class ChatStore {
 
     /// Open a saved chat: it becomes the conversation, and the next message carries on from it.
     public func openChat(_ id: String) async {
-        guard !isBusy, id != savedChats?.current, let transport, let info = try? await transport.openChat(id) else { return }
+        guard !isBusy, id != savedChats?.current, let transport else { return }
+        let info: ConversationInfo
+        do { info = try await transport.openChat(id) } catch { return await showRefusal(error) }
         flushPendingText()
         items.removeAll()  // another chat: none of the bubbles carry over
         messageForTrinity = nil
         phase = .idle
         show(info)  // a card still waiting in it waits again
         await loadChats()
+    }
+
+    /// A change of chat the server refused: say why. The screen stays as it is, unless a failed open left
+    /// Aura in another conversation: then that one is shown. Never over a turn that started meanwhile.
+    private func showRefusal(_ error: Error) async {
+        let before = savedChats?.current
+        await loadChats()
+        if before != nil, savedChats?.current != before, !isBusy,
+           let info = try? await transport?.conversation(), !isBusy {
+            flushPendingText()
+            items.removeAll()
+            messageForTrinity = nil
+            phase = .idle
+            show(info)
+        }
+        if case let AuraClientError.http(_, message) = error {
+            items.append(Item(role: .error, text: message))
+        } else {
+            items.append(Item(role: .error, text: FriendlyMessage.describe(error)))
+        }
     }
 
     /// Move a saved transcript between Recents and Archived without changing its contents.
@@ -1638,8 +1667,9 @@ public final class ChatStore {
                 PendingAction(tool: "apply_change", description: change.description,
                               args: ["path": .string(change.path), "change": .string(change.kind)])
             }
-            items.append(Item(role: .approval, text: "", actions: actions))
-            developerApprovalPending = true
+            let card = Item(role: .approval, text: "", actions: actions)
+            items.append(card)
+            developerCard = card.id
             phase = .awaitingApproval
         } else if phase != .stopping {
             phase = .idle

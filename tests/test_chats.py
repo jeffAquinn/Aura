@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
@@ -164,3 +168,225 @@ def test_a_dropped_file_grant_ends_when_another_saved_chat_is_opened_and_stays_e
     read_file = {tool.name: tool for tool in aura.toolbox.all_tools()}["read_file"]
     result = read_file.invoke({"path": str(report)})  # the same tool a model's read_file call runs
     assert result.startswith("Blocked:") and "The outside file's text." not in result
+
+
+# ── a reopened chat keeps its private mark (code review, 2026-12-19) ────────────────────────
+
+
+def _two_chats(settings, mark=None):
+    """A first chat, marked as `mark` says, then a second one that is open now."""
+    aura, _ = make_aura(settings, AIMessage("One."), AIMessage("Two."), AIMessage("Three."))
+    client = TestClient(create_app(aura, TOKEN, NoopKeeper()), base_url="http://127.0.0.1", raise_server_exceptions=False)
+    client.post("/v1/chat", json={"text": "First chat."}, headers=AUTH)
+    if mark:
+        mark(aura)
+    first = client.get("/v1/chats", headers=AUTH).json()["current"]
+    assert client.post("/v1/conversation/new", json={}, headers=AUTH).status_code == 204
+    client.post("/v1/chat", json={"text": "Second chat."}, headers=AUTH)
+    assert aura._conversation_taint() is None
+    return aura, client, first
+
+
+def _open(client, chat):
+    return client.post("/v1/chats/open", json={"id": chat}, headers=AUTH)
+
+
+def test_a_reopened_private_chat_still_asks_before_a_send(settings):
+    aura, client, first = _two_chats(settings, lambda a: a._taint_conversation("onion"))
+    assert _open(client, first).status_code == 200
+    assert aura._conversation_taint() == "onion" and aura._r2_card("call-1") is True
+
+
+def test_a_reopened_chat_remembers_a_private_read_a_later_plan_counts(settings):
+    aura, client, first = _two_chats(settings, lambda a: a._note_read("gmail_read"))
+    assert _open(client, first).status_code == 200
+    assert aura._conversation_read() == "gmail_read" and aura._conversation_taint() is None
+
+
+def test_a_reopened_ordinary_chat_asks_no_more_than_before(settings):
+    aura, client, first = _two_chats(settings)
+    assert _open(client, first).status_code == 200
+    assert aura._conversation_read() is None and aura._r2_card("call-1") is False
+
+
+def test_a_saved_chat_with_no_record_counts_as_private(settings):
+    """Chats saved before this, or copied into the folder: nothing says they held nothing private."""
+    aura, client, first = _two_chats(settings)
+    aura.toolbox.state.delete_record(aura.CHAT_MARK, first)
+    assert _open(client, first).status_code == 200
+    assert aura._conversation_taint() == "an older chat with no record"
+
+
+def test_a_chat_whose_mark_cant_be_restored_doesnt_open(settings, monkeypatch):
+    aura, client, first = _two_chats(settings, lambda a: a._taint_conversation("onion"))
+    second, put = client.get("/v1/chats", headers=AUTH).json()["current"], aura.toolbox.state.put_record
+
+    def broken(kind, *rest):
+        if kind == aura.R2_TAINT:
+            raise OSError("disk full")
+        return put(kind, *rest)
+    monkeypatch.setattr(aura.toolbox.state, "put_record", broken)
+    assert _open(client, first).status_code == 500
+    assert aura.transcript() == []  # none of its text reached the model's context
+    monkeypatch.undo()
+    client.post("/v1/chat", json={"text": "Carry on."}, headers=AUTH)  # in a chat of its own
+    kept = {c["id"]: c["title"] for c in client.get("/v1/chats", headers=AUTH).json()["chats"]}
+    assert kept[first] == "First chat." and kept[second] == "Second chat." and len(kept) == 3
+
+
+def test_a_chats_mark_is_saved_before_its_text_and_never_lowered(settings, monkeypatch):
+    aura, client, first = _two_chats(settings, lambda a: a._taint_conversation("onion"))
+    aura.keep_chat_mark(first)  # an unmarked conversation saved under the same id
+    assert aura.toolbox.state.record(aura.CHAT_MARK, first)[0] == "tainted"
+
+    def broken(_chat):
+        raise OSError("disk full")
+    monkeypatch.setattr(aura, "keep_chat_mark", broken)
+    client.post("/v1/chat", json={"text": "Newer text."}, headers=AUTH)
+    assert "Newer text." not in "".join(f.read_text() for f in (settings.vault_dir / "Chats").glob("*.md"))
+
+
+def test_deleting_a_chat_deletes_its_mark(settings):
+    aura, client, first = _two_chats(settings)
+    assert client.post("/v1/chats/delete", json={"id": first}, headers=AUTH).status_code == 200
+    assert aura.toolbox.state.record(aura.CHAT_MARK, first) is None
+
+
+def _saved(settings, title):
+    [file] = [f for f in (settings.vault_dir / "Chats").glob("*.md") if f"title: {title}" in f.read_text()]
+    return file.read_text()
+
+
+def test_a_chat_reopened_before_the_update_counts_as_private(settings):
+    """It is still the open chat, its text came back without a mark, and nothing was on record for it."""
+    aura, _client, first = _two_chats(settings, lambda a: a._taint_conversation("onion"))
+    aura.toolbox.state.delete_record(aura.CHAT_MARK, first)
+    aura.new_conversation()  # as the old code opened it
+    aura.seed([{"role": "user", "text": "First chat."}, {"role": "aura", "text": "One."}])
+    aura.toolbox.state.set_meta("chat:mac", first)
+    create_app(aura, TOKEN, NoopKeeper())  # the update's first start, before any message
+    assert aura._conversation_taint() and aura.toolbox.state.record(aura.CHAT_MARK, first)[0] == "tainted"
+
+
+def test_listing_chats_while_another_opens_never_mixes_the_two(settings, monkeypatch):
+    aura, client, first = _two_chats(settings, lambda a: a._taint_conversation("onion"))
+    inside, read = threading.Event(), aura.transcript
+
+    def slow(*args, **kwargs):
+        if not inside.is_set():
+            inside.set()
+            time.sleep(0.5)  # the list knows which chat it saves, and the other one opens before it reads the text
+        return read(*args, **kwargs)
+    monkeypatch.setattr(aura, "transcript", slow)
+    listing = threading.Thread(target=lambda: client.get("/v1/chats", headers=AUTH))
+    listing.start()
+    assert inside.wait(5) and _open(client, first).status_code == 200
+    listing.join(10)
+    second = _saved(settings, "Second chat.")
+    assert "Two." in second and "One." not in second and aura._conversation_taint() == "onion"
+
+
+def test_a_chat_that_cant_be_saved_isnt_left(settings, monkeypatch):
+    aura, client, first = _two_chats(settings)
+
+    def broken(_chat):
+        raise OSError("disk full")
+    monkeypatch.setattr(aura, "keep_chat_mark", broken)
+    for path, body in (("/v1/conversation/new", {}), ("/v1/chats/open", {"id": first})):
+        assert client.post(path, json=body, headers=AUTH).status_code == 500
+        assert [m["text"] for m in aura.transcript()] == ["Second chat.", "Two."]
+
+
+def test_a_failed_open_never_writes_over_the_chat_that_was_left(settings, monkeypatch):
+    """Even when every later write fails too: the old chat was let go of before anything was deleted."""
+    aura, client, first = _two_chats(settings, lambda a: a._taint_conversation("onion"))
+    before = _saved(settings, "Second chat.")
+    state, put, set_meta, gone = aura.toolbox.state, aura.toolbox.state.put_record, aura.toolbox.state.set_meta, []
+
+    def no_mark(kind, *rest):
+        if kind == aura.R2_TAINT:
+            gone.append(True)
+            raise OSError("disk full")
+        return put(kind, *rest)
+
+    def no_meta(*args):
+        if gone:
+            raise OSError("disk full")
+        return set_meta(*args)
+    monkeypatch.setattr(state, "put_record", no_mark)
+    monkeypatch.setattr(state, "set_meta", no_meta)
+    assert _open(client, first).status_code == 500 and gone
+    monkeypatch.undo()
+    client.post("/v1/chat", json={"text": "Carry on."}, headers=AUTH)
+    assert "Two." in _saved(settings, "Second chat.") and "Two." in before
+
+
+def test_a_deleted_open_chat_stays_deleted_when_its_mark_cant_be(settings, monkeypatch):
+    aura, client, _first = _two_chats(settings)
+    second, delete = client.get("/v1/chats", headers=AUTH).json()["current"], aura.toolbox.state.delete_record
+
+    def broken(kind, ref):
+        if kind == aura.CHAT_MARK:
+            raise OSError("disk full")
+        return delete(kind, ref)
+    monkeypatch.setattr(aura.toolbox.state, "delete_record", broken)
+    assert client.post("/v1/chats/delete", json={"id": second}, headers=AUTH).status_code == 200
+    assert aura.transcript() == []
+    assert second not in [c["id"] for c in client.get("/v1/chats", headers=AUTH).json()["chats"]]
+
+
+# ── private text that arrives from another chat or plan brings its mark (2026-12-19) ────────
+
+
+def _search_archive(settings, mark):
+    """A conversation that searches an archived chat whose mark on record is `mark`; `prepare` may break things."""
+    aura, model = make_aura(settings, AIMessage("", tool_calls=[
+        {"name": "search_archived_chats", "args": {"query": "harbour"}, "id": "call_s", "type": "tool_call"}]), AIMessage("ok"))
+    archive = ChatArchive(settings.vault_dir)
+    archive.save("old-chat", [{"role": "user", "text": "Where is the harbour?"}, {"role": "aura", "text": "PRIVATE harbour."}])
+    archive.set_archived("old-chat")
+    if mark:
+        aura.toolbox.state.put_record(aura.CHAT_MARK, "old-chat", *mark)
+    return aura, model
+
+
+@pytest.mark.parametrize(("mark", "tainted", "read"), [
+    (("tainted", {"by": "onion"}), "onion", "onion"), (None, "an older chat with no record", "an older chat with no record"),
+    (("read", {"by": "gmail_read"}), None, "gmail_read"), (("clean", {}), None, None)])
+def test_searching_archived_chats_brings_their_private_mark(settings, mark, tainted, read):
+    aura, model = _search_archive(settings, mark)
+    list(aura.stream("What did we say about the harbour?"))
+    assert "PRIVATE harbour." in str(model.calls[-1])
+    assert aura._conversation_taint() == tainted and aura._conversation_read() == read
+
+
+def test_a_search_that_finds_nothing_marks_nothing(settings):
+    aura, _ = _search_archive(settings, ("tainted", {"by": "onion"}))
+    ChatArchive(settings.vault_dir).set_archived("old-chat", False)
+    list(aura.stream("What did we say about the harbour?"))
+    assert aura._conversation_read() is None
+
+
+def test_an_archived_chat_isnt_shown_when_its_mark_cant_be_recorded(settings, monkeypatch):
+    aura, model = _search_archive(settings, ("tainted", {"by": "onion"}))
+
+    def broken(_by):
+        raise OSError("disk full")
+    monkeypatch.setattr(aura, "_taint_conversation", broken)
+    list(aura.stream("What did we say about the harbour?"))
+    assert "PRIVATE harbour." not in str(model.calls[-1]) and "isn't shown" in str(model.calls[-1])
+
+
+def test_a_private_read_whose_note_failed_is_still_saved_with_the_chat(settings, monkeypatch):
+    aura, _ = make_aura(settings, AIMessage("ok"))
+
+    def broken(*_args):
+        raise OSError("disk full")
+    monkeypatch.setattr(aura.toolbox.state, "put_record", broken)
+    assert aura._private_read("gmail_read") is True  # with no plan running, the read goes ahead as before
+    monkeypatch.undo()
+    aura.keep_chat_mark(aura.thread_id)
+    assert aura.toolbox.state.record(aura.CHAT_MARK, aura.thread_id) == ("read", {"by": "gmail_read"})
+    assert aura.toolbox.state.record(aura.R2_TAINT, aura.thread_id) == ("read", {"by": "gmail_read"})  # a restart keeps it
+    aura.new_conversation()
+    assert aura._conversation_read() is None  # it belongs to that conversation only

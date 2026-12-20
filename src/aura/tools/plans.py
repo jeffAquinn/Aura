@@ -49,6 +49,7 @@ from aura.resolution import propose
 log = logging.getLogger(__name__)
 
 REVIEW_TOOL = "review_step"  # a review step's card: Continue or Stop (T7)
+WRITERS = frozenset({"finish_step", "review_step", "replan"})  # plan tools whose words are kept in the plan
 STEPLESS = frozenset({"make_plan", "plan_status", "finish_step", "replan"})  # calls that never move a step themselves
 INVALID = "Plan not valid"
 STARTED = "Approved by the user and started."
@@ -744,22 +745,51 @@ class PlanSteps:
         """The private read the running plan made, in any conversation, or None. Fails closed."""
         try:
             plan = self._running(strict=True)
+            return self._private_by(plan) if plan is not None else None
         except Exception:
             log.warning("couldn't read the running plan: treating it as tainted", exc_info=True)
             return "an unreadable plan"
-        return (plan.tainted_by or None) if plan is not None else None
 
-    def note_private_read(self, tool_name: str) -> None:
-        """Shown in the plan's copy: which private read the plan made first. Display only; R2's own
-        record is the conversation's (brain.Aura._taint_conversation)."""
+    PRIVATE = "plan_mark"  # state.sqlite record kind: the private read behind a plan, by plan id
+
+    def _private_by(self, plan: Plan) -> str | None:
+        found = self.store.state.record(self.PRIVATE, plan.id)
+        return str(found[1].get("by", "private data")) if found else plan.tainted_by or None
+
+    def private_source(self, text: str | None = None) -> str | None:
+        """The private read behind a plan whose progress `text` shows (it names the plan; None: the plan up
+        now), or None. A step's summary can quote what was read. Raises if the plans can't be read."""
+        if self.store is None:
+            return None
+        up, newest = self._running(strict=True), self.store.newest()  # a plan that stopped itself is shown too
+        shown = [up or newest] if text is None else [p for p in (up, newest) if p is not None and p.id in text]
+        return next((by for p in shown if p is not None and (by := self._private_by(p))), None)
+
+    def writes(self, tool_name: str, result: str | None = None) -> bool:
+        """Can this call write what the conversation knows into the running plan? make_plan is asked about
+        its `result`, which names the plan it made. Raises if the plans can't be read."""
+        plan = self._running(strict=True)
+        if plan is None:
+            return False
+        if tool_name == "make_plan":
+            return result is not None and plan.id in result
+        return tool_name in WRITERS or step_for(plan, tool_name) is not None
+
+    def mark_private(self, by: str) -> None:
+        """The running plan now holds private data, so any conversation shown it takes on this mark
+        (private_source). Raises if that can't be saved. A record of its own: saving the plan can be
+        refused (another save came first, an approval expired), and the mark must not be."""
+        plan = self._running(strict=True)
+        if plan is None or self._private_by(plan):
+            return
+        self.store.state.put_record(self.PRIVATE, plan.id, "private", {"by": by})
+
         def change(p: Plan) -> None:
-            p.tainted_by = p.tainted_by or tool_name
+            p.tainted_by = p.tainted_by or by
         try:
-            plan = self._running(strict=True)
-            if plan is not None and not plan.tainted_by:
-                self.store.change(plan.id, change)
+            self.store.change(plan.id, change)  # for the plan's copy, which the user can read
         except Exception:
-            log.warning("couldn't note the private read %s on the running plan", tool_name, exc_info=True)
+            log.warning("couldn't note the private read %s in the plan's copy", by, exc_info=True)
 
     def advance(self, tool_name: str, call_id: str, result: str, errored: bool = False) -> str | None:
         """A tool returned while a plan runs: code moves the plan on, so no step waits for the model
