@@ -90,7 +90,7 @@ from aura.hol import HolError, HolManager
 from aura import neo_blueprints
 from aura.outcomes import counts as outcome_counts
 from aura.goal_chain import asked_line
-from aura.hol_agent import HolAgent, HolAgentError, ShipRefused
+from aura.hol_agent import FilesChanged, HolAgent, HolAgentError, ShipRefused
 from aura.hol_terminal import HolTerminal, HolTerminalError
 from aura.connections import ConnectionsError
 from aura.secrets import KEYS, SecretError
@@ -1352,6 +1352,7 @@ class HolRemoteIn(BaseModel):
 
 class HolDecisionIn(BaseModel):
     allowed: list[bool] | None = Field(default=None, max_length=200)  # vault_tasks.MAX_CHANGES
+    seen: list[str] = Field(default_factory=list, max_length=200)  # the digests of the files on the card that was answered
     override: str = Field(default="", max_length=500)  # W8b: the user's reason to ship unreviewed files
     hold: bool = False  # H1: keep the files for the next turn; its own decision, never mixed with Allow
 
@@ -1361,6 +1362,8 @@ class HolDecisionIn(BaseModel):
             raise ValueError("Hold is its own decision: send it without allowed or override.")
         if not self.hold and self.allowed is None:
             raise ValueError("Choose allow or deny for every file, or hold them.")
+        if len(self.seen) != len(self.allowed or []):
+            raise ValueError("Name each file the card showed, by its digest.")
         return self
 
 
@@ -3159,14 +3162,17 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 sync_trinity()
                 return _error(409, "This HOL terminal has stopped.")
             if is_neo(request.headers):  # The ONE: his rules, his name
-                result = hol_agent.decide_for_neo(terminal_id, body.allowed or [], body.hold, body.override)
+                result = hol_agent.decide_for_neo(terminal_id, body.allowed or [], body.hold, body.override, body.seen)
             else:
                 # The user's Hold also starts Create's next turn, so the reply comes when the work stops.
                 result = (hol_agent.hold_and_continue(terminal_id) if body.hold
-                          else hol_agent.decide(terminal_id, body.allowed or [], body.override))
+                          else hol_agent.decide(terminal_id, body.allowed or [], body.override, body.seen))
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
         except ShipRefused as e:
             return _ship_refused(e, hol_agent.hold_applies(terminal_id))
+        except FilesChanged as e:  # the card shows what waits now, and the user decides again
+            return JSONResponse({"error": str(e), "files_changed": True, "output": [], "changes": e.changes,
+                                 "neo": hol_agent.neo_state(terminal_id)}, status_code=409)
         except (HolAgentError, HolTerminalError) as e:
             return _error(409, str(e))
 
@@ -3332,7 +3338,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         if body.hold:  # H1: an ended session has no next turn to hold the files for
             return _error(409, "Hold needs a live session: an ended session's files are Allowed or Denied.")
         try:
-            return JSONResponse(hol_agent.decide_kept(session_id, body.allowed or [], body.override))
+            return JSONResponse(hol_agent.decide_kept(session_id, body.allowed or [], body.override, body.seen))
         except ShipRefused as e:
             return _ship_refused(e)
         except HolAgentError as e:

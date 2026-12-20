@@ -17,6 +17,7 @@ from __future__ import annotations
 import difflib
 import errno
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -77,6 +78,7 @@ class Change:
     kind: str  # "create" | "modify" | "delete" | "create_folder" | "delete_folder"
     source: str = ""  # workspace-relative file holding the new content
     before: str | None = None  # the vault file's sha256 when it was copied (None: it didn't exist)
+    after: str = ""  # the new content's sha256 when it was listed ("": no new content, or not known)
     added: int = 0
     removed: int = 0
     size: int = 0
@@ -98,6 +100,11 @@ class Change:
         else:
             detail = f" (+{self.added} −{self.removed})"
         return f"{what} '{shown}'{detail}"
+
+    def digest(self) -> str:
+        """Names this exact change, content included (the card's diff may be trimmed): an answer sends back
+        the digests its card showed, so it can't decide other files."""
+        return hashlib.sha256(json.dumps([self.path, self.kind, self.before, self.after]).encode()).hexdigest()
 
     def describe(self) -> str:
         """The approval card's text: the headline, then the diff (the card colors + and −)."""
@@ -423,11 +430,12 @@ def collect(vault: Vault, copy: Copy, work: Path) -> list[Change]:
     changes: list[Change] = []
     for rel, f in now.items():
         old_sha = copy.files.get(rel)
-        if old_sha is not None and _sha(f) == old_sha:
+        sha = _sha(f)
+        if sha == old_sha:
             continue
         new = _text(f)
         old = _text(origin / rel) if old_sha is not None and (origin / rel).is_file() else []
-        c = Change(_vault_path(copy, rel), "modify" if old_sha else "create", source=rel, before=old_sha,
+        c = Change(_vault_path(copy, rel), "modify" if old_sha else "create", source=rel, before=old_sha, after=sha,
                    size=f.stat().st_size)  # fmt: skip
         if new is None or old is None:
             c.binary = True
@@ -496,6 +504,8 @@ def _apply_one(vault: Vault, work: Path, c: Change, context: dict[str, Any]) -> 
         if current != c.before:
             return f"Not applied: {c.headline()}: the vault's copy changed after the task started"
         data = src.read_bytes()
+        if c.after and hashlib.sha256(data).hexdigest() != c.after:
+            return f"Not applied: {c.headline()}: the new file changed after it was listed"
         # create: the Vault publishes it without clobbering a file that appeared meanwhile;
         # modify: it rechecks the approved state just before replacing.
         vault.write_atomic(c.path, data, overwrite=current is not None, expected_sha256=current, change=context)

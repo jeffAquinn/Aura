@@ -80,7 +80,7 @@ def test_hol_overview_discloses_the_vault_snapshot_and_lists_kept_reviews(settin
 
     assert current["vault_snapshot"]["files"] >= 1 and current["vault_snapshot"]["within_limits"] is True
     assert current["kept"] == []
-    assert post(client, "/v1/hol/kept/h-missing/decide", {"allowed": [True]}).status_code == 409
+    assert post(client, "/v1/hol/kept/h-missing/decide", {"allowed": [True], "seen": ["0" * 64]}).status_code == 409
     assert post(client, "/v1/hol/kept/h-missing/discard", {}).status_code == 409
 
 

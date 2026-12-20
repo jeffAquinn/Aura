@@ -327,6 +327,16 @@ class ShipRefused(HolAgentError):
         self.hung = hung  # a check timed out: Create may fix that, and not a Docker that is down (N12)
 
 
+class FilesChanged(HolAgentError):
+    """An answer named other files than the ones that wait. Nothing was decided; `changes` is what waits now,
+    so the card can show it (a failed turn can re-list the files without the app being told)."""
+
+    def __init__(self, changes: list[dict]):
+        super().__init__("These files changed after this card was shown, so nothing was decided. "
+                         + ("Read the files waiting in the HOL Terminal, then decide." if changes else "No files are waiting now."))
+        self.changes = changes
+
+
 @dataclass
 class ShipGate:
     """What the user's Allow is: nothing allowed, the reviewed revision, or an unreviewed override."""
@@ -1164,7 +1174,7 @@ class HolAgent:
             session.working = False
             if session.held:  # the turn didn't finish: list what is really in the workspace now (H1 review)
                 now = vt.collect(self.vault, session.copy, session.work)
-                if [c.describe() for c in now] != [c.describe() for c in session.pending]:
+                if [c.digest() for c in now] != [c.digest() for c in session.pending]:
                     session.pending, session.held = now, False  # changed under the hold: decide it again
             self.developer._busy.release()
 
@@ -1500,9 +1510,21 @@ class HolAgent:
         finally:
             session.deciding = False
 
-    def decide(self, terminal_id: str, allowed: list[bool], override: str = "") -> dict:
+    def _changes_shown(self, session: AgentSession) -> list[dict]:
+        return [self._change(change, session) for change in session.pending]
+
+    @staticmethod
+    def _same_files(shown_now: list[dict], seen: list[str]) -> None:
+        """Refuses an answer whose card showed other files than the ones that wait now. `seen`: the digests on
+        that card, in its order. The server always passes them (HolDecisionIn)."""
+        if seen != [change["digest"] for change in shown_now]:
+            raise FilesChanged(shown_now)
+
+    def decide(self, terminal_id: str, allowed: list[bool], override: str = "", seen: list[str] | None = None) -> dict:
         session = self._session(terminal_id)
         with self._answering(session):
+            if seen is not None:
+                self._same_files(self._changes_shown(session), seen)
             if len(allowed) != len(session.pending):
                 raise HolAgentError("Choose allow or deny for every pending file change.")
             return self._decide(session, allowed, override)
@@ -2520,7 +2542,8 @@ class HolAgent:
         self.audit.record("hol_the_one_savepoint", terminal=session.terminal_id, label=label)
         return True
 
-    def decide_for_neo(self, terminal_id: str, allowed: list[bool], hold: bool, override: str) -> dict:
+    def decide_for_neo(self, terminal_id: str, allowed: list[bool], hold: bool, override: str,
+                       seen: list[str] | None = None) -> dict:
         """Neo's click on a session's decide card in the Aura app (The ONE). It goes through his own
         Belief rules (`_neo_decides`: the reviewed revision, sizes, protected files, the goals review)
         and is recorded as his, never as the user's. Passing over a review stays the user's."""
@@ -2538,6 +2561,8 @@ class HolAgent:
         else:
             raise HolAgentError("Neo decides every file of a session at once: allow all, deny all, or hold.")
         with self._answering(session):
+            if decision != "hold" and seen is not None:
+                self._same_files(self._changes_shown(session), seen)
             if decision != "hold" and len(allowed) != len(session.pending):
                 raise HolAgentError("Choose allow or deny for every pending file change.")
             return {"output": self._neo_decides(session, decision, "answered in the Aura app", user_held=session.user_files)}
@@ -4649,7 +4674,7 @@ class HolAgent:
                             "changes": [self._change(change, work=work) for change in changes]})
         return sorted(out, key=lambda row: row["created"], reverse=True)
 
-    def decide_kept(self, session_id: str, allowed: list[bool], override: str = "") -> dict:
+    def decide_kept(self, session_id: str, allowed: list[bool], override: str = "", seen: list[str] | None = None) -> dict:
         """Apply the user's per-file decisions for an ended session, then forget it. The same Ship
         rule applies as in a live session (W8b), from the session's saved workflow record.
 
@@ -4660,6 +4685,8 @@ class HolAgent:
             if session_id in self._deciding:
                 raise HolAgentError("This ended session is being decided; wait for that to finish.")
             changes = vt.collect(self.vault, copy, work)
+            if seen is not None:
+                self._same_files([self._change(change, work=work) for change in changes], seen)
             if len(allowed) != len(changes):
                 raise HolAgentError("Choose allow or deny for every kept file change.")
             self._deciding.add(session_id)
@@ -5314,5 +5341,5 @@ class HolAgent:
         (change_review): what it sees in the file and the ticket, never what Neo reported."""
         scope = HolAgent._review_scope(session, change.path) if session is not None else []
         summary, flags, notes = change_review.review(change, scope, session.work if session is not None else work)
-        return {"path": change.path, "kind": change.kind, "description": change.describe(),
+        return {"path": change.path, "kind": change.kind, "digest": change.digest(), "description": change.describe(),
                 "added": change.added, "removed": change.removed, "summary": summary, "flags": flags, "notes": notes}

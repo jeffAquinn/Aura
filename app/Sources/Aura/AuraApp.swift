@@ -115,9 +115,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let hol else { throw HOLSessionError("The HOL session is unavailable.") }
             return try await hol.sendChatMessage(message, engine: engine)
         }
-        store.onDeveloperDecision = { [weak hol] allowed in
+        store.onDeveloperDecision = { [weak hol] allowed, seen in
             guard let hol else { throw HOLSessionError("The HOL session is unavailable.") }
-            return try await hol.decideChatChanges(allowed)
+            return try await hol.decideChatChanges(allowed, seen: seen)
         }
         store.onStopDeveloper = { [weak hol] in
             await hol?.stopTerminal()

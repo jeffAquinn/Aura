@@ -663,7 +663,7 @@ struct ChatStoreTests {
         s.onDeveloperMessage = { _, _ in
             HOLMessageResult(output: ["Neo: changed Notes.md"], changes: [change])
         }
-        s.onDeveloperDecision = { allowed in
+        s.onDeveloperDecision = { allowed, _ in
             decisions.append(allowed)
             return HOLMessageResult(output: ["Neo: review complete"], changes: [])
         }
@@ -684,9 +684,9 @@ struct ChatStoreTests {
     /// A Developer's file changes are waiting on their card; `decisions` records what reaches the Developer.
     private func waitingDeveloperCard(_ fake: FakeTransport, decided: @escaping @MainActor ([Bool]) -> Void) async -> ChatStore {
         let s = store(fake)
-        let change = HOLChange(path: "Notes.md", kind: "modify", description: "Notes.md (+1 −0)", added: 1, removed: 0)
+        let change = HOLChange(path: "Notes.md", kind: "modify", description: "Notes.md (+1 −0)", added: 1, removed: 0, digest: "d-notes")
         s.onDeveloperMessage = { _, _ in HOLMessageResult(output: [], changes: [change]) }
-        s.onDeveloperDecision = { allowed in
+        s.onDeveloperDecision = { allowed, _ in
             decided(allowed)
             return HOLMessageResult(output: [], changes: [])
         }
@@ -711,6 +711,19 @@ struct ChatStoreTests {
         s.decide([true])
         await s.turnTask?.value
         #expect(decisions.isEmpty && fake.approvals == [[true]])
+    }
+
+    /// The chat's card can be older than the files waiting now: its answer names the files it showed.
+    @Test func aDeveloperCardsAnswerNamesTheFilesItShowed() async {
+        let s = await waitingDeveloperCard(FakeTransport()) { _ in }
+        var named: [String] = []
+        s.onDeveloperDecision = { _, seen in
+            named = seen
+            return HOLMessageResult(output: [], changes: [])
+        }
+        s.decide([true], on: s.items.last!.id)
+        await s.turnTask?.value
+        #expect(named == ["d-notes"])
     }
 
     /// Two cards can wait at once: a press answers the card it was on, whichever came last.

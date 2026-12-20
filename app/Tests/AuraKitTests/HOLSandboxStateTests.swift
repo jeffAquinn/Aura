@@ -98,9 +98,17 @@ private final class SandboxHTTP: URLProtocol, @unchecked Sendable {
         SandboxHTTP.seen = []
         SandboxHTTP.answer = (409, #"{"error": "Not shipped", "ship_refused": true, "takes_reason": false, "hold_allowed": true}"#)
         let refused = AuraClientError.shipRefused(message: "Not shipped", takesReason: false, holdAllowed: true)
-        await #expect(throws: refused) { _ = try await SandboxHTTP.client().decideHOLChanges("t", allowed: [true], override: "") }
-        await #expect(throws: refused) { _ = try await SandboxHTTP.client().decideKeptHOL("h", allowed: [true], override: "") }
+        await #expect(throws: refused) { _ = try await SandboxHTTP.client().decideHOLChanges("t", allowed: [true], seen: ["d"], override: "") }
+        await #expect(throws: refused) { _ = try await SandboxHTTP.client().decideKeptHOL("h", allowed: [true], seen: ["d"], override: "") }
         #expect(SandboxHTTP.seen.count == 2 && SandboxHTTP.seen.allSatisfy { $0.timeoutInterval == 14_400 })
+    }
+
+    @Test func anAnswerForOtherFilesShowsTheOnesThatWaitNow() async throws {
+        SandboxHTTP.answer = (409, #"{"error": "These files changed", "files_changed": true, "output": [], "neo": null, "changes": [{"path": "a.txt", "kind": "modify", "digest": "new", "description": "a", "added": 1, "removed": 0}]}"#)
+        let now = HOLMessageResult(output: [], changes: [HOLChange(path: "a.txt", kind: "modify", description: "a", added: 1, removed: 0, digest: "new")])
+        await #expect(throws: AuraClientError.filesChanged(message: "These files changed", now: now)) {
+            _ = try await SandboxHTTP.client().decideHOLChanges("t", allowed: [true], seen: ["old"], override: "")
+        }
     }
 
     @Test func theClientReadsTheStateAndPostsCheckAgainForOneSession() async throws {

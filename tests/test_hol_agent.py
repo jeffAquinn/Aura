@@ -19,7 +19,7 @@ from aura.audit import AuditLog
 from aura.developer import vault_tasks as vt
 from aura.developer.container import RunOutcome
 from aura.developer.engines import Engine
-from aura.hol_agent import HolAgent, HolAgentError, ShipRefused
+from aura.hol_agent import FilesChanged, HolAgent, HolAgentError, ShipRefused
 from aura.secrets import Secrets
 from aura.tools.sandbox import SandboxUnavailable
 from aura.tools.vault import Vault
@@ -2801,6 +2801,47 @@ def test_neos_card_says_which_turn_each_permission_describes(settings):
     assert agent.sessions["terminal"].ledger.tickets[ticket.id].stage == "review"
     assert after[:2] == ["This turn could edit the workspace copy", "Next turn: read-only workspace (plan-only)"]
     agent.stop("terminal")
+
+
+def test_an_answer_is_refused_when_the_files_changed_after_the_card_was_shown(settings):
+    """2026-12-20: only the number of answers was checked, so an old card's Allow could apply files it never showed."""
+    agent, _developer, _ticket = _ticketed(settings, ["failed", "passed"])
+    session = agent.sessions["terminal"]
+    shown = [c["digest"] for c in agent.send("terminal", "Make it pass.")["changes"]]
+    assert [c["digest"] for c in agent._changes_shown(session)] == shown  # the same files keep their digests
+    target = session.work / "Aura" / "answer.txt"
+    target.write_text(target.read_text() + "\nand something the card never showed\n")
+    session.pending = vt.collect(agent.vault, session.copy, session.work)
+    assert len(session.pending) == len(shown)
+
+    now = [c["digest"] for c in agent._changes_shown(session)]
+    for allowed, seen in (([True], shown), ([False], shown), ([True, True], [*shown, *now])):
+        with pytest.raises(FilesChanged, match="changed after this card was shown") as refused:
+            agent.decide("terminal", allowed, seen=seen)
+        assert [c["digest"] for c in refused.value.changes] == now  # the card can show them, and be answered
+    session.belief = "the_one"
+    with pytest.raises(HolAgentError, match="changed after this card was shown"):
+        agent.decide_for_neo("terminal", [True], hold=False, override="", seen=shown)
+    assert session.pending and not session.deciding  # still waiting, and still answerable
+
+    agent.stop("terminal")
+    (kept,) = agent.kept()
+    assert [c["digest"] for c in kept["changes"]] == now  # an ended session shows the same files
+    with pytest.raises(HolAgentError, match="changed after this card was shown"):
+        agent.decide_kept(kept["id"], [True], seen=shown)
+    agent.decide_kept(kept["id"], [False], seen=now)
+    assert agent.kept() == []
+
+
+def test_a_file_that_changed_after_it_was_listed_is_not_applied(settings):
+    agent, _developer, _ticket = _ticketed(settings, ["failed", "passed"])
+    session = agent.sessions["terminal"]
+    agent.send("terminal", "Make it pass.")
+    before = (agent.vault.root / "Aura" / "answer.txt").read_text()
+    (session.work / "Aura" / "answer.txt").write_text("swapped in later\n")
+    (line,) = vt.apply(agent.vault, session.copy, session.work, session.pending, [True])
+    assert line.startswith("Not applied") and "changed after it was listed" in line
+    assert (agent.vault.root / "Aura" / "answer.txt").read_text() == before
 
 
 def test_the_review_card_gets_a_server_summary_and_flags_and_flagged_files_can_go_back(settings):

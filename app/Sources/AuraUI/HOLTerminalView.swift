@@ -241,7 +241,7 @@ public struct HOLTerminalView: View {
             HStack {
                 Button("Apply decisions") {
                     let allowed = review.changes.map { keptAllowed["\(review.id)|\($0.id)"] ?? false }
-                    Task { await store.decideKept(review.id, allowed: allowed) }
+                    Task { await store.decideKept(review.id, allowed: allowed, seen: review.changes.digests) }
                 }
                 Button("Discard", role: .destructive) { Task { await store.discardKept(review.id) } }
             }
@@ -1557,9 +1557,9 @@ public struct HOLTerminalView: View {
             }
             HStack {
                 Button("Apply selected changes") {
-                    let allowed = store.decisions(changeDecisions)
+                    let allowed = store.decisions(changeDecisions), seen = store.pendingChanges.digests
                     changeDecisions = [:]
-                    Task { await store.decideChanges(allowed) }
+                    Task { await store.decideChanges(allowed, seen: seen) }
                 }
                 .disabled(store.busy)
                 if store.returnAvailable {  // a reviewer's BLOCK: back to Create, and the decision stays where it was

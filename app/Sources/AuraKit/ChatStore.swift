@@ -55,6 +55,10 @@ public final class ChatStore {
         }
 
         /// A card asking about the files a Developer changed (one action per file).
+        /// A Developer card's files, by digest: the answer names them.
+        public var changeDigests: [String] {
+            actions.map { if case let .string(digest)? = $0.args?["digest"] { digest } else { "" } }
+        }
         public var isFileChanges: Bool { role == .approval && !actions.isEmpty && actions.allSatisfy { $0.tool == "apply_change" } }
 
         public static func message(_ m: IncomingMessage) -> Item {
@@ -305,7 +309,7 @@ public final class ChatStore {
     /// A selected Codex/Claude turn is sent through the approved HOL session instead of the
     /// one-shot /v1/chat ask_developer handoff. The desktop host installs these callbacks.
     @ObservationIgnored public var onDeveloperMessage: (@MainActor (String, String) async throws -> HOLMessageResult)?
-    @ObservationIgnored public var onDeveloperDecision: (@MainActor ([Bool]) async throws -> HOLMessageResult)?
+    @ObservationIgnored public var onDeveloperDecision: (@MainActor ([Bool], [String]) async throws -> HOLMessageResult)?
     /// With no Neo session, a Codex/Claude Code choice launches Neo with the defaults and then talks
     /// to Trinity (the user, 2026-12-03). Returns the lines to show; throws `NeoLaunchIncomplete`.
     /// Launch Neo from ChatView with the defaults and the blueprint the user confirmed on the card
@@ -780,7 +784,8 @@ public final class ChatStore {
         speech?.beginReply()
         if items[i].id == developerCard, let onDeveloperDecision {
             developerCard = nil
-            runDeveloperDecision(decisions.map(\.approved), decide: onDeveloperDecision)
+            let seen = items[i].changeDigests
+            runDeveloperDecision(decisions.map(\.approved)) { try await onDeveloperDecision($0, seen) }
         } else if let transport {
             run(transport.approve(decisions: decisions, approvalID: items[i].actions.first?.approvalID))
         }
@@ -1673,7 +1678,7 @@ public final class ChatStore {
         if !result.changes.isEmpty {
             let actions = result.changes.map { change in
                 PendingAction(tool: "apply_change", description: change.description,
-                              args: ["path": .string(change.path), "change": .string(change.kind)])
+                              args: ["path": .string(change.path), "change": .string(change.kind), "digest": .string(change.digest ?? "")])
             }
             for i in items.indices where items[i].fromDeveloper && items[i].decisions == nil { items[i].decisions = [] }  // replaced
             var card = Item(role: .approval, text: "", actions: actions)

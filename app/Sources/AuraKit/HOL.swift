@@ -336,6 +336,7 @@ public struct HOLShipRefusal: Sendable, Equatable {
     public let reason: String
     public let target: Target
     public let allowed: [Bool]
+    public var seen: [String] = []  // the digests of the files that Allow was for
     public var takesReason = true
 }
 
@@ -429,10 +430,17 @@ public struct HOLChange: Codable, Sendable, Equatable, Identifiable {
     public var flags: [String]? = nil
     /// What kind of change it is (overwrites a file, runnable code, large): shown, and acts on nothing.
     public var notes: [String]? = nil
-    public var id: String { "\(kind):\(path)" }
+    /// Names this exact change, content included: an answer sends it back, and the server refuses other files.
+    public var digest: String? = nil
+    /// New content is a new row, so a switch set to Allow never carries over to content it didn't show.
+    public var id: String { "\(kind):\(path)" + (digest.map { ":\($0)" } ?? "") }
     public var flagged: Bool { !(flags ?? []).isEmpty }
     /// The file's lines for the card, without the headline the summary replaces.
     public var diffLines: [String] { Array(description.split(separator: "\n", omittingEmptySubsequences: false).dropFirst().map(String.init)) }
+}
+
+extension [HOLChange] {
+    public var digests: [String] { map { $0.digest ?? "" } }
 }
 
 public enum NeoTaskStatus: String, Codable, Sendable, Equatable {
@@ -2124,17 +2132,18 @@ public final class HOLStore {
     }
 
     /// Applies the user's per-file decisions for an ended Neo session's kept changes.
-    public func decideKept(_ id: String, allowed: [Bool], override: String = "") async {
+    /// `seen`: the digests of the files the card showed.
+    public func decideKept(_ id: String, allowed: [Bool], seen: [String] = [], override: String = "") async {
         guard let transport = transport() else { return }
         var failure: String?
         busy = true
         do {
-            let result = try await transport.decideKeptHOL(id, allowed: allowed, override: override)
+            let result = try await transport.decideKeptHOL(id, allowed: allowed, seen: seen, override: override)
             appendOutput(result.output)
             shipRefusal = nil
             lastError = nil
         } catch let AuraClientError.shipRefused(message, takesReason, _) {
-            shipRefusal = HOLShipRefusal(reason: message, target: .kept(id), allowed: allowed, takesReason: takesReason)
+            shipRefusal = HOLShipRefusal(reason: message, target: .kept(id), allowed: allowed, seen: seen, takesReason: takesReason)
             lastError = nil
         } catch {
             shipRefusal = nil  // an older refusal names other files
@@ -2152,8 +2161,8 @@ public final class HOLStore {
         let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reason.isEmpty else { return }
         switch refusal.target {
-        case .live: _ = await decideChangesReturning(refusal.allowed, mirrorToChat: true, override: reason)
-        case let .kept(id): await decideKept(id, allowed: refusal.allowed, override: reason)
+        case .live: _ = await decideChangesReturning(refusal.allowed, seen: refusal.seen, mirrorToChat: true, override: reason)
+        case let .kept(id): await decideKept(id, allowed: refusal.allowed, seen: refusal.seen, override: reason)
         }
     }
 
@@ -2173,8 +2182,9 @@ public final class HOLStore {
         await refresh()
     }
 
-    public func decideChanges(_ allowed: [Bool]) async {
-        _ = await decideChangesReturning(allowed, mirrorToChat: true)
+    /// `seen`: the digests of the files that were on screen at the press (by default, the ones that wait now).
+    public func decideChanges(_ allowed: [Bool], seen: [String]? = nil) async {
+        _ = await decideChangesReturning(allowed, seen: seen ?? pendingChanges.digests, mirrorToChat: true)
     }
 
     /// The per-file decisions for the user's choices: a file they didn't choose is denied.
@@ -2444,24 +2454,30 @@ public final class HOLStore {
     }
 
     @discardableResult
-    private func decideChangesReturning(_ allowed: [Bool], mirrorToChat: Bool, override: String = "") async -> HOLMessageResult? {
+    private func decideChangesReturning(_ allowed: [Bool], seen: [String], mirrorToChat: Bool, override: String = "") async -> HOLMessageResult? {
         guard let transport = transport(), let terminal, !pendingChanges.isEmpty else { return nil }
         busy = true
         defer { busy = false }
         do {
-            let result = try await transport.decideHOLChanges(terminal.id, allowed: allowed, override: override)
+            let result = try await transport.decideHOLChanges(terminal.id, allowed: allowed, seen: seen, override: override)
             publishNeo(result.neo ?? neo)
             appendOutput(result.output, mirrorToChat: mirrorToChat)
             pendingChanges = result.changes
             shipRefusal = nil
             lastError = nil
             return result
+        } catch let AuraClientError.filesChanged(message, now) {
+            pendingChanges = now.changes  // the new list, every switch at Deny, for the user to read and decide
+            publishNeo(now.neo ?? neo)
+            shipRefusal = nil
+            lastError = message
+            return nil
         } catch let AuraClientError.shipRefused(message, takesReason, holdAllowed) {
             if let holdAllowed, var state = neo {  // N12: a recheck that timed out makes Hold apply
                 state.holdAllowed = holdAllowed
                 publishNeo(state)
             }
-            shipRefusal = HOLShipRefusal(reason: message, target: .live, allowed: allowed, takesReason: takesReason)
+            shipRefusal = HOLShipRefusal(reason: message, target: .live, allowed: allowed, seen: seen, takesReason: takesReason)
             lastError = message  // ChatView's card shows this; the HOL Terminal offers the reason field
             return nil
         } catch {
@@ -2472,8 +2488,9 @@ public final class HOLStore {
     }
 
     /// Answers a ChatView-owned file card through the same HOL endpoint used by the terminal.
-    public func decideChatChanges(_ allowed: [Bool]) async throws -> HOLMessageResult {
-        guard let result = await decideChangesReturning(allowed, mirrorToChat: false) else {
+    /// `seen` comes from that card, which can be older than the files waiting now.
+    public func decideChatChanges(_ allowed: [Bool], seen: [String]) async throws -> HOLMessageResult {
+        guard let result = await decideChangesReturning(allowed, seen: seen, mirrorToChat: false) else {
             throw HOLSessionError(lastError ?? "The HOL file decision could not be applied.")
         }
         return result

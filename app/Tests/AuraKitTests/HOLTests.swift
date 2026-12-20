@@ -145,26 +145,33 @@ final class HOLMutableTransport: AuraTransport, @unchecked Sendable {
     var takesReason = true
     var holdAfterRefusal: Bool?
     var offline = false
-    func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
+    func decideHOLChanges(_ id: String, allowed: [Bool], seen: [String], override: String) async throws -> HOLMessageResult {
         if offline { throw AuraClientError.badResponse }
+        if let waiting, seen != waiting.digests {
+            throw AuraClientError.filesChanged(message: "These files changed", now: HOLMessageResult(output: [], changes: waiting))
+        }
         if refuseUnreviewed && override.isEmpty && allowed.contains(true) {
             throw AuraClientError.shipRefused(message: "Not shipped: No ticket was planned in this session, so nothing was reviewed.", takesReason: takesReason,
                                               holdAllowed: holdAfterRefusal)
         }
         liveDecisions.append(allowed)
+        seenFiles.append(seen)
         return HOLMessageResult(output: [], changes: [])
     }
     var keptDecisions: [(String, [Bool])] = []
+    var seenFiles: [[String]] = []
+    var waiting: [HOLChange]?  // what the server really holds, when a failed turn changed it
     var discarded: [String] = []
     var overrides: [String] = []
     var refuseUnreviewed = false
-    func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
+    func decideKeptHOL(_ id: String, allowed: [Bool], seen: [String], override: String) async throws -> HOLMessageResult {
         if offline { throw AuraClientError.badResponse }
         if refuseUnreviewed && override.isEmpty && allowed.contains(true) {
             throw AuraClientError.shipRefused(message: "Not shipped: No ticket was planned in this session, so nothing was reviewed.", takesReason: takesReason)
         }
         overrides.append(override)
         keptDecisions.append((id, allowed))
+        seenFiles.append(seen)
         return HOLMessageResult(output: ["Updated 'Aura/answer.txt'"], changes: [])
     }
     func discardKeptHOL(_ id: String) async throws { discarded.append(id) }
@@ -485,6 +492,49 @@ struct HOLStoreTests {
         await store.shipUnreviewed(reason: " a typo fix ")
         #expect(transport.overrides == ["a typo fix"])
         #expect(transport.keptDecisions.first?.1 == [true] && store.shipRefusal == nil)
+    }
+
+    /// Code review, 2026-12-20: a failed turn re-lists held files without telling the app, so every answer, even
+    /// Deny, was refused. The refusal brings the files that wait, and the next answer is about those.
+    @Test func anAnswerForOldFilesShowsTheNewOnesAndCanThenBeGiven() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        func change(_ digest: String) -> HOLChange {
+            HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0, digest: digest)
+        }
+        transport.nextChanges = [change("old")]
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("change a")
+        transport.waiting = [change("new")]
+        await store.decideChanges([true])
+        #expect(transport.liveDecisions.isEmpty && store.pendingChanges.digests == ["new"] && store.lastError == "These files changed")
+        await store.decideChanges([false])
+        #expect(transport.liveDecisions == [[false]] && transport.seenFiles == [["new"]])
+    }
+
+    /// An answer names the files that were on its card, and so does the reason that ships them after a refusal.
+    @Test func everyAnswerNamesTheFilesItWasFor() async {
+        let transport = HOLMutableTransport(nextOverview: overview())
+        func change(_ digest: String) -> HOLChange {
+            HOLChange(path: "Aura/a.txt", kind: "modify", description: "a", added: 1, removed: 0, digest: digest)
+        }
+        #expect(change("one").id != change("two").id)  // a switch set for one content doesn't answer for the next
+        transport.nextChanges = [change("one")]
+        let store = HOLStore { transport }
+        await store.refresh()
+        await store.start(overview().sessions[0])
+        await store.sendMessage("change a")
+        transport.refuseUnreviewed = true
+        await store.decideChanges([true], seen: ["one"])
+        await store.shipUnreviewed(reason: "a typo fix")
+        #expect(transport.seenFiles == [["one"]])
+        await store.decideKept("h-1234abcd", allowed: [true], seen: ["two"])
+        await store.shipUnreviewed(reason: "a typo fix")
+        #expect(transport.seenFiles == [["one"], ["two"]])
+        await store.sendMessage("change a again")
+        _ = try? await store.decideChatChanges([false], seen: ["an older card"])
+        #expect(transport.seenFiles.last == ["an older card"])
     }
 
     /// W8b (code review): a refusal names the files it was for. A new turn replaces the pending

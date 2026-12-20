@@ -160,8 +160,8 @@ public protocol AuraTransport: ComputerChannel {
     func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult
     /// `override`: the user's reason to ship files that aren't the reviewed revision (W8b); empty
     /// otherwise. Without one, such an Allow is refused with `AuraClientError.shipRefused`.
-    func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult
-    func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult
+    func decideHOLChanges(_ id: String, allowed: [Bool], seen: [String], override: String) async throws -> HOLMessageResult
+    func decideKeptHOL(_ id: String, allowed: [Bool], seen: [String], override: String) async throws -> HOLMessageResult
     /// H7: Hold the live session's pending files for Neo's next turn (no Allow, no Deny).
     func holdHOLChanges(_ id: String) async throws -> HOLMessageResult
     /// The review card: drop every flagged pending file and reopen the ticket with the flags as the reason.
@@ -363,8 +363,8 @@ extension AuraTransport {
     public func holTerminal(_ id: String, after: Int) async throws -> HOLTerminalState { throw AuraClientError.badResponse }
     public func sendHOLCommand(_ id: String, command: String) async throws -> HOLTerminalState { throw AuraClientError.badResponse }
     public func sendHOLMessage(_ id: String, message: String, stagedPath: String?) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
-    public func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
-    public func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
+    public func decideHOLChanges(_ id: String, allowed: [Bool], seen: [String], override: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
+    public func decideKeptHOL(_ id: String, allowed: [Bool], seen: [String], override: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func holdHOLChanges(_ id: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func sendBackHOLChanges(_ id: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
     public func returnHOLTicket(_ id: String) async throws -> HOLMessageResult { throw AuraClientError.badResponse }
@@ -434,6 +434,8 @@ final class TurnIDs: @unchecked Sendable {
 
 public enum AuraClientError: Error, LocalizedError, Equatable {
     case http(status: Int, message: String)
+    /// The answer named other files than the ones that wait: nothing was decided, and `now` is what waits.
+    case filesChanged(message: String, now: HOLMessageResult)
     /// W8b: Allow was refused because the files aren't the reviewed revision; the message says why.
     /// `holdAllowed`: whether Hold applies to the live files now; a refusal can change that (N12).
     case shipRefused(message: String, takesReason: Bool = true, holdAllowed: Bool? = nil)
@@ -446,7 +448,7 @@ public enum AuraClientError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case let .http(status, message): "Aura Server said \(status): \(message)"
-        case let .shipRefused(message, _, _), let .pushCheck(message, _), let .changeConflict(message, _, _): message
+        case let .filesChanged(message, _), let .shipRefused(message, _, _), let .pushCheck(message, _), let .changeConflict(message, _, _): message
         case .badResponse: "Aura Server sent an unexpected response."
         }
     }
@@ -660,22 +662,22 @@ public final class AuraClient: AuraTransport {
         return try Self.decoder.decode(HOLMessageResult.self, from: await send(r))
     }
 
-    private struct Decision: Encodable { let allowed: [Bool]; let override: String }
+    private struct Decision: Encodable { let allowed: [Bool]; let seen: [String]; let override: String }
 
     /// An Allow runs every passed ticket's check again before the server answers, up to 300 seconds each
     /// (CHECK_TIMEOUT): with the ordinary wait the app gave up just as a hung check ended, and its refusal was lost.
-    func decision(_ path: String, _ allowed: [Bool], _ override: String) -> URLRequest {
-        var r = request(path, body: Decision(allowed: allowed, override: override))
+    func decision(_ path: String, _ allowed: [Bool], _ seen: [String], _ override: String) -> URLRequest {
+        var r = request(path, body: Decision(allowed: allowed, seen: seen, override: override))
         r.timeoutInterval = 14_400  // the same wait as a message (CLIENT_WAIT)
         return r
     }
 
-    public func decideHOLChanges(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
-        try Self.decoder.decode(HOLMessageResult.self, from: await send(decision("/v1/hol/terminals/\(id)/decide", allowed, override)))
+    public func decideHOLChanges(_ id: String, allowed: [Bool], seen: [String], override: String) async throws -> HOLMessageResult {
+        try Self.decoder.decode(HOLMessageResult.self, from: await send(decision("/v1/hol/terminals/\(id)/decide", allowed, seen, override)))
     }
 
-    public func decideKeptHOL(_ id: String, allowed: [Bool], override: String) async throws -> HOLMessageResult {
-        try Self.decoder.decode(HOLMessageResult.self, from: await send(decision("/v1/hol/kept/\(id)/decide", allowed, override)))
+    public func decideKeptHOL(_ id: String, allowed: [Bool], seen: [String], override: String) async throws -> HOLMessageResult {
+        try Self.decoder.decode(HOLMessageResult.self, from: await send(decision("/v1/hol/kept/\(id)/decide", allowed, seen, override)))
     }
 
     public func holdHOLChanges(_ id: String) async throws -> HOLMessageResult {
@@ -1289,13 +1291,16 @@ public final class AuraClient: AuraTransport {
         guard let http = response as? HTTPURLResponse else { throw AuraClientError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
             struct ErrorBody: Decodable {
-                let error: String; let shipRefused: Bool?; let takesReason: Bool?; let holdAllowed: Bool?; let pushCheck: HOLPushCheck?
+                let error: String; let shipRefused: Bool?; let takesReason: Bool?; let holdAllowed: Bool?; let pushCheck: HOLPushCheck?; let filesChanged: Bool?
                 let current: String?; let currentSha256: String?
             }
             let parsed = try? Self.decoder.decode(ErrorBody.self, from: body)
             if let parsed, http.statusCode == 409, parsed.currentSha256 != nil || parsed.current != nil {
                 throw AuraClientError.changeConflict(message: parsed.error, current: parsed.current,
                                                      currentSha256: parsed.currentSha256)
+            }
+            if let parsed, parsed.filesChanged == true, let now = try? Self.decoder.decode(HOLMessageResult.self, from: body) {
+                throw AuraClientError.filesChanged(message: parsed.error, now: now)
             }
             if let parsed, parsed.shipRefused == true { 
                 throw AuraClientError.shipRefused(message: parsed.error, takesReason: parsed.takesReason ?? true,
