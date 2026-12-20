@@ -967,11 +967,14 @@ class Aura:
                     log.warning("couldn't record the entries as private data: left out of this turn", exc_info=True)
                 else:
                     prompt += "\n\n" + learned
-            # The user's depth and interests: only for a model on this Mac (aura.onion).
+            # The user's depth and interests: for Aura only on a model on this Mac (aura.onion).
             latest = _latest_user_text(request.messages) if own else ""
-            if own and (layer := onion.layer_line(self.settings.data_dir, onion.wants_explanation(latest))) and self._on_this_mac():
+            if own and (layer := onion.layer_line(self.settings.data_dir, onion.wants_explanation(latest))) and (
+                    self.trinity or self._on_this_mac()):  # Trinity on any model: the user's choice (aura.onion)
                 prompt += "\n\n" + layer
-                if onion.wants_interests(latest) and (
+                if self.trinity:
+                    prompt += " " + onion.way_deeper(self.settings.data_dir)
+                if (self.trinity or onion.wants_interests(latest)) and (
                         interests := onion.interests_line(self.settings.data_dir)):
                     try:  # private data, as for Wisdom above
                         self._taint_conversation("onion")
@@ -2048,6 +2051,12 @@ class Aura:
         card is waiting: that run's state must not move under it."""
         if self._pending is not None or not text.strip() or not reply.strip():
             return False
+        if onion.interests_line(self.settings.data_dir):  # she was told them, so her reply may name one (R2)
+            try:
+                self._taint_conversation("onion")
+            except Exception:
+                log.warning("couldn't record the exchange as private data: not saved", exc_info=True)
+                return False
         self._agent.update_state(self._config, {"messages": [HumanMessage(content=text),
                                                              AIMessage(content=reply, name=speaker)]},
                                  as_node="model")

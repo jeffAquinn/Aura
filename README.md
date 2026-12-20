@@ -485,13 +485,18 @@ strength: a note's weight halves in about 69 days (the rate Pinterest found best
 [PinnerSage paper](https://arxiv.org/abs/2007.03634)), while XP never drops.
 
 The journal is one file on this Mac, `onion-journal.json` in Aura's data folder, and the page has no
-network access. Every agent is asked to meet you at your depth and to notice what to stop. Only Aura, in
-your own chat on a local model, is told your layer; when you ask her to explain something or help you
-decide, she is also told your three strongest interests. From then on in that conversation, anything that
-would leave this Mac asks you first. Cloud models are told neither, and no agent
-gets your notes or pivots. If you switch the same conversation to a cloud model, though, it receives the
-earlier replies, which may mention an interest; start a new chat first to avoid that. To use the S.O.P. in
-a chat, copy it there.
+network access. Every agent is asked to meet you at your depth and to notice what to stop. No agent gets
+your notes or pivots. Who is told your layer and your three strongest interests:
+
+- **Aura**, in your own chat on a model on this Mac. She gets the interests only when you ask her to explain
+  something or help you decide; from then on in that conversation, anything that would leave this Mac asks
+  you first. On a cloud model she is told neither, but if you switch a conversation to one, it receives the
+  earlier replies, which may mention an interest. Start a new chat first to avoid that.
+- **Neo and Trinity**, whenever you write to them. Their engines are cloud models, so your layer and interest
+  names go to OpenAI (Codex) or Anthropic (Claude Code). They use them to show you the next layer and ask a
+  question that leads there.
+
+To use the S.O.P. in a chat, copy it there.
 
 ### The Observer
 

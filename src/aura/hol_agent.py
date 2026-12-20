@@ -43,6 +43,7 @@ import aura.wisdom
 from aura import (
     change_review,
     neo_consult,
+    onion,
     personal_data,
     sandbox_pulls,
     sandbox_tool,
@@ -282,6 +283,14 @@ def reads_web(agent) -> bool:
     reading = getattr(agent, "reading", None)
     return reading is not None and reading.reader is not None
 
+
+
+def onion_note(agent) -> str:
+    """The user's layer and interests for Neo and Trinity, on the user's own turns (aura.onion); "" without a
+    journal, or for a stand-in agent that carries no settings."""
+    settings = getattr(getattr(agent, "developer", None), "settings", None)
+    note = onion.engine_note(settings.data_dir) if settings is not None else ""
+    return agent.masker.mask(note) + "\n\n" if note else ""
 
 
 def bounded_conversation(turns: list[tuple[str, str]], limit: int) -> str:
@@ -4975,7 +4984,8 @@ class HolAgent:
                 f"{self.chatview_text(session) or '(none yet)'}\n\n"
                 + ("Aura's note for this turn (the server's, not the user's)" if automatic else "User's new terminal message")
                 + f":\n{message}\n\n"
-                "Make only the workspace changes the work needs.")
+                + ("" if automatic else onion_note(self))  # last: near the top, Codex skipped it
+                + "Make only the workspace changes the work needs.")
 
     def _skill_revision(self, session: AgentSession, slug: str) -> dict[str, str]:
         """What a Skill call uses, read when the call is made (Aura's condition, 2026-12-12: a deploy

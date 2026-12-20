@@ -37,6 +37,7 @@ from aura.hol_agent import (
     AgentSession,
     HolAgent,
     HolAgentError,
+    onion_note,
     reads_web,
 )
 from aura.masking import PATTERNS_ONLY, Masker
@@ -383,6 +384,7 @@ class TrinityAgent:
                + f"Our ChatView conversation so far (bounded):\n{ours[-MAX_HISTORY:] or '(none)'}\n\n")
             + ("A request from Aura's server (not a message the user typed)" if automatic else "The user's new message")
             + f":\n{text}\n\n"
-            "Reply as Trinity, concisely. Do not introduce yourself or begin a reply with 'I'm Trinity'; "
+            + ("" if automatic else onion_note(self.hol_agent))  # last: near the top, Codex skipped it
+            + "Reply as Trinity, concisely. Do not introduce yourself or begin a reply with 'I'm Trinity'; "
             "the ChatView already identifies you."
         )

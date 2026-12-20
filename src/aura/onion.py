@@ -1,7 +1,8 @@
 """What Aura is told of the user's Onion of Understanding (2026-12-19, the user's wording and choice).
 
-Every agent carries moral_code.ONION_NOTE. The user's own layer and interests reach only Aura on a local
-model, in their own chat (brain.py): the user hasn't chosen to send them to a cloud model. The journal is
+Every agent carries moral_code.ONION_NOTE. The user's own layer and interests reach Aura on a local model, in
+their own chat (brain.py), and Neo and Trinity on any engine: the user chose that, knowing their engines are
+cloud models (2026-12-19). Aura herself on a cloud model, the crew and the reviewers get neither. The journal is
 written by the app's Onion window (app/Sources/AuraKit/OnionJournal.swift); this only reads it, and takes a
 layer and interest names from it, never a note or a pivot.
 """
@@ -30,6 +31,15 @@ _DEEPEST = "Assume they know the basics. Lead with the trade-offs, and end with 
 EXPLAIN = {"l1": "Say what it is and why it matters, in plain words with one example. Leave out trade-offs unless they ask.",
            "l2": "Show how it works and the main trade-off.", "l3": _DEEPEST, "core": _DEEPEST}
 USE_INTEREST = "If one fits, use it for the main example."
+# Neo and Trinity: always show the way deeper, by being curious (the user, 2026-12-19).
+NEXT = {"l1": "Next is Layer 2, Inference Filter: the reasoning and the biases behind a choice.",
+        "l2": "Next is Layer 3, Value Alignment: which of their goals and values it serves.",
+        "l3": "Next is the Core: how the other three layers fit together."}
+DEEPER = ("The way deeper. When you explain something or help the user decide, show them the next layer: say in a sentence "
+          "what is waiting there, then ask one curious question about this topic that would take them to it. At the Core, "
+          "ask what connects the layers. Use an interest when it makes the question clearer. Skip it for quick facts, "
+          "commands and status reports, and let it go if they pass. Never put their layer or interests in a file, a web "
+          "address or a handoff.")
 UNLOCK_XP = 100  # as the page has it (assets/onion.html)
 FADE_PER_DAY = 0.01  # the same
 SHOWN = 3
@@ -69,21 +79,36 @@ def _logs(journal: dict[str, Any]) -> list[dict[str, Any]]:
     return [entry for entry in logs if isinstance(entry, dict) and _number(entry.get("xp"))] if isinstance(logs, list) else []
 
 
+def _layer(journal: dict[str, Any]) -> tuple[str, str]:
+    """(key, name) of the deepest layer the user has opened."""
+    depth = journal.get("depth")
+    reached = depth.get("progression_depth") if isinstance(depth, dict) else None
+    for key, name in LAYERS:
+        if _number(reached.get(key) if isinstance(reached, dict) else None) < UNLOCK_XP:
+            return key, name
+    return "core", CORE
+
+
 def layer_line(data_dir: Path, explaining: bool = False) -> str:
     """The deepest layer the user has opened, as one line for a prompt, with how to pitch an explanation when
     they asked for one; "" before their first note."""
     journal = _journal(data_dir)
     if not journal:
         return ""
-    depth = journal.get("depth")
-    reached = depth.get("progression_depth") if isinstance(depth, dict) else None
-    here, layer = CORE, "core"
-    for key, name in LAYERS:
-        if _number(reached.get(key) if isinstance(reached, dict) else None) < UNLOCK_XP:
-            here, layer = name, key
-            break
+    layer, here = _layer(journal)
     return f"{HEADING}: they are at {here}. They score themselves, so treat it as a hint, not a measure."\
         + (f" {EXPLAIN[layer]}" if explaining else "")
+
+
+def way_deeper(data_dir: Path) -> str:
+    """What the next layer holds and how to show it; "" before the user's first note."""
+    journal = _journal(data_dir)
+    return " ".join(filter(None, (NEXT.get(_layer(journal)[0], ""), DEEPER))) if journal else ""
+
+
+def engine_note(data_dir: Path) -> str:
+    """For Neo and Trinity on Claude Code or Codex: the layer, the interests and the way deeper. Never a note or a pivot."""
+    return " ".join(filter(None, (layer_line(data_dir), interests_line(data_dir), way_deeper(data_dir))))
 
 
 def _straight(text: str) -> str:

@@ -268,3 +268,81 @@ def test_health_safety_and_people_are_never_met_with_what_stopping_frees(message
     "I've decided to drop the production database."])
 def test_a_fault_or_another_meaning_is_not_a_decision_to_stop(message):
     assert onion.reminder(message) == ""
+
+
+# ── Neo and Trinity (2026-12-19): the user's choice, though their engines are cloud models ───
+
+
+@pytest.mark.parametrize(("depth", "here", "following"), [
+    ({"l1": 50}, "Layer 1", "Layer 2"), ({"l1": 100}, "Layer 2", "Layer 3"), ({"l1": 100, "l2": 100}, "Layer 3", "the Core")])
+def test_neo_and_trinity_are_told_the_layer_the_next_one_and_the_interests(tmp_path, depth, here, following):
+    _journal(tmp_path, depth, [("Chess", 50, 0)], interests=["Chess"])
+    note = onion.engine_note(tmp_path)
+    assert f"they are at {here}" in note and f"Next is {following}" in note and '"Chess"' in note and onion.DEEPER in note
+    assert "SECRET" not in note
+
+
+def test_at_the_core_there_is_no_next_layer_to_show(tmp_path):
+    _journal(tmp_path, {"l1": 100, "l2": 100, "l3": 100}, [("Chess", 50, 0)])
+    note = onion.engine_note(tmp_path)
+    assert "the Core" in note and "Next is" not in note and onion.DEEPER in note
+
+
+def test_without_a_journal_neo_and_trinity_are_told_nothing(tmp_path):
+    assert onion.engine_note(tmp_path) == ""
+
+
+def test_the_way_deeper_is_an_invitation_and_the_names_go_nowhere_else():
+    for kept in ("one curious question", "Skip it for quick facts, commands and status reports", "let it go if they pass",
+                 "Never put their layer or interests in a file, a web address or a handoff"):
+        assert kept in onion.DEEPER
+
+
+def test_neo_and_trinity_carry_it_on_the_users_turns_only(settings, monkeypatch):
+    from test_trinity_agent import live_neo
+
+    from aura.trinity_agent import TrinityAgent
+
+    developer, hol_agent, audit = live_neo(settings)
+    _journal(developer.settings.data_dir, {"l1": 120}, [("Chess", 50, 0)], interests=["Chess"])
+    trinity, session = TrinityAgent(developer, hol_agent, audit), hol_agent.sessions["terminal"]
+    for prompt in (hol_agent._turn_prompt(session, "Go."), trinity._prompt(session, "Go.", "Codex")):
+        assert prompt.count(onion.DEEPER) == 1 and '"Chess"' in prompt and "SECRET" not in prompt
+        # After the user's message: near the top, Codex skipped it when explaining (live check, 2026-12-19).
+        assert prompt.rindex("message:\nGo.") < prompt.index(onion.HEADING) < prompt.index(onion.DEEPER)
+    for prompt in (hol_agent._turn_prompt(session, "Go.", automatic=True), trinity._prompt(session, "Go.", "Codex", automatic=True)):
+        assert onion.DEEPER not in prompt and "Chess" not in prompt
+
+
+def test_aura_as_trinity_is_told_on_a_cloud_model_too_and_aura_herself_is_not(settings):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    _journal(settings.data_dir, {"l1": 120}, [("Chess", 50, 0)], interests=["Chess"])
+    for trinity in (True, False):
+        aura_, model = make_aura(settings, AIMessage("ok"))
+        aura_.active_model, aura_.trinity = ModelChoice("anthropic", "m"), trinity
+        list(aura_.stream("Compare Postgres and SQLite for this project."))  # Trinity is told on every message
+        prompt = model.agent_calls()[-1][0].content
+        assert (onion.DEEPER in prompt) is trinity and ('"Chess"' in prompt) is trinity
+        assert aura_._conversation_taint() == ("onion" if trinity else None)
+
+
+def test_the_crew_reviewers_and_developer_are_not_told(tmp_path, monkeypatch):
+    for name, text in _rendered_prompts(tmp_path, monkeypatch).items():
+        assert onion.DEEPER not in text and onion.HEADING not in text, name
+
+
+def test_trinitys_engine_reply_marks_the_conversation_private_before_it_is_saved(settings, monkeypatch):
+    """Code review, 2026-12-19: her reply can name an interest, so a later send off this Mac must ask first (R2)."""
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    aura_, _ = make_aura(settings, AIMessage("ok"))
+    assert aura_.record_exchange("Hi", "Hello.") and aura_._conversation_taint() is None  # no journal: nothing to protect
+    _journal(settings.data_dir, {"l1": 120}, [("Chess", 50, 0)], interests=["Chess"])
+    assert aura_.record_exchange("Explain forks.", "As in chess…") and aura_._conversation_taint() == "onion"
+
+    aura_.new_conversation()
+
+    def broken(_by):
+        raise OSError("disk full")
+    monkeypatch.setattr(aura_, "_taint_conversation", broken)
+    assert not aura_.record_exchange("Explain forks.", "As in chess…")  # can't be marked: left out, as for Wisdom
+    assert "chess" not in json.dumps(aura_.transcript())
