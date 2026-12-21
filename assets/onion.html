@@ -253,6 +253,9 @@
       margin: 0;
       color: #cbd5e1;
     }
+    .grid-2 select { max-width: 100%; }
+    #review [data-undo] { font-size: .73rem; margin-top: 8px; padding: 4px 8px; color: #bdcde0; }
+    #review section + section { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 14px; }
     .stack, .card, .grid-2 > *, .review-fields > * { min-width: 0; overflow-wrap: anywhere; }
     .onion-wrap { position: relative; align-self: start; background: radial-gradient(ellipse 80% 32% at 50% 22%, #193657, transparent), var(--panel); }
     #overview { display: none; position: absolute; right: 14px; top: 54px; z-index: 1; font-size: .75rem; }
@@ -349,6 +352,12 @@
       <div id="journey" class="grid-2" aria-label="Explore layers"></div>
       <div class="grades-row" id="gradesRow"></div>
 
+      <label class="muted"><input type="checkbox" id="autoGrowth" /> Capture learning from Aura chat</label>
+      <details class="muted"><summary>How automatic notes work</summary>
+        After you choose an interest, statements like “I learned how to mix pigments” or “I finished my mural”
+        earn 25 XP in that layer. Name a different interest to use it instead. Only the first matching lesson and accomplishment
+        are saved locally. Remove a capture from its layer review at any time.
+      </details>
       <div style="width:100%">
         <h3>Your interests</h3>
         <div class="interest-bars" id="interestMap"></div>
@@ -364,6 +373,10 @@
 
     <!-- Right: Layer Workspace, Socratic Callout, Mirror & SOP -->
     <section class="stack">
+      <div class="card">
+        <h3 id="reviewTitle"></h3>
+        <div id="review"></div>
+      </div>
       <div class="card" id="socraticContainer" style="display:none;"></div>
 
       <div class="card">
@@ -424,10 +437,6 @@
         </form>
       </div>
 
-      <div class="card">
-        <h3 id="reviewTitle"></h3>
-        <div id="review"></div>
-      </div>
       <div class="card">
         <h3>Growth Density Map</h3>
         <div class="muted">The last eight weeks in each layer.
@@ -537,6 +546,7 @@
         interests: [...DEFAULT_INTERESTS],
         dismissed: [],
         profiles: Object.create(null),
+        autoGrowth: true,
         activeInterest: DEFAULT_INTERESTS[0],
         strictPeel: true,
         stance: "Reflective",
@@ -677,6 +687,7 @@
         .filter((n, at, all) => n && all.findIndex((m) => same(m, n)) === at);
       const kept = names(saved.interests).slice(0, MAX_INTERESTS);
       if (kept.length) fresh.interests = kept;
+      fresh.autoGrowth = saved.autoGrowth !== false;
       fresh.dismissed = names(saved.dismissed);
       fresh.activeInterest = fresh.interests[0];
       fresh.depth.interest_tag_map = tagMap(fresh.interests, (i) => amount(depth.interest_tag_map?.[i]));
@@ -694,7 +705,7 @@
       }
       fresh.logs = (Array.isArray(saved.logs) ? saved.logs : []).filter((l) => l && LAYER_IDS.includes(l.layer)).map((l) => ({
         id: l.id, layer: l.layer, metric: String(l.metric ?? ""), interest: words(l.interest) || fresh.activeInterest,
-        project: words(l.project) || "", accomplishment: words(l.accomplishment) || "", lesson: words(l.lesson) || "", xp: amount(l.xp),
+        autoID: words(l.autoID), project: words(l.project) || "", accomplishment: words(l.accomplishment) || "", lesson: words(l.lesson) || "", xp: amount(l.xp),
         inhibitory: l.inhibitory === true, note: String(l.note ?? ""), ts: String(l.ts ?? ""),
         pivot: words(l.pivot?.stopped) ? {
           stopped: l.pivot.stopped, why: words(l.pivot.why) || "", bonus: amount(l.pivot.bonus),
@@ -1043,30 +1054,82 @@
       render();
     }
 
+    // Both live delivery and reopening can present the same inbox. Persist IDs before acknowledgement.
+    function receiveGrowth(events) {
+      if (boot.failed || !events.length) return;
+      const seen = new Set(state.logs.map((l) => l.autoID));
+      let added = 0;
+      for (const event of events) {
+        if (!event.autoID || seen.has(event.autoID) || !event.note) continue;
+        const interest = state.interests.find((i) => same(i, event.interest)) || event.interest;
+        const layer = LAYER_IDS.includes(event.layer) ? event.layer : "l1";
+        const metric = event.accomplishment
+          ? { l1: "Contextual Synthesis", l2: "Problem Decomposition", l3: "Value Congruence" }
+          : { l1: "Metacognitive Awareness", l2: "Decision Logic", l3: "Epistemic Maturity" };
+        const xp = 25;
+        state.logs.unshift({ ...event, id: event.autoID, layer, interest, xp,
+          metric: metric[layer], pivot: null, inhibitory: false });
+        seen.add(event.autoID);
+        if (state.interests.includes(interest)) state.depth.interest_tag_map[interest] += interestGain(xp);
+        if (interest === state.activeInterest) state.depth.progression_depth[layer] += xp;
+        added++;
+      }
+      if (added) {
+        updateStance();
+        say(`Aura captured ${times(added, "growth note")} for your layer reviews.`);
+        render();
+      }
+      saveState();
+    }
+
+    $("autoGrowth").onchange = () => {
+      state.autoGrowth = $("autoGrowth").checked;
+      saveState();
+    };
+
+    $("review").onclick = (event) => {
+      const id = event.target.closest("[data-undo]")?.dataset.undo;
+      if (!id) return;
+      const log = activeLogs().find((l) => l.autoID === id);
+      if (!log) return;
+      state.logs.splice(state.logs.indexOf(log), 1);
+      state.depth.interest_tag_map[log.interest] = Math.max(0, state.depth.interest_tag_map[log.interest] - interestGain(log.xp));
+      state.depth.progression_depth[log.layer] -= log.xp;
+      leaveLockedLayer();
+      updateStance();
+      say("Automatic note removed and XP updated.");
+      saveState();
+      render();
+    };
+
     function drawReview() {
       const logs = activeLogs();
       const projects = (entries) => [...new Set(entries.map((l) => l.project).filter(Boolean))];
       $("projects").innerHTML = projects(logs).map((name) => `<option value="${esc(name)}"></option>`).join("");
+      $("review").scrollTop = 0;
       $("reviewTitle").textContent = state.activeInterest + " · Layer review";
       const layers = state.selectedLayer === "core" ? LAYER_IDS : [state.selectedLayer];
       $("review").innerHTML = layers.map((id) => {
         const entries = logs.filter((l) => l.layer === id);
         const names = projects(entries);
         const wins = entries.filter((l) => l.accomplishment).length;
+        const lessons = entries.filter((l) => l.lesson).length;
         return `<section><strong>${LAYERS[id].name} · ${state.depth.progression_depth[id]} XP</strong>
-          <p class="muted">${times(names.length, "project")} · ${times(wins, "accomplishment")} · ${times(entries.length, "growth note")}</p>
+          <p class="muted">${times(names.length, "project")} · ${times(wins, "accomplishment")} · ${times(lessons, "lesson")} · ${times(entries.length, "growth note")}</p>
           ${names.map((name) => `<span class="badge">${esc(name)}</span>`).join(" ")}
           ${entries.length ? entries.map((l) => `<article>
             <small>${esc(l.ts.slice(0,10))} · +${l.xp + (l.pivot?.bonus || 0)} XP · ${esc(l.metric)}</small>
             ${l.project ? `<h4>${esc(l.project)}</h4>` : ""}
             ${l.accomplishment ? `<div><b>Accomplishment</b> ${esc(l.accomplishment)}</div>` : ""}
             ${l.lesson ? `<div><b>Lesson</b> ${esc(l.lesson)}</div>` : ""}
-            <div><b>Growth</b> ${esc(synthesisOf(l) || l.note)}</div>
-          </article>`).join("") : '<p class="muted">Log your first growth note to start this review.</p>'}</section>`;
+            ${l.autoID ? `<button type="button" data-undo="${esc(l.autoID)}">Remove automatic note</button>`
+              : `<div><b>Growth</b> ${esc(synthesisOf(l) || l.note)}</div>`}
+          </article>`).join("") : '<p class="muted">Share what you learned or finished in Aura chat, or add a note below.</p>'}</section>`;
       }).join("");
     }
 
     function render() {
+      $("autoGrowth").checked = state.autoGrowth;
       $("focusName").textContent = state.activeInterest;
       applyPeelVisuals();
       drawGrowth();
@@ -1360,7 +1423,7 @@
       drafts.clear();
       $("logForm").reset();
       // The interests and the "Not interested" answers are the user's settings, not notes.
-      state = cleaned({ interests: state.interests, dismissed: state.dismissed, strictPeel: state.strictPeel });
+      state = cleaned({ autoGrowth: state.autoGrowth, interests: state.interests, dismissed: state.dismissed, strictPeel: state.strictPeel });
       restoreInterest(state.activeInterest);
       saveState();
       render();
@@ -1485,6 +1548,21 @@
           float caustic = sin(32.0 * d + 2.5 * sin(8.0 * v_p.y + turn) - u_time);
           acc += through * linear(GOLD) * (halo * 1.7 + glow * (0.35 + 0.25 * caustic));
           acc += vec3(0.012,0.04,0.095) * exp(-9.0 * abs(length(v_p) - 0.85));
+          // At the mirror, resolve the bright centre into a reflective lens with a warm corona.
+          float lens = smoothstep(3.1, 4.0, u_travel);
+          vec2 lensHit = sphere(ro, rd, CORE_R);
+          vec3 glass = linear(BACK) + vec3(0.62,0.23,0.05) * exp(-22.0 * abs(d - CORE_R));
+          if (lensHit.x > 0.0) {
+            vec3 normal = normalize(ro + rd * lensHit.x);
+            vec3 reflected = reflect(rd, normal);
+            float horizon = exp(-18.0 * abs(reflected.y + 0.26 * reflected.x));
+            float rim = fresnel(clamp(dot(normal, -rd), 0.0, 1.0), 1.5);
+            float flare = pow(max(dot(reflected, normalize(vec3(-0.65,0.63,-0.42))), 0.0), 45.0);
+            glass = mix(vec3(0.025,0.075,0.16), vec3(0.44,0.18,0.045), 0.5 + 0.5 * reflected.y);
+            glass += linear(GOLD) * (0.26 + 0.28 * caustic + 1.5 * horizon + 2.5 * rim);
+            glass += vec3(1.0,0.88,0.61) * (5.0 * flare + 0.25 * disk + 0.5 * halo);
+          }
+          acc = mix(acc, glass, lens);
           float inside = 1.0 - smoothstep(mix(R[0] - u_px, 0.88, flight), mix(R[0] + u_px, 1.0, flight), length(v_p));
           o_color = vec4(pow(aces(acc), vec3(1.0 / 2.2)) * inside, inside);  // premultiplied
         }`;

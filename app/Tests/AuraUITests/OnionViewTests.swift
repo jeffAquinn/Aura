@@ -382,6 +382,43 @@ struct OnionViewTests {
         #expect(try await page.text("$('review').innerText").contains("bridge"))
     }
 
+    @Test func closedWindowCatchesUpAndAcknowledgesOnlyAfterSave() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let journal = OnionJournal(file: folder.appending(path: "journal.json"))
+        let inbox = OnionJournal(file: journal.file.appendingPathExtension("inbox"))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let entry = #"{"autoID":"first","interest":"AI Architecture","layer":"l1","note":"I learned timing","lesson":"I learned timing","ts":"2026-12-20T13:45:30Z"}"#
+        try inbox.save(#"{"events":["# + entry + "]}")
+        let page = try await Page(journal: journal)
+        try await page.until("first event acknowledged") { (try? journal.pendingGrowth().isEmpty) == true }
+        #expect(try await page.number("state.depth.progression_depth.l1") == 25)
+        try inbox.save(#"{"events":["# + entry.replacingOccurrences(of: "first", with: "next") + "]}")
+        NotificationCenter.default.post(name: OnionJournal.growthArrived, object: journal.file)
+        try await page.until("live event acknowledged") { (try? journal.pendingGrowth().isEmpty) == true }
+        #expect(try await page.number("state.depth.progression_depth.l1") == 50)
+        let reopened = try await Page(saved: journal.load().json)
+        #expect(try await reopened.number("state.depth.progression_depth.l1") == 50)
+    }
+
+    @Test func automaticGrowthArrivesOnceAndCanBeUndone() async throws {
+        let page = try await Page()
+        try await page.js("""
+            $('noteInput').value = 'unsent';
+            const inbox = [{autoID: 'unique', interest: 'Art', layer: 'l1', note: 'I learned shading',
+                            lesson: 'I learned shading', ts: new Date().toISOString()}];
+            receiveGrowth(inbox); receiveGrowth(inbox); null
+            """)
+        #expect(try await page.number("state.logs.length") == 1)
+        #expect(try await page.number("state.depth.progression_depth.l1") == 0)
+        #expect(try await page.text("$('noteInput').value") == "unsent")
+        try await page.js("addInterest('Art'); null")
+        #expect(try await page.number("state.depth.progression_depth.l1") == 25)
+        #expect(try await page.text("$('review').innerText").contains("I learned shading"))
+        try await page.js("document.querySelector('[data-undo]').click(); null")
+        #expect(try await page.number("state.depth.progression_depth.l1") == 0)
+        #expect(try await page.number("state.logs.length") == 0)
+    }
+
     @Test func journeyReturnsToTheAccessibleMap() async throws {
         let page = try await Page()
         try await page.log(100)

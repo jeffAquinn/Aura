@@ -757,7 +757,8 @@ public final class ChatStore {
         } else if let developer, let onDeveloperMessage, !trinity {
             runDeveloper(text, developer: developer, send: onDeveloperMessage)
         } else {
-            run(transport.chat(text, developer: developer, model: developer == nil ? chatModel : nil))
+            let growth = developer == nil ? try? growthJournal?.moment(text, id: items[items.count - 1].id) : nil
+            run(transport.chat(text, developer: developer, model: developer == nil ? chatModel : nil), growth: growth)
         }
         return true
     }
@@ -1691,12 +1692,25 @@ public final class ChatStore {
         }
     }
 
-    private func run(_ events: AsyncThrowingStream<AuraEvent, Error>) {
+    @ObservationIgnored public var growthJournal: OnionJournal?
+
+    private func run(_ events: AsyncThrowingStream<AuraEvent, Error>, growth: OnionJournal.Moment? = nil) {
         phase = .thinking
         turnTask = Task { [weak self] in
             do {
+                var answered = false, completed = false, failed = false
                 for try await event in events {
                     self?.apply(event)
+                    switch event {
+                    case .text(let part): answered = answered || !part.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    case .done: completed = true
+                    case .error, .stopped, .approval: failed = true
+                    default: break
+                    }
+                }
+                if let growth, let self, answered, completed, !failed, !isStopping, !Task.isCancelled {
+                    do { try growthJournal?.enqueue(growth) }
+                    catch { items.append(Item(role: .error, text: "Couldn’t save this learning moment to the Onion.")) }
                 }
             } catch is CancellationError {
             } catch let error as URLError where error.code == .cancelled {

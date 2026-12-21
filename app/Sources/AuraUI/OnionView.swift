@@ -26,6 +26,7 @@ public final class OnionBridge: NSObject, WKScriptMessageHandlerWithReply, WKNav
     static let name = "aura"
     private let page: URL
     private let journal: OnionJournal
+    private weak var webView: WKWebView?
     /// Replaced in tests, which must not open a panel or touch the user's clipboard.
     var copy: (String) -> Bool = { text in
         NSPasteboard.general.clearContents()
@@ -43,9 +44,25 @@ public final class OnionBridge: NSObject, WKScriptMessageHandlerWithReply, WKNav
         configuration.websiteDataStore = .nonPersistent()  // the journal file is the only saved copy
         configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.name)
         let view = WKWebView(frame: .zero, configuration: configuration)
+        webView = view
+        NotificationCenter.default.addObserver(self, selector: #selector(receiveGrowth(_:)),
+                                               name: OnionJournal.growthArrived, object: nil)
         view.navigationDelegate = self
         load(in: view)
         return view
+    }
+
+    @objc private func receiveGrowth(_ notification: Notification) {
+        if notification.object as? URL == journal.file, let webView { deliverGrowth(to: webView) }
+    }
+
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        deliverGrowth(to: webView)
+    }
+
+    private func deliverGrowth(to view: WKWebView) {
+        guard let events = try? journal.pendingGrowth(), !events.isEmpty else { return }
+        view.callAsyncJavaScript("receiveGrowth(events)", arguments: ["events": events], in: nil, in: .page) { _ in }
     }
 
     /// The journal is handed over before the page's own script runs, read again for every load.
@@ -72,6 +89,7 @@ public final class OnionBridge: NSObject, WKScriptMessageHandlerWithReply, WKNav
             switch kind {
             case "save":
                 try journal.save(text)
+                try journal.acknowledgeGrowth(in: text)
                 return (true, nil)
             case "copy":
                 return copy(text) ? (true, nil) : (nil, "The clipboard refused the text.")
