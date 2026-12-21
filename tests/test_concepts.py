@@ -443,3 +443,14 @@ def test_prompt_a_complex_task_with_nothing_on_the_shelf_gets_no_section_and_no_
     text = "".join(e.text for e in aura.stream(TASK) if hasattr(e, "text"))
     assert cl.HEADING not in model.agent_calls()[0][0].text and sc.MARK not in text
     assert aura._conversation_taint() is None
+
+
+@pytest.mark.parametrize("block, flagged", [
+    ("Why: a\nHow: b\nBest practices: Use a middleware; consider Flask-Limiter.\nConflicts: None.", True),
+    (f"Why: a\nHow: b\nBest practices: optimistic concurrency [Source: {GUIDE}]\nConflicts: none", False),
+    (f"Why: a\nHow: b\nBest practices:\n- versions [Source: {GUIDE}]\nConflicts: none", False),
+    ("Why: a\nHow: b\nBest practices: none found on the shelf\nConflicts: none", False),
+    ("**Why:** a\n**How:** b\n**Best practices:** None apply.\n**Conflicts:** none", False)])
+def test_check_a_practice_without_its_source_is_flagged(block, flagged):
+    """The live check (2026-12-21): a full block whose practices named Flask-Limiter and cited nothing passed."""
+    assert sc.unsourced_practices(block) is flagged

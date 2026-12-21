@@ -35,6 +35,22 @@ def missing_lines(text: str) -> list[str]:
     return [name for name in LINES if name.casefold() not in found]
 
 
+_PRACTICES = re.compile(r"^[\s#>*\-\d.)]*\**\s*best practices\b\s*\**\s*[:\-—–]?(.*)$", re.IGNORECASE | re.MULTILINE)
+
+
+def unsourced_practices(text: str) -> bool:
+    """A Best practices line (and the lines under it, to the next block line) that names practices and cites no
+    source. "None" is an answer; a practice without its source isn't (live check, 2026-12-21)."""
+    found = _PRACTICES.search(text)
+    if found is None:
+        return False
+    rest = text[found.start():]
+    following = _LINE.search(rest, len(found.group(0)))
+    part = rest[: following.start() if following else len(rest)]
+    words = found.group(1).strip(" *").casefold()
+    return not _SOURCE.search(part) and not words.startswith(("none", "no "))
+
+
 def cited(text: str) -> list[str]:
     return list(dict.fromkeys(m.group(1) for m in _SOURCE.finditer(text)))
 
@@ -77,11 +93,14 @@ class SynthesisCheck(AgentMiddleware):
             problems.append("this answer has no Synthesis block (Why, How, Best practices, Conflicts)")
         elif missing:
             problems.append(f"the Synthesis block has no {', '.join(missing)} line")
+        bare = not missing and unsourced_practices(answer.text)
+        if bare:
+            problems.append("its Best practices cite no [Source: …] from this turn")
         if unoffered:
             names = ", ".join(f"`{s[:120]}`" for s in unoffered[:3])
             problems.append(f"it cites {names}, which this turn neither offered nor opened")
         self.record("synthesis_checked", outcome="flagged" if problems else "ok", missing=missing,
-                    cited=len(sources), unoffered=len(unoffered))
+                    cited=len(sources), unoffered=len(unoffered), unsourced=bare)
         if not problems:
             return None
         note = f"\n\n**{MARK}** {'; '.join(problems)}."
