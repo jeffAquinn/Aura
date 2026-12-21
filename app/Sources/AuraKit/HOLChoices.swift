@@ -146,7 +146,7 @@ public struct HOLChoices: Equatable, Sendable {
             id: .crew, number: 4, title: "Crew",
             value: claude ? "On" : "Off", status: crewStatus,
             tooltip: "Create's crew of subagents. On with Claude Code, off with Codex: it follows Choice 2.",
-            detail: "With Claude Code, Create can delegate to its crew: Agents Smith, Jones and Brown review each "
+            detail: "With Claude Code, Create can delegate to its crew: the " + ["agent_smith", "agent_jones", "agent_brown"].map(DisplayNames.agent).joined(separator: ", ") + " review each "
                 + "ticket, and the other roles help with their stages, using Create's own tools in the same "
                 + "workspace. Codex has no subagents, so Create works alone and the review runs on Claude Code. "
                 + "Nothing to pick here: change Choice 2 to change it.")

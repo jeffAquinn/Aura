@@ -443,30 +443,30 @@ struct ChatAppearanceSettings: View {
         BubbleColorRow(title: "Aura's bubbles", hex: $auraBubble)
         BubbleColorRow(title: "Your text color", hex: $userText)
         BubbleColorRow(title: "Aura's text color", hex: $auraText)
-        BubbleColorRow(title: "Neo's bubbles", hex: $neoLeadBubble)
-        BubbleColorRow(title: "Neo's text color", hex: $neoLeadText)
+        BubbleColorRow(title: "\(DisplayNames.agent(.neo))'s bubbles", hex: $neoLeadBubble)
+        BubbleColorRow(title: "\(DisplayNames.agent(.neo))'s text color", hex: $neoLeadText)
         if !neoLeadText.isEmpty {
             HStack {
                 Spacer()
                 Button("Automatic text color") { neoLeadText = "" }
-                    .help("Black or white, whichever reads on Neo's bubble")
+                    .help("Black or white, whichever reads on \(DisplayNames.agent(.neo))'s bubble")
             }
         }
-        LabeledContent("Neo's bubble transparency") {
+        LabeledContent("\(DisplayNames.agent(.neo))'s bubble transparency") {
             HStack {
                 Slider(value: $neoLeadTransparency, in: 0...1, step: 0.05)
                 Text("\(Int(neoLeadTransparency * 100))%").monospacedDigit().frame(width: 34, alignment: .trailing)
             }
         }
-        .help("Neo's own message card, in ChatView and the HOL Terminal.")
-        Picker("Neo agent bubbles", selection: $neoBubble) {
+        .help("\(DisplayNames.agent(.neo))'s own message card, in ChatView and the HOL Terminal.")
+        Picker("\(DisplayNames.agent(.neo))'s crew bubbles", selection: $neoBubble) {
             ForEach(ChatAppearance.neoBubbleSwatches, id: \.name) { swatch in
                 Text(swatch.name).tag(swatch.hex)
             }
         }
         .pickerStyle(.menu)
-        .help("Change only the fills of Neo agent cards in ChatView. HOL Terminal styling is always Matrix-themed.")
-        LabeledContent("Neo agent bubble transparency") {
+        .help("Change only the fills of the crew's cards in ChatView. The HOL Terminal keeps its own green styling.")
+        LabeledContent("\(DisplayNames.agent(.neo))'s crew bubble transparency") {
             HStack {
                 Slider(value: $neoBubbleTransparency, in: 0...1, step: 0.05)
                 Text("\(Int(neoBubbleTransparency * 100))%")
@@ -474,7 +474,7 @@ struct ChatAppearanceSettings: View {
                     .frame(width: 34, alignment: .trailing)
             }
         }
-        .help("Controls the background transparency of Neo agent bubbles in ChatView.")
+        .help("Controls the background transparency of the crew's bubbles in ChatView.")
         LabeledContent("Bubble transparency") {
             HStack { Slider(value: $bubbleTransparency, in: 0...1, step: 0.05); Text("\(Int(bubbleTransparency * 100))%").frame(width: 34, alignment: .trailing) }
         }

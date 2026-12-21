@@ -408,7 +408,7 @@ public final class WorkshopStore {
             return .inbox
         }
         let goal = "A skill that can \(why.trimmingCharacters(in: .whitespacesAndNewlines)), requested from a HOL "
-            + "blueprint's gap (HOL Terminal, Choice 1). It is used by Neo and his crew in the Neo Protocol session."
+            + "blueprint's gap (HOL Terminal, Choice 1). It is used by \(DisplayNames.agent(.neo)) and its crew in the \(DisplayNames.agent(.neo)) session."
         draft = SkillDraft(name: name, spec: Specification.template.replacingOccurrences(of: "## Goal\n",
                                                                                           with: "## Goal\n\(goal)\n"))
         requestedSkill = nil

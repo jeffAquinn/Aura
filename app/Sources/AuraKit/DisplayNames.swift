@@ -61,6 +61,11 @@ public struct NameTable: Sendable, Equatable {
     }
 }
 
+public enum AgentPicture: Equatable, Sendable {
+    case image(String)  // a file in the app bundle
+    case symbol(String)  // one of Apple's built-in symbols
+}
+
 public enum DisplayNames {
     /// The table in use and the backstop's rules built from it, behind a lock; set once at launch.
     private final class Store: @unchecked Sendable {
@@ -93,6 +98,12 @@ public enum DisplayNames {
     public static func agent(_ id: NeoAgentID) -> String { agent(id.rawValue) }
     public static func symbol(_ label: String) -> String? { table.agents[key(label)]?.symbol }
     public static func image(_ label: String) -> String? { table.agents[key(label)]?.image }
+    /// What an agent shows beside its name (N4): the table's image (the user's own art), else its symbol.
+    public static func picture(_ agent: NeoAgentID) -> AgentPicture {
+        if let image = image(agent.rawValue) { return .image(image) }
+        return .symbol(symbol(agent.rawValue) ?? "person.fill")
+    }
+
     public static func belief(_ level: String) -> String { table.belief[level] ?? level }
     public static func term(_ name: String) -> String { table.terms[name] ?? name }
 

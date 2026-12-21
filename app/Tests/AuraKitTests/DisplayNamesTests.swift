@@ -193,4 +193,65 @@ struct DisplayNamesTests {
         #expect(DisplayNames.blocks("Ask Neo\u{1F3FB} now, then Neo.").map(\.plainText).joined()
                 == "Ask Neo\u{1F3FB} now, then Create.")
     }
+
+    /// N3 (display-names.md): no text written in the app's code shows a film name. Wire markers the app parses
+    /// (`hasPrefix("Neo: ")`), an enum's raw value (the server's role label), the table's own code, comments
+    /// and logs are code, not text on screen; a path (`Knowledge/Neo`) is a folder's name and stays.
+    @Test func theAppsOwnTextShowsNoFilmName() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Sources").standardizedFileURL
+        let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" && $0.lastPathComponent != "DisplayNames.swift" }
+        #expect(files.count > 20)
+        let code = [#"hasPrefix\("#, #"^\s*case\s+`?\w+`?\s*=\s*""#, #"\b(?:log|logger|Logger|os_log|print|NSLog)\b"#,
+                    #"forResource:"#, #"named: ""#]
+        // Ordinary words, and two values that are code: the role label the server checks, and the names Whisper
+        // is told to expect when the user says them aloud.
+        let allowed = ["Mouse and keyboard", "Switch…", "Aura, Trinity, Neo, Synthesis.", "Neo"]
+        var found: [String] = []
+        for file in files {
+            var inBlock = false  // inside a """ literal: every line is text
+            for (n, line) in try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n").enumerated() {
+                if line.contains("\"\"\"") { inBlock.toggle(); continue }
+                if inBlock {
+                    let leaked = Self.leaks(line.replacingOccurrences(of: #"\\\([^)]*\)"#, with: " ", options: .regularExpression))
+                    if !leaked.isEmpty { found.append("\(file.lastPathComponent):\(n + 1) \(leaked): \(line)") }
+                    continue
+                }
+                let text = line.replacingOccurrences(of: #"^\s*//.*|\s//(?![^"]*"[^"]*$).*$"#, with: "", options: .regularExpression)
+                guard !code.contains(where: { text.range(of: $0, options: .regularExpression) != nil }) else { continue }
+                for literal in text.matches(of: /"((?:[^"\\]|\\.)*)"/) {
+                    if allowed.contains(String(literal.1)) && (literal.1 != "Neo" || text.contains("requiredHOLDiver")) { continue }
+                    let leaked = Self.leaks(String(literal.1).replacingOccurrences(of: #"\\\([^)]*\)"#, with: " ", options: .regularExpression))
+                    if !leaked.isEmpty { found.append("\(file.lastPathComponent):\(n + 1) \(leaked): \(literal.1)") }
+                }
+            }
+        }
+        #expect(found.isEmpty, "film names on screen:\n\(found.joined(separator: "\n"))")
+    }
+
+    /// N4 (display-names.md): the crew show their table symbol; Create and Trinity keep the user's own art. No picture
+    /// carries a film name except those two files, and every image the table names is in assets/agents to be bundled.
+    @Test func everyAgentHasAnIcon() throws {
+        let assets = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../assets/agents")
+        for agent in NeoAgentID.allCases {
+            switch DisplayNames.picture(agent) {
+            case let .image(name):
+                #expect([.neo, .trinity].contains(agent), "\(agent) shows the picture \(name)")
+                #expect(FileManager.default.fileExists(atPath: assets.appendingPathComponent(name + ".png").path))
+            case let .symbol(name):
+                #expect(![.neo, .trinity].contains(agent))
+                #expect(name == DisplayNames.symbol(agent.rawValue) && !name.isEmpty)
+            }
+        }
+        // The build bundles only what the table names: the eleven named badges stay out of the app.
+        let script = try String(contentsOf: assets.appendingPathComponent("../../scripts/build-assets.sh"), encoding: .utf8)
+        // Views load agent pictures through the table, never by a fixed file name (code review, 2026-12-21).
+        let views = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/AuraUI")
+        for name in try FileManager.default.contentsOfDirectory(atPath: views.path) where name.hasSuffix(".swift") {
+            let code = try String(contentsOf: views.appendingPathComponent(name), encoding: .utf8)
+            #expect(!code.contains(#"AgentPortrait.image(named: ""#), "\(name) loads an agent picture by a fixed name")
+        }
+        #expect(script.contains("names.json") && !script.contains(#"assets/agents"/*.jpeg"#))
+    }
 }

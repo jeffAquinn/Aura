@@ -239,18 +239,18 @@ public actor ComputerActionLoop {
 /// Neo's belief levels (spec neo-belief-levels-design.md): how many of his own change decisions the
 /// server accepts. The ONE asks the user twice.
 public enum NeoBelief {
-    public static let levels: [(key: String, label: String, detail: String)] = [
-        ("low", "Low", "Every decision is yours."),
-        ("medium", "Medium", "Neo may Allow minor reviewed changes (100 lines or fewer, new text files included, 16 KB of them in all; nothing deleted, binary, hidden, protected or run by tools by itself). Create may run twice as long by itself."),
-        ("high", "High", "Neo may Allow any reviewed change that isn't major (over 200 lines, a deletion or a protected file). Create may run twice as long by itself."),
-        ("the_one", "The ONE", "Neo may Allow any reviewed change except protected files, once a second model's goals review passes, and may use the Aura app and approve its cards, except Aura's core. Create may run twice as long by itself. Push stays yours."),
-    ]
+    public static var levels: [(key: String, label: String, detail: String)] { [
+        ("low", DisplayNames.belief("low"), "Every decision is yours."),
+        ("medium", DisplayNames.belief("medium"), "\(DisplayNames.agent(.neo)) may Allow minor reviewed changes (100 lines or fewer, new text files included, 16 KB of them in all; nothing deleted, binary, hidden, protected or run by tools by itself). Create may run twice as long by itself."),
+        ("high", DisplayNames.belief("high"), "\(DisplayNames.agent(.neo)) may Allow any reviewed change that isn't major (over 200 lines, a deletion or a protected file). Create may run twice as long by itself."),
+        ("the_one", DisplayNames.belief("the_one"), "\(DisplayNames.agent(.neo)) may Allow any reviewed change except protected files, once a second model's goals review passes, and may use the Aura app and approve its cards, except Aura's core. Create may run twice as long by itself. Push stays yours."),
+    ] }
 
     /// The user's warning for any level above Low (2026-12-04, approved by Aura).
     public static func warning(_ level: String) -> String? {
         guard level != "low" else { return nil }
-        return "Higher Belief gives Neo more access. Use only accounts with no sensitive information: no bank "
-            + "accounts or payment cards, no personal information, no Social Security number. If Neo does damage, "
+        return "Higher Belief gives \(DisplayNames.agent(.neo)) more access. Use only accounts with no sensitive information: no bank "
+            + "accounts or payment cards, no personal information, no Social Security number. If \(DisplayNames.agent(.neo)) does damage, "
             + "restore the save point or the original root folder. If any funds or identity are lost, remove Aura "
             + "and reinstall macOS."
     }
@@ -262,9 +262,9 @@ public enum NeoBelief {
     /// The session card's short form (HOL Choices).
     public static func summary(_ level: String) -> String {
         switch level {
-        case "medium": "Neo may approve minor reviewed changes"
-        case "high": "Neo may approve reviewed changes that aren't major"
-        case "the_one": "Neo may approve any reviewed change after a goals review"
+        case "medium": "\(DisplayNames.agent(.neo)) may approve minor reviewed changes"
+        case "high": "\(DisplayNames.agent(.neo)) may approve reviewed changes that aren't major"
+        case "the_one": "\(DisplayNames.agent(.neo)) may approve any reviewed change after a goals review"
         default: "every decision is yours"
         }
     }

@@ -437,7 +437,7 @@ struct HOLStoreTests {
         #expect(opus.contains("Personal data is refused and secrets are masked first"))
         let gemma = NeoSessionLaunchPrompt.message(vault: nil, adviser: ModelChoice(provider: "omlx", model: "gemma-4-12B-it-4bit"), engine: true)
         #expect(gemma.contains("stay on this Mac") && !gemma.contains("Anthropic,"))
-        #expect(NeoSessionLaunchPrompt.message(vault: nil, engine: true).contains("Neo has no adviser this session"))
+        #expect(NeoSessionLaunchPrompt.message(vault: nil, engine: true).contains("Create has no adviser this session"))
         let start = HOLStart(snapshot: "s", model: ModelChoice(provider: "omlx", model: "m"), effort: nil,
                              launch: try? NeoSessionLaunch(engine: "claude", decision: .launched),
                              adviser: ModelChoice(provider: "anthropic", model: "claude-opus-5-5"))
@@ -890,7 +890,7 @@ struct HOLStoreTests {
         #expect(await store.setBelief("high"))
         #expect(store.belief == "high" && transport.beliefs == ["high"])
         #expect(NeoBelief.needsConfirmation("the_one") && !NeoBelief.needsConfirmation("high"))
-        #expect(NeoBelief.levels.map(\.label) == ["Low", "Medium", "High", "The ONE"])
+        #expect(NeoBelief.levels.map(\.label) == ["Low", "Medium", "High", "Full Approval"])
         await store.stopTerminal()
         #expect(store.belief == "low")  // the level ends with the session
     }

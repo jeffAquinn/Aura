@@ -18,7 +18,7 @@ struct NeoMessageCard: View {
     @State private var copied = false
 
     static let portrait: Image? = {
-        AgentPortrait.image(named: "Neo").map { Image(nsImage: $0) }
+        AgentPortrait.image(for: .neo).map { Image(nsImage: $0) }
     }()
 
     private var base: Color { ChatAppearance.color(hex: bubbleHex) ?? .green }

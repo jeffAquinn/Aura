@@ -33,7 +33,7 @@ public enum NeoSessionLaunchPrompt {
         + " with no network and a read-only copy of the session's files."
     /// The blueprint card's last line in ChatView.
     public static func blueprintStart(sandbox: Bool) -> String {
-        "Neo starts on Claude Code at Low belief, in a no-network Docker container on a copy of your Vault. "
+        "\(DisplayNames.agent(.neo)) starts on Claude Code at Low belief, in a no-network Docker container on a copy of your Vault. "
             + (sandbox ? sandboxSentence + " " : "") + "Does this capture your intent?"
     }
     /// R2: when Create starts, the server asks Trinity for the plan by itself (create-full-cycle-design.md,
@@ -46,20 +46,20 @@ public enum NeoSessionLaunchPrompt {
     /// quotes from them. The words match `neo_consult.disclosure` on the server.
     public static func adviserDisclosure(_ adviser: ModelChoice?) -> String {
         guard let adviser else {
-            return "Neo has no adviser this session: to give it one, pick a model in ChatView before you start."
+            return "\(DisplayNames.agent(.neo)) has no adviser this session: to give it one, pick a model in ChatView before you start."
         }
         let what = "its questions, the file excerpts it quotes, and the ticket's context (your goal, the plan's tickets"
             + " and the check's output)"
         if adviser.provider != "anthropic" {
-            return "When Neo consults Trinity's adviser (\(adviser.model)), \(what) stay on this Mac."
+            return "When \(DisplayNames.agent(.neo)) consults Trinity's adviser (\(adviser.model)), \(what) stay on this Mac."
         }
-        return "When Neo consults Trinity's adviser (\(adviser.model)), \(what) go to Anthropic, without a further"
+        return "When \(DisplayNames.agent(.neo)) consults Trinity's adviser (\(adviser.model)), \(what) go to Anthropic, without a further"
             + " message from you. Personal data is refused and secrets are masked first."
     }
     /// R2: what The ONE sends off this Mac without a further message. Shown on the Launch card and on
     /// "Turn on The ONE?", so a level raised mid-session is told the same (code review, 2026-12-08).
-    public static let theOneDisclosure = "At The ONE, your goal and each change go to Codex (OpenAI) for the goals review"
-        + " before Create allows it, without a further message from you."
+    public static var theOneDisclosure: String { "At \(DisplayNames.belief("the_one")), your goal and each change go to Codex (OpenAI) for the goals review"
+        + " before Create allows it, without a further message from you." }
     public static let declineExplanation = "Create stopped: Docker is required to prepare it inside the Vault-only execution boundary."
 }
 
@@ -127,7 +127,7 @@ public enum NeoSessionLaunchError: LocalizedError, Equatable, Sendable {
         case let .unsupportedEngine(engine):
             "Create requires Claude Code or Codex; received \(engine)."
         case .invalidProjection:
-            "The Create workflow requires one HOL lead, Trinity in ChatView, Aura as Oracle, and one runtime."
+            "The Create workflow requires one HOL lead, Trinity in ChatView, Aura as \(DisplayNames.term("oracle")), and one runtime."
         }
     }
 }

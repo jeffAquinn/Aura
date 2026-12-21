@@ -51,7 +51,7 @@ public struct ChatView: View {
     /// changes the persona. This prevents a static Aura image from becoming stuck after launch or
     /// stop, while keeping custom Aura artwork untouched outside Neo.
     private var displayedAvatar: Image? {
-        guard store.holSessionActive, let image = AgentPortrait.image(named: "Trinity") else { return avatar }
+        guard store.holSessionActive, let image = AgentPortrait.image(for: .trinity) else { return avatar }
         return Image(nsImage: image)
     }
 
@@ -1272,7 +1272,7 @@ struct ItemView: View {
                     .contextMenu { MessageMenu(item: item, store: store) }
                 if item.opensHOLTerminal {
                     Button("Open HOL Terminal…") { openHOLTerminal() }
-                        .help("Finish Neo's missing phases there, then send your message again")
+                        .help("Finish \(DisplayNames.agent(.neo))'s missing phases there, then send your message again")
                 }
             }
             .padding(.leading, 32)
@@ -1359,7 +1359,7 @@ struct NeoAgentBubble: View {
     @State private var decisionSubmitted = false
 
     private var icon: Image? {
-        AgentPortrait.image(named: message.agentID.assetName).map { Image(nsImage: $0) }
+        AgentPortrait.image(for: message.agentID).map { Image(nsImage: $0) }
     }
 
     private var agentBubble: Color {
@@ -1378,7 +1378,11 @@ struct NeoAgentBubble: View {
     var body: some View {
         HStack(alignment: .bottom, spacing: 6) {
             HStack(alignment: .center, spacing: 10) {
-                AvatarView(image: icon, size: ChatAppearance.avatarSize(avatarSize))
+                if icon == nil {
+                    AgentSymbolAvatar(agent: message.agentID, size: ChatAppearance.avatarSize(avatarSize) * 1.12)
+                } else {
+                    AvatarView(image: icon, size: ChatAppearance.avatarSize(avatarSize))
+                }
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Text(DisplayNames.agent(message.agentID.rawValue))
@@ -1633,7 +1637,7 @@ struct BlueprintCard: View {
                 Button("Confirm and launch") { store.confirmPendingBlueprint() }
                     .buttonStyle(.borderedProminent)
                     .disabled(store.isBusy)
-                    .help(store.isBusy ? "Wait for the current reply to finish." : "Launches Neo with this blueprint.")
+                    .help(store.isBusy ? "Wait for the current reply to finish." : "Launches \(DisplayNames.agent(.neo)) with this blueprint.")
             }
         }
         .padding(12)
@@ -1884,7 +1888,7 @@ struct NeoHandoffCard: View {
     var body: some View {
         let sent = store.forwardedHandoffs.contains(item.id)
         VStack(alignment: .leading, spacing: 8) {
-            Label("Handoff for Neo", systemImage: "arrowshape.turn.up.right.fill")
+            Label("Handoff for \(DisplayNames.agent(.neo))", systemImage: "arrowshape.turn.up.right.fill")
                 .font(chat.font(0.82).weight(.semibold))
             Text(handoff)  // verbatim: Forward sends exactly this
                 .font(chat.font(0.78).monospaced())
@@ -1893,7 +1897,7 @@ struct NeoHandoffCard: View {
             // Aura's W4 review (Q4): before forwarding, the user sees the exact command that will run.
             if let check = NeoHandoff.check(from: handoff) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Forwarding runs this exact command, in an isolated throwaway copy, before and after Neo's work:")
+                    Text("Forwarding runs this exact command, in an isolated throwaway copy, before and after \(DisplayNames.agent(.neo))'s work:")
                         .font(chat.font(0.72)).foregroundStyle(.secondary)
                     Text(check)
                         .font(chat.font(0.78).monospaced().weight(.semibold))

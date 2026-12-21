@@ -66,7 +66,7 @@ struct HOLChoicesTests {
             "A Fix blueprint on Claude Code, with the crew.",
             "Goal: Fix the login test",
             "Source: docs.python.org (staged site).",
-            "Belief: Medium (Neo may approve minor reviewed changes).",
+            "Belief: Medium (Create may approve minor reviewed changes).",
             "Computer use: off until the session runs.",
             "Runs in a no-network Docker container.",
         ])

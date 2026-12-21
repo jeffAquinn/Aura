@@ -133,10 +133,10 @@ import Testing
         #expect(on.contains("to Anthropic or OpenAI. " + sentence + " Changes reach the Vault"))  // after what leaves this Mac
         #expect(!off.contains("microVM") && off == on.replacingOccurrences(of: " " + sentence, with: ""))
         let card = NeoSessionLaunchPrompt.blueprintStart(sandbox: true)
-        #expect(card == "Neo starts on Claude Code at Low belief, in a no-network Docker container on a copy of your Vault. "
+        #expect(card == "Create starts on Claude Code at Low belief, in a no-network Docker container on a copy of your Vault. "
                 + sentence + " Does this capture your intent?")
         #expect(NeoSessionLaunchPrompt.blueprintStart(sandbox: false)
-                == "Neo starts on Claude Code at Low belief, in a no-network Docker container on a copy of your Vault. "
+                == "Create starts on Claude Code at Low belief, in a no-network Docker container on a copy of your Vault. "
                 + "Does this capture your intent?")
     }
 }

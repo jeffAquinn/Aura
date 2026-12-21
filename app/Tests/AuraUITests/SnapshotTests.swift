@@ -736,7 +736,7 @@ struct SnapshotTests {
 
     @Test func neoAgentBubblePaletteIsCompactAndReadable() {
         #expect(ChatAppearance.neoBubbleSwatches.first?.hex.isEmpty == true)
-        #expect(ChatAppearance.neoBubbleSwatches.map(\.name).contains("Matrix Green"))
+        #expect(ChatAppearance.neoBubbleSwatches.map(\.name).contains("Deep Green"))
         #expect(ChatAppearance.defaultNeoBubbleTransparency == 0.8)
         for swatch in ChatAppearance.neoBubbleSwatches.dropFirst() {
             let color = ChatAppearance.color(hex: swatch.hex)

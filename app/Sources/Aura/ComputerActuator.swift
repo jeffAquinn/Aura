@@ -64,7 +64,7 @@ struct ComputerActuator: ComputerPerforming {
             try needAccessibility()
             try await bringToFront(app)
             if IsSecureEventInputEnabled() {
-                throw Refusal(message: "A password field has the keyboard (secure input is on); Neo can't type now.")
+                throw Refusal(message: "A password field has the keyboard (secure input is on); \(DisplayNames.agent(.neo)) can't type now.")
             }
             type(action.text ?? "", to: app.processIdentifier)
             return ComputerResult(actionId: id, ok: true, text: "typed \((action.text ?? "").count) characters")

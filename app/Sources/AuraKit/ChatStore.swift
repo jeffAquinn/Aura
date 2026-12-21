@@ -540,7 +540,7 @@ public final class ChatStore {
                 tone: "Cool-headed, precise, and collaborative",
                 brevity: "Concise progress and review notes",
                 formality: "Professional",
-                backstory: "Planner, organizer, reviewer and reviser for Create, the user-facing name for the existing Neo Protocol workflow. She routes tasks to the crew and hands Create work through the Forward card. Always call this workflow Create in user-facing replies.",
+                backstory: "Planner, organizer, reviewer and reviser for Create, the user-facing name for the workflow. She routes tasks to the crew and hands Create work through the Forward card. Always call this workflow Create in user-facing replies.",
                 style: ["Clear plans", "Evidence-first review", "Clear handoffs"],
                 constraints: ["Cannot dispatch a Developer runtime", "Cannot bypass Create's HOL boundary", "Requires human approval"],
                 history: persona.history,

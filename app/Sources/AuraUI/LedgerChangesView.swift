@@ -44,7 +44,7 @@ public struct LedgerChangesView: View {
             Divider()
             if store.changes.isEmpty && store.corrections.isEmpty && store.resolution.isEmpty && store.resolution.error == nil {
                 ContentUnavailableView("No agent changes", systemImage: "doc.badge.clock",
-                                       description: Text("When Aura, Neo or his crew change a file in your Vault, it's listed here with its earlier content, so you can undo it."))
+                                       description: Text("When Aura, \(DisplayNames.agent(.neo)) or its crew change a file in your Vault, it's listed here with its earlier content, so you can undo it."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 list
@@ -272,7 +272,7 @@ struct CorrectSheet: View {
     @State private var fence = ""
     @Environment(\.dismiss) private var dismiss
 
-    static let scopes = [("all", "All agents"), ("aura", "Aura"), ("neo", "Neo and his crew"), ("trinity", "Trinity")]
+    static var scopes: [(String, String)] { [("all", "All agents"), ("aura", "Aura"), ("neo", "\(DisplayNames.agent(.neo)) and its crew"), ("trinity", "Trinity")] }
 
     var body: some View {
         Form {

@@ -538,7 +538,7 @@ public enum ChatAppearance {
     public static let defaultUserText = "#000000"
     public static let defaultAuraText = "#000000"
     public static let defaultNeoBubble = "#0B5D2A"
-    public static let defaultNeoLeadBubble = "#0B5D2A"  // Matrix green
+    public static let defaultNeoLeadBubble = "#0B5D2A"  // deep green
     public static let defaultNeoLeadText = ""  // black or white, whichever reads on the bubble
     public static let defaultNeoLeadBubbleTransparency = 0.25
     /// Neo agent cards are intentionally lighter than ordinary chat cards so the agent icons and
@@ -563,7 +563,7 @@ public enum ChatAppearance {
     /// Compact choices for Neo agent bubbles. The empty value intentionally preserves the
     /// existing ChatView appearance until the user chooses a separate agent palette.
     public static let neoBubbleSwatches: [(name: String, hex: String)] = [
-        ("Match Aura", ""), ("Matrix Green", "#0B5D2A"), ("Emerald", "#087F5B"),
+        ("Match Aura", ""), ("Deep Green", "#0B5D2A"), ("Emerald", "#087F5B"),
         ("Cyan", "#0E7490"), ("Amber", "#8A5A00"), ("Violet", defaultAura),
     ]
 

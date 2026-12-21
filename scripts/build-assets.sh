@@ -28,14 +28,18 @@ cp "$ROOT/assets/Aura-Starfield.png" "$OUT/Starfield.png"
 # removed; 480 px wide keeps the bundled asset compact while the view renders it slightly larger.
 sips -s format png -Z 480 "$ROOT/assets/Header.png" --out "$OUT/Header.png" >/dev/null
 
-# Neo Protocol role portraits. Keep the user-provided source images intact; the HOL Terminal
-# clips them into compact circles at runtime. Missing roles intentionally fall back to a glyph.
-# Neo and Trinity are transparent, pre-centered PNG icons; the app prefers a PNG over a JPEG.
-if [ -d "$ROOT/assets/agents" ]; then
-  for f in "$ROOT/assets/agents"/*.jpeg "$ROOT/assets/agents"/*.png; do
-    [ -e "$f" ] && cp "$f" "$OUT/"
+# Agent pictures: only the images names.json names (display-names.md, N4). Today that is the user's own art for
+# Create and Trinity; the crew show Apple's symbols, and the named badges in assets/agents stay out of the app.
+IMAGES="$(grep -o '"image"[[:space:]]*:[[:space:]]*"[^"]*"' "$ROOT/names.json" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/')"
+[ -n "$IMAGES" ] || IMAGES="Neo
+Trinity"
+echo "$IMAGES" | while IFS= read -r name; do
+  case "$name" in */*|.*|"") continue ;; esac  # a file name inside assets/agents, nothing else
+  for ext in png jpeg; do
+    f="$ROOT/assets/agents/$name.$ext"
+    if [ -e "$f" ]; then cp "$f" "$OUT/"; fi
   done
-fi
+done
 
 # App icon (Finder, permission prompts, Activity Monitor).
 ICONSET="$TMP/AppIcon.iconset"
