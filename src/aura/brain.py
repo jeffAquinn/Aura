@@ -1138,7 +1138,8 @@ class Aura:
                 middleware=[
                     persona,
                     # First in the list, so its after_model runs last, on the answer the user got.
-                    ReadClaims(self.toolbox.audit.record, self._files_left, self._files_opened, self._remember_opened),
+                    ReadClaims(self.toolbox.audit.record, lambda: self._files_left(), self._files_opened, self._remember_opened,
+                               self._vault_has),
                     OmlxReplyBudgetMiddleware(lambda: self._omlx_reply_cap),
                     # A provider's signed extended-thinking blocks are valid only for the exact
                     # request that produced them. Sanitize before compaction or another model
@@ -2117,9 +2118,19 @@ class Aura:
         if new := [f for f in files if f not in (kept := self._files_opened())]:
             self.toolbox.state.put_record(self.OPENED_FILES, self.thread_id, "open", {"files": [*kept, *new]})
 
+    def _vault_has(self, path: str) -> bool:
+        """A file read_file can open: in the Vault, or dropped into this chat and granted."""
+        try:
+            return self.toolbox.vault.dropped.covers(path) is not None or self.toolbox.vault.resolve(path).is_file()
+        except (VaultError, OSError, ValueError):
+            return False
+
     def _files_left(self) -> int:
-        """How many files Aura's code may open now to correct an answer."""
-        if "read_file" not in self.toolbox.registered or self._turn_gate("read_file") is not None:
+        """How many files Aura's code may open now."""
+        if "read_file" not in self.toolbox.registered:
+            return 0
+        # A running plan's own steps come first. Asking its gate would count as a detour (off_path).
+        if self.settings.guided_path and self._plan_running() and "read_file" not in steps_in_use(self.toolbox.plans):
             return 0
         left = self._filesystem_budget.left()
         return MOST if left is None else min(MOST, left)
