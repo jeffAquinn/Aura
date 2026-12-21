@@ -20,6 +20,7 @@ class Options(BaseModel):
     recognition: bool = False
     personalized: bool = False
     acoustic: bool = False
+    permanent: bool = False
 
 
 class Preferences(BaseModel):
@@ -53,7 +54,9 @@ class Review:
                     raw = read(fd, "preferences.json")
                 if raw:
                     saved = Preferences.model_validate_json(raw)
-                    if saved.vault == str(vault.root.resolve()) and saved.options.recognition:
+                    if saved.vault == str(vault.root.resolve()) and (
+                        saved.options.recognition or not (saved.options.personalized or saved.options.acoustic)
+                    ):
                         self.options = saved.options
         except (OSError, ValueError):
             pass  # Invalid or inaccessible consent always means off.
@@ -85,7 +88,20 @@ class Review:
         self.seen[event] = True
         if len(self.seen) > 512:
             del self.seen[next(iter(self.seen))]
-        self.service.suggest(item)
+        retaining = self.options.permanent and item.source == "plan" and item.validation == "verified"
+        self.service.suggest(item, retaining=retaining)
+        if retaining:
+            try:
+                self.retain(item)
+            finally:
+                if len(self.service.pending()) > 32:
+                    self.service.dismiss(item.id, item.revision)
+
+    def retain(self, item):
+        # The owner opted in before this validation. Leave the draft reviewable on write failure.
+        self.service.approve(item.id, item.revision)
+        self.vault.audit.record("vault_moment_review", decision="retained")
+        vault_map.refresh(self.vault)
 
     def turn(self, thread, event, text, mode, generation):
         with self.lock:
@@ -129,6 +145,7 @@ class Review:
             if action == "options":
                 return {"options": self.options, "pending": [], "saved": []}
             if action in ("configure", "reset"):
+                previous = self.options
                 if action == "configure":
                     if not body.options or (
                         not body.options.recognition and (body.options.personalized or body.options.acoustic)
@@ -138,11 +155,14 @@ class Review:
                     with self.service.store.private_directory() as fd:
                         replace(fd, "preferences.json", settings.model_dump_json().encode())
                     self.options = body.options
-                self.generation += 1
-                self.baselines = Baselines()
-                self.previous = None
-                self.observer.pending.clear()
-                service.clear_suggestions()
+                if action == "reset" or previous.model_dump(exclude={"permanent"}) != self.options.model_dump(
+                    exclude={"permanent"}
+                ):
+                    self.generation += 1
+                    self.baselines = Baselines()
+                    self.previous = None
+                    self.observer.pending.clear()
+                    service.clear_suggestions()
             elif action == "create":
                 if not body.kind or not body.before or not body.change or len(service.pending()) >= 32:
                     raise ValueError("Invalid draft")
@@ -156,7 +176,9 @@ class Review:
                     "approve": service.approve,
                     "delete": service.delete,
                 }
-                operations[action](body.id, body.revision)
+                item = operations[action](body.id, body.revision)
+                if action == "acknowledge" and self.options.permanent:
+                    self.retain(item)
                 if action in ("approve", "delete"):
                     self.vault.audit.record("vault_moment_review", decision=action)
                     vault_map.refresh(self.vault)

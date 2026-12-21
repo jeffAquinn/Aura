@@ -17,6 +17,16 @@ private final class MomentRecognizer: WhisperStreamingBinding {
 
 @MainActor
 struct MomentsTests {
+    @Test func retentionRequiresExplicitOptIn() throws {
+        let old = Data(#"{"recognition":true,"personalized":true,"acoustic":true}"#.utf8)
+        var options = try JSONDecoder().decode(MomentOptions.self, from: old)
+        #expect(!MomentOptions().permanent && !options.permanent)
+        #expect(options.recognition && options.personalized && options.acoustic)
+        options.permanent = true
+        let saved = try JSONEncoder().encode(options)
+        #expect(try JSONDecoder().decode(MomentOptions.self, from: saved) == options)
+    }
+
     private func sample() -> [Float] {
         var audio = [Float](repeating: 0, count: 48000)
         for index in audio.indices where !(16000..<32000).contains(index) {

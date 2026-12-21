@@ -1,3 +1,6 @@
+import gzip
+import json
+
 import pytest
 
 from aura.audit import AuditLog
@@ -50,15 +53,15 @@ def test_review(vault, tmp_path):
     assert not folder.exists()
     record = service.approve(confirmed.id, confirmed.revision)
     assert service.records() == [record]
-    note = folder / "Awe-ha_Moments" / f"{record.id}.md"
-    assert "private insight" in note.read_text()
-    index = folder / "Moments_Index.md"
-    assert note.name in index.read_text()
+    note = folder / "Awe-ha_Moments" / f"{record.id}.md.gz"
+    assert "private insight" in gzip.decompress(note.read_bytes()).decode()
+    index = folder / "Moments_Index.md.gz"
+    assert note.name in gzip.decompress(index.read_bytes()).decode()
     assert "private insight" not in vault.audit.path.read_text()
-    assert "Moments_Index.md" in vault_map.state_text(vault)
+    assert "Moments_Index.md.gz" in vault_map.state_text(vault)
     assert note.name not in vault_map.map_text(vault, vault_map.date.today())
     service.delete(record.id, record.revision)
-    assert not note.exists() and note.name not in index.read_text()
+    assert not note.exists() and note.name not in gzip.decompress(index.read_bytes()).decode()
     assert service.records() == []
     assert witness.read_text() == "leave alone"
     assert not list((vault.root / "Wisdom").iterdir())
@@ -102,7 +105,7 @@ def test_refuse_escape_and_user_files(vault, tmp_path):
         service.approve(item.id, 1)
     assert not list(outside.iterdir())
     sub.unlink()
-    index = folder / "Moments_Index.md"
+    index = folder / "Moments_Index.md.gz"
     index.write_text("personal index")
     with pytest.raises(ValueError):
         service.approve(item.id, 1)
@@ -118,7 +121,7 @@ def test_recover_interruption_and_delete(vault, tmp_path, monkeypatch):
     original = store.replace
 
     def interrupt(fd, name, content):
-        if name == "Moments_Index.md":
+        if name == "Moments_Index.md.gz":
             raise OSError("simulated interruption")
         original(fd, name, content)
 
@@ -131,14 +134,14 @@ def test_recover_interruption_and_delete(vault, tmp_path, monkeypatch):
     assert saved.id == item.id
     with pytest.raises(ValueError):
         service.approve(item.id, 1)
-    index = vault.root / MOMENTS / "Moments_Index.md"
-    assert index.read_text().count("](") == 1
+    index = vault.root / MOMENTS / "Moments_Index.md.gz"
+    assert gzip.decompress(index.read_bytes()).decode().count("](") == 1
     index.unlink()
     assert later.records() == [saved] and index.exists()
     later.delete(saved.id, saved.revision)
     with pytest.raises(ValueError):
         service.approve(item.id, 1)
-    assert "unique change" not in (tmp_path / "data/moments/state.json").read_text()
+    assert "unique change" not in gzip.decompress((tmp_path / "data/moments/state.json.gz").read_bytes()).decode()
     assert later.records() == []
 
 
@@ -231,7 +234,7 @@ def test_cli_preserves_map_and_audit(vault, tmp_path, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     cli.main()
     text = path.read_text()
-    assert "personal preface" in text and "personal ending" in text and "Moments_Index.md" in text
+    assert "personal preface" in text and "personal ending" in text and "Moments_Index.md.gz" in text
     assert wisdom.read_text() == "editorial decision"
     log = vault.audit.path.read_text()
     assert "vault_moment_review" in log and "some private detail" not in log + text
@@ -269,7 +272,8 @@ def test_native_review_requires_owner_and_consent(settings):
     assert not use("delete", id=item["id"], revision=3)["saved"]
 
 
-def test_live_plan_replan_and_check(settings):
+@pytest.mark.parametrize("permanent", [False, True])
+def test_live_plan_replan_and_check(settings, permanent):
     from test_server import post, server
 
     from aura.path_checks import CheckResult
@@ -281,7 +285,7 @@ def test_live_plan_replan_and_check(settings):
     def review(action, **kw):
         return post(client, "/v1/moments", {"action": action, **kw}).json()
 
-    review("configure", options={"recognition": True})
+    review("configure", options={"recognition": True, "permanent": permanent})
     check = {"kind": "contains", "path": "config.md", "text": "route=local"}
 
     def path(tool):
@@ -307,11 +311,15 @@ def test_live_plan_replan_and_check(settings):
     passed = CheckResult("passed", "route local")
     p.finish(step, "done", "correct", evidence="call-3", check=passed, criteria=[passed])
     store.save(p)
-    (row,) = review("list")["pending"]
+    result = review("list")
+    (row,) = result["saved" if permanent else "pending"]
     assert row["validation"] == "verified" and row["source"] == "plan"
     assert "call-3" in row["evidence_refs"][-1]
-    assert not review("list")["saved"]
-    review("approve", id=row["id"], revision=row["revision"])
+    if permanent:
+        assert not result["pending"]
+    else:
+        assert not result["saved"]
+        review("approve", id=row["id"], revision=row["revision"])
     assert review("list")["saved"][0]["evidence_refs"] == row["evidence_refs"]
 
 
@@ -357,7 +365,7 @@ def test_consent_survives_restart_without_candidates_or_baselines(vault, tmp_pat
     review.turn("chat", "turn", "I finally understand", None, review.generation)
     assert review.service.pending() and review.baselines.samples
     restarted = open_review()
-    assert restarted.options.model_dump() == options
+    assert restarted.options.model_dump() == {**options, "permanent": False}
     assert not restarted.service.pending() and not restarted.baselines.samples
     restarted.decide(Decision(action="configure", options={}))
     assert not open_review().options.recognition
@@ -368,7 +376,7 @@ def test_initialize_no_sample_records(vault, tmp_path):
     service.store.initialize()
     service.store.initialize()
     root = vault.root / MOMENTS
-    assert (root / "Moments_Index.md").is_file()
+    assert (root / "Moments_Index.md.gz").is_file()
     assert (root / "Awe-ha_Moments").is_dir() and (root / "Breakthrough_Moments").is_dir()
     assert service.records() == []
 
@@ -379,7 +387,7 @@ def test_local_edit_does_not_block_privacy_controls(vault, tmp_path):
     review = Review(tmp_path / "data", vault, str)
     review.service.store.initialize()
     review.decide(Decision(action="configure", options={"recognition": True, "acoustic": True}))
-    index = vault.root / MOMENTS / "Moments_Index.md"
+    index = vault.root / MOMENTS / "Moments_Index.md.gz"
     index.write_text("local change")
     assert review.decide(Decision(action="list"))["library_unavailable"]
     result = review.decide(Decision(action="configure", options={}))
@@ -401,3 +409,110 @@ def test_observer_fault_does_not_break_chat_or_log_private_data(settings, monkey
     monkeypatch.setattr(awe_ha, "signals", broken)
     assert said(events(post(client, "/v1/chat", {"text": "Hi"}))) == "Welcome."
     assert "Skipped Moment observation" in caplog.text and "hidden detector detail" not in caplog.text
+
+
+def test_lossless_upgrade_and_recovery(vault, tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    from aura.moments import store
+    from aura.moments.models import Moment
+
+    data = tmp_path / "data"
+    private = data / "moments"
+    private.mkdir(parents=True)
+    text = "Reframing — 雪, café, Δ 🪐 " * 32
+    row = Moment(
+        kind="awe-ha",
+        previous_state="before",
+        proposed_change=text,
+        validation="acknowledged",
+        retention="approved",
+        evidence_refs=("Turn abc",),
+        revision=3,
+    )
+    legacy = f"{MOMENTS}/Awe-ha_Moments/{row.id}.md"
+    old_note = vault.root / legacy
+    old_note.parent.mkdir(parents=True)
+    old_note.write_text(
+        f"# Awe-ha · {row.id}\n\n{row.observed_at.date()} · User report · acknowledged · Approved\n\n## Before\n\n    before\n\n## What changed\n\n    {text.strip()}\n"
+    )
+    old_index = vault.root / MOMENTS / "Moments_Index.md"
+    old_index.write_text("old index")
+    hashes = {
+        p.relative_to(vault.root).as_posix(): sha256(p.read_bytes()).hexdigest() for p in (old_note, old_index)
+    }
+    state = store.State(vault=str(vault.root), records=[row], published=hashes)
+    old = private / "state.json"
+    old.write_text(state.model_dump_json())
+    original = old_note.read_bytes()
+    old_note.write_text("user edit")
+    service = Moments(data, vault.root)
+    with pytest.raises(ValueError):
+        service.records()
+    assert old_note.read_text() == "user edit" and old.exists()
+    old_note.write_bytes(original)
+    replace = store.replace
+
+    def interrupt(fd, name, value):
+        if name == "Moments_Index.md.gz":
+            raise OSError("interruption")
+        replace(fd, name, value)
+
+    monkeypatch.setattr(store, "replace", interrupt)
+    with pytest.raises(OSError):
+        service.records()
+    monkeypatch.setattr(store, "replace", replace)
+    assert service.records() == [row]
+    assert not any(p.exists() for p in (old, old_note, old_index))
+    compressed = (private / "state.json.gz").read_bytes()
+    assert len(compressed) < len(gzip.decompress(compressed))
+    assert gzip.decompress(old_note.with_suffix(".md.gz").read_bytes()) == original
+    assert Moments(data, vault.root).records() == [row]
+    service.delete(row.id, row.revision)
+    assert not old_note.with_suffix(".md.gz").exists()
+
+
+def test_corrupt_archive_never_replaced(vault, tmp_path):
+    service = Moments(tmp_path / "data", vault.root)
+    service.store.initialize()
+    path = tmp_path / "data/moments/state.json.gz"
+    broken = path.read_bytes()[:-6]
+    path.write_bytes(broken)
+    with pytest.raises(ValueError):
+        service.records()
+    assert path.read_bytes() == broken
+
+
+def test_retention_is_opt_in_and_only_applies_to_new_validations(vault, tmp_path):
+    from aura.moments.review import Decision, Review
+
+    data = tmp_path / "data"
+    prefs = data / "moments/preferences.json"
+    prefs.parent.mkdir(parents=True)
+    prefs.write_text(
+        json.dumps(
+            {"vault": str(vault.root), "options": {"recognition": True, "acoustic": True, "personalized": True}}
+        )
+    )
+    review = Review(data, vault, str)
+    assert not review.options.permanent
+    assert review.options.recognition and review.options.acoustic and review.options.personalized
+    review.turn("chat", "first", "I finally understand", None, review.generation)
+    (item,) = review.service.pending()
+    review.decide(Decision(action="configure", options={**review.options.model_dump(), "permanent": True}))
+    assert not review.service.records() and review.service.pending() == [item]
+    result = review.decide(Decision(action="acknowledge", id=item.id, revision=item.revision))
+    assert not result["pending"] and result["saved"][0].validation == "acknowledged"
+    review = Review(data, vault, str)
+    assert review.options.permanent
+    review.turn("chat", "second", "It just clicked", None, review.generation)
+    (candidate,) = review.service.pending()
+    review.decide(Decision(action="dismiss", id=candidate.id, revision=candidate.revision))
+    report = review.decide(Decision(action="create", kind="breakthrough", before="stuck", change="new route"))
+    assert len(report["saved"]) == 1 and report["pending"][0].validation == "inconclusive"
+    review.decide(Decision(action="configure", options={"recognition": True}))
+    assert not Review(data, vault, str).options.permanent
+    assert len(review.service.records()) == 1
+    review.turn("chat", "third", "It finally clicked", None, review.generation)
+    draft = review.service.pending()[-1]
+    assert len(review.decide(Decision(action="acknowledge", id=draft.id, revision=draft.revision))["saved"]) == 1

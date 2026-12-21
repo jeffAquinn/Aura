@@ -86,22 +86,29 @@ struct MomentsView: View {
         Binding(get: { store.momentOptions[keyPath: key] }, set: { enabled in
             var options = store.momentOptions
             options[keyPath: key] = enabled
-            if !options.recognition { options = MomentOptions() }
+            if !options.recognition {
+                options.personalized = false
+                options.acoustic = false
+            }
             perform(.init("configure", options: options))
         })
     }
 
     private var privacy: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Toggle("Permanent retention", isOn: option(\.permanent))
+            Text("Automatically save new verified breakthroughs and Awe-ha Moments you acknowledge, including compressed Vault copies. When off, save individually. Turning this off keeps existing records.")
+                .foregroundStyle(.secondary)
+            Divider()
             Toggle("Suggest Moments from completed Mac turns and plan checks", isOn: option(\.recognition))
             Toggle("Compare with my recent expression patterns", isOn: option(\.personalized))
                 .disabled(!store.momentOptions.recognition)
             Toggle("Analyze unedited dictation locally", isOn: option(\.acoustic))
                 .disabled(!store.momentOptions.recognition)
             Text("Voice analysis measures pauses, pitch variation, energy, pace and fillers. Moments never saves audio. Personalization uses up to 24 samples per context.")
-            Text("Choices are saved for this Vault. Changing them clears suggestions and baselines. Drafts expire after 15 minutes.")
+            Text("Changing recognition settings clears suggestions and baselines. Drafts expire after 15 minutes.")
             Button("Clear baselines and suggestions") { perform(.init("reset")) }
-            Text("Saved notes are readable files in The_Witness_Relational/Moments. Saving does not change future prompts.")
+            Text("Open saved notes in Saved. Vault copies use lossless gzip compression. Saving does not change future prompts.")
         }.fixedSize(horizontal: false, vertical: true)
     }
 
@@ -122,7 +129,7 @@ struct MomentsView: View {
                     Button("Dismiss") { perform(.init("dismiss", item: item)) }
                     Spacer()
                     if item.validation == "unconfirmed" {
-                        Button("Yes, I understood something new") { perform(.init("acknowledge", item: item)) }
+                        Button(store.momentOptions.permanent ? "Acknowledge and save" : "Yes, I understood something new") { perform(.init("acknowledge", item: item)) }
                     } else {
                         Button("Save and publish to Vault") { perform(.init("approve", item: item)) }
                     }

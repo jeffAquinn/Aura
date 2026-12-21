@@ -24,8 +24,12 @@ class Moments:
     def clear_suggestions(self):
         self._drafts = {key: pair for key, pair in self._drafts.items() if pair[1].source == "local review"}
 
-    def suggest(self, item):
-        if item.retention != "temporary" or len(self.pending()) >= 32 or item.id in self._drafts:
+    def suggest(self, item, *, retaining=False):
+        if (
+            item.retention != "temporary"
+            or (not retaining and len(self.pending()) >= 32)
+            or item.id in self._drafts
+        ):
             return
         self._drafts[item.id] = self.clock() + 900, item
 

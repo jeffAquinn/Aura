@@ -4,7 +4,16 @@ public struct MomentOptions: Codable, Equatable, Sendable {
     public var recognition = false
     public var personalized = false
     public var acoustic = false
+    public var permanent = false
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        recognition = try values.decode(Bool.self, forKey: .recognition)
+        personalized = try values.decode(Bool.self, forKey: .personalized)
+        acoustic = try values.decode(Bool.self, forKey: .acoustic)
+        permanent = try values.decodeIfPresent(Bool.self, forKey: .permanent) ?? false
+    }
 }
 
 public struct MomentDecision: Encodable, Sendable {

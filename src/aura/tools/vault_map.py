@@ -204,9 +204,11 @@ def state_text(vault: Vault) -> str:
         if d.is_dir() and not d.is_symlink():
             count, changed = _part_state(d)
             rows.append(f"| [{folder}]({_link(folder + '/')}) | {count:,} | {changed + ' ' if changed else ''}|")
-    index = vault.root / MOMENTS / "Moments_Index.md"
+    index = vault.root / MOMENTS / "Moments_Index.md.gz"
+    if not index.exists():  # A library can still be waiting for its first compressed read.
+        index = index.with_suffix("")
     if index.is_file() and not any(p.is_symlink() for p in (index, index.parent, index.parent.parent)):
-        rows.append(f"| [Private Moments]({_link(MOMENTS + '/Moments_Index.md')}) | | |")
+        rows.append(f"| [Private Moments]({_link(MOMENTS + '/' + index.name)}) | | |")
     return "\n".join([STATE_START, "## The state of the parts", "", "| Part | Files | Last changed |", "|---|---|---|",
                       *rows, STATE_END])
 

@@ -1,10 +1,12 @@
 """Regenerable owner copies. No user text is interpreted as markup or a path."""
 
+import gzip
+
 from aura.moments.models import Moment
 from aura.private_places import MOMENTS
 
 FOLDERS = {"awe-ha": "Awe-ha_Moments", "breakthrough": "Breakthrough_Moments"}
-INDEX = f"{MOMENTS}/Moments_Index.md"
+INDEX = f"{MOMENTS}/Moments_Index.md.gz"
 
 
 def render(records: list[Moment]) -> dict[str, bytes]:
@@ -13,7 +15,7 @@ def render(records: list[Moment]) -> dict[str, bytes]:
     for item in records:
         if item.retention != "approved":
             raise ValueError("Only approved Moments can be published.")
-        path = f"{FOLDERS[item.kind]}/{item.id}.md"
+        path = f"{FOLDERS[item.kind]}/{item.id}.md.gz"
         date = item.observed_at.date()
         rows.append(f"- {date} · [{item.kind} · {item.id}]({path}) · {item.validation}")
         # Indented code blocks keep links, HTML and embedded Markdown inert.
@@ -46,4 +48,4 @@ def render(records: list[Moment]) -> dict[str, bytes]:
             body.append("Reported by the user. Independent verification is pending.\n")
         files[f"{MOMENTS}/{path}"] = "\n".join(body).encode()
     files[INDEX] = ("\n".join(rows) + "\n").encode()
-    return files
+    return {path: gzip.compress(content, compresslevel=9, mtime=0) for path, content in files.items()}

@@ -1,8 +1,11 @@
 """Serialize decisions across local sessions. Commit intent before updating projections."""
 
 import fcntl
+import gzip
+import io
 import os
 import stat
+import zlib
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -13,6 +16,27 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from aura.moments.models import Identifier, Moment
 from aura.moments.vault import FOLDERS, INDEX, render
 from aura.private_places import MOMENTS
+
+ARCHIVE = "state.json.gz"
+LEGACY = "state.json"
+MAX_STATE_BYTES = 128 * 1024 * 1024
+
+
+def unpack(data: bytes) -> bytes:
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as source:
+            decoded = source.read(MAX_STATE_BYTES + 1)
+    except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+        raise ValueError("Unreadable Moments archive") from exc
+    if not decoded or len(decoded) > MAX_STATE_BYTES:
+        raise ValueError("Invalid Moments archive size")
+    return decoded
+
+
+def write_state(fd: int, data: bytes):
+    if len(data) > MAX_STATE_BYTES:
+        raise ValueError("Moments archive exceeds the read limit")
+    replace(fd, ARCHIVE, gzip.compress(data, compresslevel=9, mtime=0))
 
 
 class State(BaseModel):
@@ -95,10 +119,23 @@ class Store:
     @contextmanager
     def locked(self):
         with self.private_directory() as fd:
-            raw = read(fd, "state.json")
+            legacy = read(fd, LEGACY)
+            archive = read(fd, ARCHIVE)
+            raw = unpack(archive) if archive is not None else legacy
+            if legacy is not None and legacy != raw:
+                raise ValueError("Conflicting Moments archives")
             state = State.model_validate_json(raw) if raw is not None else State(vault=str(self.vault.resolve()))
             if state.vault != str(self.vault.resolve()):
                 raise ValueError("This review belongs to a different Vault.")
+            if legacy is not None:
+                # A crash can leave both formats. Only retire an identical, verified original.
+                self.sync(fd, state, preflight=True)
+                if archive is None:
+                    write_state(fd, legacy)
+                if unpack(read(fd, ARCHIVE) or b"") != legacy or read(fd, LEGACY) != legacy:
+                    raise ValueError("Moments archive changed during migration")
+                os.unlink(LEGACY, dir_fd=fd)
+                os.fsync(fd)
             if raw:
                 self.sync(fd, state)
             yield fd, state
@@ -113,7 +150,7 @@ class Store:
 
     def commit(self, fd, state):
         self.sync(fd, state, preflight=True)
-        replace(fd, "state.json", state.model_dump_json().encode())
+        write_state(fd, state.model_dump_json().encode())
         self.sync(fd, state)
 
     def sync(self, fd, state, preflight=False):
@@ -122,11 +159,13 @@ class Store:
         permitted = set(desired)
         for key in state.removed:
             for folder in FOLDERS.values():
-                permitted.add(f"{MOMENTS}/{folder}/{key}.md")
+                permitted.add(f"{MOMENTS}/{folder}/{key}.md.gz")
+        permitted.update({path.removesuffix(".gz") for path in permitted})
         if state.published.keys() - permitted:
             raise ValueError("Invalid publication history.")
-        paths = (desired.keys() | state.published.keys()) - {INDEX}
-        for path in [*sorted(paths), INDEX]:
+        # Publish the new copies and index before retiring any old paths.
+        obsolete = state.published.keys() - desired.keys()
+        for path in [*sorted(desired.keys() - {INDEX}), INDEX, *sorted(obsolete)]:
             value = desired.get(path)
             with directory(self.vault, str(Path(path).parent)) as parent:
                 name = Path(path).name
@@ -147,4 +186,4 @@ class Store:
         hashes = {p: sha256(data).hexdigest() for p, data in desired.items()}
         if hashes != state.published:
             state.published = hashes
-            replace(fd, "state.json", state.model_dump_json().encode())
+            write_state(fd, state.model_dump_json().encode())

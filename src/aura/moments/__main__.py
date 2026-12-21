@@ -41,7 +41,7 @@ def review(service: Moments, action: str):
         item = service.acknowledge(item.id, item.revision)
     else:
         print("This is a user report. It will remain unverified.")
-    if input("Save privately and publish a readable Markdown copy in the Vault? Type save  ") != "save":
+    if input("Save privately and publish a gzip-compressed Markdown copy in the Vault? Type save  ") != "save":
         service.dismiss(item.id, item.revision)
         return None
     service.approve(item.id, item.revision)
