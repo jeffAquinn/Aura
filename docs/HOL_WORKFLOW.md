@@ -14,7 +14,7 @@ Every HOL session follows the loop in [workflow-loop.md](workflow-loop.md): Neo 
 | 2 Plan | Trinity | Switch | `to_tickets`, `implement_spec`, `acceptance_check` | A spec with an acceptance check and tickets exists, and the user said go. |
 | 3 Check first (per slice) | Neo | — | `acceptance_check`, `diagnosing_bugs` | The plan's check runs and fails for the expected reason. |
 | 4 Implement (per slice) | Neo | — | — | Only files in the slice's scope changed. |
-| 5 Verify (per slice) | Neo | Tank, Dozer | `vault_integrity` | The check passes; the command and its output are recorded. |
+| 5 Verify (per slice) | Neo | Tank, Dozer | `vault_integrity`, `diagnosing_bugs` | The check passes; the command and its output are recorded. |
 | 6 Review (per slice) | Trinity | Agent Smith, Agent Jones, Agent Brown | `diff_scope_review`, `spec_review`, `security_controls` | Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review. |
 | 7 Ship | User | Dozer | `release_notes` | Allow commits only the reviewed revision, unless the user gives a reason to ship it unreviewed. Vault history stays local. |
 | 8 Learn | Trinity | Dozer | `handoff`, `retro`, `unslop` | A handoff is written, and a retro if the session struggled. |
@@ -194,6 +194,21 @@ container.
 ## How the boundary works
 
 Aura skills run only after Workshop approval, in their own no-network sandbox. A HOL Developer has no host skill tools and cannot see the source checkout. Therefore a Developer may request a named skill result, but must never claim it ran until Aura supplies the result. It must not infer, paraphrase, or reconstruct a missing result from surrounding files. This keeps multi-phase work honest and prevents an unreviewed host-tool bridge.
+
+## Root-cause advice
+
+Keep the evidence in `/aura-notes/notes.md`. For an unexplained failure, Neo can also write
+`/aura-notes/root-cause.json` within 12,000 characters. Use strings for `symptom` and `scope`,
+an ordered array of objects with string fields `why`, `answer` and `evidence` for `chain`,
+and an optional array of alternative chains for `branches`.
+
+With diagnosing-bugs selected, a failed Verify check, a retry after failure or a blocker
+lets Aura read the turn's note once. Aura submits the two arrays as JSON strings to the
+approved sandbox skill without mounting the workspace. Chain review needs `diagnosing_bugs`
+1.2.0 or later: an older one is not run. The advice is the skill's flags, without the chain
+repeated back. It appears in the terminal, the transcript and the Neo log as untrusted data,
+and is never a ticket's evidence. An unavailable review or malformed note cannot change
+approval, pass a check or request another turn.
 
 ## Selecting skills
 

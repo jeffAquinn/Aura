@@ -14,6 +14,9 @@ def clean(value: object) -> str:
 
 
 def run(args: dict) -> str:
+    if not isinstance(args, dict):
+        args = {}
+    root_cause = clean(args.get("root_cause"))[:600]
     summary, scope = clean(args.get("session_summary")), clean(args.get("scope")) or "the current workflow"
     lower = summary.lower()
     candidates = []
@@ -28,7 +31,16 @@ def run(args: dict) -> str:
     if not candidates:
         candidates.append(("Medium", "Observation", "Capture one concrete failure mode before adding new rules or automation."))
     lines = ["# Retrospective", "", f"**Scope:** {scope}", "", "## Evidence supplied", f"- {summary or 'No session summary was supplied.'}", "", "## Improvement candidates"]
-    for severity, kind, action in candidates[:5]:
+    if root_cause:
+        lines += [
+            "### High — Root cause",
+            f"- Proposed cause: {root_cause}",
+            "- Candidate: Name one deterministic check (a test, a type check or a lint rule) that fails when this cause is present.",
+            "- Verify: name the exact future failure it should prevent.",
+            "- Decision: review and approve before changing Aura, the Vault, or standards.",
+            "- This cause is a proposal. Confirm it with the check before relying on it.",
+        ]
+    for severity, kind, action in candidates[:4 if root_cause else 5]:
         lines += [f"### {severity} — {kind}", f"- Candidate: {action}", "- Verify: name the exact future failure it should prevent.", "- Decision: review and approve before changing Aura, the Vault, or standards."]
     lines += ["", "## Rule", "Prefer a deterministic check over a prose rule; prefer a concise pointer over duplicated guidance."]
     return "\n".join(lines) + "\n"

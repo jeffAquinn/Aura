@@ -27,7 +27,7 @@ agents (anthropic.com/engineering/building-effective-agents), and Claude Code co
 | 2 | Plan | A small plan the user approved. | A spec with an acceptance check and tickets exists, and the user said go. | Trinity | Switch | `to_tickets`, `implement_spec`, `acceptance_check` |
 | 3 | Check first (per slice) | A check that proves the slice works, failing before the change. | The plan's check runs and fails for the expected reason. | Neo | — | `acceptance_check`, `diagnosing_bugs` |
 | 4 | Implement (per slice) | One vertical slice. | Only files in the slice's scope changed. | Neo | — | — |
-| 5 | Verify (per slice) | Prove the slice works. | The check passes; the command and its output are recorded. | Neo | Tank, Dozer | `vault_integrity` |
+| 5 | Verify (per slice) | Prove the slice works. | The check passes; the command and its output are recorded. | Neo | Tank, Dozer | `vault_integrity`, `diagnosing_bugs` |
 | 6 | Review (per slice) | Fresh eyes on the diff against the spec. | Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review. | Trinity | Agent Smith, Agent Jones, Agent Brown | `diff_scope_review`, `spec_review`, `security_controls` |
 | 7 | Ship | Land the change safely. | Allow commits only the reviewed revision, unless the user gives a reason to ship it unreviewed. Vault history stays local. | User | Dozer | `release_notes` |
 | 8 | Learn | Leave the next session better than this one. | A handoff is written, and a retro if the session struggled. | Trinity | Dozer | `handoff`, `retro`, `unslop` |
@@ -71,6 +71,17 @@ agents (anthropic.com/engineering/building-effective-agents), and Claude Code co
   has the server put the approved files back, byte for byte. While a ticket is open, the test stays in the workspace when
   the waiting files are denied. What the user changed in the Vault is never undone by that: the card asks. No handoff replaces a blocked ticket 0. Ship compares the hashes before any check
   runs. An ended session has no card, so its files then ship only as unreviewed, on the user's reason.
+
+## Root cause after a failure
+
+Every blueprint suggests `diagnosing_bugs`. With the skill selected, Neo traces an unexplained
+check failure before fixing it, raising a blocker or writing a retro. Each answer points to
+evidence. Read the links backwards with “therefore” and keep competing explanations separate.
+A missing observation calls for more instrumentation. The chain remains a hypothesis.
+
+The adviser can help challenge the links. Trinity asks for the chain when learning from a
+struggle or replanning a failed whole-goal check. A retro can turn the proposed cause into
+a deterministic regression check. See [the server review](HOL_WORKFLOW.md#root-cause-advice).
 
 ## The record
 

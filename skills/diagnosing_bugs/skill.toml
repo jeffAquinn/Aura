@@ -1,11 +1,13 @@
 name = "diagnosing_bugs"
-version = "1.1.1"
-purpose = "Create a gated, evidence-first diagnosis plan for a reported bug or performance regression before proposing a fix."
+version = "1.3.0"
+purpose = "Create a gated, evidence-first diagnosis plan for a reported bug or performance regression, and review a supplied root-cause chain as a proposal, before proposing a fix."
 dependencies = []
 
 [inputs]
 symptom = "the observed failure, including expected and actual behavior when known"
 scope = "the affected app, feature, project, or Vault path"
+chain = "optional; empty when there is none: a JSON array of links from the symptom to the root, each an object with string fields why, answer and evidence"
+branches = "optional; empty when there is none: a JSON array of such chains, one for each independent cause"
 
 [permissions]
 network = false

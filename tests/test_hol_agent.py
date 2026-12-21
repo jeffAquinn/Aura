@@ -3710,3 +3710,15 @@ def DevContainer_run_check(box, workspace, command):
     from aura.developer.container import DevContainer
 
     return DevContainer.run_check(box, workspace, command, 60, threading.Event())
+
+
+def test_root_cause_trigger_depends_on_the_published_port(settings):
+    from test_create_loop import ticketed
+
+    agent, _, _ = ticketed(settings, [])
+    session = agent.sessions["terminal"]
+    for enabled in (False, True, False):
+        session.skills = ("diagnosing-bugs",) if enabled else ()
+        for automatic in (False, True):
+            prompt = agent._turn_prompt(session, "Continue.", automatic=automatic)
+            assert ("root-cause.json" in prompt) == enabled

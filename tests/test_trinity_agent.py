@@ -925,3 +925,15 @@ def test_learn_waits_for_the_turn_that_shipped_and_its_reply_is_never_a_plan(set
     assert client.post("/v1/chat", json={"text": "x", "developer": "codex", "trinity": True, "plan": True}, headers=AUTH).status_code == 200
     assert len(offered) == 1
     hol_agent.stop("terminal")
+
+
+def test_root_cause_learn_only_on_struggle_and_replan_only_on_failure(settings, monkeypatch):
+    trinity, _, session, _ = shipped_cycle(settings)
+    assert "root-cause chain" not in trinity.plan_request("learn-1")
+    session.goal.cycles[0]["tickets"][0]["back"] = 3
+    assert "root-cause chain" in trinity.plan_request("learn-1")
+    trigger = "Before proposing a replacement plan"
+    assert trigger not in trinity._prompt(session, "Help", "Codex")
+    monkeypatch.setattr(session.ledger, "goal_failed_at_ship", lambda: (object(), object()))
+    assert trigger in trinity._prompt(session, "Help", "Codex")
+    assert trigger not in trinity._prompt(session, "Help", "Codex", automatic=True, records_only=True)

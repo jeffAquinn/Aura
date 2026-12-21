@@ -366,3 +366,15 @@ def test_best_practices_is_offered_to_the_crew_only_once_approved_and_enabled():
     assert neo_blueprints.available(manager) == {} and neo_blueprints.available(None) == {}
     skill.loaded = True
     assert neo_blueprints.available(manager) == {"best_practices": "Looks on the shelf."}
+
+
+def test_root_cause_reaches_the_crew_between_instrument_and_fix():
+    from aura.neo_agents import crew_skill_files
+
+    root = Path(__file__).resolve().parents[1]
+    files = crew_skill_files(root, root / "skills", {"diagnosing_bugs", "retro"})
+    diagnosis = files["diagnosing-bugs"]
+    assert diagnosis.index("**Instrument.") < diagnosis.index("**Root cause.") < diagnosis.index("**Fix.")
+    for word in ("therefore", "evidence", "person or role", "branch", "seven", "proposal"):
+        assert word in diagnosis
+    assert "root cause" in files["retro"] and "deterministic check" in files["retro"]

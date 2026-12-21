@@ -370,7 +370,7 @@ WORKFLOW_STAGES: tuple[WorkflowStage, ...] = (
                   "Neo", (), (), "implement", edits=True, per_slice=True),  # no skill, on purpose (R6)
     WorkflowStage(5, "verify", "Verify", "Prove the slice works.",
                   "The check passes; the command and its output are recorded.",
-                  "Neo", ("Tank", "Dozer"), ("vault_integrity",), "verify", per_slice=True),
+                  "Neo", ("Tank", "Dozer"), ("vault_integrity", "diagnosing_bugs"), "verify", per_slice=True),
     WorkflowStage(6, "review", "Review", "Fresh eyes on the diff against the spec.",
                   "Agent Smith, Agent Jones and Agent Brown each gave a verdict from a fresh, read-only review.",
                   "Trinity", REVIEW_CHAIN, ("diff_scope_review", "spec_review", "security_controls"), "verify", per_slice=True),

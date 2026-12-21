@@ -125,6 +125,8 @@ def consult_prompt(*, goal: str, ticket: str, neighbours: list[str], check: str,
         "you see only this message, and you answer once.\n\n"
         f"{reasoning.ADVICE}\nRules for your answer:\n"
         "- Advise on the question. Give your reasoning and say what you are unsure of, since you can't read the code.\n"
+        "- For an unexplained failure, check the root-cause chain against the observations. Identify missing evidence "
+        "and suggest a discriminating check before proposing a fix.\n"
         "- Stay inside the ticket and the plan below. If what Neo should do conflicts with the plan, the plan wins: "
         "say that the plan would need to change, which is a replan for the user to approve.\n"
         "- Your answer is advice. It opens no ticket, changes no scope or check, and approves nothing. Write no "

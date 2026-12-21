@@ -175,6 +175,7 @@ def learn_request(goal: Goal, words: str) -> str:
         + "\nDraft the handoff for the next session, under 300 words: what shipped, with the commit and the checks that show it; "
         "what is left of the goal; known limits; where to start next."
         + (f" Tickets went back to Implement {back} times in this cycle, so add a short retro: what went wrong, the "
-           "evidence, and at most three changes that would prevent it." if retro else "")
+           "evidence, and at most three changes that would prevent it. Start from an evidence-backed root-cause chain. "
+           "Name gaps and tie the proposed cause to a deterministic check." if retro else "")
         + " Say only what the record and the files show. Write no plan and no handoff for Create. This is a draft in the "
         "chat: nothing is saved unless the user asks for it, and that write has its own card.")

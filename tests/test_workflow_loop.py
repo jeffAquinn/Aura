@@ -80,7 +80,7 @@ def test_r6_r7_stage_and_role_skills():
     from aura.neo_agents import ROLE_BY_NAME, STAGE_BY_KEY, TEAM_SKILLS
     from aura.neo_blueprints import KINDS
 
-    assert STAGE_BY_KEY["verify"].skills == ("vault_integrity",)
+    assert STAGE_BY_KEY["verify"].skills == ("vault_integrity", "diagnosing_bugs")
     assert STAGE_BY_KEY["implement"].skills == ()
     assert set(ROLE_BY_NAME["Agent Brown"].skills) == {"security_controls"}
     assert set(ROLE_BY_NAME["Agent Jones"].skills) == {"vault_integrity", "acceptance_check", "spec_review"}

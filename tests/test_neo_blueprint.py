@@ -124,7 +124,7 @@ def test_a_model_reply_is_checked_against_the_kinds_and_the_approved_skills():
     blueprint = parse_proposal(reply, "Build the export", AVAILABLE)
     assert blueprint is not None and blueprint.proposed_by == "model"
     # An unknown skill is never ticked; the model's picks come first, then the kind's suggested ones.
-    assert blueprint.skills == ["implement_spec", "to_tickets", "acceptance_check"]
+    assert blueprint.skills == ["implement_spec", "to_tickets", "acceptance_check", "diagnosing_bugs"]
     # R11: names no skill has are suggested needs, not gaps
     assert {n["name"] for n in blueprint.needs} >= {"graph_analysis", "rm_rf_everything"}
     assert parse_proposal(json.dumps({"kind": "Party", "tasks": [], "skills": []}), "x", AVAILABLE) is None
@@ -209,7 +209,7 @@ def test_the_model_proposal_ticks_the_kinds_skills_as_well_as_its_own():
                                  {"name": "crawler_policy_review", "why": "a real gap"}]})
     blueprint = parse_proposal(reply, "Curate it", AVAILABLE)
     assert blueprint is not None and blueprint.skills[0] == "domain_modeling"
-    assert set(blueprint.skills) == {"domain_modeling", "synthesize", "pdf_text", "vault_integrity"}
+    assert set(blueprint.skills) == {"domain_modeling", "synthesize", "pdf_text", "vault_integrity", "diagnosing_bugs"}
     # Reading the web is Neo's Web Reader, a tool: never a missing skill.
     assert {n["name"] for n in blueprint.needs} == {"graph_layout", "webhook_testing", "transcript_scrapbook",
                                                     "crawler_policy_review"}  # R11: needs, not gaps
@@ -915,3 +915,13 @@ def test_r11_review_known_names_and_an_unreadable_registry_on_the_real_path(sett
     monkeypatch.setattr(SkillManager, "scan", broken)
     refused = client.post("/v1/hol/blueprint", json={"goal": "Build it"}, headers=auth)
     assert refused.status_code == 409 and "skill registry couldn't be read" in refused.text
+
+
+def test_root_cause_is_suggested_once_for_each_kind_and_can_be_unticked():
+    for kind in KINDS:
+        assert kind.skills.count("diagnosing_bugs") == 1
+    proposal = match("Build a new feature", AVAILABLE)
+    assert "diagnosing_bugs" in proposal.skills
+    proposal.skills.remove("diagnosing_bugs")
+    assert "diagnosing_bugs" not in check_confirmed(proposal, AVAILABLE).skills
+    assert "diagnosing_bugs" not in match("Build a feature", {}).skills

@@ -367,6 +367,10 @@ class TrinityAgent:
             "You are Trinity, in the ChatView of Aura, the user's personal AI agent on their Mac. You are running "
             f"on {label}.\n\n"
             f"{TRINITY_GUIDANCE}\n{PLAN}\n"
+            + ("Before proposing a replacement plan for the failed whole-goal check, trace a root-cause chain "
+               "from the observed failure. Cite evidence for each link, mark gaps and propose a check for the cause. "
+               "The user still approves any replan.\n"
+               if not automatic and getattr(session, "ledger", None) and session.ledger.goal_failed_at_ship() else "")
             + (f"When reviewing, {REVIEW}\n" if session.pending else "")
             + f"{UNSLOP_CHAT_GUIDANCE}\n\n{MORAL_CODE}\n\n{GUIDING_PRINCIPLE}\n\n{ONION_NOTE}\n\n"
             + ((corrections + "\n\n") if (corrections := section("trinity")) else "")  # Trust Ledger B3

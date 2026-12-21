@@ -5,7 +5,7 @@ description: Runs a bounded retrospective on an Aura work session and ranks impr
 
 # Retro
 
-Claude Code version of Aura's `retro` skill (v1.2.1): loop stage 8, Learn (`docs/workflow-loop.md`). It suggests candidates. It doesn't change instructions, memories, tests, or checks until the user approves.
+Claude Code version of Aura's `retro` skill (v1.4.0): loop stage 8, Learn (`docs/workflow-loop.md`). It suggests candidates. It doesn't change instructions, memories, tests, or checks until the user approves.
 
 ## 1. Collect evidence
 
@@ -22,6 +22,8 @@ Go through the session for what was slow, confusing, failed, repeated, or needed
 | Observation | Nothing above fits | Capture one concrete failure mode before adding any rule |
 
 ## 3. Rank and present (at most five)
+
+When a root cause is proposed, put it first with the evidence for it and a deterministic check that would catch the failure. Keep uncertainty visible. Otherwise rank the observed problems as usual.
 
 For each candidate:
 

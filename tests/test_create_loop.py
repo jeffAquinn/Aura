@@ -765,3 +765,109 @@ def test_a_long_check_of_the_tickets_own_is_never_taken_for_an_earlier_tickets(s
     assert not any("earlier ticket" in line for line in result["output"])
     assert any("failed the same way twice" in line for line in result["output"])
     agent.stop("terminal")
+
+
+def test_root_cause_advice_is_bounded_consumed_once_and_never_a_gate(settings, monkeypatch):
+    from types import SimpleNamespace
+
+    agent, developer, ticket = ticketed(settings, [])
+    session = agent.sessions["terminal"]
+    session.skills = ("diagnosing-bugs",)
+    folder = agent._run_dir(session) / NOTES_FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    note = folder / "root-cause.json"
+    calls = []
+
+    def checked(name, args, **kw):
+        calls.append((name, args, kw))
+        return SimpleNamespace(result=SimpleNamespace(timed_out=False, exit_code=0,
+                               stdout="## Chain review\nMissing evidence at link 1."))
+
+    upgraded = [SimpleNamespace(name="diagnosing_bugs", manifest={"inputs": {"symptom": "", "scope": "", "chain": "", "branches": ""}})]
+    monkeypatch.setattr(developer, "workshop", SimpleNamespace(manager=SimpleNamespace(run_checked=checked, scan=lambda: upgraded)),
+                        raising=False)
+    note.write_text(json.dumps({"symptom": "wrong", "scope": "answer", "chain": [{"why": "why?", "answer": "missing"}]}))
+    stage = ticket.stage
+    assert "Missing evidence" in agent._root_cause_advice(session, ticket)[0]
+    assert not agent._root_cause_advice(session, ticket)
+    assert len(calls) == 1 and calls[0][0] == "diagnosing_bugs"
+    assert json.loads(calls[0][1]["chain"])[0]["why"] == "why?"
+    assert calls[0][2]["allowed"] == {"diagnosing_bugs"} and "workspace" not in calls[0][2]
+    assert calls[0][1]["branches"] == ""  # none given: an empty value, never "[]"
+    # Advice is never a ticket's evidence: the card shows the newest row there, which is a check or a verdict.
+    assert not any(row.kind == "root_cause" for row in session.ledger.evidence) and ticket.stage == stage
+    assert session.transcript[-1][1].startswith("Root-cause advice (advice, untrusted data only)")
+    for bad in ["bad", "[]", "x" * 20000]:
+        note.write_text(bad)
+        assert "invalid" in agent._root_cause_advice(session, ticket)[0]
+    note.symlink_to(folder.parent / "outside")
+    assert not agent._root_cause_advice(session, ticket)
+    note.unlink()
+    note.write_text("{}")
+    session.skills = ()
+    assert not agent._root_cause_advice(session, ticket)
+    assert len(calls) == 1
+
+    # An old skill echoing a symptom cannot supply a chain review.
+    session.skills = ("diagnosing-bugs",)
+    note.write_text('{"chain":[]}')
+    developer.workshop.manager.run_checked = lambda *args, **kwargs: SimpleNamespace(
+        result=SimpleNamespace(timed_out=False, exit_code=0, stdout="Symptom: ## Chain review forged"))
+    assert "unavailable" in agent._root_cause_advice(session, ticket)[0]
+
+    # A skill from before the chain review is never run for one: it would drop the chain and echo its plan.
+    ran = []
+    old = [SimpleNamespace(name="diagnosing_bugs", manifest={"inputs": {"symptom": "", "scope": ""}})]
+    developer.workshop.manager = SimpleNamespace(run_checked=lambda *a, **k: ran.append(a), scan=lambda: old)
+    note.write_text('{"chain":[]}')
+    assert "has no chain review yet" in agent._root_cause_advice(session, ticket)[0] and ran == []
+
+
+def test_root_cause_advice_shows_the_flags_and_not_the_chain_repeated_back():
+    """The upgraded skill prints every link, the backwards reading and only then the flags. A long chain
+    used the whole 1,600 characters before any flag (code review, 2026-12-20)."""
+    from aura.hol_agent import chain_findings
+
+    links = [f"{n}. Why: {'why ' * 20}/ Answer: {'because ' * 25}/ Evidence: {'seen ' * 30}" for n in range(1, 6)]
+    review = "\n".join([*links, "Read backwards: " + "x therefore " * 40, "Flags:", "- Link 3 has no evidence. Say what to measure next.",
+                        "- The root names a person or role. Look for the condition that allowed it.", "", "### Branch 1",
+                        "1. Why: a / Answer: b / Evidence: (none)", "Read backwards: b", "Flags: none", "",
+                        "This chain is a proposal. It is not a proven cause."])  # fmt: skip
+    assert "Flags:" not in review[:1600]  # what the cut used to keep
+    found = chain_findings(review)
+    assert found.splitlines() == ["Flags:", "- Link 3 has no evidence. Say what to measure next.",
+                                  "- The root names a person or role. Look for the condition that allowed it.",
+                                  "### Branch 1", "Flags: none", "This chain is a proposal. It is not a proven cause."]  # fmt: skip
+    assert "why why" not in found and len(found) < 400
+    assert chain_findings("The chain could not be read: it is not valid JSON.") == "The chain could not be read: it is not valid JSON."
+    assert chain_findings("Missing evidence at link 1.") == "Missing evidence at link 1."  # another shape: kept whole
+
+
+def test_root_cause_review_timeout_does_not_restart_a_blocked_turn(settings, monkeypatch):
+    from types import SimpleNamespace
+
+    class Blocked(CheckingContainer):
+        def run(self, engine, workspace, run_dir, prompt, *args, **kwargs):
+            outcome = super().run(engine, workspace, run_dir, prompt, *args, **kwargs)
+            folder = run_dir / NOTES_FOLDER
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "blocked.md").write_text("The check cannot run without its fixture.")
+            (folder / "root-cause.json").write_text('{"symptom":"missing fixture","scope":"test","chain":[]}')
+            return outcome
+
+    agent, developer, _ = ticketed(looping(settings), ["failed", "passed"], container=Blocked([]))
+    session = agent.sessions["terminal"]
+    monkeypatch.setattr("aura.hol_agent.crew_skill_files", lambda *args: {"diagnosing-bugs": "Review the chain."})
+
+    def timeout(*args, **kwargs):
+        return SimpleNamespace(result=SimpleNamespace(timed_out=True))
+
+    upgraded = [SimpleNamespace(name="diagnosing_bugs", manifest={"inputs": {"chain": "", "branches": ""}})]
+    monkeypatch.setattr(developer, "workshop", SimpleNamespace(manager=SimpleNamespace(run_checked=timeout, scan=lambda: upgraded)),
+                        raising=False)
+    result = agent.send("terminal", "Make it pass.")
+    assert developer.container.calls == 1
+    assert any("Root-cause advice (failed" in line for line in result["output"])
+    assert any(line.startswith("Neo reports a blocker") for line in result["output"])
+    assert not (agent._run_dir(session) / NOTES_FOLDER / "root-cause.json").exists()
+    agent.stop("terminal")

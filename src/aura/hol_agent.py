@@ -447,6 +447,28 @@ class AgentSession:
     stop: threading.Event = field(default_factory=threading.Event, repr=False)
 
 
+
+def chain_findings(review: str) -> str:
+    """What diagnosing_bugs found in a chain, without the chain repeated back: the flags of the chain and
+    of each branch, what it couldn't read or left out, and its closing line. Neo wrote the links himself,
+    and with them shown first a cut left no room for the flags. A review in another shape is kept whole."""
+    kept: list[str] = []
+    flags = False
+    for line in review.splitlines():
+        text = line.strip()
+        if text.startswith("Flags:"):
+            kept.append(text)
+            flags = text == "Flags:"
+        elif flags and text.startswith("- "):
+            kept.append(text)
+        else:
+            flags = False
+            if text.startswith(("### Branch", "The chain could not be read", "Only the first",
+                                "[The review was shortened", "This chain is a proposal")):  # fmt: skip
+                kept.append(text)
+    return "\n".join(kept) if any(line.startswith("Flags:") or "could not be read" in line for line in kept) else review
+
+
 class HolAgent:
     """Owns the Developer-side half of an HOL session; never exposes engine credentials."""
 
@@ -1032,6 +1054,9 @@ class HolAgent:
             session.sandbox_slot.new_turn()
             self._clear_decision(session)  # only a decision made in this turn is applied at its end
             self._note_file(session, "blocked.md", 0, remove=True)  # and only a blocker reported in it
+            diagnosis_ticket = self._active_ticket(session)
+            diagnosing = self._verify_failed(session)
+            self._note_file(session, "root-cause.json", 0, remove=True)
             # H3: with held files the workspace already differs from the Vault, so "Neo changed files"
             # is measured against the workspace as this turn found it.
             start = workspace_snapshot(session.work) if session.held else None
@@ -1138,7 +1163,10 @@ class HolAgent:
                 changed = True
             checked = self._check_ticket(session, changed=changed)
             checked += self._review_ticket(session)  # W6: Verify passed → the read-only review pass
-            checked += self._read_blocker(session)
+            blocker = self._read_blocker(session)
+            if diagnosing or blocker or self._verify_failed(session):
+                checked += self._root_cause_advice(session, diagnosis_ticket)
+            checked += blocker
             if (intent := self._read_decision(session)) is not None:  # belief levels, T4
                 checked += self._neo_decides(session, *intent, user_held=user_held)
             self.audit.record("hol_agent_message", terminal=terminal_id, engine=engine.name, actor="neo",
@@ -4905,6 +4933,58 @@ class HolAgent:
             text = ("[the start was left out] " + text[-limit:]) if newest else (text[:limit] + " [the rest was left out]")
         return text
 
+    def _root_cause_advice(self, session: AgentSession, ticket: Ticket | None) -> list[str]:
+        """Read a failure note once. Only the approved offline skill may assess its contents. The advice
+        goes to the terminal, the transcript, the Neo log and the audit log. It is never a ticket's
+        evidence: the last row there is what the ticket's card shows, and that is a check or a verdict."""
+        if "diagnosing-bugs" not in getattr(session, "skills", ()):
+            return []
+        try:
+            text = self._note_file(session, "root-cause.json", 12_000, remove=True, newest=False)
+            if not text:
+                return []
+            data = json.loads(text)
+            if not isinstance(data, dict) or not isinstance(data.get("chain"), list):
+                raise TypeError("missing chain")
+            given = {key: data.get(key, "") for key in ("scope", "symptom")}
+            if not all(isinstance(value, str) for value in given.values()) or not isinstance(data.get("branches", []), list):
+                raise TypeError("invalid fields")
+            given["chain"] = json.dumps(data["chain"], ensure_ascii=False)
+            # No branches is an empty value, as the skill's manifest says: "[]" would be reviewed as none found.
+            given["branches"] = json.dumps(data["branches"], ensure_ascii=False) if data.get("branches") else ""
+        except (ValueError, TypeError, RecursionError, OSError):
+            status, summary = "invalid", "Expected a bounded JSON object with symptom, scope, chain and optional branches."
+        else:
+            try:
+                manager = self.developer.workshop.manager
+                installed = next((skill for skill in manager.scan() if skill.name == "diagnosing_bugs"), None)
+                if installed is None or "chain" not in (installed.manifest or {}).get("inputs", {}):
+                    # An older skill would drop the chain and echo the plan: nothing is run for that.
+                    status, summary = "unavailable", "The installed skill has no chain review yet."
+                else:
+                    run = manager.run_checked("diagnosing_bugs", given, allowed={"diagnosing_bugs"}, actor="Aura",
+                                              ticket=ticket.id if ticket else "")
+                    result = run.result
+                    if result.timed_out or result.exit_code:
+                        status, summary = "failed", "The sandbox did not finish the check."
+                    elif not (review := ("\n" + result.stdout).partition("\n## Chain review\n")[2].strip()):
+                        status, summary = "unavailable", "The installed skill has no chain review yet."
+                    else:
+                        status = "advice"
+                        summary = self.masker.mask(chain_findings(review))[:1600]  # masked whole, then cut
+            except Exception as error:  # noqa: BLE001
+                status, summary = "unavailable", f"Could not run the approved skill ({type(error).__name__})."
+        line = f"Root-cause advice ({status}, untrusted data only) · " + " ".join(summary.split())
+        session.transcript.append(("Aura", line))
+        try:
+            self.log.record(session.root.name, session.created, "root_cause", ticket=ticket.id if ticket else "",
+                            status=status, advice=line)
+            self.audit.record("hol_root_cause", terminal=session.terminal_id, actor="Aura",
+                              ticket=ticket.id if ticket else "", status=status)
+        except Exception:  # noqa: BLE001
+            line += " (Could not record the advice.)"
+        return [line]
+
     def _read_blocker(self, session: AgentSession) -> list[str]:
         """Neo's blocker report from this turn (C7): shown, audited by size, and read once. It ends
         the server's own turns: what blocks him is the user's to resolve."""
@@ -4989,6 +5069,11 @@ class HolAgent:
                 + WORK + "\n\n" + MORAL_CODE + "\n\n" + GUIDING_PRINCIPLE + "\n\n" + ONION_NOTE + "\n\n"
                 + ((wisdom + "\n\n") if (wisdom := aura.wisdom.section(message)) else "")  # chosen for his message
                 + PROPOSALS_NOTE + "\n\n"
+                + ("Only on an unexplained check failure, use diagnosing-bugs before a fix, blocker or retro. "
+                   "Keep the evidence in /aura-notes/notes.md and write /aura-notes/root-cause.json with string "
+                   "symptom and scope, chain as an array of {why, answer, evidence} strings, and branches as an "
+                   "array of such chains. The conclusion is a proposal. Never guess missing evidence.\n"
+                   if "diagnosing-bugs" in getattr(session, "skills", ()) else "")
                 + belief_text(session.belief) + "\n\n"  # 2026-12-04, approved by Aura
                 + ((corrections + "\n\n") if (corrections := correction_section("neo")) else "")  # B3
                 + workflow_brief(HOL_DIVER_LEAD) + "\n"

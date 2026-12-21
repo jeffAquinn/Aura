@@ -486,3 +486,9 @@ def test_the_adviser_sees_the_plans_other_tickets_in_order_with_their_state_and_
     assert "Plan ticket 0 (not opened yet)" in sent and "a ticket the record doesn't hold yet" in sent
     assert "## The plan's whole-goal check\ncd _scratch/wc && python3 -m unittest -q" in sent
     agent.stop("terminal")
+
+
+def test_root_cause_adviser_asks_for_missing_evidence_without_deciding():
+    prompt = consult_prompt(goal="", ticket="", neighbours=[], check="", result="failed", question="Why?", findings="")
+    assert "root-cause chain" in prompt and "missing evidence" in prompt
+    assert "approves nothing" in prompt
