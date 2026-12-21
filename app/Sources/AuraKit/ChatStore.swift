@@ -70,6 +70,8 @@ public final class ChatStore {
     public private(set) var phase: Phase = .idle {
         didSet {  // a request that waited for the chat to be free goes once whatever ended here is done (P9)
             if phase == .idle, oldValue != .idle { Task { @MainActor [weak self] in self?.sendDueGoalRequest() } }
+            let waits = phase == .awaitingApproval
+            if waits != (oldValue == .awaitingApproval) { onWaitingForUser(waits) }
         }
     }
     public var connection: Connection = .starting
@@ -146,6 +148,8 @@ public final class ChatStore {
     @ObservationIgnored private var speakingItem: UUID?
     /// A Developer build started from the chat (the app then follows it, to say when it's ready).
     @ObservationIgnored public var onBuildStarted: (String) -> Void = { _ in }
+    /// A card began (true) or stopped (false) waiting for the user, so the app can say so outside its window.
+    @ObservationIgnored public var onWaitingForUser: (Bool) -> Void = { _ in }
     /// Installed by the desktop host when the HOL Terminal is available.  ChatView can invoke it
     /// only from its explicit Reviewer action; ordinary chat sends never consult this callback.
     @ObservationIgnored public var onForwardHOLFeedback: (@MainActor (String, String) async -> Bool)?
@@ -645,6 +649,8 @@ public final class ChatStore {
     }
     /// The busy state belongs to a Slack command, not to something typed here.
     public var isAnsweringElsewhere: Bool { remoteTurn != nil && isBusy }
+    /// The turn came from Slack, even while its card waits: its notification is `onRemoteAnswer`'s.
+    public var isRemoteTurn: Bool { remoteTurn != nil }
     public var isBusy: Bool {
         phase == .thinking || phase.isPrefilling || phase == .waking || phase == .streaming || phase == .stopping
     }

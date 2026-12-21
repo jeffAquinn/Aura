@@ -96,6 +96,9 @@ class Settings:
     create_auto_seconds: float = 1200.0
     # Creative Process path planning is on by default; T8 will expose the app toggle.
     creative_process: bool = True
+    # A plan only when the user asks for one: /plan, "Plan:" or plain words (the user, 2026-12-21). Off: the
+    # local planner also plans work that looks like several steps. Aura's instructions stay the same.
+    plans_on_request: bool = True
     # Complex work agrees on success before it starts, and a vague request gets one question about its aim
     # (resolution-design.md, S3 and S4). Off only for tests of plans from before it.
     success_agreement: bool = True
@@ -161,6 +164,7 @@ class Settings:
             guided_path=env("AURA_GUIDED_PATH", "on").strip().lower() not in {"0", "false", "no", "off"},
             intent_mode=env("AURA_INTENT_MODE", "off").strip().lower(),
             success_agreement=env("AURA_SUCCESS_AGREEMENT", "on").strip().lower() not in {"0", "false", "no", "off"},
+            plans_on_request=env("AURA_PLANS_ON_REQUEST", "on").strip().lower() not in {"0", "false", "no", "off"},
             creative_process=env("AURA_CREATIVE_PROCESS", str(d.creative_process)).strip().lower()
             not in {"0", "false", "no", "off"},
             sandbox_tool=env("AURA_SANDBOX_TOOL", "off").strip().lower() in {"1", "true", "yes", "on"},

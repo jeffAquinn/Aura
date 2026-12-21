@@ -201,6 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.onBuildStarted = { [weak self] _ in self?.checkAlerts() }
         feed.onMessages = { [weak self] in self?.messagesArrived($0) }
         store.onRemoteAnswer = { [weak self] in self?.answeredInSlack($0) }
+        store.onWaitingForUser = { [weak self] in self?.waitingForUser($0) }
         notifier.onOpen = { [weak self] in self?.showPanel() }
         startServer()
         // Opening Aura should visibly open it: show the panel once the menu bar icon is placed.
@@ -394,6 +395,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func answeredInSlack(_ answer: IncomingMessage) {
         guard !(panel.isVisible && panel.isKeyWindow) else { return }
         notifier.post(answer)
+    }
+
+    /// A card began or stopped waiting: the menu bar icon shows it, and a notification if the panel isn't in front.
+    private func waitingForUser(_ waits: Bool) {
+        statusItem.setWaiting(waits)
+        if !waits {
+            notifier.clearWaiting()
+        } else if !(panel.isVisible && panel.isKeyWindow), !store.isRemoteTurn {  // Slack turns have their own
+            notifier.postWaiting()
+        }
     }
 
     // MARK: - panel

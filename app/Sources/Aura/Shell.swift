@@ -43,15 +43,29 @@ final class StatusItemController: NSObject {
     /// The icon's frame in screen coordinates, to hang the panel beneath it.
     var buttonFrame: NSRect? { item.button?.window?.frame }
 
+    private var alert: String?
+    private var waiting = false
+
     /// The Continuous Audit's high-priority alert: a red warning sign replaces the sparkle until
     /// the user answers it in the Workshop.
     func setAlert(_ tooltip: String?) {
+        alert = tooltip
+        showGlyph()
+    }
+
+    /// A card waits for the user: an orange hand, unless a security alert is showing.
+    func setWaiting(_ waits: Bool) {
+        waiting = waits
+        showGlyph()
+    }
+
+    private func showGlyph() {
         guard let button = item.button else { return }
-        if let tooltip {
-            let config = NSImage.SymbolConfiguration(paletteColors: [.white, .systemRed])
-            let glyph = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: tooltip)?
-                .withSymbolConfiguration(config)
-            glyph?.isTemplate = false  // keep the red: this one must stand out
+        if let tooltip = alert ?? (waiting ? "Aura needs your answer" : nil) {
+            let config = NSImage.SymbolConfiguration(paletteColors: alert != nil ? [.white, .systemRed] : [.systemOrange])
+            let glyph = NSImage(systemSymbolName: alert != nil ? "exclamationmark.triangle.fill" : "hand.raised.fill",
+                                accessibilityDescription: tooltip)?.withSymbolConfiguration(config)
+            glyph?.isTemplate = false  // keep the colour: these must stand out
             button.image = glyph
             button.toolTip = tooltip
         } else {

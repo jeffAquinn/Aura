@@ -2,6 +2,11 @@ import AuraKit
 import SwiftUI
 
 enum ChatSkillCommand {
+    /// Aura's own command, listed above the Workshop's skills. The server reads it (path_triage.py).
+    static let plan = "/plan "
+
+    static func offersPlan(_ query: String) -> Bool { "plan".hasPrefix(query) }
+
     static func query(_ draft: String) -> String? {
         guard draft.first == "/", draft.dropFirst().allSatisfy({
             $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-"
@@ -30,6 +35,11 @@ struct ChatSkillPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if ChatSkillCommand.offersPlan(query) {
+                row("/plan", "Plan first: Aura shows you the steps to approve before she starts.") {
+                    select(ChatSkillCommand.plan)
+                }
+            }
             Text("Workshop skills").font(.caption.bold()).foregroundStyle(.secondary)
             if let skills {
                 let matches = ChatSkillCommand.matches(skills, query: query)
@@ -39,18 +49,7 @@ struct ChatSkillPicker: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(matches) { skill in
-                                Button {
-                                    select("/" + skill.name + " ")
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("/" + skill.name).font(.body.monospaced().bold())
-                                        Text(skill.purpose).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                    }
-                                    .padding(5).frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .help(skill.purpose)
+                                row("/" + skill.name, skill.purpose) { select("/" + skill.name + " ") }
                             }
                         }
                     }.frame(height: CGFloat(min(matches.count, 3)) * 68)
@@ -69,5 +68,18 @@ struct ChatSkillPicker: View {
             do { skills = try await transport.skills().installed }
             catch { failed = true }
         }
+    }
+
+    private func row(_ command: String, _ purpose: String, choose: @escaping () -> Void) -> some View {
+        Button(action: choose) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(command).font(.body.monospaced().bold())
+                Text(purpose).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            .padding(5).frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(purpose)
     }
 }

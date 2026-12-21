@@ -2444,7 +2444,7 @@ struct InputBar: View {
             return Self.neoProtocolPrompt(for: engine)
         }
         if store.holSessionActive && store.holNeo != nil { return "Ask Trinity…" }
-        return "Ask \(store.persona.name)… or type / for skills"
+        return "Ask \(store.persona.name)… or type / for commands"
     }
 
     static func neoProtocolPrompt(for engine: EngineInfo) -> String {

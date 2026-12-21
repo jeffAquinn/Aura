@@ -140,11 +140,15 @@ from aura.omlx_memory import user_message as omlx_user_message
 from aura.path_checks import agreement
 from aura.path_triage import (
     AGREEMENT_QUESTION,
+    accepts_plan,
     aim_question,
     chosen_aim,
+    drops_plan,
     goes_ahead,
     has_explicit_plan_intent,
+    mentions_plan,
     needs_path_plan,
+    plan_command,
     vague_aims,
 )
 from aura.persona import MEMORY_PROMPT, MEMORY_PROMPT_SHORT, system_prompt
@@ -1051,7 +1055,7 @@ class Aura:
         # the Vault (is a criterion met already?), and another card's answer can change that: so a message
         # being resumed keeps the cards it had, and make_plan starts only a plan whose call had a card.
         plan = InterruptOnConfig(allowed_decisions=["approve", "reject"], description=describe,
-                                 when=self._plan_card_shown(lambda request: (self.settings.intent_mode != "enforce"
+                                 when=self._plan_card_shown(lambda request: self._plan_allowed and (self.settings.intent_mode != "enforce"
                                                               or bool(request.tool_call["args"].get("intent_ticket")))
                                              and plan_is_valid(request.tool_call["args"].get("goal"),
                                                                            request.tool_call["args"].get("steps"),
@@ -1175,6 +1179,7 @@ class Aura:
         self._resuming_calls: frozenset[str] = frozenset()  # the answered card's calls (R2, T8)
         # Shared by every rebuild of the agent. A running plan's tools are shown on top of each turn's.
         self._requested_skill: str | None = None
+        self._plan_allowed = True  # this turn may make a plan (_plan_wanted); resume() reads it again
         self._flow: onion_flow.Flow | None = None
         self._flow_turn = False
         self._selection = CapabilitySelection(
@@ -1242,6 +1247,9 @@ class Aura:
     def _turn_gate(self, name: str) -> str | None:
         if self._requested_skill and name.startswith("skill_") and name != self._requested_skill:
             return f"The user selected only {self._requested_skill} for this turn."
+        if name == "make_plan" and not self._plan_allowed:
+            return ("The user didn't ask for a plan. Do the work directly, one step at a time, or answer in chat. "
+                    "If a plan would really help, tell them they can send /plan with their request.")
         why = off_path(self.toolbox.plans, name) if self.settings.guided_path else None
         if why is not None:  # it describes the plan, maybe one another conversation made private (R2)
             try:
@@ -1655,6 +1663,7 @@ class Aura:
             self._checkpointer.delete_thread(old)  # forgotten means forgotten, on disk too
             self._transcripts.clear(old)  # and so is what compaction had moved out of its memory (C3)
             self.toolbox.state.delete_record(self.UNSAVED, old)
+            self.toolbox.state.delete_record(self.PLAN_ASKED, old)
             self.toolbox.vault.dropped.clear(old)  # a dropped file's grant ends with its conversation (T2)
             if end_plan:
                 try:
@@ -2201,6 +2210,10 @@ class Aura:
         that Developer in the chat box, so Aura hands the message to it (ask_developer)."""
         if self._pending:
             raise RuntimeError("An approval is pending; answer it with resume() first.")
+        if developer is None and not self.trinity and (asked := plan_command(text)) is not None:
+            if not asked:
+                return iter([Text("Say what to plan after /plan, for example: /plan sort my receipts by month.")])
+            text = f"Plan: {asked}"  # one way to ask, so the planner, its questions and Re-plan all read it alike
         self.turn_id = turn_id
         self.origin, self.reply_to = origin, reply_to
         self._flow = None
@@ -2213,6 +2226,9 @@ class Aura:
         self._settle()  # the last turn was stopped mid-way: give its open tool calls a result
         self.toolbox.state.delete_record(self.UNSAVED, self.thread_id)  # the user went on from it
         self._turn_notices: set[str] = set()  # each notice is said once per turn
+        # Plans on request: only where the user talks to Aura herself. Trinity's plans have their own rules.
+        on_request = self._plans_on_request
+        self._plan_allowed = not on_request
         choice = command(text) if origin == "mac" and developer is None else None
         self._requested_skill = choice[0] if choice else None
         selected = self._select_turn_tools(choice[1] if choice else text, developer)
@@ -2287,11 +2303,17 @@ class Aura:
                     planned = chosen
                     selected = self._select_turn_tools(planned)
             elif not before and (aims := vague_aims(text)):  # later on, the conversation says what "the report" is
+                if on_request:
+                    self._plan_wanted(text, text)
                 question = AIMessage(content=aim_question(aims), additional_kwargs={"aims": {"request": text, "aims": aims}})
                 self._agent.update_state(self._config, {"messages": [*messages, question]}, as_node="model")
                 self._finish_without_model()
                 return iter([Text(question.content)])
         clarification = enforce and re.match(r"^purpose [a-f0-9]{10}:", text, re.IGNORECASE)
+        if on_request:  # `planned`: the answer to Aura's question belongs to the request it was about
+            self._plan_allowed = self._plan_wanted(text, planned)
+            if self._plan_allowed and self.toolbox.plans is not None:
+                self._load(["make_plan"])  # with no local planner, or none of its paths, the model may make it
         path_candidate = (
             (self.settings.creative_process or enforce)
             and self.primary
@@ -2301,7 +2323,7 @@ class Aura:
                 enforce and (clarification or has_explicit_plan_intent(text))
                 and self._failed_route()
             ))
-            and (clarification or needs_path_plan(planned))
+            and (clarification or (has_explicit_plan_intent if on_request else needs_path_plan)(planned))
             and (enforce or any(tool.name not in PLAN_TOOLS for tool in selected))
         )
         if path_candidate and (planner := self._local_planner_model()) is not None:
@@ -2311,6 +2333,36 @@ class Aura:
         if path_candidate and self.settings.intent_mode == "enforce":
             return iter([Text("This plan needs the local planner. No actions started.")])
         return self._kept_until_saved(messages[0], self._run({"messages": messages}, cancel=cancel), cancel)
+
+    PLAN_ASKED = "plan_asked"  # state.sqlite record kind: this conversation's request for a plan, while it is open
+    PLAN_FOLLOW_UPS = 3  # messages after the request that may settle its details
+
+    @property
+    def _plans_on_request(self) -> bool:
+        """Only where the user talks to Aura herself: Trinity's plans, and enforced intent, have their own rules."""
+        return (self.settings.plans_on_request and self.primary and not self.trinity
+                and self.settings.intent_mode != "enforce")
+
+    def _plan_wanted(self, text: str, planned: str) -> bool:
+        """Whether the user asked for a plan, in this message or in an open request it follows. `planned`: the request
+        this message is about."""
+        state, left = self.toolbox.state, None
+        kept = state.record(self.PLAN_ASKED, self.thread_id)
+        last = next((m for m in reversed(self._agent.get_state(self._config).values.get("messages", []))
+                     if isinstance(m, AIMessage) and m.text), None)
+        if drops_plan(text):
+            pass
+        elif has_explicit_plan_intent(planned) or (last is not None and accepts_plan(last.text, text)):
+            left = self.PLAN_FOLLOW_UPS
+        elif kept is not None and kept[1]["left"] > 0:
+            left = kept[1]["left"] - 1
+        elif mentions_plan(text):
+            left = 0  # for this turn
+        if left is not None:
+            state.put_record(self.PLAN_ASKED, self.thread_id, "open", {"left": left})
+        elif kept is not None:
+            state.delete_record(self.PLAN_ASKED, self.thread_id)
+        return left is not None
 
     # An ordinary message joins the conversation when the model starts, and before that the model may load or
     # the planner think for minutes. Until then it is kept here, so a restart can't lose it (2026-12-18).
@@ -2553,9 +2605,14 @@ class Aura:
         # relevant to the initial plain-language request. Restore every schema before resuming;
         # this affects only the post-approval turn, never the fast first response.
         self.reload_tools()
+        # After a restart too: the turn may make a plan only if its message asked for one, or its card shows one.
+        self._plan_allowed = (not self._plans_on_request or any(a["name"] == "make_plan" for a in actions)
+                              or self.toolbox.state.record(self.PLAN_ASKED, self.thread_id) is not None)
         decisions = []
         for action, answer, edit, tool_call_id in zip(actions, approvals, edits, calls):
             ok = bool(answer.get("approve")) if isinstance(answer, dict) else bool(answer)
+            if ok and action["name"] == "make_plan":  # asked for and started: the next plan needs its own request
+                self.toolbox.state.delete_record(self.PLAN_ASKED, self.thread_id)
             if ok:  # an approved egress (web search) gets its single-use grant (tools/egress.py)
                 self.toolbox.search.gate.grant_for(action["name"], action["args"], answering, tool_call_id)
                 if action["name"] in SITE_READS and self._site_card(action["args"]):  # a new host, approved

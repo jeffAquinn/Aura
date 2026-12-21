@@ -11,6 +11,12 @@ import Testing
     #expect(ChatSkillCommand.query("look /here") == nil)
 }
 
+@Test func planIsOfferedWhileItsNameIsTyped() {
+    #expect(ChatSkillCommand.offersPlan("") && ChatSkillCommand.offersPlan("pl") && ChatSkillCommand.offersPlan("plan"))
+    #expect(!ChatSkillCommand.offersPlan("planner") && !ChatSkillCommand.offersPlan("resolve"))
+    #expect(ChatSkillCommand.query(ChatSkillCommand.plan) == nil)  // chosen: the list closes
+}
+
 @Test func chatSkillMatchesOnlyLoadedWorkshopTools() throws {
     let skills = try JSONDecoder().decode([SkillInfo].self, from: Data("""
     [

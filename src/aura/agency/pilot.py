@@ -248,7 +248,7 @@ def start(state, offer, route, approval):
     card["approved_lesson"] = state["Knowledge"].get(offer.principle)
     if not approval(card):
         raise ValueError("Scope and commitment require human approval")
-    del state["fits"][offer.scope_sha256]
+    state["fit"] = state["fits"].pop(offer.scope_sha256)  # kept with the job, into its Resolution
     state["active"] = offer.model_dump()
     state["attempts"] = card["phase_a_attempts"]
     state["review"] = None
@@ -326,6 +326,7 @@ def finish(state, scope, outcome, approval):
         "decision": offer.work,
         "checks": state.pop("review"),
         "qualification": state.pop("attempts"),
+        "sandbox_check": state.pop("fit", None),  # None: a job started before the check existed
         "principle": offer.principle,
         **outcome.model_dump(exclude={"actual", "received", "refunds"}),
     }

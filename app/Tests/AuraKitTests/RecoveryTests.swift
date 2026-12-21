@@ -72,6 +72,23 @@ struct RecoveryTests {
         #expect(s.items.count == 3)
     }
 
+    /// The menu bar icon and the notification follow this (the user, 2026-12-21).
+    @Test func theAppHearsWhenACardStartsAndStopsWaiting() async {
+        let fake = StoppableTransport()
+        fake.kept = ConversationInfo(
+            messages: [], pending: PendingApproval(approvalId: "a-1", actions: [
+                PendingAction(tool: "create_folder", description: "create folder 'Plans/'")]), recoveryNote: nil)
+        let s = ChatStore()
+        s.transport = fake
+        var heard: [Bool] = []
+        s.onWaitingForUser = { heard.append($0) }
+        await s.restoreConversation()
+        #expect(heard == [true] && !s.isRemoteTurn)
+        s.decide([false])
+        #expect(heard == [true, false])
+        await s.turnTask?.value
+    }
+
     // Aura's ruling, 2026-12-14: a reconnect that restores the server's chat into an empty one replaces the
     // shown conversation, so a take begun before it is cancelled and its words cannot reach the restored draft.
     @Test func aRestoreEndsTheDictationContext() async {

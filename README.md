@@ -351,8 +351,12 @@ clutter (`find_clutter`) and move it to the Trash with one approval (`tidy_vault
 
 ### Plans
 
-For a job of several dependent steps, such as a research note built from vault notes and web
-sources, Aura first writes a plan with `make_plan`. Each step names one tool (or "think", or "review"),
+Aura works directly unless you ask for a plan. To get one, start a message with `/plan` (type `/` to
+pick it) or `Plan:`, or ask in plain words ("make a plan for…"). It suits a job of several dependent
+steps, such as a research note built from vault notes and web sources. Aura may ask about the
+details first; your request stays open for your next three messages, or until you drop it. Without a request,
+code refuses a plan the model tries to make. Each action still shows its own card. With
+`AURA_PLANS_ON_REQUEST=off` the local planner also plans work that looks like several steps. Each step names one tool (or "think", or "review"),
 what it does, when it counts as done, and the steps it waits for. Aura's code checks the plan: no
 cycles, only tools Aura has, at most 20 steps. You then see it on a plan card, with **Start Plan** or
 **Deny** (the default). Starting a plan approves its direction only: every step that writes, runs
@@ -369,11 +373,11 @@ answer: the step fails, and the plan stops and asks you what to do.
 - **Private data:** once the conversation has read your mail, messages or files, anything a plan
   sends off this Mac asks you first, in every turn (R2). **New Chat** ends the running plan.
 
-- **The path (the Creative Process):** for a clear multi-step request, a local model first proposes
+- **The path (the Creative Process):** when you ask for a plan, a local model first proposes
   the path from where things stand to the goal, and it arrives on the same plan card. Each step has a
   check that code runs (a file exists, a file contains some text, a count in the tool's result, the
   tool finished without an error), and the goal has its own criteria, checked after every step. A
-  plan is complete only when its criteria pass. Start a message with `Plan:` to ask for one.
+  plan is complete only when its criteria pass.
 - **Checks in Python:** a `python` check never runs by itself. It is proved when Aura runs exactly
   that code with `run_python`, whose own card shows the code first.
 - **Self-correction:** a step that fails its check is retried once without asking. If the retry fails

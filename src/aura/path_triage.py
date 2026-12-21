@@ -4,10 +4,26 @@ from __future__ import annotations
 
 import re
 
+# A new plan asked for in plain words. "Show me the plan" is about one that exists; a meal plan is a document.
+_NEW_PLAN = (r"(?:(?:step[- ]by[- ]step|detailed|structured|simple|short|quick|rough|clear|new|better|good|proper|full|complete|"
+             r"careful|brief|solid|project)\s+){0,2}plan\b")
 _EXPLICIT_PLAN = re.compile(
     r"(?im)^\s*(?:please\s+)?(?:plan\s*:|project\s*:|plan\s+mode\b|plan\s+(?=\S))"
     r"|\b(?:use|enter|switch\s+to)\s+plan\s+mode\b"
+    r"|\b(?:make|create|write(?:\s+up)?|draft|give|show|propose|prepare|come\s+up\s+with|put\s+together|work\s+out)\s+"
+    rf"(?:me\s+|us\s+)?an?\s+{_NEW_PLAN}"
+    r"|\bmake\s+(?:the|that)\s+plan(?=\s*(?:$|[.!?,]))"
+    rf"|(?<!do )(?<!should )\bI(?:\s+would|['’]d)?\s+(?:want|need|like)\s+an?\s+{_NEW_PLAN}"
+    r"|\b(?:can|could|will|would)\s+you\s+(?:please\s+)?plan\s+(?=\S)|\bhelp\s+me\s+plan\b"
 )
+_PLAN_COMMAND = re.compile(r"(?is)\s*/plan(?:\s+(.*?))?\s*")
+# "Don't make a plan": the refusal has to govern the words that ask, so "Don't start yet, make a plan" still asks.
+_NOT_THIS = re.compile(r"(?i)\b(?:don['’]?t|do\s+not|never|not|no\s+need|rather\s+not)\s+(?:(?:want|need|have|you|to|just|even|bother|please)\s+)*$")
+_DROPS_PLAN = re.compile(
+    r"(?i)\b(?:(?:don['’]?t|do\s+not|no\s+need\s+to)\s+(?:want|need|make|use|write|bother\s+with)\s+(?:an?|any|the)\s+plan"
+    r"|(?:without|skip|forget|drop|no\s+need\s+for)\s+(?:an?|any|the)\s+plan|no\s+plan|never\s*mind)\b"
+)
+_YES = re.compile(r"(?i)\s*(?:(?:yes|yep|yeah|ok|okay|sure|please|go ahead|do it|do that)[ ,.!]*)+")
 _MULTI_ARTIFACT = re.compile(
     r"\b(?:multiple|several|across)\s+(?:[\w-]+\s+){0,2}"
     r"(?:files?|folders?|documents?|repositories|repos|systems)\b"
@@ -118,7 +134,28 @@ def chosen_aim(asked: object, answer: str) -> str | None:
 
 def has_explicit_plan_intent(request: str) -> bool:
     """Recognize deliberate plan commands while avoiding incidental mentions of plan mode."""
-    return bool(_EXPLICIT_PLAN.search(request or ""))
+    text = request or ""
+    return any(not _NOT_THIS.search(text[:found.start()]) for found in _EXPLICIT_PLAN.finditer(text))
+
+
+def drops_plan(text: str) -> bool:
+    """The user refuses a plan, or takes a request for one back."""
+    return bool(_DROPS_PLAN.search(text)) and not has_explicit_plan_intent(text)
+
+
+def mentions_plan(text: str) -> bool:
+    return bool(re.search(r"(?i)\bplan(?:s|ned|ning)?\b", text))
+
+
+def accepts_plan(offer: str, answer: str) -> bool:
+    """A plain yes to a message in which Aura offered a plan."""
+    return "?" in offer and mentions_plan(offer) and bool(_YES.fullmatch(answer))
+
+
+def plan_command(text: str) -> str | None:
+    """What follows /plan at the start of a message ("" when nothing does); None for any other message."""
+    said = _PLAN_COMMAND.fullmatch(text or "")
+    return (said[1] or "") if said else None
 
 
 def needs_path_plan(request: str) -> bool:

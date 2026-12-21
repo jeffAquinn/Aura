@@ -268,6 +268,11 @@ def test_no_start_before_the_sandbox_check(ready):
     assert shown[0]["sandbox_check"] == fit
     assert (fit["tests"], fit["failing"]) == (2, 1)
     assert list(ready["fits"]) == ["9" * 64]  # used once
+    cancelled = RESULT.model_copy(
+        update={"result": "cancelled", "received": 0, "refunds": 0}
+    )
+    pilot.finish(ready, OFFER.scope_sha256, cancelled, yes)
+    assert ready["Resolution"][0]["sandbox_check"] == fit and "fit" not in ready
     # Only skipped, or only errors: a missing package leaves a report with one error and no test run.
     for tests in ({"t::a": None}, {"::test_x": False}):
         with pytest.raises(ValueError, match="No test passed"):
