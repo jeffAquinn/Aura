@@ -44,8 +44,75 @@ private final class SecondsRecognizer: WhisperStreamingBinding {
     }
 }
 
+/// Gives one prepared answer for each pass, then repeats the last.
+private final class ScriptedRecognizer: WhisperStreamingBinding {
+    private var answers: [String]
+    init(_ answers: [String]) { self.answers = answers }
+    func load(modelURL: URL, threads: Int, prompt: String) throws {}
+    func reset() {}
+    func close() {}
+    func push(samples: [Float], finalize: Bool) throws -> String? { answers.count > 1 ? answers.removeFirst() : answers[0] }
+}
+
 @MainActor
 struct DictationTests {
+    // The user, 2026-12-21: live words were wrong more often than the final ones. Measured: nearly all wrong words
+    // are the newest, an ending Whisper guesses for a sentence still being said.
+    @Test(arguments: [
+        ("", "So I tried", 0),
+        ("get fixed after I press the wrong button.", "get fixed after I press stop. I kept wanting", 5),
+        ("So I tried the textbox. And it mostly works", "So I tried the text box, and it mostly works, but the", 10),
+        ("it works", "It works, mostly", 2), ("one two three", "four five six", 0), ("a b c d", "a b", 2),
+        ("I want to go home and", "I want to go home and I want to", 6),  // said before, but new at this place
+        ("so then I want to go", "so then I want to go I want to go I want to go", 6),
+    ])
+    func wordsTwoPassesAgreeOnAreSure(_ before: String, _ now: String, _ sure: Int) {
+        #expect(Dictation.agreed(now, with: before) == sure)
+    }
+
+    @Test func newestWordsAreUnsureUntilASecondPassAndAPassThatHearsNothingKeepsThem() async throws {
+        let capture = DictationCapture()
+        let engine = WhisperStreamingEngine(
+            configuration: .medium(modelURL: URL(fileURLWithPath: #filePath)),
+            binding: ScriptedRecognizer(["after I press the wrong button", "after I press stop and go", "[Music]", "after I press stop and go on"]))
+        let input = WhisperInputController(engine: engine, capture: capture, requestPermission: { true },
+                                           dictationTimeout: .seconds(30), previewPause: .milliseconds(20))
+        input.setInputDevice(7)
+        input.startDictation { _ in }
+        try await wait { capture.frame != nil }
+        capture.frame?(DictationCapture.sample())
+        try await wait { input.transcript == "after I press the wrong button" }
+        #expect(input.sureWords == 0)
+        capture.frame?(DictationCapture.sample())
+        try await wait { input.transcript == "after I press stop and go" }
+        #expect(input.sureWords == 3)
+        capture.frame?(DictationCapture.sample())
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(input.transcript == "after I press stop and go" && input.sureWords == 3)
+        capture.frame?(DictationCapture.sample())
+        try await wait { input.transcript == "after I press stop and go on" }
+        #expect(input.sureWords == 6)
+        input.cancelDictation()
+        #expect(input.sureWords == 0)
+    }
+
+    @Test func wordsTwoLaterPassesCannotHearAreCleared() async throws {
+        let capture = DictationCapture()
+        let engine = WhisperStreamingEngine(configuration: .medium(modelURL: URL(fileURLWithPath: #filePath)),
+                                            binding: ScriptedRecognizer(["Thank you.", "[BLANK_AUDIO]"]))
+        let input = WhisperInputController(engine: engine, capture: capture, requestPermission: { true },
+                                           dictationTimeout: .seconds(30), previewPause: .milliseconds(20))
+        input.setInputDevice(7)
+        input.startDictation { _ in Issue.record("Unexpected draft edit") }
+        try await wait { capture.frame != nil }
+        capture.frame?(DictationCapture.sample())
+        try await wait { input.transcript == "Thank you." }
+        for _ in 0..<2 { capture.frame?(DictationCapture.sample()); try await Task.sleep(for: .milliseconds(100)) }
+        #expect(input.transcript.isEmpty)
+        input.setInputDevice(nil)  // the microphone goes away: a phantom phrase must not reach the draft
+        #expect(!input.isActive)
+    }
+
     // Code review, 2026-12-21: settling a long stretch dropped the words after the cut from the screen.
     @Test func shownWordsStayWhenALongStretchIsSettled() async throws {
         let capture = DictationCapture()
@@ -62,12 +129,12 @@ struct DictationTests {
         func shown() -> Int { input.transcript.split(separator: " ").count }
         input.startDictation { _ in }
         try await wait { capture.frame != nil }
-        speak(19, quietAt: 15)
-        try await wait { shown() == 19 }
+        speak(24, quietAt: 20)
+        try await wait { shown() == 24 }
         speak(2)
-        var least = 19
+        var least = 24
         for _ in 0..<150 { least = min(least, shown()); try await Task.sleep(for: .milliseconds(2)) }
-        #expect(least >= 18 && shown() >= 20)  // a cut may split one second in two
+        #expect(least >= 23 && shown() >= 25)  // a cut may split one second in two
         input.cancelDictation()
     }
 
@@ -169,11 +236,11 @@ struct DictationTests {
     }
 
     @Test func aLongStretchIsCutAtItsQuietestMoment() {
-        var audio = [Float](repeating: 0.3, count: 21 * 16_000)
-        #expect(Dictation.quietCut(Array(audio[..<(19 * 16_000)])) == nil)
-        for i in (17 * 16_000)..<(17 * 16_000 + 8_000) { audio[i] = 0 }
+        var audio = [Float](repeating: 0.3, count: 26 * 16_000)
+        #expect(Dictation.quietCut(Array(audio[..<(24 * 16_000)])) == nil)
+        for i in (22 * 16_000)..<(22 * 16_000 + 8_000) { audio[i] = 0 }
         let cut = Dictation.quietCut(audio) ?? 0
-        #expect(cut > 17 * 16_000 && cut < 17 * 16_000 + 8_000)
+        #expect(cut > 22 * 16_000 && cut < 22 * 16_000 + 8_000)
     }
 
     // The user, 2026-12-14: the box shows the recording like ChatGPT, a live waveform of the mic level.

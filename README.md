@@ -236,6 +236,7 @@ text size and the colors of your bubbles and Aura's (violet by default).
 **In the chat box:** Return sends, and Shift-Return starts a new line. In a list, Shift-Return adds the
 next item, and on an empty item it ends the list. The list button offers new lines, paragraphs, bullets and
 numbers by mouse. While you dictate, your words appear above the sound wave every few seconds.
+The newest are fainter until a second pass confirms them.
 When you stop, Whisper transcribes the whole recording again, and that text goes into your draft.
 
 Requires [Ollama](https://ollama.com) serving `gemma4:26b` (or any OpenAI-compatible endpoint), and

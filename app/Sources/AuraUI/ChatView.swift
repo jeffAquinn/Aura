@@ -2292,9 +2292,8 @@ struct InputBar: View {
         VStack(alignment: .leading, spacing: 2) {
             if !spokenDraft.isEmpty {
                 ScrollView(.vertical) {
-                    Text(spokenDraft)
+                    spokenText
                         .font(chat.font())
-                        .foregroundStyle(composerTextColor)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, Self.fieldPadding)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { spokenHeight = $0 }
@@ -2316,6 +2315,15 @@ struct InputBar: View {
 
     /// The draft as it will read once the dictation ends.
     private var spokenDraft: String { Dictation.appending(speechInput?.transcript ?? "", to: draft) }
+
+    /// Solid once a second live pass agrees; the newest guesses are fainter, as they may still change (the user, 2026-12-21).
+    private var spokenText: Text {
+        let words = (speechInput?.transcript ?? "").split(whereSeparator: \.isWhitespace)
+        let sure = min(speechInput?.sureWords ?? 0, words.count)
+        let solid = Dictation.appending(words[..<sure].joined(separator: " "), to: draft)
+        let guess = Dictation.appending(words[sure...].joined(separator: " "), to: solid).dropFirst(solid.count)
+        return Text("\(Text(solid).foregroundStyle(composerTextColor))\(Text(String(guess)).foregroundStyle(composerTextColor.opacity(0.5)))")
+    }
 
     private var recordingStatus: some View {
         Group {

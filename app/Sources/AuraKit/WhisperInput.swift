@@ -159,6 +159,8 @@ extension WhisperInputCapturing {
 public final class WhisperInputController {
     public private(set) var state: WhisperInputState = .idle
     public private(set) var transcript = ""
+    /// How many of its first words two live passes agree on. The rest are Whisper's newest guesses.
+    public private(set) var sureWords = 0
     public private(set) var diagnostics = WhisperInputDiagnostics()
     /// The latest mic peaks of a dictation, oldest first, for the composer's waveform (as ChatGPT shows it).
     public private(set) var levels: [Float] = []
@@ -185,8 +187,8 @@ public final class WhisperInputController {
     @ObservationIgnored private var takeAudio: [Float] = []
     @ObservationIgnored private var onDictated: (@MainActor (String) -> Void)?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
-    /// The shortest pause between two live passes over a dictation. A pass also waits as long as the last one took,
-    /// so live text never uses more than half of Whisper's processors.
+    /// The shortest pause between two live passes over a dictation. A pass also waits half as long as the last one took,
+    /// so live text leaves Whisper's processors idle a third of the time.
     @ObservationIgnored private var previewPause: Duration = .seconds(1)
     @ObservationIgnored private var frames: AsyncStream<WhisperInputFrame>.Continuation?
     @ObservationIgnored private var deadline: Task<Void, Never>?
@@ -254,6 +256,7 @@ public final class WhisperInputController {
         let id = UUID()
         dictationID = id
         transcript = ""
+        sureWords = 0
         takeAudio = []
         onDictated = onFinal
         state = .starting
@@ -314,7 +317,7 @@ public final class WhisperInputController {
     /// long, so a pass stays short. Stop still transcribes the whole take, and that text replaces this one.
     private func showWords(_ id: UUID) {
         previewTask = Task { [weak self] in
-            var settled = "", from = 0, seen = 0
+            var settled = "", from = 0, seen = 0, empty = 0
             var pause = self?.previewPause ?? .seconds(1)
             while !Task.isCancelled {
                 do { try await Task.sleep(for: pause) } catch { return }
@@ -324,17 +327,21 @@ public final class WhisperInputController {
                 seen = takeAudio.count
                 let open = Array(takeAudio[from...]), cut = Dictation.quietCut(open)
                 let began = ContinuousClock.now
-                var shown = settled
+                var shown = settled, heardNothing = false
                 for (n, part) in (cut.map { [Array(open[..<$0]), Array(open[$0...])] } ?? [open]).enumerated() {
                     do { shown = Dictation.appending(try await engine.dictate(part), to: shown) }
-                    catch WhisperInputError.noSpeech {}
+                    catch WhisperInputError.noSpeech { heardNothing = cut == nil }
                     catch { return }  // the live view stops; the take goes on, and Stop reports a real failure
                     guard !Task.isCancelled, dictationID == id else { return }
                     if cut != nil, n == 0 { settled = shown }
                 }
-                transcript = shown  // both parts at once: words on screen never disappear at a cut
+                empty = heardNothing ? empty + 1 : 0
+                if empty != 1 {  // one pass that hears nothing keeps the words shown; a second clears them as noise
+                    sureWords = Dictation.agreed(shown, with: transcript)
+                    transcript = shown  // both parts at once: words on screen never disappear at a cut
+                }
                 if let cut { from += cut }
-                pause = max(previewPause, ContinuousClock.now - began)
+                pause = max(previewPause, (ContinuousClock.now - began) / 2)
             }
         }
     }
@@ -373,6 +380,7 @@ public final class WhisperInputController {
 
     private func endDictation(_ result: WhisperInputState) {
         let shown = transcript, deliver = onDictated
+        sureWords = 0
         onDictated = nil
         previewTask?.cancel()
         previewTask = nil
