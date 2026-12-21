@@ -65,6 +65,65 @@ def test_flag_b_root_names_a_person():
     assert "names a person" not in out and "Flags: none" in out
 
 
+PERSON_FLAG = "- The root names a person or role. Look for the condition that allowed it."
+
+BLAMING_ROOTS = [
+    # 1a: person or role, then a blame word within four words
+    "the developer forgot to add it",
+    "the team was careless",
+    "someone made a mistake",
+    "the reviewer should have caught it",
+    # 1b: blame word, "by", optional "the"/"a", person or role
+    "a mistake by the reviewer",
+    "overlooked by Neo",
+    # 1c: named error phrases
+    "Human error during the deploy",
+    "it was user error",
+    "OPERATOR ERROR on the night shift",
+]
+
+NON_BLAMING_ROOTS = [
+    "no gate requires a check to be satisfiable within its scope; the user confirms the file",
+    "Trinity flagged it before the handoff",
+    "the check failed to run because the user's file is missing",
+    "the scope names two files and the team agreed it",
+]
+
+
+def with_root(answer):
+    return json.dumps(CLEAN[:2] + [link("Why?", answer)])
+
+
+def test_flag_b_fires_on_each_blaming_root():
+    for root in BLAMING_ROOTS:
+        out = review(chain=with_root(root))
+        assert out.count(PERSON_FLAG) == 1, root
+
+
+def test_flag_b_ignores_a_mention_without_blame():
+    for root in NON_BLAMING_ROOTS:
+        out = review(chain=with_root(root))
+        assert "names a person" not in out and "Flags: none" in out, root
+
+
+def test_flag_b_window_is_four_words():
+    # "forgot" is the 4th word after "developer", then the 5th
+    assert PERSON_FLAG in review(chain=with_root("the developer in the office forgot it"))
+    assert "names a person" not in review(chain=with_root("the developer in the old office forgot it"))
+
+
+def test_flag_b_only_reads_the_root():
+    chain = [link("Why?", "the developer forgot to add it"), *CLEAN[1:]]
+    assert "names a person" not in review(chain=json.dumps(chain))
+
+
+def test_flag_b_fires_inside_a_branch():
+    out = review(branches=json.dumps([CLEAN, CLEAN[:2] + [link("Why?", "a mistake by the reviewer")]]))
+    branch_two = out[out.index("### Branch 2"):]
+    assert PERSON_FLAG in branch_two and out.count(PERSON_FLAG) == 1
+    assert "Flags: none" in out[out.index("### Branch 1"):out.index("### Branch 2")]
+
+
 def test_flag_c_no_root():
     out = review(chain=json.dumps(CLEAN[:2] + [link("Why?", "")]))
     assert "This branch has no root. Leave it open and say what is unknown." in out

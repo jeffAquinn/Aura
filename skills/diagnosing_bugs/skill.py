@@ -13,11 +13,58 @@ FLAG_LINKS = 7
 RAW_LIMIT = 1_000_000
 OUTPUT_LIMIT = 7_900
 PROPOSAL = "This chain is a proposal. It is not a proven cause."
-PERSON_WORDS = re.compile(
-    r"\b(he|she|they|someone|user|developer|engineer|reviewer|team|neo|trinity|aura"
-    r"|forgot|careless|lazy|mistake|human error)\b",
-    re.IGNORECASE,
+PERSON_WORDS = frozenset(
+    "he she they someone somebody nobody user developer engineer reviewer operator author"
+    " maintainer team neo trinity aura".split()
 )
+BLAME_PHRASES = tuple(
+    tuple(phrase.split())
+    for phrase in (
+        "forgot", "forgets", "forgotten", "careless", "carelessly", "lazy", "sloppy", "negligent",
+        "neglected", "overlooked", "mistake", "mistakes", "mistaken", "missed", "should have",
+        "failed to", "did not", "didn't", "never checked",
+    )
+)
+ERROR_PHRASES = (("human", "error"), ("user", "error"), ("operator", "error"))
+BLAME_WINDOW = 4
+
+
+def words(text: str) -> list:
+    """Lower-case whole words; an apostrophe inside a word keeps it whole (didn't, user's)."""
+    return re.findall(r"\w+(?:'\w+)*", text.lower().replace("’", "'"))
+
+
+def is_person(word: str) -> bool:
+    # "user's" or "they're" still mention the person, as a whole-word match would.
+    return word.split("'")[0] in PERSON_WORDS
+
+
+def blame_at(tokens: list, start: int) -> int:
+    """Return the length of the blame phrase starting at start, or 0."""
+    for phrase in BLAME_PHRASES:
+        if tuple(tokens[start:start + len(phrase)]) == phrase:
+            return len(phrase)
+    return 0
+
+
+def blames_someone(root: str) -> bool:
+    tokens = words(root)
+    for start in range(len(tokens)):
+        if tuple(tokens[start:start + 2]) in ERROR_PHRASES:
+            return True
+        size = blame_at(tokens, start)
+        if not size:
+            continue
+        # a) a person-or-role word within the four words before the blame word
+        if any(is_person(word) for word in tokens[max(0, start - BLAME_WINDOW):start]):
+            return True
+        # b) blame word, "by", optional "the" or "a", person-or-role word
+        after = tokens[start + size:start + size + 3]
+        if after[:1] == ["by"]:
+            rest = after[2:] if after[1:2] in (["the"], ["a"]) else after[1:2]
+            if rest and is_person(rest[0]):
+                return True
+    return False
 
 
 def clean(value: object) -> str:
@@ -82,7 +129,7 @@ def review(links: list) -> list:
     lines.append("Read backwards: " + (" therefore ".join(answers) if answers else "(nothing to read)"))
     flags = [f"Link {n} has no evidence. Say what to measure next." for n, link in enumerate(shown, 1) if not link["evidence"]]
     root = links[-1]["answer"] if links else ""
-    if root and PERSON_WORDS.search(root):
+    if root and blames_someone(root):
         flags.append("The root names a person or role. Look for the condition that allowed it.")
     if not root:
         flags.append("This branch has no root. Leave it open and say what is unknown.")
