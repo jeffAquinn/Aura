@@ -109,7 +109,7 @@
     /* The orb: the rings drawn as refractive shells around a glowing core, in WebGL2, behind the SVG.
        The SVG rings stay the controls (click, keyboard, labels); with the orb running ("gl") they only
        lose their flat fills. Without WebGL2, or when the GPU takes the context away, the flat rings stay. */
-    .orb { position: relative; width: 100%; max-width: 370px; aspect-ratio: 1; }
+    .orb { position: relative; width: 100%; max-width: 460px; aspect-ratio: 1; }
     .orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
     .orb svg#onionSvg { position: relative; display: block; max-width: none; }
     .orb.gl .onion-ring { fill: transparent; }
@@ -253,6 +253,29 @@
       margin: 0;
       color: #cbd5e1;
     }
+    .stack, .card, .grid-2 > *, .review-fields > * { min-width: 0; overflow-wrap: anywhere; }
+    .onion-wrap { position: relative; align-self: start; background: radial-gradient(ellipse 80% 32% at 50% 22%, #193657, transparent), var(--panel); }
+    #overview { display: none; position: absolute; right: 14px; top: 54px; z-index: 1; font-size: .75rem; }
+    .orb svg { transition: opacity .28s; }
+    .orb.gl.travel svg { opacity: 0; visibility: hidden; }
+    .gl.travel + #overview { display: block; }
+    .orb.gl .onion-ring.selected { stroke-width: 1.5; stroke: #ffe3b1; }
+    #interestMap [aria-pressed="true"] { background: #34323a; color: #ffd392; }
+    @media (prefers-reduced-motion: reduce) { .orb svg { transition: none; } }
+    #focusName, #review b { color: #ffcf83; }
+    #journey { width: 100%; gap: 6px; grid-template-columns: 1fr 1fr; }
+    #journey button { font-size: .82rem; }
+    #journey small { display:block; color: #aac9db; }
+    button[aria-pressed="true"], #interestSelect { border-color: #ffca78; background: #342a20; color: #ffe1ac; }
+    #interestMap [data-focus] { padding: 4px 6px; overflow-wrap: anywhere; }
+    .review-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap: 10px; margin: 12px 0; color: #adbdcf; font-size: .84rem; }
+    .review-fields input { display: block; width: 100%; margin-top: 5px; }
+    #review { max-height: 420px; overflow: auto; font-size: .88rem; line-height: 1.6; }
+    #review article { margin: 12px 0; padding: 10px 14px; border-left: 2px solid #6fc8ec; background: var(--panel-2); }
+    #review h4 { margin: 3px 0; }
+    #review small { color: #a4cbe7; }
+    #densityTable { overflow: auto; }
+
   </style>
 </head>
 <body>
@@ -278,7 +301,7 @@
   <main class="layout">
     <!-- Left: Onion Peel Visualization + Multi-Dimensional Matrix -->
     <section class="card onion-wrap">
-      <h2>Concentric Peel Map</h2>
+      <h2><span id="focusName"></span></h2>
       <div class="orb" id="orbWrap">
       <canvas id="onionOrb" aria-hidden="true"></canvas>
       <svg id="onionSvg" viewBox="0 0 370 370" role="group" aria-label="Onion of Understanding, four rings">
@@ -315,17 +338,19 @@
         <circle id="ring-core" class="onion-ring" tabindex="0" role="button" cx="185" cy="185" r="46"
           fill="url(#goldCore)" stroke="#fef3c7" stroke-width="2.5" data-layer="core" />
 
-        <text class="ring-label" x="185" y="38" font-size="11">L1 · CORE LOOP</text>
-        <text class="ring-label" x="185" y="76" font-size="11">L2 · INFERENCE FILTER</text>
-        <text class="ring-label" x="185" y="116" font-size="11">L3 · VALUE ALIGNMENT</text>
+        <text class="ring-label" x="185" y="38" font-size="11">CORE LOOP</text>
+        <text class="ring-label" x="185" y="76" font-size="11">INFERENCE FILTER</text>
+        <text class="ring-label" x="185" y="116" font-size="11">VALUE ALIGNMENT</text>
         <text class="ring-label" x="185" y="189" font-size="12">CORE MIRROR</text>
       </svg>
       </div>
 
+      <button id="overview" type="button">Show all rings</button>
+      <div id="journey" class="grid-2" aria-label="Explore layers"></div>
       <div class="grades-row" id="gradesRow"></div>
 
       <div style="width:100%">
-        <h3>Interest Linkage Map</h3>
+        <h3>Your interests</h3>
         <div class="interest-bars" id="interestMap"></div>
         <div id="interestIdeas"></div>
         <form id="interestForm">
@@ -344,7 +369,7 @@
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
           <div>
-            <h2 id="activeLayerTitle">Layer 1: Core Loop</h2>
+            <h2 id="activeLayerTitle">Core Loop</h2>
             <div class="muted" id="activeLayerSubtitle"></div>
           </div>
           <span class="badge" id="activeLayerGrade">Grade: C</span>
@@ -365,6 +390,12 @@
                 <option value="100">+100 XP (Reflexive Design)</option>
               </select>
             </label>
+          </div>
+          <div class="review-fields">
+            <label>Project<input id="project" maxlength="140" list="projects" placeholder="Project name" /></label>
+            <datalist id="projects"></datalist>
+            <label>Accomplishment<input id="accomplishment" maxlength="300" placeholder="What did you achieve?" /></label>
+            <label>Lesson learned<input id="lesson" maxlength="300" placeholder="What changed your thinking?" /></label>
           </div>
           <div id="pivotFields" style="display:none;">
             <div class="grid-2">
@@ -393,6 +424,10 @@
         </form>
       </div>
 
+      <div class="card">
+        <h3 id="reviewTitle"></h3>
+        <div id="review"></div>
+      </div>
       <div class="card">
         <h3>Growth Density Map</h3>
         <div class="muted">The last eight weeks in each layer.
@@ -426,9 +461,9 @@
     const LAYERS = {
       l1: {
         id: "l1",
-        name: "Layer 1: Core Loop",
-        short: "L1 Core Loop",
-        subtitle: "Interaction & Syntax — outer dark gray shell",
+        name: "Core Loop",
+        short: "Core Loop",
+        subtitle: "Interaction & syntax",
         ringOrder: 1,
         unlockAfter: null,
         metrics: [
@@ -440,9 +475,9 @@
       },
       l2: {
         id: "l2",
-        name: "Layer 2: Inference Filter",
-        short: "L2 Inference Filter",
-        subtitle: "Logic & Bias — light gray peel",
+        name: "Inference Filter",
+        short: "Inference Filter",
+        subtitle: "Logic & bias",
         ringOrder: 2,
         unlockAfter: "l1",
         metrics: [
@@ -453,9 +488,9 @@
       },
       l3: {
         id: "l3",
-        name: "Layer 3: Value Alignment",
-        short: "L3 Value Alignment",
-        subtitle: "Succession of Growth: Values & Agency — luminous white inner ring",
+        name: "Value Alignment",
+        short: "Value Alignment",
+        subtitle: "Values & agency",
         ringOrder: 3,
         unlockAfter: "l2",
         metrics: [
@@ -501,6 +536,7 @@
         selectedMetric: LAYERS.l1.metrics[0],
         interests: [...DEFAULT_INTERESTS],
         dismissed: [],
+        profiles: Object.create(null),
         activeInterest: DEFAULT_INTERESTS[0],
         strictPeel: true,
         stance: "Reflective",
@@ -529,7 +565,8 @@
     const RECURRING = 3;
     const WEEKS = 8;
 
-    const pivots = () => state.logs.filter((l) => l.pivot);
+    const activeLogs = () => state.logs.filter((l) => same(l.interest, state.activeInterest));
+    const pivots = () => activeLogs().filter((l) => l.pivot);
     const pivotsBetween = (from, to, pattern) => pivots().filter((l) => ageInDays(l.ts) >= from && ageInDays(l.ts) < to
       && (!pattern || l.pivot.pattern === pattern)).length;
     const momentum = () => Math.min(2, 1.25 + 0.25 * pivotsBetween(0, MOMENTUM_DAYS));
@@ -544,7 +581,7 @@
 
     function weeksOf(layerId) {
       const weeks = Array.from({ length: WEEKS }, () => ({ added: 0, letGo: 0 }));
-      for (const l of state.logs) {
+      for (const l of activeLogs()) {
         const week = WEEKS - 1 - Math.floor(ageInDays(l.ts) / 7);
         if (l.layer !== layerId || !weeks[week]) continue;
         if (l.pivot) weeks[week].letGo += l.xp + l.pivot.bonus;
@@ -572,7 +609,7 @@
           </svg>
           <span class="muted">Pace: ${pace(weeks.slice(-4))} XP in 4 weeks, ${pace(weeks.slice(0, -4))} in the 4 before</span></div>`;
       }).join("");
-      $("densityTable").innerHTML = `<table><tr><th>Week</th>${layers.map(({ id }) => `<th>${id.toUpperCase()} added</th><th>${id.toUpperCase()} let go</th>`).join("")}</tr>${
+      $("densityTable").innerHTML = `<table><tr><th>Week</th>${layers.map(({ id }) => `<th>${LAYERS[id].name} added</th><th>${LAYERS[id].name} let go</th>`).join("")}</tr>${
         Array.from({ length: WEEKS }, (_, i) => `<tr><td>${when(i)}</td>${layers.map(({ weeks }) => `<td>${weeks[i].added}</td><td>${weeks[i].letGo}</td>`).join("")}</tr>`).reverse().join("")}</table>`;
       const caught = patternCounts();
       $("patternList").textContent = caught.length
@@ -635,7 +672,7 @@
       const amount = (n) => (Number.isFinite(n) && n >= 0 ? n : 0);
       const words = (w) => (typeof w === "string" && w ? w : null);
       const depth = saved.depth || {};
-      for (const id of LAYER_IDS) fresh.depth.progression_depth[id] = amount(depth.progression_depth?.[id]);
+
       const names = (list) => (Array.isArray(list) ? list : []).filter((n) => typeof n === "string").map(tidy)
         .filter((n, at, all) => n && all.findIndex((m) => same(m, n)) === at);
       const kept = names(saved.interests).slice(0, MAX_INTERESTS);
@@ -643,26 +680,76 @@
       fresh.dismissed = names(saved.dismissed);
       fresh.activeInterest = fresh.interests[0];
       fresh.depth.interest_tag_map = tagMap(fresh.interests, (i) => amount(depth.interest_tag_map?.[i]));
-      if (LAYERS[saved.selectedLayer] || saved.selectedLayer === "core") fresh.selectedLayer = saved.selectedLayer;
       if (fresh.interests.includes(saved.activeInterest)) fresh.activeInterest = saved.activeInterest;
-      fresh.selectedMetric = words(saved.selectedMetric) || fresh.selectedMetric;
-      fresh.strictPeel = saved.strictPeel !== false;
-      fresh.reflectionRequirement = words(saved.reflectionRequirement);
-      fresh.socraticPrompt = words(saved.socraticPrompt);
-      fresh.logs = (Array.isArray(saved.logs) ? saved.logs : []).filter((l) => l && LAYERS[l.layer]).map((l) => ({
-        id: l.id, layer: l.layer, metric: String(l.metric ?? ""), interest: String(l.interest ?? ""), xp: amount(l.xp),
+      // Older journals kept a single cursor and gate. Only the active interest inherits them.
+      for (const [name, profile] of Object.entries(saved.profiles || { [fresh.activeInterest]: saved })) {
+        if (!profile || typeof profile !== "object") continue;
+        fresh.profiles[name.toLowerCase()] = {
+          selectedLayer: [...LAYER_IDS, "core"].includes(profile.selectedLayer) ? profile.selectedLayer : "l1",
+          selectedMetric: words(profile.selectedMetric) || LAYERS.l1.metrics[0],
+          strictPeel: profile.strictPeel !== false,
+          reflectionRequirement: words(profile.reflectionRequirement),
+          socraticPrompt: words(profile.socraticPrompt)
+        };
+      }
+      fresh.logs = (Array.isArray(saved.logs) ? saved.logs : []).filter((l) => l && LAYER_IDS.includes(l.layer)).map((l) => ({
+        id: l.id, layer: l.layer, metric: String(l.metric ?? ""), interest: words(l.interest) || fresh.activeInterest,
+        project: words(l.project) || "", accomplishment: words(l.accomplishment) || "", lesson: words(l.lesson) || "", xp: amount(l.xp),
         inhibitory: l.inhibitory === true, note: String(l.note ?? ""), ts: String(l.ts ?? ""),
         pivot: words(l.pivot?.stopped) ? {
           stopped: l.pivot.stopped, why: words(l.pivot.why) || "", bonus: amount(l.pivot.bonus),
           pattern: PATTERNS.includes(l.pivot.pattern) ? l.pivot.pattern : PATTERNS.at(-1)
         } : null
       }));
+      if (!saved.profiles && fresh.logs.length && !same(fresh.logs[0].interest, fresh.activeInterest)) {
+        // The legacy prompt may describe a different interest's private note.
+        const profile = fresh.profiles[fresh.activeInterest.toLowerCase()];
+        profile.socraticPrompt = profile.reflectionRequirement = null;
+      }
       return fresh;
+    }
+
+    function rememberInterest() {
+      const { selectedLayer, selectedMetric, strictPeel, reflectionRequirement, socraticPrompt } = state;
+      state.profiles[state.activeInterest.toLowerCase()] = {
+        selectedLayer, selectedMetric, strictPeel, reflectionRequirement, socraticPrompt
+      };
+    }
+
+    // Rebuild from the evidence. The old aggregate could include several interests and pivot bonuses.
+    function restoreInterest(name) {
+      state.activeInterest = name;
+      Object.assign(state, state.profiles[name.toLowerCase()] || {
+        selectedLayer: "l1", selectedMetric: LAYERS.l1.metrics[0], strictPeel: true,
+        reflectionRequirement: null, socraticPrompt: null
+      });
+      const depth = state.depth.progression_depth = { l1: 0, l2: 0, l3: 0 };
+      for (const log of activeLogs()) depth[log.layer] += log.xp + (log.pivot?.bonus || 0);
+      leaveLockedLayer();
+      updateStance();
+    }
+
+    const drafts = new Map();
+    function switchInterest(name) {
+      if (name === state.activeInterest) return;
+      rememberInterest();
+      const fields = Array.from($("logForm").elements).filter((el) => el.id && el.id !== "metricSelect");
+      drafts.set(state.activeInterest.toLowerCase(), fields.map((el) => [el.value, el.checked]));
+      restoreInterest(name);
+      orb.focus(false);
+      $("logForm").reset();
+      drafts.get(name.toLowerCase())?.forEach(([value, checked], i) => {
+        fields[i].value = value;
+        if (fields[i].type === "checkbox") fields[i].checked = checked;
+      });
+      disarmReset();
+      say("");
     }
 
     let saveFailed = false;
     function saveState() {
       if (boot.failed) return;  // the saved journal couldn't be read: never write over it
+      rememberInterest();
       ask("save", JSON.stringify(state)).then(() => {
         if (saveFailed) say("");
         saveFailed = false;
@@ -706,7 +793,7 @@
           .reduce((sum, l) => sum + interestGain(l.xp), 0);  // an interest that comes back keeps what it had
       }
       state.dismissed = state.dismissed.filter((d) => !same(d, name));
-      state.activeInterest = known || name;
+      switchInterest(known || name);
       say(known ? `${known} is already one of your interests. It's selected now.` : `${name} added and selected.`);
       saveState();
       render();
@@ -717,7 +804,7 @@
       state.interests = state.interests.filter((i) => i !== name);
       delete state.depth.interest_tag_map[name];
       dismiss(name);
-      if (state.activeInterest === name) state.activeInterest = state.interests[0];
+      if (state.activeInterest === name) switchInterest(state.interests[0]);
       say(`${name} removed. Its notes are kept.`);
       saveState();
       render();
@@ -778,7 +865,7 @@
     // Phase 1: Progress = (Current_Ring_Tier_Progression + User_Interest_Density) / Total_Tasks, each
     // counted for this ring alone: work in one layer must not lower another layer's grade.
     function computeProgressivity(layerId) {
-      const events = state.logs.filter((l) => l.layer === layerId);
+      const events = activeLogs().filter((l) => l.layer === layerId);
       if (!events.length) return { score: 0, grade: "–" };
       const ringXp = events.reduce((sum, l) => sum + l.xp, 0);
       const interestDensity = events.reduce((sum, l) => sum + interestGain(l.xp), 0) / DEFAULT_INTERESTS.length;  // fixed: adding an interest must not lower a grade
@@ -825,7 +912,7 @@
         ring.classList.toggle("peeled", isLayerPeeled(id));
         ring.classList.toggle("locked", !open);
         ring.setAttribute("aria-pressed", state.selectedLayer === id);
-        ring.setAttribute("aria-label", (id === "core" ? "Core: The Mirror" : LAYERS[id].name) +
+        ring.setAttribute("aria-label", (id === "core" ? "Core Mirror" : LAYERS[id].name) +
           (open ? "" : `, locked, ${Math.round(pullOf(id) * 100)}% of the way`));
       });
       $("coreGlow").style.setProperty("--pull", pullOf("core"));
@@ -854,7 +941,7 @@
     }
 
     function capturedInterests() {
-      return byStrength().map(({ name }) => [name, state.depth.interest_tag_map[name]]).filter(([, v]) => v > 0)
+      return byStrength().filter(({ name }) => name === state.activeInterest).map(({ name }) => [name, state.depth.interest_tag_map[name]]).filter(([, v]) => v > 0)
         .map(([k, v]) => `${k} (${v})`).join(", ") || "None yet";
     }
 
@@ -864,13 +951,13 @@
       const topInterest = state.activeInterest;
       const valueProofClause = isInnerRing
         ? `REQUIRED VALUE-PROOF: Explicitly demonstrate how this action aligns with user value "${topInterest}" and current UAAT stance (${state.stance}) before executing.`
-        : `STANDARD SOP: Maintain reasoning-bound prompts and log any emerging bias to Layer 2.`;
+        : `STANDARD SOP: Maintain reasoning-bound prompts and log any emerging bias to Inference Filter.`;
 
       return [
-        `[ONION-AWARE S.O.P. // ACTIVE LAYER: ${state.selectedLayer.toUpperCase()}]`,
+        `[ONION-AWARE S.O.P. // ACTIVE LAYER: ${LAYERS[state.selectedLayer]?.name || "Core Mirror"}]`,
         `Stance: ${state.stance}`,
         `Interest Anchor: ${topInterest}`,
-        `Progression Depth: ${LAYER_IDS.map((id) => `${id.toUpperCase()} ${state.depth.progression_depth[id]} XP, ${tierForXp(state.depth.progression_depth[id])}`).join(" | ")}`,
+        `Progression Depth: ${LAYER_IDS.map((id) => `${LAYERS[id].name} ${state.depth.progression_depth[id]} XP, ${tierForXp(state.depth.progression_depth[id])}`).join(" | ")}`,
         `Interests Captured: ${capturedInterests()}`,
         `Inhibitory Momentum: x${momentum()}, ${times(pivotsBetween(0, MOMENTUM_DAYS), "pivot")} in ${MOMENTUM_DAYS} days`,
         `Pending Reflection Gate: ${state.reflectionRequirement || "None"}`,
@@ -921,12 +1008,15 @@
         xp,
         inhibitory,
         pivot,
+        project: $("project").value.trim(),
+        accomplishment: $("accomplishment").value.trim(),
+        lesson: $("lesson").value.trim(),
         note,
         ts: new Date().toISOString()
       });
 
       if (inhibitory) {
-const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
+        const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
         state.socraticPrompt = [
           synthesisOf(state.logs[0]),
           again >= RECURRING && pivot.pattern !== PATTERNS.at(-1)
@@ -935,7 +1025,10 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
               : `You just logged a reflection on "${metric}" (${interest}). How does this action preserve long-term integrity and align with your goal of ${interest}?`
         ].filter(Boolean).join(" ");
         state.reflectionRequirement = `Verify alignment for ${interest} on your next turn.`;
-        if (isLayerUnlocked("core")) state.selectedLayer = "core";
+        if (isLayerUnlocked("core")) {
+          state.selectedLayer = "core";
+          orb.focus(true);
+        }
       } else {
         state.reflectionRequirement = null;
       }
@@ -943,13 +1036,38 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
       say("");
       updateStance();
       saveState();
+      $("project").value = $("accomplishment").value = $("lesson").value = "";
       document.getElementById("noteInput").value = "";
       $("stoppedInput").value = $("whyInput").value = $("patternSelect").value = "";
       $("inhibitoryFlag").checked = false;
       render();
     }
 
+    function drawReview() {
+      const logs = activeLogs();
+      const projects = (entries) => [...new Set(entries.map((l) => l.project).filter(Boolean))];
+      $("projects").innerHTML = projects(logs).map((name) => `<option value="${esc(name)}"></option>`).join("");
+      $("reviewTitle").textContent = state.activeInterest + " · Layer review";
+      const layers = state.selectedLayer === "core" ? LAYER_IDS : [state.selectedLayer];
+      $("review").innerHTML = layers.map((id) => {
+        const entries = logs.filter((l) => l.layer === id);
+        const names = projects(entries);
+        const wins = entries.filter((l) => l.accomplishment).length;
+        return `<section><strong>${LAYERS[id].name} · ${state.depth.progression_depth[id]} XP</strong>
+          <p class="muted">${times(names.length, "project")} · ${times(wins, "accomplishment")} · ${times(entries.length, "growth note")}</p>
+          ${names.map((name) => `<span class="badge">${esc(name)}</span>`).join(" ")}
+          ${entries.length ? entries.map((l) => `<article>
+            <small>${esc(l.ts.slice(0,10))} · +${l.xp + (l.pivot?.bonus || 0)} XP · ${esc(l.metric)}</small>
+            ${l.project ? `<h4>${esc(l.project)}</h4>` : ""}
+            ${l.accomplishment ? `<div><b>Accomplishment</b> ${esc(l.accomplishment)}</div>` : ""}
+            ${l.lesson ? `<div><b>Lesson</b> ${esc(l.lesson)}</div>` : ""}
+            <div><b>Growth</b> ${esc(synthesisOf(l) || l.note)}</div>
+          </article>`).join("") : '<p class="muted">Log your first growth note to start this review.</p>'}</section>`;
+      }).join("");
+    }
+
     function render() {
+      $("focusName").textContent = state.activeInterest;
       applyPeelVisuals();
       drawGrowth();
       showPivotFields();
@@ -958,12 +1076,23 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
       $("interestSelect").value = state.activeInterest;
       $("strictPeelToggle").checked = state.strictPeel;
 
+      if (!$("journey").children.length) $("journey").innerHTML = [...LAYER_IDS, "core"].map((id) =>
+        `<button data-go="${id}">${LAYERS[id]?.name || "Core Mirror"}<small></small></button>`).join("");
+      for (const button of $("journey").children) {
+        const id = button.dataset.go;
+        button.setAttribute("aria-pressed", state.selectedLayer === id);
+        button.querySelector("small").textContent = [
+          id === "core" ? "" : state.depth.progression_depth[id] + " XP", isLayerUnlocked(id) ? "" : "Locked"
+        ].filter(Boolean).join(" · ");
+      }
+      drawReview();
+
       // Grades
       const gradesRow = document.getElementById("gradesRow");
       gradesRow.innerHTML = ["l1", "l2", "l3"].map((id) => {
         const p = computeProgressivity(id);
         return `<div class="grade-pill">
-          <span class="muted">${id.toUpperCase()} Grade</span>
+          <span class="muted">${LAYERS[id].name} Grade</span>
           <strong>${p.grade}</strong>
           <span class="muted">Score ${p.score}</span>
         </div>`;
@@ -973,7 +1102,7 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
       $("interestMap").innerHTML = ranked.map(({ name }) => {
         const total = state.depth.interest_tag_map[name];
         const quiet = total > 0 && isQuiet(name);
-        return `<span class="tag ${quiet ? "quiet" : ""}">${esc(name)}: <strong>${total}</strong>${quiet ? " · quiet lately" : ""}` +
+        return `<span class="tag ${quiet ? "quiet" : ""}"><button type="button" data-focus="${esc(name)}" aria-pressed="${name === state.activeInterest}">${esc(name)}${quiet ? " · quiet lately" : ""}</button>` +
           `<button type="button" data-remove="${esc(name)}" aria-label="Remove ${esc(name)}" title="Remove">×</button></span>`;
       }).join("");
       $("interestIdeas").innerHTML = interestIdeas().map(({ term, notes }) => `<div class="idea">
@@ -999,15 +1128,16 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
           render();
         };
       } else {
+        socraticEl.replaceChildren();
         socraticEl.style.display = "none";
       }
 
       // Layer workspace
       const isCore = state.selectedLayer === "core";
       const cfg = LAYERS[state.selectedLayer];
-      document.getElementById("activeLayerTitle").textContent = isCore ? "Core: The Mirror" : cfg.name;
+      document.getElementById("activeLayerTitle").textContent = isCore ? "Core Mirror" : cfg.name;
       document.getElementById("activeLayerSubtitle").textContent = isCore
-        ? "Dynamic Equilibrium — high-resolution synthesis across all peels"
+        ? "Your progress across all three layers"
         : cfg.subtitle;
 
       const metricSelect = $("metricSelect");
@@ -1027,10 +1157,10 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
         metricSelect.innerHTML = cfg.metrics.map((m) => `<option value="${m}">${m}</option>`).join("");
         if (cfg.metrics.includes(state.selectedMetric)) metricSelect.value = state.selectedMetric;
         $("metricList").innerHTML = cfg.metrics.map((m) => {
-          const events = state.logs.filter((l) => l.layer === cfg.id && l.metric === m).length;
+          const events = activeLogs().filter((l) => l.layer === cfg.id && l.metric === m).length;
           return `<div class="metric-item ${m === metricSelect.value ? "active" : ""}">
-            <div><strong>${m}</strong><div class="muted">${events ? `${events} logged with evidence` : "No evidence yet"}</div></div>
-            <span class="tag">${cfg.id.toUpperCase()}</span>
+            <div><strong>${m}</strong></div>
+            <span class="tag">${events} logged</span>
           </div>`;
         }).join("");
       }
@@ -1040,17 +1170,18 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
         reqBanner.style.display = "block";
         reqBanner.textContent = `Active Gate: ${state.reflectionRequirement}`;
       } else {
+        reqBanner.textContent = "";
         reqBanner.style.display = "none";
       }
 
       // Mirror summary & logs
       document.getElementById("stanceBadge").textContent = `Stance: ${state.stance}`;
       document.getElementById("mirrorSummary").textContent =
-        `Events: ${state.logs.length} · L1: ${state.depth.progression_depth.l1} · L2: ${state.depth.progression_depth.l2} · L3: ${state.depth.progression_depth.l3}`;
+        `Events: ${activeLogs().length} · Core Loop: ${state.depth.progression_depth.l1} · Inference Filter: ${state.depth.progression_depth.l2} · Value Alignment: ${state.depth.progression_depth.l3}`;
 
-      document.getElementById("logFeed").innerHTML = state.logs.slice(0, 8).map((l) => `
+      document.getElementById("logFeed").innerHTML = activeLogs().slice(0, 8).map((l) => `
         <div class="log-item">
-          <strong>${esc(l.metric)}</strong> <span class="muted">(${l.layer.toUpperCase()} · +${l.xp} XP · ${esc(l.interest)})</span>
+          <strong>${esc(l.metric)}</strong> <span class="muted">(${LAYERS[l.layer].name} · +${l.xp} XP · ${esc(l.interest)})</span>
           ${l.pivot ? `<span class="badge" style="margin-left:6px;">Pivot +${l.pivot.bonus}</span>` : l.inhibitory ? '<span class="badge" style="margin-left:6px;">Inhibitory</span>' : ""}
           ${l.pivot ? `<div class="muted">Stopped: ${esc(l.pivot.stopped)}</div>` : ""}
           <div>${esc(l.note)}</div>
@@ -1070,6 +1201,7 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
       }
       say("");
       state.selectedLayer = layer;
+      orb.focus(true);
       saveState();
       render();
     }
@@ -1083,8 +1215,16 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
       });
     });
 
+    $("overview").onclick = () => {
+      orb.focus(false);
+      $("ring-" + state.selectedLayer).focus();
+    };
+    $("journey").addEventListener("click", (event) => {
+      const id = event.target.closest("button")?.dataset.go;
+      if (id) openRing(id);
+    });
     $("interestSelect").addEventListener("change", (e) => {
-      state.activeInterest = e.target.value;
+      switchInterest(e.target.value);
       saveState();
       render();
     });
@@ -1096,6 +1236,8 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
       $("interestInput").value = "";
     });
     $("interestMap").addEventListener("click", (e) => {
+      const focus = e.target.closest("[data-focus]")?.dataset.focus;
+      if (focus) { switchInterest(focus); saveState(); render(); }
       const name = e.target.closest("[data-remove]")?.dataset.remove;
       if (name) removeInterest(name);
     });
@@ -1149,7 +1291,7 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
         `- Active Interest: ${state.activeInterest}`,
         `- Interests Captured: ${capturedInterests()}`,
         `- Strict Peel Gate: ${state.strictPeel ? "on" : "off"}`,
-        `- Growth Events: ${state.logs.length}`,
+        `- Growth Events: ${activeLogs().length}`,
         ``,
         `## Progression Depth`,
         ``,
@@ -1176,10 +1318,12 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
         ...(pivots().some(synthesisOf) ? pivots().filter(synthesisOf).slice(0, 5).map((l) => `- ${l.ts.slice(0, 10)}: ${oneLine(synthesisOf(l))}`)
           : ["None yet. A pivot that says what it conflicted with completes one."]),
         ``,
-        `## Latest Growth Events`,
+        `## Growth Events`,
         ``,
-        ...(state.logs.length ? state.logs.slice(0, 20).map((l) =>
-          `- ${l.ts.slice(0, 10)} ${l.layer.toUpperCase()} ${l.metric} (+${l.xp} XP, ${l.interest}${l.pivot ? `, pivot +${l.pivot.bonus}, ${l.pivot.pattern}` : l.inhibitory ? ", inhibitory" : ""}): ${l.pivot ? `stopped ${oneLine(l.pivot.stopped)}; ` : ""}${oneLine(l.note)}`)
+        ...(activeLogs().length ? activeLogs().map((l) =>
+          `- ${l.ts.slice(0, 10)} ${LAYERS[l.layer].name} ${l.metric} (+${l.xp} XP, ${l.interest}${l.pivot ? `, pivot +${l.pivot.bonus}, ${l.pivot.pattern}` : l.inhibitory ? ", inhibitory" : ""}): ${l.pivot ? `stopped ${oneLine(l.pivot.stopped)}; ` : ""}${oneLine(l.note)}` +
+          [["Project", l.project], ["Accomplishment", l.accomplishment], ["Lesson", l.lesson]]
+            .filter(([, value]) => value).map(([label, value]) => `\n  - ${label}: ${oneLine(value)}`).join(""))
           : ["None yet."]),
         ``,
         `## Onion-Aware S.O.P.`,
@@ -1207,13 +1351,17 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
     }
     $("resetBtn").addEventListener("click", () => {
       if (!resetArmed) {
-        $("resetBtn").textContent = "Erase all notes and XP?";
+        $("resetBtn").textContent = "Erase notes and XP for every interest?";
         resetArmed = setTimeout(disarmReset, 4000);
         return;
       }
       disarmReset();
+      orb.focus(false);
+      drafts.clear();
+      $("logForm").reset();
       // The interests and the "Not interested" answers are the user's settings, not notes.
       state = cleaned({ interests: state.interests, dismissed: state.dismissed, strictPeel: state.strictPeel });
+      restoreInterest(state.activeInterest);
       saveState();
       render();
     });
@@ -1226,7 +1374,20 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
     const orb = (() => {
       const canvas = $("onionOrb"), wrap = $("orbWrap");
       const still = matchMedia("(prefers-reduced-motion: reduce)");
-      const self = { drawing: false, show };
+      // In overview the orthographic projection matches the SVG hit targets exactly.
+      // In flight each stop lies between shells, looking toward the next surface.
+      const self = { drawing: false, show, focus };
+      let focused = false, from = 0, target = 0, departure = 0;
+      function position(now) {
+        const t = still.matches ? 1 : Math.min(1, Math.max(0, (now - departure) / (650 + 380 * Math.abs(target - from))));
+        return from + (target - from) * t * t * (3 - 2 * t);
+      }
+      function focus(on) {
+        focused = on && self.drawing;
+        wrap.classList.toggle("travel", focused);
+        if (focused && wrap.contains(document.activeElement)) $("journey").querySelector('[data-go="' + state.selectedLayer + '"]')?.focus({preventScroll:true});
+        show();
+      }
       const start = performance.now();
       let gl = null, uniforms = null, look = null, frame = 0, last = -Infinity, shown = true;
 
@@ -1240,7 +1401,7 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
         precision highp float;
         in vec2 v_p;
         out vec4 o_color;
-        uniform float u_time, u_clarity, u_core, u_px;
+        uniform float u_time, u_clarity, u_core, u_px, u_travel;
         uniform vec3 u_presence;
 
         const float R[3] = float[3](0.886, 0.681, 0.476);
@@ -1273,19 +1434,42 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
         }
 
         void main() {
-          vec3 ro = vec3(v_p, 2.0), rd = vec3(0.0, 0.0, -1.0);
+          float flight = smoothstep(0.0, 1.0, u_travel);
+          float z = mix(1.28, 0.86, clamp(u_travel - 1.0, 0.0, 1.0))
+                  - 0.22 * clamp(u_travel - 2.0, 0.0, 1.0)
+                  - 0.24 * clamp(u_travel - 3.0, 0.0, 1.0);
+          vec3 ro = vec3(v_p * (1.0 - flight), z);
+          vec3 rd = normalize(vec3(v_p * flight, -0.88));
+          float turn = u_travel * 0.85 + u_time * 0.058;
+          mat2 orbit = mat2(cos(turn), sin(turn), -sin(turn), cos(turn));
+          ro.xz = orbit * ro.xz;
+          rd.xz = orbit * rd.xz;
           vec3 acc = vec3(0.0);
           float through = 1.0;
           for (int i = 0; i < 3; ++i) {
             vec2 hit = sphere(ro, rd, R[i]);
             if (hit.x <= 0.0) continue;
-            float present = u_presence[i];
+            float present = mix(u_presence[i], 1.0, flight * (1.0 - smoothstep(0.0, 1.0, abs(u_travel - float(i) - 1.0)))) * smoothstep(0.0, 0.065, z - R[i]);
             float clarity = i == 2 ? u_clarity : (i == 1 ? 0.52 : 0.25);
             vec3 pos = ro + rd * hit.x, n = normalize(pos);
             float rim = fresnel(clamp(dot(n, -rd), 0.0, 1.0), IOR[i]);
-            vec3 tint = linear(TINT[i]);
+            // Fine engraved meridians, a crossing lattice, then broad opalescent bands.
+            float lat = n.y + 0.09 * sin(n.x * 6.0 + u_time * 0.27);
+            float longitude = atan(n.z, n.x);
+            float weave = i == 0 ? cos(54.0 * longitude + lat * 12.0)
+                        : i == 1 ? cos(38.0 * lat + 16.0 * longitude) * cos(38.0 * lat - 16.0 * longitude)
+                        : sin(14.0 * lat + 4.0 * sin(3.0 * longitude));
+            vec3 pigment = i == 0 ? vec3(0.06,0.33,0.65) : i == 1 ? vec3(0.10,0.78,0.76) : vec3(0.78,0.57,1.0);
+            vec3 light = normalize(vec3(-0.63, 0.68, 0.55));
+            float key = max(dot(n, light), 0.0);
+            vec3 reflection = reflect(rd, n);
+            float strip = exp(-45.0 * abs(reflection.y - 0.56)) * smoothstep(-0.95,0.1,-reflection.x);
+            float glint = pow(max(0.0, dot(reflection, light)), 72.0);
+            vec3 tint = mix(linear(TINT[i]), pigment, 0.78) * (0.18 + key * 1.6);
             vec3 body = mix(tint * 0.65, tint * 1.35, shimmer(n * (2.0 + float(i)), u_time));
-            vec3 edge = mix(vec3(0.85, 0.92, 1.0), linear(GOLD), 0.25 * float(i));
+            body += pigment * (0.12 + key) * pow(0.5 + 0.5 * weave, 10.0);
+            body += vec3(1.0,0.94,0.85) * (strip * 1.6 + glint * 6.0);
+            vec3 edge = mix(pigment * 2.5, vec3(1.0,0.89,0.68), key);
             float alpha = clamp((0.3 + 0.55 * rim) * present * (1.15 - 0.35 * clarity), 0.0, 0.9);
             acc += through * (body * alpha + edge * rim * 0.45 * present);
             through *= (1.0 - alpha) * mix(1.0, exp(-ABSORB[i] * (hit.y - hit.x) * 0.35), present);
@@ -1297,7 +1481,11 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
           float glow = exp(-pow(d / CORE_R, 1.6)) * u_core * pulse;
           float disk = 1.0 - smoothstep(CORE_R * 0.25, CORE_R, d);
           acc += through * (linear(GOLD) * (glow + 1.8 * disk * min(1.0, u_core / 2.4)) + linear(BACK));
-          float inside = 1.0 - smoothstep(R[0] - u_px, R[0] + u_px, length(v_p));
+          float halo = exp(-16.0 * abs(d / CORE_R - 1.0));
+          float caustic = sin(32.0 * d + 2.5 * sin(8.0 * v_p.y + turn) - u_time);
+          acc += through * linear(GOLD) * (halo * 1.7 + glow * (0.35 + 0.25 * caustic));
+          acc += vec3(0.012,0.04,0.095) * exp(-9.0 * abs(length(v_p) - 0.85));
+          float inside = 1.0 - smoothstep(mix(R[0] - u_px, 0.88, flight), mix(R[0] + u_px, 1.0, flight), length(v_p));
           o_color = vec4(pow(aces(acc), vec3(1.0 / 2.2)) * inside, inside);  // premultiplied
         }`;
 
@@ -1320,7 +1508,7 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
           if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
           gl.useProgram(program);
           gl.bindVertexArray(gl.createVertexArray());
-          uniforms = Object.fromEntries(["u_time", "u_clarity", "u_core", "u_px", "u_presence"]
+          uniforms = Object.fromEntries(["u_time", "u_clarity", "u_core", "u_px", "u_travel", "u_presence"]
             .map((name) => [name, gl.getUniformLocation(program, name)]));
         } catch (error) {
           console.warn("Onion orb: the flat rings stay.", error);
@@ -1334,7 +1522,9 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
 
       function stop() {
         self.drawing = false;
-        wrap.classList.remove("gl");
+        focused = false;
+        target = from = 0;
+        wrap.classList.remove("gl", "travel");
         cancelAnimationFrame(frame);
         frame = 0;
       }
@@ -1345,6 +1535,7 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
         if (canvas.width !== size || canvas.height !== size) canvas.width = canvas.height = size;
         gl.viewport(0, 0, size, size);
         gl.uniform1f(uniforms.u_time, seconds);
+        gl.uniform1f(uniforms.u_travel, position(performance.now()));
         gl.uniform1f(uniforms.u_clarity, look.clarity);
         gl.uniform1f(uniforms.u_core, look.core);
         gl.uniform1f(uniforms.u_px, 2 / size);
@@ -1370,6 +1561,13 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
       // render() calls this after every change.
       function show() {
         look = orbLook();
+        const next = focused ? [...LAYER_IDS, "core"].indexOf(state.selectedLayer) + 1 : 0;
+        if (next !== target) {
+          const now = performance.now();
+          from = position(now);
+          departure = now;
+          target = next;
+        }
         request();
       }
 
@@ -1388,8 +1586,7 @@ const again = pivot ? pivotsBetween(0, MOMENTUM_DAYS, pivot.pattern) : 0;
     } else if (boot.movedAside) {
       $("notice").textContent = `Your saved journal was damaged, so this is a new one. The old file is kept as ${boot.movedAside} in Aura's data folder.`;
     }
-    leaveLockedLayer();
-    updateStance();
+    restoreInterest(state.activeInterest);
     render();
   </script>
 </body>

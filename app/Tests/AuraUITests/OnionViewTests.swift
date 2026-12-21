@@ -23,6 +23,7 @@ struct OnionViewTests {
             if let saved { try journal.save(saved) }
             bridge = OnionBridge(page: OnionViewTests.page, journal: journal)
             view = bridge.makeWebView()
+            view.frame = CGRect(x: 0, y: 0, width: 1180, height: 800)
             bridge.copy = { [unowned self] in copied.append($0); return true }
             bridge.export = { [unowned self] name, text, _ in exported.append((name, text)); return true }
             for _ in 0..<500 {
@@ -142,15 +143,15 @@ struct OnionViewTests {
         let page = try await Page()
         try await page.log(50, "first line\n## not a heading")
         let sop = try await page.text("document.getElementById('sopOutput').textContent")
-        #expect(sop.contains("L1 50 XP") && sop.contains("L2 0 XP") && sop.contains("AI Architecture (30)"))
+        #expect(sop.contains("Core Loop 50 XP") && sop.contains("Inference Filter 0 XP") && sop.contains("AI Architecture (30)"))
         try await page.click("copySopBtn")
         try await page.until("the S.O.P. is copied") { page.copied == [sop] }
         try await page.click("exportAuditBtn")
         try await page.until("the audit is exported") { page.exported.count == 1 }
         let audit = try #require(page.exported.first)
         #expect(audit.name.hasPrefix("uaat_cycle_audit_2") && audit.name.hasSuffix(".md"))
-        for part in ["# UAAT v4.1 Cycle Audit", "- Timestamp: 2", "| L1 Core Loop | 50 |", "| L2 Inference Filter | 0 |",
-                     "| L3 Value Alignment | 0 |", "first line ## not a heading", sop] {
+        for part in ["# UAAT v4.1 Cycle Audit", "- Timestamp: 2", "| Core Loop | 50 |", "| Inference Filter | 0 |",
+                     "| Value Alignment | 0 |", "first line ## not a heading", sop] {
             #expect(audit.text.contains(part), "missing: \(part)")
         }
         #expect(!audit.text.contains("\n## not a heading") && !audit.text.contains("undefined"))
@@ -172,7 +173,7 @@ struct OnionViewTests {
         #expect(try await page.number("state.logs.length") == 1)
         #expect(try await page.text("document.getElementById('gradesRow').innerText").contains("NaN") == false)
         try await page.log(50)
-        #expect(try await page.number("state.depth.progression_depth.l1") == 50)
+        #expect(try await page.number("state.depth.progression_depth.l1") == 75)  // includes the recovered note
     }
 
     @Test func resetAsksFirstAndClearsTheControls() async throws {
@@ -324,15 +325,72 @@ struct OnionViewTests {
         try await page.log(50)  // AI Architecture, today: 30 against Art's faded 60
         #expect(try await page.text("document.getElementById('interestSelect').options[0].value") == "AI Architecture")
         #expect(try await page.text("document.getElementById('interestMap').innerText").contains("quiet lately"))
-        #expect(try await page.text("capturedInterests()") == "AI Architecture (30), Art (60)")
+        #expect(try await page.text("capturedInterests()") == "AI Architecture (30)")
     }
 
     @Test func addingAnInterestLeavesGradesAlone() async throws {
         let page = try await Page()
         try await page.log(100)
         let before = try await page.text("JSON.stringify(computeProgressivity('l1'))")
-        try await page.js("INTEREST_CATALOG.forEach(addInterest); null")
+        try await page.js("INTEREST_CATALOG.forEach(addInterest); addInterest('AI Architecture'); null")
         #expect(try await page.text("JSON.stringify(computeProgressivity('l1'))") == before)
+    }
+
+    @Test func eachInterestHasItsOwnJourneyAndReview() async throws {
+        let page = try await Page()
+        try await page.js("""
+            $('project').value = '<b id=planted>Prototype</b>';
+            $('accomplishment').value = 'Launched';
+            $('lesson').value = 'Measure first'; null
+            """)
+        try await page.log(100, "First release", pivot: true)
+        try await page.click("ring-l2")
+        #expect(try await !page.text("$('review').innerText").contains("Launched"))
+        try await page.js("$('noteInput').value = 'draft'; addInterest('Art'); null")
+        #expect(try await page.text("$('noteInput').value").isEmpty)
+        #expect(try await page.number("momentum()") == 1.25)
+        #expect(try await page.text("computeProgressivity('l1').grade") == "–")
+        #expect(try await page.js("!isLayerUnlocked('l2') && !state.socraticPrompt && !state.reflectionRequirement") as? Bool == true)
+        #expect(try await page.number("document.querySelectorAll('#densityMap .bar').length") == 0)
+        try await page.log(25, "Sketch")
+        #expect(try await !page.text("buildCycleAudit(new Date())").contains("First release"))
+        try await page.js("addInterest('AI Architecture'); null")
+        #expect(try await page.text("$('noteInput').value") == "draft")
+        #expect(try await page.text("state.selectedLayer") == "l2")
+        #expect(try await page.number("state.depth.progression_depth.l1") == 125)
+        let again = try await Page(saved: page.text("JSON.stringify(state)"))
+        try await again.click("ring-l1")
+        let review = try await again.text("$('review').innerText")
+        for word in ["Prototype", "Launched", "Measure first", "First release"] { #expect(review.contains(word)) }
+        #expect(!review.contains("Sketch"))
+        #expect(try await again.js("$('planted') === null") as? Bool == true)
+        #expect(try await !again.text("buildCycleAudit(new Date())").contains("Sketch"))
+    }
+
+    @Test func oldMixedHistorySplitsWithoutTruncatingProjects() async throws {
+        let page = try await Page(saved: """
+            {"activeInterest":"Art","depth":{"progression_depth":{"l1":999}},
+             "logs":[{"layer":"l1","interest":"Art","xp":25,"note":"first","project":"Mural"},
+                     {"layer":"l1","interest":"Engineering","xp":100,"note":"bridge"}]}
+            """)
+        #expect(try await page.number("state.depth.progression_depth.l1") == 25)
+        for _ in 0..<9 { try await page.log(25) }
+        #expect(try await page.text("$('review').innerText").contains("Mural"))
+        #expect(try await !page.text("$('review').innerText").contains("bridge"))
+        try await page.js("document.querySelector('[data-focus=Engineering]').click(); null")
+        #expect(try await page.number("state.depth.progression_depth.l1") == 100)
+        #expect(try await page.text("$('review').innerText").contains("bridge"))
+    }
+
+    @Test func journeyReturnsToTheAccessibleMap() async throws {
+        let page = try await Page()
+        try await page.log(100)
+        try await page.js("document.querySelector('[data-go=l2]').click(); null")
+        #expect(try await page.text("$('activeLayerTitle').innerText") == "Inference Filter")
+        #expect(try await page.js("$('orbWrap').classList.contains('travel') === orb.drawing") as? Bool == true)
+        try await page.click("overview")
+        #expect(try await page.js("!$('orbWrap').classList.contains('travel')") as? Bool == true)
+        #expect(try await page.text("state.selectedLayer") == "l2")
     }
 
     /// The same note today, two and four days ago: past the threshold.
