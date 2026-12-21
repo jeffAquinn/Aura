@@ -60,7 +60,7 @@ public struct HOLTerminalView: View {
                 header
                 Divider().overlay(MatrixTerminalTheme.green.opacity(0.65))
                 HSplitView {
-                    controls.frame(minWidth: 290, idealWidth: 330, maxWidth: 380)
+                    controls.frame(minWidth: HOLTerminalLayout.controlsMinWidth, idealWidth: 330, maxWidth: 380)
                     terminal
                 }
             }
@@ -1152,7 +1152,7 @@ public struct HOLTerminalView: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Picker("Belief", selection: Binding(
+                    BeliefLevelPicker(selection: Binding(
                         get: { store.belief },
                         set: { level in
                             if NeoBelief.needsConfirmation(level) {
@@ -1160,10 +1160,7 @@ public struct HOLTerminalView: View {
                             } else {
                                 Task { await store.setBelief(level) }
                             }
-                        })) {
-                        ForEach(NeoBelief.levels, id: \.key) { level in Text(level.label).tag(level.key) }
-                    }
-                    .pickerStyle(.segmented)
+                        }))
                     .disabled(store.busy || choices.choice(.belief).status != .chosen)
                     Text(NeoBelief.levels.first { $0.key == store.belief }?.detail ?? "")
                         .font(.caption).foregroundStyle(.secondary)
@@ -1995,5 +1992,25 @@ struct ShipRefusalBox: View {
                 Button("Close", action: cancel)
             }
         }
+    }
+}
+
+enum HOLTerminalLayout {
+    /// The left pane's narrowest width; everything in it must fit.
+    static let controlsMinWidth: CGFloat = 290
+}
+
+/// The Belief levels, one per line (the user, 2026-12-21): a segmented control gives every level the width of
+/// the longest ("Full Approval") and ran past the left pane.
+struct BeliefLevelPicker: View {
+    @Binding var selection: String
+
+    var body: some View {
+        Picker("Belief", selection: $selection) {
+            ForEach(NeoBelief.levels, id: \.key) { level in Text(level.label).tag(level.key) }
+        }
+        .pickerStyle(.radioGroup)
+        .labelsHidden()
+        .accessibilityLabel("Belief")
     }
 }
