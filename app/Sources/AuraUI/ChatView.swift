@@ -358,6 +358,7 @@ struct HeaderView: View {
     @ViewBuilder private var navigationControls: some View {
         ChatsMenu(store: store)
         GitHubMenu(vaultPath: store.health?.vault)
+        // Items here have no "…" at the end, including ones added later (the user, 2026-12-21).
         Menu {
             Button("Settings") { showSettings = true }
             Button("Models") { openModels(nil) }
@@ -367,7 +368,7 @@ struct HeaderView: View {
             Button("HOL Terminal", action: onOpenHOLTerminal)
             Button("Workstation", action: onOpenWorkstation)
             Button("Onion of Understanding", action: onOpenOnion)
-            Button("Moments…") { showMoments = true }
+            Button("Moments") { showMoments = true }
             Divider()
             Button("Vault in Finder", action: onOpenVault)
             Button("Observer", action: onOpenObserver)
