@@ -182,6 +182,12 @@ public final class WhisperInputController {
     public var isDictating: Bool { dictationID != nil }
     /// The HOL Terminal's live session holds the microphone (not a chat dictation). Each view stops only its own.
     public var isTerminalSession: Bool { isActive && !isDictating }
+    @ObservationIgnored private var takeAudio: [Float] = []
+    @ObservationIgnored private var onDictated: (@MainActor (String) -> Void)?
+    @ObservationIgnored private var previewTask: Task<Void, Never>?
+    /// The shortest pause between two live passes over a dictation. A pass also waits as long as the last one took,
+    /// so live text never uses more than half of Whisper's processors.
+    @ObservationIgnored private var previewPause: Duration = .seconds(1)
     @ObservationIgnored private var frames: AsyncStream<WhisperInputFrame>.Continuation?
     @ObservationIgnored private var deadline: Task<Void, Never>?
     @ObservationIgnored private var inputWatch: Task<Void, Never>?
@@ -203,7 +209,9 @@ public final class WhisperInputController {
          requestPermission: @escaping @Sendable () async -> Bool,
          livePublishIntervalNanoseconds: UInt64 = 3_000_000_000,
          dictationTimeout: Duration = .seconds(120),
-         firstAudioGrace: Duration = WhisperInputController.firstAudioGrace) {
+         firstAudioGrace: Duration = WhisperInputController.firstAudioGrace,
+         previewPause: Duration = .seconds(1)) {
+        self.previewPause = previewPause
         self.dictationTimeout = dictationTimeout
         self.audioGrace = firstAudioGrace
         self.engine = engine
@@ -238,13 +246,16 @@ public final class WhisperInputController {
         return message + " " + diagnostics.summary
     }
 
-    /// ChatView receives only a final transcript. HOL retains its streaming command mode.
+    /// ChatView shows `transcript` while the user speaks (the user, 2026-12-21) and receives the final text once.
+    /// If a take fails after words were shown, those words are handed over: what the user saw is never lost.
     public func startDictation(onFinal: @escaping @MainActor (String) -> Void) {
         guard !isActive else { return }
         sessionTask?.cancel()
         let id = UUID()
         dictationID = id
         transcript = ""
+        takeAudio = []
+        onDictated = onFinal
         state = .starting
         diagnostics = WhisperInputDiagnostics(selectedDeviceID: inputDeviceID)
         levels = []
@@ -274,25 +285,56 @@ public final class WhisperInputController {
                 state = .recording
                 armDeadline(id, after: dictationTimeout)
                 watchInput(id)
-                var audio: [Float] = []
+                showWords(id)
                 for await frame in stream.stream {
                     guard dictationID == id else { return }
                     diagnostics.record(frame)
                     levels.append(frame.rawPeak)
                     if levels.count > Self.levelHistory { levels.removeFirst(levels.count - Self.levelHistory) }
                     if frame.conversionFailed { throw WhisperInputError.unsupportedInputFormat }
-                    guard audio.count + frame.samples.count <= 120 * 16_000 else { throw WhisperInputError.timedOut }
-                    audio.append(contentsOf: frame.samples)
+                    guard takeAudio.count + frame.samples.count <= 120 * 16_000 else { throw WhisperInputError.timedOut }
+                    takeAudio.append(contentsOf: frame.samples)
                 }
                 guard dictationID == id, state == .stopping else { return }
-                guard audio.contains(where: { abs($0) > 0.00001 }) else { throw WhisperInputError.noAudioSignal }
-                let text = try await engine.dictate(audio)
+                guard takeAudio.contains(where: { abs($0) > 0.00001 }) else { throw WhisperInputError.noAudioSignal }
+                previewTask?.cancel()
+                let text = try await engine.dictate(takeAudio)
                 guard dictationID == id else { return }
                 endDictation(.idle)
                 onFinal(text)
             } catch {
                 guard dictationID == id else { return }
+                if case WhisperInputError.noSpeech = error { transcript = "" }  // the whole take holds no words: live ones were noise
                 endDictation(.failed(error.localizedDescription))
+            }
+        }
+    }
+
+    /// Live words: passes over the audio since the last settled part. A part is settled at a quiet moment once it is
+    /// long, so a pass stays short. Stop still transcribes the whole take, and that text replaces this one.
+    private func showWords(_ id: UUID) {
+        previewTask = Task { [weak self] in
+            var settled = "", from = 0, seen = 0
+            var pause = self?.previewPause ?? .seconds(1)
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: pause) } catch { return }
+                guard let self, dictationID == id, state == .recording else { return }
+                pause = previewPause
+                guard takeAudio.count > seen, takeAudio[from...].contains(where: { abs($0) > 0.00001 }) else { continue }
+                seen = takeAudio.count
+                let open = Array(takeAudio[from...]), cut = Dictation.quietCut(open)
+                let began = ContinuousClock.now
+                var shown = settled
+                for (n, part) in (cut.map { [Array(open[..<$0]), Array(open[$0...])] } ?? [open]).enumerated() {
+                    do { shown = Dictation.appending(try await engine.dictate(part), to: shown) }
+                    catch WhisperInputError.noSpeech {}
+                    catch { return }  // the live view stops; the take goes on, and Stop reports a real failure
+                    guard !Task.isCancelled, dictationID == id else { return }
+                    if cut != nil, n == 0 { settled = shown }
+                }
+                transcript = shown  // both parts at once: words on screen never disappear at a cut
+                if let cut { from += cut }
+                pause = max(previewPause, ContinuousClock.now - began)
             }
         }
     }
@@ -330,6 +372,11 @@ public final class WhisperInputController {
     }
 
     private func endDictation(_ result: WhisperInputState) {
+        let shown = transcript, deliver = onDictated
+        onDictated = nil
+        previewTask?.cancel()
+        previewTask = nil
+        takeAudio = []
         dictationID = nil
         inputWatch?.cancel()
         inputWatch = nil
@@ -341,6 +388,7 @@ public final class WhisperInputController {
         frames?.finish()
         frames = nil
         state = result
+        if case .failed = result, !shown.isEmpty { deliver?(shown) }
     }
 
     public func toggle(baseText: String,

@@ -2203,11 +2203,17 @@ struct TypingIndicator: View {
 
 // MARK: - input
 
+/// The chat box's live text editor, known from its last caret move.
+@MainActor private final class ComposerEditor { weak var view: NSTextView? }
+
 struct InputBar: View {
     let store: ChatStore
     let speechInput: WhisperInputController?
     @State private var draft = ""
     @State private var fieldHeight: CGFloat = 0  // the text's full height (it can exceed what's shown)
+    @State private var spokenHeight: CGFloat = 0  // the same, for the words shown while dictating
+    @State private var editor = ComposerEditor()
+    @State private var composerWidth: CGFloat = 0
     @FocusState private var focused: Bool
     @Environment(\.chatText) private var chat
     @Environment(\.bubbles) private var bubbles
@@ -2251,8 +2257,8 @@ struct InputBar: View {
 
     private var composer: some View {
         HStack(alignment: .center, spacing: 0) {
-            // While dictating, the box is the recorder, as in ChatGPT (the user, 2026-12-14): cancel,
-            // the mic's waveform, stop. The draft returns with the words once they are transcribed.
+            // While dictating, the box is the recorder (the user, 2026-12-14): cancel, the mic's waveform, stop.
+            // The draft and the words said so far stand above the waveform (the user, 2026-12-21).
             if speechInput?.isDictating == true {
                 recorder
             } else {
@@ -2265,6 +2271,7 @@ struct InputBar: View {
         .background(bubbles.userBackground, in: .rect(cornerRadius: 18))
         .auraDepthBorder(RoundedRectangle(cornerRadius: 18), color: bubbles.userBorder, intensity: 1)
         .padding(12)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { composerWidth = $0 }
         .onChange(of: store.focusRequests) { focused = true }
         .onChange(of: store.lastRejectedInput) { _, rejected in
             if let rejected { draft = rejected }
@@ -2282,6 +2289,35 @@ struct InputBar: View {
             .help("Cancel dictation")
             .accessibilityLabel("Cancel dictation")
             .padding(.horizontal, 3)
+        VStack(alignment: .leading, spacing: 2) {
+            if !spokenDraft.isEmpty {
+                ScrollView(.vertical) {
+                    Text(spokenDraft)
+                        .font(chat.font())
+                        .foregroundStyle(composerTextColor)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, Self.fieldPadding)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { spokenHeight = $0 }
+                }
+                .scrollIndicators(spokenHeight > cap ? .automatic : .never)
+                .defaultScrollAnchor(.bottom)
+                .frame(height: min(max(spokenHeight, chat.lineHeight + 2 * Self.fieldPadding), cap))
+                .accessibilityLabel("Dictated so far")
+                .accessibilityValue(spokenDraft)
+            }
+            recordingStatus
+        }
+        .padding(.horizontal, 8)
+        RoundButton(symbol: "stop.fill", enabled: speechCanToggle, action: toggleSpeech)
+            .help(speechIsStopping ? "Finishing transcription…" : "Stop recording")
+            .accessibilityLabel(speechIsStopping ? "Finishing transcription" : "Stop recording")
+            .padding(.horizontal, 3)
+    }
+
+    /// The draft as it will read once the dictation ends.
+    private var spokenDraft: String { Dictation.appending(speechInput?.transcript ?? "", to: draft) }
+
+    private var recordingStatus: some View {
         Group {
             if speechIsPreparing {
                 Label("Preparing microphone…", systemImage: "hourglass")
@@ -2297,13 +2333,8 @@ struct InputBar: View {
         .font(chat.font())
         .foregroundStyle(composerPlaceholderColor)
         .frame(maxWidth: .infinity, minHeight: chat.lineHeight + 2 * Self.fieldPadding)
-        .padding(.horizontal, 8)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(speechIsPreparing ? "Preparing microphone" : speechIsStopping ? "Transcribing" : "Recording")
-        RoundButton(symbol: "stop.fill", enabled: speechCanToggle, action: toggleSpeech)
-            .help(speechIsStopping ? "Finishing transcription…" : "Stop recording")
-            .accessibilityLabel(speechIsStopping ? "Finishing transcription" : "Stop recording")
-            .padding(.horizontal, 3)
     }
 
     @ViewBuilder private var draftControls: some View {
@@ -2349,6 +2380,13 @@ struct InputBar: View {
                         .autocorrectionDisabled(false)
                         .lineLimit(1...)
                         .focused($focused)
+                        // Return sends. Shift-Return starts a new line, and the next item in a list.
+                        // Held down it repeats, and never sends. Text still being composed keeps its own Return.
+                        .onKeyPress(keys: [.return], phases: [.down, .repeat]) { press in
+                            guard press.modifiers.contains(.shift), editor.view?.hasMarkedText() != true else { return .ignored }
+                            change(ComposerText.newLine)
+                            return .handled
+                        }
                         .onSubmit(send)
                         .disabled(store.transport == nil || store.phase == .awaitingApproval)
                         .padding(.vertical, Self.fieldPadding)
@@ -2363,13 +2401,17 @@ struct InputBar: View {
             // The field's editor only scrolls its own clip view: when the caret moves above or below
             // what the box shows (arrow keys, a click, ⌘↑), scroll the box to it.
             .onReceive(NotificationCenter.default.publisher(for: NSTextView.didChangeSelectionNotification)) { note in
-                guard focused, let editor = note.object as? NSTextView else { return }
-                Self.reveal(editor)
+                guard focused, let view = note.object as? NSTextView, view.isFieldEditor else { return }
+                editor.view = view
+                Self.reveal(view)
             }
             .layoutPriority(1)
-            if let limit = store.chatInputCapacity?.maxCharacters, !draft.isEmpty {
+            if composerWidth >= 400 { structureMenu }  // in a narrower panel the text needs the room; Shift-Return still works
+            // Shown near the limit only, at its full width: squeezed, it wrapped and stretched the box.
+            if let limit = store.chatInputCapacity?.maxCharacters, !draft.isEmpty, draft.count >= limit * 4 / 5 {
                 Text("\(draft.count.formatted()) / \(limit.formatted())")
                     .font(.caption2.monospacedDigit())
+                    .fixedSize()
                     .foregroundStyle(draft.count > limit ? Color.red : .secondary)
                     .padding(.horizontal, 6)
                     .help("Available input adapts to the loaded model's context window and reply headroom.")
@@ -2389,6 +2431,42 @@ struct InputBar: View {
                 .help(speechIsActive ? "The microphone is in use" : "Dictate into the draft")
                 .accessibilityLabel(speechIsActive ? "The microphone is in use" : "Dictate into the draft")
                 .padding(.horizontal, 3)
+    }
+
+    /// New lines and lists by mouse, for the text at the caret or selected.
+    private var structureMenu: some View {
+        Menu {
+            Button("New line (Shift-Return)") { change(ComposerText.newLine) }
+            Button("New paragraph") { change(ComposerText.newParagraph) }
+            Divider()
+            Button("Bulleted list") { change { ComposerText.list(.bullets, in: $0, at: $1) } }
+            Button("Numbered list") { change { ComposerText.list(.numbers, in: $0, at: $1) } }
+        } label: {
+            Image(systemName: "list.bullet").font(.system(size: 12, weight: .bold)).foregroundStyle(composerTextColor.opacity(0.8))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: 26, height: 26)
+        .disabled(store.transport == nil || store.phase == .awaitingApproval)
+        .help("New lines and lists")
+        .accessibilityLabel("New lines and lists")
+    }
+
+    /// Through the box's own editor while it is in use, so the caret and undo follow; else at the draft's end.
+    private func change(_ make: (String, NSRange) -> ComposerText.Edit) {
+        if focused, let view = editor.view, view.window?.firstResponder === view, view.string == draft {
+            let edit = make(view.string, view.selectedRange())
+            view.insertText(edit.text, replacementRange: edit.range)
+        } else {
+            guard editor.view?.hasMarkedText() != true else { return }
+            draft = ComposerText.applying(make(draft, NSRange(location: (draft as NSString).length, length: 0)), to: draft)
+            focused = true
+            Task {  // a field that gains focus selects all its text, and the next key would replace it
+                try? await Task.sleep(for: .milliseconds(50))
+                guard focused, let view = editor.view, view.string == draft else { return }
+                view.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
+            }
+        }
     }
 
     private var canSend: Bool {

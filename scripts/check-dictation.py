@@ -33,7 +33,7 @@ def check(root):
             "store.send(draft)")
     flow = read("app/Sources/AuraKit/Dictation.swift")
     require("Draft insertion", flow, "Dictation", "appending")
-    require("Finalization", capture, "startDictation(", "engine.dictate(audio)", "onFinal(text)", "cancelDictation(")
+    require("Finalization", capture, "startDictation(", "engine.dictate(takeAudio)", "onFinal(text)", "cancelDictation(")
     require("Local decode", flow, "extension WhisperStreamingEngine", "finalize: true", "defer { reset() }")
     require("Panel close", app, "speechInput.cancelDictation()")
     require("Session invalidation", store, "dictationContext = UUID()", "func newConversation()")

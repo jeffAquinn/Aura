@@ -160,4 +160,69 @@ final class FakeComposerTransport: AuraTransport, @unchecked Sendable {
     func newConversation() async throws {}
     func warmup() async throws {}
     func health() async throws -> Health { throw URLError(.notConnectedToInternet) }
+    func chatInputCapacity() async throws -> ChatInputCapacity {
+        .init(provider: "omlx", model: "m", contextTokens: 65_536, overheadTokens: 0, historyTokens: 0, replyReserveTokens: 0,
+              availableInputTokens: 25, maxCharacters: 100, transportMaxCharacters: 100_000)
+    }
+}
+
+/// In the same serialized suite: chat-box windows drawn in parallel steal each other's focus.
+extension ComposerLayoutTests {
+    /// Seen live, 2026-12-21: the character counter was squeezed to no width, wrapped one character a line, and
+    /// stretched the box around a single line of text.
+    @Test(arguments: ["- milk", String(repeating: "il ", count: 28)])
+    func theCharacterCounterNeverStretchesTheBox(_ text: String) async throws {
+        let store = ChatStore(items: [])
+        store.transport = FakeComposerTransport()
+        await store.refreshChatInputCapacity()
+        #expect(store.chatInputCapacity?.maxCharacters == 100)
+        let host = NSHostingView(rootView: InputBar(store: store).frame(width: 900)
+            .environment(\.chatText, .standard).environment(\.bubbles, .standard))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 300), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let empty = host.fittingSize.height
+        let field = try #require(ComposerLayoutTests.fieldsIn(host).last)
+        window.makeFirstResponder(field)
+        let editor = try #require(window.fieldEditor(true, for: field) as? NSTextView)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        for _ in 0..<4 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(30)) }
+        #expect(editor.string == text)
+        #expect(abs(host.fittingSize.height - empty) < 3, "\(host.fittingSize.height) with text, \(empty) without")
+    }
+}
+
+/// In the same serialized suite: chat-box windows drawn in parallel steal each other's focus.
+extension ComposerLayoutTests {
+    /// The user, 2026-12-21: Shift-Return starts a new line and goes on with a list; Return still sends.
+    @Test func shiftReturnStartsANewLineAndReturnDoesNot() async throws {
+        let store = ChatStore(items: [])
+        store.transport = FakeComposerTransport()
+        let host = NSHostingView(rootView: VStack(spacing: 0) { Spacer(); InputBar(store: store) }
+            .frame(width: 420, height: 300).environment(\.chatText, .standard).environment(\.bubbles, .standard))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 300), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let field = try #require(ComposerLayoutTests.fieldsIn(host).last)
+        window.makeFirstResponder(field)
+        let editor = try #require(window.fieldEditor(true, for: field) as? NSTextView)
+        func settle() async throws { for _ in 0..<4 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(30)) } }
+        func press(_ flags: NSEvent.ModifierFlags, held: Bool = false) throws {
+            window.sendEvent(try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                                           windowNumber: window.windowNumber, context: nil, characters: "\r",
+                                                           charactersIgnoringModifiers: "\r", isARepeat: held, keyCode: 36)))
+        }
+        try await settle()
+        editor.insertText("- milk", replacementRange: editor.selectedRange())
+        try await settle()
+        try press(.shift)
+        try await settle()
+        #expect(editor.string == "- milk\n- ")
+        try press(.shift, held: true)  // held down: more new lines, never a send
+        try await settle()
+        #expect(editor.string == "- milk\n")
+        #expect(store.items.isEmpty)
+    }
 }

@@ -9,6 +9,18 @@ public enum Dictation {
         return draft + (space ? " " : "") + text
     }
 
+    /// Where a long stretch of 16 kHz audio can be cut between words: the quietest fifth of a second in its last
+    /// eight. Nil while it is short enough (20 s) to transcribe whole.
+    static func quietCut(_ audio: [Float], longest: Int = 20 * 16_000) -> Int? {
+        guard audio.count >= longest else { return nil }
+        let step = 3_200
+        let starts = stride(from: max(0, audio.count - 8 * 16_000), to: audio.count - step, by: step)
+        let quietest = starts.min { a, b in
+            audio[a..<a + step].reduce(0) { $0 + abs($1) } < audio[b..<b + step].reduce(0) { $0 + abs($1) }
+        }
+        return quietest.map { $0 + step / 2 }
+    }
+
     /// Whisper writes markers like "[BLANK_AUDIO]" or "[silence]" for audio without words. They are not
     /// dictation: they leave the text, and a take holding nothing else is no speech (trial of 2026-12-14).
     /// A bracket goes when it holds one of these non-speech words, in any case, with or without other

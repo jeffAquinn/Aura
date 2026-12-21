@@ -33,17 +33,53 @@ private final class DictationRecognizer: WhisperStreamingBinding {
     }
 }
 
+/// Hears one word for each second of audio.
+private final class SecondsRecognizer: WhisperStreamingBinding {
+    func load(modelURL: URL, threads: Int, prompt: String) throws {}
+    func reset() {}
+    func close() {}
+    func push(samples: [Float], finalize: Bool) throws -> String? {
+        Thread.sleep(forTimeInterval: 0.02)
+        return Array(repeating: "word", count: samples.count / 16_000).joined(separator: " ")
+    }
+}
+
 @MainActor
 struct DictationTests {
+    // Code review, 2026-12-21: settling a long stretch dropped the words after the cut from the screen.
+    @Test func shownWordsStayWhenALongStretchIsSettled() async throws {
+        let capture = DictationCapture()
+        let engine = WhisperStreamingEngine(configuration: .medium(modelURL: URL(fileURLWithPath: #filePath)), binding: SecondsRecognizer())
+        let input = WhisperInputController(engine: engine, capture: capture, requestPermission: { true },
+                                           dictationTimeout: .seconds(30), previewPause: .milliseconds(20))
+        input.setInputDevice(7)
+        func speak(_ seconds: Int, quietAt: Int? = nil) {
+            var samples = [Float](repeating: 0.1, count: seconds * 16_000)
+            if let quietAt { for i in (quietAt * 16_000 - 1_600)..<(quietAt * 16_000 + 1_600) { samples[i] = 0 } }
+            capture.frame?(.init(deviceID: 7, rawFrameLength: 1, sampleRate: 16000, channelCount: 1, rawPeak: 0.1,
+                                 samples: samples, conversionFailed: false))
+        }
+        func shown() -> Int { input.transcript.split(separator: " ").count }
+        input.startDictation { _ in }
+        try await wait { capture.frame != nil }
+        speak(19, quietAt: 15)
+        try await wait { shown() == 19 }
+        speak(2)
+        var least = 19
+        for _ in 0..<150 { least = min(least, shown()); try await Task.sleep(for: .milliseconds(2)) }
+        #expect(least >= 18 && shown() >= 20)  // a cut may split one second in two
+        input.cancelDictation()
+    }
+
     private func fixture(_ words: String = "send", granted: Bool = true, pause: TimeInterval = 0,
-                         timeout: Duration = .seconds(3),
+                         timeout: Duration = .seconds(3), previews: Duration = .seconds(60),
                          gate: DispatchSemaphore? = nil) -> (WhisperInputController, DictationCapture) {
         let capture = DictationCapture()
         let engine = WhisperStreamingEngine(
             configuration: .medium(modelURL: URL(fileURLWithPath: #filePath)),
             binding: DictationRecognizer(words, pause: pause, gate: gate))
         let input = WhisperInputController(engine: engine, capture: capture, requestPermission: { granted },
-                                           dictationTimeout: timeout)
+                                           dictationTimeout: timeout, previewPause: previews)
         input.setInputDevice(7)
         return (input, capture)
     }
@@ -103,6 +139,41 @@ struct DictationTests {
         input.stop()
         try await wait { input.failureMessage != nil }
         #expect(!input.isActive)
+    }
+
+    // The user, 2026-12-21: the words appear in the box while they are said.
+    @Test func wordsAppearWhileSpeakingAndTheFinalTextComesOnce() async throws {
+        let (input, capture) = fixture("Ask Aura about Friday", previews: .milliseconds(10))
+        var finals: [String] = []
+        input.startDictation { finals.append($0) }
+        try await wait { capture.frame != nil }
+        capture.frame?(DictationCapture.sample())
+        try await wait { input.transcript == "Ask Aura about Friday" }
+        #expect(input.state == .recording && finals.isEmpty)
+        input.stop()
+        try await wait { !input.isActive }
+        #expect(finals == ["Ask Aura about Friday"])
+    }
+
+    @Test func cancelDropsTheShownWordsAndAFailureKeepsThem() async throws {
+        for cancel in [true, false] {
+            let (input, capture) = fixture("Ask Aura", previews: .milliseconds(10))
+            var finals: [String] = []
+            input.startDictation { finals.append($0) }
+            try await wait { capture.frame != nil }
+            capture.frame?(DictationCapture.sample())
+            try await wait { input.transcript == "Ask Aura" }
+            if cancel { input.cancelDictation() } else { input.setInputDevice(nil) }  // the microphone went away
+            #expect(finals == (cancel ? [] : ["Ask Aura"]) && !input.isActive)
+        }
+    }
+
+    @Test func aLongStretchIsCutAtItsQuietestMoment() {
+        var audio = [Float](repeating: 0.3, count: 21 * 16_000)
+        #expect(Dictation.quietCut(Array(audio[..<(19 * 16_000)])) == nil)
+        for i in (17 * 16_000)..<(17 * 16_000 + 8_000) { audio[i] = 0 }
+        let cut = Dictation.quietCut(audio) ?? 0
+        #expect(cut > 17 * 16_000 && cut < 17 * 16_000 + 8_000)
     }
 
     // The user, 2026-12-14: the box shows the recording like ChatGPT, a live waveform of the mic level.
