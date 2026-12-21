@@ -153,6 +153,7 @@ from aura.path_triage import (
 )
 from aura.persona import MEMORY_PROMPT, MEMORY_PROMPT_SHORT, system_prompt
 from aura.plans import MAX_GOAL, PLAN_TOOLS, PlanError
+from aura.read_claims import MOST, SHOWN, ReadClaims
 from aura.tools import EDITABLE, NEEDS_APPROVAL, Toolbox
 from aura.tools.egress import GATED, SITE_READS, describe_search, describe_site, visible
 from aura.tools.plans import (
@@ -1136,6 +1137,8 @@ class Aura:
                 tools=tools,
                 middleware=[
                     persona,
+                    # First in the list, so its after_model runs last, on the answer the user got.
+                    ReadClaims(self.toolbox.audit.record, self._files_left, self._files_opened, self._remember_opened),
                     OmlxReplyBudgetMiddleware(lambda: self._omlx_reply_cap),
                     # A provider's signed extended-thinking blocks are valid only for the exact
                     # request that produced them. Sanitize before compaction or another model
@@ -1664,6 +1667,7 @@ class Aura:
             self._transcripts.clear(old)  # and so is what compaction had moved out of its memory (C3)
             self.toolbox.state.delete_record(self.UNSAVED, old)
             self.toolbox.state.delete_record(self.PLAN_ASKED, old)
+            self.toolbox.state.delete_record(self.OPENED_FILES, old)
             self.toolbox.vault.dropped.clear(old)  # a dropped file's grant ends with its conversation (T2)
             if end_plan:
                 try:
@@ -2100,8 +2104,25 @@ class Aura:
             origin = m.additional_kwargs.get("origin")  # "slack": the owner wrote it from Slack
             return {"role": "user", "text": m.text.split("\n\n[I chose ", 1)[0], **({"origin": origin} if origin else {})}
         if isinstance(m, AIMessage) and m.text.strip():  # a tool call often carries only a newline or two
-            return {"role": "aura", "text": m.text}
+            return {"role": "aura", "text": m.additional_kwargs.get(SHOWN) or m.text}
         return None
+
+    OPENED_FILES = "opened_files"  # state.sqlite record kind: the files opened in a conversation (read_claims.py)
+
+    def _files_opened(self) -> list[str]:
+        kept = self.toolbox.state.record(self.OPENED_FILES, self.thread_id)
+        return kept[1]["files"] if kept else []
+
+    def _remember_opened(self, files: list[str]) -> None:
+        if new := [f for f in files if f not in (kept := self._files_opened())]:
+            self.toolbox.state.put_record(self.OPENED_FILES, self.thread_id, "open", {"files": [*kept, *new]})
+
+    def _files_left(self) -> int:
+        """How many files Aura's code may open now to correct an answer."""
+        if "read_file" not in self.toolbox.registered or self._turn_gate("read_file") is not None:
+            return 0
+        left = self._filesystem_budget.left()
+        return MOST if left is None else min(MOST, left)
 
     def _reply_cap(self) -> int:
         """The most the next reply may be. A number set or measured for the model is used as it is.

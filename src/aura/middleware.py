@@ -250,6 +250,16 @@ class FilesystemReviewBudget:
             self._attempts: list[str] = []
             self._tripped = False
 
+    def left(self) -> int | None:
+        """How many more files this turn may read in full without being halted; None: no limit."""
+        with self._lock:
+            if self.limit is None:
+                return None
+            if self._tripped or self._evidence_exhausted:
+                return 0
+            room = 1 + max(0, self.evidence_limit - self._evidence_tokens - 1) // (MAX_TOOL_OUTPUT // 4)
+            return max(0, min(self.limit - self._calls, room))
+
     def observe(self, tool: str, args: dict[str, Any]) -> ModelLimitBreak | None:
         """Count a filesystem call, returning a halt before the call beyond the budget runs."""
         if tool not in FILESYSTEM_TOOLS:
