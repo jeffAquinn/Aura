@@ -159,7 +159,7 @@ def _guarded(vault: Vault, folder: str) -> frozenset[tuple[str, ...]]:
     """The skill folders inside a vault folder, relative to it. Only the Workshop changes them, so a copy
     never holds one: the user would be asked to approve a change that can't be applied. Nor the folders of
     saved chats and plan copies, unless the job is aimed at one: the Developer's answer could quote them (R2)."""
-    return frozenset(rest for guarded in (*vault.skill_folders, *private_places.PARTS) if (rest := within(folder, guarded)))
+    return frozenset(rest for guarded in (*vault.skill_folders, *private_places.PARTS, private_places.MOMENT_PARTS) if (rest := within(folder, guarded)))
 
 
 def _left_out(vault: Vault, copy: Copy) -> frozenset[tuple[str, ...]]:

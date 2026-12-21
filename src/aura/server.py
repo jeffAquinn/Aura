@@ -74,6 +74,7 @@ from aura.masking import PATTERNS_ONLY, Masker
 from aura.config import Settings
 from aura.persona import TRINITY_PERSONA
 from aura.resolution import ResolutionError
+from aura.moments.review import Decision as MomentDecision, Review as MomentReview
 from aura.trinity_agent import TrinityAgent, TrinityError
 from aura.ship_records import prepush_report
 from aura.vault_git import LOCAL_ONLY, VaultRepo
@@ -1051,6 +1052,8 @@ class PlanGapIn(BaseModel):
 
 
 class ChatIn(BaseModel):
+    # Optional data is validated separately so invalid measurements cannot reject a chat.
+    expression: Any = None
     # The transport limit is intentionally above the old 20k ceiling. The model-aware check in
     # ``Aura.validate_chat_input`` applies the smaller effective limit for the loaded model.
     text: str = Field(min_length=1, max_length=CHAT_INPUT_TRANSPORT_MAX_CHARS)
@@ -1561,6 +1564,19 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     lifecycle = Lifecycle(aura.toolbox.state, turn, on_cancel=cancel_turn)
     app.state.lifecycle = lifecycle
     masker = aura.toolbox.masker
+    moments = MomentReview(aura.settings.data_dir, aura.toolbox.vault, masker.mask)
+    aura.toolbox.plans.on_transition = moments.plan
+
+    @app.post("/v1/moments", response_model=None)
+    def moment_review(body: MomentDecision, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        if asked_by() != "user":
+            return _error(403, "Private review requires the owner.")
+        try:
+            return moments.decide(body)
+        except (OSError, ValueError):
+            return _error(409, "Refresh Moments. Check the review revision, Vault permissions and local edits.")
+
     # Saved chats (vault Chats/): the Mac conversation is kept after every turn, and before a new
     # chat starts or an old one opens, so nothing is forgotten until the user deletes its file.
     archive = ChatArchive(aura.toolbox.vault.root, masker.mask)
@@ -1690,6 +1706,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 time.sleep(15)
                 try:
                     sleeper.check()
+                    moments.expire()
                 except Exception:  # noqa: BLE001 — keep watching after one failed sweep
                     log.exception("idle sleep check failed")
 
@@ -1932,11 +1949,22 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         except (RuntimeError, ValueError) as e:  # an approval is pending, or a selected model is not ready
             lifecycle.end(t, "refused", str(e))
             return _error(409, str(e))
+        generation = moments.generation
+        observe = asked_by() == "user" and not body.developer and moments.options.recognition
+
+        def finalized(state, reply, card):
+            save_chat()
+            if observe and state == "done" and card is None and reply.strip():
+                try:
+                    moments.turn(aura.thread_id, t.id, body.text, body.expression, generation)
+                except Exception as error:  # noqa: BLE001 — protect chat without logging user text
+                    log.warning("Skipped Moment observation (%s)", type(error).__name__)
+
         return stream_turn(events, lifecycle, t, keeper, check_cold=True, masker=masker,
                            selected_model=chosen if body.model is None else None,
                            cloud_availability=cloud_availability, vault_root=aura.settings.vault_dir,
                            broadcast=broadcast, said=body.text, provider=chosen.provider,
-                           on_end=lambda *_: save_chat())
+                           on_end=finalized)
 
     @app.post("/v1/chat/capacity")
     def chat_capacity(body: ChatCapacityIn | None = None) -> dict:

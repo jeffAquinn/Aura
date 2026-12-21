@@ -12,6 +12,16 @@ from typing import Any
 
 CHATS, PLANS = "Chats", "_scratch/Plans"
 PLACES = (CHATS, PLANS)
+# Unlike saved chats, naming this path never grants access.
+MOMENTS = "The_Witness_Relational/Moments"
+MOMENT_PARTS = tuple(MOMENTS.casefold().split("/"))
+
+
+def is_moment(path: str) -> bool:
+    parts = [part for part in _folded(path).split("/") if part and part != "."]
+    return tuple(parts[:2]) == MOMENT_PARTS
+
+
 NAMED = "saved chats or plans"  # the reason recorded when a call names a folder
 
 _WORD = r"(?<![a-z]){}(?![a-z])"

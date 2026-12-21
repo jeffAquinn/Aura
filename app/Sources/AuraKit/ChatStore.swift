@@ -106,8 +106,22 @@ public final class ChatStore {
     @ObservationIgnored private var remoteStart = 0  // where the Slack turn's items begin
     @ObservationIgnored private var remotePlace = "Slack"
 
+    @ObservationIgnored private var momentRequest = UUID()
+    public var momentOptions = MomentOptions() {
+        didSet { momentRequest = UUID() }
+    }
+
     public var transport: (any AuraTransport)? {
         didSet {
+            momentOptions = MomentOptions()
+            if let transport {
+                let request = momentRequest
+                Task {
+                    if let result = try? await transport.moments(.init("options")), momentRequest == request {
+                        momentOptions = result.options
+                    }
+                }
+            }
             healthPolling?.cancel()
             if transport != nil {
                 connection = .connected
@@ -724,7 +738,7 @@ public final class ChatStore {
     }
 
     @discardableResult
-    public func send(_ raw: String) -> Bool {
+    public func send(_ raw: String, expression: TurnExpression? = nil) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, canSend, let transport else { return false }
         if let limit = chatInputCapacity?.maxCharacters, text.count > limit {
@@ -764,7 +778,11 @@ public final class ChatStore {
             runDeveloper(text, developer: developer, send: onDeveloperMessage)
         } else {
             let growth = developer == nil ? try? growthJournal?.moment(text, id: items[items.count - 1].id) : nil
-            run(transport.chat(text, developer: developer, model: developer == nil ? chatModel : nil), growth: growth)
+            if developer == nil, momentOptions.recognition, let expression {
+                run(transport.chat(text, model: chatModel, expression: expression), growth: growth)
+            } else {
+                run(transport.chat(text, developer: developer, model: developer == nil ? chatModel : nil), growth: growth)
+            }
         }
         return true
     }

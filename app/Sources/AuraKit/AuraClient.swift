@@ -112,6 +112,8 @@ public protocol AuraTransport: ComputerChannel {
     func editChange(_ id: String, content: String, expectedSha256: String?) async throws -> String
     func flagChange(_ id: String, note: String) async throws
     /// What finished plans taught, and the user's decision on one entry (resolution-design.md).
+    func moments(_ decision: MomentDecision) async throws -> MomentReview
+    func chat(_ text: String, model: ModelChoice?, expression: TurnExpression) -> AsyncThrowingStream<AuraEvent, Error>
     func resolution() async throws -> ResolutionList
     func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws
     func corrections() async throws -> [CorrectionInfo]
@@ -332,6 +334,10 @@ extension AuraTransport {
         throw AuraClientError.badResponse
     }
     public func flagChange(_ id: String, note: String) async throws { throw AuraClientError.badResponse }
+    public func moments(_ decision: MomentDecision) async throws -> MomentReview { throw AuraClientError.badResponse }
+    public func chat(_ text: String, model: ModelChoice?, expression: TurnExpression) -> AsyncThrowingStream<AuraEvent, Error> {
+        chat(text, developer: nil, model: model)
+    }
     public func resolution() async throws -> ResolutionList { ResolutionList() }
     public func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws { throw AuraClientError.badResponse }
     public func corrections() async throws -> [CorrectionInfo] { [] }
@@ -1222,6 +1228,15 @@ public final class AuraClient: AuraTransport {
 
     public func flagChange(_ id: String, note: String) async throws {
         _ = try await send(request("/v1/changes/\(id)/flag", body: ["note": note]))
+    }
+
+    public func moments(_ decision: MomentDecision) async throws -> MomentReview {
+        try Self.decoder.decode(MomentReview.self, from: await send(request("/v1/moments", body: decision)))
+    }
+
+    public func chat(_ text: String, model: ModelChoice?, expression: TurnExpression) -> AsyncThrowingStream<AuraEvent, Error> {
+        struct Body: Encodable, Sendable { let text: String; let model: ModelChoice?; let expression: TurnExpression }
+        return stream("/v1/chat", body: Body(text: text, model: model, expression: expression))
     }
 
     public func resolution() async throws -> ResolutionList {

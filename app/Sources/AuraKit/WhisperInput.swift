@@ -181,6 +181,38 @@ public final class WhisperInputController {
     @ObservationIgnored private var onCommand: ((WhisperInputCommand) -> Void)?
 
     private var dictationID: UUID?
+    @ObservationIgnored private var measurement: Task<Void, Never>?
+    @ObservationIgnored private var measurementID: UUID?
+    @ObservationIgnored private var measured: (String, ProsodyFeatures, ContinuousClock.Instant)?
+    public func clearMeasurement() {
+        measurement?.cancel()
+        measurement = nil
+        measurementID = nil
+        measured = nil
+    }
+
+    public func takeMeasurement(for text: String) -> ProsodyFeatures? {
+        defer { clearMeasurement() }
+        guard let (original, features, expiry) = measured, expiry > .now, original == text else { return nil }
+        return features
+    }
+
+    private func analyze(_ samples: [Float], id: UUID, text: String) {
+        measurementID = id
+        measurement = Task.detached(priority: .utility) { [weak self] in
+            guard let features = ProsodyAnalyzer.analyze(samples, text: text), !Task.isCancelled else { return }
+            await self?.accept(features, id: id, text: text)
+        }
+    }
+
+    private func accept(_ features: ProsodyFeatures, id: UUID, text: String) {
+        guard measurementID == id else { return }
+        measured = (text, features, .now + .seconds(90))
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(90))
+            if self?.measurementID == id { self?.clearMeasurement() }
+        }
+    }
     public var isDictating: Bool { dictationID != nil }
     /// The HOL Terminal's live session holds the microphone (not a chat dictation). Each view stops only its own.
     public var isTerminalSession: Bool { isActive && !isDictating }
@@ -224,6 +256,7 @@ public final class WhisperInputController {
 
     public func setInputDevice(_ deviceID: UInt32?) {
         let changed = inputDeviceID != deviceID
+        if changed { clearMeasurement() }
         inputDeviceID = deviceID
         if isDictating {
             if changed && state == .recording { endDictation(.failed(WhisperInputError.inputChanged.localizedDescription)) }
@@ -250,10 +283,12 @@ public final class WhisperInputController {
 
     /// ChatView shows `transcript` while the user speaks (the user, 2026-12-21) and receives the final text once.
     /// If a take fails after words were shown, those words are handed over: what the user saw is never lost.
-    public func startDictation(onFinal: @escaping @MainActor (String) -> Void) {
+    public func startDictation(analyzeVoice: Bool = false, onFinal: @escaping @MainActor (String) -> Void) {
         guard !isActive else { return }
         sessionTask?.cancel()
         let id = UUID()
+        clearMeasurement()
+        if analyzeVoice { measurementID = id }
         dictationID = id
         transcript = ""
         sureWords = 0
@@ -303,6 +338,9 @@ public final class WhisperInputController {
                 previewTask?.cancel()
                 let text = try await engine.dictate(takeAudio)
                 guard dictationID == id else { return }
+                if measurementID == id && diagnostics.conversionFailureCount == 0 {
+                    analyze(takeAudio, id: id, text: text)
+                }
                 endDictation(.idle)
                 onFinal(text)
             } catch {

@@ -22,7 +22,7 @@ from pathlib import Path, PurePosixPath
 
 from langchain_core.tools import BaseTool, tool
 
-from aura import personal_data
+from aura import personal_data, private_places
 from aura.audit import AuditLog, acting_as, asked_by, current_actor
 from aura.capabilities import GENERATED_MARK, RENDERED
 from aura.changes import ChangeStore
@@ -653,6 +653,8 @@ class Vault:
         if not resolved.is_relative_to(self.root):
             raise VaultError(f"'{path}' is outside the vault. Aura can only use {self.root}.")
         parts = resolved.relative_to(self.root).parts
+        if private_places.is_moment("/".join(parts)):
+            raise VaultError("Private Moments are available only through the local Moments review.")
         if len(parts) >= 2 and parts[0].casefold() == "aura-synthesis" and parts[1].casefold() == ".git":
             raise VaultError("The public repository's Git metadata is managed by Git, outside the file tools.")
         return resolved
@@ -745,7 +747,7 @@ class Vault:
             return f"'{path}' is not a folder." if d.exists() else f"'{path}' does not exist."
         if d != self.root:
             self._refuse_personal(self.rel(d), is_dir=True)  # Neo: never a private folder's contents
-        entries = sorted(d.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        entries = sorted((p for p in d.iterdir() if not private_places.is_moment(self.rel(p))), key=lambda p: (not p.is_dir(), p.name.lower()))
         if not entries:
             return f"'{self.rel(d)}' is empty."
         if personal_data.for_neo():  # personal files stay out of what Neo is shown, by name (listing reads no text)
@@ -824,6 +826,7 @@ class Vault:
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             dirnames[:] = sorted(d for d in dirnames if d not in BUILD_OUTPUT and not d.startswith(".")
                                  and not (Path(dirpath) / d).is_symlink()
+                                 and not private_places.is_moment(self.rel(Path(dirpath) / d))
                                  and (inside_copies or Path(dirpath) / d != plan_copies)
                                  and (inside_mirror or Path(dirpath) / d != mirror))
             for name in sorted(filenames):
@@ -1173,7 +1176,7 @@ class Vault:
 
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             base = Path(dirpath)
-            if self._guards(_parts_inside(self.root, base)):  # tidy_vault would be refused there
+            if private_places.is_moment(self.rel(base)) or self._guards(_parts_inside(self.root, base)):  # tidy_vault would be refused there
                 dirnames.clear()
                 continue
             for d in list(dirnames):

@@ -13,9 +13,11 @@ overwrites anything (`refresh` rewrites one marked section of the Map and nothin
 from __future__ import annotations
 
 import os
+import tempfile
 from datetime import date
 from pathlib import Path
 
+from aura.private_places import MOMENTS, is_moment
 from aura.tools.vault import RESOLUTION, Vault
 
 PARTS: tuple[tuple[str, str, str], ...] = (
@@ -70,6 +72,8 @@ def map_text(vault: Vault, today: date) -> str:
         if d.is_dir():
             for f in sorted(d.rglob("*.md")):
                 rel = f.relative_to(vault.root).as_posix()
+                if is_moment(rel):
+                    continue
                 notes.append(f"- [{f.stem.replace('_', ' ')}]({_link(rel)})")
     return "\n".join([
         "# Map of the Ascent",
@@ -180,7 +184,8 @@ def _part_state(folder: Path) -> tuple[int, str]:
     count, newest = 0, 0.0
     for current, dirs, files in os.walk(folder, followlinks=False):
         here = Path(current)
-        dirs[:] = [d for d in dirs if not d.startswith(".") and not (here / d).is_symlink()]
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not (here / d).is_symlink()
+                   and not is_moment((here / d).relative_to(folder.parent).as_posix())]
         for name in files:
             path = here / name
             if name.startswith(".") or path.is_symlink() or not path.is_file():
@@ -199,6 +204,9 @@ def state_text(vault: Vault) -> str:
         if d.is_dir() and not d.is_symlink():
             count, changed = _part_state(d)
             rows.append(f"| [{folder}]({_link(folder + '/')}) | {count:,} | {changed + ' ' if changed else ''}|")
+    index = vault.root / MOMENTS / "Moments_Index.md"
+    if index.is_file() and not any(p.is_symlink() for p in (index, index.parent, index.parent.parent)):
+        rows.append(f"| [Private Moments]({_link(MOMENTS + '/Moments_Index.md')}) | | |")
     return "\n".join([STATE_START, "## The state of the parts", "", "| Part | Files | Last changed |", "|---|---|---|",
                       *rows, STATE_END])
 
@@ -207,6 +215,11 @@ def refresh(vault: Vault) -> str:
     """Bring the Map's marked section level with the Vault. Returns what happened: "refreshed",
     "unchanged", "no map" (never created here: a Map the user removed stays removed) or "markers
     unreadable" (the file is left exactly as it is)."""
+    with vault._write_lock():
+        return _refresh_locked(vault)
+
+
+def _refresh_locked(vault: Vault) -> str:
     path = vault.root / MAP
     if path.is_symlink() or not path.is_file():
         return "no map"
@@ -221,8 +234,14 @@ def refresh(vault: Vault) -> str:
         return "markers unreadable"
     if fresh == text:
         return "unchanged"
-    temporary = path.with_name(f".{MAP}.aura-new")
-    temporary.write_text(fresh, encoding="utf-8")
-    os.replace(temporary, path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(fresh)
+            output.flush()
+            os.fsync(output.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
     vault.audit.record("vault_map_refreshed", path=MAP)
     return "refreshed"

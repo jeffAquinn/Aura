@@ -254,6 +254,7 @@ struct HeaderView: View {
     let onOpenOnion: () -> Void
     let audioRouting: AuraAudioRouting?
     @State private var showSettings = false
+    @State private var showMoments = false
     @State private var confirmRestart = false
     @StateObject private var usage = AuraRuntimeUsage()
     @State private var width: CGFloat = 388  // the header's inner width, measured
@@ -366,6 +367,7 @@ struct HeaderView: View {
             Button("HOL Terminal", action: onOpenHOLTerminal)
             Button("Workstation", action: onOpenWorkstation)
             Button("Onion of Understanding", action: onOpenOnion)
+            Button("Moments…") { showMoments = true }
             Divider()
             Button("Vault in Finder", action: onOpenVault)
             Button("Observer", action: onOpenObserver)
@@ -380,6 +382,7 @@ struct HeaderView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Open settings and Aura panels")
+        .sheet(isPresented: $showMoments) { MomentsView(store: store) }
         .popover(isPresented: $showSettings, arrowEdge: .bottom) {
             SettingsView(store: store, audioRouting: audioRouting)
         }
@@ -2213,6 +2216,7 @@ struct InputBar: View {
     @State private var fieldHeight: CGFloat = 0  // the text's full height (it can exceed what's shown)
     @State private var spokenHeight: CGFloat = 0  // the same, for the words shown while dictating
     @State private var editor = ComposerEditor()
+    @State private var dictated: String?
     @State private var composerWidth: CGFloat = 0
     @FocusState private var focused: Bool
     @Environment(\.chatText) private var chat
@@ -2251,8 +2255,20 @@ struct InputBar: View {
             }
             composer
         }
-        .onChange(of: store.dictationContext) { speechInput?.cancelDictation() }
-        .onDisappear { speechInput?.cancelDictation() }
+        .onChange(of: store.dictationContext) { speechInput?.cancelDictation(); clearDelivery() }
+        .onChange(of: store.momentOptions) { clearDelivery() }
+        .onChange(of: draft) {
+            if let dictated, dictated != draft {
+                self.dictated = draft.isEmpty ? nil : ""
+                speechInput?.clearMeasurement()
+            }
+        }
+        .onDisappear { speechInput?.cancelDictation(); clearDelivery() }
+    }
+
+    private func clearDelivery() {
+        dictated = nil
+        speechInput?.clearMeasurement()
     }
 
     private var composer: some View {
@@ -2539,7 +2555,12 @@ struct InputBar: View {
 
     private func send() {
         guard canSend, !speechIsActive else { return }
-        if store.send(draft) { draft = "" }
+        var expression: TurnExpression?
+        if store.momentOptions.recognition, let dictated {
+            let audio = store.momentOptions.acoustic ? speechInput?.takeMeasurement(for: draft) : nil
+            expression = TurnExpression(mode: dictated == draft ? "dictated" : "edited", delivery: audio)
+        }
+        if store.send(draft, expression: expression) { draft = ""; clearDelivery() }
     }
 
     private func toggleSpeech() {
@@ -2549,9 +2570,11 @@ struct InputBar: View {
             return
         }
         let context = store.dictationContext
-        speechInput.startDictation { words in
+        let standalone = draft.isEmpty
+        speechInput.startDictation(analyzeVoice: standalone && store.momentOptions.acoustic) { words in
             guard context == store.dictationContext else { return }
             draft = Dictation.appending(words, to: draft)
+            if store.momentOptions.recognition { dictated = standalone ? draft : "" }
             focused = true
         }
     }

@@ -17,8 +17,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from aura.audit import AuditLog
-from aura.masking import Masker, PATTERNS_ONLY
-from aura.tools.sandbox import DEFAULT_IMAGE, Sandbox, SandboxUnavailable, container_limits, find_docker
+from aura.masking import PATTERNS_ONLY, Masker
+from aura.private_places import MOMENTS
+from aura.tools.sandbox import (
+    DEFAULT_IMAGE,
+    Sandbox,
+    SandboxUnavailable,
+    container_limits,
+    find_docker,
+)
 
 PREFIX = "aura-hol-"
 MAX_COMMAND_CHARS = 12_000
@@ -67,6 +74,7 @@ class HolTerminal:
             "--ulimit", "nofile=256:256", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--user", user, "--workdir", "/vault/Aura", "--env", "HOME=/tmp",
             "--mount", f"type=bind,source={self.vault_dir},target=/vault",
+            *(["--tmpfs", f"/vault/{MOMENTS}:ro,size=4k"] if (self.vault_dir / MOMENTS).is_dir() else []),
             DEFAULT_IMAGE, "/bin/sh", "-i",
         ]
 

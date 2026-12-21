@@ -30,6 +30,7 @@ from typing import BinaryIO
 from aura.audit import asked_by
 from aura.corrections import _fold
 from aura.masking import PATTERNS as CREDENTIAL_SHAPES
+from aura.private_places import is_moment
 
 REFUSAL = ("That is personal data ({why}), which stays the user's at every Belief level, The ONE included. "
            "Neo can't see it or change it through Aura.")
@@ -103,6 +104,8 @@ def personal_path(path: str, is_dir: bool = False) -> str | None:
     parts = [p for p in str(path).replace("\\", "/").split("/") if p not in ("", ".")]
     if not parts:
         return None
+    if is_moment("/".join(parts)):
+        return "private Moments"
     if _fold(parts[0]) in ROOTS and (len(parts) > 1 or is_dir):
         return ROOTS[_fold(parts[0])]
     if is_dir:

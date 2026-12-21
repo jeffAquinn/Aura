@@ -191,6 +191,8 @@ class Sandbox:
         for source, target in mounts:  # always read-only
             extra += ["--mount", f"type=bind,source={source},target={target},readonly"]
         shown = self.vault_dir if vault else next((source for source, target in mounts if target == "/vault"), None)
+        if shown is not None and (Path(shown) / private_places.MOMENTS).is_dir():
+            extra += ["--tmpfs", f"/vault/{private_places.MOMENTS}:ro,size=4k"]
         if shown is not None and not private:  # saved chats and plan copies: an empty folder in their place (private_places)
             for place in private_places.PLACES:
                 if (Path(shown) / place).is_dir():

@@ -533,6 +533,7 @@ class PlanStore:
         self.mask = mask
         self.intent_policy = None
         self.carded: set[str] | None = None  # make_plan calls that had a card (brain.py); None: nothing shows cards here
+        self.on_transition: Callable[[Plan, Plan], None] | None = None
         self.on_ended: Callable[[Plan], None] | None = None  # what the plan taught (resolution.py); never raises
 
     def create(self, plan: Plan) -> Plan:
@@ -589,6 +590,11 @@ class PlanStore:
         if not self.state.replace_record(KIND, plan.id, ENDED if plan.ended else ACTIVE, plan.to_dict(), plan.version):
             raise PlanError([f"plan {plan.id} changed since it was read: read it again"])
         plan.version += 1
+        if self.on_transition:
+            try:
+                self.on_transition(before, plan)
+            except Exception as error:  # noqa: BLE001 — optional observation cannot undo a committed step
+                log.warning("Skipped Moment plan observation (%s)", type(error).__name__)
         self._write_copy(plan)
         for step in plan.steps.values():
             old = before.steps.get(step.id)
