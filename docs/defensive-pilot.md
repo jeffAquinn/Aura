@@ -2,11 +2,11 @@
 
 The Developer container adds **Defensive Analysis** before every work prompt, including retries and read-only reviews. The fixed connection probe stays unchanged. The audit event records that Aura required the step. It cannot prove the engine reasoned correctly. The paid pilot separately requires human review of integrity, authorization and resilience, and it runs the before and after tests itself, in Aura's sandbox: nobody types in that the regression check passed, and nobody hands it a report.
 
-Use the operator console from the project root. It has no marketplace account, agent dispatch, payment or submission tool. The one thing it runs is a job's test command, in the no-network check container (`prove`, below). It cannot stop work done outside this workflow. The operator checks the real agreement and enters only approved metadata. No client text, paths, code, receipts, names or credentials belong in these inputs. Use integer USD cents and nonoverlapping minutes. All commands below use the existing Aura installation.
+Use the operator console from the project root. It has no marketplace account, agent dispatch, payment or submission tool. The one thing it runs is a job's test command, in the no-network check container (`check` and `prove`, below). It cannot stop work done outside this workflow. The operator checks the real agreement and enters only approved metadata. No client text, paths, code, receipts, names or credentials belong in these inputs. Use integer USD cents and nonoverlapping minutes. All commands below use the existing Aura installation.
 
 ## Phase A
 
-1. Run `uv run python -m aura.agency channels` to see the strategy. HackerOne and Bugcrowd are reference channels only. Upwork is preferred for the first funded milestone. No priority implies a platform permits automation.
+1. Run `uv run python -m aura.agency channels` to see the strategy. HackerOne and Bugcrowd are reference channels only. Upwork or a direct client is preferred for the first funded milestone. No priority implies a platform permits automation.
 2. Run `uv run python -m aura.agency qualify Aura`. This sends one generated Python review packet to the configured local oMLX chat model on loopback only. No tools or fallback. It never executes the generated code.
 3. Run `uv run python -m aura.agency qualify Neo` and then `uv run python -m aura.agency qualify Trinity`. For each role, give only its printed packet to a separate, tool-free session on the named engine. Paste its first one-line JSON reply at the prompt and confirm the provenance. If isolation or role identity is uncertain, abort. These are human attestations, not authenticated agent logs.
 4. Run `uv run python -m aura.agency status`. Each role needs at least 19/20, no missed regressions and correct controls and regressions in both transfer domains. The latest attempt wins. Interrupted, stale (30 days), changed route or incomplete evidence blocks entry. Repeated templates test basic generalization only. They do not demonstrate broad agent competence. Do not rerun until lucky.
@@ -29,7 +29,20 @@ Prepare local JSON outside the repository and Vault. Examples below illustrate t
 }
 ```
 
-Run `uv run python -m aura.agency assess offer.json` for the boundary card and forecast. Use `start offer.json` with the same command prefix only after checking funding, ownership, AI permissions, retention, scope and expenses. Confirm the displayed card in person. Revenue is a supervised work status. No receipts have yet been recorded. Production, discovery and synthetic revenue are excluded. A second assignment must wait.
+Run `uv run python -m aura.agency assess offer.json` for the boundary card and forecast.
+
+For a direct client, set `"channel": "Direct"` and add `"written_agreement": true` and `"funds_held": true`. Both are your statement, and Aura can't verify them: the scope, price and AI use are agreed in writing, and the full price is already paid or held by a third party. A promise to pay later doesn't count. If you were paid in advance and the job fails, refund it before `finish`. On a marketplace leave both fields out: `funded_fixed_price` covers it.
+
+Before accepting any job, check that its tests run in Aura's sandbox:
+
+```sh
+uv run python -m aura.agency check SCOPE_DIGEST --code PATH_TO_CLIENT_CODE \
+  --command 'python3 -m pytest -q --junitxml="$AURA_REPORT"'
+```
+
+It copies the folder and runs the command in the same container as `prove`, with the same limits, and needs no active job. At least one test must pass: a project that can't load reports an error and no passing test. Others may fail, the bug's own test among them, and the console prints why: read it, because a missing package can fail a test too. Every failing test must pass after your fix, or `prove` will refuse the job. For the same reason `check` refuses skipped tests (leave them out in the command) and a command that fails though no test did, such as a missed coverage limit. If the client has no passing test, add a small one first. Use the same command for `prove`. A package the container lacks, or a command that needs the network, shows up here, before you commit. The ledger keeps digests and counts for that scope, and `start` is refused without them. Running `check` again replaces the result, and a check that fails clears it. It shows that the tests run, not that the bug can be fixed. Get the client's permission before you download their code, and read it first.
+
+Use `start offer.json` with the same command prefix only after checking funding, ownership, AI permissions, retention, scope and expenses. Confirm the displayed card in person. Revenue is a supervised work status. No receipts have yet been recorded. Production, discovery and synthetic revenue are excluded. A second assignment must wait.
 
 `review.json`
 

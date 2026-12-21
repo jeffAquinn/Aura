@@ -12,6 +12,8 @@ CHANNELS = {
     "HackerOne": "reference",
     "Bugcrowd": "reference",
     "Upwork": "first pilot",
+    "Direct": "first pilot",
+    "Fiverr": "secondary",
     "Algora": "secondary",
     "Gitpay": "secondary",
     "Opire": "selective",
@@ -87,6 +89,9 @@ class Offer(Record):
     price: Money
     estimated: Costs
     scope_sha256: Evidence
+    # Direct work has no marketplace holding the money or the terms, so the operator attests to both.
+    written_agreement: bool = False
+    funds_held: bool = False
 
     def card(self):
         if self.channel not in CHANNELS or CHANNELS[self.channel] == "reference":
@@ -98,6 +103,10 @@ class Offer(Record):
             or not self.price
         ):
             raise ValueError("Incompatible scope, funding or retention permissions")
+        if self.channel == "Direct" and not (self.written_agreement and self.funds_held):
+            raise ValueError(
+                "Direct work needs a written agreement and the full price set aside first"
+            )
         metrics = self.estimated.metrics(self.price)
         return {
             "boundary_limits": LIMITS,
@@ -130,6 +139,41 @@ CHANGES = {
     "concurrency": "atomic-reservation",
     "bounds": "enforce-boundary",
 }
+
+
+class Fit(Record):
+    """That a job's tests can run in Aura's sandbox at all. Digests and counts, never test names."""
+
+    tree_sha256: Evidence
+    report_sha256: Evidence
+    command_sha256: Evidence
+    tests: int
+    failing: int
+
+
+def fit(report, tree, command_sha256, clean=True):
+    """`clean`: the command exited with 0. Refuses here what `prove` would refuse after the commitment."""
+    digest, tests = report
+    # A project that can't load (a missing package) still reports an error, which reads as a failed test.
+    if not any(tests.values()):
+        raise ValueError(
+            "No test passed: the project may need a package the sandbox doesn't have"
+        )
+    if None in tests.values():
+        raise ValueError(
+            "Some tests are skipped, and prove needs every test to pass: leave them out in the command"
+        )
+    if not clean and False not in tests.values():
+        raise ValueError(
+            "The command failed though no test did: prove needs it to exit cleanly"
+        )
+    return Fit(
+        tree_sha256=tree,
+        report_sha256=digest,
+        command_sha256=command_sha256,
+        tests=len(tests),
+        failing=sum(passed is False for passed in tests.values()),
+    )
 
 
 class Proof(Record):
@@ -193,6 +237,10 @@ def start(state, offer, route, approval):
         raise ValueError("Synthetic exercises cannot enter Revenue")
     if any(r["scope_sha256"] == offer.scope_sha256 for r in state["Resolution"]):
         raise ValueError("Scope already closed")
+    checked = state.get("fits", {}).get(offer.scope_sha256)
+    if not checked:
+        raise ValueError("No sandbox check recorded for this scope: run check first")
+    card["sandbox_check"] = Fit.model_validate(checked).model_dump()
     card["phase_a_attempts"] = {
         role: next(r["id"] for r in reversed(state["runs"]) if r["role"] == role)
         for role in ("Aura", "Neo", "Trinity")
@@ -200,6 +248,7 @@ def start(state, offer, route, approval):
     card["approved_lesson"] = state["Knowledge"].get(offer.principle)
     if not approval(card):
         raise ValueError("Scope and commitment require human approval")
+    del state["fits"][offer.scope_sha256]
     state["active"] = offer.model_dump()
     state["attempts"] = card["phase_a_attempts"]
     state["review"] = None

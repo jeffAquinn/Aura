@@ -80,6 +80,13 @@ def proven(state, scope=OFFER.scope_sha256, **changes):
     state["proof"] = {"scope_sha256": scope} | PROOF.model_dump() | changes
 
 
+def fitted(state, scope=OFFER.scope_sha256):
+    """What `check` leaves in the ledger once the client's tests ran in the sandbox."""
+    state.setdefault("fits", {})[scope] = pilot.fit(
+        ("c" * 64, BEFORE), "1" * 64, "f" * 64
+    ).model_dump()
+
+
 def run(role):
     cases = qa.challenge()
     return {
@@ -102,6 +109,11 @@ def ready():
         "Resolution": [],
         "Work_Logs": [],
         "Knowledge": {},
+        "fits": {
+            OFFER.scope_sha256: pilot.fit(
+                ("c" * 64, BEFORE), "1" * 64, "f" * 64
+            ).model_dump()
+        },
     }
 
 
@@ -214,6 +226,10 @@ def test_interrupted_qualification_revokes_pass(tmp_path, ready, monkeypatch):
         {"private_text": "client"},
         {"scope_sha256": "../x"},
         {"environment": "synthetic"},
+        {"channel": "Direct"},
+        {"channel": "Direct", "written_agreement": True},
+        {"channel": "Direct", "funds_held": True},
+        {"channel": "Direct", "written_agreement": 1, "funds_held": True},
     ],
 )
 def test_incompatible_never_approved(ready, changes):
@@ -221,6 +237,113 @@ def test_incompatible_never_approved(ready, changes):
         offer = pilot.Offer.model_validate(OFFER.model_dump() | changes)
         pilot.start(ready, offer, ROUTE, lambda _: pytest.fail("invalid card"))
     assert not ready["active"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"channel": "Fiverr"},
+        {"channel": "Direct", "written_agreement": True, "funds_held": True},
+    ],
+)
+def test_direct_and_fiverr_jobs_can_start(ready, changes):
+    offer = pilot.Offer.model_validate(OFFER.model_dump() | changes)
+    shown = []
+    pilot.start(ready, offer, ROUTE, lambda card: shown.append(card) or True)
+    assert shown[0]["scope"]["channel"] == changes["channel"]
+    assert ready["active"]["channel"] == changes["channel"]
+
+
+def test_no_start_before_the_sandbox_check(ready):
+    fit = ready["fits"].pop(OFFER.scope_sha256)
+    fitted(ready, "9" * 64)  # another job's check
+    with pytest.raises(ValueError, match="check"):
+        pilot.start(ready, OFFER, ROUTE, lambda _: pytest.fail("unchecked job"))
+    ready["fits"][OFFER.scope_sha256] = fit
+    with pytest.raises(ValueError):
+        pilot.start(ready, OFFER, ROUTE, lambda _: False)
+    assert OFFER.scope_sha256 in ready["fits"]  # a denied card keeps the check
+    shown = []
+    pilot.start(ready, OFFER, ROUTE, lambda card: shown.append(card) or True)
+    assert shown[0]["sandbox_check"] == fit
+    assert (fit["tests"], fit["failing"]) == (2, 1)
+    assert list(ready["fits"]) == ["9" * 64]  # used once
+    # Only skipped, or only errors: a missing package leaves a report with one error and no test run.
+    for tests in ({"t::a": None}, {"::test_x": False}):
+        with pytest.raises(ValueError, match="No test passed"):
+            pilot.fit(("c" * 64, tests), "1" * 64, "f" * 64)
+    # What `prove` would always refuse later is refused here, before the commitment.
+    with pytest.raises(ValueError, match="skipped"):
+        pilot.fit(("c" * 64, BEFORE | {"t::s": None}), "1" * 64, "f" * 64)
+    with pytest.raises(ValueError, match="no test did"):
+        pilot.fit(("c" * 64, {"t::a": True}), "1" * 64, "f" * 64, clean=False)
+
+
+def test_check_runs_the_clients_tests_before_the_job(tmp_path, monkeypatch, capsys):
+    root, code = tmp_path / "Agency", tmp_path / "client"
+    code.mkdir()
+    (code / "a.py").write_text("bug")
+    events, copies = [], []
+    audit = SimpleNamespace(record=lambda event, **data: events.append((event, data)))
+    result = {"status": "failed", "raw": junit(BEFORE)}
+
+    def sandbox(docker, workspace, command, timeout, record):
+        copies.append(workspace)
+        return dc.CheckOutcome(result["status"], 1, "client output"), result["raw"]
+
+    monkeypatch.setattr(console, "clear_reports", lambda _: None)
+    monkeypatch.setattr(console, "run_report", sandbox)
+    monkeypatch.setattr(console, "sandbox_ready", lambda: "docker")
+
+    def check(scope=OFFER.scope_sha256):
+        return console.check_job(root, scope, code, "pytest -q", 60, audit)
+
+    with pytest.raises(ValueError, match="scope"):
+        check("client-name")
+    assert not events and not copies
+    fit = check()  # needs no active job: this comes before the commitment
+    assert (fit["tests"], fit["failing"]) == (2, 1)
+    # The operator sees why a test failed: it may be a missing package, not the bug.
+    assert "client output" in capsys.readouterr().err
+    assert not copies[0].exists()
+    assert [(e, d["side"]) for e, d in events] == [("agency_report_run", "check")]
+    assert "client output" not in str(events) and "pytest" not in str(events)
+    with console.ledger(root) as state:
+        assert state["fits"] == {OFFER.scope_sha256: fit}
+        assert "pytest" not in json.dumps(state) and not state["active"]
+    import fcntl
+
+    with open(root / ".prove.lock", "r+") as other:  # another run holds the sandbox
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(BlockingIOError):
+            check()
+    with console.ledger(root) as state:
+        assert state["fits"] == {OFFER.scope_sha256: fit}  # nothing ran, nothing lost
+    held = []
+    ledger = console.ledger
+
+    def watched(where):
+        with open(root / ".prove.lock", "r+") as probe:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(False)
+            except BlockingIOError:
+                held.append(True)
+        return ledger(where)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(console, "ledger", watched)
+        check()
+    assert held[-2:] == [True, True]  # cleared and saved while the sandbox is held
+    result.update(status="failed", raw=junit({"t::kept": True}))
+    with pytest.raises(ValueError, match="no test did"):
+        check()  # a coverage limit, say: every test passes and the command still fails
+    for status, hint in (("passed", "AURA_REPORT"), ("timed_out", "no network")):
+        result.update(status=status, raw=b"")
+        with pytest.raises(ValueError, match=hint):
+            check()
+        with console.ledger(root) as state:
+            assert not state["fits"]  # a failed check clears the earlier one
 
 
 def test_one_job_scope_and_evidence(ready):
@@ -288,6 +411,7 @@ def test_tripartite_transfer_and_economics(tmp_path, ready):
         outcome = RESULT.model_copy(
             update={"allow_reuse": i != 2, "evidence_sha256": str(i + 4) * 64}
         )
+        fitted(ready, offer.scope_sha256)
         pilot.start(ready, offer, ROUTE, yes)
         assert ready["proof"] is None  # a new job never inherits the last job's runs
         proven(
@@ -370,6 +494,7 @@ def test_the_same_run_cannot_close_a_second_job(ready):
     assert "proof" not in ready
     other = OFFER.model_copy(update={"scope_sha256": "9" * 64, "domain": "education"})
     fresh = CHECKS.model_copy(update={"evidence_sha256": "8" * 64})
+    fitted(ready, other.scope_sha256)
     pilot.start(ready, other, ROUTE, yes)
     for reused in ({"after_tree_sha256": "7" * 64}, {"after_sha256": "7" * 64}):
         proven(

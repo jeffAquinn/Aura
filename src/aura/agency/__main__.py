@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import signal
 import stat
@@ -136,6 +137,80 @@ def plain(text):
 COPY = "prove-"  # a job's private copy in the Agency folder, while its run lasts
 
 
+@contextmanager
+def sandbox_runs(root):
+    """Docker, for one `check` or `prove` at a time, with a killed run's leftovers removed first."""
+    with os.fdopen(
+        os.open(root / ".prove.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600),
+        "r+",
+    ) as lock:
+        fcntl.flock(
+            lock, fcntl.LOCK_EX | fcntl.LOCK_NB
+        )  # one at a time, so what's left over is nobody's
+        docker = sandbox_ready()
+        clear_reports(docker)
+        for left in root.glob(COPY + "*"):
+            if left.is_dir() and not left.is_symlink():
+                rmtree(left, ignore_errors=True)
+        yield docker
+
+
+def run_side(root, docker, side, source, scope, command, timeout, audit):
+    """Run the job's tests on a private copy of one folder: (code digest, raw report, run outcome)."""
+    work = Path(tempfile.mkdtemp(dir=root, prefix=COPY))
+    try:
+        tree = snapshot_tree(source, work / "src")
+        outcome, raw = run_report(docker, work / "src", command, timeout, audit.record)
+    finally:
+        rmtree(work, ignore_errors=True)
+    report = hashlib.sha256(raw).hexdigest() if raw else None
+    # Digests and the run's status only: never the command, its output or a test name.
+    audit.record("agency_report_run", actor="operator", side=side, scope_sha256=scope, tree_sha256=tree,
+                 report_sha256=report, status=outcome.status, exit_code=outcome.exit_code, seconds=outcome.seconds)  # fmt: skip
+    if outcome.status not in ("passed", "failed") or not raw:
+        print(plain(outcome.output), file=sys.stderr)
+        hint = outcome.problem
+        if outcome.status == "timed_out":
+            hint = "The sandbox has no network: a command that tries to download something waits until the timeout."
+        elif outcome.status in ("passed", "failed"):
+            hint = "The command must write a JUnit XML report to $AURA_REPORT."
+        raise ValueError(
+            f"The {side} run left no report ({outcome.status}). {hint}".strip()
+        )
+    return tree, raw, outcome
+
+
+def check_job(root, scope, code, command, timeout, audit):
+    """Before a job is accepted: can the client's tests run in the sandbox at all? `start` needs this."""
+    if not re.fullmatch(r"[a-f0-9]{64}", scope):
+        raise ValueError("The scope must be its SHA-256 digest")
+    with ledger(root):
+        pass  # makes the private folder that holds the lock
+    # Cleared and saved while the sandbox is held, so an older check can't overwrite a newer one's result.
+    with sandbox_runs(root) as docker:
+        with ledger(root) as state:
+            state.setdefault("fits", {}).pop(scope, None)
+        tree, raw, outcome = run_side(
+            root, docker, "check", code, scope, command, timeout, audit
+        )
+        if outcome.status != "passed":  # it names a missing package
+            print(plain(outcome.output), file=sys.stderr)
+        fit = pilot.fit(
+            parse_report(raw),
+            tree,
+            hashlib.sha256(command.encode()).hexdigest(),
+            clean=outcome.status == "passed",
+        ).model_dump()
+        with ledger(root) as state:
+            state.setdefault("fits", {})[scope] = fit
+    if fit["failing"]:
+        print(
+            "Read why those tests failed: every one must pass after your fix, or the job can't close.",
+            file=sys.stderr,
+        )
+    return fit
+
+
 def prove_job(root, scope, before, after, command, timeout, route, audit):
     """Run the job's tests on both revisions in the sandbox and record what came out. Only this
     writes a proof: `review` takes no report from anyone."""
@@ -154,37 +229,12 @@ def prove_job(root, scope, before, after, command, timeout, route, audit):
     with ledger(root) as state:
         held(state)
         state["proof"] = state["review"] = None
-    with os.fdopen(
-        os.open(root / ".prove.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600),
-        "r+",
-    ) as lock:
-        fcntl.flock(
-            lock, fcntl.LOCK_EX | fcntl.LOCK_NB
-        )  # one prove at a time, so what's left over is nobody's
-        docker = sandbox_ready()
-        clear_reports(docker)
-        for left in root.glob(COPY + "*"):
-            if left.is_dir() and not left.is_symlink():
-                rmtree(left, ignore_errors=True)
+    with sandbox_runs(root) as docker:
         runs = []
         for side, source in (("before", before), ("after", after)):
-            work = Path(tempfile.mkdtemp(dir=root, prefix=COPY))
-            try:
-                tree = snapshot_tree(source, work / "src")
-                outcome, raw = run_report(
-                    docker, work / "src", command, timeout, audit.record
-                )
-            finally:
-                rmtree(work, ignore_errors=True)
-            report = hashlib.sha256(raw).hexdigest() if raw else None
-            # Digests and the run's status only: never the command, its output or a test name.
-            audit.record("agency_report_run", actor="operator", side=side, scope_sha256=scope, tree_sha256=tree,
-                         report_sha256=report, status=outcome.status, exit_code=outcome.exit_code, seconds=outcome.seconds)  # fmt: skip
-            if outcome.status not in ("passed", "failed") or not raw:
-                print(plain(outcome.output), file=sys.stderr)
-                raise ValueError(
-                    f"The {side} run left no report ({outcome.status}). {outcome.problem}".strip()
-                )
+            tree, raw, outcome = run_side(
+                root, docker, side, source, scope, command, timeout, audit
+            )
             if side == "after" and outcome.status != "passed":
                 print(plain(outcome.output), file=sys.stderr)
                 raise ValueError("The after run did not exit cleanly")
@@ -325,6 +375,9 @@ def execute(args, root, settings):
         return pilot.CHANNELS
     if action == "qualify":
         return qualify(root, args.role, qa.route_for(settings))
+    if action == "check":
+        return check_job(root, args.scope, args.code, args.command, args.timeout,
+                         AuditLog(settings.audit_log))  # fmt: skip
     if action == "prove":
         return prove_job(root, args.scope, args.before, args.after, args.command, args.timeout,
                          qa.route_for(settings), AuditLog(settings.audit_log))  # fmt: skip
@@ -381,6 +434,11 @@ def main():
         if action in ("review", "finish"):
             command.add_argument("scope")
         command.add_argument("file", type=Path)
+    check = sub.add_parser("check")
+    check.add_argument("scope")
+    check.add_argument("--code", type=Path, required=True)
+    check.add_argument("--command", required=True)
+    check.add_argument("--timeout", type=float, default=600)
     prove = sub.add_parser("prove")
     prove.add_argument("scope")
     prove.add_argument("--before", type=Path, required=True)
