@@ -27,6 +27,7 @@ public final class OnionBridge: NSObject, WKScriptMessageHandlerWithReply, WKNav
     private let page: URL
     private let journal: OnionJournal
     private weak var webView: WKWebView?
+    private var flowEpoch = ""
     /// Replaced in tests, which must not open a panel or touch the user's clipboard.
     var copy: (String) -> Bool = { text in
         NSPasteboard.general.clearContents()
@@ -41,7 +42,7 @@ public final class OnionBridge: NSObject, WKScriptMessageHandlerWithReply, WKNav
 
     func makeWebView() -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()  // the journal file is the only saved copy
+        configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.name)
         let view = WKWebView(frame: .zero, configuration: configuration)
         webView = view
@@ -61,13 +62,25 @@ public final class OnionBridge: NSObject, WKScriptMessageHandlerWithReply, WKNav
     }
 
     private func deliverGrowth(to view: WKWebView) {
-        guard let events = try? journal.pendingGrowth(), !events.isEmpty else { return }
-        view.callAsyncJavaScript("receiveGrowth(events)", arguments: ["events": events], in: nil, in: .page) { _ in }
+        // Pass public review fields as values. Never interpolate topic words into script source.
+        let events = (try? journal.pendingGrowth()) ?? []
+        let flow = journal.file.appendingPathExtension("flow")
+        var review: [String: Any] = [:]
+        if let data = try? Data(contentsOf: flow), data.count <= 5_000_000,
+           let index = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let topics = index["topics"] as? [[String: Any]] {
+            review["epoch"] = index["epoch"] as? String ?? ""
+            review["topics"] = topics.map { $0.filter { $0.key != "session" && $0.key != "links" } }
+        }
+        guard !events.isEmpty || !review.isEmpty else { return }
+        view.callAsyncJavaScript("receiveFlow(review); receiveGrowth(events)",
+                                 arguments: ["events": events, "review": review], in: nil, in: .page) { _ in }
     }
 
     /// The journal is handed over before the page's own script runs, read again for every load.
     private func load(in view: WKWebView) {
         let loaded = try? journal.load()
+        flowEpoch = Self.epoch(in: loaded?.json ?? "")
         let data = try? JSONSerialization.data(withJSONObject: [
             "saved": loaded?.json ?? NSNull(), "movedAside": loaded?.movedAside ?? NSNull(), "failed": loaded == nil,
         ] as [String: Any])
@@ -77,6 +90,11 @@ public final class OnionBridge: NSObject, WKScriptMessageHandlerWithReply, WKNav
         scripts.addUserScript(WKUserScript(source: "window.auraOnion = \(boot);", injectionTime: .atDocumentStart,
                                            forMainFrameOnly: true))
         view.loadFileURL(page, allowingReadAccessTo: page)
+    }
+
+    private static func epoch(in json: String) -> String {
+        let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        return object?["flowEpoch"] as? String ?? ""
     }
 
     public func userContentController(_ controller: WKUserContentController,
@@ -89,6 +107,13 @@ public final class OnionBridge: NSObject, WKScriptMessageHandlerWithReply, WKNav
             switch kind {
             case "save":
                 try journal.save(text)
+                let next = Self.epoch(in: text)
+                if next != flowEpoch {
+                    // The reset was confirmed and saved. Discard the old local topic index too.
+                    let file = journal.file.appendingPathExtension("flow")
+                    if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+                    flowEpoch = next
+                }
                 try journal.acknowledgeGrowth(in: text)
                 return (true, nil)
             case "copy":

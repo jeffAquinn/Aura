@@ -382,6 +382,58 @@ struct OnionViewTests {
         #expect(try await page.text("$('review').innerText").contains("bridge"))
     }
 
+    @Test func localFlowOpensGhostLayersAndUpdatesWithoutAwardingXP() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let journal = OnionJournal(file: folder.appending(path: "journal.json"))
+        let flow = OnionJournal(file: journal.file.appendingPathExtension("flow"))
+        let snapshot = #"{"epoch":"","topics":[{"interest":"AI Architecture","words":["sharding","latency"],"mode":"core","connections":2,"lastResolution":2}]}"#
+        try flow.save(snapshot)
+        let page = try await Page(journal: journal)
+        for _ in 0..<150 where try await page.text("state.selectedLayer") != "core" {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(try await page.text("state.selectedLayer") == "core")
+        #expect(try await page.text("$('flowTopic').innerText").contains("sharding"))
+        #expect(try await page.number("document.querySelectorAll('#journey .ghost').length") == 3)
+        #expect(try await page.number("state.depth.progression_depth.l1") == 0)
+        try await page.click("ring-l1")
+        #expect(try await page.text("state.selectedLayer") == "l1")
+        try await page.js("addInterest('Art'); null")
+        #expect(try await page.js("$('flowPanel').hidden && !isLayerUnlocked('l2')") as? Bool == true)
+        try await page.js("addInterest('AI Architecture'); null")
+        try flow.save(snapshot.replacingOccurrences(of: "core", with: "bridge"))
+        NotificationCenter.default.post(name: OnionJournal.growthArrived, object: journal.file)
+        for _ in 0..<150 where try await page.text("suggested()") != "l1" {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(try await page.text("$('flowSummary').innerText").contains("familiar example"))
+        #expect(try await page.number("document.querySelectorAll('#journey .ghost').length") == 0)
+        try await page.click("resetBtn")
+        try await page.click("resetBtn")
+        try await page.until("confirmed reset clears the local topic index") {
+            !FileManager.default.fileExists(atPath: flow.file.path)
+        }
+    }
+
+    @Test func aFlowUpdateProtectsTheDraftAndRespectsPauseAndReset() async throws {
+        let page = try await Page()
+        try await page.js("""
+          $('noteInput').value = 'not finished';
+          const reviewData = {epoch:'',topics:[{interest:state.activeInterest,words:['<b id=planted>test</b>'],mode:'deep'}]};
+          receiveFlow(reviewData); null
+          """)
+        #expect(try await page.text("state.selectedLayer") == "l1")
+        #expect(try await page.text("$('noteInput').value") == "not finished")
+        #expect(try await page.js("!$('planted') && isLayerUnlocked('l2')") as? Bool == true)
+        try await page.js("$('autoGrowth').click(); null")
+        #expect(try await page.js("$('flowPanel').hidden && !isLayerUnlocked('l2')") as? Bool == true)
+        try await page.js("$('autoGrowth').click(); null")
+        try await page.click("resetBtn")
+        try await page.click("resetBtn")
+        try await page.js("receiveFlow(reviewData); null")
+        #expect(try await page.js("$('flowPanel').hidden && !isLayerUnlocked('l2')") as? Bool == true)
+    }
+
     @Test func closedWindowCatchesUpAndAcknowledgesOnlyAfterSave() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let journal = OnionJournal(file: folder.appending(path: "journal.json"))

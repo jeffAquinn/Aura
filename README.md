@@ -465,10 +465,25 @@ alone may leave Git without access. Keep Vault history in the HOL Terminal.
 ### The Onion of Understanding
 
 **Open Onion of Understanding…** in the menu bar (or **Onion of Understanding** in the panel's ⋯ menu) opens your growth
-journal. Each note you log adds XP to one of three layers: Core Loop, Inference Filter and Value
-Alignment. A layer opens at 100 XP in the one before it, and its ring gains color as you get closer.
-The Core opens last and reflects all three. **Export Cycle Audit** saves a Markdown file with each
-layer's depth and grade, so you can compare cycles.
+journal. Choose an interest to see its own projects, lessons, accomplishments and growth. Each note
+adds XP to Core Loop, Inference Filter or Value Alignment. With Strict Peel on, 100 XP normally opens
+the next layer. Core Mirror reviews all three. **Export Cycle Audit** saves a Markdown report for the
+selected interest.
+
+**How Aura adjusts an explanation.** In your own chat on a local model, try asking how database
+sharding affects latency. Technical language can move the answer straight to trade-offs. Connections
+to previous projects, named Wisdom sources and concepts you explained earlier carry more weight.
+A quick “got it” is a weaker signal than explaining why something works. If the same question keeps
+coming up, Aura tries another example. Say “start from scratch” or “go deeper” to change pace.
+
+The **Resolution summary** explains the current approach. Earlier rings become **Ghost** layers
+you can still visit. These shortcuts follow the topic and leave your XP unchanged. The estimates use
+English wording and local history, so they can miss a reference or misread a question.
+
+**Capture learning from Aura chat** also saves a matching first-person lesson or accomplishment
+from a completed chat as a 25 XP note. Remove a mistaken capture in the layer review. Turn the
+checkbox off to pause both capture and adaptive explanations. Reset clears all interests’ notes,
+XP and topic history after confirmation.
 
 Growth is also what you let go. Tick **This is a pivot** to say what you stopped, the pull behind it
 and what it became. A pivot's depth carries a bonus, from x1.25 up to x2 with your pivots of the last 30
@@ -484,9 +499,11 @@ until you press **Add**. Topics come from counting repeated words, so some sugge
 strength: a note's weight halves in about 69 days (the rate Pinterest found best in its
 [PinnerSage paper](https://arxiv.org/abs/2007.03634)), while XP never drops.
 
-The journal is one file on this Mac, `onion-journal.json` in Aura's data folder, and the page has no
-network access. Every agent is asked to meet you at your depth and to notice what to stop. No agent gets
-your notes or pivots. Who is told your layer and your three strongest interests:
+Aura stores `onion-journal.json` in its data folder on this Mac. The adjacent `.inbox` holds pending
+captures until the window saves them. The `.flow` file keeps up to 200 topics with keywords, interest
+names, hashed links and conversation identifiers, and turn counts. The page has no network access.
+The adaptive prompt uses fixed guidance without inserting private journal text. The following agents
+can receive your layer and three strongest interests.
 
 - **Aura**, in your own chat on a model on this Mac. She gets the interests only when you ask her to explain
   something or help you decide; from then on in that conversation, anything that would leave this Mac asks

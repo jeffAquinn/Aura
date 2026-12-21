@@ -279,6 +279,15 @@
     #review small { color: #a4cbe7; }
     #densityTable { overflow: auto; }
 
+    #flowPanel { background: linear-gradient(115deg, #13293b, #151b2e); border-color: #325269; }
+    #flowPanel h3 { color: #9be4e6; font-size: .78rem; text-transform: uppercase; letter-spacing: .1em; }
+    #flowPanel p { line-height: 1.5; margin: 6px 0 10px; }
+    #flowHistory { line-height: 1.6; padding-top: 8px; }
+    #flowHistory li { padding: 6px 0; }
+    #flowHistory strong { color: #cee8fa; }
+    .onion-ring.ghost:not(.selected) { opacity: .21; stroke-dasharray: 2 6; filter: none; }
+    #journey .ghost:not([aria-pressed="true"]) { color: #b1c4d3; border-style: dashed; background: transparent; }
+    #journey .ghost small { color: #83cccf; }
   </style>
 </head>
 <body>
@@ -356,7 +365,8 @@
       <details class="muted"><summary>How automatic notes work</summary>
         After you choose an interest, statements like “I learned how to mix pigments” or “I finished my mural”
         earn 25 XP in that layer. Name a different interest to use it instead. Only the first matching lesson and accomplishment
-        are saved locally. Remove a capture from its layer review at any time.
+        are saved locally as growth notes. For adaptive explanations, local Aura also keeps topic keywords,
+        connection counts and turns to understanding. Turn capture off to pause both. Remove a capture from its layer review at any time.
       </details>
       <div style="width:100%">
         <h3>Your interests</h3>
@@ -373,6 +383,15 @@
 
     <!-- Right: Layer Workspace, Socratic Callout, Mirror & SOP -->
     <section class="stack">
+      <section id="flowPanel" class="card" hidden>
+        <h3>Resolution summary</h3>
+        <strong id="flowTopic"></strong>
+        <p id="flowSummary" aria-live="polite"></p>
+        <details class="muted">
+          <summary>What shaped this explanation?</summary>
+          <div id="flowHistory"></div>
+        </details>
+      </section>
       <div class="card">
         <h3 id="reviewTitle"></h3>
         <div id="review"></div>
@@ -547,6 +566,7 @@
         dismissed: [],
         profiles: Object.create(null),
         autoGrowth: true,
+        flowEpoch: "",
         activeInterest: DEFAULT_INTERESTS[0],
         strictPeel: true,
         stance: "Reflective",
@@ -688,6 +708,7 @@
       const kept = names(saved.interests).slice(0, MAX_INTERESTS);
       if (kept.length) fresh.interests = kept;
       fresh.autoGrowth = saved.autoGrowth !== false;
+      fresh.flowEpoch = words(saved.flowEpoch) || "";
       fresh.dismissed = names(saved.dismissed);
       fresh.activeInterest = fresh.interests[0];
       fresh.depth.interest_tag_map = tagMap(fresh.interests, (i) => amount(depth.interest_tag_map?.[i]));
@@ -747,6 +768,7 @@
       const fields = Array.from($("logForm").elements).filter((el) => el.id && el.id !== "metricSelect");
       drafts.set(state.activeInterest.toLowerCase(), fields.map((el) => [el.value, el.checked]));
       restoreInterest(name);
+      if (!drafts.has(name.toLowerCase()) && myTopics().length) state.selectedLayer = suggested();
       orb.focus(false);
       $("logForm").reset();
       drafts.get(name.toLowerCase())?.forEach(([value, checked], i) => {
@@ -898,9 +920,62 @@
       return outer ? Math.min(1, state.depth.progression_depth[outer] / UNLOCK_XP) : 1;
     }
 
+    // A conversation can skip familiar material without changing grades or unlocking other interests.
+    const flowLayers = new Map([["body", "l1"], ["bridge", "l1"], ["deep", "l2"], ["core", "core"]]);
+    const layerPath = [...LAYER_IDS, "core"];
+    let topics = [];
+    const myTopics = () => state.autoGrowth ? topics.filter((t) => same(t.interest, state.activeInterest)) : [];
+    const suggested = () => flowLayers.get(myTopics()[0]?.mode) || "l1";
+    const ghost = (id) => layerPath.indexOf(id) < layerPath.indexOf(suggested());
+
+    function receiveFlow(review) {
+      if (!state.autoGrowth || boot.failed || review.epoch !== state.flowEpoch || !Array.isArray(review.topics)) return;
+      const previous = JSON.stringify(myTopics()[0]);
+      topics = review.topics.filter((t) => typeof t?.interest === "string" && flowLayers.has(t.mode) &&
+        Array.isArray(t.words) && t.words.every((w) => typeof w === "string"));
+      if (previous === JSON.stringify(myTopics()[0])) return;
+      // An unfinished manual note belongs to the layer where the user started it.
+      const editing = $("logForm").contains(document.activeElement) || $("inhibitoryFlag").checked ||
+        ["noteInput", "lesson", "project", "accomplishment", "stoppedInput", "whyInput"].some((id) => $(id).value);
+      if (!editing && myTopics().length) state.selectedLayer = suggested();
+      if (!editing) leaveLockedLayer();
+      render();
+    }
+
+    function showFlow() {
+      const rows = myTopics(), current = rows[0];
+      $("flowPanel").hidden = !current;
+      if (!current) {
+        $("flowTopic").textContent = $("flowSummary").textContent = $("flowHistory").textContent = "";
+        return;
+      }
+      const label = (t) => t.words.slice(0, 3).join(" · ") || state.activeInterest;
+      const summaries = {
+        body: "We’ll start with how it works and one concrete example.",
+        bridge: "Let’s try another way in. A familiar example can make the sticking point easier to see.",
+        deep: "We can pick up at the trade-offs. Core Loop is still here if you want a refresher.",
+        core: "Let’s look at what changes across the system and which choices matter."
+      };
+      $("flowTopic").textContent = label(current);
+      const insight = current.resolved && current.lastResolution
+        ? "You reached clarity in " + times(Number(current.lastResolution), "turn") + ". " : "";
+      $("flowSummary").textContent = insight + summaries[current.mode];
+      $("flowHistory").innerHTML = "Say “go deeper” or “start from scratch” in chat to change pace. Ghost layers stay open for review. Your XP stays the same." +
+        "<ul>" + rows.map((t) => {
+          const evidence = [
+            t.dense ? "technical vocabulary" : "",
+            t.connections > 0 ? times(Number(t.connections), "connection") : "",
+            t.resistance ? "a different explanation may help" : "",
+            t.lastResolution ? "clarity after " + times(Number(t.lastResolution), "turn") : "",
+            t.synthesis ? "connected in your own words" : ""
+          ].filter(Boolean);
+          return `<li><strong>${esc(label(t))}</strong> · ${esc(evidence.join(" · ") || "exploring")}</li>`;
+        }).join("") + "</ul>";
+    }
+
     function isLayerUnlocked(layerId) {
       const outer = before(layerId);
-      return !state.strictPeel || !outer || (pullOf(layerId) === 1 && isLayerUnlocked(outer));
+      return !state.strictPeel || !outer || layerPath.indexOf(layerId) <= layerPath.indexOf(suggested()) || (pullOf(layerId) === 1 && isLayerUnlocked(outer));
     }
 
     // With the gate on, nobody stays on a locked ring.
@@ -918,8 +993,9 @@
       [...LAYER_IDS, "core"].forEach((id) => {
         const ring = $(`ring-${id}`);
         const open = isLayerUnlocked(id);
-        ring.style.setProperty("--pull", pullOf(id));
+        ring.style.setProperty("--pull", id === suggested() ? 1 : pullOf(id));
         ring.classList.toggle("selected", state.selectedLayer === id);
+        ring.classList.toggle("ghost", ghost(id));
         ring.classList.toggle("peeled", isLayerPeeled(id));
         ring.classList.toggle("locked", !open);
         ring.setAttribute("aria-pressed", state.selectedLayer === id);
@@ -936,7 +1012,7 @@
     function orbLook() {
       const round = (n) => Number(n.toFixed(3));
       return {
-        presence: LAYER_IDS.map((id) => (isLayerPeeled(id) ? 0.24 : round(0.35 + 0.65 * pullOf(id)))),
+        presence: LAYER_IDS.map((id) => (ghost(id) && state.selectedLayer !== id ? 0.12 : isLayerPeeled(id) ? 0.24 : round(0.35 + 0.65 * pullOf(id)))),
         clarity: round(0.3 + 0.7 * Math.min(1, state.depth.progression_depth.l3 / 500)),
         core: round(0.6 + 1.8 * pullOf("core") + (state.selectedLayer === "core" ? 0.6 : 0))
       };
@@ -1084,7 +1160,9 @@
 
     $("autoGrowth").onchange = () => {
       state.autoGrowth = $("autoGrowth").checked;
+      leaveLockedLayer();
       saveState();
+      render();
     };
 
     $("review").onclick = (event) => {
@@ -1106,7 +1184,9 @@
       const logs = activeLogs();
       const projects = (entries) => [...new Set(entries.map((l) => l.project).filter(Boolean))];
       $("projects").innerHTML = projects(logs).map((name) => `<option value="${esc(name)}"></option>`).join("");
-      $("review").scrollTop = 0;
+      const reviewKey = JSON.stringify([state.activeInterest, state.selectedLayer]);
+      if ($("review").dataset.scope !== reviewKey) $("review").scrollTop = 0;
+      $("review").dataset.scope = reviewKey;
       $("reviewTitle").textContent = state.activeInterest + " · Layer review";
       const layers = state.selectedLayer === "core" ? LAYER_IDS : [state.selectedLayer];
       $("review").innerHTML = layers.map((id) => {
@@ -1129,6 +1209,7 @@
     }
 
     function render() {
+      showFlow();
       $("autoGrowth").checked = state.autoGrowth;
       $("focusName").textContent = state.activeInterest;
       applyPeelVisuals();
@@ -1143,9 +1224,10 @@
         `<button data-go="${id}">${LAYERS[id]?.name || "Core Mirror"}<small></small></button>`).join("");
       for (const button of $("journey").children) {
         const id = button.dataset.go;
+        button.classList.toggle("ghost", ghost(id));
         button.setAttribute("aria-pressed", state.selectedLayer === id);
         button.querySelector("small").textContent = [
-          id === "core" ? "" : state.depth.progression_depth[id] + " XP", isLayerUnlocked(id) ? "" : "Locked"
+          id === "core" ? "" : state.depth.progression_depth[id] + " XP", ghost(id) ? "Ghost" : isLayerUnlocked(id) ? "" : "Locked"
         ].filter(Boolean).join(" · ");
       }
       drawReview();
@@ -1421,9 +1503,10 @@
       disarmReset();
       orb.focus(false);
       drafts.clear();
+      topics = [];
       $("logForm").reset();
       // The interests and the "Not interested" answers are the user's settings, not notes.
-      state = cleaned({ autoGrowth: state.autoGrowth, interests: state.interests, dismissed: state.dismissed, strictPeel: state.strictPeel });
+      state = cleaned({ flowEpoch: String(Date.now()), autoGrowth: state.autoGrowth, interests: state.interests, dismissed: state.dismissed, strictPeel: state.strictPeel });
       restoreInterest(state.activeInterest);
       saveState();
       render();

@@ -1708,8 +1708,11 @@ public final class ChatStore {
                     default: break
                     }
                 }
-                if let growth, let self, answered, completed, !failed, !isStopping, !Task.isCancelled {
-                    do { try growthJournal?.enqueue(growth) }
+                if let self, let growthJournal, answered, completed, !failed, !isStopping, !Task.isCancelled {
+                    do {
+                        if let growth { try growthJournal.enqueue(growth) }
+                        else { NotificationCenter.default.post(name: OnionJournal.growthArrived, object: growthJournal.file) }
+                    }
                     catch { items.append(Item(role: .error, text: "Couldn’t save this learning moment to the Onion.")) }
                 }
             } catch is CancellationError {

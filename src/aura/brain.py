@@ -49,7 +49,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command, Interrupt
 
-from aura import onion, path_planner, private_places, reasoning
+from aura import onion, onion_flow, path_planner, private_places, reasoning
 from aura import wisdom as aura_wisdom
 from aura.capabilities import (
     FINDER,
@@ -959,6 +959,7 @@ class Aura:
                 try:
                     self._taint_conversation("wisdom")
                 except Exception:
+                    wisdom = ""
                     log.warning("couldn't record Wisdom as private data: left out of this turn", exc_info=True)
                 else:
                     prompt += "\n\n" + wisdom
@@ -973,7 +974,11 @@ class Aura:
                     prompt += "\n\n" + learned
             # The user's depth and interests: for Aura only on a model on this Mac (aura.onion).
             latest = _latest_user_text(request.messages) if own else ""
-            if own and (layer := onion.layer_line(self.settings.data_dir, onion.wants_explanation(latest))) and (
+            # Reuse one decision across tool calls. Keep project names and topic words out of the prompt.
+            if own and self._flow_turn and not self._requested_skill and self._flow is None and self._on_this_mac():
+                self._flow = onion_flow.plan(self.settings.data_dir, latest, self.thread_id, wisdom=wisdom or "")
+            flow = self._flow if self._flow and own and self._flow_turn and self._on_this_mac() else None
+            if own and (layer := onion.layer_line(self.settings.data_dir, not flow and onion.wants_explanation(latest))) and (
                     self.trinity or self._on_this_mac()):  # Trinity on any model: the user's choice (aura.onion)
                 prompt += "\n\n" + layer
                 if self.trinity:
@@ -986,6 +991,8 @@ class Aura:
                         log.warning("couldn't record the interests as private data: left out of this turn", exc_info=True)
                     else:
                         prompt += " " + interests
+            if flow:
+                prompt += "\n\nFor this question only: " + flow.guidance
             if own and not self._requested_skill and (reminder := onion.reminder(latest, *_turn_before(request.messages))) and self._on_this_mac():
                 prompt += "\n\n" + reminder  # last: what applies to this one message
             return prompt
@@ -1168,6 +1175,8 @@ class Aura:
         self._resuming_calls: frozenset[str] = frozenset()  # the answered card's calls (R2, T8)
         # Shared by every rebuild of the agent. A running plan's tools are shown on top of each turn's.
         self._requested_skill: str | None = None
+        self._flow: onion_flow.Flow | None = None
+        self._flow_turn = False
         self._selection = CapabilitySelection(
             lambda: steps_in_use(self.toolbox.plans) & self.toolbox.registered, load=self._load_family_of,
             # While a plan runs, a later step's tool is refused and detours are counted; the tool list
@@ -2194,6 +2203,8 @@ class Aura:
             raise RuntimeError("An approval is pending; answer it with resume() first.")
         self.turn_id = turn_id
         self.origin, self.reply_to = origin, reply_to
+        self._flow = None
+        self._flow_turn = self.primary and origin == "mac" and not self.trinity and developer is None
         self._circuit_breaker.reset()
         self._filesystem_budget.begin(
             self._budget,
@@ -2580,12 +2591,17 @@ class Aura:
     def _run(self, payload: Any, answering: str | None = None, cancel: threading.Event | None = None) -> Iterator[Event]:
         """One run of the agent. Advice used for a task also ends when a turn stops or fails early
         with no plan left running (the normal end says so to the app, in _run_once)."""
-        carded = False
+        carded = answered = False
         try:
             for event in self._run_once(payload, answering, cancel):
                 carded = carded or isinstance(event, ApprovalNeeded)
+                answered = answered or (isinstance(event, Text) and bool(event.text.strip()))
                 yield event
+            if self._flow and answered and not carded and answering is None and not (cancel and cancel.is_set()):
+                self._flow.commit(self.settings.data_dir)
         finally:
+            self._flow = None
+            self._flow_turn = False
             if not carded and self.task_override is not None and not self._plan_running():
                 self.end_task("the turn ended early")
 
