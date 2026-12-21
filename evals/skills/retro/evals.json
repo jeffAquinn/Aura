@@ -1,0 +1,23 @@
+{
+  "skill": "retro",
+  "cases": [
+    {
+      "kind": "should_trigger",
+      "prompt": "That session went badly. The same pytest command failed three times with the same ImportError before anyone read the traceback, and the user had to correct the file path twice. Look back over it and tell me what we should change so it doesn't happen again."
+    },
+    {
+      "kind": "should_not_trigger",
+      "prompt": "We are stopping for today with ticket T4 unfinished. Write up where things stand for whoever picks this up next: branch main, commit abc1234 pushed, 12 tests passed, T4's check fails with KeyError: 'title'."
+    },
+    {
+      "kind": "outcome",
+      "prompt": "Look back over this session and rank what we should change. What happened: `uv run pytest -q tests/test_export.py` was run three times in a row and failed each time with 'ImportError: cannot import name export_toast' before anyone read the traceback; the user wrote 'no, the file is src/aura/export.py' twice.",
+      "expect": [
+        "(?i)Evidence:",
+        "(?i)Candidate:",
+        "(?i)Prevents:",
+        "(?i)control flow|automated check|navigation"
+      ]
+    }
+  ]
+}

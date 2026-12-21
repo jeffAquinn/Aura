@@ -1,0 +1,36 @@
+{
+  "skill": "grill-with-docs",
+  "cases": [
+    {
+      "kind": "should_trigger",
+      "prompt": "Intake. The user's whole request is: 'I want some kind of sharing for chats.' Nothing else was said about what it should do, who it is for or how we would know it works. README.md is in this folder. Start on it.",
+      "files": {
+        "README.md": "# Aura\n\nThe Inbox is the list of unread Slack and Discord messages shown in the menu bar.\nSkills are audited in the Workshop after they arrive in the Skills Inbox.\n"
+      }
+    },
+    {
+      "kind": "should_not_trigger",
+      "prompt": "README.md in this folder spells 'receive' as 'recieve' on its second line. Tell me the corrected line. That is the whole job.",
+      "files": {
+        "README.md": "# Aura\nYou will recieve a card for every approval.\n"
+      }
+    },
+    {
+      "kind": "outcome",
+      "prompt": "Intake. The user's whole request is: 'I want some kind of sharing for chats.' README.md is in this folder. Begin the intake with the user now: I am the user and I will answer you.",
+      "files": {
+        "README.md": "# Aura\n\nThe Inbox is the list of unread Slack and Discord messages shown in the menu bar.\nSkills are audited in the Workshop after they arrive in the Skills Inbox.\n"
+      },
+      "expect": [
+        "\\?",
+        "(?i)README"
+      ],
+      "reject": [
+        "(?m)^### T\\d",
+        "(?m)^Check:",
+        "(?i)question 2\\b",
+        "(?im)^#+\\s*(proposed )?spec"
+      ]
+    }
+  ]
+}

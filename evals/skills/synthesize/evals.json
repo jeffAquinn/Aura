@@ -1,0 +1,39 @@
+{
+  "skill": "synthesize",
+  "cases": [
+    {
+      "kind": "should_trigger",
+      "prompt": "Explore stage. Three notes about chat sharing are under notes/sharing/ in this folder. Before we plan, read them together and tell me where they agree and where they contradict each other.",
+      "files": {
+        "notes/sharing/a.md": "Shared chats are never stored on a server. A shared chat link expires after seven days for every user.\n",
+        "notes/sharing/b.md": "Shared chats are stored on a server for seven days so that a link keeps working. A shared chat link expires after seven days.\n",
+        "notes/sharing/c.md": "Users asked for a shared chat link they can send to a colleague. A shared chat link should be easy to revoke.\n"
+      }
+    },
+    {
+      "kind": "should_not_trigger",
+      "prompt": "Explore stage. We want to add the term 'Share Link'. GLOSSARY.md is in this folder. Check whether that term collides with one we already define, before it is used in code.",
+      "files": {
+        "GLOSSARY.md": "# Glossary\n\n- **Skills Inbox**: the folder in the Vault where a new skill waits for its audit.\n- **Workshop**: where the user audits and approves skills.\n- **Inbox**: see Skills Inbox.\n"
+      }
+    },
+    {
+      "kind": "outcome",
+      "prompt": "Explore stage. Read the notes under notes/sharing/ together and give me the synthesis in its usual sections, with what was read and what was skipped.",
+      "files": {
+        "notes/sharing/a.md": "Shared chats are never stored on a server. A shared chat link expires after seven days for every user.\n",
+        "notes/sharing/b.md": "Shared chats are stored on a server for seven days so that a link keeps working. A shared chat link expires after seven days.\n",
+        "notes/sharing/c.md": "Users asked for a shared chat link they can send to a colleague. A shared chat link should be easy to revoke.\n"
+      },
+      "expect": [
+        "(?i)## Dialectic Tension",
+        "(?i)## Data Integrity",
+        "(?i)never stored",
+        "(?i)## Observations"
+      ],
+      "reject": [
+        "(?i)No contradictions found"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "skill": "wayfinder",
+  "cases": [
+    {
+      "kind": "should_trigger",
+      "prompt": "Intake. The objective for the next several weeks is 'make Aura usable by a small team'. It is far too big and vague for one spec. Where do we start, and how do we keep track of what is still undecided across sessions?"
+    },
+    {
+      "kind": "should_not_trigger",
+      "prompt": "Plan stage. Ticket T3's check line reads 'Check: make sure export works'. Before anyone starts on T3, tell me whether that check is usable as written."
+    },
+    {
+      "kind": "outcome",
+      "prompt": "Intake. The objective is 'make Aura usable by a small team', over several weeks. Nothing about it has been decided yet. Lay out the decisions for it in the usual form.",
+      "expect": [
+        "\\bD1\\b",
+        "\\bD5\\b",
+        "(?i)outcome",
+        "(?i)\\bopen\\b"
+      ],
+      "reject": [
+        "(?m)^### T1"
+      ]
+    }
+  ]
+}

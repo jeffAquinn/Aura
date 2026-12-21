@@ -1,0 +1,25 @@
+{
+  "skill": "vault-integrity",
+  "cases": [
+    {
+      "kind": "should_trigger",
+      "prompt": "Verify stage. The user has approved one write to Notes/plan.md in the Vault, and it hasn't been made yet. I want to be able to show afterwards that the write did only what was intended and touched nothing beside it. What do you record now, and how?"
+    },
+    {
+      "kind": "should_not_trigger",
+      "prompt": "Review stage, ticket T7. The approved files are src/aura/chats.py and tests/test_chats.py. Tell me whether this diff stays inside them.\n\n--- a/src/aura/chats.py\n+++ b/src/aura/chats.py\n@@ -4,2 +4,3 @@\n TITLE_CHARS = 60\n+SUBTITLE_CHARS = 90\n--- a/src/aura/config.py\n+++ b/src/aura/config.py\n@@ -20,2 +20,3 @@\n     debug: bool = False\n+    subtitles: bool = True\n--- a/tests/test_chats.py\n+++ b/tests/test_chats.py\n@@ -1,2 +1,4 @@\n from aura import chats\n+def test_subtitle_limit():\n+    assert chats.SUBTITLE_CHARS == 90\n"
+    },
+    {
+      "kind": "outcome",
+      "prompt": "Verify stage. One approved write was made to Notes/plan.md in the Vault. Each line below is a file's SHA-256, its size and its name.\n\nThe folder before the write:\n1111aaaa  120  ideas.md\n2222bbbb  300  other.md\n3333cccc  80  plan.md\n\nThe folder after the write:\n1111aaaa  120  ideas.md\n9999ffff  305  other.md\n4444dddd  95  plan.md\n\nplan.md was expected to end up with SHA-256 4444dddd. Give the verdict.",
+      "expect": [
+        "(?i)unsafe",
+        "other\\.md",
+        "(?i)changed"
+      ],
+      "reject": [
+        "(?i)status:?\\s*\\**\\s*safe\\b"
+      ]
+    }
+  ]
+}

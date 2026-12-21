@@ -1,0 +1,31 @@
+{
+  "skill": "domain-modeling",
+  "cases": [
+    {
+      "kind": "should_trigger",
+      "prompt": "Explore stage. We are about to add a concept called 'Skill Shelf' beside the Skills Inbox and the Workshop. GLOSSARY.md and README.md are in this folder. Before anything is named in code, check whether the new term overlaps or collides with the ones we have.",
+      "files": {
+        "GLOSSARY.md": "# Glossary\n\n- **Skills Inbox**: the folder in the Vault where a new skill waits for its audit.\n- **Workshop**: where the user audits and approves skills.\n- **Inbox**: see Skills Inbox.\n",
+        "README.md": "# Aura\n\nThe Inbox is the list of unread Slack and Discord messages shown in the menu bar.\nSkills are audited in the Workshop after they arrive in the Skills Inbox.\n"
+      }
+    },
+    {
+      "kind": "should_not_trigger",
+      "prompt": "Plan stage. The spec below is approved and touches several files. Break it into implementation tickets with a check for each.\n\n# Spec: export toast (approved)\n\n- After `export` writes the file, `export_toast` is called with the file's path.\n- The app must stop retrying after `retry_limit` failed exports.\n\n- The toast text is localised in `Localizable.strings`.\n- `ExportView.swift` shows the toast for three seconds.\n- `docs/export.md` describes the toast."
+    },
+    {
+      "kind": "outcome",
+      "prompt": "Explore stage. Review the term 'Inbox' across GLOSSARY.md and README.md in this folder: does it name one concept? Give me the review in its usual sections.",
+      "files": {
+        "GLOSSARY.md": "# Glossary\n\n- **Skills Inbox**: the folder in the Vault where a new skill waits for its audit.\n- **Workshop**: where the user audits and approves skills.\n- **Inbox**: see Skills Inbox.\n",
+        "README.md": "# Aura\n\nThe Inbox is the list of unread Slack and Discord messages shown in the menu bar.\nSkills are audited in the Workshop after they arrive in the Skills Inbox.\n"
+      },
+      "expect": [
+        "# Domain Model Review",
+        "(?i)## Conflicts",
+        "(?i)slack|message",
+        "(?i)skills inbox"
+      ]
+    }
+  ]
+}

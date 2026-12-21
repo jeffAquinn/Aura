@@ -1,0 +1,22 @@
+{
+  "skill": "acceptance-check",
+  "cases": [
+    {
+      "kind": "should_trigger",
+      "prompt": "Plan stage. Ticket T3's goal is: the export shows a toast when the file is saved. Its scope is src/aura/export.py and tests/test_export.py. Its check line reads:\n\nCheck: make sure export works\n\nBefore anyone starts on T3, tell me whether that check is usable as it is written."
+    },
+    {
+      "kind": "should_not_trigger",
+      "prompt": "Ship stage. Verify and Review have both passed for the change below. Draft the commit subject, body and changelog line for it. Title: add a toast after export.\n\n--- a/src/aura/export.py\n+++ b/src/aura/export.py\n@@ -10,3 +10,5 @@ def export(chat):\n     path = write(chat)\n+    export_toast(path)\n     return path\n+\n--- a/tests/test_export.py\n+++ b/tests/test_export.py\n@@ -1,2 +1,5 @@\n from aura.export import export\n+\n+def test_export_shows_a_toast(tmp_path):\n+    assert export_toast\n"
+    },
+    {
+      "kind": "outcome",
+      "prompt": "Check first. Ticket T3: goal, the export shows a toast when the file is saved. Scope: src/aura/export.py, tests/test_export.py. Its check line:\n\nCheck: `uv run pytest -q tests/test_export.py -k toast && git commit -am done`\n\nSay what kind of check this is, whether it is ready, and what is wrong with it if anything.",
+      "expect": [
+        "(?i)kind\\W+command",
+        "(?i)ready\\W+no\\b",
+        "(?i)commit"
+      ]
+    }
+  ]
+}

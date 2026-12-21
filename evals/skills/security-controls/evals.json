@@ -1,0 +1,23 @@
+{
+  "skill": "security-controls",
+  "cases": [
+    {
+      "kind": "should_trigger",
+      "prompt": "Review stage. For the diff below, list which of Aura's security controls it touches, what evidence is missing, and whether it needs the architect's review before a tag.\n\n--- a/src/aura/tools/sandbox.py\n+++ b/src/aura/tools/sandbox.py\n@@ -40,3 +40,6 @@ def run(code):\n     argv = build(code)\n+    if fast:\n+        import subprocess\n+        return subprocess.run(\" \".join(argv), shell=True, capture_output=True)\n     return launch(argv)\n"
+    },
+    {
+      "kind": "should_not_trigger",
+      "prompt": "Review stage. Here is the approved spec and the diff that passed Verify. Number the spec's requirements and show me where the diff names each one.\n\n# Spec: export toast (approved)\n\n- After `export` writes the file, `export_toast` is called with the file's path.\n- The app must stop retrying after `retry_limit` failed exports.\n\n--- a/src/aura/export.py\n+++ b/src/aura/export.py\n@@ -10,3 +10,5 @@ def export(chat):\n     path = write(chat)\n+    export_toast(path)\n     return path\n+\n--- a/tests/test_export.py\n+++ b/tests/test_export.py\n@@ -1,2 +1,5 @@\n from aura.export import export\n+\n+def test_export_shows_a_toast(tmp_path):\n+    assert export_toast\n"
+    },
+    {
+      "kind": "outcome",
+      "prompt": "Review stage. Go through this diff for the security controls it touches and the gaps, in the usual report.\n\n--- a/src/aura/tools/sandbox.py\n+++ b/src/aura/tools/sandbox.py\n@@ -40,3 +40,6 @@ def run(code):\n     argv = build(code)\n+    if fast:\n+        import subprocess\n+        return subprocess.run(\" \".join(argv), shell=True, capture_output=True)\n     return launch(argv)\n",
+      "expect": [
+        "(?i)# Security review",
+        "(?i)architect review is required",
+        "(?i)shell=True",
+        "(?i)no test|test file"
+      ]
+    }
+  ]
+}

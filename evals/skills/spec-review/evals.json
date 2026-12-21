@@ -1,0 +1,22 @@
+{
+  "skill": "spec-review",
+  "cases": [
+    {
+      "kind": "should_trigger",
+      "prompt": "Review stage, ticket T2. Here is the approved spec and the diff that passed Verify. I need to see, requirement by requirement, where the diff names what the spec asks for.\n\n# Spec: export toast (approved)\n\n- After `export` writes the file, `export_toast` is called with the file's path.\n- The app must stop retrying after `retry_limit` failed exports.\n\n--- a/src/aura/export.py\n+++ b/src/aura/export.py\n@@ -10,3 +10,5 @@ def export(chat):\n     path = write(chat)\n+    export_toast(path)\n     return path\n+\n--- a/tests/test_export.py\n+++ b/tests/test_export.py\n@@ -1,2 +1,5 @@\n from aura.export import export\n+\n+def test_export_shows_a_toast(tmp_path):\n+    assert export_toast\n"
+    },
+    {
+      "kind": "should_not_trigger",
+      "prompt": "Review stage. For the diff below, list which of Aura's security controls it touches and whether it needs the architect's review.\n\n--- a/src/aura/tools/sandbox.py\n+++ b/src/aura/tools/sandbox.py\n@@ -40,3 +40,6 @@ def run(code):\n     argv = build(code)\n+    if fast:\n+        import subprocess\n+        return subprocess.run(\" \".join(argv), shell=True, capture_output=True)\n     return launch(argv)\n"
+    },
+    {
+      "kind": "outcome",
+      "prompt": "Review stage, ticket T2. Map this spec's requirements onto this diff and report each one's status.\n\n# Spec: export toast (approved)\n\n- After `export` writes the file, `export_toast` is called with the file's path.\n- The app must stop retrying after `retry_limit` failed exports.\n\n--- a/src/aura/export.py\n+++ b/src/aura/export.py\n@@ -10,3 +10,5 @@ def export(chat):\n     path = write(chat)\n+    export_toast(path)\n     return path\n+\n--- a/tests/test_export.py\n+++ b/tests/test_export.py\n@@ -1,2 +1,5 @@\n from aura.export import export\n+\n+def test_export_shows_a_toast(tmp_path):\n+    assert export_toast\n",
+      "expect": [
+        "(?i)R1\\W+touched",
+        "(?i)R2\\W+untouched",
+        "(?i)# Spec review"
+      ]
+    }
+  ]
+}

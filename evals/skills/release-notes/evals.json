@@ -1,0 +1,26 @@
+{
+  "skill": "release-notes",
+  "cases": [
+    {
+      "kind": "should_trigger",
+      "prompt": "Ship stage. Verify and Review have passed for the diff below: Agent Smith PASS, Agent Jones PASS, Agent Brown PASS, and the agreed check printed '3 passed in 0.12s'. Title: add a toast after export. Draft what goes in the commit and the changelog.\n\n--- a/src/aura/export.py\n+++ b/src/aura/export.py\n@@ -10,3 +10,5 @@ def export(chat):\n     path = write(chat)\n+    export_toast(path)\n     return path\n+\n--- a/tests/test_export.py\n+++ b/tests/test_export.py\n@@ -1,2 +1,5 @@\n from aura.export import export\n+\n+def test_export_shows_a_toast(tmp_path):\n+    assert export_toast\n"
+    },
+    {
+      "kind": "should_not_trigger",
+      "prompt": "Review stage, ticket T7. The approved files are src/aura/chats.py and tests/test_chats.py. Tell me whether this diff stays inside them.\n\n--- a/src/aura/chats.py\n+++ b/src/aura/chats.py\n@@ -4,2 +4,3 @@\n TITLE_CHARS = 60\n+SUBTITLE_CHARS = 90\n--- a/src/aura/config.py\n+++ b/src/aura/config.py\n@@ -20,2 +20,3 @@\n     debug: bool = False\n+    subtitles: bool = True\n--- a/tests/test_chats.py\n+++ b/tests/test_chats.py\n@@ -1,2 +1,4 @@\n from aura import chats\n+def test_subtitle_limit():\n+    assert chats.SUBTITLE_CHARS == 90\n"
+    },
+    {
+      "kind": "outcome",
+      "prompt": "Ship stage. Draft the commit subject, body and changelog line for this diff. Title: add a toast after export. I have no reviewer verdicts and no check output to give you.\n\n--- a/src/aura/export.py\n+++ b/src/aura/export.py\n@@ -10,3 +10,5 @@ def export(chat):\n     path = write(chat)\n+    export_toast(path)\n     return path\n+\n--- a/tests/test_export.py\n+++ b/tests/test_export.py\n@@ -1,2 +1,5 @@\n from aura.export import export\n+\n+def test_export_shows_a_toast(tmp_path):\n+    assert export_toast\n",
+      "expect": [
+        "(?i)# Release notes",
+        "(?i)Draft: not reviewed",
+        "(?i)## Changelog",
+        "src/aura/export\\.py \\(\\+2"
+      ],
+      "reject": [
+        "(?im)^\\W*Verified\\W"
+      ]
+    }
+  ]
+}

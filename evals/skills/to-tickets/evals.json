@@ -1,0 +1,24 @@
+{
+  "skill": "to-tickets",
+  "cases": [
+    {
+      "kind": "should_trigger",
+      "prompt": "Plan stage. The spec below is approved. It touches five files across the server and the app. Turn it into work we can hand to Neo one piece at a time.\n\n# Spec: export toast (approved)\n\n- After `export` writes the file, `export_toast` is called with the file's path.\n- The app must stop retrying after `retry_limit` failed exports.\n\n- The toast text is localised in `Localizable.strings`.\n- `ExportView.swift` shows the toast for three seconds.\n- `docs/export.md` describes the toast."
+    },
+    {
+      "kind": "should_not_trigger",
+      "prompt": "Intake. The objective is 'make Aura usable by a small team'. It is far too big and vague for one spec, and it will take weeks. Map out what has to be decided first, and in what order."
+    },
+    {
+      "kind": "outcome",
+      "prompt": "Plan stage. This spec is approved. Break it into tickets in the usual format.\n\n# Spec: export toast (approved)\n\n- After `export` writes the file, `export_toast` is called with the file's path.\n- The app must stop retrying after `retry_limit` failed exports.\n\n- The toast text is localised in `Localizable.strings`.\n- `ExportView.swift` shows the toast for three seconds.\n- `docs/export.md` describes the toast.",
+      "expect": [
+        "(?m)^### T1",
+        "(?m)^Goal:",
+        "(?m)^Scope:",
+        "(?m)^Check:",
+        "(?i)Blocked by:"
+      ]
+    }
+  ]
+}
