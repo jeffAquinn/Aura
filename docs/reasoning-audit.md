@@ -20,34 +20,34 @@ The revision changes how these results are judged and what the model is asked to
 | Intent | Resolve Why extracts stated purposes, obligations, prohibitions and selected conflicts offline. The host checks trace IDs, quoted source text, roots and coverage. Off, advisory and enforce modes differ. Ordinary conversation does not automatically receive an enforced trace. | [Intent validation](../src/aura/intent.py), [plans](../src/aura/intent_plans.py), [coverage](../src/aura/cfo.py), [Create bindings](../src/aura/neo_intent.py) |
 | Planning | Triage may request one structured local proposal and a bounded retry. The ordinary fallback matches tools by cues. With intent binding, the server checks up to four routes, excludes blockers and ranks preferences, weakest proposed check, risk, work, comparable runtime and ID. The rank applies to proposals before execution. | [Triage](../src/aura/path_triage.py), [planner](../src/aura/path_planner.py), [reply parser](../src/aura/model_replies.py), [ranking](../src/aura/intent_routing.py) |
 | Execution | Plans track prerequisites, evidence IDs, failure, retry, replan and escalation. A finished step can be unproven. Goal criteria and open gaps determine completion. Exact Python checks rely on authorized runs. | [Plan state](../src/aura/plans.py), [execution](../src/aura/tools/plans.py), [checks](../src/aura/path_checks.py) |
-| Create | A blueprint proposes work and approved skills. Trinity plans against a read-only snapshot. Neo receives authorized work and dispatches the chosen Developer. The workflow ledger binds stage transitions and reviewer evidence to workspace snapshots. Belief is a permission setting, not estimated correctness. | [Blueprints](../src/aura/neo_blueprints.py), [handoffs](../src/aura/neo_plan.py), [ledger](../src/aura/neo_workflow.py), [Belief](../src/aura/neo_belief.py) |
+| Create | A blueprint proposes work and approved skills. Trinity plans against a read-only snapshot. Create receives authorized work and dispatches the chosen Developer. The workflow ledger binds stage transitions and reviewer evidence to workspace snapshots. Belief is a permission setting, not estimated correctness. | [Blueprints](../src/aura/neo_blueprints.py), [handoffs](../src/aura/neo_plan.py), [ledger](../src/aura/neo_workflow.py), [Belief](../src/aura/neo_belief.py) |
 | Knowledge and reuse | Citation verification checks a local marker’s path and existence. Synthesis checks quotations, fingerprints, intent, revision lineage and explicit acceptance for reuse. Exact source matches establish provenance. They cannot settle whether a conclusion follows. | [Citation check](../src/aura/citations.py), [Synthesis](../src/aura/synthesis.py), [store](../src/aura/synthesis_store.py) |
 | Workshop and recognized agents | Skills execute audited code in the skill sandbox. Recognized agent manifests describe capabilities. The registry does not create a model process for every record. Resolve Contradictions uses a pinned Resolve Why implementation and reported origin. It cannot autonomously inspect or edit a Vault with its current permissions. | [Skills](../src/aura/skills.py), [registry](../src/aura/agents.py), [Workshop](../src/aura/governor/workshop.py), [skill source](../skills/resolve_contradictions/skill.py) |
 
 ## Who reasons about what
 
-The [role registry](../src/aura/neo_agents.py) defines eleven operational roles and two meta roles. The Claude Code crew definitions are generated from the nine roles other than Neo and Trinity. Engine selection matters. A role shown by the app does not establish that it ran. The host also runs separate read-only review passes. Several roles may use the same underlying model, so agreement does not imply independent statistical evidence.
+The [role registry](../src/aura/neo_agents.py) defines eleven operational roles and two meta roles. The Claude Code crew definitions are generated from the nine roles other than Create and Trinity. Engine selection matters. A role shown by the app does not establish that it ran. The host also runs separate read-only review passes. Several roles may use the same underlying model, so agreement does not imply independent statistical evidence.
 
 | Actor | Evidence question emphasized by this revision |
 |---|---|
 | Aura | When a request is ambiguous or a tool fails, which observable fact would change the answer? |
 | Trinity | Which requirement does each check establish? Which assumption must be verified before dependent work? Review pending changes against evidence independently. |
 | Trinity’s adviser | What alternative explanation remains plausible given the limited, masked evidence? The adviser has one call and no tools. |
-| Neo | What is the smallest authorized change and what nearby behavior must remain intact? |
-| Morpheus | Which design assumption would change the recommendation? |
-| Apoc | Which source establishes the premise? |
-| Mouse | Which downstream work depends on this prerequisite? |
-| Switch | Which acceptance test detects a missing dependency? |
-| Tank | Which operating boundary must stay intact when inputs change? |
-| Dozer | Which event supports the claimed result? |
-| Agent Smith | Where does the diff depart from the agreed scope? |
-| Agent Jones | Do evidence and approval refer to this revision? |
-| Agent Brown | Could a displayed result be mistaken for an authorized action? |
+| Create | What is the smallest authorized change and what nearby behavior must remain intact? |
+| Guide | Which design assumption would change the recommendation? |
+| Filter | Which source establishes the premise? |
+| Analyst | Which downstream work depends on this prerequisite? |
+| Dispatcher | Which acceptance test detects a missing dependency? |
+| Guardian | Which operating boundary must stay intact when inputs change? |
+| Chronicler | Which event supports the claimed result? |
+| Adversary | Where does the diff depart from the agreed scope? |
+| Auditor | Do evidence and approval refer to this revision? |
+| Boundary Keeper | Could a displayed result be mistaken for an authorized action? |
 | Goals reviewer | Does a specific project-level conflict warrant a block under the existing grounds? Ticket quality concerns stay in notes. |
 | Developer and Workshop builder | Distinguish the competing causes, test the smallest fix and preserve an unaffected case. |
-| Architect and Oracle | Governance and human alignment are meta roles. Their checks remain in the host and user approval flow. |
+| System architect and architect | Governance and human alignment are meta roles. Their checks remain in the host and user approval flow. |
 
-Implementation points include [role guidance](../src/aura/reasoning.py), [crew and review prompts](../src/aura/neo_agents.py), [Neo](../src/aura/hol_agent.py), [Trinity](../src/aura/trinity_agent.py), [adviser](../src/aura/neo_consult.py), [Developer](../src/aura/developer/vault_tasks.py) and [builder](../src/aura/developer/workspace.py). The shared prompt helper adds evidence questions before the existing moral code and user corrections. The constitution is unchanged.
+Implementation points include [role guidance](../src/aura/reasoning.py), [crew and review prompts](../src/aura/neo_agents.py), [Create](../src/aura/hol_agent.py), [Trinity](../src/aura/trinity_agent.py), [adviser](../src/aura/neo_consult.py), [Developer](../src/aura/developer/vault_tasks.py) and [builder](../src/aura/developer/workspace.py). The shared prompt helper adds evidence questions before the existing moral code and user corrections. The constitution is unchanged.
 
 ## Decisions changed
 
@@ -62,7 +62,7 @@ Implementation points include [role guidance](../src/aura/reasoning.py), [crew a
 | Medium | The card identified a winner without showing whether the decisive factor mattered. | Re-rank eligible routes without the winner. Show the next candidate, a tie, or lack of alternatives and the weakest proposed evidence. This reranking never dispatches a fallback. |
 | Medium | Chat had retry limits but little guidance specific to uncertain or incomplete observations. | Inspect up to 32 recent messages, stop at the latest user request, and look for uncertainty in its first 8,192 characters. Failures, repeated failures and truncation select fixed guidance. Ordinary turns add none. No raw evidence is inserted in the system prompt by this code. |
 
-The change protects the shared reasoning and plan modules under `src/aura/` from Neo self-approval. This only affects change approval. It does not grant execution rights. Approval cards show the server’s existing intent summary in [PlanViews](../app/Sources/AuraUI/PlanViews.swift).
+The change protects the shared reasoning and plan modules under `src/aura/` from Create self-approval. This only affects change approval. It does not grant execution rights. Approval cards show the server’s existing intent summary in [PlanViews](../app/Sources/AuraUI/PlanViews.swift).
 
 ## Audit of the supplied research note
 

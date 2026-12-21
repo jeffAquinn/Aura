@@ -73,7 +73,7 @@ Asked by the user for the best-practices shelf (`Aura/docs/specs/best-practices-
   6. the best section's strength: matches over the square root of its length, so a long list that only mentions a word doesn't beat a focused note, and a thorough list still beats a thin one.
 
   A heading with nothing under it names the file and isn't shown as its passage. Extra passages come only from sections in the best one's tier.
-- **Unchanged.** The `[Source: …]` citation format, the folders searched, no index and no background service. The privacy check for Neo runs on the whole text read, before anything about the file is shown, so personal data past the old 128 KB now hides a file too.
+- **Unchanged.** The `[Source: …]` citation format, the folders searched, no index and no background service. The privacy check for Create runs on the whole text read, before anything about the file is shown, so personal data past the old 128 KB now hides a file too.
 - **Aura's review (2026-12-15).** Her conditions added the time and token budgets, tiers 1 and 4, and tests for each.
 
 Tests: `tests/test_knowledge_search.py`.

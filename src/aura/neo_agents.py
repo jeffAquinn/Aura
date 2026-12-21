@@ -413,6 +413,18 @@ def _validate_workflow() -> None:
 _validate_workflow()
 
 
+def _shown(text: str) -> str:
+    """The docs' wording of `text` (display-names.md): each agent's default on-screen name for its code label.
+    Only the doc tables use it; every prompt keeps the code labels. The defaults, not the user's names.json, so
+    the docs and their tests don't change when the user renames an agent."""
+    from aura.display_names import DEFAULTS, key
+
+    shown = DEFAULTS["agents"]
+    labels = sorted((role.name for role in ROLES), key=len, reverse=True)  # "Agent Smith" before "Smith"
+    return re.sub(r"\b(" + "|".join(map(re.escape, labels)) + r")\b",
+                  lambda m: shown.get(key(m.group(1)), {}).get("name", m.group(1)), text)
+
+
 def workflow_markdown() -> str:
     """The stage table for docs/workflow-loop.md (a test keeps the doc identical to this)."""
     rows = ["| # | Stage | Goal | Gate (evidence before the next stage) | Lead | Crew | Skills |",
@@ -422,7 +434,7 @@ def workflow_markdown() -> str:
         skills = ", ".join(f"`{skill}`" for skill in stage.skills) or "—"
         rows.append(f"| {stage.number} | {name} | {stage.goal} | {stage.gate} | {stage.lead} | "
                     f"{', '.join(stage.crew) or '—'} | {skills} |")
-    return "\n".join(rows) + "\n"
+    return _shown("\n".join(rows) + "\n")
 
 
 def _led_by(stage: WorkflowStage) -> str:
@@ -457,7 +469,7 @@ def hol_workflow_markdown() -> str:
         skills = ", ".join(f"`{skill}`" for skill in stage.skills) or "—"
         rows.append(f"| {stage.number} {stage.name}{' (per slice)' if stage.per_slice else ''} | {stage.lead} | "
                     f"{', '.join(stage.crew) or '—'} | {skills} | {stage.gate} |")
-    return "\n".join(rows) + "\n"
+    return _shown("\n".join(rows) + "\n")
 
 
 # ── Neo's crew as Claude Code subagents (neo-team-v2, T4) ─────────────────────────────────────

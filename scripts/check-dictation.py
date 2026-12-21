@@ -30,7 +30,7 @@ def check(root):
     require("Local recognizer", engine, "WhisperNativeBridge(libraryURL:", "WhisperModelLocator.mediumModelURL",
             'symbol("aura_whisper_push"', "binding.push(samples:")
     require("Composer", ui, "InputBar(store: store, speechInput: speechInput)", "guard canSend, !speechIsActive",
-            "store.send(draft)")
+            "store.send(draft")
     flow = read("app/Sources/AuraKit/Dictation.swift")
     require("Draft insertion", flow, "Dictation", "appending")
     require("Finalization", capture, "startDictation(", "engine.dictate(takeAudio)", "onFinal(text)", "cancelDictation(")
@@ -49,7 +49,7 @@ def check(root):
             if forbidden in path:
                 raise SystemExit(f"Unexpected audio transport or storage: {forbidden}")
     handler = ui.partition("private func toggleSpeech()")[2].partition("\n}")[0]
-    require("Final draft callback", handler, "speechInput.startDictation {", "draft =", "Dictation.appending(")
+    require("Final draft callback", handler, "speechInput.startDictation(", "draft =", "Dictation.appending(words")
     for unsafe in ("onCommand:", "send()", ".send(", 'draft = ""'):
         if unsafe in handler:
             raise SystemExit(f"Dictation must only edit the draft: found {unsafe!r}")

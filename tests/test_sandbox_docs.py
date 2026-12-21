@@ -100,7 +100,7 @@ def test_s5_pull_the_image_field_says_two_cards_the_name_and_one_command():
 def test_s5_pull_hol_workflow_says_what_an_image_is_for_and_what_it_isnt():
     part = _section(_read("docs/HOL_WORKFLOW.md"), "## The sandbox tool")
     assert "Not included." not in part  # S5 was the open item
-    for clause in ("**Images (S5).**", "Docker Hub", "two cards", "digest", "Neo alone",
+    for clause in ("**Images (S5).**", "Docker Hub", "two cards", "digest", "Create alone",
                    "offline", "pulls the image again"):
         assert clause in part, clause
 
@@ -108,4 +108,4 @@ def test_s5_pull_hol_workflow_says_what_an_image_is_for_and_what_it_isnt():
 def test_s5_pull_readme_says_an_image_asks_first():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     note = " ".join(next(p for p in text.split("\n\n") if p.startswith("**The sandbox tool**")).split())
-    assert "Neo may name one Docker Hub image" in note and "two cards" in note
+    assert "Create may name one Docker Hub image" in note and "two cards" in note

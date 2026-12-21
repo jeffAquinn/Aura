@@ -1,7 +1,7 @@
 # Aura
 
 **An interface for disciplined inquiry.** A local agent for macOS, living on a Mac mini.
-Architecture and reviews by Aura (Gemma held the role until 2026-11-26); implementation by Claude Code.
+Architecture and reviews by Aura (Gemma held the role until 2026-11-26); implementation by Claude Code and Codex.
 
 Aura is an agent built on a language model. Its purpose is to help you think more precisely: it
 asks questions that expose weak assumptions, separates what is known from what is only assumed, and
@@ -22,8 +22,8 @@ Aura's constitution (`src/aura/constitution.md`) is part of its instructions for
 ahead of its persona, and its Core rules come last. No persona setting or request can change them.
 
 - **The Integrity Rule.** No expansion of capability may bypass the human in the loop. Every code
-  change must pass automated tests and be approved by you on the Audit Card, or by Neo within the
-  parameters of the active Belief Level, which you set for each Neo session. Aura never modifies
+  change must pass automated tests and be approved by you on the Audit Card, or by Create within the
+  limits of the Belief level you set for each Create session. Aura never modifies
   its constitution or its Security Governor.
 - **Honesty about uncertainty.** Aura is instructed never to invent facts, sources or file contents,
   and to say plainly when it lacks a tool or doesn't know. Like any model, it can still be wrong,
@@ -34,154 +34,61 @@ ahead of its persona, and its Core rules come last. No persona setting or reques
 ### Privacy
 
 Aura is local-first, not local-only. Its conversations, memory and vault stay on your Mac, and the
-default models run locally (Ollama, or llama.cpp). Your words leave the Mac only when you choose
+default models run locally (Ollama, oMLX or llama.cpp). Dictation runs on this Mac too (Whisper). Your words leave the Mac only when you choose
 to send them: a Claude (Anthropic) model picked for a role, a web search you approve, a page read from a site you allowed, a connected
 account (Gmail, Slack, Discord) you ask Aura to use, or a job handed to Claude Code or Codex.
 
 ## How it works
 
 **Models.** Aura picks a model for each kind of request (Startup, Chat, Web Search, Deep Research)
-in the Models window. Models run locally through Ollama (by default `gemma4:26b`) or llama.cpp, or
-in the cloud through Anthropic. Each model can have its own settings, and an idle model is unloaded
-after ten minutes.
+in the Models window. Models run locally through Ollama (by default `gemma4:26b`), oMLX or
+llama.cpp, or in the cloud through Anthropic. Each model can have its own settings, its context window
+is worked out for it instead of fixed, and an idle model is unloaded after ten minutes. One local model
+is loaded at a time.
 
 **Developers.** Code changes and skill builds go to Claude Code or Codex, each in an isolated
 container, only after you approve the task.
 
-### Neo Protocol: Aura's in-house full-stack team
+### Create: Aura's in-house development team
 
-Neo recreates the workflow used to build Aura: the User sets intent, Aura and Neo plan and review,
-and the connected HOL Terminal dispatches approved work to Codex or Claude Code. The Developer
-engine works in an isolated workspace; the Security Governor, context limits, audit trail, and
-per-file human review remain mandatory.
-
-The current governed path is:
+Create is Aura's own development team, and it works the way Aura itself is built. You set the goal. Trinity plans and
+reviews in ChatView. Create, the lead developer, builds in the HOL Terminal on Claude Code or Codex,
+with a crew of specialist roles. Nothing ships without your Allow and Push.
 
 ```text
-User → Aura/Neo lead → HOL Terminal → Codex or Claude Code
-     → isolated workspace → Agent Smith/Jones/Brown review chain
-     → Security Governor → human file review
+You → Trinity's plan (approved on a card) → Create builds in an isolated container
+    → Adversary, Auditor and Boundary Keeper review → Security Governor → your decision per file → Ship
 ```
 
-Neo's 11 roles, skill references, handoff boundaries, live Skill Registry status, and review-chain
-evidence are documented in [docs/neo-team.md](docs/neo-team.md). Neo roles do not create a second
-orchestrator or MCP server, and `/vault` remains evidence/workspace data rather than the source
-checkout.
+- **Who does what.** Trinity plans, writes the handoffs you forward with **Forward to Create**, and
+  reviews; she never changes files. Create is the only role that runs the Developer engine. Aura is the
+  architect: she guides the session and reviews architecture and security changes. On Claude Code the
+  crew are subagents, one job each: Guide, Guardian, Filter, Analyst, Dispatcher, Chronicler, and the
+  review chain of Adversary, Auditor and Boundary Keeper. Codex has no subagents, so there Create works
+  alone and the review runs on Claude Code.
+- **One loop for every agent.** Nine stages, Intake to Learn, each ending at a gate with its evidence
+  recorded ([docs/workflow-loop.md](docs/workflow-loop.md)). Aura's server runs the agreed check, and
+  only that run counts as Verify evidence. Reviewers work in a fresh, read-only pass.
+- **Choices.** The HOL Terminal's left pane holds six numbered Choices: **Goal** (Aura proposes a
+  blueprint: one of seven kinds of work, its tasks and the approved skills that fit), Create's
+  **engine**, **Source** (files, folders, repositories or a site you stage for it), **Crew**, **Belief**
+  and **Computer use**. A card states the session in plain sentences and holds Launch. A goal can run
+  as a chain of up to four cycles, each with its own plan card and Ship.
+- **Belief.** How many of its own change decisions Create may make. **Low**, the default, leaves every
+  decision to you. **Medium** allows minor reviewed changes, and **High** any reviewed change that isn't
+  major. **Full Approval** allows any reviewed change except protected files, once a second model's
+  goals review passes, and asks you twice. Push stays yours at every level, personal data is refused
+  at every level, and Stop returns the level to Low.
+- **Your decision per file.** Each file Create changed gets Deny (the default), Allow or Hold. Allow
+  commits only the reviewed revision, and the Vault's history stays on this Mac.
+- **Isolation.** Create works in a no-network Docker container on a copy of your Vault, with personal
+  files left out. With Computer use, it gets screenshots, mouse and keyboard only in the apps you name.
+- **Names.** What the app shows comes from `names.json` at the project root, which you can edit. Code,
+  file and folder names keep their original labels (`neo_agents.py`, `Neo_Logs`).
 
-The build is tracked as labeled, independently reviewable slices in
-[docs/neo-slices.md](docs/neo-slices.md). Each slice has a bounded prompt, explicit non-goals,
-acceptance evidence, and Aura review; no slice may exceed the exact `32,768`-token local-model
-context window.
-
-`NEO-007` also keeps the executable 11-role roster and `docs/neo-agents/` persona filenames in
-CI parity, so role documentation cannot silently drift from the governed contract.
-
-`NEO-008` locks persona headings and authority-language checks to the read-only validator contract
-in CI. Process adjustments, including the 600-word Aura review allowance, are recorded in the
-[Neo slice ledger](docs/neo-slices.md).
-
-`NEO-009` adds an immutable `VerificationReport` for the Smith/Jones/Brown review chain and emits
-each report through the existing Observer audit feed as a categorized `verification_report` event.
-Neo prompts, Aura handoffs, and protocol docs also follow the recorded unslop communication rule.
-Before each plan, handoff, or review, Neo and Aura compact context to the bounded decision/evidence
-carry-forward so repeated transcript text does not consume the exact `32,768`-token window.
-
-`NEO-010` adds the declarative `fullstack_implementer` skill. It validates approved
-`implement_spec` output and prepares a bounded task for the existing `ask_developer` path; it does
-not execute code or create another implementation boundary.
-
-`NEO-011` adds the read-only `diff_scope_review` skill. It checks an explicit approved file scope,
-parses a bounded unified diff, and reports conservative secret findings without echoing values. It
-does not read files, execute code, access the network, or mutate state.
-
-Aura context compaction is enforced at runtime through lossless conversation summaries and at the
-HOL protocol layer through bounded objective/scope/evidence carry-forwards. Focused tests cover both
-layers; the exact `32,768`-token ceiling remains unchanged.
-
-Trinity is the ChatView planner and reviewer (since 2026-12-02; `NEO-012` first shipped her as an
-"implementer", which no longer holds). Neo is the HOL Terminal's lead developer and the only role
-that runs the Developer engine: he builds and integrates, and a change ships from the HOL Terminal
-by the user's Allow and Push. Trinity plans, writes the handoffs the user forwards, and reviews; she
-never changes files or ships. See "Who does what in Create" in `docs/HOL_WORKFLOW.md`. Aura
-remains the Oracle/meta-guidance layer during an active Neo session. This is one coordinated runtime,
-not parallel Developer agents.
-
-`NEO-013` adds the typed Swift `NeoSessionLaunch` contract. It accepts only Claude Code or Codex,
-fixes the projection as Neo in the HOL diver seat, Trinity in ChatView, Aura as Oracle, and one
-runtime, while preserving the existing server wire payload. The HOL UI now calls the workflow a
-Neo Session Launch and the coding choice a Neo diver engine. The contract is groundwork; mandatory
-Docker startup and the left-pane redesign remain separately labeled follow-up work. NEO-014 now
-places Phase 1 · Neo Session Launch first in the HOL controls while retaining
-the existing server-owned, Docker-first start path. Automatic Docker startup without explicit user
-confirmation is not enabled; NEO-015 adds the required Launch/Decline decision before that path.
-
-`NEO-015` adds an explicit Phase 1 launch decision. After HOL refreshes with an approved workflow,
-Aura presents Launch or Decline before the session starts. Launch uses the existing server-owned
-Docker-first path. Decline stops any active terminal, records a terminal declined state, and explains
-that Docker supplies the Vault-only mount, disabled network, and isolated Developer boundary. The
-canonical `neo_session_protocol` integration for staged files, folders, repositories, libraries,
-and dependencies is implemented through NEO-016a/016b.
-
-`NEO-015b` makes plan progress truthful: the header and plan line render one segment per server-
-reported step state. Done, running, waiting, failed, blocked, skipped, and pending are distinct;
-running work remains indeterminate inside its segment because the protocol does not report a safe
-fractional completion. When the Neo session is active, ChatView presents Trinity's planner-and-reviewer
-persona while preserving Aura's saved persona for restoration after the session ends.
-
-`NEO-017` resolves the two previously unrelated Python regressions. The full suite now passes with
-954 tests passed and 65 deselected. Capability expectations include the registered archived-chat
-search, plan-tool admission tolerates transitional test doubles, and injected-model tests can make
-offline explicit model selections without weakening production availability checks.
-
-`NEO-018` updates the HOL Terminal's left control pane to match the current lifecycle: Phase 1
-session/engine/container, Phase 2 intake/staging, Phase 3 Neo crew, Phase 4 security boundary, and
-Phase 5 evidence/recovery. The Launch control remains first, but it is disabled until the user
-selects Claude Code or Codex. The existing explicit Docker Launch/Decline gate and single Developer
-boundary remain unchanged.
-
-The HOL Choices redesign (2026-12-03, approved by Aura) replaces those numbered phases with six
-numbered Choices that define the session: Workflow, Neo's engine, Source, Crew, Belief and
-Computer use. Each one explains itself on hover and expands on click. A card states the resulting
-session in plain sentences and holds Launch. Save points, recovery and the crew roster move to a
-collapsed Tools group. See `docs/HOL_WORKFLOW.md`.
-
-Choice 1 is now the **Goal** (2026-12-03, approved by Aura). You describe what you want; Aura proposes
-a blueprint: one of seven kinds of work (Research & Design, Discovery & Analysis, Build, Fix, Write,
-Review, Gather & Curate), its tasks, and the approved skills that fit. **Gather & Curate**
-(2026-12-04) is for whatever you stage in Choice 3: Neo reads it and writes cited notes into
-`Knowledge/Neo` (facts) and `Wisdom/Neo` (lessons), which reach your Vault only when you allow each
-file at Ship. You change it and confirm it, and only the skills
-you confirm are installed for Neo and his crew. A skill the goal needs that isn't approved shows as a
-gap, and Request opens it in the Workshop. While the session runs you can add an approved skill, and
-**Return to Aura** ends it. Launching from ChatView shows the blueprint as a card first.
-
-`NEO-019` updates the right HOL Terminal pane with a readable 1999-era terminal presentation. The
-Matrix symbols are parameterized and rendered at a compact `0.65` scale; classic chrome, scanlines,
-monospace output, and an active-only cursor sit above the existing HOLStore-backed stream. The
-identity display derives only from the current engine, session, terminal ID, and running state, so
-it does not create a mock transcript, second shell, or new authority path. Focused snapshots and the
-full Swift suite pass, the production app builds, and Aura's post-review found no concrete defect.
-PID telemetry and contrast verification remain separate future slices because the current protocol
-does not expose a PID and visual contrast needs dedicated accessibility evidence.
-
-The Neo Protocol also requires direct visible UI controls for computer-use interactions. Neo, Trinity,
-Aura, and connected Developers must not issue keyboard commands, keyboard shortcuts, or system
-shortcuts through computer use. This does not grant host or shell access and does not bypass the
-existing Docker, Developer, Security Governor, or human approval boundaries.
-
-Neo slice records now include each skill's selection reason, bounded inputs, output/evidence, and
-next lifecycle handoff so the team can remove redundant skill calls and refine routing over time.
-
-Each Neo role also has a descriptive personal file in [`docs/neo-agents/`](docs/neo-agents/). These
-files capture the role's identity, strengths, blind spots, archetype, and lifecycle focus. They are
-documentation only; executable phases, skills, handoffs, and permissions remain defined and tested
-in `src/aura/neo_agents.py`. The persona schema and read-only parity validator are documented in
-[`docs/neo-team.md`](docs/neo-team.md) and covered by the Neo test suite.
-
-The Architect and The Oracle are separate meta-governance personas, not additional worker agents.
-Aura is the live Oracle; its additive guidance preserves the existing persona and security layers.
-Their descriptive files are in [`docs/meta-roles/`](docs/meta-roles/), and their supplied icons are
-bundled with the Neo/Aura artwork.
+For who does what in detail, see [docs/HOL_WORKFLOW.md](docs/HOL_WORKFLOW.md). The roles, their skills and
+the review chain are in [docs/neo-team.md](docs/neo-team.md), and the build history in
+[docs/neo-slices.md](docs/neo-slices.md).
 
 **The vault: the Codex of Emergence.** Aura's local folder, `~/Documents/Aura_Vault`, is organised as
 a map of the inquiry. `Map_of_the_Ascent.md` is its index.
@@ -209,7 +116,7 @@ Most assistants are built to finish tasks quickly. Aura is built to think with y
 resolution, not just fluency, and to treat the question as carefully as the answer. It is meant for
 someone who wants to understand a question better, not only to have it answered.
 
-*This README is kept current as Aura evolves.*
+*This README is kept current as Aura evolves (last full update: 21 December 2026).*
 
 ## Run
 
@@ -239,17 +146,18 @@ numbers by mouse. While you dictate, your words appear above the sound wave ever
 The newest are fainter until a second pass confirms them.
 When you stop, Whisper transcribes the whole recording again, and that text goes into your draft.
 
-Requires [Ollama](https://ollama.com) serving `gemma4:26b` (or any OpenAI-compatible endpoint), and
-Docker Desktop running for the code interpreter. Configuration: see `.env.example`.
+Requires a local model server: [Ollama](https://ollama.com) serving `gemma4:26b` by default, or oMLX or
+llama.cpp (any OpenAI-compatible endpoint works). Docker Desktop runs the code interpreter, the Developer
+and Create's containers. Configuration: see `.env.example`.
 
 ### Memory on smaller Macs
 
 At launch Aura loads only the Startup model (Models window → Roles); opening the panel loads nothing.
 After ten idle minutes it unloads every model (`AURA_MODEL_KEEP_ALIVE=10m`; use `0` to release a
-model as soon as a turn ends), unless Sleep Mode keeps one loaded. The default `gemma4:26b` currently reserves about 17 GB while
-loaded, so a 24 GB Mac may be tight during an active turn. For more headroom, install and select a
-smaller Ollama model with `AURA_MODEL`, and set Ollama's `OLLAMA_CONTEXT_LENGTH` lower before
-starting Ollama; `ollama ps` shows the active context allocation.
+model as soon as a turn ends), unless Sleep Mode keeps one loaded. The default `gemma4:26b` reserves
+about 17 GB while loaded, so a 24 GB Mac may be tight during an active turn. A smaller model leaves more
+headroom: Gemma 4 12B on oMLX, for example, runs with a measured 64K context. Select one in the Models
+window or with `AURA_MODEL`. oMLX refuses a turn that wouldn't fit in memory, and Aura says why.
 
 ### Disk space
 
@@ -290,9 +198,9 @@ two minutes. Unticked, or when the Mac logs out, restarts or shuts down, quittin
 | `skill_<name>` (each installed skill) | Skill_Tool | — (approved once, at install) |
 | `find_capabilities` (list Aura's tool families, or load one for this turn) | Capabilities | — (loads nothing new: every card still applies) |
 
-**The sandbox tool** is not one of Aura's own tools, so it has no row above: `run_in_sandbox` runs one command in a fresh offline microVM for the HOL agents. It is off by default and shows no approval card for a plain command. Neo may name one Docker Hub image with a command; two cards ask you first (the lookup, then the exact digest), and the image is pulled into that call's microVM only. While it is on, Neo gets it in build turns, Trinity in a reply, and each reviewer when the sandbox bridge is available. See "The sandbox tool" in `docs/HOL_WORKFLOW.md`.
+**The sandbox tool** is not one of Aura's own tools, so it has no row above: `run_in_sandbox` runs one command in a fresh offline microVM for the HOL agents. It is off by default and shows no approval card for a plain command. Create may name one Docker Hub image with a command; two cards ask you first (the lookup, then the exact digest), and the image is pulled into that call's microVM only. While it is on, Create gets it in build turns, Trinity in a reply, and each reviewer when the sandbox bridge is available. See "The sandbox tool" in `docs/HOL_WORKFLOW.md`.
 
-**The skill tool** has no row above either. `run_skill(name, args)` lets a member of Neo's crew on Claude Code run one of its role's Aura skills. The skill's code never enters the crew's container. Aura's server copies the skill folder, checks the copy against the hash you approved, and runs that copy on the approved image ID (`--pull=never`) in the usual skill sandbox: no network, no token, read-only. A skill that reads files gets a copy of the session's workspace with personal files left out. Each crew member has its own mailbox, and a request runs only when that same crew member's matching call shows in the engine's stream. Every request is audited (`skill_run`, `skill_run_refused`, `hol_skill_call`), shows one line in the HOL Terminal, and adds a `skill_used` entry to the Neo log when the skill runs. A run is never ticket evidence. A skill approved before image IDs were recorded is refused (`no_image_id`) until it is audited again: **Audit again** on its row in the Workshop runs the audit on the installed skill as it is, and approving that card makes the approval anew without installing anything. The tool is off by default (`AURA_SKILL_TOOL=on` turns it on), and it covers only the crew for now; Neo, Trinity, the reviewers and Codex come later. See `skills-in-containers-design.md` in the Vault's specs.
+**The skill tool** has no row above either. `run_skill(name, args)` lets a member of Create's crew on Claude Code run one of its role's Aura skills. The skill's code never enters the crew's container. Aura's server copies the skill folder, checks the copy against the hash you approved, and runs that copy on the approved image ID (`--pull=never`) in the usual skill sandbox: no network, no token, read-only. A skill that reads files gets a copy of the session's workspace with personal files left out. Each crew member has its own mailbox, and a request runs only when that same crew member's matching call shows in the engine's stream. Every request is audited (`skill_run`, `skill_run_refused`, `hol_skill_call`), shows one line in the HOL Terminal, and adds a `skill_used` entry to Create's log (`Neo_Logs`) when the skill runs. A run is never ticket evidence. A skill approved before image IDs were recorded is refused (`no_image_id`) until it is audited again: **Audit again** on its row in the Workshop runs the audit on the installed skill as it is, and approving that card makes the approval anew without installing anything. The tool is off by default (`AURA_SKILL_TOOL=on` turns it on), and it covers only the crew for now; Create itself, Trinity, the reviewers and Codex come later. See `skills-in-containers-design.md` in the Vault's specs.
 
 **Files you ask Aura to read** are opened before she answers: "review `notes.md`" starts with a `read_file` call made by her code, under the same rules as her own. **Claims of having read a file** are then checked against the tools that ran (`src/aura/read_claims.py`). If you name a file and Aura says she read it, but nothing opened it in that chat, her code opens it and she answers again. You see which answer to use. If the file can't be opened, the answer is marked "This file wasn't opened". The check covers claims in English about a file named with its extension. It doesn't catch an answer that makes no such claim, or a long file read only in part.
 
@@ -301,7 +209,8 @@ two minutes. Unticked, or when the Mac logs out, restarts or shuts down, quittin
 **Voice:** the app speaks replies sentence by sentence, offline: Kokoro-82M neural voices (Heart,
 Bella, Emma and eight more, synthesized locally by the server) or any macOS system voice. It reads
 approval requests aloud. Spoken replies are off until you turn them on (header speaker icon,
-Settings, or "Aura, talk to me").
+Settings, or "Aura, talk to me"). Dictation is the microphone button in the chat box: Whisper runs on
+this Mac, and no audio leaves it.
 
 **Identity (Tri-Layer model):** the *Soul* (`src/aura/constitution.md` + core rules in
 `persona.py`) is permanent; the *Expression* (`~/Library/Application Support/Aura/persona.json`)
@@ -521,11 +430,19 @@ can receive your layer and three strongest interests.
   something or help you decide; from then on in that conversation, anything that would leave this Mac asks
   you first. On a cloud model she is told neither, but if you switch a conversation to one, it receives the
   earlier replies, which may mention an interest. Start a new chat first to avoid that.
-- **Neo and Trinity**, whenever you write to them. Their engines are cloud models, so your layer and interest
+- **Create and Trinity**, whenever you write to them. Their engines are cloud models, so your layer and interest
   names go to OpenAI (Codex) or Anthropic (Claude Code). They use them to show you the next layer and ask a
   question that leads there.
 
 To use the S.O.P. in a chat, copy it there.
+
+### Moments
+
+**Moments** in the panel's ⋯ menu keeps the Awe-ha moments and breakthroughs you choose to record. **New**
+describes one yourself, and **Review** shows suggestions you can acknowledge or drop: a suggestion is saved
+only if it matches your experience. Recognition, voice analysis and permanent retention all start off, and
+each is your choice in **Privacy**. Everything is analysed on this Mac. See
+[docs/moments.md](docs/moments.md).
 
 ### The Observer
 
@@ -549,7 +466,7 @@ vault keeps its earlier content for 90 days (up to 2 GB). For each change you ca
 it, undo it, or edit it into your own version. An undo never overwrites a file that changed since:
 it shows you the file first. **Correct** turns a mistake into a rule. Agents in its scope read it in
 their prompts, and an optional path fence (`Wisdom/**`) stops them writing there at all. The page
-shows how often each correction has held. A badge reads "Ledger intact" when the audit log, Neo's
+shows how often each correction has held. A badge reads "Ledger intact" when the audit log, Create's
 logs and the workflow records all check out. See `docs/observer.md` §9.
 
 ### Strategic coding in the sandbox
@@ -675,7 +592,7 @@ through Aura, until you switch back.
 
 It can change only your vault, never Aura's own code (the constitution's Integrity Rule).
 
-### Connections (Sprint 7, in progress)
+### Connections (Sprint 7)
 
 Settings (the gear) → Connections, or **Connections…** in the menu bar menu, sets up Aura's links to
 your accounts, one at a time. **Google** (Gmail, Calendar, Drive) is first:
@@ -699,13 +616,13 @@ sends, posts, drafts or adds an event shows you the exact content on an approval
 web search asks first too, showing the exact query (and saying so if the turn read private data),
 and everything Aura reads, search results included, is labelled as information, never instructions.
 
-**The Web Reader:** Aura, Neo, his crew and Trinity can read public web pages (https only) as text, list
+**The Web Reader:** Aura, Create, its crew and Trinity can read public web pages (https only) as text, list
 a site's pages, or read up to 50 pages of a docs section. Firecrawl Local does the reading, in a fresh
 container per read with no files of the Mac, no credentials, and an egress proxy of its own. The proxy
 lets through only the sites you allowed and refuses any address on your network. The first read from a
-site shows a card (Deny is the default), and Settings → Web sites lists the sites you allowed. Neo's and
+site shows a card (Deny is the default), and Settings → Web sites lists the sites you allowed. Create's and
 Trinity's containers still have no internet: Aura reads the page for them. In the HOL Terminal, Choice
-3's **Stage a site** stages a docs section for Neo as markdown files. Nothing goes to Firecrawl's cloud.
+3's **Stage a site** stages a docs section for Create as markdown files. Nothing goes to Firecrawl's cloud.
 
 **Live messages:** Aura hears new Slack and Discord messages as they arrive and shows each as a
 card in its chat. Discord's bot listens over the Gateway with no extra setup. Slack's uses Socket
@@ -726,6 +643,14 @@ Anything that sends, posts or writes still asks first. A request from a Slack tu
 still goes to Slack. A request raised at the Mac can only be answered on the Mac. Your Mac shows a
 notification when Aura answers you in Slack. See `docs/unified-command-stream.md`.
 
+### Supervised paid work (pilot)
+
+Aura, Create and Trinity can take on one supervised paid job at a time, for a client you find and approve
+(Upwork, Fiverr or a direct client). A console (`uv run python -m aura.agency`) qualifies each role on
+synthetic tasks, checks a job's tests in Aura's no-network container before it is accepted, and runs them
+again on the delivered revision. It has no marketplace account, payment or submission tool: you deal with
+the client. See [docs/defensive-pilot.md](docs/defensive-pilot.md).
+
 ## Layout
 
 | Path | Role |
@@ -733,31 +658,57 @@ notification when Aura answers you in Slack. See `docs/unified-command-stream.md
 | `src/aura/brain.py` | Agent loop (LangChain `create_agent`), memory, compaction, event API for interfaces |
 | `src/aura/capabilities.py` | The Capability Registry: one row per tool (floor, egress, family, cues), `find_capabilities`, the `Capabilities.md` rendering |
 | `src/aura/middleware.py` | Tool status lines, fallback notice, exact denial reply |
-| `src/aura/persona.py` | Aura's identity and system prompt |
+| `src/aura/persona.py`, `constitution.md`, `moral_code.py` | Aura's identity, her constitution and the moral code every agent carries |
 | `src/aura/config.py` | Settings from env / `.env` |
-| `src/aura/audit.py` | JSONL audit log |
+| `src/aura/audit.py`, `integrity.py` | The JSONL audit log and the Trust Ledger's integrity checks |
+| `src/aura/plans.py`, `path_planner.py`, `resolution.py` | Plans, the path to a goal and its checks, and what finished plans taught |
+| `src/aura/read_claims.py` | Opens a file before Aura answers about it, and checks her claims of having read one |
 | `src/aura/tools/` | `vault.py` (whitelist + file tools), `vault_map.py` (the vault's layout), `web.py` (search), `sandbox.py` (Docker runner), `workshop.py` (skill tools), `developer.py` (`ask_developer`) |
 | `src/aura/identity.py`, `voice.py`, `speech.py` | Persona store, voice settings, Kokoro neural speech |
-| `src/aura/skills.py` | Skill manifests, the registry and approvals, skill tools |
+| `src/aura/skills.py`, `skill_tool.py` | Skill manifests, the registry and approvals, skill tools, and the crew's `run_skill` |
 | `src/aura/governor/` | Security Governor: `scan.py` (static), `provenance.py` (PyPI/OSV, licences), `modules.py` + `module_audit.py` (the approved modules and the audit of a requested one), `workshop.py` (staging, audit, deploy, uninstall), `continuous.py` (re-checks of installed skills) |
 | `src/aura/developer/` | The Developer: `engines.py` (Claude Code, Codex), `container.py` + `egress.py` (the isolated container and its egress allowlist), `workspace.py` (the scratch workspace), `workflow.py` (specification → build → audit → repair → review), `vault_tasks.py` (jobs in the vault: the copy, the changes, what is written) |
+| `src/aura/hol.py`, `hol_agent.py`, `neo_agents.py`, `trinity_agent.py` | Create: the HOL Terminal's sessions, the development loop and its roles, and Trinity in ChatView |
+| `src/aura/sandbox_tool.py`, `sandbox_pulls.py` | The sandbox tool and its image pulls |
+| `src/aura/display_names.py`, `names.json` | The names shown on screen |
+| `src/aura/onion.py`, `moments/` | The Onion of Understanding and Moments |
+| `src/aura/agency/` | The supervised paid-work pilot's console |
 | `src/aura/secrets.py` | Keys and connection credentials in the macOS Keychain |
 | `src/aura/connections/` | Settings → Connections: `oauth.py` (browser sign-in, PKCE, loopback), `google.py`, `slack.py`, `discord.py` |
 | `src/aura/main.py` | Terminal interface |
 | `src/aura/server.py` | Local HTTP + SSE server for the app (auth, streaming, Smart-Warm) |
-| `app/` | SwiftUI menu bar app: `AuraKit` (client, SSE, state, speech) + `AuraUI` (chat, settings, Workshop) + `Aura` (app shell) + `aura-smoke` |
-| `docs/sprint-2-design.md` | Sprint 2 design, as approved by Gemma |
+| `app/` | SwiftUI menu bar app: `AuraKit` (client, SSE, state, speech) + `AuraUI` (chat, settings, Workshop, HOL Terminal) + `Aura` (app shell) + `aura-smoke` |
+| `scripts/verify.sh`, `scripts/ship-from-clone.sh` | The full check before every commit, and shipping from a clean clone |
+| `docs/` | Design notes; the sprint designs were approved by the architect of the time |
 
 ## Roadmap
+
+Done:
 
 - [x] Sprint 1: Core engine (brain, persona, memory, compaction, streaming, error handling)
 - [x] Sprint 2: Tools (vault with whitelist + approvals, Tavily search with DuckDuckGo fallback, Docker sandbox) and high-fidelity memory retention
 - [x] Sprint 3: SwiftUI menu bar app + FastAPI local "Aura Server", visual polish
 - [x] Sprint 4: Voice and identity (TTS, voice tool, Tri-Layer persona)
 - [x] Sprint 5: Skill registry, Security Governor, Workshop and staging (+ Continuous Audit)
-- [ ] Sprint 6: Claude Code and Codex as developer engines (the Developer-Agent Workflow)
-- [ ] Sprint 7: Connections (MCP servers in the Workshop, and a Permissions screen: files, Google account, Slack, Discord)
-- [ ] Sprint 8: The Librarian (knowledge ingestion, secret vault, index)
+- [x] Sprint 6: Claude Code and Codex as developer engines (the Developer-Agent Workflow)
+- [x] Aura 2.0: the Capability Registry, Mechanics in skill specifications, and the Observer
+- [x] Create: Aura's in-house team in the HOL Terminal, with one development loop for every agent, Belief levels, Hold and the Ship gate
+- [x] The Trust Ledger: every agent write kept and undoable, corrections, an attributed and chained audit log
+- [x] Plans as the Creative Process: checked steps, self-correction, goal criteria, plans on request (`/plan`)
+- [x] Context budgets worked out per model, for Ollama, oMLX and llama.cpp
+- [x] The sandbox tool (offline microVMs) and the crew's skills from checked bytes
+- [x] Knowledge search with citations, and Wisdom applied by relevance
+- [x] The Onion of Understanding, Moments, local dictation, and the chat box's lists
+- [x] On-screen names from `names.json`
+
+Next:
+
+- [ ] Sprint 7, the rest: MCP servers through the Workshop's audit, and a Permissions screen for connections (Google, Slack and Discord are done)
+- [ ] Sprint 8: the Librarian (build records archived as Knowledge notes, a secret vault, an index)
+- [ ] The first supervised paid job, chosen and approved by you
+- [ ] The Onion: show the top five jobs for an interest that pass Aura's checks, ranked by pay and growth
+- [ ] Aura Synthesis, a public library of methods: on hold at Phase 0 ([docs/aura-synthesis-roadmap.md](docs/aura-synthesis-roadmap.md))
+- [ ] The skill tool for Create itself, Trinity, the reviewers and Codex
 
 ## License
 

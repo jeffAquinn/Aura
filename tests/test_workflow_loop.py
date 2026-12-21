@@ -112,3 +112,14 @@ def test_each_persona_file_lists_its_roles_skills():
         path = PROJECT_DIR / "docs" / "neo-agents" / f"{crew_slug(role.name)}.md"
         line = next(line for line in path.read_text(encoding="utf-8").splitlines() if line.startswith("- Governed skills:"))
         assert _re.findall(r"`([a-z_]+)`", line) == list(role.skills), (role.name, line)
+
+
+FILM = __import__("re").compile(r"\b(Neo|Morpheus|Tank|Apoc|Mouse|Switch|Dozer|Smith|Jones|Brown|The ONE|Oracle|Matrix)\b")
+
+
+def test_the_generated_doc_tables_show_on_screen_names():
+    """display-names.md: the docs show the table's names; the prompts built from the same stages keep the code labels."""
+    for table in (workflow_markdown(), neo.hol_workflow_markdown()):
+        assert not FILM.search(table), FILM.search(table)
+        assert "| Create |" in table and "Adversary, Auditor, Boundary Keeper" in table
+    assert "Agent Smith" in neo.workflow_brief("Agent Smith")  # what the models read is unchanged

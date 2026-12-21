@@ -88,7 +88,7 @@ The live Vault has both Chats and Resolution.
   Onion's topic counts do not establish a change in understanding.
 - [Plans](../src/aura/plans.py) checks regressions and replanning. Counts and the latest criterion
   results cannot reconstruct a prior prediction. [Path checks](../src/aura/path_checks.py) establish
-  only their own conditions. A completed Neo review supplies no independent technical result.
+  only their own conditions. A completed Create review supplies no independent technical result.
 - [Resolution](../src/aura/resolution.py) keeps its approved entries in the data directory.
   The Vault receives copies. [Transcripts](../src/aura/transcripts.py) preserve compacted history,
   and [Synthesis](../src/aura/synthesis.py) holds evidence. Moments reads neither.
