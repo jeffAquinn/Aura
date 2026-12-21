@@ -7,6 +7,15 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
     var lessons = ResolutionList()
     var lessonDecisions: [String] = []
     var lessonRefusal: String?
+    var concepts = ConceptList()
+    var conceptDecisions: [String] = []
+    var conceptRefusal: String?
+    func concepts() async throws -> ConceptList { concepts }
+    func decideConcept(_ id: String, _ action: ConceptAction, edits: ConceptEdits?) async throws {
+        if let conceptRefusal { throw AuraClientError.http(status: 409, message: conceptRefusal) }
+        conceptDecisions.append("\(id) \(action.rawValue) \(edits?.how ?? "-")")
+        concepts = ConceptList()
+    }
 
     func resolution() async throws -> ResolutionList { lessons }
     func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws {

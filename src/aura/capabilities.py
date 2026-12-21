@@ -162,6 +162,9 @@ CAPABILITIES: tuple[Capability, ...] = (
     _c("tidy_vault", "Files", "File_System_Tool", lambda a: f"Moving {len(a.get('paths') or [])} item(s) to the Trash...",
        floor="ask"),
     _c("search_knowledge", "Knowledge", "Knowledge", lambda a: f"Searching Knowledge for '{a.get('query')}'..."),
+    # Reflective Synthesis: a proposal only; the user approves it in the app (concepts.py). Shown on a complex turn.
+    _c("propose_concept", "Knowledge", "Concept Ledger", lambda a: f"Proposing the concept '{a.get('name')}'...",
+       base_cues=("concept ledger", "propose a concept")),
     _c("search_archived_chats", "Knowledge", "Conversation_History",
        lambda a: f"Searching archived chats for '{a.get('query')}'...",
        base_cues=("archived", "archive", "earlier", "previously")),

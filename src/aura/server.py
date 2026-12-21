@@ -28,10 +28,10 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from itertools import chain
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal, Protocol
 from urllib.parse import unquote, urlsplit
 
@@ -43,19 +43,36 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from aura import changes, disk_caches
-from aura.display_names import names
-from aura.audit import acting_as, asked_by, asked_by_actor
-from aura.personal_data import personal
-from aura.personal_data import refusal as personal_refusal
-from aura.brain import (CHAT_INPUT_TRANSPORT_MAX_CHARS, ApprovalNeeded, Aura, Event, InputLimitError,
-                        StaleApproval, Status, build_model)
-from aura.broadcast import TurnBroadcast, TurnView, frame
-from aura.citations import verify_citations, warning as citation_warning
+from aura import changes, disk_caches, neo_blueprints
 from aura.agents import AgentError
-from aura.chats import ChatArchive
-from aura.chat_skills import command as skill_command
+from aura.audit import acting_as, asked_by, asked_by_actor
+from aura.brain import (
+    CHAT_INPUT_TRANSPORT_MAX_CHARS,
+    ApprovalNeeded,
+    Aura,
+    Event,
+    InputLimitError,
+    StaleApproval,
+    Status,
+    build_model,
+)
+from aura.broadcast import TurnBroadcast, TurnView, frame
 from aura.capabilities import select as select_capabilities
+from aura.chat_skills import command as skill_command
+from aura.chats import ChatArchive
+from aura.citations import verify_citations
+from aura.citations import warning as citation_warning
+from aura.concepts import ConceptError
+from aura.config import Settings
+from aura.connections import ConnectionsError
+from aura.developer.workflow import DeveloperError
+from aura.display_names import names
+from aura.goal_chain import asked_line
+from aura.governor.continuous import DEEP
+from aura.governor.workshop import DecisionNotRecorded, WorkshopError
+from aura.hol import HolError, HolManager
+from aura.hol_agent import FilesChanged, HolAgent, HolAgentError, ShipRefused
+from aura.hol_terminal import HolTerminal, HolTerminalError
 from aura.lifecycle import Lifecycle, Turn
 from aura.llama_server import (
     LlamaServer,
@@ -67,41 +84,41 @@ from aura.llama_server import (
     llamacpp_models,
 )
 from aura.local_server import LocalModelServer
+from aura.masking import PATTERNS_ONLY, Masker
 from aura.mlx_server import MlxServerError, mlx_models
+from aura.model_routing import (
+    LOCAL_HOSTS,
+    LOCAL_PROVIDERS,
+    ROLES,
+    ModelChoice,
+    ModelRouting,
+    Provider,
+    SleepMode,
+    infer_role,
+    local_root,
+    valid_model_name,
+)
+from aura.moments.review import Decision as MomentDecision
+from aura.moments.review import Review as MomentReview
+from aura.neo_belief import ACTOR_HEADER, is_neo, neo_card_refusal, neo_refusal
 from aura.omlx_memory import server_refusal_message
 from aura.omlx_server import OmlxServerError, omlx_models
-from aura.masking import PATTERNS_ONLY, Masker
-from aura.config import Settings
-from aura.persona import TRINITY_PERSONA
-from aura.resolution import ResolutionError
-from aura.moments.review import Decision as MomentDecision, Review as MomentReview
-from aura.trinity_agent import TrinityAgent, TrinityError
-from aura.ship_records import prepush_report
-from aura.vault_git import LOCAL_ONLY, VaultRepo
-
-from aura.model_routing import (
-    LOCAL_HOSTS, LOCAL_PROVIDERS, ROLES, ModelChoice, ModelRouting, Provider, SleepMode, infer_role,
-    local_root, valid_model_name,
-)
-from aura.neo_belief import ACTOR_HEADER, is_neo, neo_card_refusal, neo_refusal
-from aura.governor.continuous import DEEP
-from aura.developer.workflow import DeveloperError
-from aura.governor.workshop import DecisionNotRecorded, WorkshopError
-from aura.hol import HolError, HolManager
-from aura import neo_blueprints
 from aura.outcomes import counts as outcome_counts
-from aura.goal_chain import asked_line
-from aura.hol_agent import FilesChanged, HolAgent, HolAgentError, ShipRefused
-from aura.hol_terminal import HolTerminal, HolTerminalError
-from aura.connections import ConnectionsError
+from aura.persona import TRINITY_PERSONA
+from aura.personal_data import personal
+from aura.personal_data import refusal as personal_refusal
+from aura.progress import Progress
+from aura.resolution import ResolutionError
 from aura.secrets import KEYS, SecretError
+from aura.ship_records import prepush_report
 from aura.skills import SkillError
 from aura.speech import Kokoro, SpeechUnavailable
+from aura.tools import vault_map
 from aura.tools.sandbox import cleanup_aura_docker, find_docker
 from aura.tools.vault import SCRATCH, StaleWriteError, VaultError
-from aura.tools import vault_map
+from aura.trinity_agent import TrinityAgent, TrinityError
+from aura.vault_git import LOCAL_ONLY, VaultRepo
 from aura.voice import VoiceError
-from aura.progress import Progress
 
 KEEP_ALIVE = "10m"
 MIN_TOKEN_CHARS = 32
@@ -1017,6 +1034,21 @@ class CorrectionUpdateIn(BaseModel):
     fence: str | None = Field(None, max_length=300)
     clear_fence: bool = False
     retired: bool | None = None
+
+
+class ConceptEdits(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(None, max_length=2_000)
+    why: str | None = Field(None, max_length=2_000)
+    how: str | None = Field(None, max_length=2_000)
+    practices: list[str] | None = Field(None, max_length=4)  # concepts.MAX_PRACTICES
+    conflicts: str | None = Field(None, max_length=2_000)
+
+
+class ConceptIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["approve", "edit", "drop", "retire"]
+    edits: ConceptEdits | None = None
 
 
 class ResolutionIn(BaseModel):
@@ -2140,6 +2172,31 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         aura.toolbox.audit.record("correction_retired" if changed.retired else "correction_updated",
                                   correction=changed.id, scope=changed.scope, fence=changed.fence)
         return JSONResponse({"correction": correction_view(changed, held_counts())})
+
+    @app.get("/v1/concepts", response_model=None)
+    def concepts_list() -> dict | Response:
+        """The Concept Ledger: what Aura proposes, and the concepts the user approved (reflective-synthesis.md)."""
+        try:
+            entries = aura.toolbox.concepts.entries()
+        except ConceptError as error:
+            return _error(503, str(error))
+        return {"pending": [asdict(c) for c in reversed(entries) if c.state == "proposed"],
+                "approved": [asdict(c) for c in reversed(entries) if c.state == "approved"]}
+
+    @app.post("/v1/concepts/{concept_id}", response_model=None)
+    def concepts_change(concept_id: str, body: ConceptIn) -> dict | Response:
+        """The user's decision on one concept. Nothing else approves one."""
+        edits = body.edits.model_dump(exclude_none=True) if body.edits else None
+        try:
+            return {"concept": asdict(aura.toolbox.concepts.change(concept_id, body.action, edits))}
+        except KeyError:
+            return _error(404, "There is no concept with that id.")
+        except PermissionError as error:
+            return _error(409, str(error))
+        except ValueError as error:
+            return _error(422, str(error))
+        except ConceptError as error:
+            return _error(503, str(error))
 
     @app.get("/v1/resolution", response_model=None)
     def resolution_list() -> dict | Response:

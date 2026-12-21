@@ -172,6 +172,8 @@ public final class ChangesStore {
     public internal(set) var corrections: [CorrectionInfo] = []
     /// What finished plans taught: shown beside the corrections, with its own errors.
     public let resolution = ResolutionStore()
+    /// The Concept Ledger Aura proposes to: shown beside what plans taught.
+    public let concepts = ConceptStore()
     public internal(set) var integrity: IntegrityReport?
     public internal(set) var error: String?
     /// An Undo or Edit that met a later change: the newer state. Only an Undo's can be confirmed.
@@ -197,10 +199,13 @@ public final class ChangesStore {
     public func load() async {
         guard let transport else { return }
         resolution.transport = transport
+        concepts.transport = transport
         async let checked = try? transport.integrity()
         async let taught: Void = resolution.load()
+        async let ledger: Void = concepts.load()
         await refresh()
         await taught
+        await ledger
         integrity = await checked
     }
 

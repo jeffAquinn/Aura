@@ -42,7 +42,8 @@ public struct LedgerChangesView: View {
             }
             if let conflict = store.conflict { ConflictBanner(conflict: conflict, store: store) }
             Divider()
-            if store.changes.isEmpty && store.corrections.isEmpty && store.resolution.isEmpty && store.resolution.error == nil {
+            if store.changes.isEmpty && store.corrections.isEmpty && store.resolution.isEmpty && store.resolution.error == nil
+                && store.concepts.isEmpty && store.concepts.error == nil {
                 ContentUnavailableView("No agent changes", systemImage: "doc.badge.clock",
                                        description: Text("When Aura, \(DisplayNames.agent(.neo)) or its crew change a file in your Vault, it's listed here with its earlier content, so you can undo it."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -63,6 +64,10 @@ public struct LedgerChangesView: View {
     private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                if !store.concepts.isEmpty || store.concepts.error != nil {
+                    ConceptSection(store: store.concepts)
+                    Divider()
+                }
                 if !store.resolution.isEmpty || store.resolution.error != nil {
                     ResolutionSection(store: store.resolution)
                     Divider()

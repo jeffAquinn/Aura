@@ -112,6 +112,8 @@ class Toolbox:
     tool_prints: dict[str, str] = field(default_factory=dict)  # each tool's fingerprint then, and the model
     answering: Callable[[], str] = str  # answering: what a limit was met with (resolution.py)
     resolution: Any = None  # aura.resolution.ResolutionStore: what finished plans taught, approved by the user
+    concepts: Any = None  # aura.concepts.ConceptStore: the Concept Ledger, approved by the user
+    shelf: Any = None  # aura.shelf_index.ShelfIndex: the Best Practices shelf's Guides and Notes
     reading: WebReading | None = None  # read_page, map_site, crawl_site: the Web Reader behind site grants
     _checkpointer: Any = field(default=None, repr=False)
 
@@ -267,4 +269,12 @@ class Toolbox:
                                          embedder=OmlxEmbedder(settings.omlx_url), plans=box.plans.finished,
                                          fingerprint=box.fingerprint, mask=masker.mask)
         box.plans.on_ended = box.resolution.finished
+        # Reflective Synthesis (reflective-synthesis.md): the user's approved concepts and the shelf, for complex turns.
+        from aura.concepts import FILE as CONCEPTS_FILE
+        from aura.concepts import ConceptStore, concept_tools
+        from aura.shelf_index import ShelfIndex
+
+        box.concepts = ConceptStore(settings.data_dir / CONCEPTS_FILE, audit, vault_root=vault.root, mask=masker.mask)
+        box.shelf = ShelfIndex(vault.root)
+        box.tools += concept_tools(box.concepts)
         return box

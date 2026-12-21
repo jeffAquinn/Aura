@@ -319,6 +319,15 @@ answer: the step fails, and the plan stops and asks you what to do.
   lines that fit a later task are added to it, with their source. A limit stops being used when the tool or
   model it was met with changes, until you look at it again. The Vault's `Resolution/` folder holds copies
   for reading, and an index with one row for each finished plan.
+- **Reflective Synthesis:** on a complex task in your own chat (a plan, `/plan`, or a design question of 12
+  words or more), Aura's prompt gets up to two concepts you approved from the Concept Ledger and two sections
+  from the Best Practices shelf's Guides and Notes, one of each on a model with a 32K window or less. She is
+  asked to start with a Synthesis block: Why, How, Best practices with their `[Source: …]`, and Conflicts,
+  which she puts to you. Code checks the answer: a missing block, or a source the turn neither offered nor
+  opened, gets a "Synthesis check" line under it. Aura may propose a concept with `propose_concept`; you
+  approve, edit or drop it in the Observer, under Changes, and nothing is used before you approve it. The
+  Vault's `Knowledge/Concept_Ledger/` holds copies for reading that no tool may write. Details:
+  [docs/reflective-synthesis.md](docs/reflective-synthesis.md).
 - **Gaps:** what the goal needs that no tool covers is listed on the plan card as "Not covered".
   While the plan runs, each gap has its own line: **Use Python**, **Draft a skill** (in the Workshop,
   with its usual build and audit), or **Skip**. Nothing is installed for a gap without you.
@@ -700,6 +709,7 @@ Done:
 - [x] Knowledge search with citations, and Wisdom applied by relevance
 - [x] The Onion of Understanding, Moments, local dictation, and the chat box's lists
 - [x] On-screen names from `names.json`
+- [x] Reflective Synthesis: approved concepts and the Best Practices shelf on complex tasks, with a checked Synthesis block
 
 Next:
 

@@ -49,7 +49,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command, Interrupt
 
-from aura import onion, onion_flow, path_planner, private_places, reasoning
+from aura import concepts, onion, onion_flow, path_planner, private_places, reasoning
 from aura import wisdom as aura_wisdom
 from aura.capabilities import (
     FINDER,
@@ -154,6 +154,7 @@ from aura.path_triage import (
 from aura.persona import MEMORY_PROMPT, MEMORY_PROMPT_SHORT, system_prompt
 from aura.plans import MAX_GOAL, PLAN_TOOLS, PlanError
 from aura.read_claims import MOST, SHOWN, ReadClaims
+from aura.synthesis_check import SynthesisCheck
 from aura.tools import EDITABLE, NEEDS_APPROVAL, Toolbox
 from aura.tools.egress import GATED, SITE_READS, describe_search, describe_site, visible
 from aura.tools.plans import (
@@ -977,6 +978,8 @@ class Aura:
                     log.warning("couldn't record the entries as private data: left out of this turn", exc_info=True)
                 else:
                     prompt += "\n\n" + learned
+            if own and self._synthesis_turn and (synthesis := self._synthesis_section(request.messages)):
+                prompt += "\n\n" + synthesis
             # The user's depth and interests: for Aura only on a model on this Mac (aura.onion).
             latest = _latest_user_text(request.messages) if own else ""
             # Reuse one decision across tool calls. Keep project names and topic words out of the prompt.
@@ -1138,6 +1141,10 @@ class Aura:
                 middleware=[
                     persona,
                     # First in the list, so its after_model runs last, on the answer the user got.
+                    # Before ReadClaims, so it checks the answer ReadClaims leaves (reflective-synthesis.md).
+                    SynthesisCheck(self.toolbox.audit.record, lambda: self._synthesis if self._synthesis_turn else None,
+                                   self.toolbox.concepts.add_case if self.toolbox.concepts is not None else (lambda i, c: False),
+                                   self._files_opened),
                     ReadClaims(self.toolbox.audit.record, lambda: self._files_left(), self._files_opened, self._remember_opened,
                                self._vault_has),
                     OmlxReplyBudgetMiddleware(lambda: self._omlx_reply_cap),
@@ -1186,6 +1193,8 @@ class Aura:
         self._plan_allowed = True  # this turn may make a plan (_plan_wanted); resume() reads it again
         self._flow: onion_flow.Flow | None = None
         self._flow_turn = False
+        self._synthesis_turn = False  # a complex task in the user's own chat (concepts.needs_synthesis)
+        self._synthesis: Any = None  # this turn's section, worked out once for every model call
         self._selection = CapabilitySelection(
             lambda: steps_in_use(self.toolbox.plans) & self.toolbox.registered, load=self._load_family_of,
             # While a plan runs, a later step's tool is refused and detours are counted; the tool list
@@ -1853,6 +1862,26 @@ class Aura:
         found = self.toolbox.state.record(self.R2_TAINT, self.thread_id)
         return str(found[1].get("by", "private data")) if found else self._unnoted.get(self.thread_id)
 
+    def _synthesis_section(self, messages: Sequence[Any]) -> str:
+        """The Reflective Synthesis section of a complex turn (reflective-synthesis.md): worked out once a turn.
+        The concepts and shelf passages are the user's private notes (R2): if the conversation can't be marked
+        as holding them, they are left out. Never raises."""
+        if self._synthesis is None:
+            self._synthesis = concepts.Synthesis()
+            box = self.toolbox
+            if box.concepts is not None:
+                try:
+                    small = self._budget is not None and self._budget <= concepts.SMALL_WINDOW  # None: a cloud model
+                    embedder = getattr(box.resolution, "embedder", None)
+                    found = concepts.synthesis_section(_latest_user_text(messages), box.concepts, box.shelf, small, embedder)
+                    if found.offered:
+                        self._taint_conversation("concepts")
+                        box.audit.record("synthesis_offered", sources=found.offered, small=small)
+                    self._synthesis = found
+                except Exception:
+                    log.warning("couldn't record the synthesis sources as private data: left out of this turn", exc_info=True)
+        return self._synthesis.text
+
     def _taint_conversation(self, by: str) -> None:
         """Durably mark this conversation as holding private data (until a new conversation)."""
         if self._conversation_taint() is None:
@@ -2250,6 +2279,7 @@ class Aura:
         self.origin, self.reply_to = origin, reply_to
         self._flow = None
         self._flow_turn = self.primary and origin == "mac" and not self.trinity and developer is None
+        self._synthesis, self._synthesis_turn = None, self._flow_turn and concepts.needs_synthesis(text)
         self._circuit_breaker.reset()
         self._filesystem_budget.begin(
             self._budget,
@@ -2264,6 +2294,8 @@ class Aura:
         choice = command(text) if origin == "mac" and developer is None else None
         self._requested_skill = choice[0] if choice else None
         selected = self._select_turn_tools(choice[1] if choice else text, developer)
+        if self._synthesis_turn and self.toolbox.concepts is not None:
+            self._load(["propose_concept"])  # what the turn solved may become a concept the user approves
         if choice:
             name, body = choice
             tool = next((t for t in selected if t.name == name), None)
@@ -2691,6 +2723,8 @@ class Aura:
         finally:
             self._flow = None
             self._flow_turn = False
+            if not carded:  # a card keeps the turn open: resume() goes on with its section and check
+                self._synthesis, self._synthesis_turn = None, False
             if not carded and self.task_override is not None and not self._plan_running():
                 self.end_task("the turn ended early")
 

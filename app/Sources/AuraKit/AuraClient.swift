@@ -116,6 +116,9 @@ public protocol AuraTransport: ComputerChannel {
     func chat(_ text: String, model: ModelChoice?, expression: TurnExpression) -> AsyncThrowingStream<AuraEvent, Error>
     func resolution() async throws -> ResolutionList
     func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws
+    /// The Concept Ledger, and the user's decision on one concept (reflective-synthesis.md).
+    func concepts() async throws -> ConceptList
+    func decideConcept(_ id: String, _ action: ConceptAction, edits: ConceptEdits?) async throws
     func corrections() async throws -> [CorrectionInfo]
     func addCorrection(text: String, scope: String, fence: String?, changes: [String]) async throws -> CorrectionInfo
     func retireCorrection(_ id: String) async throws -> CorrectionInfo
@@ -339,6 +342,8 @@ extension AuraTransport {
         chat(text, developer: nil, model: model)
     }
     public func resolution() async throws -> ResolutionList { ResolutionList() }
+    public func concepts() async throws -> ConceptList { ConceptList() }
+    public func decideConcept(_ id: String, _ action: ConceptAction, edits: ConceptEdits?) async throws { throw AuraClientError.badResponse }
     public func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws { throw AuraClientError.badResponse }
     public func corrections() async throws -> [CorrectionInfo] { [] }
     public func addCorrection(text: String, scope: String, fence: String?, changes: [String]) async throws -> CorrectionInfo {
@@ -1246,6 +1251,15 @@ public final class AuraClient: AuraTransport {
     public func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws {
         struct Body: Encodable { let action: ResolutionAction; let text: String? }
         _ = try await send(request("/v1/resolution/\(id)", body: Body(action: action, text: text)))
+    }
+
+    public func concepts() async throws -> ConceptList {
+        try Self.decoder.decode(ConceptList.self, from: await send(request("/v1/concepts")))
+    }
+
+    public func decideConcept(_ id: String, _ action: ConceptAction, edits: ConceptEdits?) async throws {
+        struct Body: Encodable { let action: ConceptAction; let edits: ConceptEdits? }
+        _ = try await send(request("/v1/concepts/\(id)", body: Body(action: action, edits: edits)))
     }
 
     public func corrections() async throws -> [CorrectionInfo] {

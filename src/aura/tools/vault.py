@@ -40,6 +40,8 @@ SOURCE_MIRROR = "Aura_Source"
 OUTCOME_LOG = "Neo_Logs/outcomes.log"
 # What finished plans taught, as copies for reading (resolution.py): only Aura's server writes there.
 RESOLUTION = "Resolution"
+# The Concept Ledger the user approves, as copies for reading (concepts.py): only Aura's server writes there.
+CONCEPT_LEDGER = "Knowledge/Concept_Ledger"
 # Files Aura generates from code (the Capability Registry): readable, never changed by a tool.
 GENERATED = frozenset({RENDERED})
 
@@ -691,6 +693,9 @@ class Vault:
         if inside[:1] == folded_parts((SOURCE_MIRROR,)):
             raise VaultError(f"'{SOURCE_MIRROR}' is a read-only mirror of Aura's source, written from the "
                              "repository after each commit. Nothing is written or deleted there.")
+        if inside[:2] == folded_parts(tuple(PurePosixPath(CONCEPT_LEDGER).parts)):
+            raise VaultError("The Concept Ledger holds copies Aura's server writes. Aura proposes a concept; the user "
+                             "approves, edits and drops it in the app. No tool writes or deletes there.")
         if inside[:1] == folded_parts((RESOLUTION,)):
             raise VaultError(f"'{RESOLUTION}' holds copies Aura's server writes. The user approves, edits and retires "
                              "its entries in the app; no tool writes or deletes there.")
