@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import threading
-import time
 
 import pytest
 from conftest import call, make_aura, tool_turn
@@ -40,6 +39,7 @@ class FakeVaultContainer:
                  error=None, delay=0.0):  # fmt: skip
         self.writer, self.result, self.stop, self.error, self.delay = writer, result, stop, error, delay
         self.runs: list[dict] = []
+        self.working = threading.Event()  # set once the engine is running: a test stops it then, not after a guess
 
     def problem(self):
         return None
@@ -48,7 +48,8 @@ class FakeVaultContainer:
         self.runs.append({"prompt": prompt, "files": sorted(p.relative_to(workspace).as_posix()
                                                             for p in workspace.rglob("*") if p.is_file())})  # fmt: skip
         on_event(EngineEvent("status", "Reading Map_of_the_Ascent.md"))
-        time.sleep(self.delay)
+        self.working.set()
+        stop.wait(self.delay)  # the engine's work: over at once when it is stopped
         if self.stop or stop.is_set():
             stop.set()
             return RunOutcome(stopped=True)
@@ -321,12 +322,22 @@ def test_the_server_accepts_a_developer_and_keeps_a_long_run_alive(settings, vau
 
 
 def test_stop_ends_a_running_task(settings, vault_files):
-    container = FakeVaultContainer(tidy, delay=0.5)
+    # The stop is sent when the engine is known to be working, and the work lasts until it is stopped. A
+    # fixed 0.1 s was too soon on a busy Mac (no task yet, so nothing stopped) and the 0.5 s of work too
+    # short on a slow one: either way the task finished and asked for approval (a ship, 2026-12-20).
+    container = FakeVaultContainer(tidy, delay=60)
+
+    def stop_once_working():
+        assert container.working.wait(30)
+        aura.toolbox.developer.stop_tasks()
+
     aura, _ = aura_with(settings, container, tool_turn(call("ask_developer", task=TASK)))
     run(aura.stream("Go."))
     events = aura.resume([True])
-    threading.Timer(0.1, aura.toolbox.developer.stop_tasks).start()
+    stopper = threading.Thread(target=stop_once_working, daemon=True)
+    stopper.start()
     _, more = run(events)
+    stopper.join(5)
     assert more is None and (vault_files / "forms.md").exists()
     assert os.listdir(settings.dev_dir) == []
 

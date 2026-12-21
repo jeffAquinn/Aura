@@ -2239,12 +2239,18 @@ def test_s6a_a_journal_kept_by_a_late_result_reaches_the_terminal_only(settings)
     agent, _, session, world, _ = _neo(settings, during=during)
     world.hooks["rm"] = lambda args, stdin, stop: mc.Ran(1, "", "busy")
     started = _blocking_run(world)
-    agent.send("terminal", "Make it pass.")
-    assert _wait_for(lambda: S6_TERMINAL in session.sandbox_lines)
-    late = session.sandbox_lines.index(S6_TERMINAL)
-    assert session.sandbox_lines[late - 1].startswith("After the turn ended: Neo ran in the sandbox")
+    shown = agent.send("terminal", "Make it pass.")["output"]
+
+    def terminal():
+        # A call that ends before the turn gathers its output is shown with it; a later one waits for the
+        # next turn. Both reach the terminal, and which happens is the threads' race, not the test's to fix.
+        return [*shown, *session.sandbox_lines]
+
+    assert _wait_for(lambda: S6_TERMINAL in terminal())
+    late = terminal().index(S6_TERMINAL)
+    assert terminal()[late - 1].startswith("After the turn ended: Neo ran in the sandbox")
     assert session.sandbox_said == [] and not any(S6_SAID in text for _, text in session.transcript)
-    assert _no_route(*session.sandbox_lines)
+    assert _no_route(*terminal()[late - 1 : late + 1], *session.sandbox_lines)
     agent.stop("terminal")
 
 
@@ -2288,10 +2294,11 @@ def test_s6_review_the_journal_of_a_call_still_running_is_marked_active_and_a_ke
     agent, _, session, world, _ = _neo(settings, during=during)
     world.hooks["rm"] = lambda args, stdin, stop: mc.Ran(1, "", "busy")  # the call then ends with its journal kept
     started = _blocking_run(world)
-    agent.send("terminal", "Make it pass.")
+    shown = agent.send("terminal", "Make it pass.")["output"]
     (running,) = seen
     assert running["session"] == session.root.name and running["active"] is True
-    assert _wait_for(lambda: S6_TERMINAL in session.sandbox_lines)  # the call ended; cleanup kept the journal
+    # The call ended and cleanup kept the journal: its line is in this turn's output or waits for the next.
+    assert _wait_for(lambda: S6_TERMINAL in [*shown, *session.sandbox_lines])
     assert _wait_for(lambda: [row["active"] for row in agent.sandbox_state()["journals"]] == [False])
     agent.stop("terminal")
 
