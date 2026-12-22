@@ -1217,13 +1217,7 @@ struct ItemView: View {
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
 
     var body: some View {
-        VStack(alignment: item.role == .user ? .trailing : .leading, spacing: 2) {
-            content
-            if ItemFooter.shows(item) {
-                ItemFooter(item: item, store: store)
-                    .padding(item.role == .user ? .trailing : .leading, 44)
-            }
-        }
+        content
     }
 
     @ViewBuilder private var content: some View {
@@ -1242,6 +1236,7 @@ struct ItemView: View {
                         .background(bubbles.userBackground, in: .rect(cornerRadius: 16))
                         .bubbleEdge(bubbles.userBorder, radius: 16)
                         .contextMenu { MessageMenu(item: item, store: store) }
+                        .overlay(alignment: .topLeading) { ReadAloudBadge(item: item, store: store) }
                 }
                 if item.origin == "slack" {  // the owner wrote it in Slack (the Unified Command Stream)
                     Label("From Slack", systemImage: "iphone")
@@ -1278,6 +1273,7 @@ struct ItemView: View {
             if let ref = item.actions.first?.step {
                 PlanStepBanner(ref: ref)
             }
+            VStack(alignment: .leading, spacing: 0) {
             if item.isFileChanges {
                 FileChangesCard(item: item, store: store)
             } else if item.actions.count == 1, let task = item.actions[0].developerTask {
@@ -1291,6 +1287,8 @@ struct ItemView: View {
             } else {
                 ApprovalCard(item: item, store: store)
             }
+            }
+            .overlay(alignment: .topLeading) { ReadAloudBadge(item: item, store: store) }
         case .advice:
             if let advice = item.advice {
                 AdviceCard(item: item, advice: advice, store: store)
@@ -1301,6 +1299,7 @@ struct ItemView: View {
                     .font(chat.font(0.92))
                     .foregroundStyle(.orange)
                     .contextMenu { MessageMenu(item: item, store: store) }
+                    .overlay(alignment: .topLeading) { ReadAloudBadge(item: item, store: store).offset(x: -18) }
                 if item.opensHOLTerminal {
                     Button("Open HOL Terminal…") { openHOLTerminal() }
                         .help("Finish \(DisplayNames.agent(.neo))'s missing phases there, then send your message again")
@@ -2048,6 +2047,7 @@ struct AuraMessage: View {
                     .background(bubbles.auraBackground, in: .rect(cornerRadius: 16))
                     .bubbleEdge(bubbles.auraBorder, radius: 16)
                     .contextMenu { MessageMenu(item: item, store: store) }
+                    .overlay(alignment: .topLeading) { ReadAloudBadge(item: item, store: store) }
             }
             Button {
                 Clipboard.copy(ChatStore.copyText(item))
@@ -3126,34 +3126,44 @@ struct ReadAloudChoices: View {
     }
 }
 
-/// Under a message or card: when it was said, and a speaker that reads it aloud (again: stops).
-struct ItemFooter: View {
+/// On the top-left corner of a message or card: a speaker that reads it aloud (pressed again, stops) and
+/// when it was said; older messages have no time (the user, 2026-12-21).
+struct ReadAloudBadge: View {
     let item: ChatStore.Item
     let store: ChatStore
 
-    /// Messages and cards only: tool status lines and Aura's notes stay as they are.
-    static func shows(_ item: ChatStore.Item) -> Bool {
-        [.user, .aura, .approval, .error].contains(item.role) && item.speaker != "notice"
-            && (item.time != nil || ReadAloud.mayRead(item))
-    }
-
+    private var readable: Bool { ReadAloud.mayRead(item) && item.speaker != "notice" && store.speech != nil }
     private var reading: Bool { store.speech?.reading == item.id.uuidString && store.speech?.isSpeaking == true }
 
     var body: some View {
-        HStack(spacing: 6) {
-            if let time = item.time {
-                Text(ChatTime.label(time)).help(ChatTime.full(time))
-            }
-            if ReadAloud.mayRead(item), store.speech != nil {
-                Button { store.readItem(item) } label: {
-                    Image(systemName: reading ? "stop.circle" : "speaker.wave.2")
+        if readable || item.time != nil {
+            HStack(spacing: 4) {
+                if readable {
+                    Button { store.readItem(item) } label: {
+                        Image(systemName: reading ? "stop.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(reading ? Color.accentColor : .secondary)
+                    .help(reading ? "Stop reading" : "Read this aloud")
+                    .accessibilityLabel(reading ? "Stop reading" : "Read this aloud")
                 }
-                .buttonStyle(.borderless)
-                .help(reading ? "Stop reading" : "Read this aloud")
-                .accessibilityLabel(reading ? "Stop reading" : "Read this aloud")
+                if let time = item.time {
+                    Text(ChatTime.label(time))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .help(ChatTime.full(time))
+                }
             }
+            .padding(.horizontal, readable ? 3 : 6)
+            .padding(.trailing, item.time == nil ? 0 : 3)
+            .frame(height: 20)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.primary.opacity(0.15), lineWidth: 0.5))
+            .fixedSize()
+            .offset(x: -7, y: -9)
         }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
     }
 }

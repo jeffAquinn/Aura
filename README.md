@@ -237,8 +237,9 @@ approval requests aloud. Spoken replies are off until you turn them on (header s
 Settings, or "Aura, talk to me"). Dictation is the microphone button in the chat box: Whisper runs on
 this Mac, and no audio leaves it.
 
-**Times and reading aloud:** each message and card shows when it was said (messages from before 21 Dec
-2026 have no time) and a speaker icon that reads it aloud; press it again to stop. The ⋯ menu's **Read
+**Times and reading aloud:** the top-left corner of each message and card shows a speaker icon and
+when it was said (messages from before 21 Dec 2026 have no time). The speaker reads it aloud; press it
+again to stop. The ⋯ menu's **Read
 Aloud** reads the whole conversation, from the middle, or the first or last five messages; right-click a
 message for **Read From Here**. In the chats list, the speaker beside a saved or archived chat reads it
 the same ways without opening it. Reading uses your voice even when spoken replies are off, skips tool
