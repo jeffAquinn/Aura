@@ -541,6 +541,9 @@ class HolAgent:
         root = self.sessions_dir / ("h-" + uuid.uuid4().hex[:8])
         try:
             work, copy = self._prepare(self.vault.root.resolve(), root / "work")
+        except vt.VaultTaskError as error:
+            shutil.rmtree(root, ignore_errors=True)
+            raise HolAgentError(str(error)) from error
         except Exception:
             shutil.rmtree(root, ignore_errors=True)
             raise
@@ -1311,6 +1314,8 @@ class HolAgent:
               stop: threading.Event | None = None, by: str = USER) -> list[str]:
         """Apply the user's per-file decisions as a Ship (live and ended sessions alike): the gate
         first, before anything is written; then the commit, the Ship record, the ledger and the logs."""
+        if vt.blocked(self.vault, copy, changes, allowed):
+            raise ShipRefused("This material is unavailable.", False)
         override = self.masker.mask(override)  # it goes into the history, which is pushed to GitHub
         link = self._ship_intent(session_id, ledger, work, changes, allowed)
         lock = self._ship_lock(ledger, work, live=stop is not None) if any(allowed) else ""  # P6: before any check runs
@@ -1340,6 +1345,8 @@ class HolAgent:
         if gate.kind == "reviewed" and self._lock_broken(work.parent, work):  # the checks above take minutes
             raise ShipRefused("Not shipped: the approved acceptance test changed while the checks ran. Review the "
                               "current files.", False)
+        if vt.blocked(self.vault, copy, changes, allowed):
+            raise ShipRefused("This material is unavailable.", False)
         lines = vt.apply(self.vault, copy, work, changes, allowed, actor="neo", by="user" if by == USER else "neo",
                          approval=by, session=session_id, tickets=list(gate.tickets))
         missed = sum(line.startswith("Not applied") for line in lines)
@@ -3674,10 +3681,10 @@ class HolAgent:
         fresh = session.root / ("work-" + uuid.uuid4().hex[:8])
         try:
             work, copy = self._prepare(self.vault.resolve(session.copy.folder), fresh)
-        except (HolAgentError, OSError) as error:
+        except (HolAgentError, vt.VaultTaskError, OSError) as error:  # VaultTaskError: a held file (T2)
             shutil.rmtree(fresh, ignore_errors=True)
-            raise HolAgentError("Nothing was abandoned: a fresh copy of the Vault couldn't be made "
-                                f"({error if isinstance(error, HolAgentError) else type(error).__name__}).") from error
+            said = error if isinstance(error, (HolAgentError, vt.VaultTaskError)) else type(error).__name__
+            raise HolAgentError(f"Nothing was abandoned: a fresh copy of the Vault couldn't be made ({said}).") from error
         with self._lock:  # Stop takes the session out under this lock: either it came first, or it finds the goal gone
             if self.sessions.get(session.terminal_id) is not session:
                 shutil.rmtree(fresh, ignore_errors=True)
@@ -4490,7 +4497,14 @@ class HolAgent:
         """Replace the disposable copy only after a complete fresh copy is ready."""
         project = self.vault.resolve(session.copy.folder)
         fresh = session.root / ("work-" + uuid.uuid4().hex[:8])
-        work, copy = self._prepare(project, fresh)
+        try:  # a held file refuses the copy part-way: no partial copy is left, and callers get a HolAgentError
+            work, copy = self._prepare(project, fresh)
+        except vt.VaultTaskError as error:
+            shutil.rmtree(fresh, ignore_errors=True)
+            raise HolAgentError(str(error)) from error
+        except Exception:
+            shutil.rmtree(fresh, ignore_errors=True)
+            raise
         previous = session.work
         session.work, session.copy = work, copy
         self._save_record(session)
@@ -4869,6 +4883,7 @@ class HolAgent:
                                 f"{MAX_BYTES // (1024 * 1024)} MB).")
         work.mkdir(parents=True, exist_ok=True)
         copy = vt.Copy(".", {}, set(), 0, "hol", left_out)
+        policy = self.vault.policy() if hasattr(self, "vault") else vt.EMPTY
         for folder in folders:
             rel = folder.relative_to(source)
             (work / rel).mkdir(parents=True, exist_ok=True)
@@ -4877,7 +4892,7 @@ class HolAgent:
             rel = path.relative_to(source)
             target = work / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            if copied := vt.copy_listed(path, target):  # None: deleted or moved meanwhile, as when notes are tidied
+            if copied := vt.copy_listed(path, target, policy):  # None: deleted or moved meanwhile
                 copy.files[rel.as_posix()] = copied[0]
                 copy.bytes += copied[1]
         return work, copy

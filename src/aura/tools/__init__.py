@@ -164,13 +164,15 @@ class Toolbox:
         secrets: Secrets | None = None,
         container: Any = None,
     ) -> Toolbox:
+        from aura.holds import HoldStore
         from aura.secrets import Secrets
 
         audit = AuditLog(settings.audit_log)
         secrets = secrets or Secrets(audit_record=audit.record)
         masker = audit.masker = Masker.for_secrets(secrets)
         state = StateStore(settings.data_dir / "state.sqlite")
-        vault = Vault(settings.vault_dir, audit, project=settings.project_sandbox_dir.name)
+        holds = HoldStore(settings.data_dir, settings.vault_dir)
+        vault = Vault(settings.vault_dir, audit, project=settings.project_sandbox_dir.name, holds=holds)
         vault.own_traces = lambda: _open_chat_file(vault, state)
         vault.dropped.private_dirs = (settings.data_dir,)  # a dropped file there is refused (T2)
         vault.changes = ChangeStore(settings.data_dir / CHANGES_FOLDER, audit)  # Trust Ledger B1
@@ -178,7 +180,7 @@ class Toolbox:
         install_corrections(vault.corrections)
         # Wisdom applied by relevance (2026-12-13): every prompt builder retrieves from the fenced notes.
         install_wisdom(WisdomIndex(settings.vault_dir, settings.data_dir, vault.corrections,
-                                   embedder=OmlxEmbedder(settings.omlx_url), audit=audit))
+                                   embedder=OmlxEmbedder(settings.omlx_url), audit=audit, holds=holds))
         # This is a one-time seed, never a sync.  From this point on all code edits target the
         # vault's copy; the running checkout and its Git repository remain read-only to Aura.
         try:
@@ -195,6 +197,7 @@ class Toolbox:
         sandbox = sandbox or Sandbox(
             settings.sandbox_image, settings.vault_dir, settings.sandbox_timeout, audit
         )
+        sandbox.holds = holds
         identity = IdentityStore(settings.data_dir, audit)
         voice = VoiceStore(settings.data_dir, audit, neural=speech.catalog())
         tools = [
@@ -275,6 +278,6 @@ class Toolbox:
         from aura.shelf_index import ShelfIndex
 
         box.concepts = ConceptStore(settings.data_dir / CONCEPTS_FILE, audit, vault_root=vault.root, mask=masker.mask)
-        box.shelf = ShelfIndex(vault.root)
+        box.shelf = ShelfIndex(vault.root, holds=holds)
         box.tools += concept_tools(box.concepts)
         return box

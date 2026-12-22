@@ -19,6 +19,7 @@ import threading
 from collections import Counter
 from pathlib import Path
 
+from aura.holds import EMPTY, HoldStore
 from aura.personal_data import open_plain
 from aura.wisdom import (
     _B,
@@ -38,7 +39,9 @@ MAX_FILES = 5_000
 
 
 class ShelfIndex:
-    def __init__(self, vault_root: Path, folders: tuple[str, ...] = FOLDERS):
+    def __init__(self, vault_root: Path, folders: tuple[str, ...] = FOLDERS, *, holds: HoldStore | None = None):
+        self.holds = holds
+        self._revision = ""
         self.root, self.folders = Path(vault_root), folders
         self._lock = threading.Lock()
         self._stamps: dict[str, tuple[int, int]] = {}
@@ -67,13 +70,19 @@ class ShelfIndex:
 
     def _refresh(self) -> None:
         stamps = self._files()
-        if stamps == self._stamps:
+        policy = self.holds.snapshot() if self.holds else EMPTY
+        if stamps == self._stamps and self._revision == policy.revision:
             return
         passages: list[Passage] = []
         for rel in stamps:
             try:  # O_NOFOLLOW, O_NONBLOCK and plain files only: a link or a pipe is skipped (code review)
                 with open_plain(self.root / rel) as handle:
-                    text = handle.read(FILE_BYTES).decode("utf-8", errors="replace")
+                    data = handle.read(FILE_BYTES + int(policy.restricted))
+                    longer = len(data) > FILE_BYTES  # checked whole; its first FILE_BYTES are indexed, as before
+                    if (policy.blocks_long(self.root / rel, data, handle) if longer
+                            else policy.blocks(self.root / rel, data)):
+                        continue
+                    text = data[:FILE_BYTES].decode("utf-8", errors="replace")
             except OSError:
                 continue
             passages += split(rel, text)
@@ -85,6 +94,7 @@ class ShelfIndex:
         self._passages, self._counts, self._postings = passages, counts, postings
         self._lengths = [sum(c.values()) for c in counts]
         self._stamps = stamps
+        self._revision = policy.revision
 
     def search(self, query: str, limit: int) -> list[Passage]:
         """At most `limit` sections that share enough words with the task, best first, one per file."""

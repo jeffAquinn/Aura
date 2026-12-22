@@ -171,6 +171,8 @@ class TrinityAgent:
         calls (two code reviews). The comparison and its walk are Neo's own, so personal files and links
         stay out; the copy is personal_data's (no link followed, the copy's own bytes screened). File
         names are data: control characters escaped, masked, and fenced in her prompt."""
+        if self.hol_agent.vault.policy().restricted:
+            raise TrinityError("This material is unavailable.")
         try:
             changed, gone = vt.vault_changes(self.hol_agent.vault, session.copy, self.hol_agent._snapshot)
         except Exception as error:  # noqa: BLE001 - a failed comparison is said, never a stuck chat

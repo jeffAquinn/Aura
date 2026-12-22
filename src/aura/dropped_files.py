@@ -31,6 +31,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from aura.holds import REFUSAL, HoldStore
+
 MAX_BYTES = 20 * 1024 * 1024
 # Compared case-blind: the Mac's disk ignores case, so ".SSH" is the same folder as ".ssh".
 SECRET_FOLDERS = frozenset({".ssh", ".gnupg", ".aws", ".kube", ".docker", ".password-store", "keychains", "cookies"})
@@ -47,6 +49,7 @@ class DroppedFiles:
     def __init__(self, audit: Any, vault_root: Path, read_limit: int = 24_000):
         self.audit = audit
         self.vault_root = vault_root
+        self.holds: HoldStore | None = None
         self.read_limit = read_limit
         self.private_dirs: tuple[Path, ...] = ()  # Aura's own data (set by the Toolbox)
         self.thread: Callable[[], str | None] = lambda: None  # the conversation now (set by the brain)
@@ -179,7 +182,9 @@ class DroppedFiles:
         if not self.on_read("read_file"):  # R2 first: no byte of the file is read unless recorded
             return "Blocked: this read couldn't be recorded as a private read, so it wasn't made."
         try:
-            data, _ = _read_checked(target, identity, MAX_BYTES)
+            data, _ = _read_checked(target, identity, MAX_BYTES + 1)
+            if len(data) > MAX_BYTES or (self.holds and self.holds.snapshot().blocks(target, data)):
+                return f"Blocked: {REFUSAL}"
         except DroppedFileRefused as e:
             self.audit.record("dropped_file_refused", path=str(target), reason=str(e))
             return f"Blocked: {e}"

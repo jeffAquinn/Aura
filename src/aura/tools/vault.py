@@ -27,6 +27,7 @@ from aura.audit import AuditLog, acting_as, asked_by, current_actor
 from aura.capabilities import GENERATED_MARK, RENDERED
 from aura.changes import ChangeStore
 from aura.corrections import CorrectionStore
+from aura.holds import EMPTY, REFUSAL, HoldStore, Policy
 
 READ_LIMIT = 24_000  # chars one read_file call returns (~6k tokens; the offset reads on)
 LIST_LIMIT = 1_000  # entries returned by list_vault
@@ -483,7 +484,8 @@ def human_size(n: int) -> str:
 
 
 class Vault:
-    def __init__(self, root: Path, audit: AuditLog, project: str = "Aura"):
+    def __init__(self, root: Path, audit: AuditLog, project: str = "Aura", *, holds: HoldStore | None = None):
+        self.holds = holds
         self.skill_folders = skill_folders(project)
         # The change store (Trust Ledger B1): set by the Toolbox. Each write keeps the earlier content.
         self.changes: ChangeStore | None = None
@@ -498,6 +500,14 @@ class Vault:
         # read_file reaches outside the Vault, one granted file at a time.
         from aura.dropped_files import DroppedFiles
         self.dropped = DroppedFiles(audit, self.root, READ_LIMIT)
+        self.dropped.holds = holds
+
+    def policy(self) -> Policy:
+        return self.holds.snapshot() if self.holds else EMPTY
+
+    def _require(self, target: Path, data: bytes) -> None:
+        if self.policy().blocks(target, data):
+            raise VaultError(REFUSAL)
 
     def ensure_exists(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -776,7 +786,8 @@ class Vault:
         f = self.resolve(path)
         if not f.is_file():
             return f"'{path}' is a folder; use list_vault." if f.is_dir() else f"'{path}' does not exist."
-        data, rel = f.read_bytes(), self.rel(f)
+        data, rel = personal_data.read_plain(f), self.rel(f)
+        self._require(f, data)
         binary = b"\x00" in data[:8192]
         text = "" if binary else data.decode("utf-8", errors="replace")
         self._refuse_personal(rel, text or None)
@@ -828,6 +839,7 @@ class Vault:
             own = set(self.own_traces())
         except (OSError, ValueError, RuntimeError):  # a search never fails over this: it then leaves nothing out
             own = set()
+        policy = self.policy()
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             dirnames[:] = sorted(d for d in dirnames if d not in BUILD_OUTPUT and not d.startswith(".")
                                  and not (Path(dirpath) / d).is_symlink()
@@ -838,7 +850,9 @@ class Vault:
                 f = Path(dirpath) / name
                 if f.is_symlink() or name.startswith(".") or f.stat().st_size > 2_000_000 or self.rel(f) in own:
                     continue
-                data = f.read_bytes()
+                data = personal_data.read_plain(f)
+                if policy.blocks(f, data):
+                    continue
                 if b"\x00" in data[:8192]:
                     continue
                 text = data.decode("utf-8", errors="replace")
@@ -852,13 +866,22 @@ class Vault:
                 hits = [n for n, line in enumerate(lines) if (phrase in line if in_text else any(w in line for w in unique))]
                 found.append(_Match(self.rel(f), f, text if len(text) <= SEARCH_FULL_CHARS else None,
                                     any(w in title for w in unique), hits, held, in_text))
+        if self.policy().revision != policy.revision or policy.unavailable:
+            raise VaultError(REFUSAL)
         if not found:
             return f"No file in '{self.rel(root)}' contains '{query}'."
         found.sort(key=lambda m: (-m.held, not m.phrase, not m.named, -len(m.hits), m.path))
         out = [f"{len(found)} file(s) for '{query}', best first (n: a matching line, n- its context):"]
         budget, shown = limit, 0
         for rank, m in enumerate(found):
-            text = m.text if m.text is not None else m.file.read_bytes().decode("utf-8", errors="replace")
+            text = m.text
+            if text is None:
+                data = personal_data.read_plain(m.file)
+                if policy.blocks(m.file, data):
+                    continue
+                text = data.decode("utf-8", errors="replace")
+                if personal_data.hidden_from_neo(m.path, text):
+                    continue
             lines = text.splitlines()
             full = rank < SEARCH_FULL_TOP and m.text is not None
             numbers = (range(len(lines)) if full else
@@ -887,6 +910,8 @@ class Vault:
                 shown_files.add(m.path)
             if budget <= 0:
                 break
+        if self.policy().revision != policy.revision:
+            raise VaultError(REFUSAL)
         if shown < len(found):
             rest = [m.path for m in found[shown:]]
             names = ", ".join(rest[:SEARCH_NAMED]) + (", …" if len(rest) > SEARCH_NAMED else "")
@@ -932,6 +957,7 @@ class Vault:
         stopped = ""
         deadline = time.monotonic() + KNOWLEDGE_SEARCH_SECONDS
         timed_out = f"[search stopped after {KNOWLEDGE_SEARCH_SECONDS:g} s: narrow the search]"
+        policy = self.policy()
         for candidate in _walk_files(directories, deadline):
             if candidate is None or time.monotonic() >= deadline:  # files are left unread
                 stopped = timed_out
@@ -950,8 +976,14 @@ class Vault:
                 continue  # a link must never make retrieval escape the vault
             scanned += 1
             try:
-                with source.open("rb") as handle:  # never the whole of a large file
-                    data = handle.read(min(KNOWLEDGE_READ_BYTES, KNOWLEDGE_SEARCH_BYTES - budget))
+                with personal_data.open_plain(source) as handle:
+                    limit_bytes = min(KNOWLEDGE_READ_BYTES, KNOWLEDGE_SEARCH_BYTES - budget)
+                    data = handle.read(limit_bytes + int(policy.restricted))
+                    # A prefix can't show the whole file is permitted: a longer file is checked whole.
+                    longer = len(data) > limit_bytes
+                    if policy.blocks_long(source, data, handle) if longer else policy.blocks(source, data):
+                        continue
+                    data = data[:limit_bytes]
             except OSError:
                 continue
             budget += len(data)
@@ -999,6 +1031,8 @@ class Vault:
             found.append((rank, self.rel(source), " · ".join(how), shown))
             if len(found) > 2 * keep:  # hold the best files only, not every match's text
                 found = sorted(found, key=lambda match: (match[0], match[1]))[:keep]
+        if self.policy().revision != policy.revision or policy.unavailable:
+            raise VaultError(REFUSAL)
         if not found and stopped:  # not "no match": the library wasn't all searched
             return f"The Knowledge search stopped before it found a match for '{_shown_query(query)}'. {stopped}"
         if not found:
@@ -1086,11 +1120,14 @@ class Vault:
             earlier: bytes | None = None
             if existed and not overwrite:
                 return f"'{self.rel(f)}' already exists. To replace it, call write_file with overwrite=true."
+            data = content.encode("utf-8") if isinstance(content, str) else content
+            self._require(f, data)
+            if existed and self.policy().restricted:
+                self._require(f, personal_data.read_plain(f))
             f.parent.mkdir(parents=True, exist_ok=True)
             if expected_sha256 is not None and self._sha256(f) != expected_sha256:
                 raise StaleWriteError("The file changed after approval; review it and ask Aura to propose the overwrite again.")
 
-            data = content.encode("utf-8") if isinstance(content, str) else content
             if existed and self.changes is not None and not _generated:
                 earlier = f.read_bytes()
                 self.changes.keep(earlier)  # before the write: if it can't be kept, nothing changes
@@ -1106,6 +1143,7 @@ class Vault:
                 # committing because an external editor might not honor it.
                 if expected_sha256 is not None and self._sha256(f) != expected_sha256:
                     raise StaleWriteError("The file changed after approval; review it and ask Aura to propose the overwrite again.")
+                self._require(f, data)
                 if existed:
                     os.replace(temp, f)
                 else:
@@ -1218,6 +1256,10 @@ class Vault:
                 if not clutter:
                     raise VaultError("not clutter: only build output, caches and _scratch files are tidied")
                 self._fence(rel)  # the user's corrections (B3)
+                if self.policy().restricted:
+                    if target.is_dir():
+                        raise VaultError(REFUSAL)
+                    self._require(target, personal_data.read_plain(target))
                 destination = trash_dir / target.name
                 n = 2
                 while destination.exists():
@@ -1284,8 +1326,10 @@ class Vault:
             target.rmdir()
             kind = "folder"
         else:
-            earlier = target.read_bytes() if self.changes is not None else None
+            earlier = personal_data.read_plain(target) if self.changes is not None or self.policy().restricted else None
             if earlier is not None:
+                self._require(target, earlier)
+            if earlier is not None and self.changes is not None:
                 self.changes.keep(earlier)  # before the unlink: if it can't be kept, nothing is deleted
             target.unlink()
             kind = "file"

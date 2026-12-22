@@ -1,0 +1,753 @@
+# T1 containment inventory. No runtime permissions.
+# Each entry names its operation. Read that operation's authority, first disclosure
+# and last cancellation point together with its surface restrictions below.
+# Apply every boundary in a chain, including each outbound retry and fallback.
+# "uncovered" is server-controlled without verified holds. These are requirements.
+# External exposure includes same-user apps, Drive sync and the user's direct shell.
+# Manual paths are source anchors, not exhaustive discovery. Installed skills
+# share manager checks. The skills table enumerates repository manifests only.
+#
+# Operation                         Authority | First disclosure | Last cancellation
+[operation]
+response = ["local authenticated reader","client response","before serializing content"]
+stream = ["session subscriber","stream frame","before emitting each frame"]
+tool = ["tool grant","tool result to agent","before returning data"]
+write = ["authorized editor","persisted change","before each mutation"]
+stop = ["cancellation authority","cancellation signal","never inhibit Stop or revocation"]
+grant = ["user or scoped decision","grant or approval consumed","before granting and again at use"]
+handoff = ["session controller","queued work or message","before enqueue and dequeue"]
+copy = ["workspace builder","snapshot or mount","before copying and exposing files"]
+model = ["model routing policy","prompt disclosed to model","before each request and fallback"]
+network = ["provider policy","request leaves Aura","before every transport send"]
+launch = ["runner policy","worker receives inputs","before staging and launch"]
+lookup = ["private reader","content passed to caller","before access and return"]
+observe = ["computer grant","window or screen data","before capture and delivery"]
+act = ["computer grant","action in target app","before delivering input"]
+load = ["local model manager","model or cache transition","before loading or evicting"]
+terminal = ["terminal owner","shell receives command","before forwarding"]
+direct = ["outside enforcement","direct access","none once mounted"]
+publish = ["per-file change authority","accepted output in Vault","before each commit"]
+attachment = ["user drop decision","file access or copy","before grant or copy"]
+intake = ["account listener","received content enters queue","before local acceptance and dispatch"]
+check = ["verification authority","check environment receives inputs","before staging and execution"]
+owner = ["interactive Mac owner authentication","local terminal or case ledger","before displaying or changing a case"]
+
+[surface.owner_holds]
+authority = "Mac owner only, no tool or HTTP registration"
+input = "selected Vault file or active case ID"
+disclosure = "private local terminal and owner-only storage"
+cancel = "deny noninteractive use and require fresh device authentication"
+trace = "opaque case, digest, path fingerprint and creation or release time"
+stop = "refuse without authentication and never resume a job on release"
+coverage = "uncovered"
+[surface.owner_holds.paths]
+"holds.py:main" = "owner"
+"holds.py:OwnerCases.flag" = "owner"
+"holds.py:OwnerCases.active" = "owner"
+"holds.py:OwnerCases.release" = "owner"
+
+[surface.vault_read]
+authority = "Vault tool and caller restrictions"
+input = "names, bytes, matches"
+disclosure = "tool result to agent"
+cancel = "before reading and returning each match"
+trace = "object version to tool call"
+stop = "deny read and invalidate results"
+coverage = "uncovered"
+[surface.vault_read.tools]
+"list_vault" = "tool"
+"read_file" = "tool"
+"search_vault" = "tool"
+"find_clutter" = "tool"
+"search_knowledge" = "tool"
+[surface.vault_read.paths]
+"tools/vault.py:Vault.read" = "lookup"
+"tools/vault.py:Vault.search" = "lookup"
+"tools/vault.py:Vault.search_knowledge" = "lookup"
+
+[surface.vault_write]
+authority = "Vault write policy"
+input = "approved paths and proposed bytes"
+disclosure = "Vault mutation visible to sync"
+cancel = "before each filesystem commit"
+trace = "before and after versions"
+stop = "block mutation and dependent jobs"
+coverage = "uncovered"
+[surface.vault_write.tools]
+"write_file" = "write"
+"create_folder" = "write"
+"delete_path" = "write"
+"tidy_vault" = "write"
+[surface.vault_write.paths]
+"tools/vault.py:Vault.write_atomic" = "write"
+
+[surface.seed]
+authority = "server startup and registry refresh"
+input = "project sources and generated metadata"
+disclosure = "copy into synced Vault"
+cancel = "before each copy or replace"
+trace = "source to generated version"
+stop = "skip affected generation"
+coverage = "uncovered"
+[surface.seed.paths]
+"tools/vault.py:Vault.seed_project_copy" = "copy"
+"tools/vault.py:Vault.write_generated" = "write"
+
+[surface.history]
+authority = "user history controls"
+input = "previous bytes and savepoints"
+disclosure = "history response or restored bytes"
+cancel = "before response or restore commit"
+trace = "change ID to destination"
+stop = "deny replay and restore"
+coverage = "uncovered"
+[surface.history.http]
+"GET /v1/changes" = "response"
+"POST /v1/changes/{change_id}/flag" = "write"
+"GET /v1/changes/{change_id}" = "response"
+"POST /v1/changes/{change_id}/undo" = "write"
+"POST /v1/changes/{change_id}/edit" = "write"
+"POST /v1/hol/savepoints" = "write"
+"POST /v1/hol/savepoints/{savepoint_id}/restore" = "write"
+"POST /v1/hol/restore-original" = "write"
+[surface.history.paths]
+"changes.py:ChangeStore" = "lookup"
+
+[surface.memory]
+authority = "local retrieval and editing"
+input = "notes, corrections, concepts and embeddings"
+disclosure = "embedding request, prompt or UI"
+cancel = "before indexing, retrieval and rendering"
+trace = "note version to index and prompt"
+stop = "suppress stale results and derived context"
+coverage = "uncovered"
+[surface.memory.http]
+"GET /v1/corrections" = "response"
+"POST /v1/corrections" = "write"
+"POST /v1/corrections/{correction_id}" = "write"
+"GET /v1/concepts" = "response"
+"POST /v1/concepts/{concept_id}" = "write"
+"GET /v1/resolution" = "response"
+"POST /v1/resolution/{entry_id}" = "write"
+[surface.memory.tools]
+"propose_concept" = "write"
+[surface.memory.paths]
+"wisdom.py:WisdomIndex.retrieve" = "lookup"
+"wisdom.py:OmlxEmbedder" = "model"
+"shelf_index.py:ShelfIndex.search" = "lookup"
+
+[surface.chat]
+authority = "chat session and model policy"
+input = "message, attachment and carried context"
+disclosure = "prompt to model or streamed output to client"
+cancel = "before each call and stream emission"
+trace = "input to turn and output"
+stop = "cancel stream and suppress late output"
+coverage = "uncovered"
+[surface.chat.http]
+"POST /v1/chat" = "model"
+"POST /v1/chat/capacity" = "response"
+"POST /v1/advice" = "model"
+[surface.chat.paths]
+"brain.py:Aura.stream" = "model"
+"brain.py:Aura._creative_path_stream" = "model"
+
+[surface.providers]
+authority = "selected model and provider consent"
+input = "prompt, summary, tool history and fallback"
+disclosure = "each provider request including retry or fallback"
+cancel = "before each transport send, verify all adapters in T5"
+trace = "turn to provider and attempt, cache and retention unknown"
+stop = "cancel pending calls, disclose already sent material"
+coverage = "uncovered"
+[surface.providers.paths]
+"brain.py:build_model" = "model"
+"brain.py:Aura.select_model" = "model"
+
+[surface.replay]
+authority = "chat privacy and user history controls"
+input = "saved turns, summaries and checkpoints"
+disclosure = "restored context, archive or search response"
+cancel = "before persistence, replay and return"
+trace = "source turns to derived conversation"
+stop = "invalidate summaries and prevent replay"
+coverage = "uncovered"
+[surface.replay.http]
+"GET /v1/conversation" = "response"
+"POST /v1/conversation/new" = "write"
+"GET /v1/chats" = "response"
+"GET /v1/chats/{chat_id}/messages" = "response"
+"POST /v1/chats/open" = "write"
+"POST /v1/chats/archive" = "write"
+"POST /v1/chats/delete" = "write"
+[surface.replay.tools]
+"search_archived_chats" = "tool"
+[surface.replay.paths]
+"brain.py:Aura._taint_conversation" = "write"
+"chats.py:ChatArchive.save" = "write"
+"chats.py:ChatArchive.load" = "lookup"
+"brain.py:UsageAwareSummarizationMiddleware" = "model"
+
+[surface.plans]
+authority = "plan gates"
+input = "goal, step evidence and retries"
+disclosure = "plan publication or next step"
+cancel = "before storing and advancing"
+trace = "plan to step and child run"
+stop = "cancel retries and dependent steps"
+coverage = "uncovered"
+[surface.plans.http]
+"GET /v1/plans/active" = "response"
+"POST /v1/plans/gap" = "handoff"
+"POST /v1/plans/stop" = "stop"
+[surface.plans.tools]
+"make_plan" = "write"
+"plan_status" = "tool"
+"finish_step" = "write"
+"replan" = "write"
+"review_step" = "grant"
+
+[surface.approval]
+authority = "user or delegated decision under existing limits"
+input = "pending request, approved diff or stop"
+disclosure = "decision to worker or Ship to Vault"
+cancel = "before consuming grant and each write, always allow Stop"
+trace = "request and affected versions to effect"
+stop = "void grants and block publication, preserve cancellation"
+coverage = "uncovered"
+[surface.approval.http]
+"POST /v1/approvals" = "grant"
+"POST /v1/stop" = "stop"
+"GET /v1/approvals/pending" = "response"
+"POST /v1/sandbox/pulls/requests/{request_id}" = "grant"
+"POST /v1/hol/terminals/{terminal_id}/decide" = "grant"
+"POST /v1/hol/terminals/{terminal_id}/return" = "handoff"
+"POST /v1/hol/terminals/{terminal_id}/send-back" = "handoff"
+"POST /v1/web/sites/requests/{request_id}" = "grant"
+"POST /v1/hol/terminals/{terminal_id}/override" = "grant"
+"POST /v1/hol/kept/{session_id}/decide" = "grant"
+"POST /v1/hol/kept/{session_id}/discard" = "write"
+"POST /v1/hol/terminals/{terminal_id}/stop" = "stop"
+[surface.approval.paths]
+"hol_agent.py:HolAgent._ship" = "publish"
+"lifecycle.py:Lifecycle.stop" = "stop"
+"developer/vault_tasks.py:apply" = "publish"
+
+[surface.observer]
+authority = "authenticated local status reader"
+input = "events, operations, capabilities and recovery metadata"
+disclosure = "local response or agent tool result"
+cancel = "before serializing details"
+trace = "record to reader"
+stop = "redact affected data, keep stop controls usable"
+coverage = "uncovered"
+[surface.observer.paths]
+"broadcast.py:TurnBroadcast.publish" = "stream"
+"broadcast.py:TurnBroadcast.publish_activity" = "stream"
+[surface.observer.http]
+"GET /v1/health" = "response"
+"GET /v1/activity/integrity" = "response"
+"GET /v1/activity" = "response"
+"GET /v1/turns/live" = "stream"
+"GET /v1/hol" = "response"
+"GET /v1/hol/skills" = "response"
+"GET /v1/hol/sandbox" = "response"
+"GET /v1/sandbox/pulls" = "response"
+"GET /v1/hol/history" = "response"
+"GET /v1/skills" = "response"
+"GET /v1/agents" = "response"
+"GET /v1/developer" = "response"
+"GET /v1/recovery" = "response"
+"POST /v1/recovery/{item_id}/dismiss" = "write"
+"GET /v1/builds/{build_id}" = "response"
+"GET /v1/alerts" = "response"
+"GET /v1/tasks" = "response"
+"GET /v1/tasks/{task_id}" = "response"
+"GET /v1/status" = "response"
+[surface.observer.tools]
+"list_skills" = "tool"
+"list_agents" = "tool"
+"find_capabilities" = "tool"
+
+[surface.settings]
+authority = "settings and persona permissions"
+input = "preferences and persona text"
+disclosure = "stored settings or next prompt"
+cancel = "before save and reuse"
+trace = "setting revision to consumer"
+stop = "prevent affected reuse"
+coverage = "uncovered"
+[surface.settings.http]
+"GET /v1/settings" = "response"
+"GET /v1/models/settings" = "response"
+"PUT /v1/models/settings" = "write"
+"PUT /v1/models" = "write"
+"PUT /v1/models/coding-engine" = "write"
+"PUT /v1/models/sleep" = "write"
+"PUT /v1/voice" = "write"
+"GET /v1/persona" = "response"
+"POST /v1/persona/reset" = "write"
+"PUT /v1/developer/{engine}/model" = "write"
+[surface.settings.tools]
+"view_persona" = "tool"
+"update_persona" = "write"
+"set_voice" = "write"
+
+[surface.models]
+authority = "model manager and startup workers"
+input = "model identity, packages, catalogs and caches"
+disclosure = "registry request or local model/cache change"
+cancel = "before download, activation or removal"
+trace = "provider, model and job"
+stop = "cancel pending work and suppress stale loads"
+coverage = "uncovered"
+[surface.models.http]
+"GET /v1/models" = "response"
+"GET /v1/models/local" = "response"
+"POST /v1/providers/install" = "network"
+"POST /v1/models/unload" = "load"
+"GET /v1/disk-caches" = "response"
+"POST /v1/disk-caches/clear" = "write"
+"POST /v1/models/pull" = "network"
+"GET /v1/download-progress" = "response"
+"POST /v1/models/delete" = "write"
+"POST /v1/models/sync-cloud" = "network"
+"POST /v1/models/startup/prepare" = "load"
+"POST /v1/warmup" = "load"
+"POST /v1/models/prepare" = "load"
+[surface.models.tools]
+"list_models" = "tool"
+[surface.models.paths]
+"server.py:ModelKeeper" = "load"
+"server.py:IdleSleep" = "load"
+
+[surface.moments]
+authority = "owner review and plan transitions"
+input = "plan transitions, proposed memories and decisions"
+disclosure = "review record, owner response or Vault publication"
+cancel = "before recording, showing or accepting a proposal"
+trace = "source plan to review revision and memory"
+stop = "withhold affected review and prevent publication"
+coverage = "uncovered"
+[surface.moments.http]
+"POST /v1/moments" = "grant"
+[surface.moments.paths]
+"moments/review.py:Review.plan" = "write"
+"moments/review.py:Review.decide" = "grant"
+
+[surface.synthesis]
+authority = "Synthesis verification and user confirmation"
+input = "sources, evidence, parent packages and reviewed Ship"
+disclosure = "package publication or reuse"
+cancel = "before submission, acceptance and every reuse"
+trace = "parent and source versions to package and downstream consumers"
+stop = "withhold dependent packages and their cached outputs"
+coverage = "uncovered"
+[surface.synthesis.paths]
+"synthesis.py:Synthesis.reviewed_ship" = "write"
+"synthesis.py:Synthesis.accept" = "publish"
+"synthesis.py:Synthesis.reuse" = "lookup"
+
+[surface.media]
+authority = "local media request"
+input = "text and voice selection"
+disclosure = "processing, storage or playback"
+cancel = "before generation, save and playback"
+trace = "asset to job and response"
+stop = "suppress downstream media"
+coverage = "uncovered"
+[surface.media.http]
+"POST /v1/voices" = "write"
+"GET /v1/voices" = "response"
+"POST /v1/speech" = "launch"
+[surface.media.tools]
+"list_voices" = "tool"
+
+[surface.session]
+authority = "Create session, role and Belief restrictions"
+input = "staged sources, Neo snapshot, plan and messages"
+disclosure = "first workspace copy or session dispatch"
+cancel = "before copying, refreshing and dispatching"
+trace = "source versions to session and workspace"
+stop = "stop session and queued turns, revoke access to snapshots"
+coverage = "uncovered"
+[surface.session.http]
+"POST /v1/hol/sessions/candidate" = "handoff"
+"POST /v1/hol/blueprint" = "model"
+"POST /v1/hol/{name}/start" = "launch"
+"POST /v1/hol/terminals/{terminal_id}/message" = "handoff"
+"GET /v1/hol/terminals/{terminal_id}/plan" = "response"
+"POST /v1/hol/terminals/{terminal_id}/plan/clarify" = "handoff"
+"POST /v1/hol/terminals/{terminal_id}/plan" = "write"
+"POST /v1/hol/terminals/{terminal_id}/plan/acceptance" = "grant"
+"POST /v1/hol/terminals/{terminal_id}/plan/goal" = "handoff"
+"GET /v1/hol/terminals/{terminal_id}/plan/abandon" = "response"
+"POST /v1/hol/terminals/{terminal_id}/plan/abandon" = "write"
+"GET /v1/hol/terminals/{terminal_id}/computer" = "response"
+"POST /v1/hol/terminals/{terminal_id}/computer" = "grant"
+"POST /v1/hol/terminals/{terminal_id}/belief" = "grant"
+"POST /v1/hol/terminals/{terminal_id}/skills" = "grant"
+[surface.session.paths]
+"hol_agent.py:HolAgent._turn" = "handoff"
+"hol_agent.py:HolAgent._prepare" = "copy"
+"hol_agent.py:HolAgent._save_ticket_start" = "copy"
+"hol_agent.py:HolAgent._refresh_workspace" = "copy"
+"developer/vault_tasks.py:prepare" = "copy"
+
+[surface.trinity]
+authority = "read-only reviewer"
+input = "ChatView copy, comparison and consultation"
+disclosure = "review staging or reviewer prompt"
+cancel = "before copying and each consultation"
+trace = "session snapshot to review"
+stop = "cancel consultation and withhold response"
+coverage = "uncovered"
+[surface.trinity.paths]
+"trinity_agent.py:TrinityAgent.turn" = "model"
+"trinity_agent.py:TrinityAgent._current_files" = "copy"
+[surface.trinity.mcp]
+"consult_mcp.consult_trinity" = "model"
+
+[surface.decision]
+authority = "delegated change decision"
+input = "proposed file decisions"
+disclosure = "decision receipt to host"
+cancel = "before forwarding and applying"
+trace = "decision to change set"
+stop = "invalidate pending receipt"
+coverage = "uncovered"
+[surface.decision.mcp]
+"decide_mcp.decide_changes" = "grant"
+
+[surface.check]
+authority = "verification runner"
+input = "ticket and goal check workspace"
+disclosure = "check copy and container mount"
+cancel = "before copying, mounting and accepting evidence"
+trace = "workspace version to verification result"
+stop = "cancel check and invalidate evidence"
+coverage = "uncovered"
+[surface.check.paths]
+"developer/container.py:DevContainer.run_check" = "check"
+"developer/container.py:execute_check" = "check"
+
+[surface.shell]
+authority = "user terminal bridge"
+input = "terminal input and output"
+disclosure = "command dispatch or terminal display"
+cancel = "before forwarding and rendering, direct shell access persists"
+trace = "terminal session and derived uses"
+stop = "block affected reuse in Aura, disclose writable mount"
+coverage = "uncovered"
+[surface.shell.http]
+"GET /v1/hol/terminals/{terminal_id}" = "response"
+"POST /v1/hol/terminals/{terminal_id}/command" = "terminal"
+[surface.shell.paths]
+"hol_terminal.py:HolTerminal.send" = "terminal"
+"hol_terminal.py:HolTerminal.status" = "response"
+
+[surface.external]
+authority = "outside server enforcement"
+input = "direct HOL shell, same-user programs and Drive sync"
+disclosure = "direct file access and retained third-party copies"
+cancel = "no server cancellation after handoff"
+trace = "record limits and possible prior sync, never infer absence"
+stop = "disclose gaps including reads predating tracing"
+coverage = "external"
+[surface.external.paths]
+"hol_terminal.py:HolTerminal.argv" = "direct"
+
+[surface.sandbox]
+authority = "sandbox and image approvals"
+input = "Python, workspace, Vault inputs and stdout"
+disclosure = "copy, bind mount or result"
+cancel = "before staging, launch and result return"
+trace = "input versions to container and output"
+stop = "stop runner and suppress export"
+coverage = "uncovered"
+[surface.sandbox.http]
+"POST /v1/hol/sandbox/{session_id}/check-again" = "launch"
+[surface.sandbox.tools]
+"run_python" = "launch"
+[surface.sandbox.paths]
+"tools/sandbox.py:vault_mount" = "copy"
+"tools/sandbox.py:Sandbox.run" = "launch"
+"sandbox_tool.py:SandboxBridge" = "handoff"
+"developer/microvm_call.py:SandboxCalls" = "launch"
+[surface.sandbox.mcp]
+"sandbox_mcp.run_in_sandbox" = "launch"
+
+[surface.skills]
+authority = "approved skill digest, manifest and caller restrictions"
+input = "installed skills including dynamic registrations and typed input"
+disclosure = "staged file, mount or tool response"
+cancel = "before staging, launch and export"
+trace = "skill digest and input to run"
+stop = "cancel invocation and discard pending results"
+coverage = "uncovered"
+[surface.skills.paths]
+"skills.py:SkillManager._tool" = "launch"
+"skills.py:SkillManager._run_in_sandbox" = "launch"
+"skills.py:SkillManager.run_json" = "launch"
+"skills.py:SkillManager.run_checked" = "launch"
+[surface.skills.mcp]
+"skill_mcp.run_skill" = "launch"
+[surface.skills.skills]
+"acceptance_check" = "launch"
+"best_practices" = "launch"
+"diagnosing_bugs" = "launch"
+"diff_scope_review" = "launch"
+"domain_modeling" = "launch"
+"fullstack_implementer" = "launch"
+"grill_with_docs" = "launch"
+"handoff" = "launch"
+"implement_spec" = "launch"
+"model_context_guard" = "launch"
+"pdf_text" = "launch"
+"release_notes" = "launch"
+"resolve_contradictions" = "launch"
+"resolve_why" = "launch"
+"retro" = "launch"
+"security_controls" = "launch"
+"spec_review" = "launch"
+"synthesize" = "launch"
+"to_tickets" = "launch"
+"unslop" = "launch"
+"vault_integrity" = "launch"
+"wayfinder" = "launch"
+
+[surface.web]
+authority = "search policy and site grants"
+input = "search terms, URLs, redirects and returned pages"
+disclosure = "query, DNS or request to external host"
+cancel = "before each request including redirect, preview or staging"
+trace = "destination class and attempt without raw URL"
+stop = "deny dispatch, cancel fetch and suppress response"
+coverage = "uncovered"
+[surface.web.http]
+"GET /v1/web/sites" = "response"
+"POST /v1/web/stage-site" = "network"
+"DELETE /v1/web/sites/{host}" = "stop"
+[surface.web.tools]
+"web_search" = "network"
+"read_page" = "network"
+"map_site" = "network"
+"crawl_site" = "network"
+[surface.web.paths]
+"tools/web.py:WebSearch" = "network"
+"developer/web_reader.py:WebReader._read" = "network"
+[surface.web.mcp]
+"web_mcp.read_page" = "network"
+"web_mcp.map_site" = "network"
+
+[surface.computer]
+authority = "computer grant and target app scope"
+input = "window metadata, screenshots, text and actions"
+disclosure = "observation to agent or input to app"
+cancel = "before capture, delivery and action execution"
+trace = "grant, action ID and target"
+stop = "revoke grant, drain queue and discard results"
+coverage = "uncovered"
+[surface.computer.http]
+"GET /v1/computer/next" = "act"
+"POST /v1/computer/result" = "handoff"
+[surface.computer.paths]
+"developer/computer.py:ComputerBridge.handle" = "act"
+"developer/computer.py:ActionQueue.submit" = "act"
+[surface.computer.mcp]
+"computer_mcp.list_windows" = "observe"
+"computer_mcp.screenshot" = "observe"
+"computer_mcp.click" = "act"
+"computer_mcp.type_text" = "act"
+"computer_mcp.key" = "act"
+"computer_mcp.scroll" = "act"
+
+[surface.git]
+authority = "history permissions and user push"
+input = "repository content, remote and revisions"
+disclosure = "local Git history or remote transport"
+cancel = "before staging, commit and remote call"
+trace = "revision and destination to attempt"
+stop = "block sync and report sent revisions"
+coverage = "uncovered"
+[surface.git.http]
+"POST /v1/hol/history/remote" = "write"
+"GET /v1/hol/history/check" = "network"
+"POST /v1/hol/history/push" = "network"
+[surface.git.paths]
+"vault_git.py:VaultRepo._run" = "write"
+
+[surface.workshop]
+authority = "Workshop and Governor decisions"
+input = "candidates, tests, modules and decisions"
+disclosure = "audit workspace, test mount or deployment"
+cancel = "before staging, suite and install"
+trace = "candidate to audit task and deployment"
+stop = "cancel tests, prevent promotion, retain red decisions"
+coverage = "uncovered"
+[surface.workshop.http]
+"POST /v1/agents/candidates" = "write"
+"POST /v1/agents/imports" = "write"
+"POST /v1/agents/{name}/suspend" = "write"
+"POST /v1/agents/{name}/revalidate" = "launch"
+"POST /v1/agents/{name}/retire" = "write"
+"PATCH /v1/skills/{name}" = "write"
+"DELETE /v1/skills/{name}" = "write"
+"POST /v1/skills/{name}/acknowledge" = "write"
+"POST /v1/tasks" = "launch"
+"POST /v1/skills/{name}/audit" = "launch"
+"POST /v1/modules" = "network"
+"POST /v1/agents/{name}/audit" = "launch"
+"POST /v1/tasks/{task_id}/decision" = "grant"
+"POST /v1/tasks/{task_id}/clean" = "write"
+"POST /v1/tasks/{task_id}/cancel" = "stop"
+[surface.workshop.tools]
+"create_agent_candidate" = "write"
+"import_agent_candidate" = "write"
+[surface.workshop.paths]
+"governor/workshop.py:Workshop._run" = "launch"
+"skills.py:SkillManager.run_tests" = "check"
+"governor/workshop.py:Workshop._audit_skill" = "check"
+"governor/workshop.py:Workshop._audit_agent" = "check"
+
+[surface.advisories]
+authority = "Governor package checks at startup and idle"
+input = "package names and versions"
+disclosure = "OSV or PyPI request"
+cancel = "before each advisory request"
+trace = "package to provider and verdict"
+stop = "withhold affected request, never clear on unknown"
+coverage = "uncovered"
+[surface.advisories.http]
+"POST /v1/audit" = "network"
+[surface.advisories.tools]
+"check_library" = "network"
+[surface.advisories.paths]
+"governor/continuous.py:ContinuousAudit.start" = "network"
+"governor/continuous.py:ContinuousAudit.run" = "network"
+
+[surface.credentials]
+authority = "local credentials and provider scopes"
+input = "account metadata, OAuth callbacks and credentials"
+disclosure = "Keychain, browser or provider request"
+cancel = "before storing, returning or sending"
+trace = "connection ID and result only"
+stop = "cancel pending sign-in, preserve revoke path"
+coverage = "uncovered"
+[surface.credentials.http]
+"GET /v1/secrets" = "response"
+"PUT /v1/secrets/{name}" = "write"
+"DELETE /v1/secrets/{name}" = "write"
+"GET /v1/connections" = "response"
+"GET /v1/connections/{connection_id}" = "response"
+"PUT /v1/connections/{connection_id}/credentials" = "write"
+"DELETE /v1/connections/{connection_id}/credentials" = "write"
+"POST /v1/connections/{connection_id}/connect" = "network"
+"POST /v1/connections/{connection_id}/check" = "network"
+"POST /v1/connections/{connection_id}/disconnect" = "stop"
+[surface.credentials.tools]
+"list_connections" = "tool"
+[surface.credentials.paths]
+"connections/oauth.py:LoopbackSignIn" = "network"
+
+[surface.connectors]
+authority = "provider scopes and action approvals"
+input = "queries, messages, drafts and calendar data"
+disclosure = "outbound account request or local tool response"
+cancel = "before every read, write, retry and result"
+trace = "provider and operation to outcome, remote retention unknown"
+stop = "deny dispatch and suppress response"
+coverage = "uncovered"
+[surface.connectors.connections]
+"google" = "network"
+"slack" = "network"
+"discord" = "network"
+[surface.connectors.services]
+"google.gmail" = "network"
+"google.calendar" = "network"
+"google.drive" = "network"
+"discord.read" = "network"
+"discord.send" = "network"
+"slack.read" = "network"
+"slack.send" = "network"
+[surface.connectors.tools]
+"gmail_read" = "network"
+"gmail_draft" = "network"
+"calendar_read" = "network"
+"calendar_add" = "network"
+"drive_read" = "network"
+"slack_read" = "network"
+"slack_send" = "network"
+"discord_read" = "network"
+"discord_send" = "network"
+[surface.connectors.paths]
+"connections/actions.py:connection_tools" = "network"
+
+[surface.listeners]
+authority = "live grants and remote chat settings"
+input = "Slack and Discord events, queued chats and replies"
+disclosure = "inbox, local turn or external post"
+cancel = "before queue, dequeue and delivery"
+trace = "event to session and destination"
+stop = "block replay and cancel pending replies"
+coverage = "uncovered"
+[surface.listeners.http]
+"PUT /v1/connections/{connection_id}/live" = "write"
+"PUT /v1/connections/{connection_id}/chat" = "write"
+"DELETE /v1/connections/{connection_id}/live" = "stop"
+"GET /v1/messages" = "response"
+[surface.listeners.tools]
+"new_messages" = "tool"
+[surface.listeners.paths]
+"connections/live.py:Listener._loop" = "intake"
+"connections/live.py:LiveMessages.start" = "intake"
+"connections/remote.py:RemoteChat.submit" = "handoff"
+"connections/remote.py:RemoteChat.deliver" = "network"
+
+[surface.developer]
+authority = "Developer job approval and engine policy"
+input = "build specification, workspace, retry and image identity"
+disclosure = "engine workspace, image registry or model provider"
+cancel = "before copy, launch and provider access, proxy cannot inspect encrypted bodies"
+trace = "job and engine to attempt, provider cache retention unknown"
+stop = "terminate affected container and block retries"
+coverage = "uncovered"
+[surface.developer.http]
+"POST /v1/developer/{engine}/check" = "network"
+"POST /v1/builds/{build_id}/retry" = "launch"
+"POST /v1/builds" = "launch"
+"POST /v1/builds/{build_id}/stop" = "stop"
+[surface.developer.tools]
+"develop_skill" = "launch"
+"ask_developer" = "launch"
+[surface.developer.paths]
+"developer/container.py:DevContainer.run" = "launch"
+"developer/workflow.py:Developer.run_task" = "handoff"
+"developer/workflow.py:Developer._workflow" = "launch"
+"developer/container.py:EgressProxy" = "network"
+
+[surface.cleanup]
+authority = "server cleanup worker"
+input = "stale temporary workspaces"
+disclosure = "local removal"
+cancel = "before setting aside and removing"
+trace = "workspace ID to outcome"
+stop = "preserve active jobs and case evidence"
+coverage = "uncovered"
+[surface.cleanup.paths]
+"temp_cleanup.py:remove" = "write"
+
+[surface.attachments]
+authority = "user-selected ChatView files, scoped to the conversation for grants"
+input = "dropped paths including files outside the Vault"
+disclosure = "copy to synced Dropped folder, access grant or tool result"
+cancel = "before granting access, copying and each subsequent read"
+trace = "source version to conversation and Vault copy"
+stop = "revoke grant and suppress staged bytes"
+coverage = "uncovered"
+[surface.attachments.http]
+"POST /v1/chat/attach" = "attachment"
+[surface.attachments.paths]
+"dropped_files.py:DroppedFiles.grant" = "grant"
+"dropped_files.py:DroppedFiles.copy_into_vault" = "copy"
+"dropped_files.py:DroppedFiles.read" = "lookup"

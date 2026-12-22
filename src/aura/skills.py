@@ -661,6 +661,11 @@ class SkillManager:
         if approval.get("exact") is not True or approval.get("digest") != skill.digest or read.digest() != (approval["digest"], True):
             raise SkillChanged(f"{skill.name} changed after its approval")
         manifest = manifest_of(skill.name, read.files)  # what it may do is what these files say: they were approved
+        holds = getattr(self.sandbox, "holds", None)
+        if holds:
+            policy = holds.snapshot()
+            if any(policy.blocks(skill.path / rel, data) for rel, data in read.files.items()):
+                raise SandboxUnavailable("This material is unavailable.")
         try:
             with tempfile.TemporaryDirectory(prefix="aura-skill-run-") as private:
                 copy = Path(private) / skill.name
@@ -737,6 +742,9 @@ class SkillManager:
         reads = manifest.get("permissions", {}).get("vault") == "read"
         if reads and workspace is None:
             raise SkillRefused("workspace", f"{name} reads files, and this run has no workspace")
+        holds = getattr(self.sandbox, "holds", None)
+        if holds and holds.snapshot().restricted:
+            raise SkillRefused("unavailable", "This material is unavailable.")
         with tempfile.TemporaryDirectory(prefix="aura-skill-run-") as scratch:
             copy = Path(scratch) / "skill"
             checked_copy(skill.path, copy)
@@ -776,6 +784,11 @@ class SkillManager:
             vault = manifest_of(folder.name, read.files)["permissions"]["vault"] == "read"
         except (SkillError, OSError, SyntaxError):
             return other
+        holds = getattr(self.sandbox, "holds", None)
+        if holds:
+            policy = holds.snapshot()
+            if (vault and policy.restricted) or any(policy.blocks(folder / rel, data) for rel, data in read.files.items()):
+                return other
         with tempfile.TemporaryDirectory(prefix="aura-skill-tests-") as private:  # only the user can open it
             copy = Path(private) / folder.name
             read.write(copy)

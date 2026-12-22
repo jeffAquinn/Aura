@@ -42,6 +42,7 @@ import httpx
 
 from aura.corrections import CorrectionStore, fenced
 from aura.developer.computer import read_json_nofollow, write_json_atomic
+from aura.holds import HoldStore
 
 WISDOM = "Wisdom"
 INDEX_FILE = "wisdom_vectors.json"
@@ -229,7 +230,8 @@ def _cosine(a: list[float], b: list[float]) -> float:
 
 class WisdomIndex:
     def __init__(self, vault_root: Path, data_dir: Path, corrections: CorrectionStore | None,
-                 embedder: Embedder | None = None, audit: Any = None):
+                 embedder: Embedder | None = None, audit: Any = None, *, holds: HoldStore | None = None):
+        self.holds = holds
         self.root = Path(vault_root)
         self.cache = Path(data_dir) / INDEX_FILE
         try:
@@ -272,7 +274,10 @@ class WisdomIndex:
             info = os.fstat(handle.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > NOTE_BYTES:
                 return None
-            return handle.read(NOTE_BYTES).decode("utf-8", errors="replace")
+            data = handle.read(NOTE_BYTES + 1)
+            if len(data) > NOTE_BYTES or (self.holds and self.holds.snapshot().blocks(self.root / path, data)):
+                return None
+            return data.decode("utf-8", errors="replace")
 
     def _load_cache(self) -> dict[str, Any]:
         return read_json_nofollow(self.cache, INDEX_BYTES) or {}
@@ -365,7 +370,8 @@ class WisdomIndex:
             notes = self.fenced_notes() if query.strip() else []
             if not notes:
                 return ""
-            key = (query, tuple((p, *self._stamp(p)) for p in notes))
+            revision = self.holds.snapshot().revision if self.holds else None
+            key = (query, revision, tuple((p, *self._stamp(p)) for p in notes))
             with self._memo_lock:
                 if key in self._memo:
                     return self._memo[key]

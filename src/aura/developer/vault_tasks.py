@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from aura import private_places
+from aura.holds import EMPTY, REFUSAL, Policy
 from aura.moral_code import with_code
 from aura.personal_data import open_plain, read_plain
 from aura.tools.vault import (
@@ -278,7 +279,7 @@ def total_size(files: list[Path]) -> int:
     return size
 
 
-def copy_listed(path: Path, target: Path) -> tuple[str, int] | None:
+def copy_listed(path: Path, target: Path, policy: Policy = EMPTY) -> tuple[str, int] | None:
     """Copy one listed file, opened once: the sha256 and size of what was written, or None when it went since it
     was listed. A link in the file's own place isn't followed; a folder above it swapped for one is (accepted)."""
     try:
@@ -287,6 +288,14 @@ def copy_listed(path: Path, target: Path) -> tuple[str, int] | None:
         if error.errno in GONE:
             return None
         raise
+    if policy.restricted:
+        # Check before writing any bytes to an agent-visible workspace.
+        with source:
+            data = source.read(MAX_FILE_BYTES + 1)
+        if len(data) > MAX_FILE_BYTES or policy.blocks(path, data):
+            raise VaultTaskError(REFUSAL)
+        target.write_bytes(data)
+        return hashlib.sha256(data).hexdigest(), len(data)
     digest, size = hashlib.sha256(), 0
     with source, open(target, "wb") as out:
         while chunk := source.read(1 << 20):
@@ -305,6 +314,7 @@ def prepare(vault: Vault, folder: str, work: Path) -> Copy:
     work.mkdir(parents=True)
     files, folders = _walk(path, leave_out=_guarded(vault, name))
     copy = Copy(name, {}, set(), 0)
+    policy = vault.policy()
     for d in folders:
         rel = d.relative_to(path).as_posix()
         (work / rel).mkdir(parents=True, exist_ok=True)
@@ -312,7 +322,7 @@ def prepare(vault: Vault, folder: str, work: Path) -> Copy:
     for f in files:
         rel = f.relative_to(path).as_posix()
         (work / rel).parent.mkdir(parents=True, exist_ok=True)
-        if copied := copy_listed(f, work / rel):
+        if copied := copy_listed(f, work / rel, policy):
             copy.files[rel] = copied[0]
             copy.bytes += copied[1]
     return copy
@@ -476,11 +486,25 @@ def collect(vault: Vault, copy: Copy, work: Path) -> list[Change]:
 ORDER = {"modify": 0, "create": 0, "create_folder": 1, "delete": 2, "delete_folder": 3}
 
 
+def blocked(vault: Vault, copy: Copy, changes: list[Change], allowed: list[bool]) -> bool:
+    """A held input invalidates the whole proposal. Never partly apply a blocked batch."""
+    if not any(allowed):
+        return False
+    policy = vault.policy()
+    if not policy.restricted:
+        return False
+    return (policy.unavailable
+            or any(policy.matches(vault.root / copy.folder / rel, digest) for rel, digest in copy.files.items())
+            or any(policy.matches(vault.root / c.path, c.after or "") for c, ok in zip(changes, allowed) if ok))
+
+
 def apply(vault: Vault, copy: Copy, work: Path, changes: list[Change], allowed: list[bool],
           **context: Any) -> list[str]:
     """Write the allowed changes to the vault. Returns one line per change, for the model. Each file
     written or deleted keeps its earlier content in the change store, recorded with `context` (who
     made it, who approved it, the session and tickets: Trust Ledger B1)."""
+    if blocked(vault, copy, changes, allowed):
+        return [f"Not applied: {REFUSAL}" for _ in changes]
     lines: list[str] = []
     for change, ok in sorted(zip(changes, allowed), key=lambda pair: ORDER[pair[0].kind]):
         if not ok:

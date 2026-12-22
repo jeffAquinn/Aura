@@ -1,0 +1,258 @@
+"""T2 content holds. The server gets a reader. Only the separate owner command changes cases."""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from aura import personal_data
+from aura.audit import AuditLog, acting_as, asked_by, current_actor
+
+REFUSAL = "This material is unavailable."
+MAX_LEDGER = 4 * 1024 * 1024
+
+
+def _key(path: Path) -> str:
+    # Conservative on case-sensitive volumes too. Do not record names in the case ledger.
+    # Resolved, as OwnerCases.flag keys it: a caller whose Vault root goes through a link (/tmp is
+    # /private/tmp on macOS) would otherwise miss a path hold (code review, 2026-12-22).
+    name = unicodedata.normalize("NFD", str(path.resolve())).casefold()
+    return hashlib.sha256(os.fsencode(name)).hexdigest()
+
+
+@dataclass(frozen=True)
+class Policy:
+    revision: str
+    paths: frozenset[str]
+    digests: frozenset[str]
+    unavailable: bool = False
+
+    @property
+    def restricted(self) -> bool:
+        return self.unavailable or bool(self.digests)
+
+    def blocks(self, path: Path, data: bytes) -> bool:
+        return self.unavailable or bool(self.digests and (
+            _key(path) in self.paths or hashlib.sha256(data).hexdigest() in self.digests
+        ))
+
+    def blocks_long(self, path: Path, prefix: bytes, handle) -> bool:
+        """For a file longer than the caller reads: the whole file's digest, from the rest of the same
+        open handle, so a prefix that is used never stands in for a file that wasn't checked. Without
+        an active hold nothing more is read (code review, 2026-12-22: large files were dropped)."""
+        if self.unavailable:
+            return True
+        if not self.digests:
+            return False
+        if _key(path) in self.paths:
+            return True
+        digest = hashlib.sha256(prefix)
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+        return digest.hexdigest() in self.digests
+
+    def matches(self, path: Path, digest: str) -> bool:
+        return self.unavailable or digest in self.digests or _key(path) in self.paths
+
+
+EMPTY = Policy("empty", frozenset(), frozenset())
+CLOSED = Policy("unavailable", frozenset(), frozenset(), True)
+
+
+def _plain(path: Path, limit: int) -> bytes:
+    with personal_data.open_plain(path) as handle:
+        info = os.fstat(handle.fileno())
+        if info.st_nlink != 1 or info.st_mode & 0o077 or info.st_uid != os.getuid() or info.st_size > limit:
+            raise ValueError(REFUSAL)
+        return handle.read(limit + 1)
+
+
+class HoldStore:
+    """Read an atomic, checksummed ledger on use, including after a different process changes it.
+
+    A separate initialization marker detects loss of the ledger. Same-user tampering with
+    both files is outside the server boundary. Errors never implicitly clear a hold.
+    """
+
+    def __init__(self, data_dir: Path, vault: Path):
+        self.root = vault.resolve()
+        self.directory = data_dir.resolve() / "security-holds"
+        self.marker = self.directory.parent / ".security-holds-initialized"
+        self.path = self.directory / "cases.json"
+        if self.directory.is_relative_to(self.root) or self.directory.is_relative_to(Path.home() / "Documents"):
+            raise ValueError("Security storage must be outside the Vault and Documents.")
+        self.directory.parent.mkdir(parents=True, exist_ok=True)
+        if not self.marker.exists():
+            self._initialize()
+
+    def _initialize(self) -> None:
+        """First start. The marker is written last, so a missing marker means setup never finished: it
+        resumes when the folder holds no ledger or only an empty, valid one (a start stopped between
+        the two writes). A ledger with cases and no marker stays CLOSED (code review, 2026-12-22)."""
+        if not self.directory.exists():
+            self.directory.mkdir(mode=0o700)
+        elif self.path.exists():
+            try:
+                raw = _plain(self.path, MAX_LEDGER)
+            except OSError:
+                return
+            checksum, _, payload = raw.partition(b"\n")
+            if checksum != hashlib.sha256(payload).hexdigest().encode() or payload != b"[]":
+                return
+        if not self.path.exists():
+            self._save([])
+        fd = os.open(self.marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "wb") as mark:
+            mark.write(b"1\n")
+            mark.flush()
+            os.fsync(fd)
+
+    def _load(self) -> tuple[str, list[dict]]:
+        info = self.directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid()
+                or _plain(self.marker, 2) != b"1\n"):
+            raise ValueError(REFUSAL)
+        raw = _plain(self.path, MAX_LEDGER)
+        checksum, _, payload = raw.partition(b"\n")
+        revision = hashlib.sha256(payload).hexdigest()
+        if checksum != revision.encode():
+            raise ValueError(REFUSAL)
+        cases = json.loads(payload)
+        if not isinstance(cases, list):
+            raise TypeError(REFUSAL)
+        for row in cases:
+            if (not isinstance(row, dict) or set(row) != {"id", "path", "digest", "created", "released"}
+                    or not all(isinstance(row[k], str) and len(row[k]) == 64
+                               for k in ("path", "digest"))
+                    or not isinstance(row["released"], int)):
+                raise ValueError(REFUSAL)
+        return revision, cases
+
+    def snapshot(self) -> Policy:
+        try:
+            revision, rows = self._load()
+            active = [row for row in rows if not row["released"]]
+            return Policy(revision, frozenset(row["path"] for row in active),
+                          frozenset(row["digest"] for row in active))
+        except (OSError, TypeError, ValueError, RecursionError):
+            return CLOSED
+
+    def _save(self, cases: list[dict]) -> None:
+        payload = json.dumps(cases, sort_keys=True).encode()
+        raw = hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload
+        if len(raw) > MAX_LEDGER:
+            raise ValueError("Security storage is full. No change was made.")
+        fd, name = tempfile.mkstemp(dir=self.directory)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+                handle.flush()
+                os.fsync(fd)
+            os.replace(name, self.path)
+            folder = os.open(self.directory, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)
+        finally:
+            Path(name).unlink(missing_ok=True)
+
+
+class OwnerCases(HoldStore):
+    """Local owner command only. Never register this class with a tool, HTTP route or computer bridge."""
+
+    @staticmethod
+    def _owner() -> None:
+        if asked_by() != "user" or current_actor() != "user":
+            raise PermissionError(REFUSAL)
+
+    def active(self) -> list[dict]:
+        self._owner()
+        return [row for row in self._load()[1] if not row["released"]]
+
+    def flag(self, path: Path) -> str:
+        self._owner()
+        target = path.resolve(strict=True)
+        if not target.is_relative_to(self.root) or path.is_symlink():
+            raise ValueError(REFUSAL)
+        with personal_data.open_plain(target) as source:
+            before = os.fstat(source.fileno())
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+            after = target.stat(follow_symlinks=False)
+            if (not os.path.samestat(before, after) or before.st_ctime_ns != after.st_ctime_ns
+                    or before.st_size != after.st_size):
+                raise ValueError(REFUSAL)
+        case = uuid.uuid4().hex
+        with personal_data.open_plain(self.marker) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            rows = self._load()[1]
+            rows.append({"id": case, "path": _key(target), "digest": digest, "created": time.time_ns(), "released": 0})
+            self._save(rows)
+        return case
+
+    def release(self, case: str) -> None:
+        self._owner()
+        with personal_data.open_plain(self.marker) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            rows = self._load()[1]
+            for row in rows:
+                if row["id"] == case and not row["released"]:
+                    row["released"] = time.time_ns()
+                    self._save(rows)
+                    return
+            raise ValueError("No such active case.")
+
+
+def main() -> int:
+    """Run only from the owner's Mac terminal. Never accept a remote confirmation."""
+    import argparse
+
+    from aura.config import Settings
+
+    parser = argparse.ArgumentParser(description="Manage local Aura holds without changing the original files.")
+    action = parser.add_subparsers(dest="action", required=True)
+    action.add_parser("list")
+    action.add_parser("flag").add_argument("file", type=Path, help="Vault-relative file")
+    action.add_parser("release").add_argument("case", type=lambda text: uuid.UUID(text).hex)
+    args = parser.parse_args()
+    if (not sys.stdin.isatty() or not sys.stdout.isatty() or asked_by() != "user"
+            or current_actor() != "aura" or sys.platform != "darwin"):
+        return 1
+    helper = Path(__file__).resolve().parents[2] / "scripts/security-holds.swift"
+    try:
+        if subprocess.run(["/usr/bin/swift", str(helper), args.action], timeout=120, check=False).returncode:
+            return 1
+        settings = Settings.from_env()
+        store = OwnerCases(settings.data_dir, settings.vault_dir)
+        with acting_as("user"):
+            # The audit entry names the case only: no path or digest leaves the private ledger (T2).
+            if args.action == "flag":
+                case = store.flag(store.root / args.file)
+                AuditLog(settings.audit_log).record("vault_hold_flagged", case=case, by="user")
+                print("Hold ID", case)
+            elif args.action == "list":
+                for row in store.active():
+                    print(row["id"], row["digest"], row["created"])
+            else:
+                store.release(args.case)
+                AuditLog(settings.audit_log).record("vault_hold_released", case=args.case, by="user")
+                print("Released one case. Stopped work has not resumed.")
+        return 0
+    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError, RecursionError):
+        print("Unable to confirm the operation. Check the private hold list.", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

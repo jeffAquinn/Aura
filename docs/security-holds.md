@@ -1,0 +1,24 @@
+# T2 · Local file holds
+
+This is a development checkpoint. A hold restricts a file in Aura. It leaves the original on disk and does not scan, repair or quarantine it at the OS level. Use a synthetic Vault until the containment demonstration passes.
+
+## Owner controls
+
+Run these commands from a private local Mac terminal in the checkout, with the same Vault and data directory settings as the Aura server. Each command requires an interactive terminal, the Swift toolchain and successful macOS device-owner authentication. Keep computer sharing and agent control away from this terminal. The app has no hold-management API or tool.
+
+```sh
+uv run python -m aura.holds flag "Project/example.md"
+uv run python -m aura.holds list
+uv run python -m aura.holds release CASE_ID
+```
+
+Flag returns a random case ID. Keep it for review. List prints active IDs, SHA-256 digests and creation times in Unix nanoseconds. Release takes one full ID. Identical copies and the original normalized location remain blocked while any matching case is active. Releasing a case never clears a Governor decision. A path entered on the command line can remain in shell history.
+
+Under Aura's private data directory, the security-holds folder contains a checksummed ledger. It keeps fingerprints and timestamps, including released records. The separate initialization marker helps detect a lost ledger. Never remove either to clear a case. If unavailable, stop work and recover the matched pair from a trusted backup. A missing or unreadable store cannot be treated as empty. Losing both files before restart is indistinguishable from first installation. A program already running as the same user can bypass these local controls.
+
+## Current limits
+
+- Server-side Vault reads, granted reads, search, Wisdom, shelf, workspace preparation and publication have content checks. An indirect or previously exported copy can still exist. File names may remain visible. Search can omit large documents when a bounded read cannot verify their entire contents.
+- During a hold, broad Vault mounts, Developer and check launches, checked skills and ChatView workspace refreshes are conservatively restricted. This may delay unrelated work. Scoped inputs and dependency tracking are later tickets.
+- This version does not revoke running processes, recall provider data, invalidate every derivative, serialize all concurrent effects or cancel pending approvals across restarts. Stop affected work before placing or releasing a hold. The writable HOL shell, external programs and Drive sync remain outside enforcement.
+- Run the focused suite with `uv run pytest -q tests/test_holds.py`. The tests use synthetic files and simulated authentication failures. A manual owner-authentication and computer-use separation test remains necessary before release.

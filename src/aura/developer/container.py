@@ -631,6 +631,11 @@ class DevContainer:
             workspace_read_only: bool = False,
             extra_read_only_mount: tuple[Path, str] | None = None) -> RunOutcome:  # fmt: skip
         outcome, seconds = RunOutcome(), 0.0
+        holds = getattr(getattr(self, "sandbox", None), "holds", None)
+        if holds and holds.snapshot().restricted:
+            # Existing jobs may contain copies made before the hold. T4 adds dependency tracking.
+            outcome.error = "This material is unavailable."
+            return outcome
         try:
             prepared = prepare_task(prompt, read_only=workspace_read_only)
         except ValueError as error:
@@ -768,6 +773,9 @@ class DevContainer:
         (it runs in a throwaway copy; the workspace itself is mounted read-only). `needs` is the recipe
         of a goal's approved packages (N4): only a check gets them, never an engine, whose container holds
         its sign-in and what the user allowed it (Aura's ruling, 2026-12-18)."""
+        holds = getattr(getattr(self, "sandbox", None), "holds", None)
+        if holds and holds.snapshot().restricted:
+            return CheckOutcome("interrupted", None, "This material is unavailable.")
         try:
             docker = self.ensure_image(lambda _status: None)  # no network: none of its checks apply
             image = self.needs_image(needs) if needs else IMAGE

@@ -26,6 +26,7 @@ from langchain_core.tools import BaseTool, tool
 
 from aura import personal_data, private_places
 from aura.audit import AuditLog
+from aura.holds import REFUSAL, HoldStore
 from aura.tools.vault import BUILD_OUTPUT, SOURCE_MIRROR
 
 log = logging.getLogger(__name__)
@@ -178,6 +179,7 @@ class Sandbox:
     def __init__(self, image: str, vault_dir: Path, timeout: float, audit: AuditLog):
         self.image = image
         self.vault_dir = vault_dir.expanduser().resolve()
+        self.holds: HoldStore | None = None
         self.timeout = timeout
         self.audit = audit
 
@@ -186,6 +188,8 @@ class Sandbox:
         mounts: tuple[tuple[Path, str], ...] = (), vault: bool = True, pull_never: bool = False, private: bool = False,
     ) -> list[str]:
         extra: list[str] = []
+        if (vault or any(dest == "/vault" for _, dest in mounts)) and self.holds and self.holds.snapshot().restricted:
+            raise SandboxUnavailable(REFUSAL)
         if vault:
             extra += ["--mount", f"type=bind,source={self.vault_dir},target=/vault,readonly"]
         for source, target in mounts:  # always read-only
@@ -391,6 +395,10 @@ def format_result(r: RunResult, timeout: float) -> str:
 def vault_mount(sandbox: Any, wanted: bool = True) -> Iterator[tuple[bool, tuple[tuple[Path, str], ...]]]:
     """`vault` and `mounts` for a run: the vault itself, or, for work Neo asked for, a copy without
     its personal files (2026-12-04), removed after the run."""
+    # Until T3 replaces these broad mounts, never hand a restricted Vault to a runner.
+    holds = getattr(sandbox, "holds", None)
+    if wanted and holds and holds.snapshot().restricted:
+        raise SandboxUnavailable(REFUSAL)
     if not wanted or not personal_data.for_neo():
         yield wanted, ()
         return
