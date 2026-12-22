@@ -355,7 +355,7 @@ struct DeveloperModelsCard: View {
                 }
                 .disabled(saving)
             }
-            Text("Sessions you start with </> in the chat box, and the jobs Aura gives Claude Code or Codex, run on these. Create keeps Opus 5.5. Each counts against your own plan.")
+            Text("Trinity's replies when you send with </>, and the jobs Aura gives Claude Code or Codex, run on these. Create's model is chosen in the HOL Terminal. Each counts against your own plan.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let message {
                 Label(message, systemImage: failed ? "exclamationmark.triangle" : "checkmark.circle")
@@ -366,14 +366,12 @@ struct DeveloperModelsCard: View {
     }
 
     static func efforts(_ model: String?, in engine: EngineInfo) -> [String] {
-        engine.models?.first { $0.id == model }?.efforts ?? []
+        (engine.models ?? []).efforts(for: model)
     }
 
     /// The effort kept when the model changes: the same one if the new model takes it, else medium, else its first.
     static func effort(_ current: String?, for model: String, in engine: EngineInfo) -> String {
-        let efforts = efforts(model, in: engine)
-        if let current, efforts.contains(current) { return current }
-        return efforts.contains("medium") ? "medium" : efforts.first ?? "medium"
+        (engine.models ?? []).keptEffort(current, for: model)
     }
 
     private func choose(_ engine: EngineInfo, model: String, effort: String) {

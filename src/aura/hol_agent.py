@@ -1080,6 +1080,7 @@ class HolAgent:
                 runner = ClaudeCodeWithCrew(crew_agents(self.developer.settings.project_dir, set(skills)),
                                             verify=remind,  # the Stop-hook reminder (W4c)
                                             computer=session.computer.state == "approved")  # Phase 5
+            runner = self.developer.models.apply(runner, "create")  # the HOL Terminal's model and effort (2026-12-22)
             runner = WithNotes(runner)  # his notes file and blocker report (C2, C7)
             if session.belief != "low":
                 runner = WithDecideTool(runner, session.belief)  # the decide_changes tool (belief levels, T3)
@@ -2137,7 +2138,7 @@ class HolAgent:
                     continue  # passed already in this round (a retry after a failed run)
                 # S4: with the switch on, the reviewer's one MCP server is aura-sandbox. His run has its own
                 # count and a fresh mailbox; a sandbox run is never evidence, and nothing of it is recorded.
-                runner, sandbox = ClaudeCodeReviewer(), None
+                runner, sandbox = self.developer.models.apply(ClaudeCodeReviewer(), "create"), None
                 try:
                     sandbox = self.sandbox_bridge(session, name, slot=sandbox_tool.SandboxSlot(), shown=ran,
                                                   late="review run")
@@ -4389,7 +4390,8 @@ class HolAgent:
                               "\n\n".join(specs)[:8_000] + self._needs_note(session.root), "\n\n".join(goals), asked)
         said: list[str] = []  # Codex gives its reply as message events; its result is only "done"
         outcome = self.developer.container.run(
-            codex, session.work, self._run_dir(session), prompt, 0.0, self.developer.timeout,
+            self.developer.models.apply(codex, "create"), session.work, self._run_dir(session), prompt, 0.0,
+            self.developer.timeout,
             lambda event: said.append(event.text) if event.kind == "message" and event.text and not event.tool_id else None,
             session.stop, workspace_read_only=True)
         self._count_run(session, outcome.cost_usd)

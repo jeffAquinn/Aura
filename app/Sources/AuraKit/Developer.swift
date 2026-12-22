@@ -20,6 +20,8 @@ public struct EngineInfo: Codable, Sendable, Equatable, Identifiable {
     public let modelLabel: String?
     public let effort: String?
     public let models: [DeveloperModel]?
+    /// The HOL Terminal's own choice for Create (Neo, his crew, the reviewers). Absent from older servers.
+    public var create: DeveloperChoice? = nil
 
     public init(name: String, label: String, vendor: String, capsCost: Bool, problem: String? = nil,
                 checkState: String? = nil, checkMessage: String? = nil, checkedAt: String? = nil,
@@ -74,6 +76,33 @@ public struct EngineInfo: Codable, Sendable, Equatable, Identifiable {
     /// How the build is paid for, in the user's terms.
     public var costNote: String {
         capsCost ? "Billed per use; \(label) itself stops at the cap." : "\(label) counts against \(plan)'s usage."
+    }
+}
+
+/// One place's chosen model and effort ("Opus 5.5 · medium").
+public struct DeveloperChoice: Codable, Sendable, Equatable, Hashable {
+    public let model: String
+    public let modelLabel: String?
+    public let effort: String
+
+    public init(model: String, modelLabel: String? = nil, effort: String) {
+        self.model = model
+        self.modelLabel = modelLabel
+        self.effort = effort
+    }
+
+    public var summary: String { "\(modelLabel ?? model) · \(effort)" }
+}
+
+extension [DeveloperModel] {
+    /// The efforts one listed model takes.
+    public func efforts(for model: String?) -> [String] { first { $0.id == model }?.efforts ?? [] }
+
+    /// The effort kept when the model changes: the same one if the new model takes it, else medium, else its first.
+    public func keptEffort(_ current: String?, for model: String) -> String {
+        let efforts = efforts(for: model)
+        if let current, efforts.contains(current) { return current }
+        return efforts.contains("medium") ? "medium" : efforts.first ?? "medium"
     }
 }
 

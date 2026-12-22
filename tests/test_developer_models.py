@@ -1,6 +1,6 @@
-"""The model and effort each Developer runs on for `</>` sessions and ask_developer jobs (the user,
-2026-12-22): Opus 5.5 and GPT-6.2-Astra, both on medium, by default; any listed model in Model settings.
-Create (Neo, his crew, the reviewers) keeps Opus 5.5."""
+"""The model and effort each Developer runs on (the user, 2026-12-22): Opus 5.5 and GPT-6.2-Astra, both
+on medium, by default. Two separate choices: the ChatView's (Model settings: Trinity's `</>` replies and
+ask_developer jobs) and the HOL Terminal's (Create: Neo, his crew, the reviewers, the goals check)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import json
 import pytest
 from conftest import make_aura
 from fastapi.testclient import TestClient
-from test_developer import Stub
 from test_vault_tasks import TASK, FakeVaultContainer, tidy, vault_files  # noqa: F401 (fixture)
 
 from aura.developer.engines import (
@@ -18,7 +17,7 @@ from aura.developer.engines import (
     ClaudeCodeWithCrew,
     Codex,
 )
-from aura.developer.model_choice import ModelChoices, WithModel
+from aura.developer.model_choice import ModelChoices
 from aura.server import create_app
 
 TOKEN = "t0ken-" + "m" * 40
@@ -106,30 +105,51 @@ def test_a_choice_is_saved_checked_and_falls_back_when_no_longer_listed(tmp_path
 
 
 def test_the_command_names_the_chosen_model_and_effort(tmp_path):
-    argv = WithModel(ClaudeCode(), "claude-sonnet-5-5", "high").command(0.0)
+    c = choices(tmp_path)
+    c.put("claude", "claude-sonnet-5-5", "high")
+    claude = c.apply(ClaudeCode())
+    assert isinstance(claude, ClaudeCode)  # a copy, not a wrapper: checks for the engine's type still hold
+    argv = claude.command(0.0)
     at = argv.index("--model")
     assert argv[at:at + 4] == ["--model", "claude-sonnet-5-5", "--effort", "high"]
     assert argv.count("--model") == 1 and argv.count("--effort") == 1
-    argv = WithModel(Codex(codex_home(tmp_path)), "gpt-6.2-astra", "medium").command(0.0)
+    codex = c.apply(Codex(codex_home(tmp_path)))
+    assert isinstance(codex, Codex)
+    argv = codex.command(0.0)
     assert argv[-5:] == ["-m", "gpt-6.2-astra", "-c", 'model_reasoning_effort="medium"', "-"]
     assert argv[:2] == ["codex", "exec"]
-    with pytest.raises(ValueError):
-        WithModel(ClaudeCode(), "opus 5", "medium")
+    plain = ClaudeCode()
+    assert plain.model is None and "--effort" not in plain.command(0.0)  # the shared engine itself is untouched
 
 
-def test_create_keeps_opus_and_its_own_effort():
-    for runner in (ClaudeCode(), ClaudeCodeWithCrew({}), ClaudeCodeReviewer()):
-        argv = runner.command(0.0)
-        assert argv[argv.index("--model") + 1] == "claude-opus-5-5" and "--effort" not in argv
+def test_the_chat_and_create_choices_are_separate(tmp_path):
+    c = choices(tmp_path)
+    assert c.choice("claude", "create") == ("claude-opus-5-5", "medium")
+    assert c.choice("codex", "create") == ("gpt-6.2-astra", "medium")
+    c.put("claude", "claude-fable-5-2", "high", scope="create")
+    c.put("claude", "claude-haiku-5-5", "low")
+    c.put("codex", "gpt-6-luna", "low", scope="create")
+    assert c.choice("claude") == ("claude-haiku-5-5", "low")
+    assert c.choice("claude", "create") == ("claude-fable-5-2", "high")
+    assert c.choice("codex") == ("gpt-6.2-astra", "medium") and c.choice("codex", "create") == ("gpt-6-luna", "low")
+    with pytest.raises(ValueError, match="chat or Create"):
+        c.put("claude", "claude-opus-5-5", "low", scope="workshop")
+    for runner in (ClaudeCodeWithCrew({}), ClaudeCodeReviewer()):  # Neo's and the reviewers' runs
+        chosen = c.apply(runner, "create")
+        assert type(chosen) is type(runner)
+        argv = chosen.command(0.0)
+        assert argv[argv.index("--model") + 1:argv.index("--model") + 4] == ["claude-fable-5-2", "--effort", "high"]
+    assert c.public("claude")["create"] == {"model": "claude-fable-5-2", "model_label": "Fable 5.2", "effort": "high"}
 
 
-class Recording(Stub):
-    def __init__(self, name, label, vendor, base):
-        super().__init__(name, label, vendor, False)
-        self.base = base
+class ReadyClaude(ClaudeCode):
+    def problem(self, secrets):
+        return None
 
-    def command(self, budget_usd):
-        return list(self.base)
+
+class ReadyCodex(Codex):
+    def problem(self, secrets):
+        return None
 
 
 class CommandContainer(FakeVaultContainer):
@@ -147,8 +167,7 @@ def test_an_ask_developer_job_runs_on_the_chosen_model(settings, vault_files, tm
     aura, _ = make_aura(settings)
     d = aura.toolbox.developer
     d.container = CommandContainer()
-    d.engines = {"claude": Recording("claude", "Claude Code", "Anthropic", ClaudeCode().command(0.0)),
-                 "codex": Recording("codex", "Codex", "OpenAI", ["codex", "exec", "--json", "-"])}
+    d.engines = {"claude": ReadyClaude(), "codex": ReadyCodex(codex_home(tmp_path))}
     d.models = choices(tmp_path)
     d.run_task("k1", TASK, name, ".", aura.toolbox.vault)
     first = d.container.commands[-1]
@@ -177,3 +196,18 @@ def test_the_server_shows_and_saves_each_developers_model(settings, tmp_path):
                        headers={**user, "X-Aura-Actor": "neo"})
     assert reply.status_code == 403  # Create can't choose its own model through the app
     assert aura.toolbox.developer.models.choice("claude") == ("claude-fable-5-2", "max")
+    reply = client.put("/v1/developer/codex/model", json={"model": "gpt-6-luna", "effort": "low", "scope": "create"},
+                       headers=user)
+    assert reply.status_code == 200 and reply.json()["create"]["model"] == "gpt-6-luna"
+    assert aura.toolbox.developer.models.choice("codex") == ("gpt-6.2-astra", "medium")  # the chat's is unchanged
+    reply = client.put("/v1/developer/codex/model", json={"model": "gpt-6-luna", "effort": "low", "scope": "x"}, headers=user)
+    assert reply.status_code == 422
+
+
+def test_a_choice_that_cant_be_read_leaves_the_engine_on_its_default(tmp_path, monkeypatch):
+    c = choices(tmp_path)
+    monkeypatch.setattr(c, "choice", lambda *a: (_ for _ in ()).throw(RuntimeError("disk")))
+    engine = ClaudeCode()
+    assert c.apply(engine) is engine  # the run goes on, on Opus 5.5 with no effort flag
+    monkeypatch.setattr(c, "choice", lambda *a: ("opus 5; rm", "medium"))
+    assert c.apply(engine) is engine

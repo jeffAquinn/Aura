@@ -75,8 +75,9 @@ public protocol AuraTransport: ComputerChannel {
     func developer() async throws -> DeveloperInfo
     /// A user-requested, no-write verification of the signed-in Claude Code or Codex account.
     func checkDeveloper(_ engine: String) async throws -> EngineInfo
-    /// The model and effort one Developer runs `</>` sessions and ask_developer jobs on (PUT /v1/developer/{engine}/model).
-    func setDeveloperModel(_ engine: String, model: String, effort: String) async throws -> EngineInfo
+    /// The model and effort one Developer runs on (PUT /v1/developer/{engine}/model): scope "chat" for the
+    /// ChatView (Model settings), "create" for the HOL Terminal.
+    func setDeveloperModel(_ engine: String, model: String, effort: String, scope: String) async throws -> EngineInfo
     func startBuild(_ request: BuildRequest) async throws -> BuildInfo
     func stopBuild(_ id: String) async throws -> BuildInfo
     func secrets() async throws -> [SecretInfo]
@@ -311,7 +312,7 @@ extension AuraTransport {
     }
     public func developer() async throws -> DeveloperInfo { throw AuraClientError.badResponse }
     public func checkDeveloper(_ engine: String) async throws -> EngineInfo { throw AuraClientError.badResponse }
-    public func setDeveloperModel(_ engine: String, model: String, effort: String) async throws -> EngineInfo {
+    public func setDeveloperModel(_ engine: String, model: String, effort: String, scope: String) async throws -> EngineInfo {
         throw AuraClientError.badResponse
     }
     public func startBuild(_ request: BuildRequest) async throws -> BuildInfo { throw AuraClientError.badResponse }
@@ -1121,8 +1122,8 @@ public final class AuraClient: AuraTransport {
         return try Self.decoder.decode(EngineInfo.self, from: await send(r))
     }
 
-    public func setDeveloperModel(_ engine: String, model: String, effort: String) async throws -> EngineInfo {
-        var r = request("/v1/developer/\(engine)/model", body: ["model": model, "effort": effort])
+    public func setDeveloperModel(_ engine: String, model: String, effort: String, scope: String) async throws -> EngineInfo {
+        var r = request("/v1/developer/\(engine)/model", body: ["model": model, "effort": effort, "scope": scope])
         r.httpMethod = "PUT"
         return try Self.decoder.decode(EngineInfo.self, from: await send(r))
     }

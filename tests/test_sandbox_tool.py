@@ -1703,7 +1703,9 @@ def test_s4c_reviewer_with_the_switch_off_runs_todays_command(settings):
     agent.send("terminal", "Make it pass.")
     reviewers = developer.container.engines[1:]
     assert len(reviewers) == 3 and all(type(engine) is ClaudeCodeReviewer for engine in reviewers)
-    assert reviewers[0].command(0.0) == ClaudeCodeReviewer().command(0.0)
+    chosen = developer.models.apply(ClaudeCodeReviewer(), "create")  # the HOL Terminal's model (2026-12-22)
+    assert reviewers[0].command(0.0) == chosen.command(0.0)
+    assert reviewers[0].model == "claude-opus-5-5" and reviewers[0].effort == "medium"
     reviews = [p for p in developer.container.prompts if p.startswith("You are Agent ")]
     assert len(reviews) == 3
     for prompt in reviews:  # S7: no tool, so the prompt names none

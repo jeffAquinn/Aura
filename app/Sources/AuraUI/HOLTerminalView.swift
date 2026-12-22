@@ -667,6 +667,10 @@ public struct HOLTerminalView: View {
                         .disabled(engine.problem != nil)
                 }
             }
+            if let engine = store.overview?.developers.first(where: { $0.name == store.selectedEngine }),
+               let models = engine.models, !models.isEmpty, let chosen = engine.create {
+                CreateModelPicker(store: store, engine: engine, models: models, chosen: chosen)
+            }
             if let problem = selectedEngineProblem {
                 Text(DisplayNames.text(problem)).font(.caption).foregroundStyle(.orange)
             } else {
@@ -2012,5 +2016,45 @@ struct BeliefLevelPicker: View {
         .pickerStyle(.radioGroup)
         .labelsHidden()
         .accessibilityLabel("Belief")
+    }
+}
+
+/// The model and effort Create (Neo, his crew and the reviewers) runs on with the chosen engine (the
+/// user, 2026-12-22). Saved as soon as it's picked; the ChatView's own choice is in Model settings.
+struct CreateModelPicker: View {
+    let store: HOLStore
+    let engine: HOLEngine
+    let models: [DeveloperModel]
+    let chosen: DeveloperChoice
+    @State private var saving = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Picker("Create model", selection: Binding(
+                    get: { chosen.model },
+                    set: { choose(model: $0, effort: models.keptEffort(chosen.effort, for: $0)) })) {
+                    ForEach(models) { Text($0.label).tag($0.id) }
+                }
+                Picker("Effort", selection: Binding(get: { chosen.effort }, set: { choose(model: chosen.model, effort: $0) })) {
+                    ForEach(models.efforts(for: chosen.model), id: \.self) { Text($0).tag($0) }
+                }
+                .frame(width: 150)
+            }
+            .disabled(saving)
+            if let problem {
+                Text(DisplayNames.text(problem)).font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func choose(model: String, effort: String) {
+        guard model != chosen.model || effort != chosen.effort else { return }
+        saving = true
+        Task {
+            problem = await store.setCreateModel(engine.name, model: model, effort: effort)
+            saving = false
+        }
     }
 }

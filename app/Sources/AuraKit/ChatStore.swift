@@ -1257,7 +1257,7 @@ public final class ChatStore {
     public func setDeveloperModel(_ engine: String, model: String, effort: String) async -> String? {
         guard let transport else { return FriendlyMessage.offline }
         do {
-            _ = try await transport.setDeveloperModel(engine, model: model, effort: effort)
+            _ = try await transport.setDeveloperModel(engine, model: model, effort: effort, scope: "chat")
             developerInfo = try await transport.developer()
             return nil
         } catch let AuraClientError.http(_, message) {

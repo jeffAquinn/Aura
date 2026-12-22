@@ -19,6 +19,7 @@ from aura.audit import AuditLog
 from aura.developer import vault_tasks as vt
 from aura.developer.container import RunOutcome
 from aura.developer.engines import Engine
+from aura.developer.model_choice import ModelChoices
 from aura.hol_agent import FilesChanged, HolAgent, HolAgentError, ShipRefused
 from aura.secrets import Secrets
 from aura.tools.sandbox import SandboxUnavailable
@@ -77,6 +78,8 @@ class DeveloperStub:
         self.settings = settings
         self.timeout = 5
         self._busy = threading.Lock()
+        # The ChatView's and the HOL Terminal's model choices; no Codex list on this Mac is read.
+        self.models = ModelChoices(settings.data_dir / "developer_models.json", settings.data_dir / "no-codex")
 
     def running(self): return None
 

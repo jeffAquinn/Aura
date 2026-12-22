@@ -285,3 +285,24 @@ struct DeveloperModelTests {
         #expect(older.modelSummary == nil && older.models == nil)  // a server from before the choice
     }
 }
+
+/// The HOL Terminal's own choice for Create (the user, 2026-12-22).
+struct CreateModelTests {
+    @Test func theHOLEngineCarriesCreatesChoiceAndItsModels() throws {
+        let engine = try decoder.decode(HOLEngine.self, from: Data("""
+        {"name": "claude", "label": "Claude Code", "problem": null, "model": "claude-haiku-5-5", "effort": "low",
+         "models": [{"id": "claude-opus-5-5", "label": "Opus 5.5", "efforts": ["low", "medium", "high"]},
+                    {"id": "claude-fable-5-2", "label": "Fable 5.2", "efforts": ["high", "max"]}],
+         "create": {"model": "claude-opus-5-5", "model_label": "Opus 5.5", "effort": "medium"}}
+        """.utf8))
+        #expect(engine.create?.summary == "Opus 5.5 · medium")
+        let models = try #require(engine.models)
+        #expect(models.efforts(for: "claude-fable-5-2") == ["high", "max"])
+        #expect(models.keptEffort("medium", for: "claude-fable-5-2") == "high")  // no medium: its first
+        #expect(models.keptEffort("medium", for: "claude-opus-5-5") == "medium")
+        let older = try decoder.decode(HOLEngine.self, from: Data("""
+        {"name": "codex", "label": "Codex", "problem": null}
+        """.utf8))
+        #expect(older.create == nil && older.models == nil)
+    }
+}

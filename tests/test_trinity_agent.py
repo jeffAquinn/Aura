@@ -212,7 +212,9 @@ def test_trinity_reads_the_web_through_aura_on_codex(settings, tmp_path):
     developer.container.run = run
     trinity = TrinityAgent(developer, hol_agent, audit)
     events = list(trinity.turn("Check the Python docs.", "codex", threading.Event()))
-    assert isinstance(seen["engine"], WithWebTools) and seen["engine"].inner is developer.engines["codex"]
+    inner = seen["engine"].inner  # a copy of Codex on the ChatView's model choice (2026-12-22)
+    assert isinstance(seen["engine"], WithWebTools) and type(inner) is type(developer.engines["codex"])
+    assert (inner.model, inner.effort) == ("gpt-6.2-astra", "medium") and developer.engines["codex"].model is None
     assert seen["engine"].hosts == developer.engines["codex"].hosts  # no new network
     assert "read_page" in seen["prompt"]
     assert seen["answer"]["ok"] and "# Docs" in seen["answer"]["text"]

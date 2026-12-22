@@ -269,6 +269,7 @@ class TrinityAgent:
             web = sandbox = None
             runner = engine
             try:  # inside, so a bridge that fails to start still ends the turn (events.put(None))
+                runner = self.developer.models.apply(engine)  # the ChatView's model and effort (Model settings, 2026-12-22)
                 if reads_web(self.hol_agent):
                     web = self.hol_agent.web_bridge(session, "Trinity", lambda line: events.put(Status(f"[Trinity] {line}")),
                                                     run_dir=run_dir, stop=cancel)

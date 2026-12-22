@@ -55,6 +55,9 @@ public struct HOLEngine: Codable, Sendable, Equatable, Identifiable {
     public let name: String
     public let label: String
     public let problem: String?
+    /// The models this engine offers, and Create's chosen model and effort (the user, 2026-12-22).
+    public var models: [DeveloperModel]? = nil
+    public var create: DeveloperChoice? = nil
     public var id: String { name }
 }
 
@@ -1698,6 +1701,20 @@ public final class HOLStore {
     // ── The sandbox's state and Check again (S6, docker-sandboxes-s6.md revision 3) ──────────────────
 
     /// The sandbox's state. A failed read leaves the last one and blocks nothing.
+    /// Choose the model and effort Create (Neo, his crew, the reviewers) runs on with one engine. nil: saved.
+    public func setCreateModel(_ engine: String, model: String, effort: String) async -> String? {
+        guard let transport = transport() else { return FriendlyMessage.offline }
+        do {
+            _ = try await transport.setDeveloperModel(engine, model: model, effort: effort, scope: "create")
+        } catch let AuraClientError.http(_, message) {
+            return message
+        } catch {
+            return FriendlyMessage.describe(error)
+        }
+        await refresh()
+        return nil
+    }
+
     public func refreshSandbox() async {
         guard let transport = transport(), let state = try? await transport.holSandbox() else { return }
         absorbSandbox(state)

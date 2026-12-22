@@ -1217,6 +1217,7 @@ class AdviceIn(BaseModel):
 class DeveloperModelIn(BaseModel):
     model: str = Field(min_length=1, max_length=64)
     effort: str = Field(min_length=1, max_length=16)
+    scope: Literal["chat", "create"] = "chat"  # the ChatView's choice (Model settings) or the HOL Terminal's
 
 
 class ModelSettingsIn(BaseModel):
@@ -3754,15 +3755,16 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     @app.put("/v1/developer/{engine}/model")
     def set_developer_model(engine: str, body: DeveloperModelIn) -> Response:
-        """The model and effort one Developer runs `</>` sessions and ask_developer jobs on (Model
-        settings, the user's choice of 2026-12-22). Create keeps its own model."""
+        """The model and effort one Developer runs on (the user, 2026-12-22): scope "chat" for the
+        ChatView (Model settings: Trinity's `</>` replies, ask_developer jobs), "create" for the HOL
+        Terminal (Neo, his crew, the reviewers)."""
         if engine not in developer.engines:
             return _error(404, "Choose Claude Code or Codex.")
         try:
-            model, effort = developer.models.put(engine, body.model, body.effort)
+            model, effort = developer.models.put(engine, body.model, body.effort, body.scope)
         except ValueError as e:
             return _error(422, str(e))
-        aura.toolbox.audit.record("developer_model_chosen", engine=engine, model=model, effort=effort)
+        aura.toolbox.audit.record("developer_model_chosen", engine=engine, model=model, effort=effort, scope=body.scope)
         return JSONResponse(next(e for e in developer.engines_status() if e["name"] == engine))
 
     @app.post("/v1/developer/{engine}/check")

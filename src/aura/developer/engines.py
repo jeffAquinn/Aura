@@ -79,6 +79,10 @@ class Engine:
     hosts: tuple[str, ...]
     plan: str = "its own plan"  # how it's paid for, in the user's terms ("your Claude plan")
     caps_cost: bool  # whether a dollar budget is enforced by the engine itself
+    # The model and effort chosen for this run (model_choice.ModelChoices.apply sets them on a copy);
+    # None: the engine's own default.
+    model: str | None = None
+    effort: str | None = None
 
     def problem(self, secrets: Secrets) -> str | None:
         """Why this engine can't run right now (None: ready)."""
@@ -133,9 +137,13 @@ class ClaudeCode(Engine):
             return "Sign in with your Claude plan in Settings → Keys (run `claude setup-token` in Terminal)."
         return None
 
+    def chosen(self) -> list[str]:
+        """`--model` and, when one was chosen, `--effort`."""
+        return ["--model", self.model or self.MODEL, *(["--effort", self.effort] if self.effort else [])]
+
     def command(self, budget_usd: float) -> list[str]:
         return [
-            "claude", "-p", "--model", self.MODEL, "--no-session-persistence",
+            "claude", "-p", *self.chosen(), "--no-session-persistence",
             "--output-format", "stream-json", "--verbose",
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--allowedTools", "Read", "Glob", "Grep", "Edit", "Write", "Bash",
@@ -294,7 +302,7 @@ class ClaudeCodeReviewer(ClaudeCode):
 
     def command(self, budget_usd: float) -> list[str]:
         return [
-            "claude", "-p", "--model", self.MODEL, "--no-session-persistence",
+            "claude", "-p", *self.chosen(), "--no-session-persistence",
             "--output-format", "stream-json", "--verbose",
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--tools", ",".join(self.READ_ONLY_TOOLS),
@@ -354,8 +362,10 @@ class Codex(Engine):
 
     def command(self, budget_usd: float) -> list[str]:
         disable = [arg for feature in self.OFF for arg in ("--disable", feature)]
+        chosen = [*(["-m", self.model] if self.model else []),
+                  *(["-c", f'model_reasoning_effort="{self.effort}"'] if self.effort else [])]
         return ["codex", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
-                "--json", "-C", "/work", "--sandbox", "danger-full-access", *disable, "-"]  # fmt: skip
+                "--json", "-C", "/work", "--sandbox", "danger-full-access", *disable, *chosen, "-"]  # fmt: skip
         # danger-full-access applies *inside* the container, which is the sandbox: Codex's own Linux
         # sandbox can't start there, and the container already confines files and network.
 
