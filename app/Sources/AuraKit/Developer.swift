@@ -14,9 +14,16 @@ public struct EngineInfo: Codable, Sendable, Equatable, Identifiable {
     public let checkState: String?
     public let checkMessage: String?
     public let checkedAt: String?
+    /// The model and thinking effort `</>` sessions and ask_developer jobs run on, chosen in Model
+    /// settings (the user, 2026-12-22), and the models to choose from. Absent from older servers.
+    public let model: String?
+    public let modelLabel: String?
+    public let effort: String?
+    public let models: [DeveloperModel]?
 
     public init(name: String, label: String, vendor: String, capsCost: Bool, problem: String? = nil,
-                checkState: String? = nil, checkMessage: String? = nil, checkedAt: String? = nil) {
+                checkState: String? = nil, checkMessage: String? = nil, checkedAt: String? = nil,
+                model: String? = nil, modelLabel: String? = nil, effort: String? = nil, models: [DeveloperModel]? = nil) {
         self.name = name
         self.label = label
         self.vendor = vendor
@@ -25,6 +32,16 @@ public struct EngineInfo: Codable, Sendable, Equatable, Identifiable {
         self.checkState = checkState
         self.checkMessage = checkMessage
         self.checkedAt = checkedAt
+        self.model = model
+        self.modelLabel = modelLabel
+        self.effort = effort
+        self.models = models
+    }
+
+    /// "Opus 5.5 · medium": the chosen model and effort, at a glance (nil before the server says).
+    public var modelSummary: String? {
+        guard let name = modelLabel ?? model else { return nil }
+        return effort.map { "\(name) · \($0)" } ?? name
     }
 
     /// The two engines, for cards drawn before the Workshop has loaded the real state.
@@ -57,6 +74,19 @@ public struct EngineInfo: Codable, Sendable, Equatable, Identifiable {
     /// How the build is paid for, in the user's terms.
     public var costNote: String {
         capsCost ? "Billed per use; \(label) itself stops at the cap." : "\(label) counts against \(plan)'s usage."
+    }
+}
+
+/// A model a Developer can run on, with the thinking efforts it takes.
+public struct DeveloperModel: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public let id: String
+    public let label: String
+    public let efforts: [String]
+
+    public init(id: String, label: String, efforts: [String]) {
+        self.id = id
+        self.label = label
+        self.efforts = efforts
     }
 }
 

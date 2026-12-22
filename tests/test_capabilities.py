@@ -7,7 +7,7 @@ these tests fails, a floor, label or status line changed: that needs the user's 
 from __future__ import annotations
 
 import pytest
-from test_governor import env  # noqa: F401 (fixture)
+from test_governor import env, offline_provenance  # noqa: F401 (fixtures)
 
 # fmt: off
 SAMPLE = {

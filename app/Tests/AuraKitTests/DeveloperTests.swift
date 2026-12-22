@@ -267,3 +267,21 @@ struct KeysTests {
         #expect(listing[2].source?.host() == "app.tavily.com")
     }
 }
+
+/// The model and effort each Developer runs `</>` sessions on (the user, 2026-12-22).
+struct DeveloperModelTests {
+    @Test func theChosenModelAndItsChoicesDecode() throws {
+        let engine = try decoder.decode(EngineInfo.self, from: Data("""
+        {"name": "codex", "label": "Codex", "vendor": "OpenAI", "caps_cost": false, "problem": null,
+         "model": "gpt-6.2-astra", "model_label": "GPT-6.2-Astra", "effort": "medium",
+         "models": [{"id": "gpt-6.2-astra", "label": "GPT-6.2-Astra", "efforts": ["low", "medium", "high"]},
+                    {"id": "gpt-6-luna", "label": "GPT-6-Luna", "efforts": ["low", "medium"]}]}
+        """.utf8))
+        #expect(engine.modelSummary == "GPT-6.2-Astra · medium")
+        #expect(engine.models?.map(\.id) == ["gpt-6.2-astra", "gpt-6-luna"])
+        let older = try decoder.decode(EngineInfo.self, from: Data("""
+        {"name": "claude", "label": "Claude Code", "vendor": "Anthropic", "caps_cost": false}
+        """.utf8))
+        #expect(older.modelSummary == nil && older.models == nil)  // a server from before the choice
+    }
+}

@@ -1248,6 +1248,25 @@ public final class ChatStore {
         if let listing = try? await transport?.secrets() { secrets = listing }
     }
 
+    /// Fetch the Developers' state again (Model settings shows their models).
+    public func refreshDeveloperInfo() async {
+        if let info = try? await transport?.developer() { developerInfo = info }
+    }
+
+    /// Choose the model and effort one Developer runs `</>` sessions on (Model settings). nil: saved.
+    public func setDeveloperModel(_ engine: String, model: String, effort: String) async -> String? {
+        guard let transport else { return FriendlyMessage.offline }
+        do {
+            _ = try await transport.setDeveloperModel(engine, model: model, effort: effort)
+            developerInfo = try await transport.developer()
+            return nil
+        } catch let AuraClientError.http(_, message) {
+            return message
+        } catch {
+            return FriendlyMessage.describe(error)
+        }
+    }
+
     /// Check the actual signed-in account without giving a Developer any conversation, vault, or source files.
     public func checkDeveloper(_ engine: String) async -> String? {
         guard let transport else { return FriendlyMessage.offline }

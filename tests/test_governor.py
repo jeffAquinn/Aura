@@ -104,6 +104,11 @@ class FakeSandbox:
 def offline_provenance(monkeypatch, request):
     if "live" in request.keywords:
         return
+    _offline(monkeypatch)
+
+
+def _offline(monkeypatch):
+    """No PyPI or OSV lookup from an audit. Again after a test's `monkeypatch.undo()`, which drops it too."""
     monkeypatch.setattr(ws, "resolve", lambda reqs: [("pypdf", "7.1.1")] if reqs else [])
     monkeypatch.setattr(ws, "check_package", lambda name, version: prov.PackageReport(
         name, version, [Finding("provenance", "pass", f"{name}=={version}: 12 years on PyPI")]))
@@ -2573,6 +2578,7 @@ def test_an_audit_again_that_cant_finish_leaves_no_candidate(env, monkeypatch):
     with pytest.raises(WorkshopError):
         workshop.audit_again("pdf_text")
     monkeypatch.undo()
+    _offline(monkeypatch)  # undo() dropped it: a live advisory for pypdf 7.1.1 (2026-12-22) blocked the audit
     # a card whose audit is cancelled, and a copy a restart left behind, are both out of the way
     task = workshop.audit_again("pdf_text", wait=True)
     assert inbox.is_dir()

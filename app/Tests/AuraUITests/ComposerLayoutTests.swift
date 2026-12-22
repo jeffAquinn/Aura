@@ -92,6 +92,22 @@ extension ComposerLayoutTests {
         #expect(InputBar.neoProtocolPrompt(for: codex) == "Use Codex for Create...")
     }
 
+    /// The </> menu names the model and effort chosen in Model settings; Model settings keeps a
+    /// workable effort when the model changes (the user, 2026-12-22).
+    @Test func developerMenuShowsTheChosenModelAndAModelChangeKeepsAWorkableEffort() {
+        let models = [DeveloperModel(id: "claude-opus-5-5", label: "Opus 5.5", efforts: ["low", "medium", "high", "max"]),
+                      DeveloperModel(id: "claude-haiku-5-5", label: "Haiku 5.5", efforts: ["low", "high"])]
+        let claude = EngineInfo(name: "claude", label: "Claude Code", vendor: "Anthropic", capsCost: false,
+                                model: "claude-opus-5-5", modelLabel: "Opus 5.5", effort: "max", models: models)
+        #expect(DeveloperPicker.menuLabel(for: claude) == "Claude Code (Create) · Opus 5.5 · max")
+        let older = EngineInfo(name: "codex", label: "Codex", vendor: "OpenAI", capsCost: false)
+        #expect(DeveloperPicker.menuLabel(for: older) == "Codex (Create)")
+        #expect(DeveloperModelsCard.effort("max", for: "claude-opus-5-5", in: claude) == "max")
+        #expect(DeveloperModelsCard.effort("max", for: "claude-haiku-5-5", in: claude) == "low")
+        #expect(DeveloperModelsCard.effort("medium", for: "claude-haiku-5-5", in: claude) == "low")
+        #expect(DeveloperModelsCard.efforts("claude-haiku-5-5", in: claude) == ["low", "high"])
+    }
+
     /// A long model name in the chat box's model menu stays in its own lane: it never runs over
     /// the divider into the text field or past the rounded border.
     @Test func aLongModelNameStaysInItsLane() async throws {

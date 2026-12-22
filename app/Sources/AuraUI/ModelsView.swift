@@ -32,7 +32,7 @@ public enum ModelsPage: String, CaseIterable, Identifiable, Sendable {
         case .roles: "The model each kind of request uses (Startup, Chat, Web Search, Deep Research) and the Developer for coding."
         case .local: "The models on this Mac (Ollama and llama.cpp), what is loaded, memory in use, Sleep Mode, and where to find more."
         case .cloud: "Cloud providers: the Anthropic key and the Claude models your account can use."
-        case .settings: "Each model's own settings: sampling, thinking, context budget and reply length, with recommended values."
+        case .settings: "Each model's own settings: sampling, thinking, context budget and reply length, with recommended values. And the model and effort Claude Code and Codex use for </>."
         }
     }
 }

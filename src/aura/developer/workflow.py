@@ -32,7 +32,8 @@ from aura.config import Settings
 from aura.developer import vault_tasks as vt
 from aura.developer import workspace as ws
 from aura.developer.defense import CONNECTION_CHECK_PROMPT
-from aura.developer.engines import ENGINES, Engine, EngineEvent
+from aura.developer.engines import CODEX_HOME, ENGINES, Engine, EngineEvent
+from aura.developer.model_choice import ModelChoices
 from aura.governor.workshop import Task, Workshop
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.secrets import Secrets
@@ -233,6 +234,9 @@ class Developer:
         self._busy = threading.Lock()
         self.state = state or StateStore(None)
         self.masker = masker or PATTERNS_ONLY
+        # The model and effort `</>` sessions and ask_developer jobs run on (the user, 2026-12-22).
+        self.models = ModelChoices(settings.data_dir / "developer_models.json",
+                                   getattr(self.engines.get("codex"), "home", CODEX_HOME))
         self._recover()
         self.sweep()
 
@@ -379,7 +383,7 @@ class Developer:
         check = self.connection_checks.get(engine.name, {})
         return {"name": engine.name, "label": engine.label, "vendor": engine.vendor, "caps_cost": engine.caps_cost,
                 "problem": problem, "check_state": check.get("state"), "check_message": check.get("message"),
-                "checked_at": check.get("checked_at")}  # fmt: skip
+                "checked_at": check.get("checked_at"), **self.models.public(engine.name)}  # fmt: skip
 
     def check_connection(self, engine_name: str) -> dict[str, Any]:
         """Prove one signed-in Developer can answer in an empty, read-only workspace.
@@ -523,7 +527,8 @@ class Developer:
                 elif event.kind == "message" and event.text:
                     said.append(event.text)
 
-            outcome = self.container.run(e, root / "work", root, vt.prompt(t.task, t.copy.folder, vault), 0.0, self.timeout, on_event, t.stop)
+            outcome = self.container.run(self.models.apply(e), root / "work", root, vt.prompt(t.task, t.copy.folder, vault),
+                                         0.0, self.timeout, on_event, t.stop)
             t.stopped, t.timed_out, t.error = outcome.stopped or t.stop.is_set(), outcome.timed_out, outcome.error
             t.error = self.masker.mask(t.error) if t.error else None
             t.summary = cap(self.masker.mask(outcome.result if outcome.result not in ("", "done")

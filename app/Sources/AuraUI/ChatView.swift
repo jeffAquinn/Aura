@@ -2644,7 +2644,7 @@ struct DeveloperPicker: View {
                                                  set: { store.developer = $0.isEmpty ? nil : $0 })) {
                 Text(store.persona.name).tag("")
                 ForEach(engines) { engine in
-                    Text(Self.neoProtocolLabel(for: engine)).tag(engine.name).disabled(engine.problem != nil)
+                    Text(Self.menuLabel(for: engine)).tag(engine.name).disabled(engine.problem != nil)
                 }
             }
             .pickerStyle(.inline)
@@ -2668,6 +2668,11 @@ struct DeveloperPicker: View {
 
     static func neoProtocolLabel(for engine: EngineInfo) -> String {
         "\(engine.label) (Create)"
+    }
+
+    /// "Claude Code (Create) · Opus 5.5 · medium": the model chosen in Model settings, when the server says.
+    static func menuLabel(for engine: EngineInfo) -> String {
+        [neoProtocolLabel(for: engine), engine.modelSummary].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

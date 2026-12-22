@@ -98,6 +98,7 @@ struct ModelSettingsPage: View {
                 Label(message, systemImage: failed ? "exclamationmark.triangle" : "checkmark.circle")
                     .font(.caption).foregroundStyle(failed ? Color.orange : .green)
             }
+            DeveloperModelsCard(store: store)
         }
         .confirmationDialog("Delete this local model?", isPresented: $confirmDelete, titleVisibility: .visible) {
             if let choice {
@@ -316,5 +317,73 @@ struct SettingRow: View {
 
     static func number(_ n: Double) -> String {
         n.rounded() == n ? n.formatted(.number.grouping(.automatic)) : String(n)
+    }
+}
+
+/// The model and thinking effort Claude Code and Codex run on when the chat box's </> starts or continues
+/// a session, and for the jobs Aura gives them (the user, 2026-12-22). Saved as soon as it's picked.
+/// Create (Neo, his crew and the reviewers) keeps Opus 5.5.
+struct DeveloperModelsCard: View {
+    let store: ChatStore
+    @State private var message: String?
+    @State private var failed = false
+    @State private var saving = false
+
+    private var engines: [EngineInfo] { (store.developerInfo?.engines ?? []).filter { !($0.models ?? []).isEmpty } }
+
+    var body: some View {
+        ModelsCard("Claude Code and Codex (</>)", symbol: DeveloperPicker.symbol) {
+            if engines.isEmpty {
+                Text(store.transport == nil ? "Aura is offline." : "Loading the Developers' models…").foregroundStyle(.secondary)
+            }
+            ForEach(engines) { engine in
+                HStack(spacing: 10) {
+                    Text(engine.label).frame(width: 96, alignment: .leading)
+                    Picker("\(engine.label) model", selection: Binding(
+                        get: { engine.model ?? "" },
+                        set: { choose(engine, model: $0, effort: Self.effort(engine.effort, for: $0, in: engine)) })) {
+                        ForEach(engine.models ?? []) { Text($0.label).tag($0.id) }
+                    }
+                    .labelsHidden()
+                    Picker("\(engine.label) effort", selection: Binding(
+                        get: { engine.effort ?? "" },
+                        set: { choose(engine, model: engine.model ?? "", effort: $0) })) {
+                        ForEach(Self.efforts(engine.model, in: engine), id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 120)
+                }
+                .disabled(saving)
+            }
+            Text("Sessions you start with </> in the chat box, and the jobs Aura gives Claude Code or Codex, run on these. Create keeps Opus 5.5. Each counts against your own plan.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let message {
+                Label(message, systemImage: failed ? "exclamationmark.triangle" : "checkmark.circle")
+                    .font(.caption).foregroundStyle(failed ? Color.orange : .green)
+            }
+        }
+        .task { await store.refreshDeveloperInfo() }
+    }
+
+    static func efforts(_ model: String?, in engine: EngineInfo) -> [String] {
+        engine.models?.first { $0.id == model }?.efforts ?? []
+    }
+
+    /// The effort kept when the model changes: the same one if the new model takes it, else medium, else its first.
+    static func effort(_ current: String?, for model: String, in engine: EngineInfo) -> String {
+        let efforts = efforts(model, in: engine)
+        if let current, efforts.contains(current) { return current }
+        return efforts.contains("medium") ? "medium" : efforts.first ?? "medium"
+    }
+
+    private func choose(_ engine: EngineInfo, model: String, effort: String) {
+        guard model != engine.model || effort != engine.effort else { return }
+        saving = true
+        Task {
+            let problem = await store.setDeveloperModel(engine.name, model: model, effort: effort)
+            saving = false
+            failed = problem != nil
+            message = problem ?? "\(engine.label) now runs on \(store.developerInfo?.engines.first { $0.name == engine.name }?.modelSummary ?? model)."
+        }
     }
 }

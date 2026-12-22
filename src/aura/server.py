@@ -1214,6 +1214,11 @@ class AdviceIn(BaseModel):
     scope: Literal["task", "role"]
 
 
+class DeveloperModelIn(BaseModel):
+    model: str = Field(min_length=1, max_length=64)
+    effort: str = Field(min_length=1, max_length=16)
+
+
 class ModelSettingsIn(BaseModel):
     provider: Provider
     model: str = Field(min_length=1, max_length=200)
@@ -3746,6 +3751,19 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         return {"engines": developer.engines_status(), "builds": [b.public(workshop) for b in builds],
                 "budget_usd": developer.budget_usd, "repair_rounds": developer.repair_rounds,
                 "timeout_minutes": int(developer.timeout // 60), "recovery": developer.recovery()}  # fmt: skip
+
+    @app.put("/v1/developer/{engine}/model")
+    def set_developer_model(engine: str, body: DeveloperModelIn) -> Response:
+        """The model and effort one Developer runs `</>` sessions and ask_developer jobs on (Model
+        settings, the user's choice of 2026-12-22). Create keeps its own model."""
+        if engine not in developer.engines:
+            return _error(404, "Choose Claude Code or Codex.")
+        try:
+            model, effort = developer.models.put(engine, body.model, body.effort)
+        except ValueError as e:
+            return _error(422, str(e))
+        aura.toolbox.audit.record("developer_model_chosen", engine=engine, model=model, effort=effort)
+        return JSONResponse(next(e for e in developer.engines_status() if e["name"] == engine))
 
     @app.post("/v1/developer/{engine}/check")
     def check_developer(engine: str) -> Response:

@@ -290,6 +290,9 @@ def test_continuous_scan_switches_off_a_live_skill_that_is_flagged_even_offline(
     from aura.governor import continuous
     settings, workshop, manager, _ = env
     workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
+    # Offline: no advisory or PyPI lookup (a real advisory for pypdf 7.1.1 appeared on 2026-12-22).
+    monkeypatch.setattr(continuous, "osv_batch", lambda packages, client: [[] for _ in packages])
+    monkeypatch.setattr(continuous, "check_package", lambda name, version, client=None: provenance.PackageReport(name, version or "", []))
     audit = continuous.ContinuousAudit(manager, workshop.audit, settings.data_dir / "c.json", agents=workshop.agents)
     audit.run(continuous.DEEP)
     assert not manager.scan()[0].flag
