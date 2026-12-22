@@ -2031,7 +2031,9 @@ struct CreateModelPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
+            // One row each, like the Create engine picker above: side by side, the model's name had no room
+            // and showed as "…" (live check, 2026-12-22).
+            Group {
                 Picker("Create model", selection: Binding(
                     get: { chosen.model },
                     set: { choose(model: $0, effort: models.keptEffort(chosen.effort, for: $0)) })) {
@@ -2040,7 +2042,6 @@ struct CreateModelPicker: View {
                 Picker("Effort", selection: Binding(get: { chosen.effort }, set: { choose(model: chosen.model, effort: $0) })) {
                     ForEach(models.efforts(for: chosen.model), id: \.self) { Text($0).tag($0) }
                 }
-                .frame(width: 150)
             }
             .disabled(saving)
             if let problem {
