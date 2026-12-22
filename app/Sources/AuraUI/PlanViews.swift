@@ -12,6 +12,8 @@ struct PlanCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            ReadAloudBadge(item: item, store: store)
+                .padding(.bottom, 2)  // gap to the content = the card's 12-point padding
             Label("\(store.persona.name) wants to start a plan:", systemImage: "list.bullet.rectangle")
                 .font(.subheadline.weight(.semibold))
             Text(plan.goal)
@@ -157,6 +159,8 @@ struct ReviewCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            ReadAloudBadge(item: item, store: store)
+                .padding(.bottom, 4)  // gap to the content = the card's 12-point padding
             Label("\(store.persona.name) asks you to review the plan so far:", systemImage: "checklist")
                 .font(.subheadline.weight(.semibold))
             Text(item.actions.first?.description ?? "")

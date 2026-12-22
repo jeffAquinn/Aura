@@ -21,6 +21,8 @@ struct SpecificationApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            ReadAloudBadge(item: item, store: store)
+                .padding(.bottom, 2)  // gap to the content = the card's 12-point padding
             Label("\(store.persona.name) wants to:", systemImage: "hand.raised.fill")
                 .font(.subheadline.weight(.semibold))
             Text(Self.summary(proposal, engine: editing ? engine : proposal.engine))

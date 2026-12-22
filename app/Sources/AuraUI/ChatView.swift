@@ -1227,16 +1227,18 @@ struct ItemView: View {
                 HStack(alignment: .center) {
                     Spacer(minLength: 56)
                     UserAvatarView(size: ChatAppearance.avatarSize(avatarSize))
-                    LongText(item.text)
-                        .font(chat.font())
-                        .textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: ChatAppearance.verticalTextPadding(textPadding)) {
+                        ReadAloudBadge(item: item, store: store)
+                        LongText(item.text)
+                            .font(chat.font())
+                            .textSelection(.enabled)
+                    }
                         .padding(.horizontal, ChatAppearance.textPadding(textPadding))
                         .padding(.vertical, ChatAppearance.verticalTextPadding(textPadding))
                         .foregroundStyle(bubbles.userText)
                         .background(bubbles.userBackground, in: .rect(cornerRadius: 16))
                         .bubbleEdge(bubbles.userBorder, radius: 16)
                         .contextMenu { MessageMenu(item: item, store: store) }
-                        .overlay(alignment: .topLeading) { ReadAloudBadge(item: item, store: store) }
                 }
                 if item.origin == "slack" {  // the owner wrote it in Slack (the Unified Command Stream)
                     Label("From Slack", systemImage: "iphone")
@@ -1273,7 +1275,6 @@ struct ItemView: View {
             if let ref = item.actions.first?.step {
                 PlanStepBanner(ref: ref)
             }
-            VStack(alignment: .leading, spacing: 0) {
             if item.isFileChanges {
                 FileChangesCard(item: item, store: store)
             } else if item.actions.count == 1, let task = item.actions[0].developerTask {
@@ -1287,19 +1288,17 @@ struct ItemView: View {
             } else {
                 ApprovalCard(item: item, store: store)
             }
-            }
-            .overlay(alignment: .topLeading) { ReadAloudBadge(item: item, store: store) }
         case .advice:
             if let advice = item.advice {
                 AdviceCard(item: item, advice: advice, store: store)
             }
         case .error:
             VStack(alignment: .leading, spacing: 6) {
+                ReadAloudBadge(item: item, store: store)
                 Label(DisplayNames.text(item.text), systemImage: "exclamationmark.triangle.fill")
                     .font(chat.font(0.92))
                     .foregroundStyle(.orange)
                     .contextMenu { MessageMenu(item: item, store: store) }
-                    .overlay(alignment: .topLeading) { ReadAloudBadge(item: item, store: store).offset(x: -18) }
                 if item.opensHOLTerminal {
                     Button("Open HOL Terminal…") { openHOLTerminal() }
                         .help("Finish \(DisplayNames.agent(.neo))'s missing phases there, then send your message again")
@@ -2039,7 +2038,10 @@ struct AuraMessage: View {
         HStack(alignment: .bottom, spacing: 6) {
             HStack(alignment: .center, spacing: 10) {
                 AvatarView(image: avatar, size: ChatAppearance.avatarSize(avatarSize))
-                ParsedMarkdown(text: item.text, vaultRoot: vaultRoot).equatable()
+                VStack(alignment: .leading, spacing: ChatAppearance.verticalTextPadding(textPadding)) {
+                    ReadAloudBadge(item: item, store: store)
+                    ParsedMarkdown(text: item.text, vaultRoot: vaultRoot).equatable()
+                }
                     .foregroundStyle(bubbles.auraText)
                     .tint(bubbles.auraText)  // links: underlined, in the bubble's text color
                     .padding(.horizontal, ChatAppearance.textPadding(textPadding))
@@ -2047,7 +2049,6 @@ struct AuraMessage: View {
                     .background(bubbles.auraBackground, in: .rect(cornerRadius: 16))
                     .bubbleEdge(bubbles.auraBorder, radius: 16)
                     .contextMenu { MessageMenu(item: item, store: store) }
-                    .overlay(alignment: .topLeading) { ReadAloudBadge(item: item, store: store) }
             }
             Button {
                 Clipboard.copy(ChatStore.copyText(item))
@@ -2179,6 +2180,8 @@ struct ApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            ReadAloudBadge(item: item, store: store)
+                .padding(.bottom, 4)  // gap to the content = the card's 12-point padding
             Label("\(store.persona.name) wants to:", systemImage: "hand.raised.fill")
                 .font(.subheadline.weight(.semibold))
             ForEach(Array(item.actions.enumerated()), id: \.offset) { _, action in
@@ -2867,6 +2870,8 @@ struct DeveloperTaskCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            ReadAloudBadge(item: item, store: store)
+                .padding(.bottom, 4)  // gap to the content = the card's 12-point padding
             Label("\(store.persona.name) wants to hand this to \(label):", systemImage: DeveloperPicker.symbol)
                 .font(.subheadline.weight(.semibold))
             Text(task.task)
@@ -2957,6 +2962,8 @@ struct FileChangesCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            ReadAloudBadge(item: item, store: store)
+                .padding(.bottom, 4)  // gap to the content = the card's 12-point padding
             Label("\(engine) changed \(changes.count == 1 ? "1 file" : "\(changes.count) files"). Allow each one you want in your vault:",
                   systemImage: "doc.badge.gearshape")
                 .font(.subheadline.weight(.semibold))
@@ -3126,7 +3133,7 @@ struct ReadAloudChoices: View {
     }
 }
 
-/// On the top-left corner of a message or card: a speaker that reads it aloud (pressed again, stops) and
+/// The first row inside a message or card, at its top left: a speaker that reads it aloud (pressed again, stops) and
 /// when it was said; older messages have no time (the user, 2026-12-21).
 struct ReadAloudBadge: View {
     let item: ChatStore.Item
@@ -3157,13 +3164,7 @@ struct ReadAloudBadge: View {
                         .help(ChatTime.full(time))
                 }
             }
-            .padding(.horizontal, readable ? 3 : 6)
-            .padding(.trailing, item.time == nil ? 0 : 3)
-            .frame(height: 20)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(.primary.opacity(0.15), lineWidth: 0.5))
             .fixedSize()
-            .offset(x: -7, y: -9)
         }
     }
 }
