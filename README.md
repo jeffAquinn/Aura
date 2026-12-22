@@ -1,12 +1,45 @@
-# Aura
+# Aura: your personal AI agent for macOS
 
-**An interface for disciplined inquiry.** A local agent for macOS, living on a Mac mini.
+**An interface for disciplined inquiry.** A local agent that lives on a Mac mini.
 Architecture and reviews by Aura (Gemma held the role until 2026-11-26); implementation by Claude Code and Codex.
 
-Aura is an agent built on a language model. Its purpose is to help you think more precisely: it
-asks questions that expose weak assumptions, separates what is known from what is only assumed, and
-helps you build sharper mental models. It runs on your Mac, keeps its memory and your notes in a
-local folder (the vault), and acts only within limits you approve.
+Aura is an agent built on language models, and its purpose is to help you think more precisely. It asks
+questions that expose weak assumptions, separates what is known from what is only assumed, and helps you
+build sharper mental models. Most assistants are built to finish tasks quickly. Aura is built to think with
+you: to aim for resolution, not just fluency, and to treat the question as carefully as the answer.
+
+**Why Aura**
+
+- **Local control.** Aura runs on your Mac and keeps its memory and your notes in a local folder, the
+  vault. Your words leave the Mac only when you choose to send them (see [Privacy](#privacy)).
+- **Help with hard questions.** Aura works as a high-resolution interface to a problem: it guides the
+  inquiry step by step until the issue is resolved, rather than handing back the first plausible answer.
+- **Less friction.** Aura takes on routine work (finding notes, drafting, planning, running checks) so
+  your attention goes to the parts that need it.
+
+**What makes it different**
+
+- **Reflective and dialectic.** Its tone is precise and well informed. It questions in order to reveal
+  the structure under a claim, and you reach the answer together.
+- **Constitutional integrity.** A constitution is part of its instructions for every reply, and no
+  persona setting or request can change it. Risky actions wait for your approval on a card that defaults
+  to Deny (see [Core principles](#core-principles)).
+- **It improves with use, under your control.** Aura proposes what it learns from finished work (lessons
+  from plans, concepts for its Concept Ledger), and nothing it proposes is used until you approve it.
+
+**How it works, in brief**
+
+- **The Socratic-Platonic dialectic** dismantles false certainties through guided inquiry
+  ([the philosophy](#the-philosophy-the-dialectic)).
+- **Memory stays local.** The vault holds your notes, Aura's memory and saved chats, and Aura acts only
+  within the limits you approve.
+- **Models you choose.** Local models (Ollama, oMLX or llama.cpp) by default, or a Claude model from
+  Anthropic for a role you pick ([How it works](#how-it-works)).
+
+**Getting started.** Build and open the menu bar app ([Run](#run)). Aura sets up its vault at `~/Documents/Aura_Vault` on first launch; then
+explore what Aura can do ([What Aura can do](#what-aura-can-do)).
+
+*This README is kept current as Aura evolves (last full update: 21 December 2026).*
 
 ## The philosophy: the dialectic
 
@@ -109,14 +142,6 @@ a map of the inquiry. `Map_of_the_Ascent.md` is its index.
   only when you approve its Audit Card;
 - connections to your Gmail, Google Calendar and Drive, Slack and Discord, reached with your own
   accounts. Keys stay in the macOS Keychain, and anything Aura sends waits for your approval.
-
-## What makes Aura different
-
-Most assistants are built to finish tasks quickly. Aura is built to think with you: to aim for
-resolution, not just fluency, and to treat the question as carefully as the answer. It is meant for
-someone who wants to understand a question better, not only to have it answered.
-
-*This README is kept current as Aura evolves (last full update: 21 December 2026).*
 
 ## Run
 
