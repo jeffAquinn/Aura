@@ -16,13 +16,14 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from types import MappingProxyType
 from typing import Any
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     AgentMiddleware,
+    AgentState,
     HumanInTheLoopMiddleware,
     InterruptOnConfig,
     ModelRequest,
@@ -37,6 +38,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
+    BaseMessage,
     HumanMessage,
     RemoveMessage,
     SystemMessage,
@@ -47,6 +49,7 @@ from langchain_core.outputs import LLMResult
 from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
+from langgraph.runtime import Runtime
 from langgraph.types import Command, Interrupt
 
 from aura import concepts, onion, onion_flow, path_planner, private_places, reasoning
@@ -87,6 +90,7 @@ from aura.developer.workflow import describe_build, describe_task
 from aura.llama_server import API_KEY as LLAMA_API_KEY
 from aura.llama_server import LocalModelError, llama_window
 from aura.middleware import (
+    AURA_TIME,
     REJECTION_NOTE,
     REQUEST_CUT,
     CapabilitySelection,
@@ -104,6 +108,7 @@ from aura.middleware import (
     filesystem_evidence_limit,
     fit_request,
     reply_settings,
+    stamp,
 )
 from aura.model_advice import (
     ESTIMATED_OVERHEAD,
@@ -453,6 +458,29 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
                 break  # the group that follows is larger than the cap: it stays whole (see `_bounded`)
             cutoff = shorter
         return cutoff
+
+
+def _time_of(m: Any) -> dict[str, str]:
+    time = m.additional_kwargs.get(AURA_TIME)
+    return {"time": time} if isinstance(time, str) and time else {}
+
+
+class StampTime(AgentMiddleware):
+    """Stamps each model reply with the time it came back, so the chat can show it (chat-read-aloud.md)."""
+
+    def after_model(self, state: AgentState, runtime: Runtime) -> dict[str, list[BaseMessage]] | None:
+        messages = state["messages"]
+        if not messages or not isinstance(answer := messages[-1], AIMessage) or AURA_TIME in answer.additional_kwargs:
+            return None
+        return {"messages": [answer.model_copy(update={"additional_kwargs": {**answer.additional_kwargs, **stamp()}})]}
+
+    def after_agent(self, state: AgentState, runtime: Runtime) -> dict[str, list[BaseMessage]] | None:
+        """A reply another hook added without the model (a tool limit's last word): stamped as the turn ends."""
+        messages = state["messages"]
+        start = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=0)
+        late = [m.model_copy(update={"additional_kwargs": {**m.additional_kwargs, **stamp()}}) for m in messages[start:]
+                if isinstance(m, AIMessage) and m.text.strip() and AURA_TIME not in m.additional_kwargs]
+        return {"messages": late} if late else None
 
 
 class OmlxReplyBudgetMiddleware(AgentMiddleware):
@@ -1179,6 +1207,8 @@ class Aura:
                                        advance=self._plan_steps.advance if self.settings.guided_path else None,
                                        guard=guard_reminders, carried=self._carried, ready=self._plan_takes_mark,
                                        may_open=self._may_open),
+                    # Last in the list, so its after_model runs first: the reply is stamped as it comes back.
+                    StampTime(),
                 ],
                 checkpointer=self._checkpointer,
             )
@@ -1731,7 +1761,8 @@ class Aura:
     def seed(self, messages: list[dict[str, str]]) -> None:
         """Give a fresh conversation an opened chat's messages (yours and Aura's replies), so the
         next turn carries on from them. Tool calls and results aren't part of a saved chat."""
-        history = [HumanMessage(m["text"]) if m["role"] == "user" else AIMessage(m["text"])
+        history = [(HumanMessage if m["role"] == "user" else AIMessage)(
+                       content=m["text"], additional_kwargs={AURA_TIME: m["time"]} if m.get("time") else {})
                    for m in messages if m.get("text", "").strip()]
         if history:
             self._agent.update_state(self._config, {"messages": history})
@@ -2132,9 +2163,10 @@ class Aura:
         summary, an empty reply)."""
         if isinstance(m, HumanMessage) and m.additional_kwargs.get("lc_source") != "summarization":
             origin = m.additional_kwargs.get("origin")  # "slack": the owner wrote it from Slack
-            return {"role": "user", "text": m.text.split("\n\n[I chose ", 1)[0], **({"origin": origin} if origin else {})}
+            return {"role": "user", "text": m.text.split("\n\n[I chose ", 1)[0], **({"origin": origin} if origin else {}),
+                    **_time_of(m)}
         if isinstance(m, AIMessage) and m.text.strip():  # a tool call often carries only a newline or two
-            return {"role": "aura", "text": m.additional_kwargs.get(SHOWN) or m.text}
+            return {"role": "aura", "text": m.additional_kwargs.get(SHOWN) or m.text, **_time_of(m)}
         return None
 
     OPENED_FILES = "opened_files"  # state.sqlite record kind: the files opened in a conversation (read_claims.py)
@@ -2230,7 +2262,9 @@ class Aura:
             text, origin = str(m["text"]), m.get("origin")
             if len(text) > TRANSCRIPT_CHARS and not full:
                 text = text[:TRANSCRIPT_CHARS] + f"\n… [cut: {len(text) - TRANSCRIPT_CHARS} more characters]"
-            out.append({"role": m["role"], "text": text, **({"origin": origin} if origin else {})})
+            time = m.get("time")
+            out.append({"role": m["role"], "text": text, **({"origin": origin} if origin else {}),
+                        **({"time": time} if time else {})})
         return out[-limit:]
 
     def record_exchange(self, text: str, reply: str, speaker: str = "Trinity") -> bool:
@@ -2245,8 +2279,9 @@ class Aura:
             except Exception:
                 log.warning("couldn't record the exchange as private data: not saved", exc_info=True)
                 return False
-        self._agent.update_state(self._config, {"messages": [HumanMessage(content=text),
-                                                             AIMessage(content=reply, name=speaker)]},
+        self._agent.update_state(self._config, {"messages": [HumanMessage(content=text, additional_kwargs=stamp()),
+                                                             AIMessage(content=reply, name=speaker,
+                                                                       additional_kwargs=stamp())]},
                                  as_node="model")
         return True
 
@@ -2369,7 +2404,7 @@ class Aura:
             elif not before and (aims := vague_aims(text)):  # later on, the conversation says what "the report" is
                 if on_request:
                     self._plan_wanted(text, text)
-                question = AIMessage(content=aim_question(aims), additional_kwargs={"aims": {"request": text, "aims": aims}})
+                question = AIMessage(content=aim_question(aims), additional_kwargs={"aims": {"request": text, "aims": aims}, **stamp()})
                 self._agent.update_state(self._config, {"messages": [*messages, question]}, as_node="model")
                 self._finish_without_model()
                 return iter([Text(question.content)])
@@ -2475,7 +2510,7 @@ class Aura:
 
     def _said(self, text: str) -> HumanMessage:
         """The user's message, marked with where it came from when that isn't the Mac panel."""
-        return HumanMessage(content=text, additional_kwargs={"origin": self.origin} if self.origin != "mac" else {})
+        return HumanMessage(content=text, additional_kwargs={**stamp(), **({"origin": self.origin} if self.origin != "mac" else {})})
 
     def _local_planner_model(self) -> BaseChatModel | None:
         """Return only a local model for T6's no-tools planning call."""
@@ -2619,7 +2654,7 @@ class Aura:
                 return
 
         if ask and path is not None and path.source == "match" and not (cancel is not None and cancel.is_set()):
-            question = AIMessage(content=AGREEMENT_QUESTION, additional_kwargs={"aims": {"request": text, "aims": []}})
+            question = AIMessage(content=AGREEMENT_QUESTION, additional_kwargs={"aims": {"request": text, "aims": []}, **stamp()})
             self._agent.update_state(self._config, {"messages": [*messages, question]}, as_node="model")
             self._finish_without_model()
             yield Text(AGREEMENT_QUESTION)

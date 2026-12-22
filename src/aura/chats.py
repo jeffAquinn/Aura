@@ -20,7 +20,9 @@ from typing import Any
 
 FOLDER = "Chats"
 MARK = "<!-- aura:{} -->"
-_MARK = re.compile(r"^<!-- aura:(you|aura) -->$", re.M)
+# A message's time, when it has one (chat-read-aloud.md): "<!-- aura:you 2026-12-21T23:46:13Z -->".
+_MARK = re.compile(r"^<!-- aura:(you|aura)(?: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ))? -->$", re.M)
+_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 _LABEL = {"user": ("you", "**You**"), "aura": ("aura", "**Aura**")}
 _FRONT = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 TITLE_CHARS = 60
@@ -93,7 +95,9 @@ class ChatArchive:
         for m in messages:
             marker, label = _LABEL[m["role"]]
             text = self.mask(m["text"]).replace("<!-- aura:", "<!-- aura :")  # a message can't fake a marker
-            body.append(f"{MARK.format(marker)}\n{label}\n\n{text.strip()}\n")
+            time = str(m.get("time", ""))
+            stamp = f"{marker} {time}" if _TIME.fullmatch(time) else marker
+            body.append(f"{MARK.format(stamp)}\n{label}\n\n{text.strip()}\n")
         tmp = path.with_suffix(".tmp")
         tmp.write_text("\n".join(body), encoding="utf-8")
         os.replace(tmp, path)
@@ -182,12 +186,12 @@ class ChatArchive:
         if path is None:
             return None
         text = _FRONT.sub("", path.read_text(encoding="utf-8"), count=1)
-        parts = _MARK.split(text)  # [header, kind, body, kind, body, ...]
+        parts = _MARK.split(text)  # [header, kind, time, body, kind, time, body, ...]
         messages = []
-        for kind, body in zip(parts[1::2], parts[2::2]):
+        for kind, time, body in zip(parts[1::3], parts[2::3], parts[3::3]):
             body = body.strip()
             label = _LABEL["user" if kind == "you" else "aura"][1]
             if body.startswith(label):
                 body = body[len(label):].strip()
-            messages.append({"role": "user" if kind == "you" else "aura", "text": body})
+            messages.append({"role": "user" if kind == "you" else "aura", "text": body, **({"time": time} if time else {})})
         return messages

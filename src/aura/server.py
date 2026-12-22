@@ -2369,6 +2369,15 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             save_chat()
         return {"current": chat_id(), "chats": archive.list()}
 
+    @app.get("/v1/chats/{chat_id}/messages", response_model=None)
+    def chat_messages(chat_id: str) -> dict | Response:
+        """A saved or archived chat's messages and their times, to read aloud (chat-read-aloud.md). Read-only:
+        nothing is opened, switched or changed."""
+        messages = archive.load(chat_id)
+        if messages is None:
+            return _error(404, "There's no saved chat with that id.")
+        return {"id": chat_id, "messages": messages}
+
     @app.post("/v1/chats/open")
     def open_chat(body: ChatOpenIn) -> Response:
         """Make a saved chat the current conversation again: the one being left is saved first."""

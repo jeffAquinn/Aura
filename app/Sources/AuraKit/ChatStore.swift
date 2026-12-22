@@ -41,6 +41,8 @@ public final class ChatStore {
         public var answeredElsewhere: String?  // an approval card answered from there ("slack")
         public var advice: ModelAdvice?  // an advice card's advice
         public var adviceAnswer: String?  // how the user answered it ("keep"); nil until answered
+        /// When it was said: now for a new message, the server's stamp for a restored one, nil when it has none.
+        public var time: Date? = Date()
 
         public init(role: Role, text: String, actions: [PendingAction] = [], decisions: [Bool]? = nil, edited: Bool = false,
                     incoming: IncomingMessage? = nil, developer: String? = nil, origin: String? = nil) {
@@ -66,7 +68,7 @@ public final class ChatStore {
         }
     }
 
-    public private(set) var items: [Item] = []
+    public internal(set) var items: [Item] = []
     public private(set) var phase: Phase = .idle {
         didSet {  // a request that waited for the chat to be free goes once whatever ended here is done (P9)
             if phase == .idle, oldValue != .idle { Task { @MainActor [weak self] in self?.sendDueGoalRequest() } }
@@ -446,6 +448,51 @@ public final class ChatStore {
 
     /// The whole conversation as plain text: who said what, in order (tool lines and cards
     /// included, so the record is complete).
+    // MARK: read aloud (chat-read-aloud.md)
+
+    /// The messages and cards that can be read, in order: status lines and empty items are left out.
+    public var readable: [(item: Item, text: String)] {
+        items.compactMap { item in ReadAloud.spoken(item).map { (item, $0) } }
+    }
+
+    /// Whether anything can be read, without rendering any text (the menu asks on every redraw).
+    public var hasReadable: Bool { items.contains(where: ReadAloud.mayRead) }
+
+    /// Read part of this chat aloud. `.from(n)` counts readable messages.
+    public func readAloud(_ range: ReadAloud.Range) {
+        let all = readable
+        let chosen = all[range.indices(all.count)].map(\.text)
+        guard !chosen.isEmpty else { return }
+        speech?.read(chosen, id: "chat")
+    }
+
+    /// Read one message or card aloud; its icon stops it again.
+    public func readItem(_ item: Item) {
+        if speech?.reading == item.id.uuidString { speech?.stop(); return }
+        guard let text = ReadAloud.spoken(item) else { return }
+        speech?.read([text], id: item.id.uuidString)
+    }
+
+    /// Read from this message to the end.
+    public func readFrom(_ item: Item) {
+        guard let start = readable.firstIndex(where: { $0.item.id == item.id }) else { return }
+        readAloud(.from(start))
+    }
+
+    /// Read part of a saved or archived chat without opening it or changing the current chat.
+    public func readSavedChat(_ id: String, _ range: ReadAloud.Range) async {
+        guard let transport else { return }
+        do {
+            let texts = try await transport.chatMessages(id).compactMap(ReadAloud.spoken)
+            let chosen = Array(texts[range.indices(texts.count)])
+            if !chosen.isEmpty { speech?.read(chosen, id: "saved:" + id) }
+        } catch {
+            items.append(Item(role: .error, text: "That chat couldn't be read aloud: \(error.localizedDescription)"))
+        }
+    }
+
+    public func stopReading() { speech?.stop() }
+
     public func conversationText(you: String = "You") -> String {
         items.compactMap { item -> String? in
             switch item.role {
@@ -900,20 +947,25 @@ public final class ChatStore {
         show(info)
     }
 
-    private func show(_ info: ConversationInfo) {
+    func show(_ info: ConversationInfo) {
         dictationContext = UUID()
         // Keep the bubbles already shown (same place, role and text) as they are: new identities
         // would make the transcript redraw every bubble at once, which flashes it blank.
         let shown = items
         items = info.messages.enumerated().map { i, message in
-            let item = Item(role: message.role == "user" ? .user : .aura, text: message.text, origin: message.origin)
+            var item = Item(role: message.role == "user" ? .user : .aura, text: message.text, origin: message.origin)
+            item.time = message.time.flatMap(ChatTime.parse)  // none recorded: no time is shown
             return i < shown.count && shown[i].role == item.role && shown[i].text == item.text ? shown[i] : item
         }
         if let note = info.recoveryNote {
-            items.append(Item(role: .status, text: note))
+            var item = Item(role: .status, text: note)
+            item.time = nil  // rebuilt from the server's state: when it was said isn't known
+            items.append(item)
         }
         if let pending = info.pending, !pending.actions.isEmpty {
-            items.append(Item(role: .approval, text: "", actions: pending.actions.bound(to: pending.approvalId)))
+            var card = Item(role: .approval, text: "", actions: pending.actions.bound(to: pending.approvalId))
+            card.time = nil  // never the time of the reload (code review)
+            items.append(card)
             phase = .awaitingApproval
         }
     }

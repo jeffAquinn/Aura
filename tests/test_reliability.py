@@ -782,7 +782,8 @@ def test_the_conversation_endpoint_restores_the_chat(settings):
     again, _ = make_aura(settings, fresh=False)
     client = TestClient(create_app(again, TOKEN, FakeKeeper()), base_url="http://127.0.0.1")
     body = client.get("/v1/conversation", headers=AUTH).json()
-    assert body["messages"] == [{"role": "user", "text": "I'm Ada."}, {"role": "aura", "text": "Hello, Ada."}]
+    untimed = [{k: v for k, v in m.items() if k != "time"} for m in body["messages"]]  # times: test_chat_times.py
+    assert untimed == [{"role": "user", "text": "I'm Ada."}, {"role": "aura", "text": "Hello, Ada."}]
     assert body["pending"] is None
 
 

@@ -370,6 +370,12 @@ struct HeaderView: View {
             Button("Onion of Understanding", action: onOpenOnion)
             Button("Moments") { showMoments = true }
             Divider()
+            Menu("Read Aloud") {
+                ReadAloudChoices { store.readAloud($0) }
+                if store.speech?.reading != nil { Button("Stop Reading") { store.stopReading() } }
+            }
+            .disabled(!store.hasReadable)
+            Divider()
             Button("Vault in Finder", action: onOpenVault)
             Button("Observer", action: onOpenObserver)
             Button("Audit Log", action: onOpenAuditLog)
@@ -558,7 +564,11 @@ struct ChatsMenu: View {
         ChatMenuRow(chat: chat, current: current, archived: archived, isBusy: store.isBusy,
                     onOpen: { Task { await store.openChat(chat.id) } },
                     onArchive: { Task { await store.archiveChat(chat.id, archived: !archived) } },
-                    onDelete: { Task { await store.deleteChat(chat.id) } })
+                    onDelete: { Task { await store.deleteChat(chat.id) } },
+                    onRead: { range in
+                        if chat.id == current { store.readAloud(range) }  // the open chat: what's on screen, saved or not
+                        else { Task { await store.readSavedChat(chat.id, range) } }
+                    })
     }
 }
 
@@ -570,6 +580,7 @@ private struct ChatMenuRow: View {
     let onOpen: () -> Void
     let onArchive: () -> Void
     let onDelete: () -> Void
+    let onRead: (ReadAloud.Range) -> Void
     @State private var isHovering = false
 
     var body: some View {
@@ -590,6 +601,16 @@ private struct ChatMenuRow: View {
             Spacer(minLength: 4)
 
             HStack(spacing: 2) {
+                Menu {
+                    ReadAloudChoices(read: onRead)
+                } label: {
+                    Image(systemName: "speaker.wave.2")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Read aloud, without opening it")
+
                 Button(action: onArchive) {
                     Image(systemName: archived ? "tray.and.arrow.up" : "archivebox")
                 }
@@ -605,7 +626,7 @@ private struct ChatMenuRow: View {
             .opacity(isHovering ? 1 : 0)
             .allowsHitTesting(isHovering && !isBusy)
             .accessibilityHidden(!isHovering)
-            .frame(width: 52, alignment: .trailing)
+            .frame(width: 78, alignment: .trailing)
         }
         .padding(.vertical, 3)
         .onHover { isHovering = $0 }
@@ -1196,6 +1217,16 @@ struct ItemView: View {
     @AppStorage(ChatAppearance.textPaddingKey) private var textPadding = ChatAppearance.defaultTextPadding
 
     var body: some View {
+        VStack(alignment: item.role == .user ? .trailing : .leading, spacing: 2) {
+            content
+            if ItemFooter.shows(item) {
+                ItemFooter(item: item, store: store)
+                    .padding(item.role == .user ? .trailing : .leading, 44)
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         switch item.role {
         case .user:
             VStack(alignment: .trailing, spacing: 3) {
@@ -2042,6 +2073,11 @@ struct MessageMenu: View {
     var body: some View {
         Button("Copy Message") { Clipboard.copy(ChatStore.copyText(item)) }
         Button("Copy Conversation") { Clipboard.copy(store.conversationText()) }
+        if ReadAloud.mayRead(item) {
+            Divider()
+            Button(store.speech?.reading == item.id.uuidString ? "Stop Reading" : "Read Aloud") { store.readItem(item) }
+            Button("Read From Here") { store.readFrom(item) }
+        }
     }
 }
 
@@ -3074,5 +3110,50 @@ struct RoundButton: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+    }
+}
+
+/// The choices for reading a chat aloud, shared by the ⋯ menu and the chats list (chat-read-aloud.md).
+/// No "…" at the end of an item (the user, 2026-12-21).
+struct ReadAloudChoices: View {
+    let read: (ReadAloud.Range) -> Void
+
+    var body: some View {
+        Button("Whole Conversation") { read(.whole) }
+        Button("From the Middle") { read(.fromMiddle) }
+        Button("First 5 Messages") { read(.first(5)) }
+        Button("Last 5 Messages") { read(.last(5)) }
+    }
+}
+
+/// Under a message or card: when it was said, and a speaker that reads it aloud (again: stops).
+struct ItemFooter: View {
+    let item: ChatStore.Item
+    let store: ChatStore
+
+    /// Messages and cards only: tool status lines and Aura's notes stay as they are.
+    static func shows(_ item: ChatStore.Item) -> Bool {
+        [.user, .aura, .approval, .error].contains(item.role) && item.speaker != "notice"
+            && (item.time != nil || ReadAloud.mayRead(item))
+    }
+
+    private var reading: Bool { store.speech?.reading == item.id.uuidString && store.speech?.isSpeaking == true }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let time = item.time {
+                Text(ChatTime.label(time)).help(ChatTime.full(time))
+            }
+            if ReadAloud.mayRead(item), store.speech != nil {
+                Button { store.readItem(item) } label: {
+                    Image(systemName: reading ? "stop.circle" : "speaker.wave.2")
+                }
+                .buttonStyle(.borderless)
+                .help(reading ? "Stop reading" : "Read this aloud")
+                .accessibilityLabel(reading ? "Stop reading" : "Read this aloud")
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
     }
 }

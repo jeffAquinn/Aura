@@ -103,10 +103,10 @@ def test_chatview_codex_goes_to_trinity_only_while_a_neo_session_is_live(setting
                    if line.startswith("data: ") and '"text"' in line and "Trinity ·" not in line)
     assert said == "Trinity's plan."
     # H3: the exchange joins Aura's conversation and survives a restart.
-    assert aura.transcript()[-2:] == [{"role": "user", "text": "Plan the slice."},
+    assert [{k: v for k, v in m.items() if k != "time"} for m in aura.transcript()[-2:]] == [{"role": "user", "text": "Plan the slice."},
                                       {"role": "aura", "text": "Trinity's plan."}]
     restarted, _ = make_aura(settings, fresh=False)
-    assert restarted.transcript()[-1] == {"role": "aura", "text": "Trinity's plan."}
+    assert {k: v for k, v in restarted.transcript()[-1].items() if k != "time"} == {"role": "aura", "text": "Trinity's plan."}
     assert "Ollama" not in reply.text  # never routed through the Developer-handoff model choice
 
 

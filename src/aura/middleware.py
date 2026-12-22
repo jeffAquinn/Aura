@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 import json
 import logging
 import math
 import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from time import monotonic
 from typing import Any
 
-from langchain.agents.middleware import AgentMiddleware, AgentState, ToolCallRequest, hook_config
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    AgentState,
+    ToolCallRequest,
+    hook_config,
+)
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -367,7 +373,7 @@ class DenialMiddleware(AgentMiddleware):
         results = msgs[i:]  # the tool results answering the latest tool calls
         if results and all(_is_rejection(m) for m in results):
             emit({"reply": DENIAL})
-            return {"messages": [AIMessage(DENIAL)], "jump_to": "end"}
+            return {"messages": [AIMessage(DENIAL, additional_kwargs=stamp())], "jump_to": "end"}
         return None
 
 
@@ -385,7 +391,7 @@ class RecursionMiddleware(AgentMiddleware):
                 # A custom event makes the exact halt report visible to every interface. Jumping
                 # to end prevents another model pass from rationalising its way into a fourth try.
                 emit({"reply": stopped})
-                return {"messages": [AIMessage(stopped)], "jump_to": "end"}
+                return {"messages": [AIMessage(stopped, additional_kwargs=stamp())], "jump_to": "end"}
         return None
 
 
@@ -557,6 +563,12 @@ class ToolStatusMiddleware(AgentMiddleware):
 #
 # Nothing here is a fixed size: the smallest reply, the reply reserve and how much of a tool result
 # survives all follow the window in use, because local models and their runtimes differ (B10).
+
+AURA_TIME = "aura_time"  # when a message was said, UTC (chat-read-aloud.md); older messages have none
+
+
+def stamp() -> dict[str, str]:
+    return {AURA_TIME: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 log = logging.getLogger(__name__)
 

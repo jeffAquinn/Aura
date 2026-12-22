@@ -330,6 +330,8 @@ public final class RoutingSpeechEngine: SpeechEngine {
 @Observable
 public final class SpeechController {
     public private(set) var isSpeaking = false
+    /// What is being read aloud on request (a message's id, a chat's), or nil.
+    public private(set) var reading: String?
     public var profile: VoiceProfile {
         didSet { if !profile.speak { stop() } }
     }
@@ -342,7 +344,10 @@ public final class SpeechController {
     public init(engine: SpeechEngine, profile: VoiceProfile = VoiceProfile()) {
         self.engine = engine
         self.profile = profile
-        engine.onSpeakingChanged = { [weak self] speaking in self?.isSpeaking = speaking }
+        engine.onSpeakingChanged = { [weak self] speaking in
+            self?.isSpeaking = speaking
+            if !speaking, self?.engine.isSpeaking == false { self?.reading = nil }  // finished
+        }
     }
 
     /// A new reply segment begins (a new turn, or Aura speaking again after a tool).
@@ -352,7 +357,7 @@ public final class SpeechController {
     }
 
     public func reply(_ text: String, final: Bool) {
-        guard profile.speak, !silenced else { return }
+        guard profile.speak, !silenced, reading == nil else { return }  // reading aloud isn't interrupted
         for sentence in planner.next(text, final: final) { engine.speak(sentence, profile: profile) }
     }
 
@@ -364,12 +369,24 @@ public final class SpeechController {
     public func stop() {
         engine.stop()
         silenced = true
+        reading = nil
+    }
+
+    /// Read these texts aloud, in order, sentence by sentence: the user asked, so it speaks even with spoken
+    /// replies off, as the voice preview does. Whatever was being said stops first.
+    public func read(_ texts: [String], id: String) {
+        engine.stop()
+        silenced = true  // a reply still streaming stays quiet while this is read
+        reading = id
+        for text in texts {
+            for sentence in SpeechPlanner.sentences(text) { engine.speak(sentence, profile: profile) }
+        }
     }
 
     /// A short spoken status line ("Running the pdf text skill."), when spoken replies are on
     /// and the user hasn't stopped this reply.
     public func announce(_ status: String) {
-        guard profile.speak, !silenced else { return }
+        guard profile.speak, !silenced, reading == nil else { return }
         let line = status
             .replacingOccurrences(of: "...", with: ".")
             .replacingOccurrences(of: "…", with: ".")

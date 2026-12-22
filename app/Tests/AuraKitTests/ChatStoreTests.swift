@@ -10,6 +10,16 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
     var concepts = ConceptList()
     var conceptDecisions: [String] = []
     var conceptRefusal: String?
+    var savedMessages: [String: [ConversationInfo.Message]] = [:]
+    var openedChats: [String] = []
+    func chatMessages(_ id: String) async throws -> [ConversationInfo.Message] {
+        guard let found = savedMessages[id] else { throw AuraClientError.http(status: 404, message: "no chat") }
+        return found
+    }
+    func openChat(_ id: String) async throws -> ConversationInfo {
+        openedChats.append(id)
+        throw AuraClientError.badResponse
+    }
     func concepts() async throws -> ConceptList { concepts }
     func decideConcept(_ id: String, _ action: ConceptAction, edits: ConceptEdits?) async throws {
         if let conceptRefusal { throw AuraClientError.http(status: 409, message: conceptRefusal) }

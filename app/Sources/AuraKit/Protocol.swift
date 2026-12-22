@@ -493,6 +493,15 @@ public struct ConversationInfo: Codable, Sendable, Equatable {
         public let text: String
         /// Where the user wrote it, when that wasn't this Mac ("slack").
         public var origin: String? = nil
+        /// When it was said (UTC, ISO 8601); none for a message from before times were kept.
+        public var time: String? = nil
+
+        public init(role: String, text: String, origin: String? = nil, time: String? = nil) {
+            self.role = role
+            self.text = text
+            self.origin = origin
+            self.time = time
+        }
     }
 
     public let messages: [Message]

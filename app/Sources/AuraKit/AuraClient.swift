@@ -118,6 +118,8 @@ public protocol AuraTransport: ComputerChannel {
     func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws
     /// The Concept Ledger, and the user's decision on one concept (reflective-synthesis.md).
     func concepts() async throws -> ConceptList
+    /// A saved or archived chat's messages, read without opening it (chat-read-aloud.md).
+    func chatMessages(_ id: String) async throws -> [ConversationInfo.Message]
     func decideConcept(_ id: String, _ action: ConceptAction, edits: ConceptEdits?) async throws
     func corrections() async throws -> [CorrectionInfo]
     func addCorrection(text: String, scope: String, fence: String?, changes: [String]) async throws -> CorrectionInfo
@@ -343,6 +345,7 @@ extension AuraTransport {
     }
     public func resolution() async throws -> ResolutionList { ResolutionList() }
     public func concepts() async throws -> ConceptList { ConceptList() }
+    public func chatMessages(_ id: String) async throws -> [ConversationInfo.Message] { throw AuraClientError.badResponse }
     public func decideConcept(_ id: String, _ action: ConceptAction, edits: ConceptEdits?) async throws { throw AuraClientError.badResponse }
     public func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws { throw AuraClientError.badResponse }
     public func corrections() async throws -> [CorrectionInfo] { [] }
@@ -1255,6 +1258,12 @@ public final class AuraClient: AuraTransport {
 
     public func concepts() async throws -> ConceptList {
         try Self.decoder.decode(ConceptList.self, from: await send(request("/v1/concepts")))
+    }
+
+    public func chatMessages(_ id: String) async throws -> [ConversationInfo.Message] {
+        struct Reply: Decodable { let messages: [ConversationInfo.Message] }
+        let path = "/v1/chats/\(id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? id)/messages"
+        return try Self.decoder.decode(Reply.self, from: await send(request(path))).messages
     }
 
     public func decideConcept(_ id: String, _ action: ConceptAction, edits: ConceptEdits?) async throws {
