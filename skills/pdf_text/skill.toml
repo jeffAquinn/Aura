@@ -1,7 +1,7 @@
 name = "pdf_text"
-version = "1.1.1"
+version = "1.1.2"
 purpose = "Extract the text of a PDF file in the vault, page by page."
-dependencies = ["pypdf==7.1.1"]
+dependencies = ["pypdf==7.2.0"]
 
 [inputs]
 path = "vault-relative path to a .pdf file, e.g. 'reports/q3.pdf'"

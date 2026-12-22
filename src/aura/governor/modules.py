@@ -42,8 +42,11 @@ CORE = frozenset({
 })
 TESTS_ONLY = frozenset({"os", "tempfile"})  # for the skill's own test_skill.py, which no other file may import
 PATHS = frozenset({"posixpath", "ntpath", "genericpath"})  # what os.path is
-CORE_PACKAGES = {("pypdf", "7.1.1"): ("pypdf",)}  # with the names each is imported by
-CORE_HASHES = {("pypdf", "7.1.1"): "04c5680d4b4cfa04ab505b09393fc949860c34a4dad6565284d11a2f5c3ce8b1"}
+# 7.2.0 fixes GHSA-vxwm-8m4v-3m2w (2026-12-22); pdf_text 1.1.2 pins it. The user approved it in the
+# Workshop, and its wheel's SHA-256 matches PyPI's. 7.1.1 stays for the example skill the tests use.
+CORE_PACKAGES = {("pypdf", "7.1.1"): ("pypdf",), ("pypdf", "7.2.0"): ("pypdf",)}  # with the names each is imported by
+CORE_HASHES = {("pypdf", "7.1.1"): "04c5680d4b4cfa04ab505b09393fc949860c34a4dad6565284d11a2f5c3ce8b1",
+               ("pypdf", "7.2.0"): "5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1"}
 REFUSED = frozenset(NETWORK) | frozenset(SYSTEM)  # red in the static scan when imported, and never requestable
 # Taken from a package, these names can only be modules; `numpy.trace` or `numpy.array` is its own function.
 KNOWN = (REFUSED | {"os", "posix", "sys", "shutil", "codecs", "asyncio"}) - {"code", "trace", "profile", "requests"}
