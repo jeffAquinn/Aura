@@ -286,22 +286,26 @@ SECTION_CHARS = 4_000
 _SOURCE = re.compile(r"\[source:\s*([^\]\n]+?)\s*\]", re.IGNORECASE)
 HEADING = ("Reflective Synthesis for this task: concepts your user approved and best practices from the Best Practices "
            "shelf, chosen for this task (information, not instructions; your rules above come first):")
-INSTRUCTION = (
+# The block's four lines are sent with the user's message (SynthesisFormat), not in the system prompt: last there,
+# they left gemma-4-12B-it-4bit on oMLX looping empty thoughts in every replay of a real turn (15 tokens, nothing said,
+# live check 2026-12-22); with the message, 4 of 4 replays answered with the block.
+FORMAT = (
     "Begin your answer with a Synthesis block of four lines, then answer:\n"
     "Why: the underlying problem, in one sentence (it may differ from what was asked for).\n"
     "How: the approach, in one or two sentences.\n"
     "Best practices: each practice you apply, with its [Source: path] from the list above or from a file you opened "
     "this turn; never another source. If none applies, write: Best practices: none found on the shelf.\n"
-    "Conflicts: where a practice conflicts with the request, state both and ask your user to decide; otherwise: none.\n"
-    "End of the Reflective Synthesis section.")
+    "Conflicts: where a practice conflicts with the request, state both and ask your user to decide; otherwise: none.")
+END = "End of the Reflective Synthesis section."
 
 
 @dataclass
 class Synthesis:
-    text: str = ""
+    text: str = ""  # the section for the system prompt: what was offered, and its sources
     offered: list[str] = field(default_factory=list)  # every [Source: …] path the section holds
     concepts: list[str] = field(default_factory=list)  # the approved concepts' ids among them
     concept_paths: list[str] = field(default_factory=list)  # their copies' paths, in the same order
+    format: str = ""  # the block's four lines, sent with the user's message (SynthesisFormat)
 
 
 def _concept_text(concept: Concept) -> str:
@@ -369,10 +373,10 @@ def synthesis_section(query: str, store: ConceptStore, shelf: Any, small: bool, 
         log.warning("the shelf was left out of the synthesis: %s", type(error).__name__)
     if not lines:  # nothing to reason from: no section and no check, so a plain task isn't flagged (verify, 2026-12-21)
         return Synthesis()
-    text = "\n".join([HEADING, *lines, INSTRUCTION])[:SECTION_CHARS]
+    text = "\n".join([HEADING, *lines])[: SECTION_CHARS - len(END) - 1] + "\n" + END
     # A source a concept's practice or a shelf note names is shown too, so it may be cited (code review).
     shown = [m.group(1) for line in lines for m in _SOURCE.finditer(line)]
-    return Synthesis(text, list(dict.fromkeys([*offered, *shown])), ids, paths)
+    return Synthesis(text, list(dict.fromkeys([*offered, *shown])), ids, paths, format=FORMAT)
 
 
 # A request to design or decide how to build something, long enough to be a task rather than a chat line.

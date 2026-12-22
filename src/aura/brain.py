@@ -159,7 +159,7 @@ from aura.path_triage import (
 from aura.persona import MEMORY_PROMPT, MEMORY_PROMPT_SHORT, system_prompt
 from aura.plans import MAX_GOAL, PLAN_TOOLS, PlanError
 from aura.read_claims import MOST, SHOWN, ReadClaims
-from aura.synthesis_check import SynthesisCheck
+from aura.synthesis_check import SynthesisCheck, SynthesisFormat
 from aura.tools import EDITABLE, NEEDS_APPROVAL, Toolbox
 from aura.tools.egress import GATED, SITE_READS, describe_search, describe_site, visible
 from aura.tools.plans import (
@@ -1176,6 +1176,8 @@ class Aura:
                     ReadClaims(self.toolbox.audit.record, lambda: self._files_left(), self._files_opened, self._remember_opened,
                                self._vault_has),
                     OmlxReplyBudgetMiddleware(lambda: self._omlx_reply_cap),
+                    # Inside the persona's prompt (which works out the turn's section), outside the request's fit.
+                    SynthesisFormat(lambda: self._synthesis if self._synthesis_turn else None),
                     # A provider's signed extended-thinking blocks are valid only for the exact
                     # request that produced them. Sanitize before compaction or another model
                     # pass so restart recovery and durable history remain provider-neutral.

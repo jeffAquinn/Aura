@@ -28,8 +28,10 @@ so a small model keeps its room.
   section per file, so two passages bring two sources.
 - Two concepts and two sections, each cut to 600 characters; on a context window of 32K or less, one and one,
   cut to 400. The whole section stays under 4,000 characters.
-- Each line names its `[Source: path]`, and the section asks for a Synthesis block of four lines: Why, How,
-  Best practices (each with its source), and Conflicts, which go to the user to decide.
+- Each line names its `[Source: path]`. The request for a Synthesis block of four lines (Why, How, Best
+  practices with their sources, and Conflicts, which go to the user to decide) is sent with the user's
+  latest message on each model call, and never kept in the chat. At the end of the system prompt it left
+  Gemma 4 12B on oMLX looping empty thoughts and saying nothing (live check, 2026-12-22).
 
 When nothing matches, there is no section and no check: a plain multi-step task isn't asked for a block it has
 nothing to fill with.

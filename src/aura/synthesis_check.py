@@ -60,6 +60,29 @@ def _known(source: str, allowed: Sequence[str]) -> bool:
     return any(source == a or a.endswith("/" + source) or source.endswith("/" + a) for a in allowed if a)
 
 
+class SynthesisFormat(AgentMiddleware):
+    """On a complex turn, each model call gets the block's four lines after the user's latest message, in a copy that
+    is sent and never kept. In the system prompt, last, they left gemma-4-12B on oMLX looping empty thoughts (live
+    check 2026-12-22). `synthesis()`: the turn's section, or None when it is not a synthesis turn. A memory summary is
+    never the message it rides with. Outside the request's sizing, so the fit counts it."""
+
+    def __init__(self, synthesis: Callable[[], Any]) -> None:
+        super().__init__()
+        self._synthesis = synthesis
+
+    def wrap_model_call(self, request: Any, handler: Callable) -> Any:
+        synthesis = self._synthesis()
+        note = getattr(synthesis, "format", "") if synthesis is not None and getattr(synthesis, "text", "") else ""
+        messages = list(request.messages)
+        at = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)
+                   and messages[i].additional_kwargs.get("lc_source") != "summarization"), None)
+        if not note or at is None or not isinstance(messages[at].content, str):
+            return handler(request)
+        asked = messages[at]
+        messages[at] = asked.model_copy(update={"content": f"{asked.content}\n\n{note}"})
+        return handler(request.override(messages=messages))
+
+
 class SynthesisCheck(AgentMiddleware):
     """`section`: this turn's Synthesis (concepts.Synthesis), or None on a turn without one. `add_case`: the
     concept store's. `record`: the audit log's: outcomes and counts, never the answer's text."""

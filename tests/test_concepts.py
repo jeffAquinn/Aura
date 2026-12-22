@@ -262,7 +262,7 @@ def test_retrieve_the_section_fits_the_budget_and_names_its_sources(store, tmp_p
 # ── T3: the Synthesis section in Aura's prompt ────────────────────────────────────────────────────
 
 from conftest import make_aura
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 TASK = ("I'm building a small Python web API that syncs my notes between my Mac and my phone. Several clients can hit "
         "it at once, and I want rate limiting so one client can't lose other clients' edits. How should I design this?")
@@ -291,10 +291,35 @@ def test_prompt_a_complex_mac_turn_gets_the_section_and_is_marked_private(settin
     list(aura.stream(TASK))
     prompt = model.agent_calls()[0][0].text
     assert cl.HEADING in prompt and "[Source: Knowledge/Concept_Ledger/CL-001-lost-update.md]" in prompt
-    assert f"[Source: {GUIDE}]" in prompt and "Conflicts:" in prompt
+    assert f"[Source: {GUIDE}]" in prompt
+    # The block's four lines go with the user's message, not the system prompt (live check 12-22: last in the system
+    # prompt, they left Gemma 4 12B on oMLX looping empty thoughts in every replay; with the message, 4 of 4 answered).
+    assert "Conflicts:" not in prompt and "Begin your answer" not in prompt
+    sent = model.agent_calls()[0][-1]
+    assert sent.text.startswith(TASK) and sent.text.endswith(cl.FORMAT)
+    saved = [m for m in aura._agent.get_state(aura._config).values["messages"] if isinstance(m, HumanMessage)]
+    assert saved[-1].text == TASK  # the note is sent, never kept
     assert aura._conversation_taint() is not None
     offered = [e for e in aura.toolbox.audit.entries() if e["event"] == "synthesis_offered"]
     assert offered and offered[-1]["sources"][0].startswith("Knowledge/Concept_Ledger/") and "text" not in offered[-1]
+
+
+def test_prompt_the_format_rides_with_the_users_message_after_a_tool_too(settings):
+    from conftest import call, tool_turn
+
+    aura, model = make_aura(settings, tool_turn(call("list_vault")), AIMessage("ok"))
+    concept = aura.toolbox.concepts.propose("Lost update", why="Two clients edit one note and the later save wins.",
+                                            how="Version each note; refuse a stale write.")
+    aura.toolbox.concepts.change(concept.id, "approve")
+    shelf(aura.toolbox.vault.root)
+    list(aura.stream(TASK))
+    first, second = model.agent_calls()[:2]
+    assert isinstance(second[-1], ToolMessage)  # the second call answers after the tool's result
+    for calls in (first, second):
+        asked = [m for m in calls if isinstance(m, HumanMessage)][-1]
+        assert asked.text.endswith(cl.FORMAT)
+    list(aura.stream("What time is it?"))
+    assert not any(m.text.endswith(cl.FORMAT) for m in model.agent_calls()[-1] if isinstance(m, HumanMessage))
 
 
 def test_prompt_a_quick_question_and_a_slack_turn_get_nothing(settings):
