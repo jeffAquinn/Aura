@@ -375,12 +375,14 @@ def concept_tools(store: ConceptStore) -> list[Any]:
     from langchain_core.tools import tool
 
     @tool
-    def propose_concept(name: str, why: str, how: str, practices: list[str] | None = None, conflicts: str = "",
+    def propose_concept(name: str, why: str, how: str, practices: list[str] | str | None = None, conflicts: str = "",
                         refines: str = "") -> str:
         """Propose a concept for the Concept Ledger after solving a complex problem: its name, why the problem arose,
         how it was solved, and the best practices it maps to, each ending with its [Source: path]. One line each.
         `refines`: the id of an approved concept this one would improve. Only your user approves a concept, in the
         app; until then it is never used. Never say a concept is approved or in the ledger before they approve it."""
+        if isinstance(practices, str):  # a small local model sends one string (live check, 12-21): a line each
+            practices = practices.splitlines()
         try:
             concept = store.propose(name, why, how, practices or [], conflicts, refines=refines)
         except (ValueError, ConceptError) as error:

@@ -340,6 +340,16 @@ def test_propose_the_tool_proposes_only_and_says_who_approves(store):
     assert "can't" in tool.invoke({"name": "", "why": "w", "how": "h"})
 
 
+def test_propose_the_tool_takes_one_practice_given_as_text(store):
+    # Live check 12-21 on Gemma 4 12B: `practices` came as one string, the call failed validation and the model
+    # answered nothing after the error.
+    (tool,) = cl.concept_tools(store)
+    out = tool.invoke({"name": "Merge concurrent edits", "why": "Two writes race.", "how": "Merge, never overwrite.",
+                       "practices": f"Optimistic concurrency [Source: {GUIDE}]\nVersion vectors"})
+    assert "CL-001" in out
+    assert store.pending()[0].practices == [f"Optimistic concurrency [Source: {GUIDE}]", "Version vectors"]
+
+
 def test_propose_routes_let_only_the_user_decide(settings):
     from fastapi.testclient import TestClient
     from test_server import AUTH, TOKEN, FakeKeeper
