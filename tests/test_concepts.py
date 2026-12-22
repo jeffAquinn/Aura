@@ -166,6 +166,65 @@ def test_retrieve_only_approved_concepts_match(store):
     assert store.matching("several writers lose edits on one shared resource") == []
 
 
+def test_retrieve_a_concept_is_found_by_meaning_without_shared_words(store):
+    # Live check 12-22: "two phones adding and removing items offline" shared no words with CL-001 (0.52 by meaning on
+    # the local embedder), so it was never offered. The user's decision: match by meaning and by words.
+    a = proposal(store)
+    b = proposal(store, name="Cache stampede", why="Many clients refill one cache key at once.", how="Lock the refill.")
+    store.change(a.id, "approve")
+    store.change(b.id, "approve")
+    query = "two phones adding and removing shopping items offline, nothing dropped on reconnect"
+    near = {cl._concept_text(store.approved()[0]): [1.0, 0.0], cl._concept_text(store.approved()[1]): [0.0, 1.0]}
+    meaning = lambda texts: [near.get(t, [0.6, 0.8]) for t in texts]  # the task: 0.6 to the first, 0.8 to the second
+    assert store.matching(query) == []  # no shared words
+    assert [c.id for c in store.matching(query, 2, meaning)] == [b.id, a.id]  # both clear 0.5, the nearer first
+    far = lambda texts: [near.get(t, [0.3, 0.2]) for t in texts]  # 0.83 and 0.55 after normalising: both above the floor
+    unrelated = lambda texts: [near.get(t, [0.4, -0.9]) for t in texts]  # 0.41 and below: under the floor
+    assert len(store.matching(query, 2, far)) == 2
+    assert store.matching(query, 2, unrelated) == []
+    # A word match is still offered when its meaning score is low, first; a meaning match joins it.
+    words = "several writers lose edits on one shared resource"
+    assert [c.id for c in store.matching(words, 2, lambda texts: [near.get(t, [0.0, 1.0]) for t in texts])] == [a.id, b.id]
+    assert store.matching(query, 2, lambda texts: None) == []  # the embedder down: words only, as before
+
+
+def test_retrieve_a_word_match_keeps_its_place_on_a_small_model(store):
+    # Code review 12-22: sorted by meaning alone, a loose meaning-only match took the one slot from a word match.
+    a = proposal(store)
+    b = proposal(store, name="Cache stampede", why="Many clients refill one cache key at once.", how="Lock the refill.")
+    store.change(a.id, "approve")
+    store.change(b.id, "approve")
+    near = {cl._concept_text(store.approved()[0]): [1.0, 0.0], cl._concept_text(store.approved()[1]): [0.0, 1.0]}
+    meaning = lambda texts: [near.get(t, [0.45, 0.89]) for t in texts]  # 0.45 to the word match, 0.89 to the other
+    words = "several writers lose edits on one shared resource"
+    assert [c.id for c in store.matching(words, 1, meaning)] == [a.id]
+    assert [c.id for c in store.matching(words, 2, meaning)] == [a.id, b.id]
+
+
+def test_retrieve_concept_vectors_are_kept_and_a_failed_embedder_rests(store, monkeypatch):
+    # Code review 12-22: every turn embedded every approved concept again, and a slow embedder was waited on each turn.
+    for name in ("Merge edits", "Cache stampede", "Retry storms"):
+        store.change(proposal(store, name=name).id, "approve")
+    asked: list[list[str]] = []
+
+    def embedder(texts):
+        asked.append(texts)
+        return [[1.0, 0.0] for _ in texts]
+
+    store.matching("two phones offline", 2, embedder)
+    store.matching("two phones offline again", 2, embedder)
+    assert [len(t) for t in asked] == [4, 1]  # three concepts and the task, then the task alone
+    clock = [1000.0]
+    monkeypatch.setattr(cl, "monotonic", lambda: clock[0])
+    failed: list[list[str]] = []
+    store.change(proposal(store, name="New one").id, "approve")
+    assert store.matching("two phones offline", 2, lambda texts: failed.append(texts)) == []  # None: words only
+    store.matching("two phones offline", 2, lambda texts: failed.append(texts))
+    assert len(failed) == 1  # resting: not asked again
+    clock[0] += cl.EMBED_COOLDOWN + 1
+    assert len(store.matching("two phones offline", 2, embedder)) == 2  # asked again after the rest
+
+
 def test_retrieve_the_shelf_finds_the_section_and_leaves_drafts_out(tmp_path):
     index = shelf(tmp_path)
     found = index.search("concurrent edits lost, stale version", 2)

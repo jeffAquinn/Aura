@@ -19,8 +19,9 @@ so a small model keeps its room.
 
 `concepts.synthesis_section` adds one section after Wisdom and the plan lessons:
 
-- Concepts the user approved from the Concept Ledger, matched by words (BM25). With the local embedder, word
-  matches are ordered by meaning and two may come; without it, one at most, as for Wisdom.
+- Concepts the user approved from the Concept Ledger. With the local embedder, a concept comes when it shares
+  words with the task (BM25) or its meaning is at least 0.5 near, the nearest first, two at most; a task worded
+  differently from a concept still finds it. Without the embedder, by words alone and one at most, as for Wisdom.
 - Sections of the Best Practices shelf's `Guides/` and `Notes/` (`shelf_index.py`). Drafts and the Library's
   book lists are left out. The shelf's 811 files (about 12,500 sections) are indexed once in memory and read
   again only when a file's size or time changes: about 0.3 s for the first build, then under 20 ms a turn. One
@@ -58,7 +59,7 @@ anything. A file of the user's there, such as `Template.md`, is never replaced.
 
 ## Limits
 
-- Matching is by words. On the real shelf a password-storage question found OWASP's multifactor sheet before
+- Shelf passages are matched by words. On the real shelf a password-storage question found OWASP's multifactor sheet before
   its password-storage sheet. Aura can still search the shelf with `search_knowledge` and cite a file she
   opened.
 - The check reads the block's shape and its sources, not whether the reasoning is right.

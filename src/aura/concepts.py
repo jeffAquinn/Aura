@@ -18,6 +18,7 @@ import threading
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from aura.developer.computer import write_json_atomic
@@ -26,7 +27,7 @@ from aura.personal_data import open_plain
 from aura.resolution import _line
 from aura.tools.vault import CONCEPT_LEDGER as FOLDER
 from aura.wisdom import (
-    MARGIN,
+    EMBED_COOLDOWN,
     MIN_SIMILARITY,
     QUERY_CHARS,
     QUERY_INSTRUCTION,
@@ -97,6 +98,8 @@ class ConceptStore:
     def __init__(self, path: Path, audit: Any, vault_root: Path | None = None, mask=lambda text: text):
         self.path, self.audit, self.root, self.mask = Path(path), audit, vault_root, mask
         self._lock = threading.RLock()
+        self._vectors: dict[str, list[float]] = {}  # each approved concept's text, embedded once
+        self._embedder_rests_until = 0.0  # after a failure, words only for EMBED_COOLDOWN seconds, as for Wisdom
 
     # ── the record ─────────────────────────────────────────────────────────────────────────
 
@@ -307,20 +310,38 @@ def _concept_text(concept: Concept) -> str:
 
 
 def _matching(self: ConceptStore, query: str, limit: int = 2, embedder=None) -> list[Concept]:
-    """Approved concepts that share enough words with the task, the best first. With the local embedder, the
-    word matches are ordered by meaning; without it, one at most, as for Wisdom."""
-    usable = {c.id: c for c in self.approved()}
+    """Approved concepts that apply to the task, the nearest first. With the local embedder, a concept applies when it
+    shares words with the task or its meaning is at least MIN_SIMILARITY near (the user, 2026-12-22: a task worded
+    differently from a concept still finds it); without the embedder, by words alone and one at most, as for Wisdom."""
+    usable = list(self.approved())
     query = query[:QUERY_CHARS]
     if not usable or not query.strip() or limit < 1:
         return []
-    alike = [usable[p.path] for _, p in bm25(query, [_Passage(c.id, c.name, _concept_text(c)) for c in usable.values()])]
-    if len(alike) > 1 and embedder is not None:
-        made = embedder([*(_concept_text(c) for c in alike), QUERY_INSTRUCTION + query])
-        if made and len(made) == len(alike) + 1:
-            scored = sorted(((_cosine(made[-1], v), c) for v, c in zip(made, alike)), key=lambda pair: -pair[0])
-            floor = max(MIN_SIMILARITY, scored[0][0] - MARGIN)
-            return [c for s, c in scored if s >= floor][:limit]
-    return alike[:1]
+    by_id = {c.id: c for c in usable}
+    words = [by_id[p.path] for _, p in bm25(query, [_Passage(c.id, c.name, _concept_text(c)) for c in usable])]
+    near = _by_meaning(self, query, usable, embedder)
+    if near is None:
+        return words[:1]
+    # Word matches first (they share the task's words and its meaning was looked at), then meaning-only ones.
+    word_ids = {c.id for c in words}
+    ranked = sorted(near, key=lambda pair: (pair[1].id not in word_ids, -pair[0]))
+    return [c for s, c in ranked if c.id in word_ids or s >= MIN_SIMILARITY][:limit]
+
+
+def _by_meaning(self: ConceptStore, query: str, usable: list[Concept], embedder) -> list[tuple[float, Concept]] | None:
+    """Each concept's nearness to the task, or None when the local embedder can't say. A concept's vector is made once
+    and kept while it is approved; after a failure the embedder rests (code review, 2026-12-22)."""
+    if embedder is None or monotonic() < self._embedder_rests_until:
+        return None
+    texts = {c.id: _concept_text(c) for c in usable}
+    missing = [t for t in dict.fromkeys(texts.values()) if t not in self._vectors]
+    made = embedder([*missing, QUERY_INSTRUCTION + query])
+    if not made or len(made) != len(missing) + 1:
+        self._embedder_rests_until = monotonic() + EMBED_COOLDOWN
+        return None
+    self._vectors.update(zip(missing, made[:-1], strict=True))
+    self._vectors = {t: self._vectors[t] for t in texts.values()}  # a retired or changed concept's vector goes
+    return [(_cosine(made[-1], self._vectors[texts[c.id]]), c) for c in usable]
 
 
 def synthesis_section(query: str, store: ConceptStore, shelf: Any, small: bool, embedder=None) -> Synthesis:
