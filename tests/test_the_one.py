@@ -44,6 +44,15 @@ def test_neo_may_answer_cards_talk_and_stop(path):
     assert neo_refusal("GET", "/v1/hol/terminals/t1/belief") is None  # reading is never refused
 
 
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS", "POST"])
+@pytest.mark.parametrize("path", ["/v1/chats/c-1/messages", "/v1/chats/c-1/messages/"])
+def test_neo_may_not_read_a_saved_chat(method, path):
+    # The user's decision 2026-12-22, after Aura's review of read aloud: a saved chat is a private place (R2), and
+    # the route that returns one whole is closed to Create, though other reading stays open.
+    assert "private" in neo_refusal(method, path)
+    assert neo_refusal("GET", "/v1/chats") is None  # the list of saved chats is not closed by this
+
+
 def test_neo_may_approve_only_safe_chat_cards():
     from aura.neo_belief import neo_card_refusal
 
@@ -72,6 +81,9 @@ def test_the_server_refuses_neos_header_on_the_core(settings):
     reply = client.post("/v1/hol/terminals/t1/belief", json={"level": "the_one"},
                         headers={"Authorization": f"Bearer {token}"})
     assert reply.status_code != 403  # the user's own request goes on to the route
+    reply = client.get("/v1/chats/c-1/messages", headers=neo)
+    assert reply.status_code == 403 and "private" in reply.json()["error"]  # the user's decision 2026-12-22
+    assert client.get("/v1/chats/c-1/messages", headers={"Authorization": f"Bearer {token}"}).status_code == 404
     # Two actor headers: the Guard would read the last and the route the first (security review).
     reply = client.post("/v1/approvals", json={"approvals": []},
                         headers=[("Authorization", f"Bearer {token}"), ("X-Aura-Actor", "user"), ("X-Aura-Actor", "neo")])

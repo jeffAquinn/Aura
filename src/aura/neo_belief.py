@@ -67,8 +67,17 @@ NEO_CARD_TOOLS = frozenset({"write_file", "create_folder", "make_plan", "review_
 NEO_PATH_TOOLS = frozenset({"write_file", "create_folder"})
 
 
+# A saved chat is a private place (R2): the route that returns one whole is closed to Neo, whatever the method
+# (the user's decision 2026-12-22, after Aura's review of read aloud).
+NEO_MAY_NOT_READ = re.compile(r"^/v1/chats/[^/]+/messages/?$")
+PRIVATE_CHAT = "A saved chat is the user's private conversation. Neo can't read it through the Aura app."
+
+
 def neo_refusal(method: str, path: str) -> str | None:
-    """Why the server refuses a request Neo made through the Aura app, or None. Reading is never refused."""
+    """Why the server refuses a request Neo made through the Aura app, or None. Reading is refused only for a
+    saved chat's messages."""
+    if NEO_MAY_NOT_READ.match(path):
+        return PRIVATE_CHAT
     if method.upper() in ("GET", "HEAD", "OPTIONS") or NEO_MAY.match(path):
         return None
     return CORE
