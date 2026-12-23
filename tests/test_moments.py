@@ -36,7 +36,8 @@ def test_private_even_when_chats_allowed(vault, tmp_path):
     assert not (work / "Moments").exists()
     sandbox = Sandbox("test", vault.root, 1, vault.audit)
     for private in (True, False):
-        assert f"/vault/{MOMENTS}:ro,size=4k" in sandbox.command("docker", "x", private=private)
+        assert f"/vault/{MOMENTS}:ro,size=4k" in sandbox.command("docker", "x", private=private,
+                                                                 mounts=((vault.root, "/vault"),))
 
 
 def test_review(vault, tmp_path):

@@ -81,7 +81,7 @@ class FakeSandbox(Sandbox):
     def __init__(self, result: RunResult):
         self.result = result
 
-    def run(self, code, on_status=lambda _: None, image=None, mounts=(), vault=True, pull_never=False):
+    def run(self, code, on_status=lambda _: None, image=None, mounts=(), pull_never=False, **how):
         return self.result
 
 

@@ -160,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             docker_answers()
             # The Workshop's own test harness, in the base image, which is local and never fetched.
-            run = sandbox.run(TESTS, image=IMAGE, mounts=((folder, "/skill"),), vault=False, pull_never=True)
+            run = sandbox.run(TESTS, image=IMAGE, mounts=((folder, "/skill"),), pull_never=True)
         except SandboxUnavailable as error:
             print(f"skill-tests: {error} The tests need it, so nothing was run.", file=sys.stderr)
             return 2

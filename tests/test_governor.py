@@ -65,6 +65,8 @@ def env(tmp_path):
     shutil.copytree(EXAMPLE, settings.skills_inbox / "pdf_text", ignore=shutil.ignore_patterns("__pycache__"))
     audit = AuditLog(settings.audit_log)
     sandbox = FakeSandbox()
+    settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    sandbox.vault_dir = settings.vault_dir.resolve()
     manager = SkillManager(settings.skills_dir, settings.data_dir, sandbox, audit)
     workshop = Workshop(settings, manager, sandbox, audit, run_suite=False)
     workshop.trash_dir = workshop.agents.trash_dir = tmp_path / "bin"  # never the user's own Trash
@@ -80,7 +82,8 @@ class FakeSandbox:
         self.removed: list[str] = []
         self.tests_pass = True
         self.calls: list[str] = []
-        self.test_vaults: list[bool] = []  # the vault flag of each test run
+        self.test_vaults: list[bool] = []  # was anything mounted at /vault, for each test run
+        self.vault_dir, self.holds, self.audit = Path("/nonexistent-vault"), None, None  # env sets the Vault
 
     def remove_image(self, tag):
         self.removed.append(tag)
@@ -91,10 +94,10 @@ class FakeSandbox:
     def build_image(self, tag, dockerfile, on_status=lambda s: None):
         self.built.append(tag)
 
-    def run(self, code, on_status=lambda s: None, image=None, mounts=(), vault=True):
+    def run(self, code, on_status=lambda s: None, image=None, mounts=(), **how):
         self.calls.append(code)
         if "AURA_TESTS" in code:
-            self.test_vaults.append(vault)
+            self.test_vaults.append(any(target == "/vault" for _, target in mounts))
             status = "passed" if self.tests_pass else "failed"
             return RunResult(f"AURA_TESTS {json.dumps([{'name': 'test_x', 'status': status, 'detail': ''}])}\n", "", 0, False, 0.2, "c")
         return RunResult("--- page 1 ---\nHello Aura\n", "", 0, False, 0.2, "c")
@@ -1684,9 +1687,9 @@ def test_a_folder_that_cant_lock_never_makes_an_audit_wait(env, monkeypatch):
 
 
 @pytest.mark.parametrize("access", ["none", "read"])
-def test_the_live_checks_mount_the_vault_only_when_the_manifest_reads_it(env, access):
-    """Code review, 2026-12-15: both post-deploy checks ran every skill's tests with the Vault mounted,
-    while the audit honours the manifest. A skill's tests get no more access than the skill."""
+def test_a_skills_tests_never_get_the_vault_whatever_the_manifest_reads(env, access):
+    """Code review, 2026-12-15: both post-deploy checks ran every skill's tests with the Vault mounted.
+    T3 (2026-12-22): a skill's tests get disposable fixtures only, never the Vault."""
     settings, workshop, _, sandbox = env
     toml = settings.skills_inbox / "pdf_text" / "skill.toml"
     toml.write_text(toml.read_text().replace('vault = "read"', f'vault = "{access}"'))
@@ -1698,7 +1701,7 @@ def test_the_live_checks_mount_the_vault_only_when_the_manifest_reads_it(env, ac
     workshop.decide(repeat.id, approve=True)  # the already-installed branch
 
     assert first.stage == repeat.stage == "deployed", (first.message, repeat.message)
-    assert sandbox.test_vaults == [access == "read"] * 4  # audit, deploy check, audit again, idempotent check
+    assert sandbox.test_vaults == [False] * 4  # audit, deploy check, audit again, idempotent check
 
 
 # ── the only way in: a person in the Workshop, then the audit (the user, 2026-12-16) ───────────

@@ -12,6 +12,7 @@ from aura.developer import vault_tasks
 from aura.developer.container import DevContainer
 from aura.hol_agent import HolAgent, ShipRefused
 from aura.holds import OwnerCases
+from aura.sandbox_inputs import InputRefused
 from aura.shelf_index import ShelfIndex
 from aura.tools.sandbox import Sandbox, SandboxUnavailable, vault_mount
 from aura.tools.vault import VaultError
@@ -174,11 +175,14 @@ def test_broad_mount_snapshot_and_check_refused_before_launch(vault, owner, tmp_
     owner.flag(note)
     sandbox = Sandbox("unused", vault.root, 1, vault.audit)
     sandbox.holds = vault.holds
-    with pytest.raises(SandboxUnavailable), vault_mount(sandbox):
+    with pytest.raises(InputRefused), vault_mount(sandbox, ["aaa.md"]):  # T3: the held file itself
         pytest.fail("unexpected mount")
-    with pytest.raises(SandboxUnavailable):
-        sandbox.command("docker", "test", vault=True)
-    assert "/vault" not in " ".join(sandbox.command("docker", "test", vault=False))
+    (vault.root / "bbb.md").write_bytes(b"not held")
+    with vault_mount(sandbox, ["bbb.md"]) as staged:  # and no longer every other file with it
+        assert [p.name for p in staged.folder.iterdir()] == ["bbb.md"]
+    with pytest.raises(SandboxUnavailable):  # a copy that wasn't checked file by file is still refused
+        sandbox.command("docker", "test", mounts=((vault.root, "/vault"),))
+    assert "/vault" not in " ".join(sandbox.command("docker", "test"))
     container = DevContainer(sandbox, None, vault.audit)
     assert container.run_check(tmp_path, "unused", 1, None).status == "interrupted"
     with pytest.raises(vault_tasks.VaultTaskError):

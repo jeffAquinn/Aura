@@ -53,9 +53,10 @@ class FakeSandbox:
     def build_image(self, tag, dockerfile, on_status=lambda s: None):
         self.built.append(tag)
 
-    def run(self, code, on_status=lambda s: None, image=None, mounts=(), vault=True, pull_never=False):
+    def run(self, code, on_status=lambda s: None, image=None, mounts=(), pull_never=False, **how):
         mounted = {target: Path(source) for source, target in mounts}
         skill = mounted.get("/skill")
+        vault = any(Path(source) == self.vault_dir for source, _ in mounts)  # T3: never the Vault itself
         self.runs.append({"code": code, "image": image, "mounts": mounts, "vault": vault, "pull_never": pull_never,
                           "skill_hash": content_hash(skill) if skill else "",
                           "vault_files": sorted(p.relative_to(mounted["/vault"]).as_posix()
@@ -259,7 +260,7 @@ def test_a_vault_read_skill_without_a_workspace_is_refused(env):
 
 def test_read_only_mounts_in_the_sandbox_command(tmp_path):
     sandbox = Sandbox("aura-sandbox:1", tmp_path, 1.0, AuditLog(tmp_path / "a.jsonl"))
-    argv = sandbox.command("docker", "n", IMAGE_ID, ((tmp_path, "/skill"),), vault=False, pull_never=True)
+    argv = sandbox.command("docker", "n", IMAGE_ID, ((tmp_path, "/skill"),), pull_never=True)
     assert f"type=bind,source={tmp_path},target=/skill,readonly" in argv
     assert argv[argv.index("--pull") + 1] == "never"
     assert argv.index("--pull") < argv.index(IMAGE_ID)

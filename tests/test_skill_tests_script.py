@@ -46,8 +46,8 @@ def answer(results, exit_code: int = 0, stderr: str = "") -> RunResult:
 def calls(monkeypatch):
     seen: list[dict] = []
 
-    def fake_run(self, code, on_status=lambda _: None, image=None, mounts=(), vault=True, pull_never=False):
-        seen.append({"code": code, "image": image, "mounts": mounts, "vault": vault, "pull_never": pull_never})
+    def fake_run(self, code, on_status=lambda _: None, image=None, mounts=(), pull_never=False):  # the real signature
+        seen.append({"code": code, "image": image, "mounts": mounts, "pull_never": pull_never})
         return answer([{"name": "test_ok", "status": "passed", "detail": ""}])
 
     monkeypatch.setattr(Sandbox, "run", fake_run)
@@ -61,7 +61,7 @@ def test_passing_tests_exit_0_and_run_only_in_the_sandbox(script, tmp_path, call
 
     (call,) = calls
     assert call["image"] == "aura-sandbox:1" and call["pull_never"] is True
-    assert call["vault"] is False  # a skill's tests build their own vault in /tmp
+    assert not any(target == "/vault" for _, target in call["mounts"])  # a skill's tests build their own vault in /tmp
     assert call["mounts"] == ((folder.resolve(), "/skill"),)
     assert "test_skill" in call["code"]
     assert "1 passed, 0 failed" in capsys.readouterr().out
@@ -224,7 +224,7 @@ def test_the_probe_passes_only_when_every_one_of_its_tests_ran(script, monkeypat
         return answer(everything)
     monkeypatch.setattr(Sandbox, "run", fake_run)
     assert script.main(["--probe"]) == 0
-    assert seen[0]["vault"] is False and seen[0]["pull_never"] is True and seen[0]["image"] == "aura-sandbox:1"
+    assert not any(target == "/vault" for _, target in seen[0]["mounts"]) and seen[0]["pull_never"] is True and seen[0]["image"] == "aura-sandbox:1"
     everything.pop()
     assert script.main(["--probe"]) == 1
     assert "did not run" in capsys.readouterr().out

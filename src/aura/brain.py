@@ -176,7 +176,7 @@ from aura.tools.plans import Scope as PlanScope
 from aura.tools.plans import card as plan_card
 from aura.tools.plans import is_valid as plan_is_valid
 from aura.tools.plans import preview as plan_preview
-from aura.tools.sandbox import describe_run
+from aura.tools.sandbox import call_key, describe_run, named_files
 from aura.tools.vault import VaultError
 from aura.transcripts import TranscriptStore
 
@@ -1041,7 +1041,10 @@ class Aura:
                     str(args.get("value", "")), str(args.get("reason", "")),
                 )  # fmt: skip
             if tool_call["name"] == "run_python":
-                return describe_run(str(args.get("code", "")), self.toolbox.sandbox.timeout)
+                # T3: the approval is bound to the files as the card first showed them. The card is described
+                # again when it is answered (and after a restart): that must not bind it to the files as they are then.
+                return describe_run(str(args.get("code", "")), self.toolbox.sandbox.timeout, files=args.get("files"),
+                                    sandbox=self.toolbox.sandbox, bind=tool_call.get("id") not in self._resuming_calls)
             if tool_call["name"] == "develop_skill":
                 return describe_build(args, self.toolbox.developer)
             if tool_call["name"] == "ask_developer":
@@ -2718,6 +2721,9 @@ class Aura:
                 self.toolbox.search.gate.grant_for(action["name"], action["args"], answering, tool_call_id)
                 if action["name"] in SITE_READS and self._site_card(action["args"]):  # a new host, approved
                     self.toolbox.reading.sites.approve(self.toolbox.reading.host(action["args"].get("url")), by="user")
+            if not ok and action["name"] == "run_python":  # T3: a denied card leaves no approval behind
+                getattr(self.toolbox.sandbox, "shown", {}).pop(
+                    call_key(str(action["args"].get("code", "")), named_files(action["args"].get("files"))), None)
             self._plan_steps.answered(action["name"], ok, action["args"])  # Deny fails a plan's step (T6)
             self.toolbox.audit.record(
                 "approval",

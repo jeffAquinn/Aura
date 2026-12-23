@@ -192,7 +192,7 @@ def test_python_check_is_proved_by_running_exactly_its_code_through_run_pythons_
     (settings.vault_dir / "tides.md").write_text("Tides follow the moon.\n")
     steps = [{"does": "Find", "tool": "search_vault", "done_when": "listed", "check": PY_CHECK}]
     aura, _ = make_aura(settings, tool_turn(plan_call(steps)), tool_turn(call("search_vault", query="moon")),
-                        tool_turn(call("run_python", code=PY_CHECK["code"])),
+                        tool_turn(call("run_python", code=PY_CHECK["code"], files=["tides.md"])),  # T3: it names its file
                         tool_turn(call("finish_step", step="s1", outcome="done", summary="found")), AIMessage("Done."))
     list(aura.stream("Make a plan for a note on tides."))
     events = list(aura.resume([True]))  # the plan card; the plan's text names the check

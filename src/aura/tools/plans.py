@@ -219,6 +219,9 @@ def evidence(plan: Plan, tool_name: str, messages: list[BaseMessage]) -> str | N
 
 
 PYTHON_TOOL = "run_python"  # the only way a `python` check's code runs: its own card, in the sandbox (T11)
+# What a passing run counts as when its code reads /vault and the call named no files (unproven, never passed).
+EMPTY_VAULT_RUN = ("Not proved: the run named no files, so /vault was empty. Call run_python again with exactly "
+                   "this code and files naming what it reads.")
 
 
 def python_runs(plan: Plan, messages: list[BaseMessage]) -> dict[str, str]:
@@ -227,9 +230,21 @@ def python_runs(plan: Plan, messages: list[BaseMessage]) -> dict[str, str]:
     proves nothing about the state now, so it isn't here."""
     start = next((i for i in range(len(messages) - 1, -1, -1) if _recorded(messages[i], plan)), None)
     window = messages[start + 1:] if start is not None else _this_turn(messages)
-    code = {c["id"]: str(c["args"].get("code", "")) for m in window if isinstance(m, AIMessage)
-            for c in m.tool_calls if c["name"] == PYTHON_TOOL}
-    return {code[m.tool_call_id]: _result(window, m.tool_call_id) for m in window
+    calls = {c["id"]: c["args"] for m in window if isinstance(m, AIMessage)
+             for c in m.tool_calls if c["name"] == PYTHON_TOOL}
+    code = {call: str(args.get("code", "")) for call, args in calls.items()}
+
+    def result(call: str) -> str:
+        # T3: /vault holds only the files a call names. Code that reads /vault with none named saw an empty
+        # folder: if it passed, that proves nothing about the Vault (an "is nothing there?" check would
+        # always pass). A failure is still a failure.
+        text = _result(window, call)
+        if ("/vault" in code[call] and not calls[call].get("files")
+                and path_checks.execution_status(str(text).lstrip()) == path_checks.PASSED):
+            return EMPTY_VAULT_RUN
+        return text
+
+    return {code[m.tool_call_id]: result(m.tool_call_id) for m in window
             if isinstance(m, ToolMessage) and m.name == PYTHON_TOOL and m.status != "error" and not _rejected(m)
             and m.tool_call_id in code}
 

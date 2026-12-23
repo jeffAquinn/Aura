@@ -97,7 +97,7 @@ def test_a_sandbox_run_records_its_limits_and_how_it_ended(tmp_path, monkeypatch
     started, finished = [e for e in audit.entries() if e["event"].startswith("container_")]
     assert started["event"] == "container_started" and started["kind"] == "sandbox"
     assert (started["network"], started["memory"], started["cpus"], started["processes"]) == ("none", "512m", "1", "64")
-    assert started["vault"] == "read-only"
+    assert started["vault"] == "none"  # T3: nothing was named, nothing is mounted
     assert finished["event"] == "container_finished" and finished["container"] == started["container"]
     assert finished["exit_code"] == 0 and not finished["timed_out"]
 

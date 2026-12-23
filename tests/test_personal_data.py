@@ -291,7 +291,7 @@ def test_the_sandbox_tools_copy_of_a_linked_vault_stops_before_the_run(tmp_path)
         audit = None
 
     ran = []
-    with asked_by_actor("neo"), pytest.raises(OSError), vault_mount(Sandbox()):
+    with asked_by_actor("neo"), pytest.raises(OSError), vault_mount(Sandbox(), ["a.md"]):
         ran.append("the run started")
     assert ran == []
 

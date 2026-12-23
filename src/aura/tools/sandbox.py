@@ -7,12 +7,12 @@ mounted read-only at /vault, and a hard wall-clock timeout. The container is for
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -24,9 +24,10 @@ from typing import Any
 
 from langchain_core.tools import BaseTool, tool
 
-from aura import personal_data, private_places
+from aura import personal_data, private_places, sandbox_inputs
 from aura.audit import AuditLog
 from aura.holds import REFUSAL, HoldStore
+from aura.sandbox_inputs import InputRefused, Staged
 from aura.tools.vault import BUILD_OUTPUT, SOURCE_MIRROR
 
 log = logging.getLogger(__name__)
@@ -45,11 +46,6 @@ AURA_NETWORK = "aura-dev"
 
 INSPECT_TIMEOUT = 60  # seconds for `docker image inspect`
 BUILD_TIMEOUT = 900  # seconds for one `docker build`
-
-class VaultCopyRefused(OSError):
-    """Neo's copy of the Vault couldn't be made safely, for example its folder was replaced by a link
-    after Aura started (T6). Raised before any sandbox starts; run_python answers it with a refusal."""
-
 
 class SandboxUnavailable(Exception):
     """Docker is missing, not running, or the image can't be prepared."""
@@ -182,19 +178,23 @@ class Sandbox:
         self.holds: HoldStore | None = None
         self.timeout = timeout
         self.audit = audit
+        # T3: what each run_python approval card showed, by the call (its code and its files list): the
+        # digest of the files' manifest. Used once; lost at a restart, which voids the approval.
+        self.shown: dict[str, str] = {}
 
     def command(
         self, docker: str, name: str, image: str | None = None,
-        mounts: tuple[tuple[Path, str], ...] = (), vault: bool = True, pull_never: bool = False, private: bool = False,
+        mounts: tuple[tuple[Path, str], ...] = (), pull_never: bool = False, private: bool = False,
+        staged: bool = False,
     ) -> list[str]:
+        """The Vault itself is never mounted (T3). A /vault mount is a copy: `staged` says it came from
+        sandbox_inputs, which applied the holds file by file; any other copy is refused while a hold is active."""
         extra: list[str] = []
-        if (vault or any(dest == "/vault" for _, dest in mounts)) and self.holds and self.holds.snapshot().restricted:
+        if not staged and any(dest == "/vault" for _, dest in mounts) and self.holds and self.holds.snapshot().restricted:
             raise SandboxUnavailable(REFUSAL)
-        if vault:
-            extra += ["--mount", f"type=bind,source={self.vault_dir},target=/vault,readonly"]
         for source, target in mounts:  # always read-only
             extra += ["--mount", f"type=bind,source={source},target={target},readonly"]
-        shown = self.vault_dir if vault else next((source for source, target in mounts if target == "/vault"), None)
+        shown = next((source for source, target in mounts if target == "/vault"), None)
         if shown is not None and (Path(shown) / private_places.MOMENTS).is_dir():
             extra += ["--tmpfs", f"/vault/{private_places.MOMENTS}:ro,size=4k"]
         if shown is not None and not private:  # saved chats and plan copies: an empty folder in their place (private_places)
@@ -299,15 +299,17 @@ class Sandbox:
 
     def run(
         self, code: str, on_status: Callable[[str], None] = lambda _: None, image: str | None = None,
-        mounts: tuple[tuple[Path, str], ...] = (), vault: bool = True, pull_never: bool = False, private: bool = False,
+        mounts: tuple[tuple[Path, str], ...] = (), pull_never: bool = False, private: bool = False,
+        staged: bool = False,
     ) -> RunResult:
         docker = find_docker()
         if image is None:
             self.ensure_image(docker, on_status)
         name = f"aura-run-{uuid.uuid4().hex[:12]}"
-        command = self.command(docker, name, image, mounts, vault, pull_never, private)
+        command = self.command(docker, name, image, mounts, pull_never, private, staged)
         self.audit.record("container_started", container=name, kind="sandbox", image=image or self.image,
-                          vault="read-only" if vault else "none", **container_limits(command))  # fmt: skip
+                          vault="read-only" if any(target == "/vault" for _, target in mounts) else "none",
+                          **container_limits(command))  # fmt: skip
         start = time.monotonic()
         result: RunResult | None = None
         try:
@@ -354,14 +356,55 @@ def container_limits(argv: list[str]) -> dict[str, str]:
     return {key: argv[argv.index(flag) + 1] for flag, key in flags.items() if flag in argv[:-1]}
 
 
-def describe_run(code: str, timeout: float, preview_lines: int = 8) -> str:
-    """Approval-card text for a code run: what will run, and the sandbox it runs in."""
+def call_key(code: str, files: list[str]) -> str:
+    return hashlib.sha256(json.dumps([code, files]).encode()).hexdigest()
+
+
+def named_files(files: object) -> list[str]:
+    """run_python's `files` argument as a list of strings (a model may send one string, or nothing)."""
+    if files is None:
+        return []
+    if isinstance(files, str):
+        return [files] if files.strip() else []
+    return [item if isinstance(item, str) else str(item) for item in files] if isinstance(files, list | tuple) else [str(files)]
+
+
+def describe_run(code: str, timeout: float, preview_lines: int = 8, files: object = None,
+                 sandbox: Sandbox | None = None, bind: bool = True) -> str:
+    """Approval-card text for a code run: the sandbox it runs in, the Vault files it is given, and the
+    code. The files come first, so a card cut short (Slack) still names them. With `sandbox` and `bind`,
+    the files are resolved now and the approval is bound to that manifest: run_python refuses if the
+    list, a file's version or a folder's members differ when it runs (T3). `bind` is False when the
+    card is described again as it is answered: the approval stays bound to what the card showed."""
     lines = code.strip().splitlines() or ["(empty)"]
     shown = [f"    │ {line[:100]}" for line in lines[:preview_lines]]
     if len(lines) > preview_lines:
         shown.append(f"    │ ... ({len(lines) - preview_lines} more lines)")
-    head = f"run Python in the sandbox (no internet, vault read-only, {timeout:.0f}-second limit):"
-    return "\n".join([head, *shown])
+    head = f"run Python in the sandbox (no internet, only the files listed, {timeout:.0f}-second limit):"
+    wanted = named_files(files)
+    if not wanted:
+        return "\n".join([head, "no Vault files: /vault is empty for this run", *shown])
+    listed = [f"    · {entry[:100]!r}" for entry in wanted[:sandbox_inputs.MAX_ENTRIES]]  # repr: no line of its own
+    if sandbox is not None and bind:
+        sandbox.shown.pop(call_key(code, wanted), None)
+        try:
+            with vault_mount(sandbox, wanted, private=private_places.named({"code": code, "files": wanted})) as staged:
+                pass
+        except (InputRefused, OSError) as e:
+            why = str(e) if isinstance(e, InputRefused) else "the files couldn't be made ready"
+            return "\n".join([head, "Vault files asked for (read-only, at /vault):", *listed,
+                              f"These can't be supplied, so the run will be refused: {why}", *shown])
+        while len(sandbox.shown) >= 64:  # cards never answered
+            sandbox.shown.pop(next(iter(sandbox.shown)))
+        sandbox.shown[call_key(code, wanted)] = staged.digest
+        listed = []
+        for entry in wanted:  # every entry (stage refuses more than MAX_ENTRIES)
+            rel = "/".join(sandbox_inputs._parts(entry))
+            inside = sum(1 for path in staged.manifest if path.startswith(rel + "/"))
+            listed.append(f"    · {rel}" if rel in staged.manifest else f"    · {rel}/ ({inside} file{'' if inside == 1 else 's'})")
+        if staged.left_out:
+            listed.append(f"    ({staged.left_out} item{'' if staged.left_out == 1 else 's'} in these folders can't be supplied and are left out)")
+    return "\n".join([head, "Vault files it can read (read-only copies, at /vault):", *listed, *shown])
 
 
 def _text(b: bytes | str | None) -> str:
@@ -392,53 +435,83 @@ def format_result(r: RunResult, timeout: float) -> str:
 
 
 @contextmanager
-def vault_mount(sandbox: Any, wanted: bool = True) -> Iterator[tuple[bool, tuple[tuple[Path, str], ...]]]:
-    """`vault` and `mounts` for a run: the vault itself, or, for work Neo asked for, a copy without
-    its personal files (2026-12-04), removed after the run."""
-    # Until T3 replaces these broad mounts, never hand a restricted Vault to a runner.
+def vault_mount(sandbox: Any, files: Any = (), *, private: bool = False, missing_ok: bool = False,
+                shallow: Any = ()) -> Iterator[Staged]:
+    """The /vault of one run (T3): a fresh private folder holding copies of the named Vault files and
+    folders only, removed after the run. Nothing named gives an empty folder; the Vault itself is never
+    mounted. The active holds apply to every file, and for work Neo asked for its personal files are
+    left out (2026-12-04), as are build output and the source mirror (F4). Raises InputRefused when a
+    named input can't be supplied: the run then never starts."""
     holds = getattr(sandbox, "holds", None)
-    if wanted and holds and holds.snapshot().restricted:
-        raise SandboxUnavailable(REFUSAL)
-    if not wanted or not personal_data.for_neo():
-        yield wanted, ()
-        return
-    with tempfile.TemporaryDirectory(prefix="aura-neo-vault-") as copy:
-        # The source mirror too: it is for Aura's reading and is in none of Neo's copies (F4).
-        try:
-            left_out = personal_data.public_copy(sandbox.vault_dir, Path(copy),
-                                                 skip_dirs=BUILD_OUTPUT | {SOURCE_MIRROR})
-        except OSError as e:  # before the yield: the run never starts (Aura, 2026-12-13)
-            reason = f"the Vault couldn't be copied safely ({e.strerror or e})"
-            if sandbox.audit is not None:  # a Vault folder replaced by a link may be tampering: on the record
-                try:
-                    sandbox.audit.record("vault_copy_refused", reason=reason, actor="neo")
-                except OSError as failed:  # a full drive: the same refusal, never an error out of the tool (Aura)
-                    # No traceback: it would name the paths the audit entry leaves out (code review).
-                    log.warning("couldn't record the refused Vault copy (%s): %s", failed.strerror or "error", reason)
-            raise VaultCopyRefused(e.errno, reason) from e
-        if left_out:
-            sandbox.audit.record("personal_data_refused", path=f"{len(left_out)} file(s) in /vault",
+    neo = personal_data.for_neo()
+    try:
+        staged = sandbox_inputs.stage(
+            sandbox.vault_dir, files, policy=holds.snapshot() if holds else None, screen=neo, private=private,
+            missing_ok=missing_ok, shallow=shallow, skip_dirs=BUILD_OUTPUT | {SOURCE_MIRROR} if neo else frozenset())
+    except OSError as e:  # before the yield: the run never starts (Aura, 2026-12-13)
+        # The Vault folder itself can't be opened as a plain folder, for example it was replaced by a link
+        # after Aura started (T6). That may be tampering: on the record, without the paths.
+        reason = f"the Vault couldn't be copied safely ({e.strerror or type(e).__name__})"
+        if sandbox.audit is not None:
+            try:
+                sandbox.audit.record("vault_copy_refused", reason=reason, actor="neo" if neo else "aura")
+            except OSError as failed:  # a full drive: the same refusal, never an error out of the tool (Aura)
+                # No traceback: it would name the paths the audit entry leaves out (code review).
+                log.warning("couldn't record the refused Vault copy (%s): %s", failed.strerror or "error", reason)
+        raise OSError(e.errno, reason) from None
+    except InputRefused as refused:
+        if neo and sandbox.audit is not None and "personal data" in str(refused):
+            try:
+                sandbox.audit.record("personal_data_refused", path="a file named for /vault",
+                                     reason="refused to the sandbox", actor="neo")
+            except OSError as failed:  # a full drive: the same refusal, never an error out of the tool (Aura)
+                log.warning("couldn't record the refused input (%s)", failed.strerror or "error")
+        raise
+    try:
+        if neo and staged.left_out and sandbox.audit is not None:
+            sandbox.audit.record("personal_data_refused", path=f"{staged.left_out} item(s) in /vault",
                                  reason="left out of the sandbox copy", actor="neo")
-        yield False, ((Path(copy), "/vault"),)
+        yield staged
+    finally:
+        staged.remove()
+
+
+READ_HINT = ("\nA file is at /vault only when this call names it: pass files=[...] with Vault-relative files or "
+             "folders (for example files=['notes/plan.md'], then open('/vault/notes/plan.md')).")
 
 
 def sandbox_tools(sandbox: Sandbox, emit_status: Callable[[str], None]) -> list[BaseTool]:
     @tool
-    def run_python(code: str) -> str:
+    def run_python(code: str, files: list[str] | None = None) -> str:
         """Run Python 3.12 code in an isolated sandbox and return its output; use print() to show
-        results. numpy and pandas are installed. The user's vault is mounted read-only at /vault
-        (e.g. pd.read_csv('/vault/budget.csv')). No internet; nothing persists between runs;
-        30-second limit. Saved chats and plan copies look empty unless the code names their folder
-        (/vault/Chats, /vault/_scratch/Plans)."""
+        results. numpy and pandas are installed. The code sees only the Vault files this call names in
+        `files`: Vault-relative files or folders, copied read-only to the same path under /vault
+        (e.g. files=['budget.csv'], then pd.read_csv('/vault/budget.csv')). With no `files`, /vault
+        is empty. The whole Vault can't be named. No internet; nothing persists between runs;
+        30-second limit. Saved chats and plan copies are supplied only when `files` names their
+        folder (Chats, _scratch/Plans)."""
+        wanted = named_files(files)
         try:
-            with vault_mount(sandbox) as (vault, mounts):
-                how = {"vault": vault, "mounts": mounts} if mounts else {}  # the user's own run: the vault itself
-                if private_places.named({"code": code}):  # the conversation was marked (brain._may_open)
-                    how["private"] = True
-                return format_result(sandbox.run(code, on_status=emit_status, **how), sandbox.timeout)
+            with vault_mount(sandbox, wanted, private=private_places.named({"code": code, "files": wanted})) as staged:
+                # The user's OK was for the files the card showed: this list, these versions (T3).
+                if wanted and sandbox.shown.pop(call_key(code, wanted), None) != staged.digest:
+                    return ("Couldn't run the code: the named files aren't the ones an approval card showed (the "
+                            "list, a file or a folder changed, or the approval was used already); nothing was run. "
+                            "Call run_python again for a new card.")
+                result = sandbox.run(code, on_status=emit_status, mounts=((staged.folder, "/vault"),), staged=True,
+                                     private=private_places.named({"code": code, "files": wanted}))
+                text = format_result(result, sandbox.timeout)
+                if staged.left_out:
+                    text += f"\n[{staged.left_out} item(s) in the named folders couldn't be supplied and were left out]"
+                if result.exit_code not in (0, None) and "/vault" in result.stderr and (
+                        "No such file or directory" in result.stderr or "FileNotFoundError" in result.stderr):
+                    text += ("\n/vault is empty for this run." if not wanted else "") + READ_HINT
+                return text
+        except InputRefused as e:
+            return f"Couldn't run the code: {e} So nothing was run.{READ_HINT}"  # a failure to a step's check
         except SandboxUnavailable as e:
             return f"Couldn't run the code: the sandbox is unavailable. {e}"  # a failure to a step's check
-        except VaultCopyRefused as e:
-            return f"Couldn't run the code: {e.strerror}; nothing was run."  # a failure to a step's check
+        except OSError as e:
+            return f"Couldn't run the code: {e.strerror or 'its files could not be made ready'}; nothing was run."  # a failure to a step's check
 
     return [run_python]

@@ -43,7 +43,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from aura import changes, disk_caches, neo_blueprints
+from aura import changes, disk_caches, neo_blueprints, sandbox_inputs
 from aura.agents import AgentError
 from aura.audit import acting_as, asked_by, asked_by_actor
 from aura.brain import (
@@ -4019,6 +4019,11 @@ def main() -> None:
         )
     settings = Settings.from_env()
     _log_to(settings.audit_log.parent / "server.log")
+    try:  # T3: copies of Vault files an earlier server left behind (a crash or a kill), before any run
+        if left := sandbox_inputs.reconcile():
+            log.info("removed %d abandoned sandbox input folder(s)", left)
+    except OSError:
+        log.warning("couldn't look for abandoned sandbox input folders", exc_info=True)
     try:
         aura = Aura(settings, publish_capabilities=True)  # keeps the vault's read-only Capabilities.md current
         vault_map.seed(aura.toolbox.vault)  # the Codex of Emergence, laid out once

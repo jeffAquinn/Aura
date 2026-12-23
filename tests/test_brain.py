@@ -215,7 +215,7 @@ def test_persona_describes_the_tools_and_their_limits(settings):
 
     prompt = model.calls[0][0].text
     assert str(settings.vault_dir.name) in prompt
-    assert "read-only at /vault" in prompt and "no internet" in prompt
+    assert "name in `files`" in prompt and "under /vault" in prompt and "no internet" in prompt  # T3
     assert "Aura project sandbox" in prompt and "never update the root project or GitHub" in prompt
     assert "never ask for permission in chat" in prompt  # no double confirmation
     assert "Never say an action happened unless a tool result confirms it" in prompt
@@ -881,10 +881,14 @@ def test_primary_search_has_no_fallback_notice(settings):
 class FakeSandbox:
     timeout = 30.0
 
+    holds = audit = None
+
     def __init__(self):
         self.runs: list[str] = []
+        self.shown: dict[str, str] = {}
+        self.vault_dir = Path("/nonexistent-vault")  # these runs name no files
 
-    def run(self, code: str, on_status=lambda s: None):
+    def run(self, code: str, on_status=lambda s: None, **how):
         from aura.tools.sandbox import RunResult
 
         self.runs.append(code)
@@ -908,7 +912,8 @@ def test_code_runs_wait_for_an_approval_card_showing_the_code(settings):
     events = list(aura.stream("Compute the 30th Fibonacci number with Python."))
     assert isinstance(events[-1], ApprovalNeeded)
     card = events[-1].actions[0].description
-    assert card.startswith("run Python in the sandbox (no internet, vault read-only, 30-second limit):")
+    assert card.startswith("run Python in the sandbox (no internet, only the files listed, 30-second limit):")
+    assert card.splitlines()[1] == "no Vault files: /vault is empty for this run"  # before the code: never cut off
     assert "    │ for _ in range(30):" in card
     assert sandbox.runs == []  # nothing runs before Allow
 

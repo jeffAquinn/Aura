@@ -867,13 +867,13 @@ def test_a_run_goes_by_the_approval_and_the_copy_it_runs(env):  # noqa: F811
     (skill,) = manager.loaded()
     live, vaults, real = settings.skills_dir / "pdf_text", [], sandbox.run
 
-    def run(code, *args, vault=True, **kwargs):
-        vaults.append(vault)
-        return real(code, *args, vault=vault, **kwargs)
+    def run(code, *args, mounts=(), **kwargs):
+        vaults.append(any(target == "/vault" for _, target in mounts))
+        return real(code, *args, mounts=mounts, **kwargs)
     sandbox.run = run
     other = replace(skill, manifest=skill.manifest | {"permissions": {"network": False, "vault": "none"}})
     manager._run_in_sandbox(other, "aura-deps:x", {"path": "a.pdf"})
-    assert vaults == [True]  # as the approved manifest says, whatever was read before
+    assert vaults == [True]  # as the approved manifest says, whatever was read before (T3: its named input only)
     (live / "skill.py").write_text("def run(args):\n    return 'other'\n")
     from aura.skills import SkillChanged
     with pytest.raises(SkillChanged):  # its own digest, but not the approved one

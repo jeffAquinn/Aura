@@ -236,7 +236,7 @@ _LOCKS = stat.UF_IMMUTABLE | stat.UF_APPEND | stat.SF_IMMUTABLE | stat.SF_APPEND
 MAX_DEPTH = 64  # folders deeper are left out: the walk holds two descriptors for each level it is in
 
 
-def _snapshot_file(source_dir: int, target_dir: int, name: str) -> bool:
+def _snapshot_file(source_dir: int, target_dir: int, name: str, linked_ok: bool = False) -> bool:
     """Copy the file `name` from one open folder to another, from a descriptor and never by its name
     twice: an APFS clone where it can be made, else its bytes. False when it isn't copied: not a plain
     file any more (a link or something else swapped in), a file with other names, or gone. A partial
@@ -250,7 +250,9 @@ def _snapshot_file(source_dir: int, target_dir: int, name: str) -> bool:
             held = os.fstat(fd)
         except OSError:
             return False
-        if not stat.S_ISREG(held.st_mode) or held.st_nlink > 1:  # other names: its bytes could change through them
+        # Other names: its bytes could change through them. `linked_ok` (sandbox_inputs, the user's own run): the
+        # copy is its own file and is hashed after it is made, and Drive links a changed file while it uploads.
+        if not stat.S_ISREG(held.st_mode) or (held.st_nlink > 1 and not linked_ok):
             return False
         clone = _fclonefileat()
         # A clone keeps the source's flags, UF_COMPRESSED included, so a locked file (user or system lock)

@@ -443,7 +443,7 @@ def test_code_gets_the_private_folders_only_when_it_names_them_and_then_marks_th
     list(aura.stream("Run this Python code in the sandbox."))
     if not ran:  # the tool waits for a card
         list(aura.resume([True]))
-    assert ran == ([{"private": True}] if private else [{}])
+    assert [how["private"] for how in ran] == [private] and ran[0]["staged"]  # T3: a staged copy, never the Vault
     assert (aura._conversation_taint() == "saved chats or plans") is private
 
 
@@ -495,14 +495,13 @@ def test_the_sandbox_hides_the_private_folders_unless_it_is_told_otherwise(tmp_p
     for folder in ("Chats", "_scratch/Plans", "Notes"):
         (tmp_path / folder).mkdir(parents=True)
     sandbox = Sandbox("image", tmp_path, 30, None)
-    hidden = [arg for arg in sandbox.command("docker", "n") if arg.startswith("/vault/")]
+    copy = ((tmp_path, "/vault"),)  # a copy mounted at /vault (T3: the Vault itself never is)
+    hidden = [arg for arg in sandbox.command("docker", "n", mounts=copy) if arg.startswith("/vault/")]
     assert hidden == ["/vault/Chats:ro,size=4k", "/vault/_scratch/Plans:ro,size=4k"]
-    assert not any(arg.startswith("/vault/") for arg in sandbox.command("docker", "n", private=True))
-    assert not any(arg.startswith("/vault/") for arg in sandbox.command("docker", "n", vault=False))
-    copy = sandbox.command("docker", "n", vault=False, mounts=((tmp_path, "/vault"),))  # the copy made for Neo
-    assert [arg for arg in copy if arg.startswith("/vault/")] == hidden
+    assert not any(arg.startswith("/vault/") for arg in sandbox.command("docker", "n", mounts=copy, private=True))
+    assert not any("/vault" in arg for arg in sandbox.command("docker", "n"))  # no mount: nothing to hide
     (tmp_path / "Chats").rmdir()  # nothing to hide: Docker can't make the folder in a read-only vault
-    assert "/vault/Chats:ro,size=4k" not in sandbox.command("docker", "n")
+    assert "/vault/Chats:ro,size=4k" not in sandbox.command("docker", "n", mounts=copy)
 
 
 def test_a_private_read_whose_note_failed_is_still_saved_with_the_chat(settings, monkeypatch):

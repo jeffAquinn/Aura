@@ -42,7 +42,7 @@ _EXT = (r"(?:md|markdown|txt|text|rst|csv|tsv|json|jsonl|ya?ml|toml|ini|cfg|conf
 _QUOTED = re.compile(rf"(?<!\w)[`\"“']((?!\s)[^`\"“”',;:\n]{{1,120}}\.{_EXT})[`\"”'](?!\w)", re.IGNORECASE)
 _BARE = re.compile(rf"(?<![\w/.@:-])(?:[~.]{{0,2}}/)?[\w+-][\w./+-]*\.{_EXT}(?![\w/]|\.\w)", re.IGNORECASE)
 _PATH = re.compile(rf"[^\n]{{0,300}}\.{_EXT}", re.IGNORECASE)
-_FAILED = re.compile(r"(?:Blocked:|Error:|Exit code (?!0\b)|The skill couldn't run|.{0,80} couldn't run:)")
+_FAILED = re.compile(r"(?:Blocked:|Error:|Exit code (?!0\b)|The skill couldn't run|Couldn't run the skill|.{0,80} couldn't run:)")
 _URL = re.compile(r"\w+://\S+")
 _LIBRARY = re.compile(r"[A-Z]\w*\.js")  # Node.js, Vue.js: a name, not a file
 

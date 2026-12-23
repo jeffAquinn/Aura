@@ -44,6 +44,8 @@ def place_of(path: str) -> str | None:
 def named(args: dict[str, Any]) -> bool:
     """Does a call's text name one of the folders? Asked of the same arguments by the mark and the mount."""
     for value in args.values():
+        if isinstance(value, list | tuple):  # run_python's files (T3): the paths themselves name the folder
+            value = "\n".join(item for item in value if isinstance(item, str))
         text = _folded(value) if isinstance(value, str) else ""
         if _CHATS.search(text) or ("_scratch" in text and _PLANS.search(text)):
             return True

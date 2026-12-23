@@ -562,8 +562,8 @@ purpose, inputs, pinned dependencies, permissions), `skill.py` (`run(args)`) and
    the tool without a restart. Any later
    edit to the folder unloads it until it's audited again.
 
-Skills always run in their own offline container, with the vault read-only if the manifest asks
-for it. Network-enabled skills aren't accepted yet.
+Skills always run in their own offline container. A skill whose manifest reads the vault gets
+read-only copies of the files or folders its inputs name, and nothing else from the vault. Network-enabled skills aren't accepted yet.
 
 **Library storage.** A skill declares only exact package names and versions; it never stores a
 virtual environment, package cache, or `node_modules` folder in Aura_Vault. The Security Governor

@@ -46,11 +46,11 @@ purpose = "One sentence, 10-300 characters, saying what the skill does."
 dependencies = ["pypdf==7.1.1"]   # every package pinned exactly with ==; [] if none
 
 [inputs]                      # up to 8; every value Aura passes is a STRING
-path = "Path of the file in the vault, e.g. 'Reports/q3.pdf'"
+path = "vault-relative path of the file, e.g. 'Reports/q3.pdf'"  # say "vault-relative": only such inputs are copied to /vault
 
 [permissions]
 network = false               # always false: skills never use the network
-vault = "read"                # "read" (vault mounted read-only at /vault) or "none"
+vault = "read"                # "read" (the files or folders its vault-relative inputs name, read-only at /vault) or "none"
 ```
 
 ## skill.py
@@ -73,7 +73,7 @@ the vault. Cover the acceptance tests in SPEC.md, plus bad input.
 - Any module that isn't on the approved list. {modules.brief()}
 
 ## Where it runs
-Each run: a fresh container with Python 3.12, your pinned dependencies, no network, the skill folder read-only at /skill and the vault read-only at /vault.
+Each run: a fresh container with Python 3.12, your pinned dependencies, no network, the skill folder read-only at /skill and, for a skill that reads the vault, copies of the files or folders its vault-relative inputs name, read-only at the same paths under /vault. Nothing else from the vault is there.
 Here, in the build workspace, third-party packages are NOT installed and there is no network: you
 can't pip install. `python3 run_tests.py` runs your tests the same way the Governor does (tests that
 need a third-party package will fail here; that's expected, the Governor installs them).

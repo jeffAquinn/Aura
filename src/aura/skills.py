@@ -22,9 +22,9 @@ import time
 import tomllib
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from langchain_core.tools import BaseTool, StructuredTool
@@ -33,6 +33,7 @@ from pydantic import Field, create_model
 from aura import personal_data, private_places
 from aura.audit import AuditLog
 from aura.capabilities import Capability, skill_capability
+from aura.sandbox_inputs import InputRefused
 from aura.tools.sandbox import (
     RunResult,
     Sandbox,
@@ -387,6 +388,42 @@ def dockerfile(pins: list[tuple[str, str]], hashes: dict[tuple[str, str], str]) 
     return "\n".join(lines) + "\n"
 
 
+# T3: what a Vault-reading skill is given. The runner decides it from the approved manifest and the
+# call's inputs; the skill's own files are not changed. Two skills read a place their inputs don't name.
+SKILL_SHELVES = {"best_practices": "Knowledge/Best_Practices"}  # its shelf (skills/best_practices/shelf.py PLACE)
+SKILL_FILE_FOLDERS = {"vault_integrity": "path"}  # the plain files beside its input file, not the tree
+VAULT_INPUT = "vault-relative"  # an input whose description says this names a Vault file or folder
+
+
+def vault_inputs(name: str, manifest: dict[str, Any], inputs: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(files and folders, shallow folders) a Vault-reading skill's /vault holds for this call. A value is
+    read as the skills read it: a leading slash dropped, and a comma-separated list as its parts too.
+    Raises InputRefused when nothing names a place: a skill never gets an empty /vault without a word."""
+    def given(key: str) -> str:
+        value = inputs.get(key)
+        return value.strip() if isinstance(value, str) else ""
+
+    if name in SKILL_SHELVES:
+        return [SKILL_SHELVES[name]], []
+    if name in SKILL_FILE_FOLDERS:
+        path = given(SKILL_FILE_FOLDERS[name]).lstrip("/")  # as the skill reads it
+        return [], [PurePosixPath(path).parent.as_posix()] if path else []
+    described = [key for key, text in manifest.get("inputs", {}).items() if VAULT_INPUT in str(text).lower()]
+    if not described:
+        raise InputRefused(f"{name} reads the Vault, but none of its inputs is described as '{VAULT_INPUT}', so "
+                           "there is nothing to supply to it. Its manifest needs such an input.")
+    entries: list[str] = []
+    for key in described:
+        value = given(key)
+        for part in ([value, *value.split(",")] if "," in value else [value]):
+            part = part.strip().lstrip("/")
+            if part and part not in entries:
+                entries.append(part)
+    if not entries:
+        raise InputRefused("The whole Vault can't be supplied. Name the file or folder the skill should read.")
+    return entries, []
+
+
 def read_approvals(path: Path) -> dict[str, dict[str, Any]]:
     """The approvals of skills or of agents. None yet is an empty record; one that can't be read is an error."""
     try:
@@ -633,7 +670,7 @@ class SkillManager:
             except SkillChanged:
                 return f"The {skill.name} skill's files changed after the user approved them, so it didn't run. The user can audit the change in the Workshop."
             except SandboxUnavailable as e:
-                return f"The skill couldn't run: {e}"
+                return f"Couldn't run the skill: {e}"  # a failure to a step's check (path_checks.NOT_OK)
             return format_result(result, self.sandbox.timeout)
 
         return StructuredTool.from_function(
@@ -670,10 +707,20 @@ class SkillManager:
             with tempfile.TemporaryDirectory(prefix="aura-skill-run-") as private:
                 copy = Path(private) / skill.name
                 read.write(copy)
-                with vault_mount(self.sandbox, manifest["permissions"]["vault"] == "read") as (vault, mounts):  # Neo: no personal files
-                    named = {"private": True} if (vault or mounts) and private_places.named(inputs) else {}  # brain marked the chat
-                    result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image,
-                                              mounts=((copy, "/skill"), *mounts), vault=vault, **named)
+                if manifest["permissions"]["vault"] != "read":
+                    result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image, mounts=((copy, "/skill"),))
+                else:  # T3: only its declared inputs, as copies; Neo: no personal files
+                    files, shallow = vault_inputs(skill.name, manifest, inputs)
+                    named = private_places.named(inputs)  # brain marked the chat
+                    with vault_mount(self.sandbox, files, private=named, missing_ok=True, shallow=shallow) as staged:
+                        result = self.sandbox.run(CALL.format(args=json.dumps(inputs)), image=image, staged=True,
+                                                  mounts=((copy, "/skill"), (staged.folder, "/vault")),
+                                                  **({"private": True} if named else {}))
+                        if staged.left_out:  # never a partial input without a word (stderr: stdout is the answer)
+                            result = replace(result, stderr=result.stderr + (
+                                f"\n[{staged.left_out} item(s) in the named folders couldn't be supplied and were left out]"))
+        except InputRefused as refused:
+            raise SandboxUnavailable(str(refused)) from refused
         except OSError as error:  # a full drive
             raise SandboxUnavailable(f"its files couldn't be made ready: {error.strerror or type(error).__name__}") from error
         self.audit.record("skill_run", skill=skill.name, exit_code=result.exit_code)
@@ -766,7 +813,7 @@ class SkillManager:
                 mounts = (*mounts, (snapshot, "/vault"))
             started = time.monotonic()
             result = self.sandbox.run(CALL.format(args=json.dumps(wanted)), image=image_id, mounts=mounts,
-                                      vault=False, pull_never=True)
+                                      pull_never=True)
         self.audit.record("skill_run", skill=name, digest=digest[:12], container=container, actor=actor,
                           ticket=ticket, exit_code=result.exit_code,
                           duration_s=round(time.monotonic() - started, 2))
@@ -775,22 +822,22 @@ class SkillManager:
     def run_tests(self, folder: Path, image: str, digest: str) -> list[dict[str, str]]:
         """The skill's own tests, inside its own image. They run on a private copy outside the Vault, and only when
         it holds exactly `digest`, before and after: a result is never about other files (Aura, T1c round 4). The
-        Vault is mounted only when that copy's own manifest asks for it."""
+        Vault is never mounted (T3): a skill's tests build their own disposable fixtures."""
         other = [{"name": "the skill's files", "status": "failed", "detail": "they aren't the ones that were audited"}]
         try:
             read = read_skill(folder)
             if read.digest() != (digest, True):
                 return other
-            vault = manifest_of(folder.name, read.files)["permissions"]["vault"] == "read"
+            manifest_of(folder.name, read.files)  # a manifest that can't be read is never tested
         except (SkillError, OSError, SyntaxError):
             return other
         holds = getattr(self.sandbox, "holds", None)
         if holds:
             policy = holds.snapshot()
-            if (vault and policy.restricted) or any(policy.blocks(folder / rel, data) for rel, data in read.files.items()):
+            if any(policy.blocks(folder / rel, data) for rel, data in read.files.items()):
                 return other
         with tempfile.TemporaryDirectory(prefix="aura-skill-tests-") as private:  # only the user can open it
             copy = Path(private) / folder.name
             read.write(copy)
-            result = self.sandbox.run(TESTS, image=image, mounts=((copy, "/skill"),), vault=vault)
+            result = self.sandbox.run(TESTS, image=image, mounts=((copy, "/skill"),))
             return read_test_results(result) if is_approved(copy, digest) else other

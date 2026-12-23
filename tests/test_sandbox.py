@@ -39,9 +39,11 @@ def test_command_carries_every_hardening_flag(tmp_path):
         "--cap-drop ALL",
         "--security-opt no-new-privileges",
         "--user 65534:65534",
-        f"--mount type=bind,source={s.vault_dir},target=/vault,readonly",
     ]:
         assert flag in cmd, flag
+    assert "target=/vault" not in cmd and str(s.vault_dir) not in cmd  # T3: the Vault itself is never mounted
+    staged = " ".join(s.command("docker", "aura-run-x", mounts=((tmp_path, "/vault"),), staged=True))
+    assert f"--mount type=bind,source={tmp_path},target=/vault,readonly" in staged
     assert "-v " not in cmd and "--privileged" not in cmd and "--network host" not in cmd
 
 
@@ -308,8 +310,9 @@ def box(tmp_path) -> Sandbox:
     return s
 
 
-def py(box: Sandbox, code: str):
-    r = box.run(code)
+def py(box: Sandbox, code: str, files: tuple[str, ...] = ("budget.csv",)):
+    with sb.vault_mount(box, list(files)) as staged:  # T3: a copy of the named files, never the Vault
+        r = box.run(code, mounts=((staged.folder, "/vault"),), staged=True)
     assert not r.timed_out, r
     return r
 
@@ -352,6 +355,14 @@ for p in ['/vault/budget.csv', '/vault/new.txt']:
     assert "WROTE" not in r.stdout and r.stdout.count("refused") == 2
     assert sorted(p.name for p in box.vault_dir.iterdir()) == ["budget.csv"]
     assert (box.vault_dir / "budget.csv").read_text().endswith("fun,150\n")
+
+
+@live
+def test_the_vault_holds_only_the_named_files(box):
+    (box.vault_dir / "neighbour.md").write_text("not asked for")
+    listing = "import os\nprint(sorted(os.listdir('/vault')))"
+    assert py(box, listing).stdout.strip() == "['budget.csv']"
+    assert py(box, listing, files=()).stdout.strip() == "[]"  # nothing named: an empty /vault
 
 
 @live

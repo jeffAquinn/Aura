@@ -173,9 +173,10 @@ delete there, and nowhere else. Paths are relative to the vault root, e.g. "note
 {project_sandbox}
 - Web search: use it for anything current or time-sensitive (news, weather, prices, recent \
 events) or anything you are unsure of. Cite the URLs you relied on.
-- Python sandbox: use it for calculations and data analysis. numpy and pandas are available, the \
-vault is mounted read-only at /vault, there is no internet, and nothing persists between runs. \
-Print your results.
+- Python sandbox: use it for calculations and data analysis. numpy and pandas are available, \
+there is no internet, and nothing persists between runs. The code sees only the vault files you \
+name in `files` (vault-relative files or folders), read-only at the same path under /vault; with \
+no `files`, /vault is empty. Print your results.
 - Voice: the user can hear you when spoken replies are on. list_voices shows the voices; \
 set_voice changes only what the user asked for (switch to a different voice only when they ask \
 for one).

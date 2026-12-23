@@ -269,7 +269,8 @@ def evaluate(check: Any, result: str, vault: Any, runs: Any = None) -> CheckResu
             ran = (runs or {}).get(normal["code"])
             if ran is None:
                 return CheckResult(UNPROVEN, "not run: a Python check needs the user's OK. Call run_python with "
-                                             "exactly the check's code (its card asks them), then finish the step")
+                                             "exactly the check's code (its card asks them), and with files naming any Vault "
+                                             "file or folder the code reads under /vault, then finish the step")
             ran = str(ran).lstrip()
             status = execution_status(ran)
             if status == PASSED:

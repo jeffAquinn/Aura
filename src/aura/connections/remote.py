@@ -63,7 +63,13 @@ def slack_card(tool: str, args: dict[str, Any], description: str) -> str:
     if tool == "web_search":
         return _search_card(str(args.get("query", "")), description)
     first, *rest = description.splitlines() or [tool]
-    if len(rest) > SHOWN_LINES:  # e.g. a long diff: the Mac panel shows all of it
+    if tool == "run_python":  # T3: every Vault file the code is given is shown; only the code is cut short
+        code = next((i for i, line in enumerate(rest) if line.lstrip().startswith("│")), len(rest))
+        files, rest = rest[:code], rest[code:]
+        if len(rest) > SHOWN_LINES:
+            rest = [*rest[:SHOWN_LINES], f"… {len(rest) - SHOWN_LINES} more lines (the Mac panel shows them all)"]
+        rest = [*files, *rest]
+    elif len(rest) > SHOWN_LINES:  # e.g. a long diff: the Mac panel shows all of it
         rest = [*rest[:SHOWN_LINES], f"… {len(rest) - SHOWN_LINES} more lines (the Mac panel shows them all)"]
     return f"• {first}" + "".join(f"\n> {line.strip().lstrip('│').strip()}" for line in rest)
 

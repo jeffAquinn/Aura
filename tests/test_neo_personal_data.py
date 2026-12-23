@@ -141,11 +141,21 @@ def test_python_neo_approves_sees_the_vault_without_personal_files(tmp_path, mon
         mounted.append((source, files))
         return SimpleNamespace(stdout="ok", stderr="", returncode=0)
     monkeypatch.setattr(sb.subprocess, "run", run)
+    from aura.tools.sandbox import describe_run
     [run_python] = sandbox_tools(box, lambda _: None)
-    run_python.invoke({"code": "print(1)"})
-    assert mounted[-1] == (str(box.vault_dir), ["Finance/statement.csv", "budget.csv"])  # the user's own run
+    call = {"code": "print(1)", "files": ["Finance", "budget.csv"]}  # T3: a run sees only what it names
+    describe_run(call["code"], 30, files=call["files"], sandbox=box)
+    run_python.invoke(call)
+    source, files = mounted[-1]
+    assert source != str(box.vault_dir) and files == ["Finance/statement.csv", "budget.csv"]  # the user's own run
     with asked_by_actor("neo"):
-        run_python.invoke({"code": "print(1)"})
+        describe_run(call["code"], 30, files=call["files"], sandbox=box)
+        answer = run_python.invoke(call)
+        assert "personal data" in answer and len(mounted) == 1  # a named personal folder: no run, never a partial one
+        (root / "Finance/notes.md").write_text("ordinary")
+        call = {"code": "print(1)", "files": ["budget.csv"]}
+        describe_run(call["code"], 30, files=call["files"], sandbox=box)
+        run_python.invoke(call)
     source, files = mounted[-1]
     assert source != str(box.vault_dir) and files == ["budget.csv"]
     from pathlib import Path
@@ -332,7 +342,7 @@ def test_python_neo_approves_on_a_linked_vault_is_refused_before_launch(tmp_path
     monkeypatch.setattr(sb.subprocess, "run", lambda command, **_: commands.append(command))
     [run_python] = sandbox_tools(box, lambda _: None)
     with asked_by_actor("neo"):
-        answer = run_python.invoke({"code": "print(1)"})
+        answer = run_python.invoke({"code": "print(1)", "files": ["budget.csv"]})
     assert commands == []  # no container started, nothing cleaned up: the run never began
     assert answer.startswith("Couldn't run the code:") and "nothing was run" in answer
     from aura.path_checks import NOT_OK
@@ -367,7 +377,7 @@ def test_a_refused_vault_copy_whose_audit_entry_cant_be_written_still_refuses(tm
     monkeypatch.setattr(sb.subprocess, "run", lambda command, **_: commands.append(command))
     [run_python] = sandbox_tools(box, lambda _: None)
     with asked_by_actor("neo"):
-        answer = run_python.invoke({"code": "print(1)"})
+        answer = run_python.invoke({"code": "print(1)", "files": ["budget.csv"]})
     assert commands == []
     assert NOT_OK.match(answer) and "nothing was run" in answer
     assert "couldn't record the refused Vault copy" in caplog.text
