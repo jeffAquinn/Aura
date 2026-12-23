@@ -205,6 +205,12 @@ class Lineage:
             db.execute("PRAGMA synchronous = FULL")
             db.execute("PRAGMA fullfsync = 1")
             db.execute("PRAGMA checkpoint_fullfsync = 1")
+            for table in ("edges", "links"):
+                # A file from before the sequence numbers (a development start, 2026-12-22) is brought up
+                # in place. Its records keep counting, as the earliest ones.
+                columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                if columns and "seq" not in columns:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN seq INTEGER NOT NULL DEFAULT 0")
             db.executescript(SCHEMA)
             db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('id', ?)", (uuid.uuid4().hex,))
             db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('seq', 0)")

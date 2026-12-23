@@ -794,3 +794,39 @@ def test_a_search_with_no_holder_reads_nothing_twice_and_never_fails_on_recordin
     (vault.root / "Knowledge/tides.md").write_text("# Tides\n\nTides follow the moon.\n")
     monkeypatch.setattr("aura.tools.vault.hashlib.file_digest", lambda *a, **k: pytest.fail("hashed with nothing to record"))
     assert "moon" in vault.search_knowledge("tides moon")
+
+
+# ── first real start, 2026-12-22 ────────────────────────────────────────────────────────────
+
+
+def test_a_record_file_with_the_earlier_table_layout_is_upgraded_in_place(tmp_path, root):
+    # The app runs from the working tree: a start during development made the file before the
+    # sequence numbers existed, and every later write failed (and with it, saving the chat).
+    import sqlite3 as real
+    data = tmp_path / "data"
+    data.mkdir()
+    old = real.connect(data / "lineage.sqlite")
+    old.executescript("""
+        CREATE TABLE edges (kind TEXT NOT NULL, holder TEXT NOT NULL, digest TEXT NOT NULL, path TEXT NOT NULL,
+                            at INTEGER NOT NULL, PRIMARY KEY (kind, holder, digest, path)) WITHOUT ROWID;
+        CREATE TABLE links (parent TEXT NOT NULL, child TEXT NOT NULL, at INTEGER NOT NULL,
+                            PRIMARY KEY (parent, child)) WITHOUT ROWID;
+    """)
+    old.execute("INSERT INTO edges VALUES ('in', ?, ?, ?, 1)", (CHAT, sha(b"report"), holds._key(root / "report.md")))
+    old.commit()
+    old.close()
+    (data / ".lineage-initialized").write_bytes(b"1\n")
+    records = Lineage(data)
+    records.derive(CHAT, OTHER)  # writes work again
+    records.wrote(CHAT, root / "out.md", sha(b"out"))
+    found = records.affected(policy((root / "report.md", b"report")))
+    assert found.holders == {CHAT, OTHER} and found.digests == {sha(b"out")}  # the old record still counts, and comes first
+    assert not records.uncertain_marker.exists() and not list(data.glob("*.damaged-*"))
+
+
+def test_a_chat_is_still_saved_when_its_lineage_link_cant_be_written(settings):
+    aura, _ = chat(settings)
+    aura.toolbox.lineage.close()
+    aura.keep_chat_mark("chat-unlinked")  # no error: saving a chat never depends on the records
+    again = Lineage(settings.data_dir)
+    assert again.unknown_history(holder("chat", "chat-unlinked"))  # and with no link its history is unknown: the safe side

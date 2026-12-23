@@ -1821,7 +1821,12 @@ class Aura:
         Here and not in the chat's file: a Vault file can be edited, and an edit must not lift it."""
         records = getattr(self.toolbox, "lineage", None)
         if records is not None:  # T4: what this conversation holds goes into its saved chat (before the text is saved)
-            records.derive(self._holder(), lineage.holder("chat", chat))
+            try:
+                records.derive(self._holder(), lineage.holder("chat", chat))
+            except OSError:
+                # Saving a chat never depends on the records. A chat with no link has an unknown history,
+                # which is the safe side: it isn't reused while any hold is active.
+                log.warning("couldn't link the saved chat to its conversation in the lineage records", exc_info=True)
         kept = self.toolbox.state.record(self.CHAT_MARK, chat)
         if kept is None and chat != self.thread_id:  # a reopened chat nothing is known about: private, live too
             self._taint_conversation(self.NO_RECORD)
