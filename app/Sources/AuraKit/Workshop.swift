@@ -475,6 +475,8 @@ public final class WorkshopStore {
     public private(set) var agentError: String?
     public private(set) var tasks: [TaskInfo] = []
     public private(set) var status: SystemStatus?
+    /// The Improvement Scout's last report (a failed read keeps the last one).
+    public internal(set) var scout: ScoutReport?
     public private(set) var developer: DeveloperInfo?
     public var selectedTaskID: String? {
         didSet { if selectedTaskID != oldValue { Task { await loadSelected() } } }
@@ -568,6 +570,7 @@ public final class WorkshopStore {
                 agentHealth = nil
             }
             developer = try? await t.developer()
+            if let report = try? await t.scout() { scout = report }
             lastError = nil
         } catch {
             lastError = FriendlyMessage.describe(error)
@@ -836,6 +839,43 @@ public final class WorkshopStore {
     /// ... or keep it, switched off, and stop the alert.
     public func keep(_ skill: String) async {
         await act { try await $0.keepFlagged(skill) }
+    }
+
+    /// The user picks one of the Scout's items: the goal to start from comes back, and nothing is started.
+    /// Nil when the server didn't take it.
+    public func pickScoutItem(_ key: String) async -> String? {
+        guard let t = transport() else { return nil }
+        do {
+            let answer = try await t.decideScout(key, adopt: true)
+            scout = answer
+            lastError = nil
+            return answer.goal
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            return nil
+        }
+    }
+
+    /// The user dismisses one of the Scout's items: it leaves the report and is not listed again.
+    public func dismissScoutItem(_ key: String) async {
+        guard let t = transport() else { return }
+        do {
+            scout = try await t.decideScout(key, adopt: false)
+            lastError = nil
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+        }
+    }
+
+    /// The user switches one of the Scout's sources off or on. It takes effect at the next report.
+    public func switchScoutSource(_ source: String, on: Bool) async {
+        guard let t = transport() else { return }
+        do {
+            scout = try await t.switchScoutSource(source, on: on)
+            lastError = nil
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+        }
     }
 
     /// Re-check every installed skill against PyPI and OSV now, then show the result.

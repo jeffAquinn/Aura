@@ -112,6 +112,7 @@ from aura.personal_data import personal
 from aura.personal_data import refusal as personal_refusal
 from aura.progress import Progress
 from aura.resolution import ResolutionError
+from aura.scout import ScoutError
 from aura.secrets import KEYS, SecretError
 from aura.ship_records import prepush_report
 from aura.skills import SkillError
@@ -1116,6 +1117,18 @@ class ResolutionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["approve", "reject", "edit", "retire", "keep", "replace"]
     text: str | None = Field(None, max_length=2_000)
+
+
+class ScoutIn(BaseModel):
+    """The user picks an item of the Improvement Scout's report, or dismisses it."""
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["adopt", "dismiss"]
+
+
+class ScoutSourceIn(BaseModel):
+    """The user switches one of the Scout's sources off, or on again."""
+    model_config = ConfigDict(extra="forbid")
+    on: bool
 
 
 class DiskCachesIn(BaseModel):
@@ -2387,6 +2400,33 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         except ValueError as error:
             return _error(422, str(error))
         except ResolutionError as error:
+            return _error(503, str(error))
+
+    @app.get("/v1/scout")
+    def scout_report() -> dict:
+        """The Improvement Scout's last report: what Aura's own code and records suggest improving next."""
+        return aura.toolbox.scout.state()
+
+    @app.post("/v1/scout/items/{key}", response_model=None)
+    def scout_decide(key: str, body: ScoutIn) -> dict | Response:
+        """The user picks an item (and gets a goal to start from) or dismisses it. Nothing is started here."""
+        try:
+            return aura.toolbox.scout.decide(key, body.action)
+        except KeyError:
+            return _error(404, "The report has no item with that key.")
+        except ValueError as error:
+            return _error(422, str(error))
+        except (ScoutError, OSError) as error:
+            return _error(503, str(error))
+
+    @app.post("/v1/scout/sources/{source}", response_model=None)
+    def scout_switch(source: str, body: ScoutSourceIn) -> dict | Response:
+        """The user switches one source off or on. The Scout never does."""
+        try:
+            return aura.toolbox.scout.switch(source, body.on)
+        except ValueError as error:
+            return _error(404, str(error))
+        except (ScoutError, OSError) as error:
             return _error(503, str(error))
 
     @app.get("/v1/activity/integrity")

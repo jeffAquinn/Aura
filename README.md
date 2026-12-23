@@ -585,6 +585,18 @@ server re-checks the exact packages in every installed skill's image: against OS
 and against every provenance rule (PyPI and OSV) once a day while Aura is idle. A skill that turns
 red is switched off at once; the menu bar icon turns into a red warning and the Workshop asks
 whether to uninstall it or keep it disabled. If the check can't reach PyPI or OSV, nothing changes.
+Each pass also asks OSV about the packages Aura itself runs on, read from the running Python. What
+it finds is shown in the Workshop and switches nothing off: upgrading one is your decision.
+
+**Improvement Scout.** After the daily pass the server writes a short, ranked list of what Aura's
+own code and records suggest improving next: a package of Aura's with a known vulnerability, a
+module no test names, the count of older lint errors, a ticket that took many review rounds, a
+review finding given again and again, a limit that rests. The list is in the Workshop and, as a copy
+for reading, in the Vault's `Resolution/Improvement_Report.md`. The Scout proposes and never applies.
+It calls no model and reaches no network, its ranking is a fixed table in the code, and it holds
+paths, names, ids and counts only. "Copy as a Goal" gives you a goal with the evidence and a draft
+check to hand to Aura or the HOL Terminal; from there it is ordinary work, with the usual checks and
+reviews. You can dismiss an item or switch off a source that keeps producing noise.
 
 ### The Developer: Claude Code and Codex build skills (Sprint 6)
 

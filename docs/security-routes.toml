@@ -132,7 +132,7 @@ cancel = "before indexing, retrieval and rendering"
 trace = "note version to index and prompt"
 stop = "suppress stale results and derived context"
 coverage = "uncovered"
-partly = "Covered: Concept Ledger entries and Resolution entries follow the plan or conversation they came from, and their Vault copies are refused when held (tests/test_lineage_concepts.py, tests/test_lineage_plans.py); a review finding follows the session whose review gave it, into the session it is given to; it is proposed, shown, chosen and used by no one while a hold reaches that session or after that session is stopped, and its text is in no Vault file (tests/test_review_findings.py); Wisdom and the shelf check each file they read. Not covered: corrections are the user's own text and are not traced."
+partly = "Covered: Concept Ledger entries and Resolution entries follow the plan or conversation they came from, and their Vault copies are refused when held (tests/test_lineage_concepts.py, tests/test_lineage_plans.py); a review finding follows the session whose review gave it, into the session it is given to; it is proposed, shown, chosen and used by no one while a hold reaches that session or after that session is stopped, and its text is in no Vault file. Every session is linked both ways with Neo's own name, so a hold that reaches any session withholds every session's findings until it is released (tests/test_review_findings.py); Wisdom and the shelf check each file they read. Not covered: corrections are the user's own text and are not traced."
 [surface.memory.http]
 "GET /v1/corrections" = "response"
 "POST /v1/corrections" = "write"
@@ -143,6 +143,9 @@ partly = "Covered: Concept Ledger entries and Resolution entries follow the plan
 "POST /v1/resolution/{entry_id}" = "write"
 "GET /v1/hol/terminals/{terminal_id}/findings" = "response"
 "POST /v1/hol/terminals/{terminal_id}/findings" = "write"
+"GET /v1/scout" = "response"
+"POST /v1/scout/items/{key}" = "write"
+"POST /v1/scout/sources/{source}" = "write"
 [surface.memory.tools]
 "propose_concept" = "write"
 [surface.memory.paths]

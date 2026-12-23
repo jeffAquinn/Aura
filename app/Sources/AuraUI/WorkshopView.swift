@@ -243,6 +243,10 @@ struct WorkshopSidebar: View {
                 }
                 .font(.callout)
             }
+            if let report = store.scout {
+                Section("Improvement Scout") { ScoutSection(report: report, store: store) }
+                    .font(.callout)
+            }
             if let error = store.lastError {
                 Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption)
             }
@@ -348,6 +352,81 @@ struct AlertBanner: View {
 }
 
 /// When installed skills were last re-checked against PyPI and OSV, and a way to check now.
+/// What the Improvement Scout suggests improving next (improvement-scout-design.md). It proposes and never
+/// applies: "Copy as a Goal" hands the user a goal for Trinity or the HOL Terminal, and nothing is started here.
+struct ScoutSection: View {
+    let report: ScoutReport
+    let store: WorkshopStore
+    @State private var open = false
+    @State private var copied: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(verbatim: report.summary)
+                Spacer()
+                Menu("Sources") {
+                    ForEach(report.sources ?? [], id: \.self) { source in
+                        Toggle(report.record(of: source),
+                               isOn: Binding(get: { report.isOn(source) },
+                                             set: { on in Task { await store.switchScoutSource(source, on: on) } }))
+                    }
+                }
+                .controlSize(.small).fixedSize()
+                .help("What you did with each source's suggestions so far. Untick one that keeps producing noise.")
+            }
+            Text("The Scout reads Aura's own code and records and proposes. It never changes anything.")
+                .font(.caption).foregroundStyle(.secondary)
+            if !report.items.isEmpty {
+                DisclosureGroup("Suggestions, the most worthwhile first", isExpanded: $open) {
+                    ForEach(report.items.prefix(12)) { item in row(item) }
+                    if report.items.count > 12 {
+                        Text(verbatim: "and \(report.items.count - 12) more, in Resolution/Improvement_Report.md in your Vault")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let left = report.leftOut, !left.isEmpty {
+                Text(verbatim: "Couldn't be read this time: \(left.keys.sorted().joined(separator: ", "))")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func row(_ item: ScoutReport.Item) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: item.title).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: Self.note(item)).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !item.check.isEmpty {
+                    Text(verbatim: item.check).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(2).textSelection(.enabled)
+                }
+            }
+            Spacer()
+            Button(copied == item.key ? "Copied" : "Copy as a Goal") {
+                Task {
+                    guard let goal = await store.pickScoutItem(item.key) else { return }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(goal, forType: .string)
+                    copied = item.key
+                }
+            }
+            .help("Copies a goal for this item, with its evidence and draft check. Give it to Aura or the HOL Terminal to plan: nothing starts here.")
+            Button("Dismiss") { Task { await store.dismissScoutItem(item.key) } }
+                .help("Leaves the report and is not suggested again. Counted for its source.")
+        }
+        .controlSize(.small)
+        .padding(.vertical, 2)
+    }
+
+    static func note(_ item: ScoutReport.Item) -> String {
+        let picked = item.adopted == true ? " · you picked it" : ""
+        return "\(item.source) · rank \(item.rank.formatted())\(picked) · \(item.evidence.joined(separator: "; "))"
+    }
+}
+
 struct SecurityCheckRow: View {
     let clock: AuditClock
     let onCheck: () -> Void

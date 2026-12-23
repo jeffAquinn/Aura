@@ -72,6 +72,11 @@ public protocol AuraTransport: ComputerChannel {
     func uninstall(_ skill: String) async throws
     func keepFlagged(_ skill: String) async throws
     func auditNow() async throws
+    /// The Improvement Scout's report, the user's pick or dismissal of one item, and their switch of one
+    /// source (improvement-scout-design.md). The Scout itself changes nothing.
+    func scout() async throws -> ScoutReport
+    func decideScout(_ key: String, adopt: Bool) async throws -> ScoutReport
+    func switchScoutSource(_ source: String, on: Bool) async throws -> ScoutReport
     func developer() async throws -> DeveloperInfo
     /// A user-requested, no-write verification of the signed-in Claude Code or Codex account.
     func checkDeveloper(_ engine: String) async throws -> EngineInfo
@@ -309,6 +314,9 @@ extension AuraTransport {
     public func uninstall(_ skill: String) async throws {}
     public func keepFlagged(_ skill: String) async throws {}
     public func auditNow() async throws {}
+    public func scout() async throws -> ScoutReport { ScoutReport() }
+    public func decideScout(_ key: String, adopt: Bool) async throws -> ScoutReport { throw AuraClientError.badResponse }
+    public func switchScoutSource(_ source: String, on: Bool) async throws -> ScoutReport { throw AuraClientError.badResponse }
     public func approve(decisions: [ApprovalDecision]) -> AsyncThrowingStream<AuraEvent, Error> {
         approve(decisions.map(\.approved))
     }
@@ -1117,6 +1125,21 @@ public final class AuraClient: AuraTransport {
 
     public func auditNow() async throws {
         _ = try await send(request("/v1/audit", body: [String: String]()))
+    }
+
+    public func scout() async throws -> ScoutReport {
+        try Self.decoder.decode(ScoutReport.self, from: await send(request("/v1/scout")))
+    }
+
+    public func decideScout(_ key: String, adopt: Bool) async throws -> ScoutReport {
+        struct Body: Encodable { let action: String }
+        return try Self.decoder.decode(ScoutReport.self,
+                                       from: await send(request("/v1/scout/items/\(key)", body: Body(action: adopt ? "adopt" : "dismiss"))))
+    }
+
+    public func switchScoutSource(_ source: String, on: Bool) async throws -> ScoutReport {
+        struct Body: Encodable { let on: Bool }
+        return try Self.decoder.decode(ScoutReport.self, from: await send(request("/v1/scout/sources/\(source)", body: Body(on: on))))
     }
 
     // MARK: - the Developer and keys (Sprint 6)

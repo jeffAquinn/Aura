@@ -112,6 +112,7 @@ class Toolbox:
     tool_prints: dict[str, str] = field(default_factory=dict)  # each tool's fingerprint then, and the model
     answering: Callable[[], str] = str  # answering: what a limit was met with (resolution.py)
     resolution: Any = None  # aura.resolution.ResolutionStore: what finished plans taught, approved by the user
+    scout: Any = None  # aura.scout.Scout: the read-only report of what to improve next
     concepts: Any = None  # aura.concepts.ConceptStore: the Concept Ledger, approved by the user
     shelf: Any = None  # aura.shelf_index.ShelfIndex: the Best Practices shelf's Guides and Notes
     lineage: Any = None  # aura.lineage.Lineage: who used which file version, and what came of it (T4)
@@ -301,6 +302,31 @@ class Toolbox:
         box.plans.records = box.resolution.records = lineage
         box.plans.policy = box.resolution.policy = vault.policy
         vault.derived = (box.plans.copy_held, box.resolution.files_held)  # their Vault copies, asked about by the Vault
+        # The Improvement Scout (improvement-scout-design.md): a read-only, ranked report of what Aura's own code and
+        # records suggest improving next. It is made after the daily deep pass, and after the first pass when there is
+        # none yet. It is given plain data: ids, names and counts, never a session's or a plan's text.
+        from aura.scout import Scout
+
+        def _finding_uses() -> dict[str, int]:
+            """By finding: on how many different tickets Neo was given it. One ticket's turns are one use, and
+            the log is read a line at a time (a line that isn't an entry is skipped)."""
+            tickets: dict[str, set[str]] = {}
+            for row in audit.scan():
+                if row.get("event") == "resolution_used" and row.get("where") == "neo" and isinstance(row.get("entries"), list):
+                    for entry in row["entries"]:
+                        tickets.setdefault(str(entry), set()).add(str(row.get("ticket") or ""))
+            return {entry: len(on) for entry, on in tickets.items()}
+
+        box.scout = Scout(settings.project_dir, settings.data_dir, audit, vault_root=vault.root,
+                          own=lambda: continuous.state()["own"], rounds=lambda: box.resolution.rounds(), used=_finding_uses,
+                          resting=lambda: [e.id for e in box.resolution.entries() if box.resolution.rests(e)])
+        def _after_audit(kind: str) -> None:
+            """The report follows a daily pass that finished, and the first pass when there is none yet. A pass
+            that failed is tried again every ten minutes: the report is not remade each time."""
+            if box.scout.made() is None or (kind == "deep" and continuous.state()["last_error"] is None):
+                box.scout.run()
+
+        continuous.after = _after_audit
         # Reflective Synthesis (reflective-synthesis.md): the user's approved concepts and the shelf, for complex turns.
         from aura.concepts import FILE as CONCEPTS_FILE
         from aura.concepts import ConceptStore, concept_tools

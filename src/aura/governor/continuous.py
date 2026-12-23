@@ -106,6 +106,8 @@ class ContinuousAudit:
         # Aura's own packages (installed_packages, the server's). None: they aren't checked.
         self.own = own
         self.on_change: Callable[[], None] = lambda: None  # reload Aura's tools
+        # Called with the kind after each pass that ran (the Improvement Scout makes its report then).
+        self.after: Callable[[str], None] = lambda kind: None
         self._running = threading.Lock()  # one pass at a time
 
     # ── state (survives restarts, so "once a day" means once a day) ─────────────────────────
@@ -143,9 +145,14 @@ class ContinuousAudit:
         if not self._running.acquire(blocking=False):
             return self.state()
         try:
-            return self._run(kind)
+            state = self._run(kind)
         finally:
             self._running.release()
+        try:
+            self.after(kind)  # outside the pass: what follows it can neither hold it up nor fail it
+        except Exception as e:  # noqa: BLE001
+            log.warning("what follows the continuous audit (%s) failed: %s", kind, type(e).__name__)
+        return state
 
     def _run(self, kind: str) -> dict[str, Any]:
         now = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat(timespec="seconds")
