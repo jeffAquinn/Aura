@@ -721,6 +721,7 @@ the client. See [docs/defensive-pilot.md](docs/defensive-pilot.md).
 | `src/aura/server.py` | Local HTTP + SSE server for the app (auth, streaming, Smart-Warm) |
 | `app/` | SwiftUI menu bar app: `AuraKit` (client, SSE, state, speech) + `AuraUI` (chat, settings, Workshop, HOL Terminal) + `Aura` (app shell) + `aura-smoke` |
 | `scripts/verify.sh`, `scripts/ship-from-clone.sh` | The full check before every commit, and shipping from a clean clone |
+| `scripts/check-containment.py` | Security containment, demonstrated end to end on a synthetic Vault (`docs/security-containment-plan.md`, T7). `--out` saves the evidence |
 | `docs/` | Design notes; the sprint designs were approved by the architect of the time |
 
 ## Roadmap

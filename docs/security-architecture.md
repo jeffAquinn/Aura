@@ -213,3 +213,30 @@ Use disposable fixtures, synthetic secrets and harmless test signatures. Keep li
 Run the existing `scripts/verify.sh` and `scripts/ci-neo-boundary.sh` alongside the new hold, tracing and recovery suites during implementation. Keep privileged platform tests in controlled disposable environments. Require a signed-off test report for each supported combination before enabling moves. Repeat recovery drills after filesystem, engine or policy changes.
 
 **First demonstration to build.** Give a synthetic job one approved file beside one private file. Produce a report and a searchable summary. Flag the input with a harmless test marker while Ship is pending. The private file must never be mounted. The report cannot ship, the summary disappears from retrieval, and both originals remain unchanged. After independent clearance, rebuild from the verified source and show a complete case history. This single exercise tests whether Aura can distinguish a threat, contain its effects and return useful work to the user.
+
+**As built (T7, 2026-12-23).** `uv run python scripts/check-containment.py` runs the demonstration on a synthetic Vault in a temporary folder. The marker is a harmless string. The model is scripted, the engines and containers run nothing, the keychain is in memory and no network call is made. The Vault, the holds, the lineage records, the stops, the approval cards, the staging of a sandbox's named files, a Create session's Ship and the case card are Aura's own code.
+
+The story: a conversation runs Python on one approved input beside a private file and writes a summary. A Create session leaves a change waiting for Ship. The conversation's next approval card is waiting, and an unrelated plan is in flight. The owner flags the input. The script passes only if:
+
+- the conversation and the session are stopped and the unrelated plan is not;
+- the waiting card's record is void, for the hold's reason, and can't be claimed;
+- Ship is refused, and the session's change doesn't reach the Vault;
+- the summary is gone from search and can't be read;
+- `run_python`'s sandbox was given the approved input and never the private file;
+- every original is unchanged;
+- after a restart the card is closed and not shown again, delivering the old approval is refused, the conversation gives its one held answer, and Ship is refused again;
+- unrelated work in a new conversation runs while the hold is active;
+- the case card names the file, the work reached, the summary, the stops and the sends on record, and says what it can't know;
+- after the owner's release the old approval and the stopped session stay dead, the summary can be read again, and a job approved afresh runs.
+
+`--out` saves the evidence: the case timeline by event name, the mount manifests, the session's copy, the before and after digests and the mock outbound ledger. `tests/test_containment_demo.py` runs it in the gate. `tests/test_containment_core.py` checks the core (holds, tracing, stops) on Python's standard library alone, for a reviewer with no packages.
+
+What stands in for the real thing, and what the demonstration does not show:
+
+- The restart is a second Aura on the same data folder, in the same process. The turn records of the server's lifecycle are not part of the run; `tests/test_containment.py` covers them.
+- The engine and the container are stand-ins. The session's engine records no send, so the ledger holds the model's sends only, and the container's own mount rules (`Sandbox.command`) are not run: the manifest is the folder Aura staged.
+- A Create session works on a copy of the whole Vault, by design. The private file is in that copy, and the copy is why the hold reaches the session. "Never given" is shown for `run_python` only.
+- The Ship that is refused is the session's own change. What was made from the input is the summary and the report behind the conversation's card, which is not written.
+- The unrelated work in flight at the flag is a plan. The unrelated job that runs to its end is started after the flag.
+- "After independent clearance, rebuild from the verified source" is shown as the owner's release followed by a job approved afresh. Nothing is rebuilt automatically.
+- Malware detection, protection of the whole Mac, and every route the route map lists as uncovered.

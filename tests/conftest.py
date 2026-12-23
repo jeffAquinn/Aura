@@ -204,8 +204,9 @@ def _isolate_from_real_vault(tmp_path, monkeypatch):
     monkeypatch.setenv("AURA_DEV_DIR", str(tmp_path / "dev"))
 
 
-@pytest.fixture
-def settings(tmp_path) -> Settings:
+def offline_settings(tmp_path) -> Settings:
+    """The settings every offline test runs on, in `tmp_path`. Also used by
+    scripts/check-containment.py (Security T7), which runs outside pytest."""
     # No real llama.cpp models or llama-server: a test that needs them makes its own.
     return Settings(vault_dir=tmp_path / "vault", audit_log=tmp_path / "audit.jsonl", data_dir=tmp_path / "data",
                     dev_dir=tmp_path / "dev", llamacpp_models_dir=tmp_path / "models",
@@ -226,6 +227,11 @@ def settings(tmp_path) -> Settings:
                     # Never the Mac's real model caches: a test may clear them.
                     omlx_cache_dir=tmp_path / "omlx-cache", huggingface_dir=tmp_path / "huggingface",
                     omlx_models_dir=tmp_path / "omlx-models")
+
+
+@pytest.fixture
+def settings(tmp_path) -> Settings:
+    return offline_settings(tmp_path)
 
 
 def call(name: str, **args: Any) -> dict:
