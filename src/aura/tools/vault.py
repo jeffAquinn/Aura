@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from langchain_core.tools import BaseTool, tool
 
@@ -506,8 +507,22 @@ class Vault:
         return self.holds.snapshot() if self.holds else EMPTY
 
     def _require(self, target: Path, data: bytes) -> None:
-        if self.policy().blocks(target, data):
+        if self.policy().blocks(target, data) or self._chat_on_hold(target, data):
             raise VaultError(REFUSAL)
+
+    chats: Any = None  # aura.chats.ChatGuard, set by the toolbox: what the holds say about a saved chat (T4e)
+
+    def _chat_on_hold(self, target: Path, data: bytes) -> bool:
+        """Is `target` a saved chat's file whose chat may not be reused under the active holds (affected,
+        or its history unknown)? The file's bytes alone don't say: archiving rewrites it, and a save
+        whose record failed leaves no digest. So a chat's file is asked about by its chat as well."""
+        guard = self.chats
+        if guard is None or target.suffix != ".md" or target.parent != self.root / private_places.CHATS:
+            return False
+        if not guard.active():
+            return False
+        match = re.search(r"(?m)^aura-chat: *(\S+) *$", data[:2000].decode("utf-8", errors="replace"))
+        return match is not None and guard.affected(match.group(1), unknown_ok=False)
 
     def _attribute(self, what: str) -> None:
         """No holder to record this for: the user's own passes, a marked job passes and is counted, and
@@ -806,6 +821,16 @@ class Vault:
         if d != self.root:
             self._refuse_personal(self.rel(d), is_dir=True)  # Neo: never a private folder's contents
         entries = sorted((p for p in d.iterdir() if not private_places.is_moment(self.rel(p))), key=lambda p: (not p.is_dir(), p.name.lower()))
+        if d == self.root / private_places.CHATS and self.chats is not None and self.chats.active():
+            # A saved chat's file name repeats its title, which can be held text: a chat on hold is left
+            # out of the listing, and nothing says how many were (T4e review).
+            def named(p: Path) -> bool:
+                try:
+                    data = personal_data.read_plain(p) if p.is_file() and not p.is_symlink() else b""
+                except OSError:
+                    return False
+                return not (data and (self.policy().blocks(p, data) or self._chat_on_hold(p, data)))
+            entries = [p for p in entries if named(p)]
         if not entries:
             return f"'{self.rel(d)}' is empty."
         if personal_data.for_neo():  # personal files stay out of what Neo is shown, by name (listing reads no text)
@@ -901,7 +926,7 @@ class Vault:
                 if f.is_symlink() or name.startswith(".") or f.stat().st_size > 2_000_000 or self.rel(f) in own:
                     continue
                 data = personal_data.read_plain(f)
-                if policy.blocks(f, data):
+                if policy.blocks(f, data) or self._chat_on_hold(f, data):
                     continue
                 if b"\x00" in data[:8192]:
                     continue
@@ -928,7 +953,7 @@ class Vault:
             text = m.text
             if text is None:
                 data = personal_data.read_plain(m.file)
-                if policy.blocks(m.file, data):
+                if policy.blocks(m.file, data) or self._chat_on_hold(m.file, data):
                     continue
                 digests[m.path] = hashlib.sha256(data).hexdigest()  # the version whose lines are shown
                 text = data.decode("utf-8", errors="replace")

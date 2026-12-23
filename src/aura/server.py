@@ -60,7 +60,8 @@ from aura.brain import (
 from aura.broadcast import TurnBroadcast, TurnView, frame
 from aura.capabilities import select as select_capabilities
 from aura.chat_skills import command as skill_command
-from aura.chats import ChatArchive
+from aura.chats import ChatArchive, ChatOnHold
+from aura.chats import guard_for as chat_guard
 from aura.citations import verify_citations
 from aura.citations import warning as citation_warning
 from aura.concepts import ConceptError
@@ -74,6 +75,7 @@ from aura.governor.workshop import DecisionNotRecorded, WorkshopError
 from aura.hol import HolError, HolManager
 from aura.hol_agent import FilesChanged, HolAgent, HolAgentError, ShipRefused
 from aura.hol_terminal import HolTerminal, HolTerminalError
+from aura.holds import REFUSAL as HOLD_REFUSAL
 from aura.lifecycle import Lifecycle, Turn
 from aura.llama_server import (
     LlamaServer,
@@ -1626,7 +1628,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
 
     # Saved chats (vault Chats/): the Mac conversation is kept after every turn, and before a new
     # chat starts or an old one opens, so nothing is forgotten until the user deletes its file.
-    archive = ChatArchive(aura.toolbox.vault.root, masker.mask)
+    archive = ChatArchive(aura.toolbox.vault.root, masker.mask, guard=chat_guard(aura.toolbox))
 
     def chat_id() -> str:
         return aura.toolbox.state.get_meta("chat:mac") or aura.thread_id
@@ -1639,7 +1641,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             try:
                 chat, messages = chat_id(), aura.transcript(limit=100_000, full=True)
                 aura.keep_chat_mark(chat)  # read after the text and saved before it: never the older of the two (R2)
-                archive.save(chat, messages)
+                archive.save(chat, messages, holder=aura._holder())
             except (OSError, sqlite3.Error):
                 log.exception("couldn't save the chat")
                 return False
@@ -2388,7 +2390,10 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     def chat_messages(chat_id: str) -> dict | Response:
         """A saved or archived chat's messages and their times, to read aloud (chat-read-aloud.md). Read-only:
         nothing is opened, switched or changed."""
-        messages = archive.load(chat_id)
+        try:
+            messages = archive.load(chat_id)  # the user's own view: refused only when the chat's file itself is held
+        except ChatOnHold:
+            return _error(403, HOLD_REFUSAL)
         if messages is None:
             return _error(404, "There's no saved chat with that id.")
         return {"id": chat_id, "messages": messages}
@@ -2399,7 +2404,10 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         if not turn.acquire(blocking=False):
             return busy()
         try:
-            messages = archive.load(body.id)
+            try:
+                messages = archive.load(body.id)
+            except ChatOnHold:  # the chat's own file is held: its text goes to nobody
+                return _error(403, HOLD_REFUSAL)
             if messages is None:
                 return _error(404, "There's no saved chat with that id.")
             with chat_lock:
@@ -2429,8 +2437,13 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return busy()
         try:
             save_chat()
-            if not archive.set_archived(body.id, body.archived):
-                return _error(404, "There's no saved chat with that id.")
+            try:
+                if not archive.set_archived(body.id, body.archived):
+                    return _error(404, "There's no saved chat with that id.")
+            except ChatOnHold:  # the chat's own file is held: it is left exactly as it is
+                return _error(403, HOLD_REFUSAL)
+            except OSError:  # the rewrite couldn't be recorded, so it wasn't made
+                return _error(500, "That chat couldn't be changed just now. Nothing in it was lost. Try again.")
         finally:
             turn.release()
         return JSONResponse({"current": chat_id(), "chats": archive.list()})
@@ -2444,8 +2457,10 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             with chat_lock:
                 current = body.id == chat_id()
                 save_chat()
-                if archive.load(body.id) is None:
+                if not archive.exists(body.id):  # no text is loaded for this
                     return _error(404, "There's no saved chat with that id.")
+                if archive.owner_held(body.id):  # a held original is never deleted through Aura
+                    return _error(403, HOLD_REFUSAL)
                 if current:  # left first, so no later save can bring the deleted chat back
                     let_go_of_chat()
                     aura.new_conversation(end_plan=True)

@@ -12,11 +12,17 @@ load it back exactly. Text that looks like a secret is masked before it is writt
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import os
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 FOLDER = "Chats"
 MARK = "<!-- aura:{} -->"
@@ -51,9 +57,83 @@ def _front(text: str) -> dict[str, str]:
     return {k.strip(): v.strip() for k, v in pairs}
 
 
+UNLINKED = "chat_unlinked"  # state.sqlite record kind: a save whose lineage link was lost (brain.CHAT_UNLINKED)
+ON_HOLD = "Chat on hold"  # what the list shows in place of a held chat's title (Aura's ruling, 2026-12-22)
+
+
+class ChatOnHold(Exception):
+    """The chat's text isn't given out: its own file is held, or (for a model) it may not be reused."""
+
+
+@dataclass
+class ChatGuard:
+    """Security T4e: what the holds and the lineage records say about a saved chat.
+
+    Two questions with different answers. The user looking at their own chat (`unknown_ok=True`): only a
+    known connection to held content counts, and what it hides is the title, which may itself be held
+    text. A model reusing it, by search or by opening it (`unknown_ok=False`): a chat with no record, or
+    one saved without its link, has an unknown history and is left out while any hold is active. A chat
+    whose own file is held is shown to nobody."""
+
+    policy: Callable[[], Any]  # the active holds (holds.Policy)
+    lineage: Any = None  # aura.lineage.Lineage, or None when it isn't wired
+    unlinked: Callable[[str], bool] = lambda chat: False  # was a save's lineage link lost? (brain.CHAT_UNLINKED)
+
+    def active(self, policy: Any = None) -> bool:
+        return bool((policy or self.policy()).restricted)
+
+    def file_held(self, path: Path, policy: Any = None) -> bool:
+        """Is the chat's own file under the owner's hold (flagged by its path or its bytes)? Not: was it
+        written from held content. The records add those digests to the policy too, and a chat's last
+        saved file is one of them, yet the user may still look at that chat (code review, 2026-12-22)."""
+        policy = policy or self.policy()
+        if not policy.restricted:
+            return False
+        try:
+            return bool(policy.owner_held(path, path.read_bytes()))
+        except OSError:
+            return True
+
+    def affected(self, chat_id: str, unknown_ok: bool, policy: Any = None) -> bool:
+        from aura.lineage import holder
+
+        policy = policy or self.policy()
+        if not policy.restricted:
+            return False
+        if self.lineage is None:  # no records is never "nothing is affected"
+            return True
+        try:
+            name = holder("chat", chat_id)
+        except ValueError:
+            return True
+        if not unknown_ok and self.unlinked(chat_id):
+            return True
+        return bool(self.lineage.blocks(name, policy, unknown_ok=unknown_ok))
+
+    def wrote(self, who: str, path: Path, data: bytes, strict: bool = False) -> None:
+        """`who` is about to publish these bytes as a chat's file: an output edge, so the file is a
+        descendant of what its conversation read. A save never depends on it (the Vault also asks about
+        a chat file by its chat, see Vault._chat_on_hold): a failure is logged. `strict` (a rewrite
+        the user asked for, which can wait): the failure is raised."""
+        if self.lineage is None or not data:
+            return
+        try:
+            self.lineage.wrote(who, path, hashlib.sha256(data).hexdigest())
+        except (OSError, ValueError):
+            if strict:
+                raise
+            log.warning("couldn't record the saved chat's file in the lineage records", exc_info=True)
+
+
+def guard_for(toolbox: Any) -> ChatGuard:
+    return ChatGuard(toolbox.vault.policy, getattr(toolbox, "lineage", None),
+                     lambda chat: toolbox.state.record(UNLINKED, chat) is not None)
+
+
 class ChatArchive:
-    def __init__(self, vault_root: Path, mask: Any = None):
+    def __init__(self, vault_root: Path, mask: Any = None, guard: ChatGuard | None = None):
         self.root = vault_root / FOLDER
+        self.guard = guard
         self.mask = mask or (lambda text: text)
 
     def _files(self) -> list[Path]:
@@ -70,8 +150,9 @@ class ChatArchive:
         path = self.root / name
         return _front(path.read_text(encoding="utf-8", errors="replace")[:2000]).get("aura-chat", "") if path.is_file() else ""
 
-    def save(self, chat_id: str, messages: list[dict[str, str]]) -> Path | None:
-        """Write (or rewrite) the chat's file. A chat with nothing from the user isn't saved."""
+    def save(self, chat_id: str, messages: list[dict[str, str]], holder: str | None = None) -> Path | None:
+        """Write (or rewrite) the chat's file. A chat with nothing from the user isn't saved. `holder`: the
+        conversation whose chat this is, for the lineage records (T4e)."""
         messages = [m for m in messages if m.get("role") in _LABEL and m.get("text", "").strip()]
         if not any(m["role"] == "user" for m in messages):
             return None
@@ -98,21 +179,48 @@ class ChatArchive:
             time = str(m.get("time", ""))
             stamp = f"{marker} {time}" if _TIME.fullmatch(time) else marker
             body.append(f"{MARK.format(stamp)}\n{label}\n\n{text.strip()}\n")
+        text = "\n".join(body)
+        if self.guard is not None and holder:
+            self.guard.wrote(holder, path, text.encode("utf-8"))  # before the file is published
         tmp = path.with_suffix(".tmp")
-        tmp.write_text("\n".join(body), encoding="utf-8")
+        tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, path)
         return path
+
+    def exists(self, chat_id: str) -> bool:
+        """Is there a saved chat with this id? No text is loaded."""
+        return self._find(chat_id) is not None
+
+    def owner_held(self, chat_id: str) -> bool:
+        """Is this chat's own file under the owner's hold? Then it is neither shown, rewritten nor deleted."""
+        path = self._find(chat_id)
+        return path is not None and self.guard is not None and self.guard.file_held(path)
 
     def list(self, limit: int = 50) -> list[dict[str, Any]]:
         """The saved chats, most recently updated first."""
         chats = []
+        policy = self.guard.policy() if self.guard is not None else None  # asked once for the whole list
         for path in self._files():
             meta = _front(path.read_text(encoding="utf-8", errors="replace")[:2000])
             if meta.get("aura-chat"):
-                chats.append({"id": meta["aura-chat"], "title": meta.get("title") or path.stem,
-                              "updated": meta.get("updated", ""), "file": f"{FOLDER}/{path.name}",
-                              "archived": meta.get("archived", "").casefold() == "true"})
+                entry = {"id": meta["aura-chat"], "title": meta.get("title") or path.stem,
+                         "updated": meta.get("updated", ""), "file": f"{FOLDER}/{path.name}",
+                         "archived": meta.get("archived", "").casefold() == "true"}
+                if self._held(path, entry["id"], unknown_ok=True, policy=policy):
+                    # The title is the chat's first message and the file's name repeats it: either can be
+                    # held text. The entry stays, so the user knows the chat exists and gets it back on release.
+                    entry.update(title=f"{ON_HOLD} · {entry['updated'][:10]}".rstrip(" ·"), file="", held=True)
+                chats.append(entry)
         return sorted(chats, key=lambda c: c["updated"], reverse=True)[:limit]
+
+    def _held(self, path: Path, chat_id: str, unknown_ok: bool, policy: Any = None) -> bool:
+        guard = self.guard
+        if guard is None:
+            return False
+        policy = policy or guard.policy()
+        if not guard.active(policy):
+            return False
+        return guard.file_held(path, policy) or guard.affected(chat_id, unknown_ok, policy)
 
     def set_archived(self, chat_id: str, archived: bool = True) -> bool:
         """Mark a saved chat archived without changing its transcript or last-used time."""
@@ -126,7 +234,15 @@ class ChatArchive:
         else:
             metadata.pop("archived", None)
         front = "---\n" + "\n".join(f"{key}: {value}" for key, value in metadata.items()) + "\n---\n"
-        updated = _FRONT.sub(front, text, count=1)
+        updated = _FRONT.sub(lambda _: front, text, count=1)  # not a template: a title may hold a backslash
+        if self.guard is not None:
+            if self.guard.file_held(path):
+                raise ChatOnHold(chat_id)  # the owner's hold: the file is left exactly as it is
+            from aura.lineage import holder
+
+            # The rewritten file is still the chat's: on record before it is published, or its new bytes
+            # would match no record and read_file could show a chat that drew on held content (T4e review).
+            self.guard.wrote(holder("chat", chat_id), path, updated.encode("utf-8"), strict=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(updated, encoding="utf-8")
         os.replace(tmp, path)
@@ -152,9 +268,14 @@ class ChatArchive:
             return "Give a more specific archived-chat search query."
         matches: list[tuple[int, dict[str, Any], list[dict[str, str]]]] = []
         for chat in self.list(limit=10_000):
-            if not chat["archived"]:
+            if not chat["archived"] or chat.get("held"):
                 continue
-            messages = self.load(chat["id"]) or []
+            # Left out before anything is ranked or quoted, and nothing says that it was (T4e): a count of
+            # what is hidden would answer whether the words are in a held chat.
+            try:
+                messages = self.load(chat["id"], for_model=True) or []
+            except ChatOnHold:
+                continue
             haystack = " ".join([chat["title"], *(m["text"] for m in messages)]).casefold()
             score = sum(haystack.count(term) for term in terms)
             if score:
@@ -180,11 +301,18 @@ class ChatArchive:
                     return "\n".join(lines)
         return "\n".join(lines)
 
-    def load(self, chat_id: str) -> list[dict[str, str]] | None:
-        """A saved chat's messages, in order; None if there is no such chat."""
+    def load(self, chat_id: str, for_model: bool = False) -> list[dict[str, str]] | None:
+        """A saved chat's messages, in order; None if there is no such chat. Raises ChatOnHold when the
+        chat's own file is held, and, `for_model`, when the chat may not be reused under the active holds
+        (affected, or its history unknown). The user's own view of an affected chat is still given."""
         path = self._find(chat_id)
         if path is None:
             return None
+        guard = self.guard
+        if guard is not None:
+            policy = guard.policy()
+            if guard.active(policy) and (guard.file_held(path, policy) or (for_model and guard.affected(chat_id, False, policy))):
+                raise ChatOnHold(chat_id)
         text = _FRONT.sub("", path.read_text(encoding="utf-8"), count=1)
         parts = _MARK.split(text)  # [header, kind, time, body, kind, time, body, ...]
         messages = []

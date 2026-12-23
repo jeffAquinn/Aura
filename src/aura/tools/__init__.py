@@ -256,9 +256,12 @@ class Toolbox:
         tools += reading_tools(reading)
         tools += workshop_tools(workshop, developer)
         tools += developer_tools(developer, vault)
+        from aura.chats import UNLINKED, ChatGuard
         from aura.transcripts import TranscriptStore
 
-        tools += chat_tools(vault.root, masker.mask, TranscriptStore(state, masker.mask))
+        # T4e: one guard for saved chats. The Vault asks it about a chat's file; the search tool about a chat.
+        vault.chats = ChatGuard(vault.policy, lineage, lambda chat: state.record(UNLINKED, chat) is not None)
+        tools += chat_tools(vault.root, masker.mask, TranscriptStore(state, masker.mask), guard=vault.chats)
         slack, discord = SlackConnection(secrets, audit), DiscordConnection(secrets, audit)
         connections = Connections(GoogleConnection(secrets, audit), slack, discord)
         inbox = Inbox()

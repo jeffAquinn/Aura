@@ -45,6 +45,17 @@ class Policy:
     # 2026-12-22): a time in nanoseconds. Any file modified at or after it is withheld too, because it
     # may have been written from held content and no record can show otherwise. 0 withholds every file.
     after: int | None = None
+    # The digests the owner's own holds name, when `digests` also holds what was written from held
+    # content (None: `digests` is only the owner's). A saved chat asks this apart (T4e): the user may
+    # look at their own chat that drew on a held file, but not at a chat whose file they flagged.
+    flagged: frozenset[str] | None = None
+
+    def owner_held(self, path: Path, data: bytes) -> bool:
+        """Held by the owner's own flag (its path or its bytes), or unreadable holds, or the window?"""
+        if self.unavailable or self.in_window(path):
+            return True
+        own = self.digests if self.flagged is None else self.flagged
+        return bool(own) and (_key(path) in self.paths or hashlib.sha256(data).hexdigest() in own)
 
     @property
     def restricted(self) -> bool:
@@ -205,7 +216,7 @@ class HoldStore:
             return policy
         # A new revision whenever the set of descendants changes: caches keyed by it rebuild.
         mark = hashlib.sha256("".join(sorted(made)).encode()).hexdigest()[:16]
-        return Policy(f"{policy.revision}+{mark}", policy.paths, policy.digests | made)
+        return Policy(f"{policy.revision}+{mark}", policy.paths, policy.digests | made, flagged=policy.digests)
 
     def _save(self, cases: list[dict]) -> None:
         payload = json.dumps(cases, sort_keys=True).encode()
