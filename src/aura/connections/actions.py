@@ -58,13 +58,23 @@ CALENDAR = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 DRIVE = "https://www.googleapis.com/drive/v3/files"
 
 
-def _google(google: Any, method: str, url: str, **kw: Any) -> httpx.Response:
-    r = google.http.request(method, url, headers={"Authorization": f"Bearer {google.access_token()}"}, **kw)
-    if r.status_code >= 400:
-        from aura.connections.google import _diagnose
+def _sent(connection: Any, name: str) -> Any:
+    """Security T4j: a request to a connected service carries the conversation's words (a query, a draft,
+    a message). On record as attempted before it goes, for the conversation whose tool call this is,
+    and settled when it returns. `connection.records` is set where Aura is built."""
+    from aura import lineage  # here: the connections load before the records do
 
-        raise ConnectionsError(_diagnose(r)[0])
-    return r
+    return lineage.sending(getattr(connection, "records", None), lineage.current(), f"connector:{name}")
+
+
+def _google(google: Any, method: str, url: str, **kw: Any) -> httpx.Response:
+    with _sent(google, "google"):
+        r = google.http.request(method, url, headers={"Authorization": f"Bearer {google.access_token()}"}, **kw)
+        if r.status_code >= 400:
+            from aura.connections.google import _diagnose
+
+            raise ConnectionsError(_diagnose(r)[0])
+        return r
 
 
 def _header(msg: dict, name: str) -> str:
@@ -181,12 +191,13 @@ def _slack(slack: Any, method: str, http: str = "GET", **params: Any) -> dict[st
     from aura.connections.slack import _explain
 
     headers = {"Authorization": f"Bearer {slack.token()}"}
-    r = slack.http.get(SLACK + method, params=params, headers=headers) if http == "GET" else \
-        slack.http.post(SLACK + method, json=params, headers=headers)  # fmt: skip
-    body = r.json() if r.content else {}
-    if not body.get("ok"):
-        raise ConnectionsError(_explain(body.get("error")))
-    return body
+    with _sent(slack, "slack"):
+        r = slack.http.get(SLACK + method, params=params, headers=headers) if http == "GET" else \
+            slack.http.post(SLACK + method, json=params, headers=headers)  # fmt: skip
+        body = r.json() if r.content else {}
+        if not body.get("ok"):
+            raise ConnectionsError(_explain(body.get("error")))
+        return body
 
 
 def _slack_channels(slack: Any) -> list[dict[str, Any]]:
@@ -248,12 +259,13 @@ def _discord(discord: Any, method: str, path: str, **kw: Any) -> Any:
     token = discord.secrets.get("discord_bot_token")
     if not token:
         raise ConnectionsError("Discord isn't connected.")
-    r = discord.http.request(method, API + path, headers={"Authorization": f"Bot {token}", "User-Agent": USER_AGENT}, **kw)
-    if r.status_code == 403:
-        raise ConnectionsError("the bot doesn't have permission there. Check the channel's permissions for the bot.")
-    if r.status_code >= 400:
-        raise ConnectionsError(f"Discord answered HTTP {r.status_code}: {r.text[:200]}")
-    return r.json() if r.content else {}
+    with _sent(discord, "discord"):
+        r = discord.http.request(method, API + path, headers={"Authorization": f"Bot {token}", "User-Agent": USER_AGENT}, **kw)
+        if r.status_code == 403:
+            raise ConnectionsError("the bot doesn't have permission there. Check the channel's permissions for the bot.")
+        if r.status_code >= 400:
+            raise ConnectionsError(f"Discord answered HTTP {r.status_code}: {r.text[:200]}")
+        return r.json() if r.content else {}
 
 
 def _discord_channels(discord: Any) -> list[tuple[str, str, str]]:

@@ -49,6 +49,19 @@ ADVISER = "Trinity (adviser)"
 LOCAL = "this Mac"
 
 
+def leaves_this_mac(settings: Any, adviser: Any) -> bool:
+    """Does a request to this adviser leave this Mac? Ollama is asked, since its daemon here also
+    forwards to cloud models; when that can't be established, it counts as leaving."""
+    from aura.model_routing import LOCAL_PROVIDERS
+    from aura.model_settings import ollama_runs_here
+
+    provider = getattr(adviser, "provider", "")
+    try:
+        return not ollama_runs_here(settings, adviser.model) if provider == "ollama" else provider not in LOCAL_PROVIDERS
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def vendor(choice: Any) -> str:
     """Where a consult's text goes: the cloud vendor, or nowhere (a local model)."""
     return "Anthropic" if getattr(choice, "provider", "") == "anthropic" else LOCAL

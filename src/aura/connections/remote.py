@@ -298,7 +298,11 @@ class RemoteChat:
         if len(text) > MAX_REPLY:
             text = text[:MAX_REPLY] + "\n… (cut: it was too long for one Slack message)"
         try:
-            self._post(ask.channel, text, ask.thread_ts)  # the Mac panel has it from the mirror feed
+            # T4j: the reply is the conversation's content leaving for Slack: on record before it goes.
+            aura = getattr(self, "_aura", None)
+            with lineage.sending(getattr(getattr(aura, "toolbox", None), "lineage", None),
+                                 aura._holder() if aura is not None else None, "connector:slack"):
+                self._post(ask.channel, text, ask.thread_ts)  # the Mac panel has it from the mirror feed
         except Exception as e:  # noqa: BLE001
             log.info("couldn't answer in Slack: %s", e)
             self.inbox.add("Slack", ask.place, "Aura", f"(Couldn't answer in Slack: {e})", "reply")

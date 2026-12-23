@@ -361,8 +361,17 @@ class ComputerBridge:
         self.grant.actions += 1
         self._recent.append(self.clock())
         self.on_action({"tool": tool, "app": app, "allowed": True, "detail": _detail(tool, args)})
-        result = self.queue.submit({**action, "session": self.session}, ACTION_TIMEOUT,
-                                   lambda: self.grant.state != "approved")
+        from aura import lineage  # here: lineage's imports reach back to this package
+
+        # T4j: an action in another app carries the session's words there: on record before it is done.
+        try:
+            with lineage.sending(getattr(self, "records", None), getattr(self, "holder", None), "computer") as sent:
+                result = self.queue.submit({**action, "session": self.session}, ACTION_TIMEOUT,
+                                           lambda: self.grant.state != "approved")
+                if not result.get("ok"):
+                    sent.outcome = "failed"
+        except OSError:
+            return {"ok": False, "error": "The action couldn't be recorded, so it wasn't done."}
         if not result.get("ok"):
             self.on_action({"tool": tool, "app": app, "allowed": True, "failed": str(result.get("error") or "")})
         return result

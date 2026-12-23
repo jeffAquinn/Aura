@@ -101,6 +101,13 @@ def acting_for(who: str | None) -> Iterator[None]:
         _CURRENT.reset(token)
 
 
+def run_as(who: str | None, work: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """`work`, run as `who`: for one call inside a longer function, e.g. an engine's run as its job or
+    session, so the outbound ledger and the Vault record it for the right holder."""
+    with acting_for(who):
+        return work(*args, **kwargs)
+
+
 def as_user() -> Any:
     """The user's own action: marked as such, so that it is never mistaken for unattributed work."""
     return acting_for(USER)
@@ -168,6 +175,42 @@ def attribute(what: str) -> None:
         raise Unattributed(f"This {what} couldn't be attributed to a conversation, a job or the user.")
     if who.startswith(BACKGROUND):
         background_seen += 1
+
+
+class Sent:
+    """One send being made. `outcome` is what is recorded when it ends: the caller sets "unknown" for a
+    call it gave up waiting for, since it may still have arrived."""
+
+    def __init__(self) -> None:
+        self.outcome = "confirmed"
+
+
+@contextmanager
+def sending(records: Any, who: str | None, destination: str) -> Iterator[Sent]:
+    """Around a send that carries `who`'s content off this Mac, or to another program on it (Security
+    T4j). The attempt is on record before anything leaves: OSError if it can't be saved, and then
+    nothing is sent. When the send ends it is settled: confirmed, or unknown when it raised (a stop, a
+    timeout or an error reply all come after the content went), or what the caller set: "failed" is
+    for a caller that knows nothing was transmitted. One that is never settled stays "attempted",
+    which reads as unknown. Only the
+    destination's class is kept ("model:anthropic", "connector:slack"): never an address, never a
+    payload. With no records, or no holder (the user's own action), nothing is recorded."""
+    sent = Sent()
+    if records is None or who is None:
+        yield sent
+        return
+    ident = records.outbound(who, destination)
+    try:
+        yield sent
+    except BaseException:
+        if sent.outcome == "confirmed":
+            sent.outcome = "unknown"
+        raise
+    finally:
+        try:
+            records.settle(ident, sent.outcome)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning("a send to %s couldn't be settled: it stays attempted", destination)
 
 
 # A holder whose history is not on record: a chat saved before T4. Whatever is opened from one is
@@ -385,7 +428,8 @@ class Lineage:
 
     # ── recording ───────────────────────────────────────────────────────────────────────────
 
-    def _commit(self, statements: list[tuple[str, tuple]], seen: Iterable[tuple[str, ...]] = ()) -> int:
+    def _commit(self, statements: list[tuple[str, tuple]], seen: Iterable[tuple[str, ...]] = (),
+                follows: bool = True) -> int:
         """These rows, committed and synced as one step with the next sequence number, or OSError: the
         caller then withholds what it was about to pass on. Rows this process already saved are skipped."""
         seen = list(seen)
@@ -407,7 +451,8 @@ class Lineage:
                 except sqlite3.Error:
                     pass
                 raise OSError(f"a lineage record couldn't be saved ({type(error).__name__})") from None
-            self._writes += 1
+            if follows:  # the outbound ledger is not followed by a hold: it leaves the affected() cache alone
+                self._writes += 1
             self._seen.update(seen)
             return last
 
@@ -501,12 +546,12 @@ class Lineage:
         if not _HOLDER.fullmatch(who) or not _DESTINATION.fullmatch(destination):
             raise ValueError("not a holder name or a destination class")
         return self._commit([("INSERT INTO outbound (holder, destination, at, outcome) VALUES (?, ?, ?, 'attempted')",
-                              (who, destination, time.time_ns()))])
+                              (who, destination, time.time_ns()))], follows=False)
 
     def settle(self, sent: int, outcome: str) -> None:
         if outcome not in OUTCOMES:
             raise ValueError("not an outcome")
-        self._commit([("UPDATE outbound SET outcome = ? WHERE id = ?", (outcome, sent))])
+        self._commit([("UPDATE outbound SET outcome = ? WHERE id = ?", (outcome, sent))], follows=False)
 
     # ── the anchor: is this still the database the holds were made against? ───────────────────
 
@@ -535,6 +580,16 @@ class Lineage:
         self._touch(temporary, json.dumps({"id": ident, "seq": seq}).encode())
         os.replace(temporary, self.anchor_path)
         return True
+
+    def checkpoint(self) -> bool:
+        """At a clean shutdown: move the anchor up to how far this database has counted (Aura's review
+        3). The anchor otherwise moves only when a hold is flagged, so a database rolled back to a
+        point after the last flag fitted it and the loss went unseen. Only when an anchor exists and
+        still fits. Never raises."""
+        try:
+            return self._db is not None and self.anchor_path.exists() and self.write_anchor()
+        except (OSError, sqlite3.Error, ValueError, KeyError):
+            return False
 
     def _anchored(self) -> bool:
         """Does the anchor, when there is one, fit this database?"""
@@ -599,6 +654,11 @@ class Lineage:
         if not policy.digests and not policy.paths:
             return NONE  # no active hold: nothing to follow
         if self.uncertain_marker.exists():
+            return UNCERTAIN
+        if self._db is None:
+            # Locked at start (another process, a full drive): nothing can be asked in this run, so the
+            # answer is uncertain, but nothing was lost. Not the sticky marker, which only the user's
+            # trust-records clears: a restart ends this by itself (Aura's review 3: safe, but noisy).
             return UNCERTAIN
         with self._lock:
             if not self._anchored():

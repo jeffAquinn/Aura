@@ -1117,11 +1117,14 @@ class HolAgent:
                     bridge = ComputerBridge(session.computer, self.computer_actions, self._run_dir(session) / MAILBOX,
                                             lambda row: self._computer_action(session, row, used),
                                             session=session.terminal_id)
+                    # T4j: what he does in other apps is on the outbound ledger, as the session's
+                    bridge.records, bridge.holder = self._records(self.vault), self._session_holder(session.root.name)
                     bridge.start()
                 if not plan_only:
                     self._intent_gate(session)
                 with acting_as("neo"):  # B5: what his engine does is recorded as his
-                    outcome = self.developer.container.run(runner, session.work, self._run_dir(session), task, 0.0,
+                    outcome = lineage.run_as(self._session_holder(session.root.name),  # T4j: the session's send
+                                             self.developer.container.run, runner, session.work, self._run_dir(session), task, 0.0,
                                                            self.developer.timeout, on_event, session.stop,
                                                            workspace_read_only=plan_only,
                                                            extra_read_only_mount=intake_mount)
@@ -1351,9 +1354,17 @@ class HolAgent:
                               "current files.", False)
         if vt.blocked(self.vault, copy, changes, allowed) or (any(allowed) and HolAgent._session_held(self.vault, session_id)):
             raise ShipRefused("This material is unavailable.", False)
-        with lineage.acting_for(HolAgent._session_holder(session_id)):  # T4i-2: what lands is the session's output
-            lines = vt.apply(self.vault, copy, work, changes, allowed, actor="neo", by="user" if by == USER else "neo",
-                             approval=by, session=session_id, tickets=list(gate.tickets))
+        # T4j: a Ship puts the session's work into the Vault, which the user's Drive syncs: on the
+        # outbound ledger as "ship" (ShipRefused when that can't be saved, before anything is written).
+        with contextlib.ExitStack() as shipping:
+            try:  # only the record itself: an error while writing keeps its own meaning
+                shipping.enter_context(lineage.sending(HolAgent._records(self.vault) if any(allowed) else None,
+                                                       HolAgent._session_holder(session_id), "ship"))
+            except OSError as error:
+                raise ShipRefused("The Ship couldn't be recorded, so nothing was written.", False) from error
+            with lineage.acting_for(HolAgent._session_holder(session_id)):  # T4i-2: what lands is the session's output
+                lines = vt.apply(self.vault, copy, work, changes, allowed, actor="neo", by="user" if by == USER else "neo",
+                                 approval=by, session=session_id, tickets=list(gate.tickets))
         missed = sum(line.startswith("Not applied") for line in lines)
         if gate.kind == "reviewed" and missed:  # what lands isn't the reviewed revision: never record it as reviewed
             gate = ShipGate("unreviewed", Revision(gate.revision.snapshot, f"{missed} of the allowed file"
@@ -1860,7 +1871,7 @@ class HolAgent:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 arriving = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.back")
                 try:  # beside it first: a refusal leaves the workspace's own version as it was
-                    copied = vt.copy_listed(source, arriving, self.vault.policy())
+                    copied = vt.copy_listed(source, arriving, self.vault.policy(), getattr(self.vault, "_chat_on_hold", None))
                     if copied and session_id and (records := HolAgent._records(self.vault)) is not None:
                         records.read(HolAgent._session_holder(session_id), source, copied[0])
                     if copied:
@@ -2183,7 +2194,8 @@ class HolAgent:
                                            sandbox=sandbox is not None)  # S7: he is told what he has
                     self._intent_gate(session, passed.snapshot)
                     with acting_as(name):  # B5: the crew member's run is recorded as theirs
-                        outcome = self.developer.container.run(runner, session.work, self._run_dir(session),
+                        outcome = lineage.run_as(self._session_holder(session.root.name), self.developer.container.run,
+                                                 runner, session.work, self._run_dir(session),
                                                                prompt, 0.0, self.developer.timeout, lambda _event: None,
                                                                session.stop, workspace_read_only=True)
                     self._count_run(session, outcome.cost_usd)
@@ -2661,6 +2673,7 @@ class HolAgent:
 
         web = WebBridge(self.reading, (run_dir or self._run_dir(session)) / WEB_MAILBOX, who=who,
                         on_action=lambda row: self._web_action(session, who, row, report), stop=stop or session.stop)
+        web.holder = self._session_holder(session.root.name)  # T4j: its reads are the session's
         web.start()
         return web
 
@@ -4203,9 +4216,15 @@ class HolAgent:
             + neo_consult.quoted(question, 300))
         box: list = []
 
+        # T4j: a cloud adviser is sent the session's question and its context. On record before it goes;
+        # a call that is given up on stays "attempted" until it returns, which reads as unknown.
+        leaves = neo_consult.leaves_this_mac(self.developer.settings, adviser)
+        records, asking = (self._records(self.vault) if leaves else None), self._session_holder(session.root.name)
+
         def ask() -> None:  # one call, no tools, no conversation: the model sees this prompt and nothing else
             try:
-                box.append(model.invoke([("human", prompt)]))
+                with lineage.sending(records, asking, f"model:{getattr(adviser, 'provider', 'adviser')}"):
+                    box.append(model.invoke([("human", prompt)]))
             except Exception as error:  # noqa: BLE001 - reported below as "no answer"
                 box.append(error)
 
@@ -4425,7 +4444,8 @@ class HolAgent:
         prompt = goals_prompt("\n\n".join(change.describe() for change in session.pending)[:40_000],
                               "\n\n".join(specs)[:8_000] + self._needs_note(session.root), "\n\n".join(goals), asked)
         said: list[str] = []  # Codex gives its reply as message events; its result is only "done"
-        outcome = self.developer.container.run(
+        outcome = lineage.run_as(
+            self._session_holder(session.root.name), self.developer.container.run,
             self.developer.models.apply(codex, "create"), session.work, self._run_dir(session), prompt, 0.0,
             self.developer.timeout,
             lambda event: said.append(event.text) if event.kind == "message" and event.text and not event.tool_id else None,
@@ -4934,6 +4954,7 @@ class HolAgent:
         work.mkdir(parents=True, exist_ok=True)
         copy = vt.Copy(".", {}, set(), 0, "hol", left_out)
         policy = self.vault.policy() if hasattr(self, "vault") else vt.EMPTY
+        derived = getattr(getattr(self, "vault", None), "_chat_on_hold", None)  # copies Aura wrote of what is on hold
         for folder in folders:
             rel = folder.relative_to(source)
             (work / rel).mkdir(parents=True, exist_ok=True)
@@ -4942,7 +4963,7 @@ class HolAgent:
             rel = path.relative_to(source)
             target = work / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            if copied := vt.copy_listed(path, target, policy):  # None: deleted or moved meanwhile
+            if copied := vt.copy_listed(path, target, policy, derived):  # None: deleted or moved meanwhile
                 copy.files[rel.as_posix()] = copied[0]
                 copy.bytes += copied[1]
                 copy.times[rel.as_posix()] = copied[2]

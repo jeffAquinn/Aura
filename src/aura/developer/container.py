@@ -663,9 +663,20 @@ class DevContainer:
                               allowed_hosts=list(engine.hosts),
                               workspace="read-only" if workspace_read_only else "read-write", **limits)  # fmt: skip
             started = time.monotonic()
-            outcome = self._run_engine(docker, name, engine, workspace, run_dir, prompt, budget_usd,
-                                       timeout, on_event, stop, workspace_read_only,
-                                       extra_read_only_mount, proxy_ip=proxy.ip, network=proxy.network)  # fmt: skip
+            # Here: lineage's own imports reach back to this package
+            from aura import lineage
+
+            # Security T4j: the engine sends what its workspace holds to its vendor. On record as
+            # attempted, for the job or session this run belongs to, before the engine starts; if that
+            # can't be saved, it doesn't start.
+            records = getattr(getattr(self.sandbox, "holds", None), "lineage", None)
+            vendor = re.sub(r"[^a-z0-9]+", "_", engine.vendor.lower()).strip("_") or "engine"
+            with lineage.sending(records, lineage.current(), f"engine:{vendor}") as sent:
+                outcome = self._run_engine(docker, name, engine, workspace, run_dir, prompt, budget_usd,
+                                           timeout, on_event, stop, workspace_read_only,
+                                           extra_read_only_mount, proxy_ip=proxy.ip, network=proxy.network)  # fmt: skip
+                if outcome.error or outcome.timed_out or outcome.stopped:
+                    sent.outcome = "unknown"  # it may have sent part of it before it ended
             ended = True
         except (SandboxUnavailable, OSError, subprocess.SubprocessError) as e:
             outcome.error = str(e)

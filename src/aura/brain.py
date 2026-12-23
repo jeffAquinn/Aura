@@ -7,6 +7,7 @@ which streams `Event`s and pauses with an `ApprovalNeeded` event before any chan
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import functools
 import hashlib
@@ -268,6 +269,7 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         self.budget = budget
         self.on_compact = on_compact  # (room, fixed prompt, summary tokens): for model advice
         self.on_cut = on_cut  # the messages a summary is about to replace: the transcript keeps them (C3)
+        self.outbound: Callable[[], Any] = contextlib.nullcontext  # T4j: set by Aura when the model is off this Mac
         self.reply_reserve = reply_reserve  # the reply the request check keeps room for (C2); None: it is off
         self.fixed_prompt = fixed_prompt  # the fixed prompt's size as the request check last sized it
         self.short_prompt = short_prompt
@@ -331,7 +333,8 @@ class UsageAwareSummarizationMiddleware(SummarizationMiddleware):
         summary = ""
         readable = self._bounded(messages_to_summarize)
         try:
-            summary = self._short_summary(readable) if short else super()._create_summary(readable)
+            with self.outbound():  # T4j: a summary made off this Mac is sent the history; not recorded, not sent
+                summary = self._short_summary(readable) if short else super()._create_summary(readable)
         except TurnCancelled:  # the user pressed Stop: the turn ends, it isn't a failed summary
             raise
         except Exception:  # whatever went wrong, the caller decides what happens next
@@ -877,6 +880,7 @@ class _BoundedPlannerModel:
         self._active = 0
         self.complete = threading.Event()
         self.complete.set()
+        self.outbound: Callable[[], Any] = contextlib.nullcontext  # T4j: set by the caller when the model is off this Mac
 
     def invoke(self, messages: Any, **kwargs: Any) -> Any:
         remaining = self.deadline - time.monotonic()
@@ -890,7 +894,8 @@ class _BoundedPlannerModel:
 
         def run() -> None:
             try:
-                result.append((True, self.model.invoke(messages, **kwargs)))
+                with self.outbound():
+                    result.append((True, self.model.invoke(messages, **kwargs)))
             except BaseException as error:  # noqa: BLE001 — the planner converts every failure to its fallback
                 result.append((False, error))
             finally:
@@ -1211,6 +1216,8 @@ class Aura:
                 pressure=lambda: self.meter.pressure,
                 on_cut=self._keep_for_transcript,
             )
+            if self._summarization is not None:  # T4j: a summary made off this Mac is on the outbound ledger
+                self._summarization.outbound = lambda: self._sending_to(self.active_model)
             memory_middleware = [self._summarization] if self._summarization is not None else []
             return create_agent(
                 model=self.llm,
@@ -1220,7 +1227,7 @@ class Aura:
                     # (aura.lineage). First in the list, so it is outermost: the prompt the others build is
                     # read under its name, and once the conversation is affected by a hold none of them (the
                     # summarizer among them) gets to send its context to a model.
-                    LineageMiddleware(self._holder, self._held),
+                    LineageMiddleware(self._holder, self._held, self._model_destination),
                     persona,
                     # First in the list, so its after_model runs last, on the answer the user got.
                     # Before ReadClaims, so it checks the answer ReadClaims leaves (reflective-synthesis.md).
@@ -2024,13 +2031,38 @@ class Aura:
     def _on_this_mac(self) -> bool:
         """The answering model runs on this Mac. Ollama is asked, since it also serves cloud models; the other
         local servers are refused anywhere else when the model is built (model_routing.local_root)."""
-        choice = self.active_model
+        return self._runs_here_now(self.active_model)
+
+    def _runs_here_now(self, choice: Any) -> bool:
         if choice.provider != "ollama":
             return choice.provider in LOCAL_PROVIDERS
         seen = self._runs_here.get(choice.model)
         if seen is None or time.monotonic() - seen[0] > 30:  # one turn can build the prompt many times
             seen = self._runs_here[choice.model] = (time.monotonic(), ollama_runs_here(self.settings, choice.model))
         return seen[1]
+
+    def _model_destination(self) -> tuple[Any, str | None]:
+        """For the outbound ledger (Security T4j): the lineage records, and the class of the answering
+        model's provider when its requests leave this Mac. None for a model that runs here."""
+        return getattr(self.toolbox, "lineage", None), self._destination_of(self.active_model)
+
+    def _destination_of(self, choice: Any) -> str | None:
+        """`model:<provider>` when a request to this model leaves this Mac, None when it runs here. One
+        answer for every model call: the chat model, its summaries and the path planner. Ollama is
+        asked, since its daemon also forwards to cloud models; not established counts as leaving."""
+        try:
+            here = self._runs_here_now(choice)
+        except Exception:  # noqa: BLE001 - not established: counted as leaving
+            here = False
+        return None if here else f"model:{choice.provider}"
+
+    def _sending_to(self, choice: Any) -> Any:
+        """Around one more model call made for this conversation (a summary, the path planner): on the
+        outbound ledger when it leaves this Mac (Security T4j)."""
+        destination = self._destination_of(choice) if choice is not None else None
+        if destination is None:
+            return contextlib.nullcontext()
+        return lineage.sending(getattr(self.toolbox, "lineage", None), self._holder(), destination)
 
     def _conversation_read(self) -> str | None:
         """The first private read this conversation made, plan or not (it stays in context, even when
@@ -2731,6 +2763,8 @@ class Aura:
             return
         started = time.monotonic()
         bounded = _BoundedPlannerModel(planner, started + 120)
+        planned_on = self.active_model if self.active_model.provider in LOCAL_PROVIDERS else self.planner_choice
+        bounded.outbound = lambda: self._sending_to(planned_on)
         yield Status("Planning the path…")
         try:
             path = path_planner.propose(

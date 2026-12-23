@@ -25,6 +25,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from urllib.parse import urlsplit
 
 from aura.audit import AuditLog
@@ -269,8 +270,15 @@ class WebReader:
             argv = self.argv(docker, name, hosts, proxy.ip, command, proxy.network)
             self.audit.record("container_started", container=name, kind="web_reader", read=kind,
                               allowed_hosts=list(hosts), **named_network(container_limits(argv)))  # fmt: skip
-            run = execute(argv, READ_TIMEOUT[kind], stop,
-                          kill=lambda: subprocess.run([docker, "kill", name], capture_output=True, check=False))
+            # Here, as above: lineage's imports reach back to this package
+            from aura import lineage
+
+            # T4j: the address asked for goes to the site: on record before the reader starts.
+            with lineage.sending(getattr(self, "records", None), lineage.current(), "web:reader") as sent:
+                run = execute(argv, READ_TIMEOUT[kind], stop,
+                              kill=lambda: subprocess.run([docker, "kill", name], capture_output=True, check=False))
+                if run.timed_out or run.stopped:
+                    sent.outcome = "unknown"
             outcome.stopped = run.stopped
             outcome.pages, outcome.links = parse(kind, run.stdout)
             outcome.warnings = run.stderr.strip()[-2_000:]
@@ -342,8 +350,11 @@ class WebBridge(ComputerBridge):
                 lineage,  # here: this module loads while aura.holds is still loading
             )
 
-            threading.Thread(target=lineage.in_background("job:web-bridge", self._answer), args=(request_id, request), name="aura-web-bridge",
-                             daemon=True).start()
+            # T4j: as the session whose bridge this is, when one is named (`holder`): the address it
+            # asks for is then on the outbound ledger, and a page it reads is the session's input.
+            holder = getattr(self, "holder", None)
+            work = partial(lineage.run_as, holder, self._answer) if holder else lineage.in_background("job:web-bridge", self._answer)
+            threading.Thread(target=work, args=(request_id, request), name="aura-web-bridge", daemon=True).start()
         return bool(names)
 
     def stopped(self) -> bool:

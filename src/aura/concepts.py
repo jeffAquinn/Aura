@@ -11,6 +11,7 @@ file of the user's in that folder (Aura's `Template.md`, say) is never replaced.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -21,8 +22,9 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
+from aura import lineage
 from aura.developer.computer import write_json_atomic
-from aura.holds import keep_birth_time
+from aura.holds import REFUSAL, in_folder, keep_birth_time
 from aura.path_triage import has_explicit_plan_intent, needs_path_plan, plan_command
 from aura.personal_data import open_plain
 from aura.resolution import _line
@@ -93,6 +95,9 @@ def render(concept: Concept) -> str:
             f"## Cases\n{cases}\n")
 
 
+NOT_ASKED: Any = object()
+
+
 class ConceptStore:
     """`mask` hides secrets before anything is stored, as for plans and lessons."""
 
@@ -101,6 +106,126 @@ class ConceptStore:
         self._lock = threading.RLock()
         self._vectors: dict[str, list[float]] = {}  # each approved concept's text, embedded once
         self._embedder_rests_until = 0.0  # after a failure, words only for EMBED_COOLDOWN seconds, as for Wisdom
+        # Security T4h: a concept has two names in the lineage records. concept:CL-<n> is its own text
+        # (name, why, how, practices), which is what reaches a prompt: the conversation that proposed
+        # it is linked into it, a refinement is linked from the concept it replaces, and it is linked
+        # into the conversation whose prompt it reaches. concept_copy:CL-<n> is the copy in the Vault,
+        # which also holds the cases: the concept and every conversation that added a case are linked
+        # into that one. A case is the user's own words from a conversation that merely used the
+        # concept; linked into the concept itself, one such conversation that later read a held file
+        # would hold the concept for every conversation it was ever offered to (code review,
+        # 2026-12-23). Set where Aura is built.
+        self.records: Any = None  # aura.lineage.Lineage
+        self.policy: Any = None  # the active holds (the Vault's), a callable
+        self._linked: set[tuple[str, str]] = set()  # (parent, child) links this process has saved
+        self._own: set[tuple[str, str]] = set()  # (concept, reader) where the reader was its only writer when asked
+
+    @staticmethod
+    def holder_of(concept_id: str) -> str:
+        return lineage.holder("concept", concept_id)
+
+    @staticmethod
+    def copy_holder_of(concept_id: str) -> str:
+        return lineage.holder("concept_copy", concept_id)
+
+    def _restricted(self) -> Any:
+        policy = self.policy() if self.policy is not None else None
+        return policy if policy is not None and policy.restricted else None
+
+    def held(self, concept_id: str, policy: Any = NOT_ASKED, copy: bool = False) -> bool:
+        """Does an active hold reach this concept, or is its history unknown while one is active (a concept
+        from before the records)? Then it goes to no model and can't be approved or edited until the
+        hold is released. `copy`: the same of its copy in the Vault, which a conversation that added a
+        case reaches too: then the copy is left as it is and takes no case. `policy`: what
+        `_restricted()` gave, when several are asked about at once."""
+        policy = self._restricted() if policy is NOT_ASKED else policy
+        if policy is None:
+            return False
+        if self.records is None:
+            return True  # no records is never "nothing is affected"
+        try:
+            return bool(self.records.blocks(self.holder_of(concept_id), policy)
+                        or (copy and self.records.blocks(self.copy_holder_of(concept_id), policy)))
+        except (OSError, ValueError):
+            return True
+
+    def copy_held(self, path: Path) -> bool:
+        """Is `path` the Vault copy of a concept that may not be reused under the active holds? Asked by
+        the Vault before the file is read, listed, searched or copied for a job: a copy from before
+        the records has no digest on record, and a concept held for an unknown history has none in
+        the policy. A copy whose concept is no longer approved is refused under any hold: nothing
+        keeps it current."""
+        policy = self._restricted()
+        if policy is None or self.root is None:
+            return False
+        named = re.match(r"(CL-\d+)-", path.name, re.IGNORECASE)
+        if named is None or not in_folder(path, self.root / FOLDER):
+            return False
+        concept_id = named.group(1).upper()
+        try:
+            approved = any(c.id == concept_id for c in self.approved())
+        except ConceptError:
+            return True
+        return not approved or self.held(concept_id, policy, copy=True)
+
+    def _link(self, parent: str, child: str) -> None:
+        if (parent, child) not in self._linked:
+            self.records.passes(parent, child)
+            self._linked.add((parent, child))
+
+    def _takes(self, concept_id: str, begin: bool = False, source: str = "") -> None:
+        """The conversation running now is about to write a concept's own text (a proposal), or the
+        concept takes the place and the cases of the one it refines (`source`): on record before the
+        ledger is saved. The user's own edit names no holder. OSError when it can't be saved."""
+        if self.records is None:
+            return
+        who = self.holder_of(concept_id)
+        if begin:
+            self.records.begin(who)
+        if (current := lineage.current()) is not None and current != who:
+            self._link(current, who)
+            self._own = {pair for pair in self._own if pair[0] != concept_id or pair[1] == current}
+        if source:
+            self._link(self.holder_of(source), who)
+            self.records.begin(self.copy_holder_of(concept_id))
+            self.records.begin(self.copy_holder_of(source))
+            self._link(self.copy_holder_of(source), self.copy_holder_of(concept_id))  # its cases come along
+
+    def _case_from(self, concept_id: str) -> None:
+        """The conversation running now adds a case (its user's own words) to the concept's copy: linked
+        into the copy's holder, never into the concept. OSError when it can't be saved."""
+        if self.records is None or (who := lineage.current()) is None:
+            return
+        self.records.begin(self.copy_holder_of(concept_id))
+        self._link(who, self.copy_holder_of(concept_id))
+
+    def _reaches(self, concept: Concept, whole: bool = False) -> bool:
+        """The concept is about to go to the work running now (a conversation's prompt): linked into it
+        first. A concept only that conversation wrote isn't linked back into it. `whole`: its cases
+        go too (the app's list, read by Neo), so its copy's holder is linked as well. False when that
+        can't be saved: the concept is left out."""
+        who = lineage.current()
+        if self.records is None or who is None:
+            return True
+        try:
+            if (concept.id, who) not in self._own:
+                if self.records.parents(self.holder_of(concept.id)) == {who}:
+                    self._own.add((concept.id, who))
+                else:
+                    self._link(self.holder_of(concept.id), who)
+            if whole and concept.cases:
+                self.records.begin(self.copy_holder_of(concept.id))
+                self._link(self.copy_holder_of(concept.id), who)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def shown(self, entries: list[Concept]) -> list[Concept]:
+        """The entries the app's list may give the work running now (Neo through the app): those still
+        proposed or approved that no hold reaches, each linked into him with its cases."""
+        policy = self._restricted()
+        return [c for c in entries if c.state in (PROPOSED, APPROVED) and not self.held(c.id, policy, copy=True)
+                and self._reaches(c, whole=True)]
 
     # ── the record ─────────────────────────────────────────────────────────────────────────
 
@@ -177,13 +302,18 @@ class ConceptStore:
             entries = self._load()
             same = [e for e in entries if slug(e.name) == slug(values["name"])]
             if waiting := next((e for e in same if e.state == PROPOSED), None):
-                raise ValueError(f"{waiting.id} already proposes '{waiting.name}' and waits for your user; it can't be proposed twice.")
+                # By its id only: the waiting proposal may be another conversation's, and its wording isn't this one's to see.
+                raise ValueError(f"{waiting.id} already proposes a concept of that name and waits for your user; it can't be proposed twice.")
             approved = {e.id: e for e in entries if e.state == APPROVED}
             refines = refines if refines in approved else next((e.id for e in same if e.state == APPROVED), "")
             number = max((int(e.id[3:]) for e in entries if e.id[3:].isdigit()), default=0) + 1
             now = _now()
             concept = Concept(f"CL-{number:03d}", **values, cases=cases, refines=refines, created=now, updated=now)
             entries.append(concept)
+            try:
+                self._takes(concept.id, begin=True)
+            except OSError as error:
+                raise ConceptError("the proposal couldn't be recorded, so nothing was changed") from error
             self.audit.record("concept_proposed", entry=concept.id)
             self._save(entries)
             return concept
@@ -201,12 +331,18 @@ class ConceptStore:
                 raise PermissionError(f"A concept that is {concept.state} can't be changed this way.")
             if action == "edit" and not edits:
                 raise ValueError("Write what changes.")
+            if action in ("approve", "edit") and self.held(concept.id):  # putting it away is always allowed
+                raise PermissionError(REFUSAL)
             if action in ("approve", "edit"):
                 for key, value in self._fields({k: v for k, v in (edits or {}).items() if k in EDITABLE}).items():
                     setattr(concept, key, value)
             concept.state = {"approve": APPROVED, "drop": DROPPED, "retire": RETIRED}.get(action, concept.state)
             replaced = next((e for e in entries if e.id == concept.refines and e.state == APPROVED), None)
             if action == "approve" and replaced is not None:  # the refinement takes the place and the cases
+                try:
+                    self._takes(concept.id, source=replaced.id)  # and what reached the replaced concept reaches it
+                except OSError as error:
+                    raise ConceptError("the approval couldn't be recorded, so nothing was changed") from error
                 replaced.state, replaced.updated = RETIRED, _now()
                 concept.cases = [*replaced.cases, *concept.cases][-MAX_CASES:]
             concept.updated = _now()
@@ -223,8 +359,9 @@ class ConceptStore:
             with self._lock:
                 entries = self._load()
                 concept = next((e for e in entries if e.id == concept_id and e.state == APPROVED), None)
-                if concept is None:
+                if concept is None or self.held(concept_id, copy=True):  # T4h: nothing is put into a concept on hold
                     return False
+                self._case_from(concept.id)  # the conversation that used it: on record first, or the case isn't added
                 concept.cases = [*concept.cases, text][-MAX_CASES:]
                 self._save(entries)
                 return True
@@ -244,11 +381,13 @@ class ConceptStore:
             if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
                 raise OSError("Concept_Ledger isn't a plain folder")
             folder.mkdir(parents=True, exist_ok=True)
-            wanted = {copy_name(e): render(e) for e in entries if e.state == APPROVED}
-            for name, text in wanted.items():
-                self._write(folder / name, text)
+            policy = self._restricted()
+            wanted = {copy_name(e): (e.id, render(e)) for e in entries if e.state == APPROVED}
+            for name, (concept_id, text) in wanted.items():
+                if not self.held(concept_id, policy, copy=True):  # a concept on hold: its copy is left exactly as it is
+                    self._write(folder / name, text, concept_id)
             for path in folder.glob("CL-*.md"):
-                if path.name not in wanted and self._ours(path):
+                if path.name not in wanted and self._ours(path) and policy is None:  # under a hold nothing is removed
                     path.unlink()
         except (OSError, ValueError) as error:
             log.warning("the Concept Ledger folder couldn't be written: %s", error)
@@ -264,8 +403,13 @@ class ConceptStore:
     def _ours(self, path: Path) -> bool:
         return (self._read(path) or "").startswith(MARK)
 
-    def _write(self, path: Path, text: str) -> None:
+    def _write(self, path: Path, text: str, concept_id: str = "") -> None:
         old = self._read(path)
+        if concept_id and self.records is not None:
+            # The copy is the concept's output: on record before it is published, and also when it is
+            # already there unchanged, so a copy from before the records gets its digest too.
+            self.records.added_to(self.copy_holder_of(concept_id), path, hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                                  by=self.holder_of(concept_id))
         if old == text:
             return
         if old is not None and not old.startswith(MARK):
@@ -320,7 +464,8 @@ def _matching(self: ConceptStore, query: str, limit: int = 2, embedder=None) -> 
     """Approved concepts that apply to the task, the nearest first. With the local embedder, a concept applies when it
     shares words with the task or its meaning is at least MIN_SIMILARITY near (the user, 2026-12-22: a task worded
     differently from a concept still finds it); without the embedder, by words alone and one at most, as for Wisdom."""
-    usable = list(self.approved())
+    policy = self._restricted()
+    usable = [c for c in self.approved() if not self.held(c.id, policy)]  # T4h: a held concept goes to no model
     query = query[:QUERY_CHARS]
     if not usable or not query.strip() or limit < 1:
         return []
@@ -328,11 +473,11 @@ def _matching(self: ConceptStore, query: str, limit: int = 2, embedder=None) -> 
     words = [by_id[p.path] for _, p in bm25(query, [_Passage(c.id, c.name, _concept_text(c)) for c in usable])]
     near = _by_meaning(self, query, usable, embedder)
     if near is None:
-        return words[:1]
+        return [c for c in words[:1] if self._reaches(c)]
     # Word matches first (they share the task's words and its meaning was looked at), then meaning-only ones.
     word_ids = {c.id for c in words}
     ranked = sorted(near, key=lambda pair: (pair[1].id not in word_ids, -pair[0]))
-    return [c for s, c in ranked if c.id in word_ids or s >= MIN_SIMILARITY][:limit]
+    return [c for c in [c for s, c in ranked if c.id in word_ids or s >= MIN_SIMILARITY][:limit] if self._reaches(c)]
 
 
 def _by_meaning(self: ConceptStore, query: str, usable: list[Concept], embedder) -> list[tuple[float, Concept]] | None:

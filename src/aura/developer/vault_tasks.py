@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -283,10 +284,13 @@ def total_size(files: list[Path]) -> int:
     return size
 
 
-def copy_listed(path: Path, target: Path, policy: Policy = EMPTY) -> tuple[str, int, int] | None:
+def copy_listed(path: Path, target: Path, policy: Policy = EMPTY,
+                derived: Callable[[Path, bytes], bool] | None = None) -> tuple[str, int, int] | None:
     """Copy one listed file, opened once: the sha256 and size of what was written and the modification
     time (ns) the file had, or None when it went since it was listed. A link in the file's own place
-    isn't followed; a folder above it swapped for one is (accepted)."""
+    isn't followed; a folder above it swapped for one is (accepted). `derived`: the Vault's own question
+    about a file whose bytes alone don't say it is held (`Vault._chat_on_hold`: a chat's file, a plan's
+    or a concept's copy); asked while a hold is active, like the policy."""
     try:
         source = open_plain(path)
     except OSError as error:
@@ -298,7 +302,7 @@ def copy_listed(path: Path, target: Path, policy: Policy = EMPTY) -> tuple[str, 
         with source:
             modified = os.fstat(source.fileno()).st_mtime_ns
             data = source.read(MAX_FILE_BYTES + 1)
-        if len(data) > MAX_FILE_BYTES or policy.blocks(path, data):
+        if len(data) > MAX_FILE_BYTES or policy.blocks(path, data) or (derived is not None and derived(path, data)):
             raise VaultTaskError(REFUSAL)
         target.write_bytes(data)
         return hashlib.sha256(data).hexdigest(), len(data), modified
@@ -329,7 +333,7 @@ def prepare(vault: Vault, folder: str, work: Path) -> Copy:
     for f in files:
         rel = f.relative_to(path).as_posix()
         (work / rel).parent.mkdir(parents=True, exist_ok=True)
-        if copied := copy_listed(f, work / rel, policy):
+        if copied := copy_listed(f, work / rel, policy, vault._chat_on_hold):
             copy.files[rel] = copied[0]
             copy.bytes += copied[1]
             copy.times[rel] = copied[2]

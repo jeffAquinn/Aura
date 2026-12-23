@@ -114,6 +114,19 @@ class Policy:
         return self.in_window(path, handle, missing_ok)
 
 
+def in_folder(path: Path, folder: Path) -> bool:
+    """Is `path` directly inside `folder`? Asked of the folders themselves, not of how the path was
+    spelled: on a case-insensitive volume the same file is reached in any letter case, and a check
+    that compared the spelling was passed by writing the folder's name differently (code review,
+    2026-12-23)."""
+    try:
+        return os.path.samefile(path.parent, folder)
+    except OSError:
+        def fold(p: Path) -> str:
+            return unicodedata.normalize("NFD", str(p)).casefold()
+        return fold(path.parent) == fold(folder)
+
+
 def keep_birth_time(old: Path | str, new: Path | str, dir_fd: int | None = None) -> None:
     """Before `new` replaces `old`: carry the creation time over. A save by replacing a file gives it a
     new creation time, and a hold's line (decision 6) starts at the held file's creation, so without

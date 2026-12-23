@@ -2271,6 +2271,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             entries = aura.toolbox.concepts.entries()
         except ConceptError as error:
             return _error(503, str(error))
+        if lineage.current() is not None:  # T4h: Neo's request: each concept shown is linked into him, or left out
+            entries = aura.toolbox.concepts.shown(entries)
         return {"pending": [asdict(c) for c in reversed(entries) if c.state == "proposed"],
                 "approved": [asdict(c) for c in reversed(entries) if c.state == "approved"]}
 
@@ -4129,6 +4131,7 @@ def main() -> None:
         aura = Aura(settings, publish_capabilities=True)  # keeps the vault's read-only Capabilities.md current
         vault_map.seed(aura.toolbox.vault)  # the Codex of Emergence, laid out once
         aura.toolbox.resolution.publish()  # its folder, with today's methodology
+        aura.toolbox.concepts.publish()  # T4h: a copy left as it was under a hold is brought up to date after release
         # New skills in Aura's repository wait in the Skills Inbox for the audit (never loaded here).
         aura.toolbox.workshop.offer_repo_skills()
     except OSError as e:
@@ -4167,6 +4170,8 @@ def main() -> None:
         # reclaim every Docker resource in Aura's own namespace.
         aura.toolbox.developer.stop_tasks()
         aura.toolbox.live.stop()
+        if (records := getattr(aura.toolbox, "lineage", None)) is not None:
+            records.checkpoint()  # T4j: the anchor's high-water mark, after the last work has stopped
         if aura.toolbox.local_server is not None:
             aura.toolbox.local_server.close()  # stops llama-server, unloading its model
         cleanup_aura_docker(aura.toolbox.audit)

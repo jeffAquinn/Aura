@@ -98,6 +98,12 @@ def test_surface_contract(inventory):
             assert group[field].strip(), (name, field)
         assert group["coverage"] in {"uncovered", "external", "covered"}
         assert group["coverage"] != "covered" or (group["hold"] and group["test"])
+        if group["coverage"] == "covered":  # the tests it names exist (T4j: a claim that can be checked)
+            for named in group["test"].split("; "):
+                file, _, function = named.partition("::")
+                text = (Path(__file__).resolve().parent.parent / file).read_text(encoding="utf-8")
+                assert function and f"def {function}(" in text, f"{name}: no test {named}"
+        assert "partly" not in group or (group["coverage"] == "uncovered" and group["partly"].strip()), name
         assert any(group.get(k) for k in (*REGISTRIES, "paths")), name
         for anchor in group.get("paths", []):
             assert anchor not in anchors, (anchor, name, anchors.get(anchor))

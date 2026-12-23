@@ -28,7 +28,15 @@ from aura.audit import AuditLog, acting_as, asked_by, current_actor
 from aura.capabilities import GENERATED_MARK, RENDERED
 from aura.changes import ChangeStore
 from aura.corrections import CorrectionStore
-from aura.holds import EMPTY, REFUSAL, HoldStore, Policy, fresh_copy, keep_birth_time
+from aura.holds import (
+    EMPTY,
+    REFUSAL,
+    HoldStore,
+    Policy,
+    fresh_copy,
+    in_folder,
+    keep_birth_time,
+)
 
 READ_LIMIT = 24_000  # chars one read_file call returns (~6k tokens; the offset reads on)
 LIST_LIMIT = 1_000  # entries returned by list_vault
@@ -305,6 +313,9 @@ def _name_words(stem: str) -> list[str]:
     return re.sub(r"[-_.]+", " ", stem.casefold()).split()
 
 
+LIST_CHECK_BYTES = 1 << 20  # T4j: how much of a file the listing reads at once to ask the holds about it
+
+
 class VaultError(Exception):
     """A path the vault refuses to touch."""
 
@@ -526,7 +537,7 @@ class Vault:
         if any(held(target) for held in self.derived):  # T4f: a plan's copy, the Resolution index and graph
             return True
         guard = self.chats
-        if guard is None or target.suffix != ".md" or target.parent != self.root / private_places.CHATS:
+        if guard is None or target.suffix.lower() != ".md" or not in_folder(target, self.root / private_places.CHATS):
             return False
         if not guard.active():
             return False
@@ -823,6 +834,21 @@ class Vault:
 
     # ── operations ─────────────────────────────────────────────────────────────────────────
 
+    def _listable(self, p: Path, policy: Policy) -> bool:
+        """While a hold is active: may this file's name be shown to a model? Not when the file itself
+        would not be read. A held file's name can say what is in it, and a file made from held
+        content is often named after it (Security T4j)."""
+        if not policy.restricted or p.is_dir() or p.is_symlink():
+            return True
+        try:
+            with personal_data.open_plain(p) as handle:  # a large file is digested from the handle, never loaded whole
+                data = handle.read(LIST_CHECK_BYTES + 1)
+                if len(data) > LIST_CHECK_BYTES:
+                    return not policy.blocks_long(p, data, handle)
+        except OSError:
+            return False
+        return not (policy.blocks(p, data) or self._chat_on_hold(p, data))
+
     def list(self, path: str = ".") -> str:
         d = self.resolve(path)
         if not d.is_dir():
@@ -830,7 +856,7 @@ class Vault:
         if d != self.root:
             self._refuse_personal(self.rel(d), is_dir=True)  # Neo: never a private folder's contents
         entries = sorted((p for p in d.iterdir() if not private_places.is_moment(self.rel(p))), key=lambda p: (not p.is_dir(), p.name.lower()))
-        if d == self.root / private_places.CHATS and self.chats is not None and self.chats.active():
+        if self.chats is not None and self.chats.active() and in_folder(d / "x", self.root / private_places.CHATS):  # by the folder, not its spelling
             # A saved chat's file name repeats its title, which can be held text: a chat on hold is left
             # out of the listing, and nothing says how many were (T4e review).
             def named(p: Path) -> bool:
@@ -840,6 +866,13 @@ class Vault:
                     return False
                 return not (data and (self.policy().blocks(p, data) or self._chat_on_hold(p, data)))
             entries = [p for p in entries if named(p)]
+        if self.derived:
+            # T4f/T4h: a plan's or a concept's copy is named after its goal or its name, which can be
+            # held text: one on hold is left out of the listing, as a chat on hold is.
+            entries = [p for p in entries if p.is_dir() or not any(held(p) for held in self.derived)]
+        policy = self.policy()
+        if policy.restricted:
+            entries = [p for p in entries if self._listable(p, policy)]
         if not entries:
             return f"'{self.rel(d)}' is empty."
         if personal_data.for_neo():  # personal files stay out of what Neo is shown, by name (listing reads no text)
@@ -1072,6 +1105,8 @@ class Vault:
                     # A prefix can't show the whole file is permitted: a longer file is checked whole.
                     longer = len(data) > limit_bytes
                     if policy.blocks_long(source, data, handle) if longer else policy.blocks(source, data):
+                        continue
+                    if self._chat_on_hold(source, data):  # a copy Aura wrote of something on hold (T4f/T4h)
                         continue
                     data = data[:limit_bytes]
             except OSError:
@@ -1317,6 +1352,7 @@ class Vault:
             raise VaultError(f"'{folder}' is not a folder in the vault.")
         now = time.time() if now is None else now
         found: list[dict[str, object]] = []
+        held_now = self.policy()
 
         def size(path: Path) -> int:
             if path.is_file():
@@ -1336,7 +1372,7 @@ class Vault:
                 for name in filenames:
                     f = base / name
                     days = (now - f.stat().st_mtime) / 86400 if f.is_file() and not f.is_symlink() else 0
-                    if days >= STALE_DAYS:
+                    if days >= STALE_DAYS and self._listable(f, held_now):  # T4j: a held file isn't named as clutter
                         found.append({"path": self.rel(f), "bytes": f.stat().st_size,
                                       "why": f"one-time file, unchanged for {int(days)} days"})
         return found

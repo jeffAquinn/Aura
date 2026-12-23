@@ -288,7 +288,8 @@ class TrinityAgent:
                                                             stop=cancel, shown=said_in_both, late="reply")
                 if sandbox is not None:
                     runner = WithSandboxTool(runner)
-                outcome_box.append(self.developer.container.run(
+                outcome_box.append(lineage.run_as(
+                    self.hol_agent._session_holder(session.root.name), self.developer.container.run,  # T4j: the session's send
                     runner, session.work, run_dir, prompt, 0.0,
                     self.developer.timeout, on_event, cancel, workspace_read_only=True,
                     **({"extra_read_only_mount": (current, CURRENT)} if mounted else {})))

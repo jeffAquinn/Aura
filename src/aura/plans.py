@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aura import lineage, path_checks
-from aura.holds import keep_birth_time
+from aura.holds import in_folder, keep_birth_time
 
 if TYPE_CHECKING:
     from aura.audit import AuditLog
@@ -583,10 +583,10 @@ class PlanStore:
     def copy_held(self, path: Path) -> bool:
         """Is `path` the Vault copy of a plan that may not be reused under the active holds? Asked by the
         Vault before the file is read, listed or searched."""
-        if self.copy_dir is None or path.parent != self.copy_dir:
+        if self.copy_dir is None or (self.policy is not None and not self.policy().restricted):
             return False
-        named = re.search(r"-(p-[0-9a-z]+)\.md$", path.name)
-        return named is not None and self.held(named.group(1))
+        named = re.search(r"-(p-[0-9a-z]+)\.md$", path.name, re.IGNORECASE)
+        return named is not None and in_folder(path, self.copy_dir) and self.held(named.group(1).lower())
 
     def shown(self, plan_id: str) -> bool:
         """The plan's text is about to go to the work running now (a model's tool result). False when a

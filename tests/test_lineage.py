@@ -408,6 +408,7 @@ def test_a_read_that_cant_be_recorded_is_not_made(settings):
     aura, model = chat(settings, ("read_file", {"path": "report.md"}))
     vault = aura.toolbox.vault
     (vault.root / "report.md").write_text("UNRECORDED-" + "MARK figures\n")
+    aura._runs_here_now = lambda choice: True  # a model on this Mac: its requests aren't on the outbound ledger (T4j)
     aura.toolbox.lineage.close()
     run_turn(aura)
     assert "UNRECORDED-" + "MARK" not in str(model.calls[-1]) and "recorded" in str(model.calls[-1])

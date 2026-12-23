@@ -550,7 +550,8 @@ class Developer:
                 elif event.kind == "message" and event.text:
                     said.append(event.text)
 
-            outcome = self.container.run(self.models.apply(e), root / "work", root, vt.prompt(t.task, t.copy.folder, vault),
+            outcome = lineage.run_as(lineage.holder("job", t.id),  # T4j: the job's send, not the conversation's
+                                     self.container.run, self.models.apply(e), root / "work", root, vt.prompt(t.task, t.copy.folder, vault),
                                          0.0, self.timeout, on_event, t.stop)
             t.stopped, t.timed_out, t.error = outcome.stopped or t.stop.is_set(), outcome.timed_out, outcome.error
             t.error = self.masker.mask(t.error) if t.error else None

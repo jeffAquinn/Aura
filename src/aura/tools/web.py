@@ -120,15 +120,21 @@ class WebSearch:
         """Raises PermissionDenied, before any backend runs, unless the user approved this exact
         query for this tool call. One grant covers Tavily and its DuckDuckGo fallback."""
         self.gate.consume(tool_call_id, query)
+        from aura import lineage  # here: the web tools load before the records do
+
+        def sent(service: str):  # T4j: the query is the conversation's words leaving for a search service
+            return lineage.sending(getattr(self, "records", None), lineage.current(), f"web:{service}")
         reason = "no Tavily API key"
         if self._tavily:
             try:
-                return SearchResults(format_hits(query, self._tavily(query, MAX_RESULTS)), "tavily", False)
+                with sent("tavily"):
+                    return SearchResults(format_hits(query, self._tavily(query, MAX_RESULTS)), "tavily", False)
             except Exception as e:  # network, quota, bad key, ...: degrade, don't fail
                 reason = f"Tavily failed: {type(e).__name__}: {e}"
                 self.audit.record("search_fallback", query=query, reason=reason)
         try:
-            hits = self._duckduckgo(query, MAX_RESULTS)
+            with sent("duckduckgo"):
+                hits = self._duckduckgo(query, MAX_RESULTS)
         except Exception as e:
             return SearchResults(
                 f"Web search is unavailable right now ({reason}; DuckDuckGo failed: {e}).", "none", False

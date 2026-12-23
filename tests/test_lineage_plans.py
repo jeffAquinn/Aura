@@ -271,7 +271,7 @@ def test_the_stores_are_wired_to_the_records_and_the_vault_asks_them(app):  # no
     box = aura.toolbox
     assert box.plans.records is box.lineage and box.resolution.records is box.lineage
     assert box.plans.policy == box.vault.policy and box.resolution.policy == box.vault.policy
-    assert box.vault.derived == (box.plans.copy_held, box.resolution.files_held)
+    assert box.vault.derived[:2] == (box.plans.copy_held, box.resolution.files_held)
 
 
 def test_the_index_and_graph_are_refused_under_a_hold_that_reaches_them(tmp_path):

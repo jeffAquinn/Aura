@@ -17,7 +17,8 @@
 #                text: a writer that reads that needs a holder with its inputs recorded.
 #   ship script  written by the repository's ship script, outside the server
 #   moves out    only moves something out of the Vault (to the Trash)
-#   open:<T>     not recorded yet; the named ticket owes it a holder. No tag while any of these remain.
+#   open:<T>     not recorded yet; the named ticket owes it a holder. None is left since T4h, and the
+#                test's list of open tickets is empty: a new writer has to arrive with its holder.
 # A copy into the Vault gets a new modification time (the test checks that none of these functions
 # calls shutil.copy2, or copytree with its default): decision 6 draws its line by file times. A rename
 # or a move of a folder that is already in the Vault keeps its times, which is right.
@@ -40,7 +41,7 @@
 "chats.py:ChatArchive._replace" = { holder = "recorded", writes = "os.replace of the .tmp over Chats/<chat>.md; an existing file keeps its creation time only (keep_birth_time), modification time is new", by = "called by save (every turn) and set_archived (user request)" }
 "chats.py:ChatArchive.save" = { holder = "recorded", writes = "Chats/<stamp title>.tmp, then published as the chat's .md by _replace (root = vault_root/Chats)", by = "the server after every turn and before a chat change (save_chat), for the open conversation" }
 "chats.py:ChatArchive.set_archived" = { holder = "recorded", writes = "rewrites the front matter of Chats/<chat>.md through a .tmp beside it", by = "user request (server archive-chat route)" }
-"concepts.py:ConceptStore._write" = { holder = "open:T4h", writes = "Concept_Ledger/CL-*.md reading copies (vault_root/Concept_Ledger); a rewrite keeps creation time only (keep_birth_time)", by = "publish() after every ledger save: conversation tool call (propose_concept, add_case) or user request (server concept change route)" }
+"concepts.py:ConceptStore._write" = { holder = "recorded", writes = "Concept_Ledger/CL-*.md reading copies (vault_root/Concept_Ledger); a rewrite keeps creation time only (keep_birth_time)", by = "every save of the ledger: a proposal or a case from a conversation, the user's change; recorded as concept:CL-<n>, into which the conversation that proposed it or added a case is linked" }
 "developer/vault_tasks.py:_apply_one" = { holder = "recorded", writes = "creates or replaces the approved files anywhere in the Vault through Vault.write_atomic", by = "user request: approval of a Developer vault task (developer/workflow.py apply) or a HOL Ship decision (hol_agent._ship, the user's or Neo's own at his belief level)" }
 "dropped_files.py:DroppedFiles.copy_into_vault" = { holder = "user", writes = "Dropped/<date>/<name> through Vault.write_atomic", by = "user request (file dropped on the chat, server route)" }
 "governor/quarantine.py:clean" = { holder = "user", writes = "writes the cleaned copy's files into a hidden .clean-* folder of the Skills Inbox or Agent Inbox (its only caller is Workshop._replace_with_clean); new files, new times", by = "user request (Clean copy on a blocked Workshop card)" }

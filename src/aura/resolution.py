@@ -27,7 +27,7 @@ from typing import Any
 
 from aura import lineage, path_checks
 from aura.developer.computer import write_json_atomic
-from aura.holds import REFUSAL, keep_birth_time
+from aura.holds import REFUSAL, in_folder, keep_birth_time
 from aura.personal_data import open_plain
 from aura.tools.vault import RESOLUTION as FOLDER
 from aura.wisdom import (
@@ -391,10 +391,11 @@ class ResolutionStore:
         history is unknown)? With `path`: is it one of those two files, and so? Asked by the Vault
         before the file is read, listed or searched, since a file written before the records has no
         digest on record."""
-        if path is not None and (self.root is None or path.parent != self.root / FOLDER or path.name not in (INDEX, GRAPH)):
-            return False
         policy = self._restricted()
         if policy is None:
+            return False
+        if path is not None and (self.root is None or path.name.casefold() not in (INDEX.casefold(), GRAPH.casefold())
+                                 or not in_folder(path, self.root / FOLDER)):
             return False
         try:
             return self.records is None or bool(self.records.blocks(FILES, policy))

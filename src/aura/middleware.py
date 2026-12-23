@@ -7,7 +7,7 @@ import logging
 import math
 import threading
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import monotonic
@@ -449,6 +449,10 @@ HELD_CONTEXT = ("This conversation used material that is now unavailable, so I c
                 "Start a new chat to go on.")
 
 
+NOT_SENT = ("This couldn't be recorded on the outbound ledger, so nothing was sent to the model. "
+            "Try again; if it keeps happening, the lineage records can't be written.")
+
+
 class LineageMiddleware(AgentMiddleware):
     """Security T4: a conversation's tool calls run as its holder, so what they read and write is
     recorded for it (aura.lineage). Outside a tool call nothing is attributed.
@@ -457,9 +461,26 @@ class LineageMiddleware(AgentMiddleware):
     further model call is made, and a tool call it already asked for (an approved card included) does
     not run: its arguments were written from that context."""
 
-    def __init__(self, who: Callable[[], str | None], held: Callable[[], bool] = lambda: False) -> None:
+    def __init__(self, who: Callable[[], str | None], held: Callable[[], bool] = lambda: False,
+                 sends: Callable[[], tuple[Any, str | None]] = lambda: (None, None)) -> None:
         super().__init__()
         self.who, self.held = who, held
+        # T4j: (the lineage records, the destination class of the answering model) when the request
+        # leaves this Mac, e.g. "model:anthropic"; (anything, None) for a model that runs here.
+        self.sends = sends
+
+    def _sent(self, stack: ExitStack) -> AIMessage | None:
+        """A model request that leaves this Mac carries the whole conversation: on record as attempted
+        before it goes, and settled when `stack` closes. If that can't be saved it isn't sent, and
+        what is returned here is the answer to give instead."""
+        records, destination = self.sends()
+        if destination is None:
+            return None
+        try:
+            stack.enter_context(lineage.sending(records, self.who(), destination))
+        except (OSError, ValueError):
+            return AIMessage(NOT_SENT, additional_kwargs=stamp())
+        return None
 
     @hook_config(can_jump_to=["end"])
     def before_model(self, state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
@@ -482,8 +503,8 @@ class LineageMiddleware(AgentMiddleware):
     def wrap_model_call(self, request: Any, handler: Callable) -> Any:
         # Outermost: whatever the other middleware reads to build this request (Wisdom, the shelf,
         # the files a claim check opens) is read as this conversation.
-        with self._as_conversation():
-            return handler(request)
+        with self._as_conversation(), ExitStack() as stack:
+            return self._sent(stack) or handler(request)
 
     def wrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
         if self.held():
@@ -499,8 +520,8 @@ class LineageMiddleware(AgentMiddleware):
         return self.before_model(state, runtime)
 
     async def awrap_model_call(self, request: Any, handler: Callable) -> Any:
-        with self._as_conversation():
-            return await handler(request)
+        with self._as_conversation(), ExitStack() as stack:
+            return self._sent(stack) or await handler(request)
 
     async def awrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
         if self.held():

@@ -256,6 +256,8 @@ class Toolbox:
         # Approved hosts live in the data folder, never the Vault (ruling D6).
         reading = WebReading(WebReader(dev_container, audit) if isinstance(dev_container, DevContainer) else None,
                              SiteGrants(settings.data_dir / "approved_sites.json", record=audit.record), audit)
+        if getattr(reading, "reader", None) is not None:
+            reading.reader.records = lineage  # T4j: an address sent to a site is on the outbound ledger
         tools += reading_tools(reading)
         tools += workshop_tools(workshop, developer)
         tools += developer_tools(developer, vault)
@@ -267,6 +269,9 @@ class Toolbox:
         tools += chat_tools(vault.root, masker.mask, TranscriptStore(state, masker.mask), guard=vault.chats)
         slack, discord = SlackConnection(secrets, audit), DiscordConnection(secrets, audit)
         connections = Connections(GoogleConnection(secrets, audit), slack, discord)
+        for connection in connections.all.values():
+            connection.records = lineage  # Security T4j: what is sent to a connected service is on the outbound ledger
+        search.records = lineage
         inbox = Inbox()
         live = LiveMessages(inbox, SlackSocket(slack, inbox), DiscordGateway(discord, inbox))
         box = cls(audit, vault, search, sandbox, identity, voice, skills, workshop, continuous, secrets, developer,
@@ -300,6 +305,8 @@ class Toolbox:
         from aura.shelf_index import ShelfIndex
 
         box.concepts = ConceptStore(settings.data_dir / CONCEPTS_FILE, audit, vault_root=vault.root, mask=masker.mask)
+        box.concepts.records, box.concepts.policy = lineage, vault.policy  # Security T4h
+        vault.derived = (*vault.derived, box.concepts.copy_held)
         box.shelf = ShelfIndex(vault.root, holds=holds)
         box.lineage = lineage
         box.tools += concept_tools(box.concepts)
