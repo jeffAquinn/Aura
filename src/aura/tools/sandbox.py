@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -197,12 +199,32 @@ class Sandbox:
         def folded(path: Path) -> str:  # as holds._key reads a path: the Mac's disk ignores case and composition
             return unicodedata.normalize("NFD", str(Path(path).resolve())).casefold().rstrip("/") + "/"
 
+        def holds_folder(outer: Path, inner: Path) -> bool:
+            """Is `inner` the folder `outer` or inside it, going by the folders themselves? A second name
+            for the same folder (a macOS firmlink such as /System/Volumes/Data/Users) has another spelling
+            that resolve() doesn't undo (Aura's review 2)."""
+            try:
+                target = os.stat(outer)
+            except OSError:
+                return False
+            for step in (inner, *inner.parents):
+                try:
+                    if os.path.samestat(os.stat(step), target):
+                        return True
+                except OSError:
+                    continue
+            return False
+
         vault = folded(self.vault_dir)
         for source, _ in mounts:
             real = folded(Path(source))
-            if real.startswith(vault) or vault.startswith(real):
+            resolved = Path(source).resolve()
+            if (real.startswith(vault) or vault.startswith(real)
+                    or holds_folder(self.vault_dir, resolved) or holds_folder(resolved, self.vault_dir)):
                 raise SandboxUnavailable("The Vault itself is never mounted into a sandbox.")
-        at_vault = [source for source, dest in mounts if dest == "/vault"]
+        # The target as the container will see it: "/vault/" and "//vault" are /vault too.
+        mounts = self._targets(mounts)
+        at_vault = [source for source, dest in mounts if dest == "/vault" or dest.startswith("/vault/")]
         if staged and not all(sandbox_inputs.is_staged(Path(source)) for source in at_vault):
             raise SandboxUnavailable("That /vault folder didn't come from the staging of named inputs.")
         if not staged and at_vault and (self.holds is None or self.holds.snapshot().restricted):
@@ -230,6 +252,14 @@ class Sandbox:
             *(["--pull", "never"] if pull_never else []),     # an image named by ID is never fetched (R13)
             image or self.image, "python", "-I", "-",         # code arrives on stdin
         ]  # fmt: skip
+
+    @staticmethod
+    def _targets(mounts: tuple[tuple[Path, str], ...]) -> tuple[tuple[Path, str], ...]:
+        """Each mount with its target as the container will see it ("/vault/" and "//vault" are /vault).
+        A comma in a source or target would add a mount option of the caller's choosing: refused."""
+        if any("," in str(source) or "," in str(dest) for source, dest in mounts):
+            raise SandboxUnavailable("A mount path can't hold a comma.")
+        return tuple((source, posixpath.normpath("/" + str(dest).lstrip("/"))) for source, dest in mounts)
 
     def ensure_image(self, docker: str, on_status: Callable[[str], None] = lambda _: None) -> None:
         # Checked on every call, never remembered (Aura's condition, 2026-12-12): another checkout's
@@ -323,7 +353,8 @@ class Sandbox:
         name = f"aura-run-{uuid.uuid4().hex[:12]}"
         command = self.command(docker, name, image, mounts, pull_never, private, staged)
         self.audit.record("container_started", container=name, kind="sandbox", image=image or self.image,
-                          vault="read-only" if any(target == "/vault" for _, target in mounts) else "none",
+                          vault="read-only" if any(t == "/vault" or t.startswith("/vault/")
+                                                   for _, t in self._targets(mounts)) else "none",
                           **container_limits(command))  # fmt: skip
         start = time.monotonic()
         result: RunResult | None = None
@@ -490,6 +521,8 @@ def vault_mount(sandbox: Any, files: Any = (), *, private: bool = False, missing
         records, who = getattr(holds, "lineage", None), lineage.current()
         if records is not None and who is not None and staged.manifest:
             records.read_many(who, [(sandbox.vault_dir / rel, digest) for rel, digest in staged.manifest.items()])
+        elif records is not None and staged.manifest:
+            lineage.note_unattributed("staged input")
         if neo and staged.left_out and sandbox.audit is not None:
             sandbox.audit.record("personal_data_refused", path=f"{staged.left_out} item(s) in /vault",
                                  reason="left out of the sandbox copy", actor="neo")

@@ -509,6 +509,11 @@ class Vault:
         if self.policy().blocks(target, data):
             raise VaultError(REFUSAL)
 
+    def _unattributed(self, what: str) -> None:
+        """A read or write with no holder that isn't the user's own (lineage.note_unattributed)."""
+        if getattr(self.holds, "lineage", None) is not None:
+            lineage.note_unattributed(what)
+
     def _recording(self) -> bool:
         """Is there work running now whose reads and writes are recorded (Security T4)?"""
         return getattr(self.holds, "lineage", None) is not None and lineage.current() is not None
@@ -520,6 +525,7 @@ class Vault:
         records = getattr(self.holds, "lineage", None)
         who = lineage.current()
         if records is None or who is None:
+            self._unattributed("read")
             return
         try:
             records.read_many(who, files)
@@ -532,6 +538,7 @@ class Vault:
         records = getattr(self.holds, "lineage", None)
         who = lineage.current()
         if records is None or who is None or not data:  # an empty file carries nothing (and its digest is every empty file's)
+            self._unattributed("write")
             return
         try:
             records.wrote(who, target, hashlib.sha256(data).hexdigest())
@@ -1074,7 +1081,9 @@ class Vault:
         if not found:
             return f"No Knowledge sources matched '{_shown_query(query)}'."
         chosen = sorted(found, key=lambda match: (match[0], match[1]))[:keep]
-        if self._recording():  # T4: the files whose passages are returned, on record before the answer is
+        if not self._recording():
+            self._unattributed("search")
+        else:  # T4: the files whose passages are returned, on record before the answer is
             try:
                 given = []
                 for match in chosen:

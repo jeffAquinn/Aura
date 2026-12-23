@@ -193,6 +193,8 @@ class DroppedFiles:
                     records.read(who, target, hashlib.sha256(data).hexdigest())
                 except OSError:
                     return "Blocked: this read couldn't be recorded, so it wasn't made."
+            elif records is not None:
+                lineage.note_unattributed("dropped-file read")
         except DroppedFileRefused as e:
             self.audit.record("dropped_file_refused", path=str(target), reason=str(e))
             return f"Blocked: {e}"

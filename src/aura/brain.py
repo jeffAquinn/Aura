@@ -7,6 +7,7 @@ which streams `Event`s and pauses with an `ApprovalNeeded` event before any chan
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -906,6 +907,17 @@ class _BoundedPlannerModel:
         return value
 
 
+def _as_conversation(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Security T4: what a turn does before its first step (settling, planning, a direct handoff) is
+    the conversation's work, not the user's own, though it runs on the user's request. The steps that
+    follow are attributed where they run (the server's turn_step, and LineageMiddleware)."""
+    @functools.wraps(method)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with lineage.acting_for(self._holder()):
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class Aura:
     def __init__(
         self,
@@ -1182,11 +1194,12 @@ class Aura:
                 model=self.llm,
                 tools=tools,
                 middleware=[
-                    persona,
-                    # T4: this conversation's tool calls read and write as its thread (aura.lineage). Early in
-                    # the list: once the conversation is affected by a hold, no middleware after it (the
+                    # T4: this conversation's model calls and tool calls read and write as its thread
+                    # (aura.lineage). First in the list, so it is outermost: the prompt the others build is
+                    # read under its name, and once the conversation is affected by a hold none of them (the
                     # summarizer among them) gets to send its context to a model.
                     LineageMiddleware(self._holder, self._held),
+                    persona,
                     # First in the list, so its after_model runs last, on the answer the user got.
                     # Before ReadClaims, so it checks the answer ReadClaims leaves (reflective-synthesis.md).
                     SynthesisCheck(self.toolbox.audit.record, lambda: self._synthesis if self._synthesis_turn else None,
@@ -1749,7 +1762,10 @@ class Aura:
     def _held(self) -> bool:
         """Is this conversation affected by an active hold, or its history unknown while one is active?"""
         records = getattr(self.toolbox, "lineage", None)
-        return records is not None and records.blocks(self._holder(), self.toolbox.vault.policy())
+        policy = self.toolbox.vault.policy()
+        if records is None:  # no records is never "nothing is affected" (Aura's review 2): any hold holds it
+            return policy.restricted
+        return records.blocks(self._holder(), policy)
 
     def _answer_held(self) -> Iterator[Event]:
         """The one answer of a conversation a hold reaches. A card still waiting is closed first, as when
@@ -1812,6 +1828,7 @@ class Aura:
         return stopped.id if stopped is not None else None
 
     CHAT_MARK = "chat_mark"  # state.sqlite record kind: a saved chat's R2 mark, by chat id
+    CHAT_UNLINKED = "chat_unlinked"  # a save whose lineage link couldn't be written: the chat's history is unknown (T4)
     _MARKS = ("clean", "read", "tainted")  # in rising order
     _unnoted: Mapping[str, str] = MappingProxyType({})  # a private read whose note failed, by conversation
     NO_RECORD = "an older chat with no record"
@@ -1824,8 +1841,11 @@ class Aura:
             try:
                 records.derive(self._holder(), lineage.holder("chat", chat))
             except OSError:
-                # Saving a chat never depends on the records. A chat with no link has an unknown history,
-                # which is the safe side: it isn't reused while any hold is active.
+                # Saving a chat never depends on the lineage records. But a chat saved without this link must
+                # not count as known: a reopened chat already has a link from its first conversation (code
+                # review, 2026-12-22). A durable note marks it unknown; if that can't be saved either, the
+                # save fails, as it did before.
+                self.toolbox.state.put_record(self.CHAT_UNLINKED, chat, "unlinked", {})
                 log.warning("couldn't link the saved chat to its conversation in the lineage records", exc_info=True)
         kept = self.toolbox.state.record(self.CHAT_MARK, chat)
         if kept is None and chat != self.thread_id:  # a reopened chat nothing is known about: private, live too
@@ -1843,8 +1863,10 @@ class Aura:
         records, saved = getattr(self.toolbox, "lineage", None), lineage.holder("chat", chat)
         # Security T4: the new conversation is not an empty one. It carries the saved chat's lineage, and a
         # chat with no record (from before T4) hands on an unknown history. Recorded before any of its
-        # text is loaded; if that fails, the chat isn't opened.
-        unknown = records is not None and records.unknown_history(saved)
+        # text is loaded: if that fails, this raises with the new conversation still empty, and the app
+        # says the chat couldn't be opened.
+        unknown = records is not None and (records.unknown_history(saved)
+                                           or self.toolbox.state.record(self.CHAT_UNLINKED, chat) is not None)
         self.new_conversation()
         if records is not None:
             if unknown:
@@ -2400,6 +2422,7 @@ class Aura:
     # stream() and resume() validate eagerly, then return the run's event iterator, so a caller
     # (e.g. the HTTP server) learns about a bad request before it starts streaming a reply.
 
+    @_as_conversation
     def stream(self, text: str, developer: str | None = None, turn_id: str | None = None,
                cancel: threading.Event | None = None, origin: str = "mac",
                reply_to: dict[str, Any] | None = None) -> Iterator[Event]:
@@ -2771,6 +2794,7 @@ class Aura:
             return
         yield from self._run({"messages": messages}, cancel=cancel)
 
+    @_as_conversation
     def resume(self, approvals: Sequence[bool | dict[str, Any]], approval_id: str | None = None,
                turn_id: str | None = None, cancel: threading.Event | None = None) -> Iterator[Event]:
         """Answer the pending ApprovalNeeded, one decision per action, and continue the run. A

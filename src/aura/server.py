@@ -29,6 +29,7 @@ import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import asdict
 from itertools import chain
 from pathlib import Path
@@ -43,7 +44,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from aura import changes, disk_caches, neo_blueprints, sandbox_inputs
+from aura import changes, disk_caches, lineage, neo_blueprints, sandbox_inputs
 from aura.agents import AgentError
 from aura.audit import acting_as, asked_by, asked_by_actor
 from aura.brain import (
@@ -832,7 +833,9 @@ class Guard:
             # A turn's own work is put back to Aura in `stream_turn`.
             actor = "neo" if is_neo(headers) else "user"
         # Who asked, kept through the turn's own steps: Neo's requests never see personal data.
-        with acting_as(actor), asked_by_actor(actor):
+        # T4: the user's own request is marked as theirs for the lineage records. A turn's model and tool
+        # calls then run as its conversation (LineageMiddleware); Neo's requests stay unattributed until T4i.
+        with acting_as(actor), asked_by_actor(actor), (lineage.as_user() if actor == "user" else nullcontext()):
             await self.app(scope, receive, send)
 
 
@@ -851,10 +854,11 @@ def encode(ev: Event) -> str:
 _END = object()
 
 
-def turn_step(events: Iterator[Event], actor: str) -> Any:
+def turn_step(events: Iterator[Event], actor: str, holder: str | None = None) -> Any:
     """The turn's next event. Its work is the turn's actor's (B5: Aura, or Trinity), though the
-    request that started it was the user's or Neo's."""
-    with acting_as(actor):
+    request that started it was the user's or Neo's. For the lineage records (T4) it is the
+    conversation's (`holder`), or unattributed: never the user's own, which the request was marked as."""
+    with acting_as(actor), lineage.acting_for(holder):
         return next(events, _END)
 
 
@@ -867,6 +871,7 @@ def stream_turn(
     cloud_availability: CloudModelAvailability | None = None, vault_root: Path | None = None,
     broadcast: TurnBroadcast | None = None, said: str | None = None, provider: str = "ollama",
     on_end: Callable[[str, str, ApprovalNeeded | None], None] | None = None, actor: str = "aura",
+    holder: str | None = None,
 ) -> StreamingResponse:
     """Stream a turn's events as SSE. The turn ends (and its lock is released) exactly once: when
     the run ends, when it is stopped (POST /v1/stop: a `stopped` event, then `done`), or when the
@@ -894,7 +899,7 @@ def stream_turn(
 
         def run() -> None:
             try:
-                with acting_as(actor):
+                with acting_as(actor), lineage.acting_for(holder):
                     on_end(state or ("stopped" if turn.cancelled else "done"), "".join(view.reply), view.card)
             except Exception:  # noqa: BLE001
                 log.exception("couldn't send the rest of the turn back to where it began")
@@ -925,7 +930,7 @@ def stream_turn(
                 # The agent loop is synchronous; step it in a worker thread, one event at a time.
                 # A step can take minutes (Claude Code at work): keep the connection alive meanwhile.
                 while not turn.cancelled:
-                    pending = asyncio.ensure_future(anyio.to_thread.run_sync(turn_step, events, actor))
+                    pending = asyncio.ensure_future(anyio.to_thread.run_sync(turn_step, events, actor, holder))
                     while not pending.done():
                         # llama.cpp can spend a long time in prompt prefill without emitting a
                         # token. Give that wait an honest, provider-specific heartbeat so the UI
@@ -979,7 +984,7 @@ def stream_turn(
                     yield out("error", {"message": f"Anthropic refused this request: {cloud_refusal_reason(e)}."})
                 else:
                     yield out("error", {"message": "Something went wrong while Aura was working. Please try again."})
-            await _close(events, pending, actor)
+            await _close(events, pending, actor, holder)
             await finish(state)
             lifecycle.end(turn, state, error)
             yield out("done")
@@ -988,7 +993,7 @@ def stream_turn(
                 turn.cancel.set()
                 lifecycle.on_cancel()
                 with anyio.CancelScope(shield=True):  # let the step end before closing the run
-                    await _close(events, pending, actor)
+                    await _close(events, pending, actor, holder)
                     await finish("abandoned")
                 lifecycle.end(turn, "abandoned")
                 view.show("done", {"state": "abandoned"})  # the mirror feed still sees the turn end
@@ -1001,12 +1006,13 @@ def stream_turn(
     )
 
 
-async def _close(events: Iterator[Event], pending: asyncio.Future | None, actor: str = "aura") -> None:
+async def _close(events: Iterator[Event], pending: asyncio.Future | None, actor: str = "aura",
+                 holder: str | None = None) -> None:
     """The cleanup boundary: wait for the step in progress, then close the agent run (as `actor`)."""
     if pending is not None and not pending.done():
         await asyncio.wait({pending})
     try:
-        with acting_as(actor):
+        with acting_as(actor), lineage.acting_for(holder):
             events.close()  # type: ignore[attr-defined]  # stop the agent run
     except (AttributeError, ValueError, RuntimeError):
         pass
@@ -1998,7 +2004,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 except Exception as error:  # noqa: BLE001 — protect chat without logging user text
                     log.warning("Skipped Moment observation (%s)", type(error).__name__)
 
-        return stream_turn(events, lifecycle, t, keeper, check_cold=True, masker=masker,
+        return stream_turn(events, lifecycle, t, keeper, check_cold=True, masker=masker, holder=aura._holder(),
                            selected_model=chosen if body.model is None else None,
                            cloud_availability=cloud_availability, vault_root=aura.settings.vault_dir,
                            broadcast=broadcast, said=body.text, provider=chosen.provider,
@@ -2054,7 +2060,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         except ValueError as e:  # wrong number of decisions; the approval stays pending
             lifecycle.end(t, "refused", str(e))
             return _error(422, str(e))
-        return stream_turn(events, lifecycle, t, keeper, check_cold=False, masker=masker,
+        return stream_turn(events, lifecycle, t, keeper, check_cold=False, masker=masker, holder=aura._holder(),
                            vault_root=aura.settings.vault_dir, broadcast=broadcast, on_end=on_end,
                            provider=aura.active_model.provider)
 

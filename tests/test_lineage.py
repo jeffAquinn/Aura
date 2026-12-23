@@ -830,3 +830,185 @@ def test_a_chat_is_still_saved_when_its_lineage_link_cant_be_written(settings):
     aura.keep_chat_mark("chat-unlinked")  # no error: saving a chat never depends on the records
     again = Lineage(settings.data_dir)
     assert again.unknown_history(holder("chat", "chat-unlinked"))  # and with no link its history is unknown: the safe side
+
+
+# ── Aura's architect review 2 (2026-12-22) ──────────────────────────────────────────────────
+
+
+def test_the_users_own_action_is_marked_and_an_unmarked_one_during_a_run_is_counted():
+    # #1: "no holder" must not silently read as "the user's own".
+    from aura import lineage as lin
+    assert lin.unattributed() and lin.current() is None
+    with lin.as_user():
+        assert not lin.unattributed() and lin.current() is None  # the user's: marked, and never recorded
+        with lin.acting_for(CHAT):
+            assert lin.current() == CHAT and not lin.unattributed()
+    assert lin.runs_active() == 0
+    with lin.running():
+        assert lin.runs_active() == 1
+    assert lin.runs_active() == 0
+
+
+def test_a_model_call_and_a_tool_call_both_run_as_the_conversation(settings):
+    from aura import lineage as lin
+    aura, _ = chat(settings, ("read_file", {"path": "report.md"}))
+    (aura.toolbox.vault.root / "report.md").write_text("figures\n")
+    seen = []
+    real = aura.toolbox.vault.read
+
+    def read(*args, **kwargs):
+        seen.append((lin.current(), lin.runs_active()))
+        return real(*args, **kwargs)
+    aura.toolbox.vault.read = read
+    run_turn(aura)
+    assert seen and all(who == thread_of(aura) and active >= 1 for who, active in seen)
+    assert lin.runs_active() == 0
+
+
+def test_each_way_content_reaches_a_conversation_leaves_a_record(app, tmp_path):
+    # One per T4c channel: given under the conversation's name, then flagged, then blocks() is True.
+    from aura import lineage as lin
+    from aura.tools.sandbox import vault_mount
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    (vault.root / "Knowledge").mkdir(exist_ok=True)
+    (vault.root / "Wisdom").mkdir(exist_ok=True)
+    files = {"read.md": "read me\n", "found.md": "a zq4find line\n", "Knowledge/tides.md": "# Tides\n\nTides follow the moon.\n",
+             "staged.md": "for a run or a skill\n", "Wisdom/North.md": "# North\n\nFollow the star.\n"}
+    for name, text in files.items():
+        (vault.root / name).write_text(text)
+
+    def given(name: str, act) -> bool:
+        who = holder("thread", "t-" + name.replace("/", "-"))
+        records.begin(who)
+        with lin.acting_for(who):
+            act()
+        return records.blocks(who, policy((vault.root / name, files[name].encode())))
+
+    assert given("read.md", lambda: vault.read("read.md"))
+    assert given("found.md", lambda: vault.search("zq4find"))
+    assert given("Knowledge/tides.md", lambda: vault.search_knowledge("tides moon"))
+
+    def stage_it():
+        with vault_mount(aura.toolbox.sandbox, ["staged.md"]):  # run_python's files, and a skill's inputs
+            pass
+    assert given("staged.md", stage_it)
+    aura.new_conversation()
+    aura._record_notes("[source: Wisdom/North.md, North]\nFollow the star.")  # Wisdom and shelf passages in a prompt
+    assert records.blocks(thread_of(aura), policy((vault.root / "Wisdom/North.md", files["Wisdom/North.md"].encode())))
+
+
+def test_the_async_load_of_an_affected_conversation_is_refused_too(settings):
+    # #2: any async run would go through aget_tuple and alist.
+    import asyncio
+
+    from aura.lineage import HeldContext
+    aura, _ = chat(settings, ("read_file", {"path": "report.md"}))
+    (aura.toolbox.vault.root / "report.md").write_text("figures\n")
+    run_turn(aura)
+    flag(settings, aura, "report.md")
+    saver, config = aura.toolbox.checkpointer(), {"configurable": {"thread_id": aura.thread_id}}
+    with pytest.raises(HeldContext):
+        asyncio.run(saver.aget_tuple(config))
+
+    async def listed():
+        return [item async for item in saver.alist(config)]
+    with pytest.raises(HeldContext):
+        asyncio.run(listed())
+
+
+def test_with_no_lineage_wired_an_active_hold_still_holds_every_conversation(settings):
+    # #3: no records must never read as "nothing is affected".
+    from aura.middleware import HELD_CONTEXT
+    aura, model = chat(settings)
+    vault = aura.toolbox.vault
+    (vault.root / "other.md").write_text("something\n")
+    aura.toolbox.lineage = None
+    assert not aura._held()  # no hold: nothing to hold
+    flag(settings, aura, "other.md")
+    assert aura._held()
+    asked = len(model.calls)
+    assert HELD_CONTEXT in "".join(getattr(e, "text", "") for e in run_turn(aura, "Hello?")) and len(model.calls) == asked
+    aura.open_chat("some-chat", [{"role": "user", "text": "OLD-" + "TEXT"}])
+    assert aura.transcript() == []  # shown to the user by the app, never loaded for a model
+
+
+def test_a_chat_saved_without_its_link_is_blocked_once_a_hold_is_active(settings):
+    # T4e point 4: an unlinked chat must not count as known and safe.
+    aura, _ = chat(settings, ("read_file", {"path": "report.md"}))
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("figures\n")
+    run_turn(aura)
+    live = aura.toolbox.lineage
+    live.close()
+    aura.keep_chat_mark("chat-unlinked")
+    records = Lineage(settings.data_dir)
+    assert records._db.execute("SELECT COUNT(*) FROM holders WHERE name = 'chat:chat-unlinked'").fetchone()[0] == 0
+    flag(settings, aura, "report.md")
+    assert records.blocks(holder("chat", "chat-unlinked"), vault.holds.snapshot())
+
+
+def test_an_unattributed_read_during_a_run_is_counted_and_the_users_own_is_not(app):
+    from aura import lineage as lin
+    from aura.tools.sandbox import vault_mount
+    _, aura = app
+    vault = aura.toolbox.vault
+    (vault.root / "a.md").write_text("a\n")
+    (vault.root / "Knowledge").mkdir(exist_ok=True)
+    (vault.root / "Knowledge/tides.md").write_text("# Tides\n\nTides follow the moon.\n")
+    before = lin.unattributed_seen
+    vault.read("a.md")  # no run in progress: nothing to suspect
+    assert lin.unattributed_seen == before
+    with lin.running():
+        with lin.as_user():
+            vault.read("a.md")  # the user's own, marked
+        assert lin.unattributed_seen == before
+        vault.read("a.md")  # nobody's: counted (a refusal from T4i on), on every channel
+        vault.search_knowledge("tides moon")
+        with vault_mount(aura.toolbox.sandbox, ["a.md"]):
+            pass
+    assert lin.unattributed_seen == before + 3
+
+
+# ── code review of the fix round, 2026-12-22 ────────────────────────────────────────────────
+
+
+def test_a_turns_own_work_is_the_conversations_never_the_users(settings):
+    # The user's mark on the request must not cover what Aura does in the turn.
+    import inspect
+
+    from aura import lineage as lin
+    from aura.brain import Aura
+    from aura.server import turn_step
+    assert not inspect.isgeneratorfunction(Aura.stream) and not inspect.isgeneratorfunction(Aura.resume)
+    aura, _ = chat(settings)
+    seen = []
+    with lin.as_user():  # as the server marks the user's request
+        assert turn_step(iter(lambda: seen.append((lin.current(), lin.unattributed())) or "event", None), "aura", CHAT) == "event"
+        assert turn_step(iter(lambda: seen.append((lin.current(), lin.unattributed())) or "event", None), "aura") == "event"
+        real = aura._held
+        aura._held = lambda: seen.append((lin.current(), lin.unattributed())) or real()
+        list(aura.stream("Hello."))
+    assert seen[0] == (CHAT, False)  # a step of a turn with a holder: the conversation's
+    assert seen[1] == (None, True)  # one without: unattributed, not the user's
+    assert seen[2] == (thread_of(aura), False)  # what stream() does before its first step
+
+
+def test_a_reopened_chat_saved_without_its_new_link_counts_as_unknown(settings):
+    from aura.middleware import HELD_CONTEXT
+    aura, model = chat(settings, ("read_file", {"path": "report.md"}))
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("figures\n")
+    aura.keep_chat_mark("chat-x")  # saved from its first conversation: linked, on record
+    aura.open_chat("chat-x", [{"role": "user", "text": "Earlier."}])  # reopened as a new conversation
+    run_turn(aura)  # which reads report.md
+    records = aura.toolbox.lineage
+    db, records._db = records._db, None  # the records can't be written while the chat is saved
+    aura.keep_chat_mark("chat-x")
+    records._db = db
+    aura.new_conversation()
+    flag(settings, aura, "report.md")
+    asked = len(model.calls)
+    aura.open_chat("chat-x", [{"role": "user", "text": "Earlier."}, {"role": "aura", "text": "The figures."}])
+    said = "".join(getattr(e, "text", "") for e in run_turn(aura, "Go on."))
+    assert HELD_CONTEXT in said and len(model.calls) == asked and aura.transcript() == []

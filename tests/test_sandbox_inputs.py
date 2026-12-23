@@ -716,3 +716,42 @@ def test_an_unstaged_vault_copy_with_no_hold_store_is_refused(box, tmp_path):
     box.holds = None
     with pytest.raises(SandboxUnavailable):
         box.command("docker", "n", mounts=((copy, "/vault"),))
+
+
+def test_a_vault_target_written_another_way_is_still_the_vault_target(box, tmp_path):
+    # Aura's review 2: "/vault/" skipped the hold check for an unstaged copy.
+    copy = tmp_path / "some-copy"
+    copy.mkdir()
+    box.holds = SimpleNamespace(snapshot=lambda: policy_for(tmp_path / "x.md"))
+    for target in ("/vault/", "/vault/.", "//vault"):
+        with pytest.raises(SandboxUnavailable):
+            box.command("docker", "n", mounts=((copy, target),))
+
+
+def test_the_vault_reached_by_another_name_for_the_same_folder_is_refused(box, root, tmp_path, monkeypatch):
+    # Aura's review 2: a firmlink path isn't followed by resolve(); the folder itself is compared.
+    alias = tmp_path / "alias-of-the-vault"
+    alias.mkdir()
+    real = os.path.samestat
+    monkeypatch.setattr(sb.os.path, "samestat", lambda a, b: real(a, b) or {a.st_ino, b.st_ino} == {alias.stat().st_ino, root.stat().st_ino})
+    with pytest.raises(SandboxUnavailable, match="never mounted"):
+        box.command("docker", "n", mounts=((alias, "/data"),))
+
+
+def test_a_target_under_the_vault_or_with_a_mount_option_is_not_a_way_round(box, tmp_path):
+    copy = tmp_path / "some-copy"
+    copy.mkdir()
+    box.holds = SimpleNamespace(snapshot=lambda: policy_for(tmp_path / "x.md"))
+    with pytest.raises(SandboxUnavailable):
+        box.command("docker", "n", mounts=((copy, "/vault/notes"),))  # under /vault: the same checks
+    for mounts in (((copy, "/vault,bind-propagation=rprivate"),), ((Path(str(copy) + ",readonly=false"), "/skill"),)):
+        with pytest.raises(SandboxUnavailable, match="comma"):
+            box.command("docker", "n", mounts=mounts)
+
+
+def test_the_audit_says_a_vault_copy_was_mounted_however_the_target_is_written(box):
+    import json
+    with sb.vault_mount(box, ["budget.csv"]) as staged:
+        box.run("print(1)", mounts=((staged.folder, "/vault/"),), staged=True)
+    started = [json.loads(line) for line in Path(box.audit.path).read_text().splitlines() if "container_started" in line]
+    assert started[-1]["vault"] == "read-only"

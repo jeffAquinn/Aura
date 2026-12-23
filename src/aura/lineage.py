@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -69,9 +70,15 @@ CREATE INDEX IF NOT EXISTS outbound_by_holder ON outbound (holder);
 _SEQ = "(SELECT value FROM meta WHERE key = 'seq')"
 
 
-# Whose work is running now: set around a conversation's tool call or a job, so a file written
-# meanwhile gets its output edge. None for the user's own actions.
+# Whose work is running now. Three states, and "nothing was said" is its own state, never the same as
+# "the user's own" (Aura's review 2, 2026-12-22):
+#   a holder name: a conversation's model call or tool call, or a job. Its reads and writes are recorded.
+#   USER:          the user's own action (a request from their app). Never recorded.
+#   None:          unattributed. Background work, or a path nobody marked.
+USER = "user:self"
 _CURRENT: contextvars.ContextVar[str | None] = contextvars.ContextVar("aura_lineage_holder", default=None)
+_RUNS = 0  # model calls and tool calls of any conversation in progress, in this process
+_RUNS_LOCK = threading.Lock()
 
 
 @contextmanager
@@ -83,8 +90,54 @@ def acting_for(who: str | None) -> Iterator[None]:
         _CURRENT.reset(token)
 
 
+def as_user() -> Any:
+    """The user's own action: marked as such, so that it is never mistaken for unattributed work."""
+    return acting_for(USER)
+
+
 def current() -> str | None:
-    return _CURRENT.get()
+    """The holder to record for, or None (the user's own action, or unattributed work)."""
+    who = _CURRENT.get()
+    return None if who == USER else who
+
+
+def unattributed() -> bool:
+    return _CURRENT.get() is None
+
+
+@contextmanager
+def running() -> Iterator[None]:
+    """Around a conversation's model call or tool call. While any is in progress, a Vault read or write
+    that nobody attributed is counted and logged (Vault._unattributed): it may be that run's content
+    on a path that lost its holder. It becomes a refusal when jobs carry holders too (T4i)."""
+    global _RUNS
+    with _RUNS_LOCK:
+        _RUNS += 1
+    try:
+        yield
+    finally:
+        with _RUNS_LOCK:
+            _RUNS -= 1
+
+
+def runs_active() -> int:
+    return _RUNS
+
+
+unattributed_seen = 0  # Vault reads, writes and staged inputs nobody attributed while a conversation was running
+
+
+def note_unattributed(what: str) -> None:
+    """Neither a conversation's nor marked as the user's own, while some conversation's run is in
+    progress: it may be that run's content on a path that lost its holder. Counted, and the first few
+    are logged with their stack, so the paths are found before T4i turns this into a refusal."""
+    global unattributed_seen
+    if not unattributed() or not runs_active():
+        return
+    unattributed_seen += 1
+    if unattributed_seen <= 5:
+        logging.getLogger(__name__).warning("a Vault %s during a conversation's run had no holder and wasn't the user's own",
+                                            what, stack_info=True)
 
 
 # A holder whose history is not on record: a chat saved before T4. Whatever is opened from one is
@@ -117,16 +170,36 @@ def guard_checkpointer(saver: Any, held: Callable[[str], bool]) -> None:
     (New Chat still forgets its old thread, as it always has; the saved chat keeps the lineage.)"""
     if getattr(saver, "_aura_held_guard", False):
         return
+    def refuse(config: Any) -> None:
+        thread = ((config or {}).get("configurable") or {}).get("thread_id")
+        if thread and not _VIEW.get() and held(str(thread)):
+            raise HeldContext("This conversation used material that is now unavailable.")
+
     for name in ("get_tuple", "list"):
         inner = getattr(saver, name)
 
         def guarded(config: Any, *args: Any, _inner: Any = inner, **kwargs: Any) -> Any:
-            thread = ((config or {}).get("configurable") or {}).get("thread_id")
-            if thread and not _VIEW.get() and held(str(thread)):
-                raise HeldContext("This conversation used material that is now unavailable.")
+            refuse(config)
             return _inner(config, *args, **kwargs)
 
         setattr(saver, name, guarded)
+
+    # The async pair too (Aura's review 2): an async run, endpoint or channel loads through these.
+    inner_get = getattr(saver, "aget_tuple", None)
+    if inner_get is not None:
+        async def aget_tuple(config: Any, *args: Any, **kwargs: Any) -> Any:
+            refuse(config)
+            return await inner_get(config, *args, **kwargs)
+
+        saver.aget_tuple = aget_tuple
+    inner_list = getattr(saver, "alist", None)
+    if inner_list is not None:
+        async def alist(config: Any, *args: Any, **kwargs: Any) -> Any:
+            refuse(config)
+            async for item in inner_list(config, *args, **kwargs):
+                yield item
+
+        saver.alist = alist
     saver._aura_held_guard = True
 
 

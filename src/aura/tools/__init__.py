@@ -132,9 +132,15 @@ class Toolbox:
                 conn.execute("PRAGMA journal_mode = WAL")
             saver = SqliteSaver(conn)
             saver.setup()  # creates or migrates its own tables (idempotent)
-            if self.lineage is not None:  # T4d: an affected conversation's stored state doesn't load
-                from aura.lineage import guard_checkpointer, holder
-                guard_checkpointer(saver, lambda thread: self.lineage.blocks(holder("thread", thread), self.vault.policy()))
+            from aura.lineage import guard_checkpointer, holder
+
+            def held(thread: str) -> bool:  # T4d: an affected conversation's stored state doesn't load
+                policy = self.vault.policy()
+                if self.lineage is None:  # no records is never "nothing is affected": any hold holds it
+                    return policy.restricted
+                return self.lineage.blocks(holder("thread", thread), policy)
+
+            guard_checkpointer(saver, held)
             self._checkpointer = saver
         return self._checkpointer
 

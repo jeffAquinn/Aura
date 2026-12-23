@@ -467,11 +467,17 @@ class LineageMiddleware(AgentMiddleware):
         emit({"reply": HELD_CONTEXT})
         return {"messages": [AIMessage(HELD_CONTEXT, additional_kwargs=stamp())], "jump_to": "end"}
 
+    def wrap_model_call(self, request: Any, handler: Callable) -> Any:
+        # Outermost: whatever the other middleware reads to build this request (Wisdom, the shelf,
+        # the files a claim check opens) is read as this conversation.
+        with lineage.acting_for(self.who()), lineage.running():
+            return handler(request)
+
     def wrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
         if self.held():
             return ToolMessage("Error: not run. " + HELD_CONTEXT, tool_call_id=request.tool_call["id"],
                                name=request.tool_call["name"], status="error")
-        with lineage.acting_for(self.who()):
+        with lineage.acting_for(self.who()), lineage.running():
             return handler(request)
 
 
