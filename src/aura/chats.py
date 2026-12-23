@@ -67,6 +67,10 @@ class ChatOnHold(Exception):
     """The chat's text isn't given out: its own file is held, or (for a model) it may not be reused."""
 
 
+class HoldsUnreadable(OSError):
+    """A chat can't be saved because the holds can't be read: a failed save, told to the user."""
+
+
 @dataclass
 class ChatGuard:
     """Security T4e: what the holds and the lineage records say about a saved chat.
@@ -159,8 +163,17 @@ class ChatArchive:
         if not any(m["role"] == "user" for m in messages):
             return None
         path = self._find(chat_id)
-        if path is not None and self.guard is not None and self.guard.file_held(path):
-            raise ChatOnHold(chat_id)  # the owner's hold: its file is left exactly as it is, by a save too
+        if path is not None and self.guard is not None:
+            policy = self.guard.policy()
+            if policy.unavailable:
+                # Every file counts as held while the holds can't be read, but that is not "nothing to
+                # save": the save fails, so the chat stays open and nothing unwritten is dropped
+                # (Aura's review 6). The same for a chat file that can't be read (code review).
+                raise HoldsUnreadable("the holds can't be read")
+            if policy.restricted:
+                path.read_bytes()  # an OSError here is a failed save, never a held chat
+                if self.guard.file_held(path, policy):
+                    raise ChatOnHold(chat_id)  # the owner's hold: its file is left exactly as it is, by a save too
         metadata = _front(path.read_text(encoding="utf-8")) if path else {}
         created = metadata.get("created") if path else None
         archived = metadata.get("archived", "").casefold() == "true"

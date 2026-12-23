@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -107,7 +108,7 @@ class Policy:
                 or self.in_window(path, handle, missing_ok))
 
 
-def keep_birth_time(old: Path, new: Path) -> None:
+def keep_birth_time(old: Path | str, new: Path | str, dir_fd: int | None = None) -> None:
     """Before `new` replaces `old`: carry the creation time over. A save by replacing a file gives it a
     new creation time, and a hold's line (decision 6) starts at the held file's creation, so without
     this an edit today would hide what was made from the file last month. On APFS, setting a file's
@@ -115,18 +116,34 @@ def keep_birth_time(old: Path, new: Path) -> None:
     not. Best effort where the first step fails (another file system: the new time stays, a documented
     limit). But never the dangerous half: if the modification time was set back and can't be set to
     now again, this raises OSError and the caller must not publish `new`, which would look older than
-    it is and fall before the line (Aura's review 5)."""
-    try:
-        born = getattr(os.stat(old), "st_birthtime", None)
-    except OSError:
-        return
+    it is and fall before the line (Aura's review 5). `dir_fd`: both names are in that open folder
+    (the Moments store writes by folder handle)."""
+    births = []
+    for follow in (False, True):  # a link and what it leads to: the earlier of the two
+        try:
+            births.append(getattr(os.stat(old, dir_fd=dir_fd, follow_symlinks=follow), "st_birthtime", None))
+        except OSError:
+            pass
+    born = min((b for b in births if b), default=None)
     if not born:
         return
     try:
-        os.utime(new, (born, born))
+        os.utime(new, (born, born), dir_fd=dir_fd, follow_symlinks=False)
     except OSError:
         return
-    os.utime(new, None)
+    os.utime(new, None, dir_fd=dir_fd, follow_symlinks=False)
+
+
+def fresh_copy(source: Path | str, target: Path | str) -> Path | str:
+    """The one way a file is copied into the Vault (and shutil.copytree's `copy_function` there): its
+    bytes and mode, the source's creation time, and a modification time of now. Decision 6 needs both
+    times. A copy that kept the source's old modification time would sit before a hold's line though
+    it arrived after it (Aura's ruling D), and one that arrived with a new creation time would start
+    the line too late if it is flagged later: a restored savepoint must not make every file in it
+    look born today (code review, 2026-12-23). Raises OSError where keep_birth_time does."""
+    shutil.copy(source, target)
+    keep_birth_time(source, target)
+    return target
 
 
 EMPTY = Policy("empty", frozenset(), frozenset())

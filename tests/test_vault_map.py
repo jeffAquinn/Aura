@@ -165,3 +165,19 @@ def test_refresh_skips_a_removed_part_and_links(vault, tmp_path):
     vault_map.refresh(vault)
     state = _state(vault)
     assert "Wisdom" not in state and "| [Knowledge](<Knowledge/>) | 0 | |" in state
+
+
+def test_a_refreshed_map_keeps_its_creation_time(tmp_path):
+    # Decision 6 (Aura's review 6): a hold's line starts at the held file's creation, so a save by
+    # replacing the Map must not give it a new one.
+    import os
+
+    vault = Vault(tmp_path / "vault", AuditLog(tmp_path / "audit.jsonl"))
+    vault_map.seed(vault)
+    path = vault.root / "Map_of_the_Ascent.md"
+    os.utime(path, (1_700_000_000, 1_700_000_000))  # on APFS this moves the creation time back too
+    born = os.stat(path).st_birthtime
+    (vault.root / "Knowledge").mkdir(exist_ok=True)
+    (vault.root / "Knowledge" / "tides.md").write_text("# Tides\n")
+    assert vault_map.refresh(vault) == "refreshed"
+    assert abs(os.stat(path).st_birthtime - born) < 2 and os.stat(path).st_mtime > born + 1000  # born then, changed now

@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from aura.holds import keep_birth_time
 from aura.moments.models import Identifier, Moment
 from aura.moments.vault import FOLDERS, INDEX, render
 from aura.private_places import MOMENTS
@@ -94,6 +95,7 @@ def replace(fd: int, name: str, content: bytes):
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
+        keep_birth_time(name, temporary, dir_fd=fd)  # decision 6: a rewritten file keeps its creation time
         os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
         os.fsync(fd)
     finally:

@@ -1537,6 +1537,46 @@ def test_a_copy_staged_for_a_sandbox_is_judged_by_the_copy_in_hand(app, owner):
         assert list(staged.manifest) == ["older.md"]
     finally:
         staged.remove()
+    # The Vault file goes away right after it was copied: the copy in hand is still judged, by its own time.
+    from aura import personal_data
+    real = personal_data._snapshot_file
+
+    def copy_then_remove(source, target, name, **kwargs):
+        done = real(source, target, name, **kwargs)
+        (vault.root / name).unlink(missing_ok=True)
+        return done
+    personal_data._snapshot_file = copy_then_remove
+    try:
+        staged = stage(vault.root, ["older.md"], policy=vault.policy())  # older than the line: supplied
+        staged.remove()
+        _aged(vault.root / "derived.md", 1800)
+        with pytest.raises(InputRefused):
+            stage(vault.root, ["derived.md"], policy=vault.policy())  # inside the line: refused by the copy's time
+    finally:
+        personal_data._snapshot_file = real
+
+
+def test_the_users_undo_of_a_deletion_still_works_while_records_are_uncertain(app, owner):
+    # It returns no bytes and writes a new file, which the write itself is asked about again.
+    from aura.audit import acting_as
+    from aura.tools.vault import VaultError
+    client, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    _aged(vault.root / "report.md", 3600, "figures\n")
+    vault.write("notes-old.md", "an old note\n")
+    with acting_as("aura"):
+        vault.delete("notes-old.md")
+    deleted = [e for e in aura.toolbox.audit.entries() if e["event"] == "agent_change"][-1]
+    owner.flag(vault.root / "report.md")
+    records.uncertain_marker.write_text("lost\n")
+    neo = {**USER, "X-Aura-Actor": "neo"}
+    assert client.post(f"/v1/changes/{deleted['id']}/undo", json={}, headers=neo).status_code == 403  # the user's alone
+    assert not (vault.root / "notes-old.md").exists()
+    assert client.post(f"/v1/changes/{deleted['id']}/undo", json={}, headers=USER).status_code == 200
+    assert (vault.root / "notes-old.md").read_text() == "an old note\n"
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.read("notes-old.md")  # restored inside the window: no model reads it until the records are certain
+    assert client.get(f"/v1/changes/{deleted['id']}", headers=USER).status_code == 403  # shown to nobody: it is a new file now
 
 
 def test_a_replaced_file_never_ends_up_looking_older_than_it_is(app, monkeypatch):
@@ -1562,3 +1602,29 @@ def test_a_replaced_file_never_ends_up_looking_older_than_it_is(app, monkeypatch
     monkeypatch.setattr(holds.os, "utime", real)
     assert (vault.root / "note.md").read_text() == "old text\n"  # the original is as it was
     assert not [p for p in vault.root.iterdir() if p.stat().st_mtime < started - 5000 and p.name != "note.md" and p.suffix == ".tmp"]
+
+
+def test_the_maps_refresh_doesnt_wash_a_version_made_from_held_content(app, owner):
+    # Code review, 2026-12-23: the Map is a file a conversation may write. Its daily refresh rewrites it
+    # with a new digest, and with no record of that the new version was readable again.
+    from aura import lineage as lin
+    from aura.tools import vault_map
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    vault_map.seed(vault)
+    thread = holder("thread", "t-map")
+    (vault.root / "report.md").write_text("SOURCE-MARK\n")
+    records.begin(thread)
+    records.read(thread, vault.root / "report.md", sha(b"SOURCE-MARK\n"))
+    with lin.acting_for(thread):
+        vault.write(vault_map.MAP, (vault.root / vault_map.MAP).read_text() + "\nA line made from SOURCE-MARK.\n", overwrite=True)
+    (vault.root / "Knowledge").mkdir(exist_ok=True)
+    (vault.root / "Knowledge" / "tides.md").write_text("# Tides\n")
+    assert vault_map.refresh(vault) == "refreshed"  # no hold yet: rewritten, and on record as made from the last version
+    owner.flag(vault.root / "report.md")
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.read(vault_map.MAP)
+    before = (vault.root / vault_map.MAP).read_bytes()
+    (vault.root / "Knowledge" / "moon.md").write_text("# Moon\n")
+    assert vault_map.refresh(vault) == "on hold" and (vault.root / vault_map.MAP).read_bytes() == before

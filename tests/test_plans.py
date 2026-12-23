@@ -535,3 +535,19 @@ def test_bound_plan_roundtrip_and_material_changes():
     with pytest.raises(PlanError, match="approval"):
         p.replan(five_tasks(), Ruling("s1","change","reason","cost"))
     assert p.stop()
+
+
+def test_a_copy_that_cant_keep_its_creation_time_is_not_published_and_leaves_nothing_behind(copied, monkeypatch):
+    # Code review, 2026-12-23: the temporary file stayed in the folder, with the new text and a
+    # modification time set back, where a search could reach it.
+    import aura.plans as plans_module
+    plans, folder = copied
+    plan = plans.create(make("Write a research note", [step("Search the vault", tool="search_vault", done_when="notes listed")], TOOLS))
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+
+    def fails(old, new):
+        raise OSError("the time couldn't be set forward again")
+    monkeypatch.setattr(plans_module, "keep_birth_time", fails)
+    plan.objective = "Write a different note"
+    plans._write_copy(plan)
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before  # the old copy, and no .tmp

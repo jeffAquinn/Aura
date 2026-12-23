@@ -28,7 +28,7 @@ from aura.audit import AuditLog, acting_as, asked_by, current_actor
 from aura.capabilities import GENERATED_MARK, RENDERED
 from aura.changes import ChangeStore
 from aura.corrections import CorrectionStore
-from aura.holds import EMPTY, REFUSAL, HoldStore, Policy, keep_birth_time
+from aura.holds import EMPTY, REFUSAL, HoldStore, Policy, fresh_copy, keep_birth_time
 
 READ_LIMIT = 24_000  # chars one read_file call returns (~6k tokens; the offset reads on)
 LIST_LIMIT = 1_000  # entries returned by list_vault
@@ -641,7 +641,7 @@ class Vault:
                     if (name in PROJECT_COPY_SKIP or entry.is_symlink() or not entry.is_file()
                             or (current == source and name.casefold() == "skills")):  # it would stand in the registry's place
                         continue
-                    shutil.copy2(entry, destination / name)
+                    fresh_copy(entry, destination / name)
                     files += 1
             staging.replace(target)
         except Exception:
@@ -692,7 +692,7 @@ class Vault:
             staging = Path(tempfile.mkdtemp(prefix=".migrate-", dir=target))  # what is compared is what is installed
             try:
                 copy = staging / folder.name
-                shutil.copytree(folder, copy, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
+                shutil.copytree(folder, copy, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"), copy_function=fresh_copy)
                 # Exact: a digest that several sets of files could share proves nothing (Aura's review).
                 if evidence.digest(copy)[:2] == (approved[folder.name], True):
                     copy.rename(target / folder.name)

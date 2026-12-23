@@ -54,6 +54,7 @@ from aura.governor.modules import (
 )
 from aura.governor.provenance import check_package, normalize, resolve
 from aura.governor.scan import FileUse, scan_skill
+from aura.holds import fresh_copy
 from aura.skills import (
     HOL_RUNNER,
     LIVE_SKILLS,
@@ -851,7 +852,7 @@ class Workshop:
         place.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".offering-", dir=place.parent) as making:
             copy = Path(making) / place.name  # by its own name, which its manifest must match
-            shutil.copytree(source, copy, symlinks=True, ignore=shutil.ignore_patterns(*leave_out))
+            shutil.copytree(source, copy, symlinks=True, ignore=shutil.ignore_patterns(*leave_out), copy_function=fresh_copy)
             if any(path.is_symlink() for path in copy.rglob("*")):  # one that appeared since
                 raise WorkshopError(f"'{place.name}' can't hold a link")
             finish(copy)
@@ -1024,7 +1025,7 @@ class Workshop:
         dest = task.worktree / folder / name
         self._unlinked(task.source or inbox / name)
         shutil.copytree(task.source or inbox / name, dest, symlinks=True,
-                        ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))  # fmt: skip
+                        ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"), copy_function=fresh_copy)  # fmt: skip
         task.source_print = quarantine.fingerprint(dest)
         self._checkpoint(task, 12, "Recording the proposed skill for review…")
 
@@ -1619,7 +1620,7 @@ class Workshop:
             return said if (task.origin or {}).get("improve") else (
                 f"{said} The Skills Inbox already holds another {task.skill}, so this one wasn't put there.")
         place.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source, place, symlinks=True)
+        shutil.copytree(source, place, symlinks=True, copy_function=fresh_copy)
         return f"{said} The skill waits in the Skills Inbox for a new audit."
 
     def discard(self, task_id: str, message: str) -> None:
@@ -1765,7 +1766,7 @@ class Workshop:
         try:
             # Copied first, and the copy is what is checked: nothing that lands in the staging folder since can be
             # installed, nor compiled code beside the source, which no digest covers.
-            shutil.copytree(staged, ready, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
+            shutil.copytree(staged, ready, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"), copy_function=fresh_copy)
             if not task.digest or evidence.digest(ready)[:2] != (task.digest, True):
                 raise WorkshopError(f"'{name}' changed after its audit, so it wasn't installed; audit it again")
             if live.exists():

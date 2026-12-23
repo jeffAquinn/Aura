@@ -1643,7 +1643,11 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 aura.keep_chat_mark(chat)  # read after the text and saved before it: never the older of the two (R2)
                 archive.save(chat, messages, holder=aura._holder())
             except ChatOnHold:
-                return True  # the chat's own file is held: it is left exactly as it is, and nothing is lost by that
+                # The chat's own file is held: it is left exactly as it is. Its conversation is on hold too
+                # (it wrote that file), so at most a turn that was in flight when the flag landed isn't in
+                # the file. Leaving the chat goes on: a hold must never trap the user in a conversation.
+                log.info("the open chat's file is held, so it wasn't saved again")
+                return True
             except (OSError, sqlite3.Error):
                 log.exception("couldn't save the chat")
                 return False
@@ -1661,6 +1665,15 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         aura.toolbox.state.set_meta("chat:mac", uuid.uuid4().hex)
 
     UNSAVED_CHAT = "This chat couldn't be saved, so Aura stayed in it. Check that the Vault's disk has space, then try again."
+    UNSAVED_HOLDS = ("This chat couldn't be saved because the security holds can't be read, so Aura stayed in it. "
+                     "Nothing was lost. Try again once the holds can be read.")
+
+    def unsaved() -> str:
+        """Why the open chat couldn't be saved, for the user."""
+        try:
+            return UNSAVED_HOLDS if aura.toolbox.vault.policy().unavailable else UNSAVED_CHAT
+        except Exception:  # noqa: BLE001 - the message must never be what fails
+            return UNSAVED_CHAT
 
     app.state.last_active = 0.0  # time.monotonic() of the last chat or approval
     sleeper: IdleSleep | None = None  # set below for the installed app (not tests)
@@ -2295,7 +2308,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         try:
             with chat_lock:
                 if not save_chat():  # the chat being left stays in Chats/
-                    return _error(500, UNSAVED_CHAT)
+                    return _error(500, unsaved())
                 let_go_of_chat()
                 aura.new_conversation(end_plan=True)
                 hol_agent.forget_earlier_chat()  # a new chat: the next Create session's Trinity starts clean
@@ -2414,7 +2427,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 return _error(404, "There's no saved chat with that id.")
             with chat_lock:
                 if not save_chat():
-                    return _error(500, UNSAVED_CHAT)
+                    return _error(500, unsaved())
                 try:
                     let_go_of_chat()
                     hol_agent.forget_earlier_chat()  # another conversation: the Create one before it isn't its background

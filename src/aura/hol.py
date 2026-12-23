@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from aura.audit import AuditLog
+from aura.holds import fresh_copy, keep_birth_time
 from aura.vault_git import VaultRepo
 from aura.config import Settings
 from aura.tools.vault import BUILD_OUTPUT
@@ -331,6 +332,7 @@ class HolManager:
                             if handle is None:
                                 raise HolError("Git HEAD contained an unreadable file.")
                             target.write_bytes(handle.read())
+                            keep_birth_time(project / path, target)  # decision 6: the file it replaces was born earlier
                 self._replace_project(extracted, permitted_parent=staging)
             finally:
                 shutil.rmtree(staging, ignore_errors=True)
@@ -371,7 +373,7 @@ class HolManager:
                 raise HolError("The Vault's skills folder is a link, and a restore would lose it.")
             self._copy_tree(source, replacement)
             if skills.is_dir():
-                shutil.copytree(skills, replacement / "skills", symlinks=True)
+                shutil.copytree(skills, replacement / "skills", symlinks=True, copy_function=fresh_copy)
             if history.is_dir() and not history.is_symlink():
                 history.replace(replacement / ".git")
                 moved = True
@@ -416,7 +418,7 @@ class HolManager:
                 dirs[:] = [name for name in dirs if name.casefold() != "skills"]
                 files = [name for name in files if name.casefold() != "skills"]  # a file would stand in the registry's place
             for name in files:
-                shutil.copy2(current_path / name, dest / name)
+                fresh_copy(current_path / name, dest / name)
 
     def _load_savepoints(self) -> list[Savepoint]:
         try:

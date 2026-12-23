@@ -521,3 +521,24 @@ def test_retention_is_opt_in_and_only_applies_to_new_validations(vault, tmp_path
     review.turn("chat", "third", "It finally clicked", None, review.generation)
     draft = review.service.pending()[-1]
     assert len(review.decide(Decision(action="acknowledge", id=draft.id, revision=draft.revision))["saved"]) == 1
+
+
+def test_a_rewritten_moments_file_keeps_its_creation_time(tmp_path):
+    # Decision 6 (Aura's review 6): the Moments store saves by replacing a file, by folder handle.
+    import os
+
+    from aura.moments import store
+    folder = tmp_path / "moments"
+    folder.mkdir()
+    (folder / "index.md").write_text("first\n")
+    os.utime(folder / "index.md", (1_700_000_000, 1_700_000_000))  # on APFS this moves the creation time back too
+    born = os.stat(folder / "index.md").st_birthtime
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        store.replace(fd, "index.md", b"second\n")
+        store.replace(fd, "new.md", b"a new file\n")  # nothing to carry over: written as before
+    finally:
+        os.close(fd)
+    after = os.stat(folder / "index.md")
+    assert (folder / "index.md").read_bytes() == b"second\n" and (folder / "new.md").read_bytes() == b"a new file\n"
+    assert abs(after.st_birthtime - born) < 2 and after.st_mtime > born + 1000  # born then, changed now

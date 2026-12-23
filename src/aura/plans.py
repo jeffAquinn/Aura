@@ -637,9 +637,12 @@ class PlanStore:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
             tmp.write_text(render(plan, self.mask), encoding="utf-8")
-            if path.exists():
-                keep_birth_time(path, tmp)  # decision 6: a rewritten copy keeps its creation time
-            os.replace(tmp, path)
+            try:
+                if path.exists():
+                    keep_birth_time(path, tmp)  # decision 6: a rewritten copy keeps its creation time
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)  # never left behind half-published, with a time that isn't its own
         except OSError:
             log.warning("couldn't write the copy of plan %s to %s", plan.id, path, exc_info=True)
 

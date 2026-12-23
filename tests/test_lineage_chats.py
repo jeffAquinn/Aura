@@ -228,12 +228,17 @@ def test_a_flagged_chats_file_is_not_rewritten_by_a_save(plain, settings):
     archive = ChatArchive(aura.toolbox.vault.root, guard=guard_for(aura.toolbox))
     path = archive._find(current)
     before = hashlib.sha256(path.read_bytes()).hexdigest()
+    same_file = (path.stat().st_ino, path.stat().st_mtime_ns)  # a rewrite replaces the file: a new inode
     flag(settings, aura, f"Chats/{path.name}")
+    from aura.chats import ChatOnHold
+    with pytest.raises(ChatOnHold):
+        archive.save(current, [{"role": "user", "text": "Something else entirely."}])
     list(aura.stream("Another message."))  # the conversation wrote a file that is now flagged: it is on hold
     client.get("/v1/chats", headers=USER)  # saves the open chat
     assert client.post("/v1/conversation/new", json={}, headers=USER).status_code in (200, 204)  # leaving it still works
     assert client.post("/v1/chats/delete", json={"id": current}, headers=USER).status_code == 403
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before  # left exactly as it is
+    assert (path.stat().st_ino, path.stat().st_mtime_ns) == same_file  # not even rewritten with the same bytes
 
 
 def test_a_chat_rewritten_every_turn_keeps_its_first_creation_time_for_the_line(chats, settings):
@@ -269,3 +274,44 @@ def test_while_records_are_uncertain_the_user_still_sees_and_deletes_their_own_r
     assert shown.status_code == 200 and "zq3figures" in shown.text
     assert titles(client)[first]["title"].startswith("Chat on hold")  # uncertain: its title is hidden
     assert client.post("/v1/chats/delete", json={"id": first}, headers=USER).status_code == 200
+
+
+def test_a_chat_is_not_counted_as_saved_while_the_holds_cant_be_read(plain, settings):
+    # Aura's review 6: with the holds unreadable every file counts as held, and "nothing to save" would
+    # let New Chat drop a conversation that was never written down. The user is told instead.
+    client, aura, _, _ = plain
+    list(aura.stream("A first message in the new chat."))
+    current = client.get("/v1/chats", headers=USER).json()["current"]  # saved
+    (aura.toolbox.vault.root / "elsewhere.md").write_text("unrelated\n")
+    flag(settings, aura, "elsewhere.md")
+    aura.toolbox.vault.holds.path.write_bytes(b"{}")  # the holds can't be read
+    assert aura.toolbox.vault.policy().unavailable
+    answer = client.post("/v1/conversation/new", json={}, headers=USER)
+    assert answer.status_code == 500 and "holds can't be read" in answer.text and "disk" not in answer.text
+    assert aura.thread_id and client.get("/v1/conversation", headers=USER).json()["messages"]  # still open, nothing dropped
+    assert current
+
+
+def test_a_chat_whose_file_cant_be_read_is_a_failed_save_not_a_held_chat(plain, settings, monkeypatch):
+    # Code review, 2026-12-23: with any hold active, an unreadable chat file counted as held, so the
+    # save was "nothing to save" and New Chat dropped the turns.
+    from pathlib import Path
+
+    from aura.chats import ChatArchive, guard_for
+    client, aura, _, _ = plain
+    list(aura.stream("A first message in the new chat."))
+    current = client.get("/v1/chats", headers=USER).json()["current"]  # saved
+    (aura.toolbox.vault.root / "elsewhere.md").write_text("unrelated\n")
+    flag(settings, aura, "elsewhere.md")
+    archive = ChatArchive(aura.toolbox.vault.root, guard=guard_for(aura.toolbox))
+    path = archive._find(current)
+    real = Path.read_bytes
+
+    def unreadable(self):
+        if self == path:
+            raise PermissionError("no")
+        return real(self)
+    monkeypatch.setattr(Path, "read_bytes", unreadable)
+    with pytest.raises(OSError):
+        archive.save(current, [{"role": "user", "text": "Something else entirely."}])
+    assert client.post("/v1/conversation/new", json={}, headers=USER).status_code == 500  # still in the chat

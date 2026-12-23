@@ -293,3 +293,39 @@ def test_flag_and_release_are_audited_by_case_only(vault, settings, monkeypatch,
     log = settings.audit_log.read_text()
     assert '"vault_hold_flagged"' in log and '"vault_hold_released"' in log and log.count(case) == 2
     assert "audited.md" not in log and holds.hashlib.sha256(b"held bytes").hexdigest() not in log
+
+
+def test_a_flagged_file_cant_be_moved_out_of_the_vault_by_tidying(vault, owner, tmp_path):
+    # Aura's review 6: "only moves out" must not be a way around a hold. Tidying moves clutter to the
+    # Trash; a flagged file stays where it is, and so does any folder while a hold is active.
+    scratch = vault.root / "_scratch"
+    (scratch / "build").mkdir(parents=True)
+    (scratch / "held.md").write_bytes(b"not for a model")
+    (scratch / "other.md").write_bytes(b"plain clutter")
+    owner.flag(scratch / "held.md")
+    trash = tmp_path / "trash"
+    trash.mkdir()
+    said = vault.trash(["_scratch/held.md", "_scratch/build", "_scratch/other.md"], trash_dir=trash)
+    assert (scratch / "held.md").exists() and (scratch / "build").is_dir()
+    assert [p.name for p in trash.iterdir()] == ["other.md"]
+    assert "not for a model" not in said and "unavailable" in said
+
+
+def test_a_fresh_copy_carries_the_creation_time_and_arrives_now(tmp_path):
+    # The one copy used for the Vault (holds.fresh_copy), also as shutil.copytree's copy_function.
+    import os
+
+    source = tmp_path / "from" / "tool.sh"
+    source.parent.mkdir()
+    source.write_text("#!/bin/sh\n")
+    source.chmod(0o755)
+    os.utime(source, (1_700_000_000, 1_700_000_000))  # on APFS this moves the creation time back too
+    born = os.stat(source).st_birthtime
+    shutil.copytree(source.parent, tmp_path / "to", copy_function=holds.fresh_copy)
+    copied = os.stat(tmp_path / "to" / "tool.sh")
+    assert abs(copied.st_birthtime - born) < 2 and copied.st_mtime > born + 1000 and copied.st_mode & 0o111
+    link, new = tmp_path / "link.sh", tmp_path / "new.sh"
+    link.symlink_to(source)  # a link made today to an old file: the earlier of the two is carried
+    new.write_text("made today\n")
+    holds.keep_birth_time(link, new)
+    assert abs(os.stat(new).st_birthtime - born) < 2 and os.stat(new).st_mtime > born + 1000

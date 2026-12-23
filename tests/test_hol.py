@@ -474,3 +474,22 @@ def test_a_skills_inbox_that_links_to_itself_doesnt_stop_aura(settings):  # code
     settings.skills_inbox.symlink_to(settings.skills_inbox)
     manager.ensure_builtin_candidate()
     assert "hol_session_offer_refused" in settings.audit_log.read_text()
+
+
+def test_a_restored_savepoint_keeps_each_files_creation_time_and_gets_a_new_modification_time(settings):
+    # Decision 6 needs both (code review, 2026-12-23). A hold's line starts at the held file's creation,
+    # so a restore must not make every file look born today; and a file that arrives now must not
+    # carry an old modification time, or it would sit before a line it arrived after.
+    import os
+
+    manager, _ = hol(settings)
+    root = settings.project_sandbox_dir
+    (root / "keep.txt").write_text("one")
+    os.utime(root / "keep.txt", (1_700_000_000, 1_700_000_000))  # on APFS this moves the creation time back too
+    born = os.stat(root / "keep.txt").st_birthtime
+    point = manager.create_savepoint("one")
+    (root / "keep.txt").write_text("changed")
+    manager.restore_savepoint(point["id"])
+    after = os.stat(root / "keep.txt")
+    assert (root / "keep.txt").read_text() == "one"
+    assert abs(after.st_birthtime - born) < 2 and after.st_mtime > born + 1000  # born then, arrived now

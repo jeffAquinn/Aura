@@ -12,11 +12,14 @@ overwrites anything (`refresh` rewrites one marked section of the Map and nothin
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
 from datetime import date
 from pathlib import Path
 
+from aura import lineage
+from aura.holds import keep_birth_time
 from aura.private_places import MOMENTS, is_moment
 from aura.tools.vault import RESOLUTION, Vault
 
@@ -213,6 +216,9 @@ def state_text(vault: Vault) -> str:
                       *rows, STATE_END])
 
 
+REFRESH = lineage.holder("job", "map-refresh")  # every refresh, as one holder: each version is made from the last
+
+
 def refresh(vault: Vault) -> str:
     """Bring the Map's marked section level with the Vault. Returns what happened: "refreshed",
     "unchanged", "no map" (never created here: a Map the user removed stays removed) or "markers
@@ -225,7 +231,10 @@ def _refresh_locked(vault: Vault) -> str:
     path = vault.root / MAP
     if path.is_symlink() or not path.is_file():
         return "no map"
-    text = path.read_text(encoding="utf-8")
+    raw = path.read_bytes()
+    if vault.policy().restricted and vault.policy().blocks(path, raw):
+        return "on hold"  # left exactly as it is: a rewrite would give held text a digest nothing knows
+    text = raw.decode("utf-8")
     section = state_text(vault)
     starts, ends = text.count(STATE_START), text.count(STATE_END)
     if starts == 0 and ends == 0:
@@ -236,12 +245,24 @@ def _refresh_locked(vault: Vault) -> str:
         return "markers unreadable"
     if fresh == text:
         return "unchanged"
+    # The new file is made from the old one's text, which a conversation may have written. On record,
+    # so a hold that reaches the old version reaches this one (code review, 2026-12-23). Not saved:
+    # not rewritten.
+    records = getattr(getattr(vault, "holds", None), "lineage", None)
+    if records is not None:
+        try:
+            records.begin(REFRESH)
+            records.read(REFRESH, path, hashlib.sha256(raw).hexdigest())
+            records.wrote(REFRESH, path, hashlib.sha256(fresh.encode("utf-8")).hexdigest())
+        except OSError:
+            return "not recorded"
     with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as output:
         temporary = Path(output.name)
         try:
             output.write(fresh)
             output.flush()
             os.fsync(output.fileno())
+            keep_birth_time(path, temporary)  # decision 6: a refreshed Map keeps its creation time
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)

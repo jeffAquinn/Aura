@@ -40,7 +40,7 @@ from aura.masking import PATTERNS_ONLY, Masker
 from aura.secrets import Secrets
 from aura.skills import NAME
 from aura.state import StateStore, cap
-from aura.tools.vault import Vault, human_size
+from aura.tools.vault import Vault, VaultError, human_size
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "examples" / "skills" / "pdf_text"
 RUNNING = ("queued", "developing", "auditing", "repairing")
@@ -511,8 +511,12 @@ class Developer:
             t = VaultTask(id="v-" + uuid.uuid4().hex[:8], engine=engine, task=task.strip())
             root = self.settings.dev_dir / t.id
             try:
-                t.copy = vt.prepare(vault, folder, root / "work")
-            except (vt.VaultTaskError, OSError) as err:
+                # Security T4i: the job has its own name in the lineage records. What it is given is
+                # recorded for it before the engine sees the copy, and stays on record after it ends.
+                self._begin_job(vault, t.id)
+                with lineage.acting_for(lineage.holder("job", t.id)):
+                    t.copy = vt.prepare(vault, folder, root / "work")
+            except (vt.VaultTaskError, VaultError, OSError) as err:
                 shutil.rmtree(root, ignore_errors=True)
                 raise DeveloperError(str(err)) from err
             self.tasks[key] = t
@@ -545,6 +549,26 @@ class Developer:
         finally:
             self._busy.release()
 
+    @staticmethod
+    def _begin_job(vault: Vault, job_id: str) -> str | None:
+        """Start the job's own lineage record and link it both ways with whoever started it (the
+        conversation whose tool call this is): the task's words come from there, and the job's summary
+        and diffs go back there. Both before it starts, so no failure later can leave a result with
+        no link (code review, 2026-12-23). Returns that starter. A starter whose history is unknown
+        hands that on. Raises OSError when it can't be saved: the job doesn't start."""
+        records = getattr(vault.holds, "lineage", None)
+        starter = lineage.current()
+        if records is None:
+            return starter
+        job = lineage.holder("job", job_id)
+        records.begin(job)
+        if starter is not None:
+            if records.unknown_history(starter):
+                records.derive(lineage.UNKNOWN, job)
+            records.derive(starter, job)
+            records.derive(job, starter)
+        return starter
+
     def finish_task(self, key: str, vault: Vault, allowed: list[bool] | None = None) -> list[str]:
         """Write the changes the user allowed (none when `allowed` is None), then drop the copy."""
         # awaiting → finishing, atomically: a second finish (a retried approval) writes nothing.
@@ -558,7 +582,8 @@ class Developer:
         try:
             if allowed is None or t.copy is None:
                 return []
-            return vt.apply(vault, t.copy, self.settings.dev_dir / t.id / "work", t.changes, allowed)
+            with lineage.acting_for(lineage.holder("job", t.id)):  # T4i: what is written is the job's output
+                return vt.apply(vault, t.copy, self.settings.dev_dir / t.id / "work", t.changes, allowed)
         finally:
             shutil.rmtree(self.settings.dev_dir / t.id, ignore_errors=True)
             self.state.delete_record("vault_task", key)

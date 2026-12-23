@@ -152,15 +152,18 @@ def _current(vault: Any, path: str, reading: bool = False) -> tuple[bytes | None
     return data, hashlib.sha256(data).hexdigest() if data is not None else None
 
 
-def _refuse_held(vault: Any, path: str, *content: bytes | None, digests: tuple[str | None, ...] = ()) -> None:
+def _refuse_held(vault: Any, path: str, *content: bytes | None, digests: tuple[str | None, ...] = (),
+                 missing_ok: bool = False) -> None:
     """Security T4: a change record is another way to a file's bytes. If the file's path, its bytes now
     or its earlier bytes are held, nothing of the change is returned, in a reply or in a conflict's detail."""
     policy = vault.policy()  # no fallback: a vault that can't say what is held shows nothing (Aura's L5)
     if not policy.restricted:
         return
     target = vault.resolve(path)
+    # `missing_ok`: only for an undo of a deletion, which returns no bytes and writes a new file (the
+    # write is asked again, as a new file). To show a change, a file that isn't there stays withheld.
     if (any(data is not None and policy.blocks(target, data) for data in content)
-            or any(digest and policy.matches(target, digest) for digest in digests)):
+            or any(digest and policy.matches(target, digest, missing_ok=missing_ok) for digest in digests)):
         raise ChangeError(REFUSAL, 403)
 
 
@@ -191,7 +194,7 @@ def undo(vault: Any, record: dict[str, Any], confirm_sha256: str | None = None) 
     store: ChangeStore = vault.changes
     path, before = record["path"], record.get("before_sha256")
     data, digest = _current(vault, path)
-    _refuse_held(vault, path, data, digests=(before,))
+    _refuse_held(vault, path, data, digests=(before,), missing_ok=data is None)
     if before is None and data is None:  # the agent created it, and it's already gone
         return f"'{path}' is already gone."
     state = digest or ABSENT

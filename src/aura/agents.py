@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from aura.audit import AuditLog
+from aura.holds import fresh_copy
 from aura.skills import SkillError, is_approved, read_approvals, real_folder
 
 
@@ -361,7 +362,7 @@ class AgentRegistry:
             raise AgentError("only suspended, expired, unaudited or changed agents require revalidation")
         if target.exists():
             raise AgentError(f"'{name}' is already in the Agent Inbox")
-        shutil.copytree(source, target, symlinks=False)
+        shutil.copytree(source, target, symlinks=False, copy_function=fresh_copy)
         self.audit.record("agent_revalidation_proposed", agent=name, prior_state=state)
         return {**load_manifest(target), "state": "candidate", "review_by": ""}
 
