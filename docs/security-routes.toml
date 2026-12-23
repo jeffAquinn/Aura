@@ -422,10 +422,12 @@ cancel = "before copying and each consultation"
 trace = "session snapshot to review"
 stop = "cancel consultation and withhold response"
 coverage = "uncovered"
-partly = "Covered: Trinity refuses while any hold is active; the Vault's current files she reads are recorded for the session, and her reply links the session into the conversation it joins (tests/test_trinity_agent.py). An adviser's call that leaves this Mac is on the outbound ledger. Her engine's run ends when her session is stopped (tests/test_containment.py). Not covered: a consultation that belongs to no session has no name to stop it by; it ends with its turn."
+partly = "Covered: Trinity refuses while any hold is active; the Vault's current files she reads are recorded for the session, and her reply links the session into the conversation it joins (tests/test_trinity_agent.py). An adviser's call that leaves this Mac is on the outbound ledger. Her engine's run ends when her session is stopped (tests/test_containment.py). Files she asks to have read in full are checked against the holds and recorded as the session's reads before any reader's prompt is built; each reader's run and the write-up's is a send under the session's name, and none starts, and nothing a reader wrote is given, under a hold or after a stop on record (tests/test_architect_review.py). Not covered: a consultation that belongs to no session has no name to stop it by; it ends with its turn."
 [surface.trinity.paths]
 "trinity_agent.py:TrinityAgent.turn" = "model"
 "trinity_agent.py:TrinityAgent._current_files" = "copy"
+"trinity_agent.py:TrinityAgent._read_in_slices" = "model"
+"trinity_agent.py:TrinityAgent._engine_run" = "model"
 [surface.trinity.mcp]
 "consult_mcp.consult_trinity" = "model"
 
@@ -519,6 +521,7 @@ partly = "Covered: a skill run stages only its declared inputs under the hold ch
 "skill_mcp.run_skill" = "launch"
 [surface.skills.skills]
 "acceptance_check" = "launch"
+"architect_review" = "launch"
 "best_practices" = "launch"
 "diagnosing_bugs" = "launch"
 "diff_scope_review" = "launch"

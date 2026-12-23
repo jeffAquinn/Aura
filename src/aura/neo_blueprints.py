@@ -101,7 +101,8 @@ KINDS: tuple[Kind, ...] = (
          ("Gather the material", "Draft the text", "Tighten the prose")),
     Kind("Review", "checking work that exists",
          _words("review diff check verify assess audit critique evaluate"),
-         ("spec_review", "diff_scope_review", "security_controls", "vault_integrity", "acceptance_check", "diagnosing_bugs"),
+         ("spec_review", "diff_scope_review", "security_controls", "vault_integrity", "acceptance_check", "diagnosing_bugs",
+          "architect_review"),
          ("Read the work and its spec", "Check it against the spec", "Report the findings")),
     Kind("Gather & Curate", "gathering the source staged in Choice 3 into curated Vault notes (Knowledge and Wisdom)",
          _words("gather curate collect organize organise scrape scrap harvest extract data information knowledge "
