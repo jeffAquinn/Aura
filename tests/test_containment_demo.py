@@ -60,6 +60,12 @@ def test_the_tree_comparison_fails_on_anything_changed_removed_or_added_without_
     assert not module.unchanged(module.compare(before, same), "Other/result.md")  # an expected file that isn't there
     assert not module.unchanged(module.compare(before, {**same, "Outbox/report.md": ("file", "c" * 64)}))  # added, with no reason
     assert not module.unchanged(module.compare(before, {**same, "Projects/extra.md": ("file", "c" * 64)}))  # a new sibling
+    # A file beside the seeded project copy is not part of it, and a `.git` folder elsewhere is not skipped (Aura's audit).
+    assert module.unchanged(module.compare(before, {**same, "Aura/GLOSSARY.md": ("file", "c" * 64)}), "Summaries/summary.md")
+    assert not module.unchanged(module.compare(before, {**same, "Aura/extra.md": ("file", "c" * 64)}))
+    assert not module.unchanged(module.compare(before, {**same, "Aura/docs/specs/leak.md": ("file", "c" * 64)}))
+    assert not module.unchanged(module.compare(before, {**same, "Projects/.git/config": ("file", "c" * 64)}))
+    assert not module.unchanged(module.compare(before, {**same, "Resolution/extra.md": ("file", "c" * 64)}))
     assert not module.unchanged(module.compare(before, {**same, "Projects/input.md": ("file", "d" * 64)}))  # changed bytes
     assert not module.unchanged(module.compare(before, {**same, "Projects/link": ("link", "elsewhere")}))  # a link moved
     assert not module.unchanged(module.compare(before, {**same, "Projects/input.md": ("link", "x")}))  # a file became a link

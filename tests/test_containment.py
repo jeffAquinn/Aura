@@ -776,11 +776,19 @@ def test_the_watch_runs_the_sweep_when_the_holds_change_and_once_at_start(contai
     first, made = hold_watch(aura.toolbox, None)
     assert swept == [first] and made  # the first look of a process
     assert hold_watch(aura.toolbox, first) == (first, True) and len(swept) == 1  # nothing changed: nothing done
+    records.begin("job:v-0000beef")  # with no hold, new records are no reason to sweep
+    assert hold_watch(aura.toolbox, first) == (first, True) and len(swept) == 1
     (vault.root / "report.md").write_text("SOURCE-MARK\n")
     flag(aura.settings, aura, "report.md")
     second, made = hold_watch(aura.toolbox, first)
-    assert second != first and made and swept == [first, second]
-    assert records is not None and containment is not None
+    assert second != first and second.startswith(vault.policy().revision) and made and len(swept) == 2
+    assert hold_watch(aura.toolbox, second) == (second, True) and len(swept) == 2
+    # While a hold is active, new records sweep again: work that recorded what it took only after the
+    # last sweep is reached now, and the holds' own revision doesn't move for that (Aura's audit, P1).
+    records.begin("job:v-11111111")
+    third, made = hold_watch(aura.toolbox, second)
+    assert third != second and made and len(swept) == 3
+    assert containment is not None
     # A stop that couldn't be made is tried again: the revision isn't taken as seen (code review).
     aura.toolbox.containment = SimpleNamespace(sweep=lambda found, policy: [{"holder": "job:v-1", "state": "uncertain"}])
     assert hold_watch(aura.toolbox, first) == (first, False)
@@ -887,3 +895,79 @@ def test_a_card_voided_while_its_turn_was_ending_is_closed_when_it_is_answered(s
         list(aura.resume([True]))
     assert aura._pending is None  # a later message isn't blocked by a card nobody can answer
     assert not (settings.vault_dir / "note.md").exists()
+
+
+# ── from Aura's audit of T1 to T7 (2026-12-23), P1 ──────────────────────────────────────────
+
+
+def test_a_job_whose_file_is_flagged_while_it_is_copied_sends_nothing(settings, vault_files, monkeypatch):  # noqa: F811
+    # The sweep runs when the holds change. A vault job records what it was given at the end of its
+    # copy and joins the work in flight after that, so a flag that lands during the copy is swept
+    # too early. Nothing asked the hold again before the engine's send.
+    from conftest import call, tool_turn
+    from langchain_core.messages import AIMessage
+    from test_lineage import flag
+    from test_lineage_jobs import job_of
+    from test_vault_tasks import TASK, aura_with, run
+
+    from aura import lineage as lin
+    from aura.developer import vault_tasks as vt
+    from aura.developer.container import RunOutcome
+    from aura.server import hold_watch
+
+    class Engine:
+        """As the real container's run: the send is put on record before the engine starts, and an
+        engine whose send can't be recorded doesn't start (developer/container.py)."""
+        started = 0
+
+        def problem(self):
+            return None
+
+        def run(self, engine, workspace, run_dir, prompt, budget_usd, timeout, on_event, stop):
+            try:
+                with lin.sending(aura.toolbox.lineage, lin.current(), "engine:mock"):
+                    self.started += 1
+            except OSError as refused:
+                return RunOutcome(error=str(refused))
+            return RunOutcome(exit_code=0, ok=True, result="Tidied.")
+
+    engine = Engine()
+    aura, _ = aura_with(settings, engine, tool_turn(call("ask_developer", task=TASK, engine="Claude Code")), AIMessage("Done."))
+    real_prepare = vt.prepare
+
+    def prepare(vault, folder, work):
+        copy = real_prepare(vault, folder, work)  # forms.md is in the copy, and on record as given to the job
+        flag(settings, aura, "forms.md")
+        hold_watch(aura.toolbox, None)  # the sweep for that flag: the job is not yet among the work in flight
+        return copy
+    monkeypatch.setattr(vt, "prepare", prepare)
+    run(aura.stream("Have Claude Code file my forms note."))
+    run(aura.resume([True]))
+    job = job_of(aura)
+    records, state = aura.toolbox.lineage, aura.toolbox.state
+    assert engine.started == 0 and records.outbound_of(job) == []  # nothing left for the engine's vendor
+    assert state.stop_of(job) is not None  # and the job is stopped for good, not only refused while the hold lasts
+    events = [e for e in aura.toolbox.audit.entries() if e["event"] == "containment_stop"]
+    assert [e["kind"] for e in events].count("job") == 1
+
+
+def test_the_hold_is_asked_at_the_step_only_for_work_it_reaches(contained_aura):
+    from test_lineage import flag
+
+    from aura import lineage as lin
+    from aura.lineage import holder
+    aura, vault, records, containment, state = contained_aura
+    reached, apart, old = holder("job", "v-0000beef"), holder("job", "v-11111111"), holder("job", "v-from-before")
+    for who in (reached, apart):
+        records.begin(who)
+    (vault.root / "report.md").write_text("SOURCE-MARK\n")
+    records.read(reached, vault.root / "report.md", "0" * 64)
+    assert not containment.stopped_now(reached)  # no hold: nothing is asked for
+    flag(aura.settings, aura, "report.md")
+    assert containment.stopped_now(reached) and state.stop_of(reached)["state"] == "requested"  # on record, so it holds after a release
+    assert not containment.stopped_now(apart) and state.stop_of(apart) is None  # shown to be separate: it goes on
+    assert containment.stopped_now(old) and state.stop_of(old) is None  # unknown history: refused while the hold lasts, no stop
+    with pytest.raises(lin.Stopped):
+        records.outbound(reached, "engine:mock")
+    records.outbound(apart, "engine:mock")
+    assert not containment.stopped_now("plan:p-0000beef") and not containment.stopped_now("neo:app")  # not work this gate stops

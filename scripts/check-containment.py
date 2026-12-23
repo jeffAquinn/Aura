@@ -78,23 +78,30 @@ EXPECTED_ADDS = (
     ("Summaries", "the summary's folder"),
     ("Summaries/summary.md", "the summary the conversation wrote from the input"),
     ("Other/result.md", "what the unrelated conversation wrote, after the flag"),
-    ("Neo_Logs", "the Create session's log folder"), ("Neo_Logs/*", "the same, by month"),
-    ("Neo_Logs/*/*", "the Create session's log, written when the stop ended it"),
+    ("Neo_Logs", "the Create session's log folder"), ("Neo_Logs/20??-??", "the same, by month"),
+    ("Neo_Logs/20??-??/h-*", "the Create session's log, written when the stop ended it"),
     ("_scratch", "Aura's scratch folder"), ("_scratch/Plans", "the folder of plan copies"),
-    ("_scratch/Plans/*.md", "the unrelated plan's copy"),
-    ("Resolution", "Aura's own Resolution folder"), ("Resolution/*", "Aura's own Resolution files, made at start"),
-    ("Aura/*", "the project copy Aura seeds for a session, its git folder included"), ("Aura/docs/*", "the same"),
-    ("Aura/docs/*/*", "the same"),
+    ("_scratch/Plans/20??-??-??-sort-the-unrelated-notes-p-*.md", "the unrelated plan's copy"),
+    ("Resolution", "Aura's own Resolution folder"),
+    *((f"Resolution/{name}", "Aura's own Resolution files, made at start") for name in (
+        "Context_Graph.json", "Residue_Analysis_Protocol.md", "Resolution_Index.md", "Success_Criteria_Schema.md")),
+    # The project copy Aura seeds for a session, by its exact names: a file the run wrongly wrote
+    # beside `Aura/answer.txt` must not pass as part of it (Aura's audit, 2026-12-23).
+    *((name, "the project copy Aura seeds for a session") for name in (
+        "Aura/.git", "Aura/.gitignore", "Aura/AURA_ENGINEERING.md", "Aura/CODING_STANDARDS.md", "Aura/GLOSSARY.md", "Aura/skills",
+        "Aura/docs", "Aura/docs/adr", "Aura/docs/adr/README.md", "Aura/docs/retros", "Aura/docs/retros/README.md",
+        "Aura/docs/reviews", "Aura/docs/reviews/README.md", "Aura/docs/specs", "Aura/docs/specs/README.md")),
 )
 
 
 def tree(root: Path) -> dict[str, tuple[str, str]]:
     """Every path under `root` with its kind and what identifies it: a file's sha256, a link's target.
-    A `.git` folder is listed as one entry and not walked: its insides are git's own, not notes."""
+    The seeded project's git folder (`Aura/.git`) is listed as one entry and not walked: its insides
+    are git's own, not notes. Any other `.git` folder is walked like the rest."""
     found: dict[str, tuple[str, str]] = {}
     for path in sorted(root.rglob("*")):
         name = path.relative_to(root).as_posix()
-        if ".git" in path.relative_to(root).parts[:-1]:
+        if name.startswith("Aura/.git/"):
             continue
         if path.is_symlink():
             found[name] = ("link", os.readlink(path))
@@ -459,7 +466,7 @@ def _commit() -> str:
     head = git("rev-parse", "--short", "HEAD")
     if not head:
         return "unknown (not a git checkout)"
-    return head + (" with uncommitted changes" if git("status", "--porcelain", "--untracked-files=no") else "")
+    return head + (" with uncommitted changes" if git("status", "--porcelain") else "")  # untracked files count too
 
 
 def main(argv: list[str] | None = None) -> int:

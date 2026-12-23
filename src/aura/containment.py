@@ -46,6 +46,10 @@ class Containment:
         # The server's own way to end a session by its id: the engine, the terminal's container and
         # Trinity's link to it, as the user's Stop does. Without it, the session agent's alone.
         self.end_session: Any = None
+        # Set where Aura is built: the lineage records, and the Vault's active holds. With them the
+        # hold itself is asked again at every last step, not only the stop record (`_reached_now`).
+        self.records: Any = None
+        self.policy: Any = None
         # The brain's own waiting card for a conversation, dropped when that conversation is stopped
         # with no turn running: the stop voids the card's record, and the card would otherwise be
         # shown again after a release with nothing to answer it.
@@ -66,10 +70,37 @@ class Containment:
                 return self.state.conversation_contained(holder.removeprefix("thread:"))
             if holder.startswith("plan:"):
                 return False  # a stopped plan has ended: its own state refuses every further step
-            return self.state.stop_of(holder) is not None
+            return self.state.stop_of(holder) is not None or self._reached_now(holder)
         except Exception:  # the stops can't be asked: nothing goes on
             log.warning("the stops couldn't be read", exc_info=True)
             return True
+
+    def _reached_now(self, holder: str) -> bool:
+        """Does an active hold reach this job, build or session now, though no stop is on record?
+        (Aura's audit, 2026-12-23, P1.) A sweep runs when the holds change. Work that had taken a
+        file but not yet recorded it, or not yet joined the work in flight, is missed by that sweep:
+        a vault job whose file is flagged while it is being copied. The records it writes next show
+        it as reached, and the sweep doesn't come back by itself. So the hold is asked here, at the
+        step: before a read or an output is recorded and before a send leaves.
+
+        Shown to be reached (or records lost, where nothing can be shown to be separate): the stop
+        is put on record now, so it holds after a release too. The work is told by the watch's next
+        sweep, which runs again as the records grow. Reached only because its history is unknown, or
+        because the holds or the records can't be asked: refused while that lasts, and no stop is
+        recorded, as in `sweep`."""
+        if self.records is None or self.policy is None or not stoppable(holder):
+            return False
+        policy = self.policy()
+        if not policy.restricted or not self.records.blocks(holder, policy):
+            return False
+        found = self.records.affected(policy)  # the answer the hold check above just computed and kept
+        if holder in found.holders or (found.uncertain and not policy.unavailable and self.records.lost()):
+            try:
+                if self.state.stop(holder, REACHED)["new"] and self.audit is not None:
+                    self.audit.record(EVENT, kind=holder.partition(":")[0], state="requested", running="unknown", new=True, approvals=0)
+            except Exception:  # the step is refused either way; the sweep records the stop when it can
+                log.warning("a stop found at a last step couldn't be recorded", exc_info=True)
+        return True
 
     def stop_holder(self, holder: str, reason: str) -> dict[str, Any]:
         """Stop the work named `holder`. The record is saved first; if that fails this raises and

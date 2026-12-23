@@ -6,7 +6,9 @@
 # "covered" names the hold that every entry of the surface goes through and the tests that
 # prove it (tests/test_security_routes.py checks that those tests exist). A surface that is
 # only partly covered stays "uncovered" and says under `partly` what is and what is not.
-# Stopping work in flight (the `stop` line of each surface) is T5 and is claimed nowhere yet.
+# Stopping work in flight (the `stop` line of each surface) is T5, shipped 2026-12-23. No surface is
+# marked covered for it alone: each `partly` line says what of the stop is proven for that surface
+# (tests/test_containment.py, scripts/check-containment.py) and what is not.
 # External exposure includes same-user apps, Drive sync and the user's direct shell.
 # Manual paths are source anchors, not exhaustive discovery. Installed skills
 # share manager checks. The skills table enumerates repository manifests only.
@@ -154,7 +156,7 @@ cancel = "before each call and stream emission"
 trace = "input to turn and output"
 stop = "cancel stream and suppress late output"
 coverage = "uncovered"
-partly = "Covered: a conversation a hold reaches answers with the held notice and makes no further model or tool call (tests/test_lineage.py); a model request that leaves this Mac is on the outbound ledger before it goes (tests/test_lineage_outbound.py). Not covered: a turn already in flight when the flag lands finishes its current model call, and cancelling a stream is T5."
+partly = "Covered: a conversation a hold reaches answers with the held notice and makes no further model or tool call (tests/test_lineage.py); a model request that leaves this Mac is on the outbound ledger before it goes (tests/test_lineage_outbound.py). A new hold stops the conversation's turn in flight: its cancel is set, its remaining tool calls don't run and its waiting card is void, also after a restart (tests/test_containment.py). Not covered: a request already sent to a provider can't be recalled; the turn stops at its next cancel check."
 [surface.chat.http]
 "POST /v1/chat" = "model"
 "POST /v1/chat/capacity" = "response"
@@ -167,11 +169,11 @@ partly = "Covered: a conversation a hold reaches answers with the held notice an
 authority = "selected model and provider consent"
 input = "prompt, summary, tool history and fallback"
 disclosure = "each provider request including retry or fallback"
-cancel = "before each transport send, verify all adapters in T5"
+cancel = "before each recorded send: lineage.sending asks the stop and the hold (T5); a send that is not on the ledger is not asked"
 trace = "turn to provider and attempt, cache and retention unknown"
 stop = "cancel pending calls, disclose already sent material"
 coverage = "uncovered"
-partly = "Covered: each request to a provider off this Mac is recorded as attempted before it goes and settled after, by destination class only (tests/test_lineage_outbound.py). A summary and the path planner's call are on it when their model is off this Mac. Not covered: the blueprint proposal, which is sent the user's own words for the goal; cancelling a pending call is T5."
+partly = "Covered: each request to a provider off this Mac is recorded as attempted before it goes and settled after, by destination class only (tests/test_lineage_outbound.py). A summary and the path planner's call are on it when their model is off this Mac. A send by stopped work, or by a job, build or session a hold reaches, is refused before it is recorded, so it isn't made (tests/test_containment.py). Not covered: the blueprint proposal, which is sent the user's own words for the goal; a call already sent can't be recalled."
 [surface.providers.paths]
 "brain.py:build_model" = "model"
 "brain.py:Aura.select_model" = "model"
@@ -388,7 +390,7 @@ cancel = "before copying, refreshing and dispatching"
 trace = "source versions to session and workspace"
 stop = "stop session and queued turns, revoke access to snapshots"
 coverage = "uncovered"
-partly = "Covered: a Neo session is neo:h-<id> in the lineage records; its copy, a staged source and a file put back are checked against the holds and recorded; a Ship is refused when a hold reaches the session or its history is unknown, and is on the outbound ledger (tests/test_lineage_jobs.py, tests/test_lineage_outbound.py). Neo's own requests through the app run as neo:app and are refused while a hold reaches him, except to stop. Not covered: stopping a session and its queued turns is T5; the crew's skills written into the workspace are not recorded; what Neo reads through other app routes while no hold is active is not linked to him."
+partly = "Covered: a Neo session is neo:h-<id> in the lineage records; its copy, a staged source and a file put back are checked against the holds and recorded; a Ship is refused when a hold reaches the session or its history is unknown, and is on the outbound ledger (tests/test_lineage_jobs.py, tests/test_lineage_outbound.py). Neo's own requests through the app run as neo:app and are refused while a hold reaches him, except to stop. A new hold stops the session: its engine, its terminal's container and Trinity's link end, and it ships nothing afterwards, also after a restart or a release (tests/test_containment.py, scripts/check-containment.py). Not covered: the crew's skills written into the workspace are not recorded; what Neo reads through other app routes while no hold is active is not linked to him."
 [surface.session.http]
 "POST /v1/hol/sessions/candidate" = "handoff"
 "POST /v1/hol/blueprint" = "model"
@@ -420,7 +422,7 @@ cancel = "before copying and each consultation"
 trace = "session snapshot to review"
 stop = "cancel consultation and withhold response"
 coverage = "uncovered"
-partly = "Covered: Trinity refuses while any hold is active; the Vault's current files she reads are recorded for the session, and her reply links the session into the conversation it joins (tests/test_trinity_agent.py). An adviser's call that leaves this Mac is on the outbound ledger. Not covered: cancelling a consultation is T5."
+partly = "Covered: Trinity refuses while any hold is active; the Vault's current files she reads are recorded for the session, and her reply links the session into the conversation it joins (tests/test_trinity_agent.py). An adviser's call that leaves this Mac is on the outbound ledger. Her engine's run ends when her session is stopped (tests/test_containment.py). Not covered: a consultation that belongs to no session has no name to stop it by; it ends with its turn."
 [surface.trinity.paths]
 "trinity_agent.py:TrinityAgent.turn" = "model"
 "trinity_agent.py:TrinityAgent._current_files" = "copy"
@@ -446,7 +448,7 @@ cancel = "before copying, mounting and accepting evidence"
 trace = "workspace version to verification result"
 stop = "cancel check and invalidate evidence"
 coverage = "uncovered"
-partly = "Covered: no check container starts while any hold is active, and files put back for a goal check are checked and recorded. Not covered: cancelling a running check is T5."
+partly = "Covered: no check container starts while any hold is active, and files put back for a goal check are checked and recorded. Not covered: a check already running when a hold lands runs to its end or its time limit. T5 built no stop for it."
 [surface.check.paths]
 "developer/container.py:DevContainer.run_check" = "check"
 "developer/container.py:execute_check" = "check"
@@ -572,7 +574,7 @@ cancel = "before capture, delivery and action execution"
 trace = "grant, action ID and target"
 stop = "revoke grant, drain queue and discard results"
 coverage = "uncovered"
-partly = "Covered: each action in another app is on the outbound ledger for the session before it is done, and is not done if that can't be saved (tests/test_lineage_outbound.py). Not covered: what a screenshot returns is not hold-checked; revoking a grant mid-action is T5."
+partly = "Covered: each action in another app is on the outbound ledger for the session before it is done, and is not done if that can't be saved (tests/test_lineage_outbound.py). The next action of a stopped session is refused before it is recorded (tests/test_containment.py). Not covered: what a screenshot returns is not hold-checked; an action already under way is not interrupted, and a hold does not revoke the grant itself."
 [surface.computer.http]
 "GET /v1/computer/next" = "act"
 "POST /v1/computer/result" = "handoff"
@@ -741,7 +743,7 @@ cancel = "before copy, launch and provider access, proxy cannot inspect encrypte
 trace = "job and engine to attempt, provider cache retention unknown"
 stop = "terminate affected container and block retries"
 coverage = "uncovered"
-partly = "Covered: a vault task is job:v-<id> and a build is build:b-<id>; what each is given is checked and recorded, and what it writes is its output (tests/test_lineage_jobs.py, tests/test_developer.py). Its engine's run is on the outbound ledger (tests/test_lineage_outbound.py). No engine starts while any hold is active. Not covered: terminating a running container on a new hold is T5."
+partly = "Covered: a vault task is job:v-<id> and a build is build:b-<id>; what each is given is checked and recorded, and what it writes is its output (tests/test_lineage_jobs.py, tests/test_developer.py). Its engine's run is on the outbound ledger (tests/test_lineage_outbound.py). No engine starts while any hold is active. A new hold stops a running job or build: its stop ends the engine's container, its proposal is refused as one, and a stopped build is neither deployed nor retried, also after a restart. The hold is asked again at each recorded step, so a job whose file is flagged while it is being copied sends nothing (tests/test_containment.py). Not covered: after a crash, a stopped job's container is removed at the next start together with all of Aura's containers, not by its own name."
 [surface.developer.http]
 "POST /v1/developer/{engine}/check" = "network"
 "POST /v1/builds/{build_id}/retry" = "launch"

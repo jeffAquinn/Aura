@@ -806,8 +806,8 @@ CARD_CLOSE_WAIT_S = 5.0  # how long closing a stopped conversation's card waits 
 
 
 def hold_watch(toolbox: Any, seen: str | None) -> tuple[str | None, bool]:
-    """One look (Security T5-5): if the holds changed since `seen`, stop what they now reach. Returns
-    the revision to remember and whether every stop was made. When one couldn't be saved or told
+    """One look (Security T5-5): if the holds changed since `seen`, or the lineage records grew while
+    a hold is active, stop what the holds now reach. Returns what to remember and whether every stop was made. When one couldn't be saved or told
     ("uncertain"), the revision returned is the old one, so the next look sweeps again; a repeat
     changes nothing for the stops that stand. The first look of a process runs the sweep too: a hold
     flagged while Aura was not running finds whatever waited (a card, a vault task's decisions)."""
@@ -815,14 +815,24 @@ def hold_watch(toolbox: Any, seen: str | None) -> tuple[str | None, bool]:
     if containment is None:
         return seen, True
     policy = toolbox.vault.policy()
-    if policy.revision == seen:
+    records = getattr(toolbox, "lineage", None)
+    now = policy.revision
+    if policy.restricted and records is not None:
+        # While a hold is active, new records are a reason to sweep again: work that recorded what it
+        # took only after the last sweep is reached now, and the holds' own revision doesn't always
+        # move for that (Aura's audit, 2026-12-23, P1). With no hold there is nothing to sweep for.
+        try:
+            now = f"{policy.revision}@{records.identity()[1]}"
+        except (OSError, sqlite3.Error, LookupError, AttributeError, TypeError):  # the records can't be asked
+            now = policy.revision  # the revision alone, as before
+    if now == seen:
         return seen, True
-    stops = containment.sweep(getattr(toolbox, "lineage", None), policy)
+    stops = containment.sweep(records, policy)
     for stop in stops:
         log.info("a security hold stopped %s work: %s", stop["holder"].split(":")[0], stop["state"])
     if any(stop["state"] == "uncertain" for stop in stops):
         return seen, False
-    return policy.revision, True
+    return now, True
 
 
 class Guard:

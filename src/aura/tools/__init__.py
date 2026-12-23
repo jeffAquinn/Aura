@@ -314,6 +314,7 @@ class Toolbox:
 
         box.containment = Containment(state, audit)  # Security T5-3: the server adds the turn and the sessions
         box.containment.developer, box.containment.plans = developer, box.plans
+        box.containment.records, box.containment.policy = lineage, vault.policy  # the hold is asked at each last step too
         developer.containment = box.containment
         lineage.stopped = box.containment.stopped_now  # T5-4: every recorded step asks whether its work was stopped
         box.tools += concept_tools(box.concepts)
