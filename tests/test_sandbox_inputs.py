@@ -4,6 +4,7 @@ Synthetic data only. Docker is mocked: the fake `docker run` lists what the /vau
 
 from __future__ import annotations
 
+import functools
 import os
 import subprocess
 from pathlib import Path
@@ -14,7 +15,7 @@ from conftest import content_hash
 
 from aura import holds, private_places, sandbox_inputs
 from aura.audit import AuditLog, asked_by_actor
-from aura.sandbox_inputs import InputRefused, stage
+from aura.sandbox_inputs import InputRefused
 from aura.skills import SkillManager, vault_inputs
 from aura.tools import sandbox as sb
 from aura.tools.sandbox import (
@@ -24,6 +25,8 @@ from aura.tools.sandbox import (
     describe_run,
     sandbox_tools,
 )
+
+stage = functools.partial(sandbox_inputs.stage, policy=holds.EMPTY)  # F3: the holds are always given
 
 
 @pytest.fixture
@@ -250,6 +253,7 @@ def test_abandoned_folders_are_removed_at_startup_and_a_live_process_keeps_its_o
 @pytest.fixture
 def box(root, tmp_path, monkeypatch):
     sandbox = Sandbox(sb.DEFAULT_IMAGE, root, 30, AuditLog(tmp_path / "audit.jsonl"))
+    sandbox.holds = SimpleNamespace(snapshot=lambda: holds.EMPTY)
     monkeypatch.setattr(sandbox, "ensure_image", lambda *a: None)
     monkeypatch.setattr(sb, "find_docker", lambda: "docker")
     sandbox.seen = []  # (mount source, files there) for each docker run
@@ -361,10 +365,35 @@ def test_neo_is_refused_a_named_personal_file(box, root):
 
 def test_a_vault_mount_that_was_not_staged_is_refused_under_a_hold(box, root, tmp_path):
     box.holds = SimpleNamespace(snapshot=lambda: policy_for(root / "neighbour.md"))
+    copy = tmp_path / "some-copy"
+    copy.mkdir()
     with pytest.raises(SandboxUnavailable):
-        box.command("docker", "n", mounts=((tmp_path, "/vault"),))
-    assert box.command("docker", "n", mounts=((tmp_path, "/vault"),), staged=True)
+        box.command("docker", "n", mounts=((copy, "/vault"),))
+    with pytest.raises(SandboxUnavailable):
+        box.command("docker", "n", mounts=((copy, "/vault"),), staged=True)  # F2: the flag alone proves nothing
+    with sb.vault_mount(box, ["budget.csv"]) as staged:
+        assert box.command("docker", "n", mounts=((staged.folder, "/vault"),), staged=True)
     assert "/vault" not in " ".join(box.command("docker", "n"))  # no mount is the default: never the Vault
+
+
+def test_f2_the_vault_is_never_a_mount_source_at_any_target_hold_or_no_hold(box, root, tmp_path):
+    (root / "notes").mkdir(exist_ok=True)
+    for source, target in ((root, "/data"), (root, "/vault"), (root / "notes", "/skill"), (tmp_path, "/work")):
+        with pytest.raises(SandboxUnavailable, match="never mounted"):
+            box.command("docker", "n", mounts=((source, target),))  # the Vault, a folder in it, a folder holding it
+        with pytest.raises(SandboxUnavailable, match="never mounted"):
+            box.command("docker", "n", mounts=((source, target),), staged=True)
+
+
+def test_f3_no_hold_store_is_never_read_as_no_holds(box, root):
+    box.holds = None
+    [run_python] = sandbox_tools(box, lambda _: None)
+    with pytest.raises(SandboxUnavailable), sb.vault_mount(box, ["budget.csv"]):
+        pytest.fail("supplied a file without holds")
+    assert "no Vault file can be supplied" in run_python.invoke({"code": "print(1)", "files": ["budget.csv"]})
+    assert box.seen == []
+    with pytest.raises(TypeError):
+        sandbox_inputs.stage(root, ["budget.csv"])  # the argument itself is required
 
 
 def test_a_call_names_private_places_through_its_files():
@@ -403,7 +432,7 @@ def test_best_practices_gets_its_shelf_and_vault_integrity_its_files_folder():
 
 
 class RecordingSandbox:
-    timeout, holds = 30.0, None
+    timeout, holds = 30.0, SimpleNamespace(snapshot=lambda: holds.EMPTY)
 
     def __init__(self, vault: Path, audit: AuditLog):
         self.vault_dir, self.audit, self.runs = vault, audit, []
@@ -634,3 +663,56 @@ def test_a_python_check_that_reads_the_vault_is_proved_only_by_a_run_given_files
     failed = [HumanMessage("go"), *turn(empty, None, "c4")]
     failed[-1] = ToolMessage("Exit code 1 (0.1s).\nstderr:\nAssertionError", tool_call_id="c4", name="run_python")
     assert evaluate(check, "", None, python_runs(SimpleNamespace(id="p-none"), failed)).status == "failed"  # still a failure
+
+
+# ── Aura's architect review of T3 (2026-12-22) ──────────────────────────────────────────────
+
+
+def test_f1_another_letter_case_or_unicode_form_gets_past_no_check(root):
+    # F1: the Mac's disk ignores case and composition, so every check must too.
+    import unicodedata
+    (root / private_places.MOMENTS).mkdir(parents=True)
+    (root / private_places.MOMENTS / "m.md").write_text("a moment")
+    (root / "Chats").mkdir()
+    (root / "Chats/c.md").write_text("chat")
+    (root / "Finance").mkdir()
+    (root / "Finance/Statement.csv").write_text("balance,1200")
+    (root / "Ledger").mkdir()
+    (root / "Ledger/Secret.md").write_text("the held file, since edited")
+    (root / "Café").mkdir()
+    (root / "Café/Résumé.md").write_text("held too")
+    for entry in (private_places.MOMENTS.upper() + "/M.MD", private_places.MOMENTS.lower() + "/m.md"):
+        with pytest.raises(InputRefused):
+            stage(root, [entry])  # Moments, never
+    for entry in ("chats/c.md", "CHATS/C.MD", "CHATS"):
+        with pytest.raises(InputRefused):
+            stage(root, [entry])  # saved chats without the conversation's mark
+    assert private_places.named({"files": ["CHATS/C.MD"]})  # and the mark is asked for in any case
+    for entry in ("finance/statement.csv", "FINANCE/STATEMENT.CSV"):
+        with pytest.raises(InputRefused, match="personal"):
+            stage(root, [entry], screen=True)  # Neo's personal screen
+    held = holds.Policy("t", frozenset({holds._key(root / "Ledger/Secret.md"), holds._key(root / "Café/Résumé.md")}),
+                        frozenset({"0" * 64}))  # path holds whose bytes have changed since the flag
+    for entry in ("ledger/secret.md", "LEDGER/SECRET.MD", "café/résumé.md", unicodedata.normalize("NFD", "CAFÉ/RÉSUMÉ.MD")):
+        with pytest.raises(InputRefused):
+            stage(root, [entry], policy=held)
+    staged = stage(root, ["LEDGER"], policy=held)  # as a member of a named folder: left out and counted
+    try:
+        assert staged.manifest == {} and staged.left_out == 1
+    finally:
+        staged.remove()
+
+
+def test_the_vault_as_a_mount_source_is_refused_in_any_letter_case(box, root):
+    # Code review nit on F2: the check reads paths as the disk does.
+    for source in (Path(str(root).upper()), Path(str(root).upper()) / "NOTES"):
+        with pytest.raises(SandboxUnavailable, match="never mounted"):
+            box.command("docker", "n", mounts=((source, "/data"),))
+
+
+def test_an_unstaged_vault_copy_with_no_hold_store_is_refused(box, tmp_path):
+    copy = tmp_path / "some-copy"
+    copy.mkdir()
+    box.holds = None
+    with pytest.raises(SandboxUnavailable):
+        box.command("docker", "n", mounts=((copy, "/vault"),))

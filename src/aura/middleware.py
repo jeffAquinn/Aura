@@ -23,6 +23,7 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.runtime import Runtime
 
+from aura import lineage
 from aura.events import emit
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.model_replies import RETRY_WITHIN
@@ -440,6 +441,38 @@ class CapabilitySelection(AgentMiddleware):
             return ToolMessage(f"Error: {name} isn't available in this turn. Tools available now: {shown}.",
                                tool_call_id=request.tool_call["id"], name=name, status="error")  # fmt: skip
         return handler(request)
+
+
+# What an affected conversation answers. No case details: not which file, not why.
+HELD_CONTEXT = ("This conversation used material that is now unavailable, so I can't continue it. "
+                "Start a new chat to go on.")
+
+
+class LineageMiddleware(AgentMiddleware):
+    """Security T4: a conversation's tool calls run as its holder, so what they read and write is
+    recorded for it (aura.lineage). Outside a tool call nothing is attributed.
+
+    T4d: once the conversation is affected by a hold (`held`), its context is not used again. No
+    further model call is made, and a tool call it already asked for (an approved card included) does
+    not run: its arguments were written from that context."""
+
+    def __init__(self, who: Callable[[], str | None], held: Callable[[], bool] = lambda: False) -> None:
+        super().__init__()
+        self.who, self.held = who, held
+
+    @hook_config(can_jump_to=["end"])
+    def before_model(self, state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
+        if not self.held():
+            return None
+        emit({"reply": HELD_CONTEXT})
+        return {"messages": [AIMessage(HELD_CONTEXT, additional_kwargs=stamp())], "jump_to": "end"}
+
+    def wrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
+        if self.held():
+            return ToolMessage("Error: not run. " + HELD_CONTEXT, tool_call_id=request.tool_call["id"],
+                               name=request.tool_call["name"], status="error")
+        with lineage.acting_for(self.who()):
+            return handler(request)
 
 
 class PlanStepMiddleware(AgentMiddleware):

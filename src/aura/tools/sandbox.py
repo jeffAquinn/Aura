@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import time
+import unicodedata
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -24,9 +25,9 @@ from typing import Any
 
 from langchain_core.tools import BaseTool, tool
 
-from aura import personal_data, private_places, sandbox_inputs
+from aura import lineage, personal_data, private_places, sandbox_inputs
 from aura.audit import AuditLog
-from aura.holds import REFUSAL, HoldStore
+from aura.holds import EMPTY, REFUSAL, HoldStore
 from aura.sandbox_inputs import InputRefused, Staged
 from aura.tools.vault import BUILD_OUTPUT, SOURCE_MIRROR
 
@@ -190,8 +191,22 @@ class Sandbox:
         """The Vault itself is never mounted (T3). A /vault mount is a copy: `staged` says it came from
         sandbox_inputs, which applied the holds file by file; any other copy is refused while a hold is active."""
         extra: list[str] = []
-        if not staged and any(dest == "/vault" for _, dest in mounts) and self.holds and self.holds.snapshot().restricted:
-            raise SandboxUnavailable(REFUSAL)
+        # Aura's F2 (2026-12-22): the rule is kept here, not by each caller. The Vault, a folder in it or
+        # a folder that holds it is never a mount source, at any target, hold or no hold. `staged` counts
+        # only for a folder this process's staging made.
+        def folded(path: Path) -> str:  # as holds._key reads a path: the Mac's disk ignores case and composition
+            return unicodedata.normalize("NFD", str(Path(path).resolve())).casefold().rstrip("/") + "/"
+
+        vault = folded(self.vault_dir)
+        for source, _ in mounts:
+            real = folded(Path(source))
+            if real.startswith(vault) or vault.startswith(real):
+                raise SandboxUnavailable("The Vault itself is never mounted into a sandbox.")
+        at_vault = [source for source, dest in mounts if dest == "/vault"]
+        if staged and not all(sandbox_inputs.is_staged(Path(source)) for source in at_vault):
+            raise SandboxUnavailable("That /vault folder didn't come from the staging of named inputs.")
+        if not staged and at_vault and (self.holds is None or self.holds.snapshot().restricted):
+            raise SandboxUnavailable(REFUSAL)  # F3: no hold store is never "no holds"
         for source, target in mounts:  # always read-only
             extra += ["--mount", f"type=bind,source={source},target={target},readonly"]
         shown = next((source for source, target in mounts if target == "/vault"), None)
@@ -443,10 +458,13 @@ def vault_mount(sandbox: Any, files: Any = (), *, private: bool = False, missing
     left out (2026-12-04), as are build output and the source mirror (F4). Raises InputRefused when a
     named input can't be supplied: the run then never starts."""
     holds = getattr(sandbox, "holds", None)
+    files, shallow = list(files), list(shallow)
+    if holds is None and (files or shallow):  # Aura's F3: no hold store is never "no holds"
+        raise SandboxUnavailable("Holds aren't connected to this sandbox, so no Vault file can be supplied.")
     neo = personal_data.for_neo()
     try:
         staged = sandbox_inputs.stage(
-            sandbox.vault_dir, files, policy=holds.snapshot() if holds else None, screen=neo, private=private,
+            sandbox.vault_dir, files, policy=holds.snapshot() if holds else EMPTY, screen=neo, private=private,
             missing_ok=missing_ok, shallow=shallow, skip_dirs=BUILD_OUTPUT | {SOURCE_MIRROR} if neo else frozenset())
     except OSError as e:  # before the yield: the run never starts (Aura, 2026-12-13)
         # The Vault folder itself can't be opened as a plain folder, for example it was replaced by a link
@@ -468,6 +486,10 @@ def vault_mount(sandbox: Any, files: Any = (), *, private: bool = False, missing
                 log.warning("couldn't record the refused input (%s)", failed.strerror or "error")
         raise
     try:
+        # T4: what this run is given, on record for the conversation or job it belongs to, before it starts.
+        records, who = getattr(holds, "lineage", None), lineage.current()
+        if records is not None and who is not None and staged.manifest:
+            records.read_many(who, [(sandbox.vault_dir / rel, digest) for rel, digest in staged.manifest.items()])
         if neo and staged.left_out and sandbox.audit is not None:
             sandbox.audit.record("personal_data_refused", path=f"{staged.left_out} item(s) in /vault",
                                  reason="left out of the sandbox copy", actor="neo")

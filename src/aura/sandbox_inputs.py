@@ -81,7 +81,7 @@ def _parts(entry: object, root_ok: bool = False) -> tuple[str, ...]:
 
 
 class _Job:
-    def __init__(self, root: Path, folder: Path, policy: Policy | None, screen: bool, private: bool,
+    def __init__(self, root: Path, folder: Path, policy: Policy, screen: bool, private: bool,
                  skip_dirs: frozenset[str] | set[str]):
         self.root, self.folder, self.policy, self.screen, self.private = root, folder, policy, screen, private
         self.skip_dirs = skip_dirs
@@ -208,7 +208,7 @@ class _Job:
         except OSError:
             os.unlink(name, dir_fd=target)
             return refuse(f"'{rel}' couldn't be read.")
-        held = self.policy is not None and self.policy.restricted and self.policy.matches(self.root / rel, digest)
+        held = self.policy.restricted and self.policy.matches(self.root / rel, digest)
         why = None if held or not self.screen else personal_data.personal_file(self.folder / rel, rel)
         if held or why:
             os.unlink(name, dir_fd=target)  # a copy that can't be removed raises: nothing unscreened is mounted
@@ -217,20 +217,28 @@ class _Job:
         self.total += size
 
 
-def stage(root: Path, files: Iterable[object], *, policy: Policy | None = None, screen: bool = False,
+def is_staged(source: Path) -> bool:
+    """Is `source` the /vault folder of an input folder this process made (stage's `folder`)?"""
+    real = Path(source).resolve()
+    return (real.name == "vault" and real.parent.name.startswith(f"{PREFIX}{os.getpid()}-")
+            and real.parent.parent == Path(tempfile.gettempdir()).resolve())
+
+
+def stage(root: Path, files: Iterable[object], *, policy: Policy, screen: bool = False,
           private: bool = False, missing_ok: bool = False, shallow: Iterable[object] = (),
           skip_dirs: frozenset[str] | set[str] = frozenset()) -> Staged:
     """Copy the named `files` (files or whole folders) and the `shallow` folders (their own plain files
     only; '.' is the Vault's top level) of the Vault `root` into a fresh private folder.
 
-    `policy`: the active holds. `screen`: leave personal files out (work Neo asked for). `private`: the
+    `policy`: the active holds, always given (holds.EMPTY says there are none; Aura's F3: a missing
+    hold store must never read as "no holds"). `screen`: leave personal files out (work Neo asked for). `private`: the
     call names saved chats or plan copies, and its conversation was marked. `missing_ok`: a named input
     that isn't there supplies nothing instead of refusing (a skill reports that itself).
     Raises InputRefused, with nothing left behind, when a named input can't be supplied."""
     wanted = [(_parts(entry), False) for entry in files] + [(_parts(entry, root_ok=True), True) for entry in shallow]
     if len(wanted) > MAX_ENTRIES:
         raise InputRefused(f"That names more than {MAX_ENTRIES} entries. Name a folder, or fewer files.")
-    if wanted and policy is not None and policy.unavailable:
+    if wanted and policy.unavailable:
         raise InputRefused(REFUSAL)  # hold state can't be read: nothing from the Vault is supplied
     home = Path(tempfile.mkdtemp(prefix=f"{PREFIX}{os.getpid()}-"))
     try:

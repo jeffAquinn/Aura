@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from aura.audit import AuditLog
+from aura.holds import REFUSAL
 
 CHANGES_FOLDER = "changes"  # in data_dir
 MAX_AGE_DAYS = 90
@@ -151,6 +152,18 @@ def _current(vault: Any, path: str, reading: bool = False) -> tuple[bytes | None
     return data, hashlib.sha256(data).hexdigest() if data is not None else None
 
 
+def _refuse_held(vault: Any, path: str, *content: bytes | None, digests: tuple[str | None, ...] = ()) -> None:
+    """Security T4: a change record is another way to a file's bytes. If the file's path, its bytes now
+    or its earlier bytes are held, nothing of the change is returned, in a reply or in a conflict's detail."""
+    policy = vault.policy()  # no fallback: a vault that can't say what is held shows nothing (Aura's L5)
+    if not policy.restricted:
+        return
+    target = vault.resolve(path)
+    if (any(data is not None and policy.blocks(target, data) for data in content)
+            or any(digest and policy.matches(target, digest) for digest in digests)):
+        raise ChangeError(REFUSAL, 403)
+
+
 def _text(data: bytes | None) -> str | None:
     """Text, or None when absent or binary (the Ship card's rule: a NUL early on, or not UTF-8)."""
     if data is None or b"\x00" in data[:8192]:
@@ -166,6 +179,7 @@ def describe(vault: Any, record: dict[str, Any]) -> dict[str, Any]:
     store: ChangeStore = vault.changes
     earlier = store.content(record.get("before_sha256"))
     data, digest = _current(vault, record["path"], reading=True)
+    _refuse_held(vault, record["path"], earlier, data, digests=(record.get("before_sha256"),))
     return {"change": record, "earlier": _text(earlier),
             "earlier_expired": record.get("before_sha256") is not None and earlier is None,
             "current": _text(data), "current_sha256": digest}
@@ -177,6 +191,7 @@ def undo(vault: Any, record: dict[str, Any], confirm_sha256: str | None = None) 
     store: ChangeStore = vault.changes
     path, before = record["path"], record.get("before_sha256")
     data, digest = _current(vault, path)
+    _refuse_held(vault, path, data, digests=(before,))
     if before is None and data is None:  # the agent created it, and it's already gone
         return f"'{path}' is already gone."
     state = digest or ABSENT
@@ -197,6 +212,7 @@ def undo(vault: Any, record: dict[str, Any], confirm_sha256: str | None = None) 
 def edit(vault: Any, record: dict[str, Any], content: str, expected_sha256: str | None) -> str:
     """Save the user's own version of the file `record` changed, over the state they saw."""
     data, digest = _current(vault, record["path"])
+    _refuse_held(vault, record["path"], data)
     if data is not None and _text(data) is None:
         raise ChangeError(f"'{record['path']}' isn't text, so it can't be edited here. Undo it instead.", 400)
     if digest != expected_sha256:

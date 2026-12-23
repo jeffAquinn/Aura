@@ -1,10 +1,12 @@
 import gzip
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from aura.audit import AuditLog
 from aura.developer.vault_tasks import prepare
+from aura.holds import EMPTY as EMPTY_HOLDS
 from aura.moments.service import Moments
 from aura.private_places import MOMENTS
 from aura.tools import vault_map
@@ -35,9 +37,11 @@ def test_private_even_when_chats_allowed(vault, tmp_path):
     prepare(vault, "The_Witness_Relational", work)
     assert not (work / "Moments").exists()
     sandbox = Sandbox("test", vault.root, 1, vault.audit)
+    sandbox.holds = SimpleNamespace(snapshot=lambda: EMPTY_HOLDS)  # wired, nothing held
     for private in (True, False):
-        assert f"/vault/{MOMENTS}:ro,size=4k" in sandbox.command("docker", "x", private=private,
-                                                                 mounts=((vault.root, "/vault"),))
+        copy = tmp_path / "a-copy"  # T3: a copy is mounted, never the Vault itself
+        (copy / MOMENTS).mkdir(parents=True, exist_ok=True)
+        assert f"/vault/{MOMENTS}:ro,size=4k" in sandbox.command("docker", "x", private=private, mounts=((copy, "/vault"),))
 
 
 def test_review(vault, tmp_path):

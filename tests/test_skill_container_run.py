@@ -259,7 +259,9 @@ def test_a_vault_read_skill_without_a_workspace_is_refused(env):
 
 
 def test_read_only_mounts_in_the_sandbox_command(tmp_path):
-    sandbox = Sandbox("aura-sandbox:1", tmp_path, 1.0, AuditLog(tmp_path / "a.jsonl"))
+    sandbox = Sandbox("aura-sandbox:1", tmp_path / "vault", 1.0, AuditLog(tmp_path / "a.jsonl"))
+    tmp_path = tmp_path / "skill-copy"
+    tmp_path.mkdir()
     argv = sandbox.command("docker", "n", IMAGE_ID, ((tmp_path, "/skill"),), pull_never=True)
     assert f"type=bind,source={tmp_path},target=/skill,readonly" in argv
     assert argv[argv.index("--pull") + 1] == "never"

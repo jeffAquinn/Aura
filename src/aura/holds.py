@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -95,6 +96,9 @@ class HoldStore:
         self.directory.parent.mkdir(parents=True, exist_ok=True)
         if not self.marker.exists():
             self._initialize()
+        # Security T4: the lineage records, when the server has them. snapshot() then also blocks what
+        # was written from held content, by its bytes, so every check that asks this store sees it.
+        self.lineage = None
 
     def _initialize(self) -> None:
         """First start. The marker is written last, so a missing marker means setup never finished: it
@@ -143,10 +147,19 @@ class HoldStore:
         try:
             revision, rows = self._load()
             active = [row for row in rows if not row["released"]]
-            return Policy(revision, frozenset(row["path"] for row in active),
-                          frozenset(row["digest"] for row in active))
+            policy = Policy(revision, frozenset(row["path"] for row in active),
+                            frozenset(row["digest"] for row in active))
         except (OSError, TypeError, ValueError, RecursionError):
             return CLOSED
+        lineage = getattr(self, "lineage", None)
+        if lineage is None or not (policy.digests or policy.paths):  # Aura's L3: a hold by path alone counts
+            return policy
+        made = lineage.affected(policy).digests - policy.digests
+        if not made:
+            return policy
+        # A new revision whenever the set of descendants changes: caches keyed by it rebuild.
+        mark = hashlib.sha256("".join(sorted(made)).encode()).hexdigest()[:16]
+        return Policy(f"{policy.revision}+{mark}", policy.paths, policy.digests | made)
 
     def _save(self, cases: list[dict]) -> None:
         payload = json.dumps(cases, sort_keys=True).encode()
@@ -225,6 +238,9 @@ def main() -> int:
     action.add_parser("list")
     action.add_parser("flag").add_argument("file", type=Path, help="Vault-relative file")
     action.add_parser("release").add_argument("case", type=lambda text: uuid.UUID(text).hex)
+    # Security T4: after the records of file use were lost or damaged, every answer is "scope uncertain"
+    # while a hold is active. This is the user's recorded decision to take them as complete again.
+    action.add_parser("trust-records")
     args = parser.parse_args()
     if (not sys.stdin.isatty() or not sys.stdout.isatty() or asked_by() != "user"
             or current_actor() != "aura" or sys.platform != "darwin"):
@@ -241,6 +257,28 @@ def main() -> int:
                 case = store.flag(store.root / args.file)
                 AuditLog(settings.audit_log).record("vault_hold_flagged", case=case, by="user")
                 print("Hold ID", case)
+                from aura.lineage import (
+                    Lineage,  # here, not at the top: lineage imports this module
+                )
+
+                # Which records of file use this hold was made against (Aura's L1): a database that was
+                # lost or restored from an older backup is then known to be missing records.
+                try:
+                    anchored = Lineage(settings.data_dir, settings.vault_dir).write_anchor()
+                except (OSError, sqlite3.Error, ValueError):
+                    anchored = False
+                    marker = settings.data_dir.resolve() / ".lineage-uncertain"
+                    if not marker.exists():  # without an anchor nothing could show missing records later
+                        marker.write_text(f"{time.time_ns()} the hold's anchor couldn't be written\n")
+                if not anchored:
+                    print("The hold is in place. Aura's records of file use could not be confirmed, so their "
+                          "scope is uncertain until you run: python -m aura.holds trust-records")
+            elif args.action == "trust-records":
+                from aura.lineage import Lineage
+
+                cleared = Lineage(settings.data_dir, settings.vault_dir).clear_uncertain()
+                AuditLog(settings.audit_log).record("vault_hold_records_trusted", cleared=cleared, by="user")
+                print("The records of file use are taken as complete from now on." if cleared else "Nothing was uncertain.")
             elif args.action == "list":
                 for row in store.active():
                     print(row["id"], row["digest"], row["created"])

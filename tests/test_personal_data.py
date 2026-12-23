@@ -2,9 +2,12 @@
 keychains / personal data refused by default no matter what belief Neo is in." Names and contents."""
 
 
+from types import SimpleNamespace
+
 import pytest
 
 from aura.audit import asked_by, asked_by_actor
+from aura.holds import EMPTY as EMPTY_HOLDS
 from aura.personal_data import (
     personal,
     personal_path,
@@ -289,6 +292,7 @@ def test_the_sandbox_tools_copy_of_a_linked_vault_stops_before_the_run(tmp_path)
     class Sandbox:
         vault_dir = tmp_path / "linked-vault"
         audit = None
+        holds = SimpleNamespace(snapshot=lambda: EMPTY_HOLDS)
 
     ran = []
     with asked_by_actor("neo"), pytest.raises(OSError), vault_mount(Sandbox(), ["a.md"]):

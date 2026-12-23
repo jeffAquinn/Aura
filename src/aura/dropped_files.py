@@ -24,6 +24,7 @@ second is a grant for that exact file, read-only, for the rest of the conversati
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import os
 import stat
 from collections.abc import Callable, Iterable
@@ -31,6 +32,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from aura import lineage
 from aura.holds import REFUSAL, HoldStore
 
 MAX_BYTES = 20 * 1024 * 1024
@@ -185,6 +187,12 @@ class DroppedFiles:
             data, _ = _read_checked(target, identity, MAX_BYTES + 1)
             if len(data) > MAX_BYTES or (self.holds and self.holds.snapshot().blocks(target, data)):
                 return f"Blocked: {REFUSAL}"
+            records, who = getattr(self.holds, "lineage", None), lineage.current()
+            if records is not None and who is not None:  # T4: on record before any of it is returned
+                try:
+                    records.read(who, target, hashlib.sha256(data).hexdigest())
+                except OSError:
+                    return "Blocked: this read couldn't be recorded, so it wasn't made."
         except DroppedFileRefused as e:
             self.audit.record("dropped_file_refused", path=str(target), reason=str(e))
             return f"Blocked: {e}"

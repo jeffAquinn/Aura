@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from aura.audit import AuditLog, asked_by, asked_by_actor
+from aura.holds import EMPTY as EMPTY_HOLDS
 from aura.tools.vault import Vault, vault_tools
 
 CARD = "4539 5787 6362 1486"  # made up: passes Luhn
@@ -129,6 +130,7 @@ def test_python_neo_approves_sees_the_vault_without_personal_files(tmp_path, mon
     (root / "budget.csv").write_text("rent,900")
     box = Sandbox(sb.DEFAULT_IMAGE, root, 30, AuditLog(tmp_path / "audit.jsonl"))
     monkeypatch.setattr(box, "ensure_image", lambda *a: None)
+    box.holds = SimpleNamespace(snapshot=lambda: EMPTY_HOLDS)  # wired, nothing held
     monkeypatch.setattr(sb, "find_docker", lambda: "docker")
     mounted = []
 
@@ -337,6 +339,7 @@ def test_python_neo_approves_on_a_linked_vault_is_refused_before_launch(tmp_path
     os.rename(vault, tmp_path / "vault-moved")  # later, the Vault folder is replaced by a link
     os.symlink(elsewhere, vault)
     monkeypatch.setattr(box, "ensure_image", lambda *a: None)
+    box.holds = SimpleNamespace(snapshot=lambda: EMPTY_HOLDS)  # wired, nothing held
     monkeypatch.setattr(sb, "find_docker", lambda: "docker")
     commands = []
     monkeypatch.setattr(sb.subprocess, "run", lambda command, **_: commands.append(command))
@@ -372,6 +375,7 @@ def test_a_refused_vault_copy_whose_audit_entry_cant_be_written_still_refuses(tm
 
     monkeypatch.setattr(box.audit, "record", full_drive)
     monkeypatch.setattr(box, "ensure_image", lambda *a: None)
+    box.holds = SimpleNamespace(snapshot=lambda: EMPTY_HOLDS)  # wired, nothing held
     monkeypatch.setattr(sb, "find_docker", lambda: "docker")
     commands = []
     monkeypatch.setattr(sb.subprocess, "run", lambda command, **_: commands.append(command))

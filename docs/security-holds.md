@@ -16,6 +16,18 @@ Flag returns a random case ID. Keep it for review. List prints active IDs, SHA-2
 
 Under Aura's private data directory, the security-holds folder contains a checksummed ledger. It keeps fingerprints and timestamps, including released records. The separate initialization marker helps detect a lost ledger. Never remove either to clear a case. If unavailable, stop work and recover the matched pair from a trusted backup. A missing or unreadable store cannot be treated as empty. Losing both files before restart is indistinguishable from first installation. A program already running as the same user can bypass these local controls.
 
+## Records of file use (T4, in progress)
+
+Aura keeps a record of which conversation or job was given which file version, and what it wrote afterwards, in `lineage.sqlite` in her private data directory. A hold follows these records: a file written from held content is refused like the held file, and a conversation that read held content cannot continue. The records hold fingerprints, path keys and sequence numbers. They hold no file names and no content, and they are never pruned.
+
+Flagging a file also notes, beside the hold ledger, which record file the hold was made against. If that record file is later lost, damaged or restored from an older backup, Aura cannot show which work is separate, so every answer is "scope uncertain" while a hold is active. To take the records as complete again, run:
+
+```sh
+uv run python -m aura.holds trust-records
+```
+
+It needs the same owner authentication as the other commands and is written to the audit log. Chats and plans from before these records existed have an unknown history: you can still open them, and while any hold is active Aura will not reuse them.
+
 ## Current limits
 
 - Server-side Vault reads, granted reads, search, Wisdom, shelf, workspace preparation and publication have content checks. An indirect or previously exported copy can still exist. File names may remain visible. Search can omit large documents when a bounded read cannot verify their entire contents.

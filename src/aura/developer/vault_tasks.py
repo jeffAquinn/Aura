@@ -325,6 +325,9 @@ def prepare(vault: Vault, folder: str, work: Path) -> Copy:
         if copied := copy_listed(f, work / rel, policy):
             copy.files[rel] = copied[0]
             copy.bytes += copied[1]
+    # Security T4: the conversation whose tool call started this job was given these versions. On
+    # record before the Developer sees the copy; a job started outside a conversation records nothing.
+    vault._record_inputs([(path / rel, digest) for rel, digest in copy.files.items()])
     return copy
 
 

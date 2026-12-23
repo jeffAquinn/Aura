@@ -114,6 +114,7 @@ class Toolbox:
     resolution: Any = None  # aura.resolution.ResolutionStore: what finished plans taught, approved by the user
     concepts: Any = None  # aura.concepts.ConceptStore: the Concept Ledger, approved by the user
     shelf: Any = None  # aura.shelf_index.ShelfIndex: the Best Practices shelf's Guides and Notes
+    lineage: Any = None  # aura.lineage.Lineage: who used which file version, and what came of it (T4)
     reading: WebReading | None = None  # read_page, map_site, crawl_site: the Web Reader behind site grants
     _checkpointer: Any = field(default=None, repr=False)
 
@@ -131,6 +132,9 @@ class Toolbox:
                 conn.execute("PRAGMA journal_mode = WAL")
             saver = SqliteSaver(conn)
             saver.setup()  # creates or migrates its own tables (idempotent)
+            if self.lineage is not None:  # T4d: an affected conversation's stored state doesn't load
+                from aura.lineage import guard_checkpointer, holder
+                guard_checkpointer(saver, lambda thread: self.lineage.blocks(holder("thread", thread), self.vault.policy()))
             self._checkpointer = saver
         return self._checkpointer
 
@@ -165,6 +169,7 @@ class Toolbox:
         container: Any = None,
     ) -> Toolbox:
         from aura.holds import HoldStore
+        from aura.lineage import Lineage
         from aura.secrets import Secrets
 
         audit = AuditLog(settings.audit_log)
@@ -172,6 +177,7 @@ class Toolbox:
         masker = audit.masker = Masker.for_secrets(secrets)
         state = StateStore(settings.data_dir / "state.sqlite")
         holds = HoldStore(settings.data_dir, settings.vault_dir)
+        holds.lineage = lineage = Lineage(settings.data_dir, settings.vault_dir)  # T4: holds reach descendants
         vault = Vault(settings.vault_dir, audit, project=settings.project_sandbox_dir.name, holds=holds)
         vault.own_traces = lambda: _open_chat_file(vault, state)
         vault.dropped.private_dirs = (settings.data_dir,)  # a dropped file there is refused (T2)
@@ -279,5 +285,6 @@ class Toolbox:
 
         box.concepts = ConceptStore(settings.data_dir / CONCEPTS_FILE, audit, vault_root=vault.root, mask=masker.mask)
         box.shelf = ShelfIndex(vault.root, holds=holds)
+        box.lineage = lineage
         box.tools += concept_tools(box.concepts)
         return box

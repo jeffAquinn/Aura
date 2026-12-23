@@ -31,6 +31,7 @@ from aura.governor import provenance as prov
 from aura.governor import workshop as ws
 from aura.governor.scan import scan_skill
 from aura.governor.workshop import Task, Workshop, WorkshopError
+from aura.holds import EMPTY as EMPTY_HOLDS
 from aura.skills import (
     SkillError,
     SkillManager,
@@ -83,7 +84,8 @@ class FakeSandbox:
         self.tests_pass = True
         self.calls: list[str] = []
         self.test_vaults: list[bool] = []  # was anything mounted at /vault, for each test run
-        self.vault_dir, self.holds, self.audit = Path("/nonexistent-vault"), None, None  # env sets the Vault
+        self.vault_dir, self.audit = Path("/nonexistent-vault"), None  # env sets the Vault
+        self.holds = SimpleNamespace(snapshot=lambda: EMPTY_HOLDS)  # wired, nothing held
 
     def remove_image(self, tag):
         self.removed.append(tag)

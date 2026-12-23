@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from conftest import make_aura
@@ -13,6 +14,7 @@ from test_model_routing import AUTH, TOKEN, NoopKeeper
 
 from aura.chats import ChatArchive, title_of
 from aura.developer import vault_tasks as vt
+from aura.holds import EMPTY as EMPTY_HOLDS
 from aura.server import create_app
 from aura.tools.sandbox import RunResult, Sandbox
 
@@ -492,10 +494,13 @@ def test_a_developer_job_gets_the_private_folders_only_when_aimed_at_one(setting
 
 
 def test_the_sandbox_hides_the_private_folders_unless_it_is_told_otherwise(tmp_path):
+    (tmp_path / "vault").mkdir()
+    tmp_path = tmp_path / "a-copy"  # a copy mounted at /vault (T3: the Vault itself never is)
     for folder in ("Chats", "_scratch/Plans", "Notes"):
         (tmp_path / folder).mkdir(parents=True)
-    sandbox = Sandbox("image", tmp_path, 30, None)
-    copy = ((tmp_path, "/vault"),)  # a copy mounted at /vault (T3: the Vault itself never is)
+    sandbox = Sandbox("image", tmp_path.parent / "vault", 30, None)
+    sandbox.holds = SimpleNamespace(snapshot=lambda: EMPTY_HOLDS)  # wired, nothing held
+    copy = ((tmp_path, "/vault"),)
     hidden = [arg for arg in sandbox.command("docker", "n", mounts=copy) if arg.startswith("/vault/")]
     assert hidden == ["/vault/Chats:ro,size=4k", "/vault/_scratch/Plans:ro,size=4k"]
     assert not any(arg.startswith("/vault/") for arg in sandbox.command("docker", "n", mounts=copy, private=True))

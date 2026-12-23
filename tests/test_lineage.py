@@ -1,0 +1,796 @@
+"""Security T4: which conversation or job used which file version, and what it made from it
+(docs/security-containment-plan.md). Synthetic data only."""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from aura import holds
+from aura.lineage import Lineage, holder
+
+CHAT, OTHER = holder("chat", "c-1"), holder("chat", "c-2")
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def policy(*held: tuple[Path, bytes]) -> holds.Policy:
+    """The holds an owner's flag of each (path, bytes) would give."""
+    if not held:
+        return holds.EMPTY
+    return holds.Policy("test-" + sha(repr(held).encode())[:8], frozenset(holds._key(path) for path, _ in held),
+                        frozenset(sha(data) for _, data in held))
+
+
+@pytest.fixture
+def root(tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    return vault.resolve()
+
+
+@pytest.fixture
+def lineage(tmp_path):
+    records = Lineage(tmp_path / "data")
+    for name in (CHAT, OTHER):  # conversations begun under T4: their history is on record
+        records.begin(name)
+    return records
+
+
+
+
+# ── T4a: the store ──────────────────────────────────────────────────────────────────────────
+
+
+def test_an_input_edge_is_on_disk_before_the_call_returns_and_survives_a_restart(lineage, root, tmp_path):
+    lineage.read(CHAT, root / "report.md", sha(b"report"))
+    again = Lineage(tmp_path / "data")  # a new process
+    assert again.known(CHAT) and not again.known(holder("chat", "never-seen"))
+    held = policy((root / "report.md", b"report"))
+    assert again.blocks(CHAT, held) and not again.blocks(OTHER, held)
+
+
+def test_the_records_are_written_with_full_sync_outside_the_vault(lineage, root, tmp_path):
+    # Aura's finding 8: with synchronous=NORMAL a committed record can be lost on power loss.
+    assert lineage._db.execute("PRAGMA synchronous").fetchone()[0] in (2, 3)
+    assert lineage._db.execute("PRAGMA fullfsync").fetchone()[0] == 1
+    assert not lineage.path.is_relative_to(root) and lineage.path.stat().st_mode & 0o077 == 0
+    with pytest.raises(ValueError):
+        Lineage(root / "data", vault=root)
+
+
+def test_a_hold_on_the_bytes_or_on_the_path_reaches_whoever_read_them(lineage, root):
+    lineage.read(CHAT, root / "report.md", sha(b"an older version"))
+    lineage.read(OTHER, root / "copy-elsewhere.md", sha(b"report"))
+    held = policy((root / "report.md", b"report"))
+    assert lineage.blocks(CHAT, held)  # the held path, whatever version it read
+    assert lineage.blocks(OTHER, held)  # the held bytes, under another name
+    assert not lineage.blocks(holder("chat", "c-3"), held, unknown_ok=True)
+    assert not lineage.blocks(CHAT, policy()) and not lineage.blocks(CHAT, policy((root / "other.md", b"x")))
+
+
+def test_descendants_follow_links_and_outputs_and_cycles_end(lineage, root):
+    thread, plan, job, reader = holder("thread", "t-1"), holder("plan", "p-1"), holder("job", "j-1"), holder("chat", "c-9")
+    lineage.read(thread, root / "report.md", sha(b"report"))
+    lineage.derive(thread, CHAT)  # the thread was saved as this chat
+    lineage.derive(CHAT, plan)
+    lineage.derive(plan, thread)  # a cycle: must end
+    lineage.wrote(plan, root / "summary.md", sha(b"summary of the report"))
+    lineage.read(job, root / "renamed-summary.md", sha(b"summary of the report"))  # the output, read elsewhere
+    lineage.wrote(job, root / "out.md", sha(b"job output"))
+    lineage.read(reader, root / "out.md", sha(b"job output"))
+    held = policy((root / "report.md", b"report"))
+    found = lineage.affected(held)
+    assert found.holders == {thread, CHAT, plan, job, reader}
+    assert found.digests == {sha(b"summary of the report"), sha(b"job output")}  # potentially affected, not "malicious"
+    assert not found.uncertain and not lineage.blocks(OTHER, held)
+    assert lineage.affected(policy()).holders == frozenset()  # released: nothing is affected any more
+
+
+def test_unrelated_work_is_kept_apart(lineage, root):
+    lineage.read(CHAT, root / "report.md", sha(b"report"))
+    lineage.read(OTHER, root / "notes.md", sha(b"notes"))
+    lineage.wrote(OTHER, root / "notes-summary.md", sha(b"about the notes"))
+    found = lineage.affected(policy((root / "report.md", b"report")))
+    assert found.holders == {CHAT} and found.digests == frozenset()
+
+
+def test_edges_added_after_a_question_are_seen_by_the_next_one(lineage, root):
+    held = policy((root / "report.md", b"report"))
+    assert not lineage.blocks(CHAT, held)
+    lineage.read(CHAT, root / "report.md", sha(b"report"))
+    assert lineage.blocks(CHAT, held)
+    other = Lineage(lineage.path.parent)  # another connection writes
+    other.derive(CHAT, OTHER)
+    assert lineage.blocks(OTHER, held)
+
+
+def test_unreadable_hold_state_blocks_everything(lineage, root):
+    assert lineage.blocks(CHAT, holds.CLOSED) and lineage.affected(holds.CLOSED).uncertain
+
+
+def test_a_lost_or_damaged_record_file_is_scope_uncertain_while_a_hold_is_active(lineage, root, tmp_path):
+    lineage.read(CHAT, root / "report.md", sha(b"report"))
+    lineage.close()
+    lineage.path.write_bytes(b"not a database")
+    damaged = Lineage(tmp_path / "data")
+    held = policy((root / "report.md", b"report"))
+    assert damaged.blocks(OTHER, held) and damaged.affected(held).uncertain  # nothing can be shown to be separate
+    assert not damaged.blocks(OTHER, policy())  # no hold: nothing to follow
+    damaged.read(OTHER, root / "x.md", sha(b"x"))  # a new file was started: Aura goes on recording
+    assert list(tmp_path.glob("data/lineage.sqlite.damaged-*"))  # the damaged one is kept for the user
+    assert Lineage(tmp_path / "data").affected(held).uncertain  # and stays uncertain until the user clears the marker
+    damaged.uncertain_marker.unlink()
+    damaged.begin(holder("chat", "after-the-loss"))
+    assert not damaged.blocks(holder("chat", "after-the-loss"), held)
+    assert damaged.blocks(OTHER, held)  # what the lost file knew about has an unknown history now
+
+
+def test_an_edge_that_cant_be_saved_raises_so_the_caller_withholds_the_content(lineage, root):
+    lineage.close()
+    with pytest.raises(OSError):
+        lineage.read(CHAT, root / "report.md", sha(b"report"))
+    with pytest.raises(OSError):
+        lineage.derive(CHAT, OTHER)
+    assert lineage.blocks(CHAT, policy((root / "report.md", b"report")))  # and what can't be asked is uncertain
+
+
+def test_a_record_file_that_went_missing_after_first_use_is_not_an_empty_one(lineage, root, tmp_path):
+    lineage.read(CHAT, root / "report.md", sha(b"report"))
+    lineage.close()
+    for path in lineage.path.parent.glob("lineage.sqlite*"):
+        path.unlink()
+    lost = Lineage(tmp_path / "data")
+    held = policy((root / "report.md", b"report"))
+    assert lost.affected(held).uncertain and lost.blocks(OTHER, held)
+
+
+def test_outbound_attempts_keep_class_time_and_outcome_and_no_payload(lineage, root):
+    sent = lineage.outbound(CHAT, "model:anthropic")
+    lineage.settle(sent, "confirmed")
+    lost = lineage.outbound(CHAT, "connector:slack")  # never settled: delivery unknown
+    lineage.settle(lineage.outbound(CHAT, "web_search"), "failed")
+    rows = lineage.outbound_of(CHAT)
+    assert [(row["destination"], row["outcome"]) for row in rows] == [
+        ("model:anthropic", "confirmed"), ("connector:slack", "attempted"), ("web_search", "failed")]
+    assert all(set(row) == {"id", "holder", "destination", "at", "outcome"} for row in rows) and rows[0]["at"] > 0
+    assert lost != sent
+    with pytest.raises(ValueError):
+        lineage.settle(sent, "delivered-ish")
+    with pytest.raises(ValueError):
+        lineage.outbound(CHAT, "https://example.com/?q=secret")  # a class, never a URL or a payload
+
+
+def test_nothing_readable_about_the_files_is_stored(lineage, root):
+    lineage.read(CHAT, root / "Finance" / "statement-2026.csv", sha(b"balance"))
+    lineage.wrote(CHAT, root / "Finance" / "summary.md", sha(b"sum"))
+    lineage.close()
+    raw = b"".join(path.read_bytes() for path in lineage.path.parent.glob("lineage.sqlite*"))
+    assert b"statement-2026" not in raw and b"Finance" not in raw  # path keys only, as the hold ledger keeps them
+
+
+def test_the_schema_has_a_reverse_index(lineage):
+    names = {row[0] for row in lineage._db.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+    assert {"edges_by_digest", "edges_by_path", "links_by_parent"} <= names
+    assert isinstance(lineage._db, sqlite3.Connection)
+
+
+# ── T4g: change history never returns held bytes ────────────────────────────────────────────
+
+TOKEN = "t0ken-" + "u" * 40
+USER = {"Authorization": f"Bearer {TOKEN}"}
+
+
+@pytest.fixture
+def app(settings):
+    from conftest import make_aura
+    from fastapi.testclient import TestClient
+
+    from aura.server import create_app
+    aura, _ = make_aura(settings)
+    return TestClient(create_app(aura, TOKEN, None), base_url="http://127.0.0.1"), aura
+
+
+@pytest.fixture
+def owner(settings, app):
+    from aura.audit import acting_as
+    from aura.holds import OwnerCases
+    with acting_as("user"):
+        yield OwnerCases(settings.data_dir, app[1].toolbox.vault.root)
+
+
+def agent_change(aura, path: str, before: str, after: str) -> dict:
+    from aura.audit import acting_as
+    vault = aura.toolbox.vault
+    vault.write(path, before)
+    with acting_as("aura"):
+        vault.write(path, after, overwrite=True)
+    return [e for e in aura.toolbox.audit.entries() if e["event"] == "agent_change"][-1]
+
+
+def test_a_change_of_a_held_file_shows_neither_its_earlier_nor_its_current_bytes(app, owner):
+    client, aura = app
+    vault = aura.toolbox.vault
+    changed = agent_change(aura, "notes/a.md", "EARLIER-MARK\n", "CURRENT-MARK\n")
+    assert client.get(f"/v1/changes/{changed['id']}", headers=USER).json()["earlier"] == "EARLIER-MARK\n"
+    case = owner.flag(vault.root / "notes/a.md")
+    reply = client.get(f"/v1/changes/{changed['id']}", headers=USER)
+    assert reply.status_code == 403 and "unavailable" in reply.text
+    assert "EARLIER-MARK" not in reply.text and "CURRENT-MARK" not in reply.text
+    owner.release(case)
+    assert client.get(f"/v1/changes/{changed['id']}", headers=USER).json()["current"] == "CURRENT-MARK\n"
+
+
+def test_earlier_bytes_that_are_held_under_another_name_are_not_shown(app, owner):
+    client, aura = app
+    vault = aura.toolbox.vault
+    changed = agent_change(aura, "notes/a.md", "EARLIER-MARK\n", "harmless now\n")
+    (vault.root / "copy.md").write_text("EARLIER-MARK\n")
+    owner.flag(vault.root / "copy.md")  # the same bytes: the change's earlier content is held too
+    reply = client.get(f"/v1/changes/{changed['id']}", headers=USER)
+    assert reply.status_code == 403 and "EARLIER-MARK" not in reply.text and "harmless now" not in reply.text
+
+
+def test_undo_and_edit_conflicts_dont_return_a_held_files_bytes(app, owner):
+    client, aura = app
+    vault = aura.toolbox.vault
+    changed = agent_change(aura, "notes/a.md", "one\n", "two\n")
+    (vault.root / "notes/a.md").write_text("LATER-MARK, changed after the agent\n")  # a conflict for undo and edit
+    assert "LATER-MARK" in client.post(f"/v1/changes/{changed['id']}/undo", json={}, headers=USER).text  # as before
+    owner.flag(vault.root / "notes/a.md")
+    for action, body in (("undo", {}), ("edit", {"content": "mine\n", "expected_sha256": "0" * 64})):
+        reply = client.post(f"/v1/changes/{changed['id']}/{action}", json=body, headers=USER)
+        assert reply.status_code == 403 and "LATER-MARK" not in reply.text, action
+    assert (vault.root / "notes/a.md").read_text().startswith("LATER-MARK")  # the original is left in place
+
+
+# ── T4b: a hold reaches what was written from held content ──────────────────────────────────
+
+
+def test_only_what_a_holder_wrote_after_it_took_held_content_is_a_descendant(lineage, root):
+    lineage.wrote(CHAT, root / "before.md", sha(b"written before the read"))
+    lineage.read(CHAT, root / "report.md", sha(b"report"))
+    lineage.wrote(CHAT, root / "after.md", sha(b"written after the read"))
+    found = lineage.affected(policy((root / "report.md", b"report")))
+    assert found.digests == {sha(b"written after the read")}  # separation is shown for the earlier file
+
+
+def test_the_current_holder_is_set_for_a_piece_of_work_and_cleared_after():
+    from aura import lineage as lin
+    assert lin.current() is None
+    with lin.acting_for(CHAT):
+        assert lin.current() == CHAT
+        with lin.acting_for(None):  # the user's own action inside
+            assert lin.current() is None
+    assert lin.current() is None
+
+
+def test_a_file_written_from_held_content_is_refused_like_the_file_itself(app, owner):
+    from aura import lineage as lin
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    thread = holder("thread", "t-held")
+    token = "zq" + "7fig"  # built here: the Vault's project copy holds this test's own text, and search reads it
+    (vault.root / "report.md").write_text("SOURCE-MARK quarterly figures\n")
+    vault.write("unrelated.md", "nothing to do with it\n")
+    with lin.acting_for(thread):
+        vault.write("early.md", "written before the read\n")
+        records.read(thread, vault.root / "report.md", sha(b"SOURCE-MARK quarterly figures\n"))
+        vault.write("summary.md", f"DERIVED-MARK the figures, summarised {token}\n")
+    with lin.acting_for(holder("thread", "t-other")):
+        vault.write("other.md", "another conversation's file\n")
+    before = vault.policy().revision
+    assert "DERIVED-MARK" in vault.read("summary.md") and "summary.md" in vault.search(token)
+    case = owner.flag(vault.root / "report.md")
+    assert vault.policy().revision != before
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.read("summary.md")
+    assert token not in vault.search(token) or "summary.md" not in vault.search(token)
+    for name in ("early.md", "other.md", "unrelated.md"):
+        assert vault.read(name)  # separate work stays readable
+    (vault.root / "summary-copy.md").write_text(f"DERIVED-MARK the figures, summarised {token}\n")  # the same bytes elsewhere
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.read("summary-copy.md")
+    owner.release(case)
+    assert "DERIVED-MARK" in vault.read("summary.md")
+
+
+def test_a_descendant_made_after_the_flag_is_seen_at_once(app, owner):
+    from aura import lineage as lin
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    thread = holder("thread", "t-held")
+    (vault.root / "report.md").write_text("SOURCE-MARK\n")
+    records.read(thread, vault.root / "report.md", sha(b"SOURCE-MARK\n"))
+    owner.flag(vault.root / "report.md")
+    assert vault.read("report-free.md") if (vault.root / "report-free.md").exists() else True
+    revision = vault.policy().revision
+    with lin.acting_for(thread):
+        vault.write("late.md", "LATE-MARK written while the hold is active\n")
+    assert vault.policy().revision != revision  # caches keyed by the revision rebuild
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.read("late.md")
+
+
+def test_a_write_whose_output_edge_cant_be_saved_writes_nothing(app):
+    from aura import lineage as lin
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault = aura.toolbox.vault
+    aura.toolbox.lineage.close()
+    with lin.acting_for(holder("thread", "t-1")), pytest.raises(VaultError, match="nothing was written"):
+        vault.write("out.md", "text\n")
+    assert not (vault.root / "out.md").exists()
+    vault.write("users-own.md", "the user's own write names no holder\n")  # and is not held up
+    assert (vault.root / "users-own.md").exists()
+
+
+# ── T4c: a conversation records what it is given, before it is given ────────────────────────
+
+
+def chat(settings, *calls):
+    """An Aura whose model makes these tool calls, one a turn, then says 'done'."""
+    from conftest import make_aura
+    from langchain_core.messages import AIMessage
+    script = [AIMessage("", tool_calls=[{"name": name, "args": args, "id": f"call_{n}", "type": "tool_call"}])
+              for n, (name, args) in enumerate(calls)]
+    aura, model = make_aura(settings, *script, AIMessage("done"))
+    return aura, model
+
+
+def run_turn(aura, text="Go on."):
+    events = list(aura.stream(text))
+    while events and getattr(events[-1], "actions", None):
+        events = list(aura.resume([True] * len(events[-1].actions)))
+    return events
+
+
+def thread_of(aura) -> str:
+    return holder("thread", aura.thread_id)
+
+
+def flag(settings, aura, name: str) -> str:
+    from aura.audit import acting_as
+    from aura.holds import OwnerCases
+    with acting_as("user"):
+        return OwnerCases(settings.data_dir, aura.toolbox.vault.root).flag(aura.toolbox.vault.root / name)
+
+
+def test_a_file_a_conversation_reads_is_recorded_for_its_thread(settings):
+    aura, _ = chat(settings, ("read_file", {"path": "report.md"}))
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    (vault.root / "report.md").write_text("quarterly figures\n")
+    (vault.root / "other.md").write_text("something else\n")
+    assert records.known(thread_of(aura))  # begun with the conversation, with nothing in it yet
+    assert records._db.execute("SELECT COUNT(*) FROM edges").fetchone()[0] == 0
+    run_turn(aura)
+    assert records._db.execute("SELECT COUNT(*) FROM edges WHERE kind = 'in'").fetchone()[0] == 1
+    flag(settings, aura, "other.md")
+    assert not records.blocks(thread_of(aura), vault.policy())  # it never read that one
+    flag(settings, aura, "report.md")
+    assert records.blocks(thread_of(aura), vault.policy())
+
+
+def test_files_whose_lines_a_search_shows_are_recorded(settings):
+    token = "zq" + "9search"
+    aura, _ = chat(settings, ("search_vault", {"query": token}))
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    (vault.root / "found.md").write_text(f"a line with {token} in it\n")
+    (vault.root / "unrelated.md").write_text("nothing here\n")
+    run_turn(aura)
+    flag(settings, aura, "unrelated.md")
+    assert not records.blocks(thread_of(aura), vault.policy())
+    flag(settings, aura, "found.md")
+    assert records.blocks(thread_of(aura), vault.policy())
+
+
+def test_what_a_conversation_writes_after_reading_held_content_is_held_too(settings):
+    from aura.tools.vault import VaultError
+    aura, _ = chat(settings, ("read_file", {"path": "report.md"}),
+                   ("write_file", {"path": "summary.md", "content": "the figures, summarised\n"}))
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("quarterly figures\n")
+    run_turn(aura)
+    assert vault.read("summary.md")
+    flag(settings, aura, "report.md")
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.read("summary.md")
+
+
+def test_a_read_that_cant_be_recorded_is_not_made(settings):
+    aura, model = chat(settings, ("read_file", {"path": "report.md"}))
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("UNRECORDED-" + "MARK figures\n")
+    aura.toolbox.lineage.close()
+    run_turn(aura)
+    assert "UNRECORDED-" + "MARK" not in str(model.calls[-1]) and "recorded" in str(model.calls[-1])
+
+
+def test_the_users_own_read_outside_a_conversation_records_nothing(settings):
+    aura, _ = chat(settings)
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    (vault.root / "report.md").write_text("quarterly figures\n")
+    assert vault.read("report.md")
+    assert records._db.execute("SELECT COUNT(*) FROM edges").fetchone()[0] == 0
+
+
+def test_files_given_to_python_are_recorded_before_the_run(settings, monkeypatch):
+    from aura.tools.sandbox import RunResult, Sandbox
+    aura, _ = chat(settings, ("run_python", {"code": "print(1)", "files": ["report.md"]}))
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    (vault.root / "report.md").write_text("quarterly figures\n")
+    seen = []
+
+    def run(self, code, **how):
+        seen.append(records.known(thread_of(aura)))  # already on record when the container would start
+        return RunResult("ok", "", 0, False, 0.1, "c")
+    monkeypatch.setattr(Sandbox, "run", run)
+    run_turn(aura)
+    assert seen == [True]
+    flag(settings, aura, "report.md")
+    assert records.blocks(thread_of(aura), vault.policy())
+
+
+# ── T4d: held content in a model's context can't be used ────────────────────────────────────
+
+
+def test_a_conversation_that_read_held_content_refuses_its_next_turn(settings):
+    from aura.middleware import HELD_CONTEXT
+    aura, model = chat(settings, ("read_file", {"path": "report.md"}))
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("quarterly figures\n")
+    run_turn(aura)
+    asked = len(model.calls)
+    flag(settings, aura, "report.md")
+    events = run_turn(aura, "Tell me more about the figures.")
+    assert len(model.calls) == asked  # the context never went to a model again
+    assert HELD_CONTEXT in "".join(getattr(e, "text", "") for e in events)
+    assert "report" not in HELD_CONTEXT and "figures" not in HELD_CONTEXT  # no case details
+
+
+def test_a_pending_tool_call_from_held_context_does_not_run(settings):
+    from aura.middleware import HELD_CONTEXT
+    aura, model = chat(settings, ("read_file", {"path": "report.md"}),
+                       ("write_file", {"path": "summary.md", "content": "the figures, summarised\n"}))
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("quarterly figures\n")
+    events = list(aura.stream("Summarise the report into summary.md."))
+    while events and getattr(events[-1], "actions", None) and events[-1].actions[0].tool != "write_file":
+        events = list(aura.resume([True] * len(events[-1].actions)))
+    assert events[-1].actions[0].tool == "write_file"  # its card is waiting
+    flag(settings, aura, "report.md")  # the hold lands while the approval is pending
+    asked = len(model.calls)
+    events = list(aura.resume([True]))
+    assert not (vault.root / "summary.md").exists()
+    assert len(model.calls) == asked and HELD_CONTEXT in "".join(getattr(e, "text", "") for e in events)
+
+
+def test_a_new_chat_and_an_unrelated_chat_go_on(settings):
+    from aura.middleware import HELD_CONTEXT
+    aura, model = chat(settings, ("read_file", {"path": "report.md"}))
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("quarterly figures\n")
+    (vault.root / "other.md").write_text("something else\n")
+    run_turn(aura)
+    flag(settings, aura, "other.md")  # a hold this conversation has nothing to do with
+    from langchain_core.messages import AIMessage
+    model.script.append(AIMessage("still here"))
+    assert "still here" in "".join(getattr(e, "text", "") for e in run_turn(aura, "Are you there?"))
+    flag(settings, aura, "report.md")
+    aura.new_conversation()
+    model.script.append(AIMessage("a fresh start"))
+    said = "".join(getattr(e, "text", "") for e in run_turn(aura, "Hello again."))
+    assert "a fresh start" in said and HELD_CONTEXT not in said
+
+
+# ── Aura's architect review of the T4 plan and first slices (2026-12-22) ────────────────────
+
+
+def test_a_holder_with_no_record_is_uncertain_for_reuse_while_any_hold_is_active(lineage, root):
+    # Ruling on decision 3: a chat from before T4 has an unknown history.
+    old = holder("chat", "from-before-t4")
+    held = policy((root / "report.md", b"report"))
+    assert not lineage.known(old)
+    assert lineage.blocks(old, held)  # for reuse by a model
+    assert not lineage.blocks(old, held, unknown_ok=True)  # the user can still look at it
+    assert not lineage.blocks(old, policy())  # and with no hold there is nothing to be uncertain about
+    lineage.begin(holder("chat", "new"))
+    assert not lineage.blocks(holder("chat", "new"), held)
+
+
+def test_a_descendant_stays_held_until_every_hold_that_reaches_it_is_released(lineage, root):
+    # Ruling on decision 4.
+    lineage.read(CHAT, root / "a.md", sha(b"a"))
+    lineage.read(CHAT, root / "b.md", sha(b"b"))
+    lineage.wrote(CHAT, root / "both.md", sha(b"from a and b"))
+    both, only_b = policy((root / "a.md", b"a"), (root / "b.md", b"b")), policy((root / "b.md", b"b"))
+    assert lineage.affected(both).digests == {sha(b"from a and b")}
+    assert lineage.affected(only_b).digests == {sha(b"from a and b")}  # a released, b still held
+    assert lineage.affected(policy()).digests == frozenset()
+
+
+def test_a_path_hold_and_the_records_use_the_same_form_of_a_path(lineage, root):
+    # Ruling on decision 2: case and composition, as the hold ledger keys paths.
+    import unicodedata
+    lineage.read(CHAT, root / "CAFÉ" / "Résumé.md", sha(b"an older version"))
+    held = holds.Policy("t", frozenset({holds._key(root / unicodedata.normalize("NFD", "café/résumé.md"))}), frozenset({"0" * 64}))
+    assert lineage.blocks(CHAT, held)
+
+
+def test_order_goes_by_the_records_own_numbers_not_the_clock(lineage, root, monkeypatch):
+    # L2: a clock that steps back must not hide a descendant.
+    from aura import lineage as lin
+    clock = iter([5_000, 4_000, 3_000, 2_000, 1_000, 900, 800, 700])
+    monkeypatch.setattr(lin.time, "time_ns", lambda: next(clock))
+    lineage.wrote(CHAT, root / "before.md", sha(b"before"))
+    lineage.read(CHAT, root / "report.md", sha(b"report"))
+    lineage.wrote(CHAT, root / "after.md", sha(b"after"))  # stamped earlier than the read by the broken clock
+    assert lineage.affected(policy((root / "report.md", b"report"))).digests == {sha(b"after")}
+
+
+def test_a_hold_by_path_alone_still_reaches_descendants(app, owner):
+    # L3.
+    from aura import lineage as lin
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    thread = holder("thread", "t-path")
+    records.begin(thread)
+    records.read(thread, vault.root / "report.md", sha(b"x"))
+    with lin.acting_for(thread):
+        vault.write("made.md", "made from it\n")
+    only_paths = holds.Policy("p", frozenset({holds._key(vault.root / "report.md")}), frozenset())
+    assert records.affected(only_paths).digests == {sha(b"made from it\n")}
+
+
+def test_a_record_file_from_before_a_hold_was_made_is_known_to_be_missing_records(lineage, root, tmp_path):
+    # L1: lost and started again, or restored from an older backup.
+    import shutil
+    held = policy((root / "report.md", b"report"))
+    lineage.read(CHAT, root / "notes.md", sha(b"notes"))
+    lineage.close()
+    backup = tmp_path / "older-backup"
+    shutil.copytree(tmp_path / "data", backup)
+    current = Lineage(tmp_path / "data")
+    current.read(CHAT, root / "report.md", sha(b"report"))
+    current.write_anchor()  # the owner's hold command does this when it flags a file
+    assert current.blocks(CHAT, held) and not current.affected(held).uncertain
+    current.close()
+    for part in (tmp_path / "data").glob("lineage.sqlite*"):
+        part.unlink()
+    for part in backup.glob("lineage.sqlite*"):
+        shutil.copy2(part, tmp_path / "data" / part.name)
+    restored = Lineage(tmp_path / "data")  # the older file: it never saw the read of report.md
+    assert restored.affected(held).uncertain and restored.blocks(OTHER, held)
+    for n in range(8):  # new chats count the sequence past the anchor: still uncertain, until the user says so
+        restored.begin(holder("chat", f"later-{n}"))
+    assert restored.affected(held).uncertain and restored.uncertain_marker.exists()
+    assert not restored.write_anchor() and restored.affected(held).uncertain  # another flag doesn't re-trust it either
+    restored.close()
+    shutil.rmtree(tmp_path / "data")
+    (tmp_path / "data" / "security-holds").mkdir(parents=True)
+    shutil.copy2(backup / "security-holds" / "lineage-anchor.json", tmp_path / "data" / "security-holds") if (
+        backup / "security-holds").exists() else current.anchor_path.write_text('{"id": "another", "seq": 1}')
+    fresh = Lineage(tmp_path / "data")  # the whole folder lost, the hold records put back
+    assert fresh.affected(held).uncertain
+
+
+def test_clearing_uncertainty_is_the_users_action_and_moves_the_anchor(lineage, root):
+    held = policy((root / "report.md", b"report"))
+    lineage.anchor_path.parent.mkdir(parents=True)
+    lineage.anchor_path.write_text('{"id": "another-database", "seq": 3}')
+    assert lineage.affected(held).uncertain
+    assert lineage.clear_uncertain()
+    assert not lineage.affected(held).uncertain and not lineage.clear_uncertain()
+
+
+def test_the_stored_state_of_an_affected_conversation_does_not_load(settings):
+    # Ruling on Q1: one point of enforcement, and the checkpoints are kept for a release.
+    from aura.lineage import HeldContext, own_view
+    aura, _ = chat(settings, ("read_file", {"path": "report.md"}))
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("quarterly figures\n")
+    run_turn(aura)
+    config = {"configurable": {"thread_id": aura.thread_id}}
+    saver = aura.toolbox.checkpointer()
+    assert saver.get_tuple(config) is not None
+    case = flag(settings, aura, "report.md")
+    with pytest.raises(HeldContext):
+        saver.get_tuple(config)
+    with pytest.raises(HeldContext):
+        list(saver.list(config))
+    with pytest.raises(HeldContext):
+        saver.get_tuple({"configurable": {"thread_id": "a-thread-from-before-t4"}})  # unknown history, hold active
+    with own_view():
+        assert saver.get_tuple(config) is not None  # Aura's own housekeeping, and the user's own view
+    assert aura.transcript()  # the user can still see what was said
+    from aura.audit import acting_as
+    from aura.holds import OwnerCases
+    with acting_as("user"):
+        OwnerCases(settings.data_dir, vault.root).release(case)
+    assert saver.get_tuple(config) is not None  # released: loadable again, nothing was deleted
+
+
+# ── security review, 2026-12-22 ─────────────────────────────────────────────────────────────
+
+
+def saved_messages(aura):
+    return [{"role": m["role"], "text": m["text"]} for m in aura.transcript() if m.get("role") in ("user", "aura", "assistant")]
+
+
+def test_a_reopened_chat_carries_its_lineage_into_the_new_conversation(settings):
+    # Reopening gave the affected text a new thread that counted as clean.
+    from aura.middleware import HELD_CONTEXT
+    aura, model = chat(settings, ("read_file", {"path": "report.md"}))
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("quarterly figures\n")
+    run_turn(aura)
+    messages = [{"role": "user", "text": "Go on."}, {"role": "aura", "text": "The figures are up."}]
+    aura.keep_chat_mark("chat-1")  # as the server does before it saves the chat's text
+    aura.new_conversation()
+    flag(settings, aura, "report.md")
+    asked = len(model.calls)
+    aura.open_chat("chat-1", messages)
+    events = run_turn(aura, "And the figures again?")
+    assert len(model.calls) == asked and HELD_CONTEXT in "".join(getattr(e, "text", "") for e in events)
+    assert not any("figures are up" in str(m) for call in model.calls[asked:] for m in call)
+    aura.keep_chat_mark("chat-2")  # saved again under another id: still the same lineage
+    assert aura.toolbox.lineage.blocks(holder("chat", "chat-2"), vault.policy())
+
+
+def test_a_chat_from_before_the_records_hands_on_an_unknown_history(settings):
+    from langchain_core.messages import AIMessage
+
+    from aura.middleware import HELD_CONTEXT
+    aura, model = chat(settings)
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    (vault.root / "other.md").write_text("something else\n")
+    old = [{"role": "user", "text": "What did the report say?"}, {"role": "aura", "text": "OLD-" + "MARK it said this."}]
+    aura.open_chat("from-before-t4", old)  # no hold is active: it opens and can be used
+    assert "done" in "".join(getattr(e, "text", "") for e in run_turn(aura, "Go on."))
+    assert records.unknown_history(thread_of(aura)) and records.unknown_history(holder("chat", "from-before-t4"))
+    flag(settings, aura, "other.md")  # any hold: an unknown history is now uncertain for reuse
+    asked = len(model.calls)
+    events = run_turn(aura, "And then?")
+    assert len(model.calls) == asked and HELD_CONTEXT in "".join(getattr(e, "text", "") for e in events)
+    aura.new_conversation()
+    aura.open_chat("from-before-t4", old)  # opened under the hold: shown to the user, not loaded for a model
+    assert aura.transcript() == [] and aura._held()
+    aura.new_conversation()
+    model.script.append(AIMessage("a new chat works"))
+    assert "a new chat works" in "".join(getattr(e, "text", "") for e in run_turn(aura, "Hello."))
+
+
+def test_starting_a_new_chat_and_restarting_work_for_an_affected_conversation(settings):
+    # Settling a cut-short step loads and writes the stored state: Aura's own housekeeping, never refused.
+    from conftest import make_aura
+    aura, _ = chat(settings, ("read_file", {"path": "report.md"}),
+                   ("write_file", {"path": "summary.md", "content": "the figures\n"}))
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("quarterly figures\n")
+    events = list(aura.stream("Summarise the report into summary.md."))
+    while events and getattr(events[-1], "actions", None) and events[-1].actions[0].tool != "write_file":
+        events = list(aura.resume([True] * len(events[-1].actions)))
+    flag(settings, aura, "report.md")  # held, with a card still waiting
+    restarted, _ = make_aura(settings, fresh=False)  # a restart restores or settles it without raising
+    assert restarted._held()
+    restarted.new_conversation()  # "Start a new chat" works
+    assert not restarted._held() and not (vault.root / "summary.md").exists()
+
+
+def test_a_record_file_that_is_only_busy_is_not_treated_as_damaged(tmp_path, monkeypatch):
+    import sqlite3 as real
+
+    from aura import lineage as lin
+    first = Lineage(tmp_path / "data")
+    first.begin(CHAT)
+    first.close()
+
+    def busy(*args, **kwargs):
+        raise real.OperationalError("database is locked")
+    monkeypatch.setattr(lin.sqlite3, "connect", busy)
+    stuck = Lineage(tmp_path / "data")
+    assert not list((tmp_path / "data").glob("*.damaged-*")) and not stuck.uncertain_marker.exists()
+    with pytest.raises(OSError):
+        stuck.read(CHAT, None, sha(b"x"))
+    assert stuck.blocks(CHAT, policy((tmp_path / "x.md", b"x")))  # nothing can be asked: uncertain under a hold
+    monkeypatch.undo()
+    assert Lineage(tmp_path / "data").known(CHAT)  # the file was left alone
+
+
+# ── code review, 2026-12-22 ─────────────────────────────────────────────────────────────────
+
+
+def test_answering_a_card_on_a_held_conversation_claims_and_grants_nothing(settings):
+    from aura.middleware import HELD_CONTEXT
+    aura, _ = chat(settings, ("read_file", {"path": "report.md"}),
+                       ("write_file", {"path": "summary.md", "content": "the figures\n"}))
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("quarterly figures\n")
+    events = list(aura.stream("Summarise the report into summary.md."))
+    while events and getattr(events[-1], "actions", None) and events[-1].actions[0].tool != "write_file":
+        events = list(aura.resume([True] * len(events[-1].actions)))
+    card = aura.approval_id
+    flag(settings, aura, "report.md")
+    said = "".join(getattr(e, "text", "") for e in aura.resume([True]))
+    assert HELD_CONTEXT in said and aura._pending is None
+    approved = [e for e in aura.toolbox.audit.entries() if e["event"] == "approval" and e.get("tool") == "write_file"]
+    assert approved == []  # nothing was audited as approved
+    assert card is None or not aura.toolbox.state.claim_approval(card)  # and the card can't be answered later
+    again = "".join(getattr(e, "text", "") for e in aura.stream("Hello?"))  # the next message: the same answer, no error
+    assert HELD_CONTEXT in again and not (vault.root / "summary.md").exists()
+
+
+def test_a_conversation_from_before_the_records_stays_unknown_whatever_it_reads_later(lineage, root):
+    old = holder("thread", "restored-from-before-t4")  # never begun
+    lineage.read(old, root / "todo.md", sha(b"todo"))  # one recorded read after the upgrade
+    held = policy((root / "report.md", b"report"))
+    assert lineage.known(old) and lineage.unknown_history(old) and lineage.blocks(old, held)
+    saved = holder("chat", "saved-from-it")
+    lineage.derive(old, saved)  # and a chat saved from it is no better known
+    assert lineage.unknown_history(saved) and lineage.blocks(saved, held)
+    fresh, kept = holder("thread", "fresh"), holder("chat", "kept")
+    lineage.begin(fresh)
+    lineage.derive(fresh, kept)  # a chat saved from a conversation begun under T4 is on record
+    assert not lineage.unknown_history(kept) and not lineage.blocks(kept, held)
+
+
+def test_the_conversation_that_wrote_a_file_the_user_flags_is_affected(lineage, root):
+    lineage.wrote(CHAT, root / "payload.md", sha(b"payload"))
+    lineage.wrote(CHAT, root / "payload-2.md", sha(b"second file"))
+    lineage.wrote(OTHER, root / "elsewhere.md", sha(b"unrelated"))
+    found = lineage.affected(policy((root / "payload.md", b"payload")))
+    assert found.holders == {CHAT} and sha(b"second file") in found.digests
+
+
+def test_an_empty_file_written_by_an_affected_conversation_holds_no_other_empty_file(app, owner):
+    from aura import lineage as lin
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    thread = holder("thread", "t-empty")
+    records.begin(thread)
+    (vault.root / "report.md").write_text("figures\n")
+    (vault.root / "blank.md").write_text("")
+    records.read(thread, vault.root / "report.md", sha(b"figures\n"))
+    with lin.acting_for(thread):
+        vault.write("pkg-init.md", "")
+    owner.flag(vault.root / "report.md")
+    assert vault.read("blank.md") is not None  # not refused: an empty file is nobody's descendant
+
+
+def test_a_developer_jobs_folder_is_on_record_for_the_conversation_that_started_it(app, tmp_path):
+    from aura import lineage as lin
+    from aura.developer import vault_tasks
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    (vault.root / "Projects").mkdir()
+    (vault.root / "Projects/report.md").write_text("figures\n")
+    thread = holder("thread", "t-job")
+    records.begin(thread)
+    with lin.acting_for(thread):
+        vault_tasks.prepare(vault, "Projects", tmp_path / "work")
+    assert records.blocks(thread, policy((vault.root / "Projects/report.md", b"figures\n")))
+
+
+def test_wisdom_notes_in_a_prompt_are_on_record_for_the_conversation(settings):
+    aura, _ = chat(settings)
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    (vault.root / "Wisdom").mkdir(exist_ok=True)
+    (vault.root / "Wisdom/Compass.md").write_text("# North\n\nMariners follow the star.\n")
+    aura._record_notes("[source: Wisdom/Compass.md, North]\nMariners follow the star.")
+    assert records.blocks(thread_of(aura), policy((vault.root / "Wisdom/Compass.md", b"# North\n\nMariners follow the star.\n")))
+
+
+def test_a_search_with_no_holder_reads_nothing_twice_and_never_fails_on_recording(app, monkeypatch):
+    _, aura = app
+    vault = aura.toolbox.vault
+    (vault.root / "Knowledge").mkdir(exist_ok=True)
+    (vault.root / "Knowledge/tides.md").write_text("# Tides\n\nTides follow the moon.\n")
+    monkeypatch.setattr("aura.tools.vault.hashlib.file_digest", lambda *a, **k: pytest.fail("hashed with nothing to record"))
+    assert "moon" in vault.search_knowledge("tides moon")

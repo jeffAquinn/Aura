@@ -52,7 +52,16 @@ from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
 from langgraph.types import Command, Interrupt
 
-from aura import concepts, onion, onion_flow, path_planner, private_places, reasoning
+from aura import (
+    concepts,
+    lineage,
+    onion,
+    onion_flow,
+    path_planner,
+    personal_data,
+    private_places,
+    reasoning,
+)
 from aura import wisdom as aura_wisdom
 from aura.capabilities import (
     FINDER,
@@ -91,6 +100,7 @@ from aura.llama_server import API_KEY as LLAMA_API_KEY
 from aura.llama_server import LocalModelError, llama_window
 from aura.middleware import (
     AURA_TIME,
+    HELD_CONTEXT,
     REJECTION_NOTE,
     REQUEST_CUT,
     CapabilitySelection,
@@ -98,6 +108,7 @@ from aura.middleware import (
     EmptyReplyRetry,
     FilesystemReviewBudget,
     FilesystemReviewLimitMiddleware,
+    LineageMiddleware,
     PlanStepMiddleware,
     ProviderThinkingSanitizer,
     RecursionCircuitBreaker,
@@ -992,6 +1003,7 @@ class Aura:
                 # asks first. Fail closed: if that can't be recorded, the passages are left out.
                 try:
                     self._taint_conversation("wisdom")
+                    self._record_notes(wisdom)  # T4: which notes, on record before they reach the model
                 except Exception:
                     wisdom = ""
                     log.warning("couldn't record Wisdom as private data: left out of this turn", exc_info=True)
@@ -1171,6 +1183,10 @@ class Aura:
                 tools=tools,
                 middleware=[
                     persona,
+                    # T4: this conversation's tool calls read and write as its thread (aura.lineage). Early in
+                    # the list: once the conversation is affected by a hold, no middleware after it (the
+                    # summarizer among them) gets to send its context to a model.
+                    LineageMiddleware(self._holder, self._held),
                     # First in the list, so its after_model runs last, on the answer the user got.
                     # Before ReadClaims, so it checks the answer ReadClaims leaves (reflective-synthesis.md).
                     SynthesisCheck(self.toolbox.audit.record, lambda: self._synthesis if self._synthesis_turn else None,
@@ -1449,7 +1465,7 @@ class Aura:
 
     def _task_need(self, tools: list[str]) -> TaskNeed:
         """Where the memory stands now, for a task with these steps' tools."""
-        messages = self._agent.get_state(self._config).values.get("messages", [])
+        messages = self._state().values.get("messages", [])
         summaries = [m for m in messages if isinstance(m, HumanMessage)
                      and m.additional_kwargs.get("lc_source") == "summarization"]
         summary = count_tokens_approximately(summaries) if summaries else 0
@@ -1724,6 +1740,66 @@ class Aura:
         self.approval_id = None
         self.recovery_note = None
         self.toolbox.state.set_meta(f"conversation:{self.role}", self.thread_id)
+        self._begin_lineage()
+
+    def _holder(self) -> str:
+        """This conversation's model context, as the lineage records name it (Security T4)."""
+        return lineage.holder("thread", self.thread_id)
+
+    def _held(self) -> bool:
+        """Is this conversation affected by an active hold, or its history unknown while one is active?"""
+        records = getattr(self.toolbox, "lineage", None)
+        return records is not None and records.blocks(self._holder(), self.toolbox.vault.policy())
+
+    def _answer_held(self) -> Iterator[Event]:
+        """The one answer of a conversation a hold reaches. A card still waiting is closed first, as when
+        the user starts a new chat: its approval goes stale and its step is settled, so nothing is left
+        half-answered for the next message or the next start."""
+        try:
+            self.toolbox.state.stale_approvals(self.thread_id, "its conversation used material that is now unavailable")
+            if self._pending is not None:
+                self._settle("This conversation used material that is now unavailable; nothing was carried out.")
+        except Exception:  # the answer below never depends on the tidying
+            log.warning("couldn't settle the held conversation's waiting card", exc_info=True)
+        self._pending, self.approval_id = None, None
+        return iter([Text(HELD_CONTEXT)])
+
+    def _record_notes(self, text: str) -> None:
+        """Security T4: the Vault notes whose passages a prompt section quotes ([source: path] and
+        [Source: path] lines) are on record for this conversation before the section is added. Raises
+        if that can't be saved; the caller then leaves the section out."""
+        records = getattr(self.toolbox, "lineage", None)
+        if records is None:
+            return
+        vault, given = self.toolbox.vault, []
+        for path in dict.fromkeys(match.strip() for match in re.findall(r"(?i)\[source: ([^\],\n]+)", text)):
+            target = vault.root / path
+            if target.is_file() and not target.is_symlink():
+                given.append((target, hashlib.sha256(personal_data.read_plain(target)).hexdigest()))
+        records.read_many(self._holder(), given)
+
+    def _state(self) -> Any:
+        """This conversation's stored state, for Aura's own housekeeping and the user's own view of it
+        (ending it, settling a cut-short step, showing its messages). A model run never loads it this way."""
+        with lineage.own_view():
+            return self._agent.get_state(self._config)
+
+    def _update_state(self, *args: Any, **kwargs: Any) -> Any:
+        """Write to this conversation's stored state. The write loads the state first; that load is
+        housekeeping, never a model's (the graph's own load for a model run is the guarded one)."""
+        with lineage.own_view():
+            return self._agent.update_state(*args, **kwargs)
+
+    def _begin_lineage(self) -> None:
+        """A new conversation starts with nothing in it, on record. If that can't be saved its history is
+        unknown, which counts against it only while a hold is active."""
+        records = getattr(self.toolbox, "lineage", None)
+        if records is None:
+            return
+        try:
+            records.begin(self._holder())
+        except OSError:
+            log.warning("couldn't begin the conversation's lineage record", exc_info=True)
 
     def stop_plan(self) -> str | None:
         """The user's Stop (T7): the running plan ends and its unfinished steps are skipped. A card still
@@ -1743,6 +1819,9 @@ class Aura:
     def keep_chat_mark(self, chat: str) -> None:
         """Save this conversation's R2 mark for its saved chat, before the chat's text is. It only ever rises.
         Here and not in the chat's file: a Vault file can be edited, and an edit must not lift it."""
+        records = getattr(self.toolbox, "lineage", None)
+        if records is not None:  # T4: what this conversation holds goes into its saved chat (before the text is saved)
+            records.derive(self._holder(), lineage.holder("chat", chat))
         kept = self.toolbox.state.record(self.CHAT_MARK, chat)
         if kept is None and chat != self.thread_id:  # a reopened chat nothing is known about: private, live too
             self._taint_conversation(self.NO_RECORD)
@@ -1756,11 +1835,22 @@ class Aura:
         """A fresh conversation that carries on a saved chat. Its R2 mark comes back before any of its text;
         if that fails, no text does. A chat with no mark on record counts as private."""
         mark, data = self.toolbox.state.record(self.CHAT_MARK, chat) or ("tainted", {"by": self.NO_RECORD})
+        records, saved = getattr(self.toolbox, "lineage", None), lineage.holder("chat", chat)
+        # Security T4: the new conversation is not an empty one. It carries the saved chat's lineage, and a
+        # chat with no record (from before T4) hands on an unknown history. Recorded before any of its
+        # text is loaded; if that fails, the chat isn't opened.
+        unknown = records is not None and records.unknown_history(saved)
         self.new_conversation()
+        if records is not None:
+            if unknown:
+                records.derive(lineage.UNKNOWN, saved)
+            records.derive(saved, self._holder())
         if mark == "read":
             self.toolbox.state.put_record(self.R2_TAINT, self.thread_id, mark, data)
         elif mark != "clean":
             self._taint_conversation(str(data.get("by", self.NO_RECORD)))
+        if self._held():  # affected by a hold: the user sees its messages, and none goes into a model's context
+            return
         self.seed(messages)
 
     def seed(self, messages: list[dict[str, str]]) -> None:
@@ -1770,14 +1860,14 @@ class Aura:
                        content=m["text"], additional_kwargs={AURA_TIME: m["time"]} if m.get("time") else {})
                    for m in messages if m.get("text", "").strip()]
         if history:
-            self._agent.update_state(self._config, {"messages": history})
+            self._update_state(self._config, {"messages": history})
 
     # ── durability: restart recovery and runs cut short ────────────────────────────────────
 
     def _restore(self) -> None:
         """After a restart: an approval that can still be answered safely is waiting again; any
         other unfinished run is settled, so nothing runs twice and the history stays valid."""
-        state = self._agent.get_state(self._config)
+        state = self._state()
         if state.interrupts:
             interrupt = state.interrupts[0]
             record = self.toolbox.state.approval_for(interrupt.id)
@@ -1819,7 +1909,7 @@ class Aura:
         order by tool and exact arguments to the calls still waiting; None otherwise (no grant)."""
         if not any(action["name"] in GATED for action in actions):
             return [None] * len(actions)
-        waiting = self._dangling(self._agent.get_state(self._config))
+        waiting = self._dangling(self._state())
         ids: list[str | None] = []
         for action in actions:
             match = next((tc for tc in waiting if tc["name"] == action["name"] and tc["args"] == action["args"]), None)
@@ -1831,7 +1921,7 @@ class Aura:
     def _card_calls(self, actions: list[dict[str, Any]]) -> list[str]:
         """The tool_call_id of every action on the card (only those: other calls in the same message
         were never carded), matched in order by tool and exact arguments to the calls still waiting."""
-        waiting = self._dangling(self._agent.get_state(self._config))
+        waiting = self._dangling(self._state())
         ids: list[str] = []
         for action in actions:
             match = next((tc for tc in waiting if tc["name"] == action["name"] and tc["args"] == action["args"]), None)
@@ -1851,10 +1941,11 @@ class Aura:
         """End an unfinished run without running anything: every tool call that has no result yet
         gets `note` as its result, and a waiting approval is dropped. Returns whether anything
         needed settling. (No model call: this is safe at startup and before a new message.)"""
-        state = self._agent.get_state(self._config)  # includes the writes of steps that finished
+        state = self._state()  # includes the writes of steps that finished
         # A run closed mid-step: a tool that finished has its result only as a pending write of a
         # step that was never committed, and a new message would discard it. Commit it.
-        saved = self._checkpointer.get_tuple(self._config)
+        with lineage.own_view():
+            saved = self._checkpointer.get_tuple(self._config)
         committed = {m.id for m in (saved.checkpoint["channel_values"].get("messages", []) if saved else [])}
         uncommitted = [m for m in state.values.get("messages", []) if m.id not in committed]
         if not (state.interrupts or state.next or uncommitted):
@@ -1864,7 +1955,7 @@ class Aura:
             self.toolbox.search.gate.revoke(tc["id"])  # an approved search that never ran: no grant left
             if tc["name"] == "ask_developer":  # its working copy: dropped, nothing written
                 self.toolbox.developer.finish_task(tc["id"], self.toolbox.vault)
-        self._agent.update_state(self._config, {"messages": [*uncommitted, *(
+        self._update_state(self._config, {"messages": [*uncommitted, *(
             ToolMessage(note, tool_call_id=tc["id"], name=tc["name"], status="error") for tc in dangling)]},
             as_node="tools")  # fmt: skip
         if self.approval_id:
@@ -1912,6 +2003,7 @@ class Aura:
                     found = concepts.synthesis_section(_latest_user_text(messages), box.concepts, box.shelf, small, embedder)
                     if found.offered:
                         self._taint_conversation("concepts")
+                        self._record_notes("\n".join(f"[source: {path}]" for path in found.offered))  # T4, as for Wisdom
                         box.audit.record("synthesis_offered", sources=found.offered, small=small)
                     self._synthesis = found
                 except Exception:
@@ -2114,9 +2206,9 @@ class Aura:
         """End a run whose last message Aura's code wrote: the steps that follow a model's reply are passed over,
         so a restart doesn't take it for work that was cut short."""
         for _ in range(20):
-            if not (waiting := self._agent.get_state(self._config).next):
+            if not (waiting := self._state().next):
                 return
-            self._agent.update_state(self._config, {"messages": []}, as_node=waiting[0])
+            self._update_state(self._config, {"messages": []}, as_node=waiting[0])
 
     def _plan_scope(self, args: dict[str, Any]) -> PlanScope | None:
         """What the plan says it covers, when a plan needs an agreement (resolution-design.md, S3)."""
@@ -2260,7 +2352,7 @@ class Aura:
         transcript store, then the ones still in context."""
         stored = self._transcripts.messages(self.thread_id)
         seen = {m.get("id") for m in stored}
-        live = [shown for m in self._agent.get_state(self._config).values.get("messages", [])
+        live = [shown for m in self._state().values.get("messages", [])
                 if m.id not in seen and (shown := self._shown(m)) is not None]
         out: list[dict[str, str]] = []
         for m in [*stored, *live]:
@@ -2284,7 +2376,7 @@ class Aura:
             except Exception:
                 log.warning("couldn't record the exchange as private data: not saved", exc_info=True)
                 return False
-        self._agent.update_state(self._config, {"messages": [HumanMessage(content=text, additional_kwargs=stamp()),
+        self._update_state(self._config, {"messages": [HumanMessage(content=text, additional_kwargs=stamp()),
                                                              AIMessage(content=reply, name=speaker,
                                                                        additional_kwargs=stamp())]},
                                  as_node="model")
@@ -2309,6 +2401,8 @@ class Aura:
         """Send a message; yield Aura's reply, tool status lines, and possibly a final
         ApprovalNeeded (answer it with `resume`). `developer` ("claude" or "codex"): the user chose
         that Developer in the chat box, so Aura hands the message to it (ask_developer)."""
+        if self._held():  # T4d: before anything is settled, planned, handed to a Developer or added to its context
+            return self._answer_held()
         if self._pending:
             raise RuntimeError("An approval is pending; answer it with resume() first.")
         if developer is None and not self.trinity and (asked := plan_command(text)) is not None:
@@ -2349,7 +2443,7 @@ class Aura:
                 direct = AIMessage(content="", tool_calls=[{
                     "name": name, "args": args, "id": "direct-skill-" + uuid.uuid4().hex,
                 }])
-                self._agent.update_state(self._config, {"messages": [self._said(text), direct]}, as_node="model")
+                self._update_state(self._config, {"messages": [self._said(text), direct]}, as_node="model")
                 return self._run(None, cancel=cancel)
         if developer is not None:
             engine = self.toolbox.developer.engines.get(developer)
@@ -2380,7 +2474,7 @@ class Aura:
                 "name": "ask_developer", "args": {"task": task, "engine": engine.name, "folder": folder},
                 "id": call_id,
             }])
-            self._agent.update_state(self._config, {"messages": [self._said(task), direct]}, as_node="model")
+            self._update_state(self._config, {"messages": [self._said(task), direct]}, as_node="model")
             return self._run(None, cancel=cancel)
         messages: list[Any] = [self._said(text)]
         # Other people's live messages (R2 private reads) join Mac turns only: a Slack turn's reply
@@ -2395,7 +2489,7 @@ class Aura:
         planned, ask = text, False
         if (self.settings.success_agreement and not enforce and self.primary and self.origin == "mac" and choice is None
                 and not self._plan_running()):
-            before = self._agent.get_state(self._config).values.get("messages", [])
+            before = self._state().values.get("messages", [])
             while before and before[-1].additional_kwargs.get("unanswered"):  # put back after a restart: the question stands
                 before = before[:-1]
             asked = before[-1].additional_kwargs.get("aims") if before and isinstance(before[-1], AIMessage) else None
@@ -2410,7 +2504,7 @@ class Aura:
                 if on_request:
                     self._plan_wanted(text, text)
                 question = AIMessage(content=aim_question(aims), additional_kwargs={"aims": {"request": text, "aims": aims}, **stamp()})
-                self._agent.update_state(self._config, {"messages": [*messages, question]}, as_node="model")
+                self._update_state(self._config, {"messages": [*messages, question]}, as_node="model")
                 self._finish_without_model()
                 return iter([Text(question.content)])
         clarification = enforce and re.match(r"^purpose [a-f0-9]{10}:", text, re.IGNORECASE)
@@ -2452,7 +2546,7 @@ class Aura:
         this message is about."""
         state, left = self.toolbox.state, None
         kept = state.record(self.PLAN_ASKED, self.thread_id)
-        last = next((m for m in reversed(self._agent.get_state(self._config).values.get("messages", []))
+        last = next((m for m in reversed(self._state().values.get("messages", []))
                      if isinstance(m, AIMessage) and m.text), None)
         if drops_plan(text):
             pass
@@ -2503,12 +2597,12 @@ class Aura:
             return
         kept = record[1]
         # Held in its memory, or moved out of it by compaction during its own turn: then it was worked on.
-        held = {m.id for m in self._agent.get_state(self._config).values.get("messages", [])}
+        held = {m.id for m in self._state().values.get("messages", [])}
         held |= {m.get("id") for m in self._transcripts.messages(self.thread_id)}
         if self._pending is None and kept["id"] not in held:  # a waiting card's run began with its message
             message = HumanMessage(kept["text"], id=kept["id"], additional_kwargs={
                 "unanswered": True, **({"origin": kept["origin"]} if kept.get("origin") else {})})
-            self._agent.update_state(self._config, {"messages": [message]}, as_node="tools")
+            self._update_state(self._config, {"messages": [message]}, as_node="tools")
             if self.recovery_note is None and not self.toolbox.state.stopped_by_user(self.thread_id):
                 self.recovery_note = "Aura restarted before it answered your last message. Send it again if you still want an answer."
         self.toolbox.state.delete_record(self.UNSAVED, self.thread_id)
@@ -2654,13 +2748,13 @@ class Aura:
                              **({"intent_ticket": ticket} if ticket and enforce else {})},
                     "id": call_id,
                 }])
-                self._agent.update_state(self._config, {"messages": [*messages, direct]}, as_node="model")
+                self._update_state(self._config, {"messages": [*messages, direct]}, as_node="model")
                 yield from self._run(None, cancel=cancel)
                 return
 
         if ask and path is not None and path.source == "match" and not (cancel is not None and cancel.is_set()):
             question = AIMessage(content=AGREEMENT_QUESTION, additional_kwargs={"aims": {"request": text, "aims": []}, **stamp()})
-            self._agent.update_state(self._config, {"messages": [*messages, question]}, as_node="model")
+            self._update_state(self._config, {"messages": [*messages, question]}, as_node="model")
             self._finish_without_model()
             yield Text(AGREEMENT_QUESTION)
             return
@@ -2682,6 +2776,8 @@ class Aura:
             raise RuntimeError("Nothing is waiting for approval.")
         if approval_id is not None and approval_id != self.approval_id:
             raise StaleApproval("That approval card is out of date: it isn't the request Aura is waiting on.")
+        if self._held():  # T4d: before the approval is claimed, a grant issued or anything audited as approved
+            return self._answer_held()
         actions = pending.value["action_requests"]
         if len(approvals) != len(actions):
             raise ValueError(f"Expected {len(actions)} decisions, got {len(approvals)}.")
@@ -2782,6 +2878,9 @@ class Aura:
         """`cancel`: the turn's token. Checked at every chunk (a model writing a long tool call
         streams no text), so a stop ends the run at the next chunk; the step's open tool calls are
         settled before the next message (_settle), and no approval is raised by a stopped run."""
+        if self._held():  # T4d: its context can't be used again; nothing is loaded, asked or run
+            yield Text(HELD_CONTEXT)
+            return
         # Admission is recalculated for every request; never carry a warning
         # cap into a later turn or across a model switch.
         if answering is None:
@@ -2853,8 +2952,9 @@ class Aura:
             return
         if answering:  # the approved continuation ran to the end
             self.toolbox.state.settle_approval(answering, "done")
-        prune_checkpoints(self._checkpointer, self.thread_id)
-        interrupts = self._agent.get_state(self._config).interrupts
+        with lineage.own_view():
+            prune_checkpoints(self._checkpointer, self.thread_id)
+        interrupts = self._state().interrupts
         if not interrupts:  # a card pauses the turn: its entry is written when the turn ends
             self._record_turn()
         if interrupts:

@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from aura.audit import AuditLog
+from aura.holds import EMPTY
 from aura.tools import sandbox as sb
 from aura.tools.sandbox import Sandbox, SandboxUnavailable, find_docker, sandbox_tools
 
@@ -19,7 +21,9 @@ from aura.tools.sandbox import Sandbox, SandboxUnavailable, find_docker, sandbox
 def make(tmp_path: Path, timeout: float = 30.0) -> Sandbox:
     vault = tmp_path / "vault"
     vault.mkdir(exist_ok=True)
-    return Sandbox(sb.DEFAULT_IMAGE, vault, timeout, AuditLog(tmp_path / "audit.jsonl"))
+    s = Sandbox(sb.DEFAULT_IMAGE, vault, timeout, AuditLog(tmp_path / "audit.jsonl"))
+    s.holds = SimpleNamespace(snapshot=lambda: EMPTY)  # wired, with nothing held (F3: never missing)
+    return s
 
 
 # ── offline ─────────────────────────────────────────────────────────────────────────────────
@@ -42,8 +46,9 @@ def test_command_carries_every_hardening_flag(tmp_path):
     ]:
         assert flag in cmd, flag
     assert "target=/vault" not in cmd and str(s.vault_dir) not in cmd  # T3: the Vault itself is never mounted
-    staged = " ".join(s.command("docker", "aura-run-x", mounts=((tmp_path, "/vault"),), staged=True))
-    assert f"--mount type=bind,source={tmp_path},target=/vault,readonly" in staged
+    with sb.vault_mount(s, []) as inputs:
+        staged = " ".join(s.command("docker", "aura-run-x", mounts=((inputs.folder, "/vault"),), staged=True))
+        assert f"--mount type=bind,source={inputs.folder},target=/vault,readonly" in staged
     assert "-v " not in cmd and "--privileged" not in cmd and "--network host" not in cmd
 
 
