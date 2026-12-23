@@ -1642,6 +1642,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 chat, messages = chat_id(), aura.transcript(limit=100_000, full=True)
                 aura.keep_chat_mark(chat)  # read after the text and saved before it: never the older of the two (R2)
                 archive.save(chat, messages, holder=aura._holder())
+            except ChatOnHold:
+                return True  # the chat's own file is held: it is left exactly as it is, and nothing is lost by that
             except (OSError, sqlite3.Error):
                 log.exception("couldn't save the chat")
                 return False

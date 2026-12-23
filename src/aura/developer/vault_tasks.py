@@ -498,7 +498,9 @@ def blocked(vault: Vault, copy: Copy, changes: list[Change], allowed: list[bool]
         return False
     return (policy.unavailable
             or any(policy.matches(vault.root / copy.folder / rel, digest) for rel, digest in copy.files.items())
-            or any(policy.matches(vault.root / c.path, c.after or "") for c, ok in zip(changes, allowed) if ok))
+            # what is about to be written: a path with nothing at it is a new file (write_atomic asks again)
+            or any(policy.matches(vault.root / c.path, c.after or "", missing_ok=True)
+                   for c, ok in zip(changes, allowed) if ok))
 
 
 def apply(vault: Vault, copy: Copy, work: Path, changes: list[Change], allowed: list[bool],

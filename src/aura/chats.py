@@ -22,6 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from aura.holds import keep_birth_time
+
 log = logging.getLogger(__name__)
 
 FOLDER = "Chats"
@@ -157,6 +159,8 @@ class ChatArchive:
         if not any(m["role"] == "user" for m in messages):
             return None
         path = self._find(chat_id)
+        if path is not None and self.guard is not None and self.guard.file_held(path):
+            raise ChatOnHold(chat_id)  # the owner's hold: its file is left exactly as it is, by a save too
         metadata = _front(path.read_text(encoding="utf-8")) if path else {}
         created = metadata.get("created") if path else None
         archived = metadata.get("archived", "").casefold() == "true"
@@ -184,8 +188,19 @@ class ChatArchive:
             self.guard.wrote(holder, path, text.encode("utf-8"))  # before the file is published
         tmp = path.with_suffix(".tmp")
         tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
+        self._replace(tmp, path)
         return path
+
+    @staticmethod
+    def _replace(tmp: Path, path: Path) -> None:
+        """Publish `tmp` as `path`. A chat's file is rewritten after every turn: it keeps its first
+        creation time, where a hold on the chat draws its line (decision 6, Aura's review 5)."""
+        try:
+            if path.exists():
+                keep_birth_time(path, tmp)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def exists(self, chat_id: str) -> bool:
         """Is there a saved chat with this id? No text is loaded."""
@@ -245,7 +260,7 @@ class ChatArchive:
             self.guard.wrote(holder("chat", chat_id), path, updated.encode("utf-8"), strict=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(updated, encoding="utf-8")
-        os.replace(tmp, path)
+        self._replace(tmp, path)
         return True
 
     def delete(self, chat_id: str) -> bool:

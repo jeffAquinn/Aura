@@ -226,8 +226,8 @@ def _file(vault: Any, path: str, need_text: bool) -> tuple[str | None, str]:
         policy = vault.policy()
         # The held path decides before the file is looked at (Aura's review 3): "doesn't exist" would
         # answer a question about a held file, and so would a difference in how long the answer takes.
-        if policy.restricted and policy.matches(target, ""):
-            raise _Unavailable(REFUSAL)
+        if policy.restricted and policy.matches(target, "", missing_ok=True):  # the path's own hold; a missing
+            raise _Unavailable(REFUSAL)                                        # file is answered below
         if target.is_dir() and not need_text:  # "Notes/Meetings exists": the folder a plan made
             return "", ""
         if not target.is_file():

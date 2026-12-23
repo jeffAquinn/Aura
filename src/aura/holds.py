@@ -51,8 +51,9 @@ class Policy:
     flagged: frozenset[str] | None = None
 
     def owner_held(self, path: Path, data: bytes) -> bool:
-        """Held by the owner's own flag (its path or its bytes), or unreadable holds, or the window?"""
-        if self.unavailable or self.in_window(path):
+        """Held by the owner's own flag (its path or its bytes), or are the holds unreadable? Not the
+        window: that says a file may have come from held content, never that the owner flagged it."""
+        if self.unavailable:
             return True
         own = self.digests if self.flagged is None else self.flagged
         return bool(own) and (_key(path) in self.paths or hashlib.sha256(data).hexdigest() in own)
@@ -61,27 +62,28 @@ class Policy:
     def restricted(self) -> bool:
         return self.unavailable or bool(self.digests) or self.after is not None
 
-    def in_window(self, path: Path, handle: Any = None) -> bool:
+    def in_window(self, path: Path, handle: Any = None, missing_ok: bool = False) -> bool:
         """Was the file modified at or after `after`? The file that is actually read decides: the open
         handle when there is one, else what `path` leads to through any link. "At or after": a copy made
         in the Finder keeps the original's modification time. A file whose time can't be read is
-        withheld (Aura's review 4: this check never fails open). A path with nothing at it has no file
-        to withhold: a new file can still be written while the records are uncertain, or the Vault
-        would be closed after all (code review, 2026-12-22)."""
+        withheld, and so is one that isn't there (Aura's reviews 4 and 5: this check never fails open;
+        a file written inside the window and then deleted still has earlier bytes in the change
+        history). `missing_ok` is for the one question where nothing at the path means nothing to
+        withhold: may a new file be written here."""
         if self.after is None:
             return False
         try:
             found = os.fstat(handle.fileno()) if handle is not None else os.stat(path)
         except (FileNotFoundError, NotADirectoryError):
-            return False
+            return not missing_ok
         except (OSError, ValueError, AttributeError):
             return True
         return found.st_mtime_ns >= self.after
 
-    def blocks(self, path: Path, data: bytes) -> bool:
+    def blocks(self, path: Path, data: bytes, missing_ok: bool = False) -> bool:
         return self.unavailable or bool(self.digests and (
             _key(path) in self.paths or hashlib.sha256(data).hexdigest() in self.digests
-        )) or self.in_window(path)
+        )) or self.in_window(path, missing_ok=missing_ok)
 
     def blocks_long(self, path: Path, prefix: bytes, handle) -> bool:
         """For a file longer than the caller reads: the whole file's digest, from the rest of the same
@@ -98,8 +100,33 @@ class Policy:
             digest.update(chunk)
         return digest.hexdigest() in self.digests
 
-    def matches(self, path: Path, digest: str) -> bool:
-        return self.unavailable or digest in self.digests or _key(path) in self.paths or self.in_window(path)
+    def matches(self, path: Path, digest: str, handle: Any = None, missing_ok: bool = False) -> bool:
+        """`handle`: the open file whose digest this is (a copy keeps its source's times), so the
+        window is judged by the bytes in hand and not by whatever is at `path` now."""
+        return (self.unavailable or digest in self.digests or _key(path) in self.paths
+                or self.in_window(path, handle, missing_ok))
+
+
+def keep_birth_time(old: Path, new: Path) -> None:
+    """Before `new` replaces `old`: carry the creation time over. A save by replacing a file gives it a
+    new creation time, and a hold's line (decision 6) starts at the held file's creation, so without
+    this an edit today would hide what was made from the file last month. On APFS, setting a file's
+    modification time back moves its creation time back with it, and setting it forward again does
+    not. Best effort where the first step fails (another file system: the new time stays, a documented
+    limit). But never the dangerous half: if the modification time was set back and can't be set to
+    now again, this raises OSError and the caller must not publish `new`, which would look older than
+    it is and fall before the line (Aura's review 5)."""
+    try:
+        born = getattr(os.stat(old), "st_birthtime", None)
+    except OSError:
+        return
+    if not born:
+        return
+    try:
+        os.utime(new, (born, born))
+    except OSError:
+        return
+    os.utime(new, None)
 
 
 EMPTY = Policy("empty", frozenset(), frozenset())

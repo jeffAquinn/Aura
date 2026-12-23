@@ -212,3 +212,60 @@ def test_a_title_with_a_backslash_can_be_archived(chats):
     path.write_text(path.read_text().replace("title: Path C-colon", "title: C:\\temp\\1"))
     assert archive.set_archived("old-4", True)
     assert "title: C:\\temp\\1" in path.read_text() and "archived: true" in path.read_text()
+
+
+# ── Aura's architect review 5 (2026-12-23) ──────────────────────────────────────────────────
+
+
+def test_a_flagged_chats_file_is_not_rewritten_by_a_save(plain, settings):
+    # T4e finding 1: every turn, a switch of chats and the delete route save the open chat.
+    import hashlib
+
+    from aura.chats import ChatArchive, guard_for
+    client, aura, _, _ = plain
+    list(aura.stream("A first message in the new chat."))
+    current = client.get("/v1/chats", headers=USER).json()["current"]  # saved
+    archive = ChatArchive(aura.toolbox.vault.root, guard=guard_for(aura.toolbox))
+    path = archive._find(current)
+    before = hashlib.sha256(path.read_bytes()).hexdigest()
+    flag(settings, aura, f"Chats/{path.name}")
+    list(aura.stream("Another message."))  # the conversation wrote a file that is now flagged: it is on hold
+    client.get("/v1/chats", headers=USER)  # saves the open chat
+    assert client.post("/v1/conversation/new", json={}, headers=USER).status_code in (200, 204)  # leaving it still works
+    assert client.post("/v1/chats/delete", json={"id": current}, headers=USER).status_code == 403
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == before  # left exactly as it is
+
+
+def test_a_chat_rewritten_every_turn_keeps_its_first_creation_time_for_the_line(chats, settings):
+    # Decision 6, finding 3: a note made from a chat last week must fall inside the line of a hold on the chat.
+    import os
+    import time
+
+    from aura.tools.vault import VaultError
+    _, aura, _, archive, _ = chats
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    messages = [{"role": "user", "text": "What about the budget?"}, {"role": "aura", "text": "It is tight."}]
+    path = archive.save("chat-week", messages)
+    then = time.time() - 6000
+    os.utime(path, (then, then))  # first saved 100 minutes ago
+    note = vault.root / "from-the-chat.md"
+    note.write_text("a note made from that chat\n")
+    os.utime(note, (time.time() - 3000, time.time() - 3000))  # 50 minutes ago
+    archive.save("chat-week", [*messages, {"role": "user", "text": "And now?"}])  # rewritten today
+    assert abs(os.stat(path).st_birthtime - then) < 2
+    flag(settings, aura, f"Chats/{path.name}")
+    records.uncertain_marker.write_text("lost\n")
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.read("from-the-chat.md")
+
+
+def test_while_records_are_uncertain_the_user_still_sees_and_deletes_their_own_recent_chat(plain, settings):
+    # The window says a file may have come from held content, never that the owner flagged it.
+    client, aura, _, first = plain
+    (aura.toolbox.vault.root / "elsewhere.md").write_text("unrelated\n")
+    flag(settings, aura, "elsewhere.md")
+    aura.toolbox.lineage.uncertain_marker.write_text("lost\n")
+    shown = client.get(f"/v1/chats/{first}/messages", headers=USER)
+    assert shown.status_code == 200 and "zq3figures" in shown.text
+    assert titles(client)[first]["title"].startswith("Chat on hold")  # uncertain: its title is hidden
+    assert client.post("/v1/chats/delete", json={"id": first}, headers=USER).status_code == 200

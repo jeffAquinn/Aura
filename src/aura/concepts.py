@@ -22,6 +22,7 @@ from time import monotonic
 from typing import Any
 
 from aura.developer.computer import write_json_atomic
+from aura.holds import keep_birth_time
 from aura.path_triage import has_explicit_plan_intent, needs_path_plan, plan_command
 from aura.personal_data import open_plain
 from aura.resolution import _line
@@ -273,6 +274,8 @@ class ConceptStore:
         temporary = path.with_name(f".{path.name}.tmp")
         try:
             temporary.write_text(text, encoding="utf-8")
+            if old is not None:
+                keep_birth_time(path, temporary)  # decision 6: a rewritten copy keeps its creation time
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)

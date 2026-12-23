@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from aura import path_checks
+from aura.holds import keep_birth_time
 
 if TYPE_CHECKING:
     from aura.audit import AuditLog
@@ -636,6 +637,8 @@ class PlanStore:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
             tmp.write_text(render(plan, self.mask), encoding="utf-8")
+            if path.exists():
+                keep_birth_time(path, tmp)  # decision 6: a rewritten copy keeps its creation time
             os.replace(tmp, path)
         except OSError:
             log.warning("couldn't write the copy of plan %s to %s", plan.id, path, exc_info=True)

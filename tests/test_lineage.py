@@ -1489,8 +1489,76 @@ def test_the_window_is_at_or_after_and_restricted_and_reads_the_open_handle(tmp_
     with edge.open("rb") as fresh_handle, stale.open("rb") as stale_handle:
         assert window.blocks_long(stale, b"", fresh_handle)  # the open file's time, whatever the path says
         assert not window.blocks_long(edge, b"", stale_handle)
-    assert not window.blocks(tmp_path / "not-there.md", b"")  # nothing there: nothing to withhold
+    gone = tmp_path / "not-there.md"
+    assert window.blocks(gone, b"") and window.matches(gone, "1" * 64)  # not there: still withheld (its earlier bytes may be asked for)
+    assert not window.blocks(gone, b"", missing_ok=True)  # except for the one question: may a new file be written here
+    with edge.open("rb") as copy:
+        assert window.matches(gone, "1" * 64, handle=copy)  # a copy in hand is judged by its own time
+    with stale.open("rb") as copy:
+        assert not window.matches(gone, "1" * 64, handle=copy)
     real = os.stat
     monkeypatch.setattr(holds.os, "stat", lambda path, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied")))
     assert window.blocks(edge, b"x\n")  # a time that can't be read: withheld
     monkeypatch.setattr(holds.os, "stat", real)
+
+
+# ── Aura's architect review 5 (2026-12-23) ──────────────────────────────────────────────────
+
+
+def test_a_file_written_in_the_window_and_then_deleted_still_gives_nothing_from_its_history(app, owner):
+    # Decision 6, finding 1: "nothing at the path" must not read as "not in the window" for a reader.
+    from aura.audit import acting_as
+    client, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    _aged(vault.root / "report.md", 3600, "figures\n")
+    changed = agent_change(aura, "derived.md", "EARLIER-" + "DERIVED\n", "LATER-" + "DERIVED\n")  # inside the window
+    with acting_as("aura"):
+        vault.delete("derived.md")
+    owner.flag(vault.root / "report.md")
+    records.uncertain_marker.write_text("lost\n")
+    for headers in (USER, {**USER, "X-Aura-Actor": "neo"}):
+        reply = client.get(f"/v1/changes/{changed['id']}", headers=headers)
+        assert reply.status_code == 403 and "DERIVED" not in reply.text
+
+
+def test_a_copy_staged_for_a_sandbox_is_judged_by_the_copy_in_hand(app, owner):
+    from aura.sandbox_inputs import InputRefused, stage
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    _aged(vault.root / "report.md", 3600, "figures\n")
+    _aged(vault.root / "derived.md", 1800)
+    _aged(vault.root / "older.md", 7200)
+    owner.flag(vault.root / "report.md")
+    records.uncertain_marker.write_text("lost\n")
+    with pytest.raises(InputRefused):
+        stage(vault.root, ["derived.md"], policy=vault.policy())
+    staged = stage(vault.root, ["older.md"], policy=vault.policy())
+    try:
+        assert list(staged.manifest) == ["older.md"]
+    finally:
+        staged.remove()
+
+
+def test_a_replaced_file_never_ends_up_looking_older_than_it_is(app, monkeypatch):
+    # Decision 6, finding 2: the creation-time carry-over must not fail open halfway.
+    import os
+    import time
+
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault = aura.toolbox.vault
+    _aged(vault.root / "note.md", 6000, "old text\n")
+    real, calls = os.utime, []
+
+    def utime(path, times=None, **kwargs):
+        calls.append(times)
+        if len(calls) == 2:  # the time was set back; setting it to now fails
+            raise PermissionError(1, "not permitted")
+        return real(path, times, **kwargs)
+    monkeypatch.setattr(holds.os, "utime", utime)
+    started = time.time()
+    with pytest.raises(VaultError, match="nothing was written"):
+        vault.write("note.md", "new text\n", overwrite=True)
+    monkeypatch.setattr(holds.os, "utime", real)
+    assert (vault.root / "note.md").read_text() == "old text\n"  # the original is as it was
+    assert not [p for p in vault.root.iterdir() if p.stat().st_mtime < started - 5000 and p.name != "note.md" and p.suffix == ".tmp"]

@@ -27,6 +27,7 @@ from typing import Any
 
 from aura import path_checks
 from aura.developer.computer import write_json_atomic
+from aura.holds import keep_birth_time
 from aura.personal_data import open_plain
 from aura.tools.vault import RESOLUTION as FOLDER
 from aura.wisdom import (
@@ -335,6 +336,8 @@ class ResolutionStore:
         try:
             with open(temporary, "x", encoding="utf-8") as handle:
                 handle.write(text)
+            if old is not None:
+                keep_birth_time(path, temporary)  # decision 6: a rewritten copy keeps its creation time
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)

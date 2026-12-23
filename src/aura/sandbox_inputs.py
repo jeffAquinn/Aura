@@ -205,10 +205,12 @@ class _Job:
             with os.fdopen(fd, "rb") as copy:
                 size = os.fstat(copy.fileno()).st_size
                 digest = hashlib.file_digest(copy, "sha256").hexdigest()
+                # The copy in hand is what is judged, its time included (a copy keeps its source's):
+                # the Vault file may have been moved or deleted since it was copied (Aura's review 5).
+                held = self.policy.restricted and self.policy.matches(self.root / rel, digest, handle=copy)
         except OSError:
             os.unlink(name, dir_fd=target)
             return refuse(f"'{rel}' couldn't be read.")
-        held = self.policy.restricted and self.policy.matches(self.root / rel, digest)
         why = None if held or not self.screen else personal_data.personal_file(self.folder / rel, rel)
         if held or why:
             os.unlink(name, dir_fd=target)  # a copy that can't be removed raises: nothing unscreened is mounted
