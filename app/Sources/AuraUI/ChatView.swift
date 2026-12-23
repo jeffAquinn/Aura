@@ -1151,23 +1151,28 @@ struct TranscriptContent: View {
     var body: some View {
         let rows = Group {
             let vaultRoot = store.health?.vault
-            let newest = store.items.last?.id
+            // One copy of the list for the whole pass. A row keeps the position it was built with, and
+            // SwiftUI can refresh a row once more after the store's list has become shorter (a chat
+            // deleted or left): looked up in the live list, that position is out of range and the
+            // app stops (crash, 2026-12-23).
+            let items = store.items
+            let newest = items.last?.id
             // A lazy stack can overestimate the end of a long conversation when
             // wrapped tables vary in height. Give the scroll view a measured tail
             // to anchor on while older messages remain virtualized.
-            let split = lazy ? max(0, store.items.count - 6) : 0
+            let split = lazy ? max(0, items.count - 6) : 0
             if split > 0 {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(store.items.enumerated().prefix(split), id: \.element.id) { index, item in
+                    ForEach(items.enumerated().prefix(split), id: \.element.id) { index, item in
                         ItemView(item: item, store: store, avatar: avatar, vaultRoot: vaultRoot)
-                            .padding(.top, spacing(before: index))
+                            .padding(.top, Self.spacing(before: index, in: items))
                     }
                 }
             }
-            ForEach(store.items.enumerated().dropFirst(split), id: \.element.id) { index, item in
+            ForEach(items.enumerated().dropFirst(split), id: \.element.id) { index, item in
                 ItemView(item: item, store: store, avatar: avatar, vaultRoot: vaultRoot)
                     .modifier(Arrival(animated: item.id == newest))
-                    .padding(.top, spacing(before: index))
+                    .padding(.top, Self.spacing(before: index, in: items))
             }
             // Neo role activity belongs to each agent's own chat window. The main ChatView is
             // Trinity's conversation surface during Neo and must never accumulate persistent
@@ -1189,9 +1194,10 @@ struct TranscriptContent: View {
     }
 
     /// Generous space between turns, tight space between a tool line and what it belongs to.
-    private func spacing(before index: Int) -> CGFloat {
-        guard index > 0 else { return 0 }
-        let (previous, current) = (store.items[index - 1].role, store.items[index].role)
+    /// `items` is the list the row was built from, never the store's live one.
+    static func spacing(before index: Int, in items: [ChatStore.Item]) -> CGFloat {
+        guard index > 0, index < items.count else { return 0 }
+        let (previous, current) = (items[index - 1].role, items[index].role)
         if current == .status || previous == .status { return 6 }
         if previous == .user || current == .user { return 16 }
         return 10
