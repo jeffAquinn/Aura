@@ -16,11 +16,14 @@ import unicodedata
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from aura import personal_data
 from aura.audit import AuditLog, acting_as, asked_by, current_actor
 
 REFUSAL = "This material is unavailable."
+ROW = {"id", "path", "digest", "created", "released"}  # a case in the ledger; "since" as well from decision 6 on
+WINDOW_MARGIN_NS = 2_000_000_000  # timestamps on mounts, iCloud and HFS+ aren't precise to the nanosecond
 MAX_LEDGER = 4 * 1024 * 1024
 
 
@@ -38,21 +41,42 @@ class Policy:
     paths: frozenset[str]
     digests: frozenset[str]
     unavailable: bool = False
+    # Set only while the records of file use are uncertain and a hold is active (Aura's decision 6,
+    # 2026-12-22): a time in nanoseconds. Any file modified at or after it is withheld too, because it
+    # may have been written from held content and no record can show otherwise. 0 withholds every file.
+    after: int | None = None
 
     @property
     def restricted(self) -> bool:
-        return self.unavailable or bool(self.digests)
+        return self.unavailable or bool(self.digests) or self.after is not None
+
+    def in_window(self, path: Path, handle: Any = None) -> bool:
+        """Was the file modified at or after `after`? The file that is actually read decides: the open
+        handle when there is one, else what `path` leads to through any link. "At or after": a copy made
+        in the Finder keeps the original's modification time. A file whose time can't be read is
+        withheld (Aura's review 4: this check never fails open). A path with nothing at it has no file
+        to withhold: a new file can still be written while the records are uncertain, or the Vault
+        would be closed after all (code review, 2026-12-22)."""
+        if self.after is None:
+            return False
+        try:
+            found = os.fstat(handle.fileno()) if handle is not None else os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except (OSError, ValueError, AttributeError):
+            return True
+        return found.st_mtime_ns >= self.after
 
     def blocks(self, path: Path, data: bytes) -> bool:
         return self.unavailable or bool(self.digests and (
             _key(path) in self.paths or hashlib.sha256(data).hexdigest() in self.digests
-        ))
+        )) or self.in_window(path)
 
     def blocks_long(self, path: Path, prefix: bytes, handle) -> bool:
         """For a file longer than the caller reads: the whole file's digest, from the rest of the same
         open handle, so a prefix that is used never stands in for a file that wasn't checked. Without
         an active hold nothing more is read (code review, 2026-12-22: large files were dropped)."""
-        if self.unavailable:
+        if self.unavailable or self.in_window(path, handle):
             return True
         if not self.digests:
             return False
@@ -64,7 +88,7 @@ class Policy:
         return digest.hexdigest() in self.digests
 
     def matches(self, path: Path, digest: str) -> bool:
-        return self.unavailable or digest in self.digests or _key(path) in self.paths
+        return self.unavailable or digest in self.digests or _key(path) in self.paths or self.in_window(path)
 
 
 EMPTY = Policy("empty", frozenset(), frozenset())
@@ -136,10 +160,12 @@ class HoldStore:
         if not isinstance(cases, list):
             raise TypeError(REFUSAL)
         for row in cases:
-            if (not isinstance(row, dict) or set(row) != {"id", "path", "digest", "created", "released"}
+            since = row.get("since", 0) if isinstance(row, dict) else 0
+            if (not isinstance(row, dict) or set(row) - {"since"} != ROW
                     or not all(isinstance(row[k], str) and len(row[k]) == 64
                                for k in ("path", "digest"))
-                    or not isinstance(row["released"], int)):
+                    or not isinstance(row["released"], int)
+                    or not isinstance(since, int) or isinstance(since, bool) or since < 0):
                 raise ValueError(REFUSAL)
         return revision, cases
 
@@ -154,7 +180,27 @@ class HoldStore:
         lineage = getattr(self, "lineage", None)
         if lineage is None or not (policy.digests or policy.paths):  # Aura's L3: a hold by path alone counts
             return policy
-        made = lineage.affected(policy).digests - policy.digests
+        found = lineage.affected(policy)
+        if found.uncertain:
+            # The records can't show which files were written from held content. The whole Vault isn't
+            # closed for that (decision 6): files modified since the held content could first have been
+            # read are withheld, and older ones stay readable. That line is the held file's creation or
+            # its last change, whichever is earlier, stored when it was flagged, or an earlier use of it
+            # that the records still show. A hold made before that was stored gives no line (the ledger
+            # keeps no readable path to look the file up by), so for it every file is withheld until the
+            # user flags the file again or trusts the records.
+            times = [row.get("since") for row in active]
+            first_use = None
+            try:
+                first_use = lineage.earliest_use(policy)
+            except OSError:  # the records can't even be asked: no line can be trusted
+                times = [None]
+            if any(time is None for time in times):
+                after = 0
+            else:
+                after = max(0, min([*times, *([first_use] if first_use is not None else [])]) - WINDOW_MARGIN_NS)
+            return Policy(f"{policy.revision}+uncertain-{after}", policy.paths, policy.digests, after=after)
+        made = found.digests - policy.digests
         if not made:
             return policy
         # A new revision whenever the set of descendants changes: caches keyed by it rebuild.
@@ -210,7 +256,19 @@ class OwnerCases(HoldStore):
         with personal_data.open_plain(self.marker) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             rows = self._load()[1]
-            rows.append({"id": case, "path": _key(target), "digest": digest, "created": time.time_ns(), "released": 0})
+            # Decision 6: from when the held content could first have been read. The file's creation or
+            # its last change, whichever is earlier (an edit today doesn't hide a summary made last month).
+            born = getattr(before, "st_birthtime", None)
+            since = min(before.st_mtime_ns, int(born * 1_000_000_000)) if born else before.st_mtime_ns
+            for row in rows:
+                # The same file, unchanged, flagged before the time was stored: the time goes onto that
+                # hold. Nothing is released in between, so the hold never lapses (code review, 2026-12-22).
+                if not row["released"] and "since" not in row and row["path"] == _key(target) and row["digest"] == digest:
+                    row["since"] = max(0, since)
+                    self._save(rows)
+                    return row["id"]
+            rows.append({"id": case, "path": _key(target), "digest": digest, "created": time.time_ns(), "released": 0,
+                         "since": max(0, since)})
             self._save(rows)
         return case
 

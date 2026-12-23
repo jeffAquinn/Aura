@@ -110,6 +110,10 @@ def background(name: str) -> Any:
     """A job that says who it is, e.g. background("job:build"). Set at each job's entry point."""
     if not re.fullmatch(r"[a-z]{1,16}:[a-z0-9_.\-]{1,48}", name):
         raise ValueError("not a job name")
+    if current() is not None:
+        # Inside a conversation's turn the work is the conversation's: a job mark there would turn its
+        # reads into counted, unrecorded work (Aura's review 4).
+        raise RuntimeError("a conversation's work can't be marked as a background job")
     return acting_for(BACKGROUND + name)
 
 
@@ -593,6 +597,19 @@ class Lineage:
             for who, at in self._rows("SELECT holder, MIN(seq) FROM edges WHERE kind = 'in' AND digest IN ({}) GROUP BY holder", written):
                 reach(who, at)
         return Affected(frozenset(since), frozenset(digests))
+
+    def earliest_use(self, policy: Policy) -> int | None:
+        """When the held bytes or the held paths were first given to or written by anyone, as far as the
+        records that are left show (wall time in nanoseconds), or None when they show none. For decision
+        6's line. Raises OSError when the records can't be asked: that is not "no earlier use"."""
+        with self._lock:
+            try:
+                found = [row[0] for row in (*self._rows("SELECT MIN(at) FROM edges WHERE digest IN ({})", policy.digests),
+                                            *self._rows("SELECT MIN(at) FROM edges WHERE path IN ({})", policy.paths))
+                         if row[0] is not None]
+            except sqlite3.Error as error:
+                raise OSError(f"the lineage records couldn't be asked ({type(error).__name__})") from None
+        return min(found) if found else None
 
     def unknown_history(self, who: str) -> bool:
         """Is `who`'s history not on record? On record means: begun under T4 with nothing in it, or made

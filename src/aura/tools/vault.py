@@ -1213,6 +1213,7 @@ class Vault:
                 self._require(f, data)
                 self._record_output(f, data)  # T4: saved before the file is published, or nothing is written
                 if existed:
+                    self._keep_birth_time(f, temp)
                     os.replace(temp, f)
                 else:
                     # link() is an atomic, no-clobber publish for a new file. Unlike
@@ -1229,6 +1230,21 @@ class Vault:
         if self.changes is not None and not _generated:
             self.changes.record(self.rel(f), "modify" if existed else "create", earlier, data, **(change or {}))
         return f"{'Replaced' if existed else 'Created'} '{self.rel(f)}' ({human_size(size)})."
+
+    @staticmethod
+    def _keep_birth_time(old: Path, new: Path) -> None:
+        """A save by replacing the file gives it a new creation time, and a hold's line (decision 6) starts
+        at the held file's creation: an overwrite today would hide what was made from the file last
+        month. So the replaced file's creation time goes onto its replacement. On APFS, setting a file's
+        modification time back moves its creation time back with it; setting it forward again does
+        not. Best effort: another file system keeps the new time, which is the documented limit."""
+        try:
+            born = getattr(os.stat(old), "st_birthtime", None)
+            if born:
+                os.utime(new, (born, born))
+                os.utime(new, None)
+        except OSError:
+            pass
 
     @staticmethod
     def _sha256(path: Path) -> str | None:

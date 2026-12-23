@@ -1269,3 +1269,228 @@ def test_every_way_the_saver_reads_a_thread_is_guarded(settings):
     if reader is not None:
         with pytest.raises(HeldContext):
             reader(config=config, channels=["messages"])
+
+
+# ── decision 6, as Aura tightened it: uncertain records withhold what changed since ─────────
+
+
+def _aged(path, seconds_ago: float, text: str = "text\n") -> None:
+    import os
+    import time
+    path.write_text(text)
+    when = time.time() - seconds_ago
+    os.utime(path, (when, when))
+
+
+def test_uncertain_records_withhold_files_modified_since_the_held_content_could_first_be_read(app, owner):
+    # Aura's review 4: a note summarised last month, edited today, then flagged. The summary predates the
+    # edit, so the line can't start at the last modification: it starts where the file began.
+    import os
+
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    _aged(vault.root / "report.md", 6000, "figures\n")  # created 100 minutes ago (its birth time goes back with it)
+    _aged(vault.root / "older.md", 6100)  # before the held file existed
+    _aged(vault.root / "just-before.md", 6001)  # inside the margin for imprecise timestamps
+    _aged(vault.root / "derived.md", 3000)  # made from it 50 minutes ago
+    (vault.root / "report.md").write_text("figures, edited today\n")  # T0: edited now; its birth time stays
+    born = os.stat(vault.root / "report.md").st_birthtime
+    assert born < os.stat(vault.root / "derived.md").st_mtime < os.stat(vault.root / "report.md").st_mtime
+    (vault.root / "finder-copy.md").write_text("a copy\n")  # a Finder copy keeps the original's time
+    os.utime(vault.root / "finder-copy.md", (born, born))
+    owner.flag(vault.root / "report.md")  # T1
+    for name in ("older.md", "just-before.md", "derived.md", "finder-copy.md"):
+        assert vault.read(name)  # records certain: only what they reach is held
+    records.uncertain_marker.write_text("lost\n")
+    policy = vault.policy()
+    assert policy.after is not None and policy.restricted and "uncertain" in policy.revision
+    for name in ("derived.md", "finder-copy.md", "just-before.md", "report.md"):
+        with pytest.raises(VaultError, match="unavailable"):
+            vault.read(name)
+    assert vault.read("older.md")  # older than the held file itself: it can't have come from it
+    assert probe(vault, "file_exists", "derived.md").status == "unproven"  # the window reaches a plan check too
+    assert probe(vault, "file_exists", "older.md").status == "passed"
+    records.clear_uncertain()  # the user's trust-records
+    assert vault.read("derived.md") and vault.policy().after is None
+
+
+def test_the_line_also_goes_back_to_the_first_recorded_use_of_the_held_content(app, owner):
+    import os
+    import time
+
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    (vault.root / "report.md").write_text("figures\n")
+    now = time.time_ns()
+    records.begin(CHAT)
+    records.read(CHAT, vault.root / "report.md", sha(b"figures\n"))
+    records._db.execute("UPDATE edges SET at = ?", (now - 9_000_000_000_000,))  # first read 2.5 hours ago
+    _aged(vault.root / "made-then.md", 7200)  # written two hours ago, before the file's own times on this disk
+    os.utime(vault.root / "report.md", None)
+    owner.flag(vault.root / "report.md")
+    records.uncertain_marker.write_text("lost\n")
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.read("made-then.md")
+
+
+def test_the_window_fails_closed_and_reads_the_file_a_link_points_at(tmp_path):
+    import os
+    import time
+    window = holds.Policy("w", frozenset(), frozenset({"0" * 64}), after=time.time_ns() - 60_000_000_000)
+    fresh, stale = tmp_path / "fresh.md", tmp_path / "stale.md"
+    fresh.write_text("new\n")
+    _aged(stale, 3600)
+    link = tmp_path / "link-to-fresh.md"
+    link.symlink_to(fresh)
+    os.utime(link, (time.time() - 7200, time.time() - 7200), follow_symlinks=False)  # the link itself looks old
+    assert window.blocks(fresh, b"new\n") and not window.blocks(stale, b"text\n")
+    assert window.blocks(link, b"new\n") and window.matches(link, "1" * 64)  # the file that is read decides
+    with stale.open("rb") as handle:
+        assert not window.blocks_long(stale, b"", handle)
+
+
+def test_a_hold_from_before_the_time_was_stored_withholds_every_file_while_uncertain(app, owner):
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    _aged(vault.root / "report.md", 3600, "figures\n")
+    _aged(vault.root / "older.md", 3700)
+    _aged(vault.root / "derived.md", 1800)
+    owner.flag(vault.root / "report.md")
+    rows = owner._load()[1]
+    for row in rows:
+        row.pop("since")  # as a hold made before decision 6 is stored
+    owner._save(rows)
+    assert vault.read("older.md") and vault.read("derived.md")  # records certain: as before
+    records.uncertain_marker.write_text("lost\n")
+    for name in ("derived.md", "older.md"):  # no line to draw: the window that matters can't be left open
+        with pytest.raises(VaultError, match="unavailable"):
+            vault.read(name)
+    assert vault.policy().after == 0
+    owner.release(rows[0]["id"])
+    owner.flag(vault.root / "report.md")  # flagged again: the time is stored, and the line is drawn
+    assert vault.read("older.md")
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.read("derived.md")
+
+
+def test_the_ledger_accepts_the_stored_time_and_nothing_else_new(app, owner):
+    _, aura = app
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("figures\n")
+    (vault.root / "other.md").write_text("other\n")
+    owner.flag(vault.root / "report.md")
+    rows = owner._load()[1]
+    assert isinstance(rows[0]["since"], int) and rows[0]["since"] >= 0 and vault.read("other.md")
+    rows[0]["note"] = "an unknown field"
+    owner._save(rows)
+    assert vault.policy().unavailable  # an unreadable ledger never reads as "no holds"
+    rows[0].pop("note")
+    for wrong in ("yesterday", -5, True, 1.5):  # an integer of nanoseconds, not negative, or the ledger closes
+        rows[0]["since"] = wrong
+        owner._save(rows)
+        assert vault.policy().unavailable, wrong
+
+
+
+def test_a_job_mark_cant_replace_a_conversations_name():
+    # Aura's review 4.
+    from aura import lineage as lin
+    with lin.acting_for(CHAT), pytest.raises(RuntimeError):
+        lin.background("job:x")
+    with lin.as_user(), lin.background("job:x"):  # the user's request may start a job
+        assert lin.current() is None and not lin.unattributed()
+
+
+# ── code review of decision 6, 2026-12-22 ───────────────────────────────────────────────────
+
+
+def test_writing_a_new_file_and_an_old_one_still_works_while_records_are_uncertain(app, owner):
+    # The window is about existing files. A destination that isn't there yet has no time to compare.
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    _aged(vault.root / "report.md", 3600, "figures\n")
+    _aged(vault.root / "older.md", 7200)
+    _aged(vault.root / "derived.md", 1800)
+    owner.flag(vault.root / "report.md")
+    records.uncertain_marker.write_text("lost\n")
+    assert "Created" in vault.write("brand-new.md", "the user's new note\n")  # not refused: the Vault isn't closed
+    assert "Replaced" in vault.write("older.md", "rewritten\n", overwrite=True)  # nor is an old file's overwrite
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.write("derived.md", "over a withheld file\n", overwrite=True)  # a withheld file stays as it is
+    assert (vault.root / "derived.md").read_text() == "text\n"
+
+
+def test_auras_own_overwrite_keeps_the_files_first_creation_time_for_the_line(app, owner):
+    # Saving by replacing the file gives it a new creation time. Then an edit today would hide a
+    # summary made last month, the case review 4 asked to close.
+    import os
+
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    _aged(vault.root / "report.md", 6000, "figures\n")
+    _aged(vault.root / "derived.md", 3000)
+    born = os.stat(vault.root / "report.md").st_birthtime
+    vault.write("report.md", "figures, rewritten by Aura today\n", overwrite=True)
+    assert abs(os.stat(vault.root / "report.md").st_birthtime - born) < 2  # carried over the replace
+    owner.flag(vault.root / "report.md")
+    records.uncertain_marker.write_text("lost\n")
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.read("derived.md")
+
+
+def test_flagging_an_unchanged_file_again_stores_its_time_on_the_old_hold(app, owner):
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    _aged(vault.root / "report.md", 3600, "figures\n")
+    _aged(vault.root / "older.md", 7200)
+    first = owner.flag(vault.root / "report.md")
+    rows = owner._load()[1]
+    rows[0].pop("since")  # a hold from before decision 6
+    owner._save(rows)
+    records.uncertain_marker.write_text("lost\n")
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.read("older.md")
+    assert owner.flag(vault.root / "report.md") == first  # no release in between: the hold never lapses
+    rows = owner._load()[1]
+    assert len(rows) == 1 and rows[0]["since"] > 0
+    assert vault.read("older.md")  # the line is drawn: only what could have come from it is withheld
+
+
+def test_when_earlier_use_cant_be_asked_every_file_is_withheld(app, owner):
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    _aged(vault.root / "report.md", 3600, "figures\n")
+    _aged(vault.root / "older.md", 7200)
+    owner.flag(vault.root / "report.md")
+    records.close()  # the records can't be asked at all: uncertain, and no line can be trusted
+    assert vault.policy().after == 0
+    with pytest.raises(VaultError, match="unavailable"):
+        vault.read("older.md")
+
+
+def test_the_window_is_at_or_after_and_restricted_and_reads_the_open_handle(tmp_path, monkeypatch):
+    import os
+    edge = tmp_path / "edge.md"
+    edge.write_text("x\n")
+    exact = os.stat(edge).st_mtime_ns
+    assert holds.Policy("w", frozenset(), frozenset({"0" * 64}), after=exact).blocks(edge, b"x\n")  # at: withheld
+    assert not holds.Policy("w", frozenset(), frozenset({"0" * 64}), after=exact + 1).blocks(edge, b"x\n")
+    assert holds.Policy("w", frozenset(), frozenset(), after=0).restricted  # a window alone restricts
+    window = holds.Policy("w", frozenset(), frozenset({"0" * 64}), after=exact - 60_000_000_000)
+    stale = tmp_path / "stale.md"
+    _aged(stale, 3600)
+    with edge.open("rb") as fresh_handle, stale.open("rb") as stale_handle:
+        assert window.blocks_long(stale, b"", fresh_handle)  # the open file's time, whatever the path says
+        assert not window.blocks_long(edge, b"", stale_handle)
+    assert not window.blocks(tmp_path / "not-there.md", b"")  # nothing there: nothing to withhold
+    real = os.stat
+    monkeypatch.setattr(holds.os, "stat", lambda path, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied")))
+    assert window.blocks(edge, b"x\n")  # a time that can't be read: withheld
+    monkeypatch.setattr(holds.os, "stat", real)
