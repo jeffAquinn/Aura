@@ -6,6 +6,7 @@ Workstation inbox, passes the Governor's review, and only then becomes a recogni
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -303,6 +304,18 @@ class AgentRegistry:
         return {"state": "attention" if attention else "healthy", "agents": counts,
                 "detail": (f"{attention} agent record(s) need review" if attention else "No agent lifecycle action is due.")}
 
+    records: Any = None  # aura.lineage.Lineage, set where Aura is built (Security T4i-4)
+
+    def _wrote(self, path: Path, data: bytes) -> None:
+        """A manifest a conversation's tool call is about to write is that conversation's output. The
+        user's own request names no holder and records nothing. OSError: nothing is written."""
+        from aura import (
+            lineage,  # here: lineage imports nothing of the agents, but keep the start-up order plain
+        )
+        who = lineage.current()
+        if self.records is not None and who is not None:
+            self.records.wrote(who, path, hashlib.sha256(data).hexdigest())
+
     def create(self, name: str, purpose: str, *, origin: str, provenance: str, intent_delta: str = "Unmeasured: newly created candidate.", memory: str = "No memory imported.") -> dict[str, Any]:
         name, purpose = name.strip(), purpose.strip()
         if not NAME.fullmatch(name):
@@ -321,6 +334,7 @@ class AgentRegistry:
             "[recognition]", f"provenance = {quoted(provenance)}", f"intent_delta = {quoted(intent_delta)}", f"memory = {quoted(memory)}", "",
         ])
         try:
+            self._wrote(folder / "agent.toml", manifest.encode("utf-8"))
             (folder / "agent.toml").write_text(manifest, encoding="utf-8")
             entry = load_manifest(folder)
         except Exception:

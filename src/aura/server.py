@@ -793,12 +793,20 @@ def hol_start_diagnostic(stage: str) -> str:
     return f"HOL preparation failed at {stage}. {action}"
 
 
+# T4i-3: what Neo may still do through the app while a hold reaches him, and where his words enter
+# the open conversation.
+NEO_STOPS = re.compile(r"^/v1/(stop|plans/stop|computer/result)/?$")
+NEO_SPEAKS = re.compile(r"^/v1/chat/?$")
+NEO_UNDER_HOLD = re.compile(r"^/v1/(conversation|chat|chat/capacity|approvals|hol/.+)/?$")
+
+
 class Guard:
     """ASGI middleware: Host check, bearer token, JSON-only POSTs, before any route runs."""
 
-    def __init__(self, app: Any, token: str):
+    def __init__(self, app: Any, token: str, neo_gate: Callable[[str, str], str | None] | None = None):
         self.app = app
         self.expected = f"Bearer {token}".encode()
+        self.neo_gate = neo_gate  # T4i-3: (method, path) -> why Neo's request is refused under the holds, or None
 
     def problem(self, method: str, headers: dict[str, str]) -> JSONResponse | None:
         host = headers.get("host", "").rsplit(":", 1)[0]
@@ -831,14 +839,21 @@ class Guard:
                     or self.neo_problem(scope["method"], scope["path"], headers)) is not None:
                 await response(scope, receive, send)
                 return
+            if is_neo(headers) and self.neo_gate is not None:
+                # In a thread: it saves records (a synced commit) and may wait behind a session's copy.
+                why = await anyio.to_thread.run_sync(self.neo_gate, scope["method"], scope["path"])
+                if why:
+                    await _error(403, why)(scope, receive, send)
+                    return
             # B5: what a request records is the user's, or Neo's when the app carries out his action.
             # A turn's own work is put back to Aura in `stream_turn`.
             actor = "neo" if is_neo(headers) else "user"
         # Who asked, kept through the turn's own steps: Neo's requests never see personal data.
         # T4: the user's own request is marked as theirs for the lineage records, and one the app sends
-        # while carrying out Neo's action as a background job's (his own records come with T4i). A turn's
-        # work then runs as its conversation (turn_step, LineageMiddleware). Anything else is nobody's.
-        marked = (lineage.as_user() if actor == "user" else lineage.background("request:neo") if actor == "neo"
+        # while carrying out Neo's action runs as Neo's own holder (T4i-3): what it reads from the Vault
+        # is recorded for him. A turn's work then runs as its conversation (turn_step,
+        # LineageMiddleware). Anything else is nobody's.
+        marked = (lineage.as_user() if actor == "user" else lineage.acting_for(lineage.NEO) if actor == "neo"
                   else nullcontext())
         with acting_as(actor), asked_by_actor(actor), marked:
             await self.app(scope, receive, send)
@@ -1551,7 +1566,49 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     supplied_keeper = keeper is not None
     keeper = keeper or ActiveModelKeeper(aura)
     app = FastAPI(title="Aura Server", docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(Guard, token=token)
+    def session_reaches_conversation(live: Any) -> bool:
+        """Security T4i-5: Trinity's reply is about to join the open conversation. She read the session's
+        copy of the Vault, so what the session was given now reaches this conversation: the link is
+        saved first (Aura's ruling A: only when a result comes back). False when it can't be."""
+        records = getattr(aura.toolbox, "lineage", None)
+        if records is None:
+            return True
+        try:  # a session that ended meanwhile is still reached through Neo's own holder, which every session is linked into
+            records.passes(lineage.holder("neo", live.root.name) if live is not None else lineage.NEO, aura._holder())
+        except (OSError, ValueError):
+            log.warning("Trinity's reply wasn't kept in the conversation: its link couldn't be recorded")
+            return False
+        return True
+
+    def neo_gate(method: str, path: str) -> str | None:
+        """Security T4i-3: Neo's request through the app, before any route runs. Returns why it is
+        refused, or None.
+
+        Stopping work is never refused and records nothing. While any hold is active he is kept to the
+        open conversation and his own sessions (NEO_UNDER_HOLD): other routes show other work's
+        content (a build's specification, a task's diff), which nothing here can link to him. And
+        while a hold reaches him or the open conversation, the app is closed to him. Only a request
+        that is let through is linked: the open conversation into his holder (he can read it), and on
+        a chat message his holder into the conversation. A refused one leaves the conversation as it
+        was (code review, 2026-12-23)."""
+        if NEO_STOPS.match(path):
+            return None
+        records = getattr(aura.toolbox, "lineage", None)
+        try:
+            policy = aura.toolbox.vault.policy()
+            if policy.restricted and (records is None or not NEO_UNDER_HOLD.match(path)
+                                      or records.blocks(lineage.NEO, policy) or aura._held()):
+                return HOLD_REFUSAL
+            if records is not None:
+                records.begin(lineage.NEO)
+                records.passes(aura._holder(), lineage.NEO)
+                if method.upper() == "POST" and NEO_SPEAKS.match(path):
+                    records.passes(lineage.NEO, aura._holder())
+        except (OSError, ValueError):
+            return "Neo's request couldn't be recorded, so it wasn't carried out."
+        return None
+
+    app.add_middleware(Guard, token=token, neo_gate=neo_gate)
     turn = threading.Lock()  # one turn at a time: Aura has a single user and conversation
     app.state.turn = turn
     app.state.download_progress = Progress()
@@ -1979,6 +2036,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         if body.developer is not None and aura.trinity:
             # A Neo session is live: Codex or Claude Code in the chat box is Trinity's engine, reading
             # Neo's workspace read-only. It never becomes a Vault task or reaches Neo by itself.
+            asked_of = getattr(trinity_agent, "live_session", lambda: None)()  # T4i-5: the session she reads, before it can end
             try:
                 events = trinity_agent.turn(body.text, body.developer, t.cancel, **({"automatic": True, "due": due} if body.plan else {}))
             except TrinityError as e:
@@ -1989,9 +2047,10 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             def remember(state: str, reply: str, card: ApprovalNeeded | None) -> None:
                 # Trinity's turn joins Aura's conversation, so ChatView keeps it after a restart.
                 if state == "done" and reply.strip():
-                    aura.record_exchange(text, reply)
-                    # A plan in her reply: the server keeps its own copy for the plan card (P3).
                     live = getattr(trinity_agent, "live_session", lambda: None)()
+                    if session_reaches_conversation(asked_of or live):  # T4i-5: linked first, or her reply isn't kept in it
+                        aura.record_exchange(text, reply)
+                    # A plan in her reply: the server keeps its own copy for the plan card (P3).
                     if live is not None and not (body.plan and due.startswith("learn")):  # a Learn draft is never a plan
                         hol_agent.propose_plan(live, reply, body.developer, automatic=body.plan)
                 save_chat()

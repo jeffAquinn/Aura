@@ -15,6 +15,7 @@ contents of skill/ are taken, then judged by the Governor exactly like any other
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import threading
@@ -36,6 +37,7 @@ from aura.developer.defense import CONNECTION_CHECK_PROMPT
 from aura.developer.engines import CODEX_HOME, ENGINES, Engine, EngineEvent
 from aura.developer.model_choice import ModelChoices
 from aura.governor.workshop import Task, Workshop
+from aura.holds import REFUSAL as HOLD_REFUSAL
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.secrets import Secrets
 from aura.skills import NAME
@@ -233,6 +235,7 @@ class Developer:
         self.tasks: dict[str, VaultTask] = {}  # vault tasks awaiting the user's decisions, by tool call
         self.connection_checks: dict[str, dict[str, str | None]] = {}
         self.on_ready: Callable[[Build], None] = lambda b: None  # e.g. a spoken status line
+        self.policy: Callable[[], Any] | None = None  # the active holds (the Vault's), set where Aura is built
         self._busy = threading.Lock()
         self.state = state or StateStore(None)
         self.masker = masker or PATTERNS_ONLY
@@ -344,8 +347,11 @@ class Developer:
         old = self.builds.get(build_id)
         if old is None or not old.recoverable:
             raise DeveloperError("only an interrupted build can be retried")
-        build = self.start(old.skill, old.specification, old.engine, old.improve,
-                           legacy=ws.mechanics(old.specification) is None)  # approved before Mechanics existed
+        # T4i-4: started by the user, but its specification is the old build's, which came from a
+        # conversation: started as the old build, so the new one is linked from it.
+        with lineage.acting_for(lineage.holder("build", old.id)):
+            build = self.start(old.skill, old.specification, old.engine, old.improve,
+                               legacy=ws.mechanics(old.specification) is None)  # approved before Mechanics existed
         self.dismiss(build_id)
         return build
 
@@ -466,14 +472,25 @@ class Developer:
         build = Build(id="b-" + uuid.uuid4().hex[:8], skill=skill, engine=engine, specification=specification.strip(),
                       improve=improve, budget_usd=self.budget_usd if e.caps_cost else 0.0,
                       max_rounds=1 + self.repair_rounds)  # fmt: skip
+        # Security T4i-4: a build has its own name in the lineage records, linked both ways with the
+        # conversation whose tool call started it (its specification comes from there, and its
+        # result goes back there) before anything runs.
+        who = lineage.holder("build", build.id)
+        try:
+            self._begin(getattr(self.workshop, "records", None), who)
+        except OSError as error:
+            raise DeveloperError("The build couldn't be recorded, so it didn't start.") from error
         self._attach(build)
         self._save(build)  # persisted before any work starts
         self.audit.record("build_started", build=build.id, skill=skill, engine=engine, improve=improve,
                           specification_chars=len(build.specification))  # fmt: skip
+        def run() -> None:  # as the build: what the Workshop copies into the Vault for it is its output
+            with lineage.acting_for(who):
+                self._run(build, e)
         if wait:
-            self._run(build, e)
+            run()
         else:
-            threading.Thread(target=lineage.in_background("job:build", self._run), args=(build, e), daemon=True, name=f"build-{build.id}").start()
+            threading.Thread(target=run, daemon=True, name=f"build-{build.id}").start()
         return build
 
     def stop(self, build_id: str) -> Build:
@@ -557,16 +574,16 @@ class Developer:
         and diffs go back there. Both before it starts, so no failure later can leave a result with
         no link (code review, 2026-12-23). Returns that starter. A starter whose history is unknown
         hands that on. Raises OSError when it can't be saved: the job doesn't start."""
-        records = getattr(vault.holds, "lineage", None)
+        return Developer._begin(getattr(vault.holds, "lineage", None), lineage.holder("job", job_id))
+
+    @staticmethod
+    def _begin(records: Any, job: str) -> str | None:
         starter = lineage.current()
         if records is None:
             return starter
-        job = lineage.holder("job", job_id)
         records.begin(job)
         if starter is not None:
-            if records.unknown_history(starter):
-                records.derive(lineage.UNKNOWN, job)
-            records.derive(starter, job)
+            records.passes(starter, job)
             records.derive(job, starter)
         return starter
 
@@ -622,7 +639,15 @@ class Developer:
         root = self._dir(build)
         work = root / "work"
         current = self.settings.skills_dir / build.skill if build.improve else None
+        if current is not None and any(path.is_symlink() for path in current.rglob("*")):
+            raise DeveloperError("The installed skill holds a link, so it can't be copied for a build.")
         ws.prepare(work, build.specification, self.example, current)
+        if current is not None:
+            try:
+                self._given(build, current, work / "skill")
+            except Exception:
+                shutil.rmtree(work, ignore_errors=True)  # the engine never sees a copy that wasn't checked and recorded
+                raise
         prompt = ws.first_prompt(build.skill, build.improve)
 
         while build.round < build.max_rounds:
@@ -655,6 +680,24 @@ class Developer:
             self._stage(build, "repairing")
             build.say(f"Round {build.round} didn't pass ({_count(len(findings), 'finding')}); sent back to {engine.label}.")
             prompt = ws.repair_prompt(build.skill, build.round, findings)
+
+    def _given(self, build: Build, folder: Path, copy: Path) -> None:
+        """The installed skill a build is given: every file of the copy the engine will read (`copy`,
+        made from `folder` in the Vault), checked against the holds and recorded as the build's input
+        before the engine starts (T4i-4). The copy is what is hashed, so what is recorded is what is
+        given."""
+        records = getattr(self.workshop, "records", None)
+        policy = self.policy() if self.policy is not None else None
+        files = []
+        for path in sorted(copy.rglob("*")):
+            if path.is_symlink() or not path.is_file():
+                continue
+            data, source = path.read_bytes(), folder / path.relative_to(copy)
+            if policy is not None and policy.restricted and policy.matches(source, hashlib.sha256(data).hexdigest(), missing_ok=True):
+                raise DeveloperError(HOLD_REFUSAL)
+            files.append((source, hashlib.sha256(data).hexdigest()))
+        if records is not None and files:
+            records.read_many(lineage.holder("build", build.id), files)
 
     def _audit(self, build: Build, engine: Engine, work: Path) -> list[str]:
         """Run the Governor on this round. Returns the findings to fix ([] if it passed)."""

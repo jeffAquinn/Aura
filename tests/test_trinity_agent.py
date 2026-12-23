@@ -939,3 +939,56 @@ def test_root_cause_learn_only_on_struggle_and_replan_only_on_failure(settings, 
     monkeypatch.setattr(session.ledger, "goal_failed_at_ship", lambda: (object(), object()))
     assert trigger in trinity._prompt(session, "Help", "Codex")
     assert trigger not in trinity._prompt(session, "Help", "Codex", automatic=True, records_only=True)
+
+
+# ── Security T4i-5: what Trinity reads is on record, and her reply links the session to the chat ──
+
+
+def test_the_vaults_current_files_are_recorded_as_the_sessions_input(settings):
+    import hashlib
+
+    aura, _ = make_aura(settings)
+    project = settings.vault_dir / "Aura"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "answer.txt").write_text("original")
+    developer = DeveloperStub(settings)
+    hol_agent = HolAgent(developer, aura.toolbox.vault, aura.toolbox.audit)
+    hol_agent.start("terminal", "neo_session_protocol", "Work.", "codex", project)
+    who = "neo:" + hol_agent.sessions["terminal"].root.name
+    (project / "answer.txt").write_text("revised in the Vault after the copy")
+    seen = reading_current(developer)
+    list(TrinityAgent(developer, hol_agent, aura.toolbox.audit).turn("Review it.", "codex", threading.Event()))
+    assert seen[0]["now"]["Aura/answer.txt"] == "revised in the Vault after the copy"
+    given = {row[0] for row in aura.toolbox.lineage._db.execute("SELECT digest FROM edges WHERE kind = 'in' AND holder = ?", (who,))}
+    assert hashlib.sha256(b"revised in the Vault after the copy").hexdigest() in given
+    hol_agent.stop("terminal")
+
+
+def test_trinitys_reply_links_her_session_to_the_conversation_it_joins(settings, monkeypatch):
+    from types import SimpleNamespace
+
+    class Stub(TrinityStub):
+        def live_session(self):
+            return SimpleNamespace(root=SimpleNamespace(name="h-aaaa1111"))
+
+    monkeypatch.setattr(server_module, "TrinityAgent", Stub)
+    monkeypatch.setattr(HolAgent, "propose_plan", lambda self, *args, **kwargs: None)
+    aura, _ = make_aura(settings)
+    client = TestClient(create_app(aura, TOKEN, None), base_url="http://127.0.0.1")
+    aura.trinity = True
+    assert client.post("/v1/chat", json={"text": "Plan the slice.", "developer": "codex"}, headers=AUTH).status_code == 200
+    links = {tuple(row) for row in aura.toolbox.lineage._db.execute("SELECT parent, child FROM links")}
+    assert ("neo:h-aaaa1111", "thread:" + aura.thread_id) in links
+    assert aura.transcript()[-1]["text"] == "Trinity's plan."
+    # A session that ended while she answered: her reply is still linked, through Neo's own holder.
+    Stub.live_session = lambda self: None
+    assert client.post("/v1/chat", json={"text": "One more.", "developer": "codex"}, headers=AUTH).status_code == 200
+    links = {tuple(row) for row in aura.toolbox.lineage._db.execute("SELECT parent, child FROM links")}
+    assert ("neo:app", "thread:" + aura.thread_id) in links
+
+    def fails(parent, child):
+        raise OSError("the records can't be written")
+    monkeypatch.setattr(aura.toolbox.lineage, "derive", fails)
+    before = len(aura.transcript())
+    assert client.post("/v1/chat", json={"text": "And the next.", "developer": "codex"}, headers=AUTH).status_code == 200
+    assert len(aura.transcript()) == before  # shown to the user, not kept in the conversation without its link

@@ -189,6 +189,11 @@ class TrinityAgent:
             _, origin = vt.source_folder(self.hol_agent.vault, session.copy.folder)
             copied, skipped = personal_data.public_copy_files(origin, [rel for rel, _ in changed], folder,
                                                               MAX_CURRENT_FILES, MAX_CURRENT_BYTES)
+            # Security T4i-5: the Vault's current files are something new the session is given, beside
+            # its copy (/work). On record before her turn can read them; if not, they aren't offered.
+            if copied and (records := self.hol_agent._records(self.hol_agent.vault)) is not None:
+                records.read_many(self.hol_agent._session_holder(session.root.name),
+                                  [(origin / rel, hashlib.sha256((folder / rel).read_bytes()).hexdigest()) for rel in copied])
             both = [rel for rel in copied if self._neo_changed(session, rel)]  # his version and the Vault's differ
         except Exception as error:  # noqa: BLE001 - as above: said, never a stuck chat
             self.audit.record("hol_trinity_vault_current", session=session.root.name, error=type(error).__name__)

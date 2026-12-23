@@ -1282,3 +1282,96 @@ def test_a_build_that_only_needs_a_module_stops_and_leaves_its_card(env):  # noq
     task = env[1].tasks[build.task_id]
     assert build.round == 1 and build.stage == "failed" and "sqlite3" in build.message and "Request" in build.message
     assert task.stage == "awaiting" and task.report.blocked and (env[0].skills_inbox / build.skill / "skill.py").is_file()
+
+
+# ── Security T4i-4: a build has its own name in the lineage records ─────────────────────────
+
+
+def _recorded(env):  # noqa: F811
+    from aura.lineage import Lineage
+    settings, workshop = env[0], env[1]
+    workshop.records = workshop.agents.records = Lineage(settings.data_dir, settings.vault_dir)
+    return workshop.records
+
+
+def _digests(records, kind, who):
+    return {row[0] for row in records._db.execute("SELECT digest FROM edges WHERE kind = ? AND holder = ?", (kind, who))}
+
+
+def test_a_build_is_recorded_under_its_own_name_and_what_reaches_the_vault_is_its_output(env):  # noqa: F811
+    import hashlib
+
+    from aura import lineage as lin
+    records = _recorded(env)
+    thread = lin.holder("thread", "t-builds")
+    records.begin(thread)
+    with lin.acting_for(thread):  # a conversation's tool call starts it
+        build = developer(env, FakeContainer(good)).start("pdf_text", SPEC, "claude", wait=True)
+        assert lin.current() == thread  # and is the conversation again when it returns
+    assert build.stage == "ready"
+    who = lin.holder("build", build.id)
+    links = {tuple(row) for row in records._db.execute("SELECT parent, child FROM links")}
+    assert {(thread, who), (who, thread)} <= links  # its specification goes in, its result comes back
+    wrote = _digests(records, "out", who)
+    staged = [p for p in env[0].staging_dir.rglob("*") if p.is_file() and "pdf_text" in p.parts and "__pycache__" not in p.parts]
+    assert staged and {hashlib.sha256(p.read_bytes()).hexdigest() for p in staged if p.stat().st_size} <= wrote
+    assert not _digests(records, "out", thread)  # the build's output, not the conversation's
+
+
+def test_an_improving_build_is_given_the_installed_skill_on_record_and_never_a_held_file(env):  # noqa: F811
+    import hashlib
+    from types import SimpleNamespace
+
+    from aura import lineage as lin
+    first = developer(env, FakeContainer(good)).start("pdf_text", SPEC, "claude", wait=True)
+    env[1].decide(task_of(first, env).id, approve=True)  # installed
+    records = _recorded(env)
+    installed = env[0].skills_dir / "pdf_text" / "skill.py"
+    container = FakeContainer(good)
+    d = developer(env, container)
+    build = d.start("pdf_text", SPEC, "claude", improve=True, wait=True)
+    assert hashlib.sha256(installed.read_bytes()).hexdigest() in _digests(records, "in", lin.holder("build", build.id))
+    held = FakeContainer(good)
+    d = developer(env, held)
+    d.policy = lambda: SimpleNamespace(restricted=True, matches=lambda path, digest, **how: path.name == "skill.py")
+    refused = d.start("pdf_text", SPEC, "claude", improve=True, wait=True)
+    assert refused.stage == "failed" and "unavailable" in refused.message and held.prompts == []  # the engine never saw the copy
+    assert not (env[0].dev_dir / refused.id / "work").exists()
+
+
+def test_a_build_on_its_own_thread_a_retried_build_and_an_agent_manifest_are_on_record(env):  # noqa: F811
+    import hashlib
+    import time
+
+    from aura import lineage as lin
+    records = _recorded(env)
+    thread = lin.holder("thread", "t-builds")
+    records.begin(thread)
+    d = developer(env, FakeContainer(good))
+    with lin.acting_for(thread):
+        build = d.start("pdf_text", SPEC, "claude")  # not waited for: its own thread
+    for _ in range(600):
+        if build.finished:
+            break
+        time.sleep(0.05)
+    assert build.stage == "ready"
+    who = lin.holder("build", build.id)
+    inbox = [p for p in (env[0].skills_inbox / "pdf_text").rglob("*") if p.is_file() and p.stat().st_size]
+    assert inbox and {hashlib.sha256(p.read_bytes()).hexdigest() for p in inbox} <= _digests(records, "out", who)
+    # A retry is the user's, but its specification is the old build's: linked from it.
+    failing = developer(env, FakeContainer(good, error="the engine stopped"))
+    with lin.acting_for(thread):
+        cut_short = failing.start("csv_rows", SPEC, "claude", wait=True)
+    cut_short.recoverable = True
+    again = failing.retry(cut_short.id)  # the user's route: nobody's holder is current
+    for _ in range(600):
+        if again.finished:
+            break
+        time.sleep(0.05)
+    links = {tuple(row) for row in records._db.execute("SELECT parent, child FROM links")}
+    assert (lin.holder("build", cut_short.id), lin.holder("build", again.id)) in links
+    # An agent manifest a conversation's tool call writes is that conversation's output.
+    with lin.acting_for(thread):
+        env[1].agents.create("scout", "Finds things.", origin="created", provenance="made in a test")
+    manifest = env[0].agents_inbox / "scout" / "agent.toml"
+    assert hashlib.sha256(manifest.read_bytes()).hexdigest() in _digests(records, "out", thread)

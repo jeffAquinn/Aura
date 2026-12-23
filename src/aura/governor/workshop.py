@@ -198,6 +198,7 @@ class Workshop:
                                     approvals=settings.data_dir / "agents.json")
         self.modules = ModuleList(settings.data_dir / modules.FILE)
         self.run_suite = run_suite
+        self.records: Any = None  # aura.lineage.Lineage, set where Aura is built (Security T4i-4)
         self.on_deployed: Callable[[], None] = lambda: None
         self.tasks: dict[str, Task] = {}
         self._one_at_a_time = threading.Lock()
@@ -842,6 +843,23 @@ class Workshop:
         except OSError:  # it only means that a later edit waits, and the inbox says so
             log.warning("the copy of an edited skill couldn't be remembered: %s", name)
 
+    def _wrote(self, folder: Path, place: Path) -> None:
+        """Security T4i-4: the files in `folder`, about to be published at `place` in the Vault, are the
+        output of the work running now when that is a build or a conversation. The user's own action,
+        Aura's start-up offer and an audit's own thread name no holder and record nothing: what they
+        copy is already in the Vault, byte for byte, and a hold follows the bytes. Raises WorkshopError
+        when it can't be saved: nothing is published."""
+        who = lineage.current()
+        if self.records is None or who is None:
+            return
+        files = [(place / path.relative_to(folder), hashlib.sha256(data).hexdigest())
+                 for path in sorted(folder.rglob("*")) if path.is_file() and not path.is_symlink()
+                 and (data := path.read_bytes())]
+        try:
+            self.records.wrote_many(who, files)
+        except OSError as error:
+            raise WorkshopError("The copy couldn't be recorded, so nothing was written.") from error
+
     def _into_inbox(self, source: Path, place: Path, *leave_out: str, finish: Callable[[Path], None] = lambda copy: None) -> None:
         """Copy a skill to its place in the Skills Inbox, whole or not at all. It is made in a hidden folder of
         Aura's own, and only that is ever removed: a candidate that arrives meanwhile is never touched. Links
@@ -856,6 +874,7 @@ class Workshop:
             if any(path.is_symlink() for path in copy.rglob("*")):  # one that appeared since
                 raise WorkshopError(f"'{place.name}' can't hold a link")
             finish(copy)
+            self._wrote(copy, place)
             try:
                 place.mkdir()  # claims the name, or finds it taken
             except FileExistsError as error:
@@ -1024,6 +1043,7 @@ class Workshop:
         inbox = self.settings.agents_inbox if task.kind == "agent" else self.settings.skills_inbox
         dest = task.worktree / folder / name
         self._unlinked(task.source or inbox / name)
+        self._wrote(task.source or inbox / name, dest)
         shutil.copytree(task.source or inbox / name, dest, symlinks=True,
                         ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"), copy_function=fresh_copy)  # fmt: skip
         task.source_print = quarantine.fingerprint(dest)
@@ -1620,6 +1640,7 @@ class Workshop:
             return said if (task.origin or {}).get("improve") else (
                 f"{said} The Skills Inbox already holds another {task.skill}, so this one wasn't put there.")
         place.parent.mkdir(parents=True, exist_ok=True)
+        self._wrote(source, place)
         shutil.copytree(source, place, symlinks=True, copy_function=fresh_copy)
         return f"{said} The skill waits in the Skills Inbox for a new audit."
 

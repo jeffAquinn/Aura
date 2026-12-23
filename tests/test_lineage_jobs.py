@@ -297,3 +297,147 @@ def test_a_copys_recorded_times_survive_being_saved_and_read_back(settings, tmp_
     copy.times.clear()
     (tmp_path / "work" / "report.md").write_bytes(b"report")
     assert not vt.blocked(vault, copy, vt.collect(vault, copy, tmp_path / "work"), [True])  # no time recorded, and none needed
+
+
+# ── T4i-3: Neo acting through the Aura app ──────────────────────────────────────────────────
+# Aura's ruling B (2026-12-23): one holder for everything Neo does through the app, linked both ways
+# with every session he runs. Her P1 from review 4: his requests need a real holder.
+
+NEO_HEADER = {"X-Aura-Actor": "neo"}
+
+
+def links_of(records) -> set[tuple[str, str]]:
+    return {tuple(row) for row in records._db.execute("SELECT parent, child FROM links")}
+
+
+def served(settings):
+    from fastapi.testclient import TestClient
+    from test_lineage import TOKEN, USER
+
+    from aura.server import create_app
+    agent, aura, project = neo(settings)
+    client = TestClient(create_app(aura, TOKEN, None), base_url="http://127.0.0.1")
+    return client, aura, agent, project, USER, {**USER, **NEO_HEADER}
+
+
+def test_a_session_is_linked_both_ways_with_neos_own_holder(settings):
+    from aura import lineage as lin
+    agent, aura, project = neo(settings)
+    agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
+    who = holder("neo", agent.sessions["terminal"].root.name)
+    assert {(lin.NEO, who), (who, lin.NEO)} <= links_of(aura.toolbox.lineage)
+    agent.stop("terminal")
+
+
+def test_what_neo_reads_through_the_app_is_recorded_for_him_and_his_words_reach_the_conversation(settings):
+    from aura import lineage as lin
+    client, aura, _, _, _, as_neo = served(settings)
+    records, thread = aura.toolbox.lineage, thread_of(aura)
+    assert client.get("/v1/conversation", headers=as_neo).status_code == 200
+    assert (thread, lin.NEO) in links_of(records) and (lin.NEO, thread) not in links_of(records)  # he read; he hasn't spoken
+    assert client.post("/v1/chat", json={"text": "A word from Neo."}, headers=as_neo).status_code == 200
+    assert (lin.NEO, thread) in links_of(records)  # on record before the route ran
+
+
+def test_a_hold_that_reaches_neo_closes_the_app_to_him_except_to_stop(settings):
+    client, aura, _, _, as_user, as_neo = served(settings)
+    vault, records, thread = aura.toolbox.vault, aura.toolbox.lineage, thread_of(aura)
+    (vault.root / "report.md").write_text("SOURCE-MARK\n")
+    records.begin(thread)
+    records.read(thread, vault.root / "report.md", sha(b"SOURCE-MARK\n"))  # the open conversation read it
+    assert client.get("/v1/conversation", headers=as_neo).status_code == 200
+    flag(settings, aura, "report.md")
+    refused = client.get("/v1/conversation", headers=as_neo)
+    assert refused.status_code == 403 and "unavailable" in refused.text and "SOURCE-MARK" not in refused.text
+    assert client.post("/v1/chat", json={}, headers=as_neo).status_code == 403
+    assert client.post("/v1/stop", json={}, headers=as_neo).status_code != 403  # stopping work is never closed
+    assert client.get("/v1/chats", headers=as_user).status_code == 200  # the user's own app is untouched
+
+
+def test_a_hold_on_something_a_session_was_given_reaches_neos_requests_too(settings):
+    client, aura, agent, project, _, as_neo = served(settings)
+    vault = aura.toolbox.vault
+    (vault.root / "source.md").write_text("SOURCE-MARK figures\n")
+    agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
+    agent.stop("terminal")
+    assert client.get("/v1/conversation", headers=as_neo).status_code == 200
+    flag(settings, aura, "source.md")  # in that session's copy
+    assert client.get("/v1/conversation", headers=as_neo).status_code == 403
+
+
+def test_neos_request_runs_under_his_own_holder(settings, monkeypatch):
+    from aura import lineage as lin
+    client, aura, _, _, _, as_neo = served(settings)
+    seen = []
+    real = aura.transcript
+    monkeypatch.setattr(aura, "transcript", lambda *args, **kwargs: seen.append(lin.current()) or real(*args, **kwargs))
+    assert client.get("/v1/conversation", headers=as_neo).status_code == 200
+    assert seen and set(seen) == {lin.NEO}  # what the route reads from the Vault is recorded for him
+
+
+def test_a_refused_request_of_neos_leaves_the_users_conversation_as_it_was(settings):
+    # Code review, 2026-12-23: the links were saved before the hold was asked about, so a refused chat
+    # message from Neo put the user's conversation on hold though nothing of his had entered it.
+    from aura import lineage as lin
+    client, aura, agent, project, _, as_neo = served(settings)
+    vault, records, thread = aura.toolbox.vault, aura.toolbox.lineage, thread_of(aura)
+    records.begin(thread)
+    (vault.root / "source.md").write_text("SOURCE-MARK figures\n")
+    agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
+    agent.stop("terminal")
+    flag(settings, aura, "source.md")  # reaches the session, and so Neo
+    assert client.post("/v1/chat", json={"text": "A word from Neo."}, headers=as_neo).status_code == 403
+    assert client.get("/v1/conversation", headers=as_neo).status_code == 403
+    assert not {(lin.NEO, thread), (thread, lin.NEO)} & links_of(records)
+    assert not records.blocks(thread, vault.policy())  # the user's conversation is untouched
+
+
+def test_under_a_hold_neo_is_kept_to_the_open_conversation_and_his_sessions(settings):
+    # Other routes show other work's content (a build's specification, a task's diff) that nothing links to him.
+    client, aura, _, _, _, as_neo = served(settings)
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    records.begin(thread_of(aura))
+    assert client.get("/v1/developer", headers=as_neo).status_code == 200
+    (vault.root / "Chats").mkdir(exist_ok=True)
+    (vault.root / "Chats" / "2026-12-01 0900 An old chat.md").write_text("an old chat\n")
+    flag(settings, aura, "Chats/2026-12-01 0900 An old chat.md")  # reaches neither him nor the open conversation
+    assert client.get("/v1/conversation", headers=as_neo).status_code == 200
+    for path in ("/v1/developer", "/v1/chats", "/v1/plans/active", "/v1/resolution"):
+        assert client.get(path, headers=as_neo).status_code == 403, path
+
+
+def test_stopping_is_never_closed_to_neo_and_records_nothing(settings):
+    client, aura, _, _, _, as_neo = served(settings)
+    vault, records, thread = aura.toolbox.vault, aura.toolbox.lineage, thread_of(aura)
+    (vault.root / "report.md").write_text("SOURCE-MARK\n")
+    records.begin(thread)
+    records.read(thread, vault.root / "report.md", sha(b"SOURCE-MARK\n"))
+    flag(settings, aura, "report.md")
+    for path in ("/v1/stop", "/v1/plans/stop"):
+        assert client.post(path, json={}, headers=as_neo).status_code != 403, path
+    assert client.post("/v1/computer/result", json={}, headers=as_neo).status_code != 403
+    assert not links_of(records)
+
+
+def test_a_request_of_neos_that_cant_be_recorded_is_not_carried_out(settings, monkeypatch):
+    client, aura, _, _, _, as_neo = served(settings)
+
+    def fails(parent, child):
+        raise OSError("the records can't be written")
+    monkeypatch.setattr(aura.toolbox.lineage, "derive", fails)
+    refused = client.get("/v1/conversation", headers=as_neo)
+    assert refused.status_code == 403 and "couldn't be recorded" in refused.text
+
+
+def test_a_link_from_a_holder_with_no_record_hands_on_its_unknown_history(settings):
+    # Code review, 2026-12-23: a conversation from before the records was itself refused under a hold,
+    # but what was linked from it looked fully on record.
+    _, aura, _ = neo(settings)
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    old, new = holder("thread", "t-from-before"), holder("neo", "h-eeee5555")
+    records.begin(new)
+    records.passes(old, new)
+    assert records.unknown_history(new)
+    (vault.root / "elsewhere.md").write_text("unrelated\n")
+    flag(settings, aura, "elsewhere.md")
+    assert records.blocks(new, vault.policy())

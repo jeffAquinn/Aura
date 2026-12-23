@@ -174,6 +174,11 @@ def attribute(what: str) -> None:
 # linked under this name, so the unknown history is handed on with the text.
 UNKNOWN = "unknown:history"
 
+# Neo acting through the Aura app (a request with his header). One holder for all of it, linked both
+# ways with every session he runs: the header doesn't say which session a request belongs to, and
+# guessing would record under the wrong one (Aura's ruling B, 2026-12-23).
+NEO = "neo:app"
+
 
 class HeldContext(RuntimeError):
     """A conversation's stored state was asked for while the conversation is affected by a hold."""
@@ -458,6 +463,10 @@ class Lineage:
                            ("out", shared, digest, key, now)))
         self._commit(statements, seen=seen)
 
+    def wrote_many(self, who: str, files: Iterable[tuple[Path | None, str]]) -> None:
+        """Several output edges in one committed, synced step (a folder copied into the Vault)."""
+        self._edges("out", who, files)
+
     def derive(self, parent: str, child: str) -> None:
         """`parent`'s content goes into `child` (a thread saved as a chat, a chat's text copied into a plan)."""
         if not _HOLDER.fullmatch(parent) or not _HOLDER.fullmatch(child):
@@ -465,6 +474,14 @@ class Lineage:
         if parent != child:
             self._commit([(f"INSERT OR IGNORE INTO links (parent, child, seq, at) VALUES (?, ?, {_SEQ}, ?)",
                            (parent, child, time.time_ns()))], seen=[("link", parent, child)])
+
+    def passes(self, parent: str, child: str) -> None:
+        """derive(), and an unknown history goes with it: a parent that was never begun (a conversation
+        or session from before its records) counts as unknown, yet a plain link from it would leave
+        the child looking fully on record (code review, 2026-12-23)."""
+        if parent != UNKNOWN and self.unknown_history(parent):
+            self.derive(UNKNOWN, child)
+        self.derive(parent, child)
 
     def outbound(self, who: str, destination: str) -> int:
         """`who`'s content is about to leave for a destination of this class ("model:anthropic",

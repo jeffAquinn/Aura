@@ -246,6 +246,9 @@ class Toolbox:
         continuous = ContinuousAudit(skills, audit, settings.data_dir / "continuous_audit.json", agents=workshop.agents)
         dev_container = container or DevContainer(sandbox, secrets, audit)
         developer = Developer(settings, workshop, dev_container, secrets, audit, state=state, masker=masker)
+        # Security T4i-4: builds and what the Workshop copies for them are on record, under the same holds.
+        workshop.records = workshop.agents.records = lineage
+        developer.policy = vault.policy
         from aura.developer.web_reader import WebReader
         from aura.tools.egress import SiteGrants
 

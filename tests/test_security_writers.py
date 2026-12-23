@@ -17,7 +17,7 @@ INVENTORY = tomllib.loads((ROOT / "docs" / "security-writers.toml").read_text(en
 HOLDERS = {"recorded", "user", "generated", "ship script", "moves out"}
 # Tickets that still owe a Vault writer its holder. This set only shrinks: when a ticket ships, its name
 # comes out, and the test then fails until its writers say "recorded". Empty before any tag.
-OPEN = {"T4i-4", "T4f", "T4h"}
+OPEN = {"T4f", "T4h"}
 
 # What counts as a call that writes, renames, copies or moves a file. Read from the syntax tree, so a
 # call split over lines or spelled with a dotted argument is still seen (code review, 2026-12-23).

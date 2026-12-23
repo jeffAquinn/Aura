@@ -4628,7 +4628,7 @@ class HolAgent:
             source = self._session_holder(earlier) if re.fullmatch(r"h-[0-9a-f]{8}", earlier) else lineage.UNKNOWN
             if source != lineage.UNKNOWN and self._session_held(self.vault, earlier):
                 return "", []
-            records.derive(source, self._session_holder(session_id))
+            records.passes(source, self._session_holder(session_id))
         except (OSError, ValueError):
             return "", []
         return ended, turns
@@ -4973,6 +4973,9 @@ class HolAgent:
         try:
             if begin:
                 records.begin(who)
+                records.begin(lineage.NEO)  # T4i-3: what Neo does through the app is linked with every session
+                records.passes(lineage.NEO, who)
+                records.derive(who, lineage.NEO)
             origin = vault.root / copy.folder
             records.read_many(who, [(origin / rel, digest) for rel, digest in copy.files.items()])
         except OSError as error:
