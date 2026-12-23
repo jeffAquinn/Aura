@@ -25,9 +25,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from aura import path_checks
+from aura import lineage, path_checks
 from aura.developer.computer import write_json_atomic
-from aura.holds import keep_birth_time
+from aura.holds import REFUSAL, keep_birth_time
 from aura.personal_data import open_plain
 from aura.tools.vault import RESOLUTION as FOLDER
 from aura.wisdom import (
@@ -45,6 +45,8 @@ from aura.wisdom import (
 log = logging.getLogger(__name__)
 FILE = "resolution.json"
 INDEX, GRAPH = "Resolution_Index.md", "Context_Graph.json"
+NOT_ASKED: Any = object()
+FILES = lineage.holder("resolution", "files")  # the index and the graph: one holder, every plan linked into it (T4f)
 METHODOLOGY = Path(__file__).with_name("methodology")
 MAX_BYTES = 4_000_000
 ROOM = 100_000  # kept free, so that a full record can still be read, and an entry retired or turned down
@@ -129,6 +131,45 @@ class ResolutionStore:
         self._lock = threading.RLock()
         self._vectors: dict[str, list[float]] = {}
         self._used: dict[tuple, list[str]] = {}  # recent matches: a tool loop asks for the same prompt many times
+        # Security T4f: an entry is drawn from a plan's text, so it follows that plan (plan:<id> in the
+        # lineage records). Set where Aura is built.
+        self.records: Any = None  # aura.lineage.Lineage
+        self.policy: Callable[[], Any] | None = None  # the active holds (the Vault's)
+        self._linked: set[str] = set()  # plans already linked into the folder's files by this process
+        self._reached: set[tuple[str, str]] = set()  # (plan, reader) links this process has saved
+
+    def _restricted(self) -> Any:
+        policy = self.policy() if self.policy is not None else None
+        return policy if policy is not None and policy.restricted else None
+
+    def held(self, entry: Entry, policy: Any = NOT_ASKED) -> bool:
+        """Does an active hold reach the plan this entry was drawn from, or is that plan's history unknown
+        while one is active (a plan from before the records)? Then the entry goes to no model, isn't
+        proposed, and can't be approved or edited until the hold is released. `policy`: what
+        `_restricted()` gave, when several entries are asked about at once."""
+        policy = self._restricted() if policy is NOT_ASKED else policy
+        if policy is None:
+            return False
+        if self.records is None or not entry.plan:
+            return True  # no records is never "nothing is affected"
+        try:
+            return bool(self.records.blocks(lineage.holder("plan", entry.plan), policy))
+        except (OSError, ValueError):
+            return True
+
+    def _reaches(self, entry: Entry) -> bool:
+        """The entry is about to go to the work running now (a conversation's prompt): the plan it came
+        from is linked into that work first. False when that can't be saved: the entry is left out."""
+        who = lineage.current()
+        if self.records is None or who is None or not entry.plan:
+            return True
+        try:
+            if (entry.plan, who) not in self._reached:
+                self.records.passes(lineage.holder("plan", entry.plan), who)
+                self._reached.add((entry.plan, who))
+        except (OSError, ValueError):
+            return False
+        return True
 
     # ── the record ─────────────────────────────────────────────────────────────────────────
 
@@ -170,8 +211,9 @@ class ResolutionStore:
         return bool(entry.about) and entry.state == APPROVED and self.fingerprint(entry.about) != entry.print
 
     def view(self) -> dict[str, Any]:
-        return {"pending": [asdict(e) for e in self.pending()],
-                "entries": [{**asdict(e), "rests": self.rests(e)} for e in reversed(self.entries())]}
+        # T4f: when the request runs as a holder (Neo through the app), each entry shown is linked into it.
+        return {"pending": [asdict(e) for e in self.pending() if self._reaches(e)],
+                "entries": [{**asdict(e), "rests": self.rests(e)} for e in reversed(self.entries()) if self._reaches(e)]}
 
     # ── what a finished plan proposes ──────────────────────────────────────────────────────
 
@@ -196,10 +238,10 @@ class ResolutionStore:
 
     def _pending(self, kept: _Kept) -> list[Entry]:
         seen = {e.id for e in kept.entries} | set(kept.dropped)
-        out, listed = [], {r.plan: r.prints for r in kept.plans}
+        out, listed, policy = [], {r.plan: r.prints for r in kept.plans}, self._restricted()
         for plan in (p for p in reversed(self.plans()) if p.id in listed):
             for entry in propose(plan, self.mask):
-                if entry.id not in seen:
+                if entry.id not in seen and not self.held(entry, policy):
                     seen.add(entry.id)
                     entry.print = listed[plan.id].get(entry.id, "")  # met with this, whatever runs today
                     out.append(entry)
@@ -218,6 +260,8 @@ class ResolutionStore:
             allowed = {PROPOSED: ("approve", "reject"), APPROVED: ("edit", "retire", "keep", "replace")}
             if action not in allowed.get(entry.state, ()):
                 raise PermissionError(f"An entry that is {entry.state} can't be changed this way.")
+            if action not in ("reject", "retire") and self.held(entry):  # putting it away is always allowed
+                raise PermissionError(REFUSAL)
             if text is None and action in ("edit", "replace"):
                 raise ValueError("Write the entry's new text.")
             words = entry.text if text is None else _line(self.mask(text))
@@ -254,7 +298,8 @@ class ResolutionStore:
     def matching(self, query: str, where: str = "prompt") -> list[Entry]:
         """At most two approved entries that fit the task, the best first. An entry has to share words with the
         task: by meaning alone, the embedder finds everything a little alike. Each new match is on the audit log."""
-        usable = {e.id: e for e in self.entries() if e.state == APPROVED and not self.rests(e)}
+        policy = self._restricted()
+        usable = {e.id: e for e in self.entries() if e.state == APPROVED and not self.rests(e) and not self.held(e, policy)}
         query = query[:QUERY_CHARS]
         if not usable or not query.strip():
             return []
@@ -268,7 +313,7 @@ class ResolutionStore:
             if len(self._used) >= 64:
                 self._used.clear()
             self._used[key] = found
-        return [usable[i] for i in self._used[key]]
+        return [e for e in (usable[i] for i in self._used[key]) if self._reaches(e)]
 
     def _by_meaning(self, query: str, usable: list[Entry]) -> list[Entry] | None:
         """The entries nearest to the task, or None when the local model can't say."""
@@ -310,6 +355,8 @@ class ResolutionStore:
             return
         try:
             kept = kept or self._load()
+            if not self._files_recorded(kept):
+                return  # a hold reaches what the files are made from: they are left exactly as they are
             folder = self.root / FOLDER
             if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
                 raise OSError("Resolution isn't a plain folder")
@@ -317,16 +364,53 @@ class ResolutionStore:
             graph = {"generated_by": "Aura", "note": "A copy for reading. Nothing reads it back.", "entries": [asdict(e) for e in kept.entries]}
             for name, text in {**{p.name: MARK + p.read_text(encoding="utf-8") for p in sorted(METHODOLOGY.glob("*.md"))},
                                INDEX: MARK + index(kept.plans), GRAPH: json.dumps(graph, indent=2, ensure_ascii=False) + "\n"}.items():
-                self._write(folder / name, text)
+                self._write(folder / name, text, made_from_plans=name in (INDEX, GRAPH))
         except (OSError, ResolutionError, ValueError) as error:
             log.warning("the Resolution folder couldn't be written: %s", error)
 
-    def _write(self, path: Path, text: str) -> None:
+    def _files_recorded(self, kept: _Kept) -> bool:
+        """Security T4f: the index and the graph hold the goals and entries of every plan, so the two
+        files have one holder of their own and every plan is linked into it: a hold that reaches one
+        plan reaches every version of the files. False when a hold reaches that holder now, or a link
+        can't be saved: then nothing is written."""
+        if self.records is None:
+            return self._restricted() is None
+        try:
+            self.records.begin(FILES)  # before the first link into it: a holder that starts now
+            if not self._linked:  # once per process: what an earlier run already saved
+                self._linked = {name.removeprefix("plan:") for name in self.records.parents(FILES)}
+            for plan in ({r.plan for r in kept.plans} | {e.plan for e in kept.entries if e.plan}) - self._linked:
+                self.records.passes(lineage.holder("plan", plan), FILES)
+                self._linked.add(plan)
+            return not self.files_held()
+        except (OSError, ValueError):
+            return False
+
+    def files_held(self, path: Path | None = None) -> bool:
+        """Does an active hold reach what the index and the graph are made from (any plan, or one whose
+        history is unknown)? With `path`: is it one of those two files, and so? Asked by the Vault
+        before the file is read, listed or searched, since a file written before the records has no
+        digest on record."""
+        if path is not None and (self.root is None or path.parent != self.root / FOLDER or path.name not in (INDEX, GRAPH)):
+            return False
+        policy = self._restricted()
+        if policy is None:
+            return False
+        try:
+            return self.records is None or bool(self.records.blocks(FILES, policy))
+        except (OSError, ValueError):
+            return True
+
+    def _write(self, path: Path, text: str, made_from_plans: bool = False) -> None:
         try:
             with open_plain(path) as handle:
                 old = handle.read(MAX_BYTES).decode("utf-8", errors="replace")
         except FileNotFoundError:
             old = None
+        if made_from_plans and self.records is not None:
+            # On record before it is published, and also when it is already there unchanged: the file
+            # of today, written before the records, gets its digest too (code review, 2026-12-23).
+            self.records.added_to(FILES, path, hashlib.sha256(text.encode("utf-8")).hexdigest())
         if old == text:
             return
         if old is not None and not old.startswith((MARK, '{\n  "generated_by": "Aura"')):

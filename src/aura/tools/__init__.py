@@ -290,6 +290,10 @@ class Toolbox:
                                          embedder=OmlxEmbedder(settings.omlx_url), plans=box.plans.finished,
                                          fingerprint=box.fingerprint, mask=masker.mask)
         box.plans.on_ended = box.resolution.finished
+        # Security T4f: plans and what they taught follow the holds, through the lineage records.
+        box.plans.records = box.resolution.records = lineage
+        box.plans.policy = box.resolution.policy = vault.policy
+        vault.derived = (box.plans.copy_held, box.resolution.files_held)  # their Vault copies, asked about by the Vault
         # Reflective Synthesis (reflective-synthesis.md): the user's approved concepts and the shelf, for complex turns.
         from aura.concepts import FILE as CONCEPTS_FILE
         from aura.concepts import ConceptStore, concept_tools

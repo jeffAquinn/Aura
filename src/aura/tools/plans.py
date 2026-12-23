@@ -284,8 +284,15 @@ def _ruling(step: str, text: str) -> Ruling:
     return Ruling(step, parts[0], parts[1], parts[2])
 
 
-def progress(plan: Plan) -> str:
-    """What the model reads after each change: the steps, then exactly what to do next."""
+PLAN_HELD = "This plan is unavailable: a security hold reaches it. Tell the user; don't go on with it."
+
+
+def progress(plan: Plan, store: PlanStore | None = None) -> str:
+    """What the model reads after each change: the steps, then exactly what to do next. `store`: the
+    plan's text is about to go to the work running now, so the store is asked first (Security T4f):
+    a plan a hold reaches is shown to no model, and the plan is linked into whoever reads it."""
+    if store is not None and not store.shown(plan.id):
+        return PLAN_HELD
     lines = [f"Plan {plan.id}: {plan.goal}"]
     if plan.agreement:
         lines.append(f"Includes: {'; '.join(plan.agreement['includes'])}. Leave alone: {'; '.join(plan.agreement['excludes'])}.")
@@ -398,7 +405,7 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
         """What a plan tool says with no plan running: if the newest plan stopped itself (T4), why,
         so the model tells the user instead of carrying on."""
         newest = store.newest()
-        return progress(newest) if newest is not None and newest.escalated else "No plan is running."
+        return progress(newest, store) if newest is not None and newest.escalated else "No plan is running."
 
     @tool
     def make_plan(goal: str, steps: list[StepIn], state: Annotated[dict, InjectedState],
@@ -449,10 +456,10 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             return f"Not started: Aura couldn't save the plan ({type(e).__name__}). Tell the user."
         if previous is not None:  # the card said this plan replaces it, and the user approved
             try:
-                store.change(previous.id, lambda p: p.stop())
+                store.change(previous.id, lambda p: p.stop(), words=False)
             except Exception:
                 log.warning("couldn't stop the replaced plan %s", previous.id, exc_info=True)
-        return f"{STARTED}\n" + progress(created)
+        return f"{STARTED}\n" + progress(created, store)
 
     @tool
     def plan_status() -> str:
@@ -465,8 +472,8 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             except Exception:  # noqa: BLE001 - keep status readable even if the trace or Vault is unavailable
                 return "Could not verify this plan. Stop and request a new approval."
             if stale:
-                return f"Input changed. Stale steps: {', '.join(sorted(stale))}. Request a new plan.\n" + progress(plan)
-        return progress(plan) if plan is not None else none_running()
+                return f"Input changed. Stale steps: {', '.join(sorted(stale))}. Request a new plan.\n" + progress(plan, store)
+        return progress(plan, store) if plan is not None else none_running()
 
     @tool
     def finish_step(step: str, outcome: str, summary: str, state: Annotated[dict, InjectedState],
@@ -517,7 +524,7 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
                     if plan.criteria and result is not None and result.status != path_checks.FAILED else None)
             saved = store.change(plan.id, apply)
         except PlanError as e:
-            return "Not recorded: " + "; ".join(e.reasons) + "\n" + progress(store.get(plan.id))
+            return "Not recorded: " + "; ".join(e.reasons) + "\n" + progress(store.get(plan.id), store)
         except Exception as e:  # a storage error is reported, never crashes the turn
             log.warning("couldn't save step %s of plan %s", step, plan.id, exc_info=True)
             return f"Not recorded: Aura couldn't save the plan ({type(e).__name__}). Tell the user."
@@ -531,7 +538,7 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             except Exception:
                 log.warning("couldn't audit the check of step %s of plan %s", step, plan.id, exc_info=True)
         _note_self_correction(store, saved, step)
-        return progress(saved)
+        return progress(saved, store)
 
     @tool
     def replan(steps: list[StepIn], ruling: str) -> str:
@@ -544,13 +551,13 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
         if plan is None:
             return none_running()
         if not ruling.strip():
-            return "Not re-planned: pass ruling: \"what changed — why — cost\".\n" + progress(plan)
+            return "Not re-planned: pass ruling: \"what changed — why — cost\".\n" + progress(plan, store)
         new = [s.model_dump() if isinstance(s, BaseModel) else s for s in steps]
         try:
             checked_steps = checked(plan.goal, new, available())  # the same checks as make_plan
             saved = store.change(plan.id, lambda p: p.replan(checked_steps, _ruling("re-plan", ruling)))
         except PlanError as e:
-            return "Not re-planned: " + "; ".join(e.reasons) + "\n" + progress(store.get(plan.id))
+            return "Not re-planned: " + "; ".join(e.reasons) + "\n" + progress(store.get(plan.id), store)
         except Exception as e:  # a storage error is reported, never crashes the turn
             log.warning("couldn't save the re-plan of %s", plan.id, exc_info=True)
             return f"Not re-planned: Aura couldn't save the plan ({type(e).__name__}). Tell the user."
@@ -559,7 +566,7 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
                                steps=len(checked_steps.steps), criteria_passed=saved.criteria_passed)
         except Exception:
             log.warning("couldn't audit the re-plan of %s", plan.id, exc_info=True)
-        return f"Re-planned ({saved.replans} of {MAX_REPLANS}).\n" + progress(saved)
+        return f"Re-planned ({saved.replans} of {MAX_REPLANS}).\n" + progress(saved, store)
 
     @tool
     def review_step(step: str, note: str) -> str:
@@ -570,10 +577,10 @@ def plan_tools(store: PlanStore, available: Callable[[], set[str]], vault: Any =
             return "No plan is running: the user may have stopped it. Don't continue it."
         s = _review_step(plan, step)
         if s is None:
-            return f"Not a review step: {step!r}.\n" + progress(plan)
+            return f"Not a review step: {step!r}.\n" + progress(plan, store)
         if s.status == DONE and s.summary == CONTINUED:  # recorded only by the card's answer (PlanSteps.answered)
-            return f"{CONTINUED} Go on with the plan.\n" + progress(plan)
-        return f"Not reviewed: step {step} is {s.status}; only Continue on its card ends a review.\n" + progress(plan)
+            return f"{CONTINUED} Go on with the plan.\n" + progress(plan, store)
+        return f"Not reviewed: step {step} is {s.status}; only Continue on its card ends a review.\n" + progress(plan, store)
 
     return [make_plan, plan_status, finish_step, review_step, replan]
 
@@ -623,6 +630,8 @@ def review_card(store: PlanStore | None, step: Any, note: Any) -> str:
     if not active:
         return "Review: no plan is running."
     plan = active[-1]
+    if store.held(plan.id):  # T4f: a card's text also goes to Slack and to Neo's view of the conversation
+        return "Review: this plan is on hold, so its results aren't shown. Stop ends the plan."
     note = str(note or "").strip()
     finished = [x for x in plan.steps.values() if x.outcome and x.id != str(step)]
     lines = ["Results so far:",
@@ -634,11 +643,24 @@ def review_card(store: PlanStore | None, step: Any, note: Any) -> str:
     return "\n".join(lines)
 
 
+def replaced(store: PlanStore | None) -> Plan | None:
+    """The running plan, for the card of the plan that would replace it. A plan a hold reaches is named
+    by its id only: the card's text goes to Slack and to Neo's view of the conversation as well."""
+    active = store.active() if store is not None else []
+    if not active:
+        return None
+    running = active[-1]
+    if store.held(running.id):
+        running = Plan.from_dict(running.to_dict())
+        running.goal = "a plan on hold"
+    return running
+
+
 def stop_running(store: PlanStore | None) -> Plan | None:
     """The user's Stop: the running plan ends and every unfinished step is skipped. None if none runs."""
     def once() -> Plan | None:
         active = store.active() if store is not None else []
-        return store.change(active[-1].id, lambda p: p.stop()) if active else None
+        return store.change(active[-1].id, lambda p: p.stop(), words=False) if active else None  # a stop adds no words
 
     for _ in range(2):  # a turn may save the plan at the same moment: read it again and retry
         try:
@@ -683,7 +705,9 @@ class PlanSteps:
                 raise
             log.warning("couldn't read the running plan", exc_info=True)
             return None
-        return active[-1] if active else None
+        # T4f: a plan a hold reaches isn't followed. Its steps go on no card and gate no tool, and no
+        # tool result is put into it, until the hold is released.
+        return active[-1] if active and not self.store.held(active[-1].id) else None
 
     def intent_problem(self, name: str, args: dict) -> str | None:
         """Last check after HITL, including resumes when Guided Path is disabled."""
@@ -867,7 +891,7 @@ class PlanSteps:
                 said = f"Step {step.id} failed its check: {after.summary if after is not None else ''}"
             else:
                 said = f"{tool_name} returned an error for step {step.id} ({after.errors if after else 0} of {STEP_ERRORS} before the step fails)"
-            return reminder(f"{said}. finish_step isn't needed for it.\n" + progress(saved))
+            return reminder(f"{said}. finish_step isn't needed for it.\n" + progress(saved, self.store))
         except Exception:  # the plan's bookkeeping never breaks a tool call
             log.warning("couldn't advance the plan after %s", tool_name, exc_info=True)
             return None
@@ -944,7 +968,7 @@ def focus(store: PlanStore | None) -> set[str] | None:
     except Exception:
         log.warning("couldn't read the running plan for its tools", exc_info=True)
         return None
-    if not active or not isinstance(active[-1], Plan):
+    if not active or not isinstance(active[-1], Plan) or store.held(active[-1].id):  # T4f: a held plan gates nothing
         return None
     plan = active[-1]
     tools = {REVIEW_TOOL if s.tool == REVIEW else s.tool for s in _current(plan)} - {THINK}
@@ -973,6 +997,8 @@ def off_path(store: PlanStore | None, tool_name: str) -> str | None:
             return None
         now = up[0]
         later = next((s for s in plan.steps.values() if s.tool == tool_name and s.status in ("pending", "blocked")), None)
+        if later is not None and not store.shown(plan.id):  # T4f: the step's words go to no one the plan can't be shown to
+            return "The running plan has another step up now. Call plan_status."
         if later is not None:
             return (f"{tool_name} belongs to step {later.id} of the plan, which comes after {now.id}. The step up now is "
                     f"{now.id}: {now.does}" + ("" if now.tool == THINK else f" (call {now.tool})") + ".")
@@ -991,7 +1017,7 @@ def off_path(store: PlanStore | None, tool_name: str) -> str | None:
         if saved.steps[now.id].status == FAILED or saved.escalated:
             _note_self_correction(store, saved, now.id)
             return (f"Step {now.id} made no progress: {STEP_DETOURS} calls went to other tools. "
-                    + progress(saved))
+                    + progress(saved, store))
     except Exception:  # the plan's bookkeeping never breaks a tool call
         log.warning("couldn't place %s against the running plan", tool_name, exc_info=True)
     return None

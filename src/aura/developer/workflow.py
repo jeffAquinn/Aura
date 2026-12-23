@@ -584,7 +584,7 @@ class Developer:
         records.begin(job)
         if starter is not None:
             records.passes(starter, job)
-            records.derive(job, starter)
+            records.passes(job, starter)  # a starter from before the records stays unknown
         return starter
 
     def finish_task(self, key: str, vault: Vault, allowed: list[bool] | None = None) -> list[str]:

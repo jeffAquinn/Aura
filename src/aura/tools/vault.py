@@ -513,11 +513,18 @@ class Vault:
             raise VaultError(REFUSAL)
 
     chats: Any = None  # aura.chats.ChatGuard, set by the toolbox: what the holds say about a saved chat (T4e)
+    # Set by the toolbox (T4f): each says whether a path is a copy Aura wrote of something that may not
+    # be reused under the active holds (a plan's copy, the Resolution index and graph). The file's
+    # bytes alone don't say: a copy written before the records has no digest on record, and a holder
+    # whose history is unknown has none in the policy.
+    derived: tuple[Callable[[Path], bool], ...] = ()
 
     def _chat_on_hold(self, target: Path, data: bytes) -> bool:
         """Is `target` a saved chat's file whose chat may not be reused under the active holds (affected,
         or its history unknown)? The file's bytes alone don't say: archiving rewrites it, and a save
         whose record failed leaves no digest. So a chat's file is asked about by its chat as well."""
+        if any(held(target) for held in self.derived):  # T4f: a plan's copy, the Resolution index and graph
+            return True
         guard = self.chats
         if guard is None or target.suffix != ".md" or target.parent != self.root / private_places.CHATS:
             return False

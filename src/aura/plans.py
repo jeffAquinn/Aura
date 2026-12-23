@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import difflib
 import graphlib
+import hashlib
 import logging
 import os
 import re
@@ -26,7 +27,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from aura import path_checks
+from aura import lineage, path_checks
 from aura.holds import keep_birth_time
 
 if TYPE_CHECKING:
@@ -536,6 +537,77 @@ class PlanStore:
         self.carded: set[str] | None = None  # make_plan calls that had a card (brain.py); None: nothing shows cards here
         self.on_transition: Callable[[Plan, Plan], None] | None = None
         self.on_ended: Callable[[Plan], None] | None = None  # what the plan taught (resolution.py); never raises
+        # Security T4f: a plan has its own name in the lineage records, plan:<id>. Set where Aura is built.
+        self.records: Any = None  # aura.lineage.Lineage
+        self.policy: Callable[[], Any] | None = None  # the active holds (the Vault's)
+        self._linked: set[tuple[str, str]] = set()  # (parent, child) links this process has saved: asked once each
+        self._own: set[tuple[str, str]] = set()  # (plan, reader) where the reader was the plan's only writer when asked
+
+    def _link(self, parent: str, child: str) -> None:
+        if (parent, child) not in self._linked:
+            self.records.passes(parent, child)
+            self._linked.add((parent, child))
+
+    @staticmethod
+    def holder_of(plan_id: str) -> str:
+        return lineage.holder("plan", plan_id)
+
+    def _takes(self, plan: Plan, begin: bool = False) -> None:
+        """The work running now is about to put its words into the plan (its steps, a tool's result, a
+        check's reason): on record before the plan is stored, so a hold that reaches that work reaches
+        the plan. The user's own change names no holder. PlanError when it can't be saved."""
+        if self.records is None:
+            return
+        try:
+            if begin:
+                self.records.begin(self.holder_of(plan.id))
+            if (who := lineage.current()) is not None:
+                self._link(who, self.holder_of(plan.id))
+                self._own = {pair for pair in self._own if pair[0] != plan.id or pair[1] == who}  # another writer now
+        except OSError as error:
+            raise PlanError(["The plan couldn't be recorded, so it wasn't saved."]) from error
+
+    def held(self, plan_id: str) -> bool:
+        """Does an active hold reach this plan, or is its history unknown while one is active (a plan
+        from before the records)? Then its text goes to no model and its copy is left as it is."""
+        policy = self.policy() if self.policy is not None else None
+        if policy is None or not policy.restricted:
+            return False
+        if self.records is None:  # no records is never "nothing is affected"
+            return True
+        try:
+            return bool(self.records.blocks(self.holder_of(plan_id), policy))
+        except (OSError, ValueError):
+            return True
+
+    def copy_held(self, path: Path) -> bool:
+        """Is `path` the Vault copy of a plan that may not be reused under the active holds? Asked by the
+        Vault before the file is read, listed or searched."""
+        if self.copy_dir is None or path.parent != self.copy_dir:
+            return False
+        named = re.search(r"-(p-[0-9a-z]+)\.md$", path.name)
+        return named is not None and self.held(named.group(1))
+
+    def shown(self, plan_id: str) -> bool:
+        """The plan's text is about to go to the work running now (a model's tool result). False when a
+        hold reaches the plan or the link can't be saved: then it isn't shown. Otherwise the plan is
+        linked into whoever reads it, which may be another conversation than the one that made it."""
+        if self.held(plan_id):
+            return False
+        who = lineage.current()
+        if self.records is None or who is None:
+            return True
+        try:
+            # A plan only this conversation has written holds nothing but its own words: no link back,
+            # or everything it wrote before it read anything held would count as made from it too.
+            if (plan_id, who) not in self._own:
+                if self.records.parents(self.holder_of(plan_id)) == {who}:
+                    self._own.add((plan_id, who))
+                    return True
+                self._link(self.holder_of(plan_id), who)
+        except OSError:
+            return False
+        return True
 
     def create(self, plan: Plan) -> Plan:
         from aura.state import now
@@ -547,6 +619,7 @@ class PlanStore:
         if plan.intent:
             self.intent_policy.verify(plan)
             self.state.set_meta("bound-plan:" + plan.id, plan.intent["ticket"])
+        self._takes(plan, begin=True)
         self.state.put_record(KIND, plan.id, ACTIVE, plan.to_dict())
         self._write_copy(plan)
         self.audit.record("plan_created", plan=plan.id, goal=_clip(plan.goal, 200), steps=len(plan.steps))
@@ -574,8 +647,10 @@ class PlanStore:
         found = self.state.records(KIND)
         return Plan.from_dict(found[-1][2]) if found else None
 
-    def save(self, plan: Plan) -> Plan:
-        """Store a changed copy, if nothing changed the stored plan since this copy was read."""
+    def save(self, plan: Plan, words: bool = True) -> Plan:
+        """Store a changed copy, if nothing changed the stored plan since this copy was read. `words`:
+        False for a change that puts nothing of the caller's into the plan (a Stop): nobody is linked
+        into the plan for it, and it never waits on the lineage records."""
         before = self.get(plan.id)
         if plan.intent_mode != before.intent_mode:
             raise PlanError(["A running plan cannot change its intent mode."])
@@ -588,6 +663,8 @@ class PlanStore:
                     finished = {s.id for s in plan.steps.values() if s.status == DONE and before.steps[s.id].status != DONE}
                     if finished and finished & self.intent_policy.stale(plan):
                         raise PlanError(["Input changed while this step was running. Request a new plan."])
+        if words:
+            self._takes(plan)
         if not self.state.replace_record(KIND, plan.id, ENDED if plan.ended else ACTIVE, plan.to_dict(), plan.version):
             raise PlanError([f"plan {plan.id} changed since it was read: read it again"])
         plan.version += 1
@@ -631,12 +708,15 @@ class PlanStore:
         """Write the copy atomically. A copy that can't be written is logged, never raised: it is
         for reading, and the plan itself is already stored."""
         path = self.copy_path(plan)
-        if path is None:
+        if path is None or self.held(plan.id):  # a plan on hold: its copy is left exactly as it is
             return
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
-            tmp.write_text(render(plan, self.mask), encoding="utf-8")
+            text = render(plan, self.mask).encode("utf-8")
+            if self.records is not None:  # T4f: the copy is the plan's output, whoever's change wrote it
+                self.records.wrote(self.holder_of(plan.id), path, hashlib.sha256(text).hexdigest())
+            tmp.write_bytes(text)
             try:
                 if path.exists():
                     keep_birth_time(path, tmp)  # decision 6: a rewritten copy keeps its creation time
@@ -646,11 +726,11 @@ class PlanStore:
         except OSError:
             log.warning("couldn't write the copy of plan %s to %s", plan.id, path, exc_info=True)
 
-    def change(self, plan_id: str, apply: Callable[[Plan], Any]) -> Plan:
+    def change(self, plan_id: str, apply: Callable[[Plan], Any], words: bool = True) -> Plan:
         """Read the plan, apply a change, save it. A refused transition (PlanError) saves nothing."""
         plan = self.get(plan_id)
         apply(plan)
-        return self.save(plan)
+        return self.save(plan, words)
 
 
 def render(plan: Plan, mask: Callable[[str], str] = lambda text: text) -> str:

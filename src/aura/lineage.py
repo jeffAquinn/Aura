@@ -475,11 +475,22 @@ class Lineage:
             self._commit([(f"INSERT OR IGNORE INTO links (parent, child, seq, at) VALUES (?, ?, {_SEQ}, ?)",
                            (parent, child, time.time_ns()))], seen=[("link", parent, child)])
 
+    def parents(self, who: str) -> set[str]:
+        """The holders linked into `who`. OSError when the records can't be asked."""
+        with self._lock:
+            try:
+                return {row[0] for row in self._rows("SELECT parent FROM links WHERE child = ?", first=(who,))}
+            except sqlite3.Error as error:
+                raise OSError("the lineage records can't be read") from error
+
     def passes(self, parent: str, child: str) -> None:
-        """derive(), and an unknown history goes with it: a parent that was never begun (a conversation
-        or session from before its records) counts as unknown, yet a plain link from it would leave
-        the child looking fully on record (code review, 2026-12-23)."""
-        if parent != UNKNOWN and self.unknown_history(parent):
+        """derive(), and an unknown history stays with it, on both sides. A parent that was never begun
+        (a conversation or session from before its records) counts as unknown, yet a plain link from
+        it would leave the child looking fully on record. And a child that was never begun counts as
+        unknown only while nothing is linked into it: its first link from a known parent would make
+        it look on record too (code reviews, 2026-12-23). So a new holder is begun before it is
+        linked, and one that is unknown at this moment is marked as such for good."""
+        if (child != UNKNOWN and self.unknown_history(child)) or (parent != UNKNOWN and self.unknown_history(parent)):
             self.derive(UNKNOWN, child)
         self.derive(parent, child)
 

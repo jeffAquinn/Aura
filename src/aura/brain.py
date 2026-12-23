@@ -189,6 +189,7 @@ from aura.tools.plans import Scope as PlanScope
 from aura.tools.plans import card as plan_card
 from aura.tools.plans import is_valid as plan_is_valid
 from aura.tools.plans import preview as plan_preview
+from aura.tools.plans import replaced as plans_replaced
 from aura.tools.sandbox import call_key, describe_run, named_files
 from aura.tools.vault import VaultError
 from aura.transcripts import TranscriptStore
@@ -1108,9 +1109,8 @@ class Aura:
             if tool_call["name"] == "review_step":
                 return review_card(self.toolbox.plans, args.get("step"), args.get("note"))
             if tool_call["name"] == "make_plan":
-                active = self.toolbox.plans.active() if self.toolbox.plans else []
                 return plan_card(args.get("goal"), args.get("steps"), self.toolbox.registered,
-                                 active[-1] if active else None, criteria=args.get("criteria"), gaps=args.get("gaps"),
+                                 plans_replaced(self.toolbox.plans), criteria=args.get("criteria"), gaps=args.get("gaps"),
                                  scope=self._plan_scope(args), learned=self._learned(args))
             return vault.describe_change(tool_call["name"], args)
 
@@ -2268,9 +2268,8 @@ class Aura:
     def _plan_preview(self, request: dict[str, Any]) -> dict[str, Any] | None:
         if request["name"] != "make_plan" or self.toolbox.plans is None:
             return None
-        active = self.toolbox.plans.active()
         args = request["args"]
-        view = plan_preview(args.get("goal"), args.get("steps"), self.toolbox.registered, active[-1] if active else None,
+        view = plan_preview(args.get("goal"), args.get("steps"), self.toolbox.registered, plans_replaced(self.toolbox.plans),
                             criteria=args.get("criteria"), gaps=args.get("gaps"), scope=self._plan_scope(args),
                             learned=self._learned(args))
         if view and args.get("intent_ticket"):

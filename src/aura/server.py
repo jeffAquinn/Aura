@@ -2413,6 +2413,9 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         if store is not None and not active:
             newest = store.newest()
             escalated = summary(newest) if newest is not None and newest.escalated else None
+        if lineage.current() is not None:  # T4f: Neo's request: the plan is linked into him, or it isn't shown
+            active = [plan for plan in active[-1:] if store.shown(plan.id)]
+            escalated = escalated if escalated is None or store.shown(newest.id) else None
         return {"plan": summary(active[-1]) if active else None, "escalated": escalated}
 
     @app.post("/v1/plans/gap", response_model=None)

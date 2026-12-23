@@ -4975,7 +4975,7 @@ class HolAgent:
                 records.begin(who)
                 records.begin(lineage.NEO)  # T4i-3: what Neo does through the app is linked with every session
                 records.passes(lineage.NEO, who)
-                records.derive(who, lineage.NEO)
+                records.passes(who, lineage.NEO)
             origin = vault.root / copy.folder
             records.read_many(who, [(origin / rel, digest) for rel, digest in copy.files.items()])
         except OSError as error:
