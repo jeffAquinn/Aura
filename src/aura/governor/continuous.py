@@ -8,10 +8,19 @@ The packages checked are the exact ones in each skill's image, recorded at deplo
 turns red is unloaded at once (red blocks, with no override) and the user is alerted; they then
 uninstall it or keep it disabled. When the facts can't be fetched (offline, a service down), nothing
 changes: an unknown never flags a skill and never clears one.
+
+Aura's own packages (Aura's audit, 2026-12-23). The packages Aura itself runs on run on this Mac
+outside any sandbox, and nothing looked at them again after install. Every pass now asks OSV about
+them as well, after the skills' own check so that it never delays it. They are read from the running
+Python (what is installed), not from uv.lock: the lock also pins packages for other systems, and an
+environment can hold a package the lock no longer names. What is found is shown in the Workshop and
+written to the audit log, with an alert when a package is newly found. It switches nothing off:
+there is no skill to unload, and upgrading a package of Aura's is the user's decision.
 """
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import logging
 import os
@@ -37,6 +46,26 @@ log = logging.getLogger(__name__)
 QUICK, DEEP = "quick", "deep"
 DAY = 24 * 3600
 OSV_BATCH = "https://api.osv.dev/v1/querybatch"
+OSV_MOST = 1000  # queries in one OSV batch request
+OWN_IDS = 5  # vulnerability ids kept for one package
+
+
+def installed_packages() -> list[tuple[str, str]]:
+    """The packages the running Python has, as (name, version): what Aura runs on. One installed from
+    a folder or a URL (Aura itself, a model's wheel) has no entry in the index to ask about, and its
+    name may be another project's there, so it is left out."""
+    found: set[tuple[str, str]] = set()
+    for dist in importlib.metadata.distributions():
+        name, version = dist.metadata["Name"], dist.version
+        if not name or not version:
+            continue
+        try:
+            direct = dist.read_text("direct_url.json")
+        except OSError:
+            direct = None
+        if not direct:
+            found.add((normalize(str(name)), str(version)))
+    return sorted(found)
 
 
 def alert_message(skill: str, findings: list[dict[str, Any]]) -> str:
@@ -66,6 +95,7 @@ class ContinuousAudit:
         client: Callable[[], httpx.Client] = lambda: httpx.Client(timeout=20),
         clock: Callable[[], float] = time.time,
         agents: AgentRegistry | None = None,
+        own: Callable[[], list[tuple[str, str]]] | None = None,
     ):
         self.manager = manager
         self.agents = agents
@@ -73,6 +103,8 @@ class ContinuousAudit:
         self.state_path = state_path
         self.client = client
         self.clock = clock
+        # Aura's own packages (installed_packages, the server's). None: they aren't checked.
+        self.own = own
         self.on_change: Callable[[], None] = lambda: None  # reload Aura's tools
         self._running = threading.Lock()  # one pass at a time
 
@@ -84,7 +116,8 @@ class ContinuousAudit:
         except (OSError, ValueError):
             data = {}
         return {"last_quick": data.get("last_quick"), "last_deep": data.get("last_deep"),
-                "last_error": data.get("last_error"), "running": self._running.locked()}  # fmt: skip
+                "last_error": data.get("last_error"), "running": self._running.locked(),
+                "own": data.get("own")}  # fmt: skip
 
     def _save(self, **changes: Any) -> None:
         data = {k: v for k, v in self.state().items() if k != "running"} | changes
@@ -115,8 +148,15 @@ class ContinuousAudit:
             self._running.release()
 
     def _run(self, kind: str) -> dict[str, Any]:
-        installed = [s for s in self.manager.scan() if s.status == "approved"]
         now = datetime.fromtimestamp(self.clock(), timezone.utc).isoformat(timespec="seconds")
+        try:
+            self._skills(kind, now)
+        finally:
+            self._check_own(kind, now)  # after the skills, on every way out: it never delays or stops their check
+        return self.state()
+
+    def _skills(self, kind: str, now: str) -> None:
+        installed = [s for s in self.manager.scan() if s.status == "approved"]
         # What can be read here is read first, so being offline never puts it off (T7e).
         read: dict[str, list[Finding]] = {}
         changed = False
@@ -141,7 +181,7 @@ class ContinuousAudit:
             self._save(last_error=error)
             if changed:
                 self.on_change()
-            return self.state()
+            return
 
         installed = self._unchanged(installed)  # with the flags just set
         checked = {name for name in verdicts if kind == QUICK or name in read}
@@ -152,7 +192,43 @@ class ContinuousAudit:
                           packages=sum(len(p) for p in packages.values()))  # fmt: skip
         if changed:
             self.on_change()
-        return self.state()
+
+    def _check_own(self, kind: str, now: str) -> None:
+        """Ask OSV about the packages Aura itself runs on. Never raises, whatever fails: it runs beside
+        the skills' check and can't be allowed to end the audit's thread. When the packages can't be
+        listed, none are found, or the answer can't be fetched, the last answer stands and the reason is
+        kept beside it: an unknown clears nothing. Nothing is switched off by what is found."""
+        if self.own is None:
+            return
+        try:
+            before = self.state()["own"]
+            before = before if isinstance(before, dict) else {}
+            try:
+                packages = sorted(set(self.own()))
+                if not packages:
+                    raise ValueError("no installed packages were found")  # never read as "none is vulnerable"
+                found: list[dict[str, Any]] = []
+                with self.client() as http:
+                    for start in range(0, len(packages), OSV_MOST):
+                        part = packages[start:start + OSV_MOST]
+                        for (name, version), ids in zip(part, osv_batch(part, http), strict=True):
+                            if ids:
+                                found.append({"name": name, "version": version, "count": len(ids), "ids": ids[:OWN_IDS]})
+            except Exception as e:  # noqa: BLE001 - unknown changes nothing
+                error = f"{type(e).__name__}: {str(e)[:200]}"
+                log.warning("continuous audit (%s) couldn't check Aura's own packages: %s", kind, error)
+                self.audit.record("continuous_audit_own_failed", kind=kind, error=error)
+                self._save(own={**before, "error": error})
+                return
+            self._save(own={"checked": len(packages), "at": now, "vulnerable": found, "error": None})
+            known = {(p.get("name"), p.get("version")) for p in before.get("vulnerable") or [] if isinstance(p, dict)}
+            new = [f"{p['name']} {p['version']}" for p in found if (p["name"], p["version"]) not in known]
+            self.audit.record("continuous_audit_own", kind=kind, packages=len(packages), vulnerable=len(found),
+                              new=new, names=[f"{p['name']} {p['version']}" for p in found][:40])  # fmt: skip
+            if new:  # an alert of its own: the Observer shows it, as it does a flagged skill
+                self.audit.record("continuous_audit_own_flagged", kind=kind, packages=new[:40])
+        except Exception as e:  # noqa: BLE001 - the state file or the log couldn't be written: said, never raised
+            log.warning("continuous audit (%s): the look at Aura's own packages wasn't recorded: %s", kind, type(e).__name__)
 
     def _unchanged(self, before: list[Skill]) -> list[Skill]:
         """The skills as they are now, without any whose content was replaced since: what was read or looked

@@ -33,7 +33,7 @@ T = TypeVar("T")
 # so the app never keeps its own list. tests/test_observer.py runs every recorded name through it.
 ALERTS = {"skill_flagged", "recursion_halted", "model_limit_halted", "skill_rejected", "approval_unrecoverable", "sandbox_cleanup_failed",
           "path_blocked", "agent_audit_failed", "capabilities_not_published", "hol_agent_vault_drift",
-          "continuous_audit_failed", "connection_sign_in_failed", "dropped_file_refused",
+          "continuous_audit_failed", "continuous_audit_own_failed", "continuous_audit_own_flagged", "connection_sign_in_failed", "dropped_file_refused",
           "wisdom_failed", "containment_stop"}  # fmt: skip
 VAULT = {"deleted", "trashed", "scratch_swept", "file_written", "folder_created", "generated_file_kept", "project_sandbox_seeded", "project_sandbox_failed",
          "project_sandbox_workflow_seeded", "dropped_file_granted", "dropped_file_read", "dropped_file_copied",

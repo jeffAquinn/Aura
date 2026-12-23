@@ -5,9 +5,15 @@ Aura never sees the user's password. The flow:
 2. The user's browser opens the service's sign-in page. The request carries a random `state` and
    a PKCE challenge (RFC 7636, S256), so only this sign-in, on this Mac, can redeem the code.
 3. The service redirects the browser back to the listener with a one-time code. The listener
-   accepts exactly one well-formed answer (the right `state`, and the right issuer when the
-   service names one: RFC 9207), hands the code to the connection, and shuts down. Anything
-   else is refused. It also shuts down after `timeout` seconds.
+   accepts exactly one well-formed answer (the right `state`, and the right issuer for a
+   service that names itself: RFC 9207), hands the code to the connection, and shuts down.
+   Anything else is refused. It also shuts down after `timeout` seconds.
+
+A connection passes `issuer` only for a service whose own published metadata says it names
+itself in every answer (`authorization_response_iss_parameter_supported`; Google's does,
+checked 2026-12-23). For such a service an answer with no `iss` is refused as one with the
+wrong `iss` is: RFC 9207 section 2.4 requires it, and without it the check could be skipped by
+leaving the name out.
 
 Nothing here logs a URL, a code or a token.
 """
@@ -116,7 +122,7 @@ class LoopbackSignIn:
         with self._lock:
             if self._answered:
                 return 410, "Already used", "This sign-in link has already been used. Start again from Aura."
-            if not hmac.compare_digest(query.get("state", ""), self.state):
+            if not hmac.compare_digest(query.get("state", "").encode(), self.state.encode()):  # bytes: a non-ASCII guess is refused, not an error
                 # A stray or forged request: refuse it, but keep waiting for the real answer.
                 return 400, "Not this sign-in", "This request doesn't match the sign-in Aura started."
             self._answered = True
@@ -124,8 +130,9 @@ class LoopbackSignIn:
             if "error" in query:
                 raise OAuthError("You declined, so nothing was connected." if query["error"] == "access_denied"
                                  else f"The sign-in failed ({query['error']}).")  # fmt: skip
-            if self.issuer and "iss" in query and query["iss"] != self.issuer:
-                raise OAuthError("The answer came from an unexpected issuer, so it was refused.")
+            if self.issuer and query.get("iss") != self.issuer:
+                raise OAuthError("The answer came from an unexpected issuer, so it was refused." if "iss" in query else
+                                 "The answer didn't say which service it came from, so it was refused.")
             if not query.get("code"):
                 raise OAuthError("The answer had no sign-in code.")
             self.on_code(query["code"], self.verifier, self.redirect_uri)

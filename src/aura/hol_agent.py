@@ -1801,7 +1801,8 @@ class HolAgent:
             return self._send_back(session, terminal_id)
 
     def _send_back(self, session: AgentSession, terminal_id: str) -> dict:
-        reviewed = [(change, change_review.review(change, self._review_scope(session, change.path), session.work)[1])
+        reviewed = [(change, change_review.review(change, self._review_scope(session, change.path), session.work,
+                                                  gate=self._scope_gate(session))[1])
                     for change in session.pending]
         flagged = [(change, flags) for change, flags in reviewed if flags]
         if not flagged:
@@ -5616,10 +5617,21 @@ class HolAgent:
         return old == new
 
     @staticmethod
+    def _scope_gate(session: AgentSession | None) -> Callable[[str, list[str]], bool] | None:
+        """The scope rule Ship holds this session's files to, when one applies (the same test as
+        `_intent_gate`): the card then reads the scope by that rule too. None: only the card's own."""
+        if session is None:
+            return None
+        ledger = getattr(session, "ledger", None)
+        bound = getattr(session, "intent_mode", "off") == "enforce" or bool(ledger is not None and getattr(ledger, "intent", None))
+        return in_scope if bound else None
+
+    @staticmethod
     def _change(change: vt.Change, session: AgentSession | None = None, work: Path | None = None) -> dict:
         """One pending file for the review card. The summary and the flags are the server's own
         (change_review): what it sees in the file and the ticket, never what Neo reported."""
         scope = HolAgent._review_scope(session, change.path) if session is not None else []
-        summary, flags, notes = change_review.review(change, scope, session.work if session is not None else work)
+        summary, flags, notes = change_review.review(change, scope, session.work if session is not None else work,
+                                                     gate=HolAgent._scope_gate(session))
         return {"path": change.path, "kind": change.kind, "digest": change.digest(), "description": change.describe(),
                 "added": change.added, "removed": change.removed, "summary": summary, "flags": flags, "notes": notes}

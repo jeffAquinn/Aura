@@ -374,6 +374,20 @@ struct SecurityCheckRow: View {
             if let error = clock.lastError {
                 Text("Couldn't check: \(error)").font(.caption).foregroundStyle(.orange).lineLimit(2)
             }
+            if let own = clock.own {
+                // Aura's own packages run on this Mac outside any sandbox. A finding here switches nothing off:
+                // upgrading a package is the user's decision.
+                Text(verbatim: own.summary).font(.caption)
+                    .foregroundStyle(own.hasFindings ? .orange : .secondary)
+                ForEach((own.vulnerable ?? []).prefix(8)) { package in
+                    Text(verbatim: package.line).font(.caption.monospaced()).foregroundStyle(.orange)
+                        .lineLimit(2).textSelection(.enabled)
+                }
+                if (own.vulnerable ?? []).count > 8 {
+                    Text(verbatim: "and \((own.vulnerable ?? []).count - 8) more, in the audit log")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }

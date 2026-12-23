@@ -61,18 +61,70 @@ public struct SkillAlert: Codable, Sendable, Equatable, Identifiable {
     public var menuTitle: String { "⚠︎ \(skill): new security problem. Review…" }
 }
 
+/// What the Continuous Audit last learned about the packages Aura itself runs on (its uv.lock), asked of
+/// OSV at every pass. Shown, and switched off by nothing: upgrading one is the user's decision.
+public struct OwnPackages: Codable, Sendable, Equatable {
+    public struct Vulnerable: Codable, Sendable, Equatable, Identifiable {
+        public let name: String
+        public let version: String
+        public let count: Int
+        public let ids: [String]
+        public var id: String { "\(name) \(version)" }
+
+        public init(name: String, version: String, count: Int, ids: [String]) {
+            self.name = name
+            self.version = version
+            self.count = count
+            self.ids = ids
+        }
+
+        /// "urllib3 1.26.4: 3 known (GHSA-…, PYSEC-…)".
+        public var line: String { "\(name) \(version): \(count) known (\(ids.joined(separator: ", "))\(count > ids.count ? ", …" : ""))" }
+    }
+
+    public var checked: Int? = nil
+    public var at: String? = nil
+    public var vulnerable: [Vulnerable]? = nil
+    /// Why the last look couldn't be finished; what is shown beside it is then the look before.
+    public var error: String? = nil
+
+    public init(checked: Int? = nil, at: String? = nil, vulnerable: [Vulnerable]? = nil, error: String? = nil) {
+        self.checked = checked
+        self.at = at
+        self.vulnerable = vulnerable
+        self.error = error
+    }
+
+    /// One line for the Workshop.
+    public var summary: String {
+        guard let checked else {
+            return error == nil ? "Aura's own packages: not checked yet" : "Aura's own packages: couldn't be checked yet"
+        }
+        let found = vulnerable ?? []
+        let said = found.isEmpty ? "none has a known vulnerability"
+            : "\(found.count) \(found.count == 1 ? "has" : "have") known vulnerabilities"
+        return "Aura's own packages: \(checked) checked, \(said)" + (error == nil ? "" : " (the last look couldn't finish; this is the one before)")
+    }
+
+    public var hasFindings: Bool { !(vulnerable ?? []).isEmpty }
+}
+
 /// When installed skills were last re-checked (quick: at startup; deep: daily).
 public struct AuditClock: Codable, Sendable, Equatable {
     public let lastQuick: String?
     public let lastDeep: String?
     public let lastError: String?
     public let running: Bool
+    /// Aura's own packages, checked at the same passes (nil: an older server, or not checked yet).
+    public var own: OwnPackages? = nil
 
-    public init(lastQuick: String? = nil, lastDeep: String? = nil, lastError: String? = nil, running: Bool = false) {
+    public init(lastQuick: String? = nil, lastDeep: String? = nil, lastError: String? = nil, running: Bool = false,
+                own: OwnPackages? = nil) {
         self.lastQuick = lastQuick
         self.lastDeep = lastDeep
         self.lastError = lastError
         self.running = running
+        self.own = own
     }
 
     /// The most recent successful check of either kind.

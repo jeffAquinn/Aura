@@ -222,7 +222,7 @@ class Toolbox:
         ]
         from aura.developer.container import DevContainer
         from aura.developer.workflow import Developer
-        from aura.governor.continuous import ContinuousAudit
+        from aura.governor.continuous import ContinuousAudit, installed_packages
         from aura.governor.workshop import Workshop
         from aura.hol import BUILTIN_FILES, BUILTIN_NAME
         from aura.skills import SkillManager, migratable
@@ -244,7 +244,8 @@ class Toolbox:
         if settings.project_sandbox_dir.is_dir():  # else the copy failed above, and a folder made here would pass for it
             vault.migrate_skill_registry(settings.project_dir, migratable(skills.approvals()))
         workshop = Workshop(settings, skills, sandbox, audit, run_suite=run_suite)
-        continuous = ContinuousAudit(skills, audit, settings.data_dir / "continuous_audit.json", agents=workshop.agents)
+        continuous = ContinuousAudit(skills, audit, settings.data_dir / "continuous_audit.json", agents=workshop.agents,
+                                     own=installed_packages)  # Aura's own packages too: what this Python has
         dev_container = container or DevContainer(sandbox, secrets, audit)
         developer = Developer(settings, workshop, dev_container, secrets, audit, state=state, masker=masker)
         # Security T4i-4: builds and what the Workshop copies for them are on record, under the same holds.

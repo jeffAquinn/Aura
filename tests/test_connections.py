@@ -98,6 +98,9 @@ def begin(conn: GoogleConnection, fake: FakeGoogle, services: list[str], grant: 
     return query
 
 
+GOOGLE = "https://accounts.google.com"  # Google names itself in every answer (its metadata says so; RFC 9207)
+
+
 def browser(query: dict, **params: str) -> httpx.Response:
     """What Google's redirect does: the user's browser calls the loopback address."""
     return httpx.get(query["redirect_uri"], params=params, timeout=5)
@@ -169,14 +172,26 @@ def test_forged_and_replayed_answers_are_refused(google):
     assert browser(query, code="the-one-time-code", state="forged").status_code == 400
     assert conn.status()["state"] == "signing_in"  # still waiting for the real answer
     assert httpx.get(query["redirect_uri"].replace("/callback", "/elsewhere"), timeout=5).status_code == 404
-    assert browser(query, code="the-one-time-code", state=query["state"]).status_code == 200
+    assert browser(query, code="the-one-time-code", state=query["state"], iss=GOOGLE).status_code == 200
     finish(conn)
     try:  # a replay is refused: "already used", or the listener is already gone
-        assert browser(query, code="the-one-time-code", state=query["state"]).status_code == 410
+        assert browser(query, code="the-one-time-code", state=query["state"], iss=GOOGLE).status_code == 410
     except httpx.HTTPError:
         pass
     assert sum(url == TOKEN_URL for url, _ in fake.calls) == 1  # the code was redeemed once
     assert conn.status()["state"] == "connected"
+
+
+def test_an_answer_that_names_no_issuer_is_refused(google):
+    # Aura's audit, 2026-12-23: a wrong name was refused and a missing one was taken, so leaving the name
+    # out skipped the check. Google's metadata says it always names itself.
+    conn, fake, _ = google
+    query = begin(conn, fake, ["gmail"])
+    page = browser(query, code="the-one-time-code", state=query["state"])
+    finish(conn)
+    assert page.status_code == 400 and conn.secrets.get("google_tokens") is None
+    assert "didn't say which service it came from" in conn.status()["problem"]
+    assert not any(url == TOKEN_URL for url, _ in fake.calls)  # the code was never redeemed
 
 
 def test_an_answer_from_another_issuer_is_refused(google):
@@ -201,7 +216,7 @@ def test_declining_on_googles_screen_connects_nothing(google):
 def test_permissions_unticked_on_googles_screen_are_reported(google):
     conn, fake, _ = google
     query = begin(conn, fake, ["gmail", "calendar"], grant=["openid", "email", *SERVICES["gmail"].scopes])
-    browser(query, code="the-one-time-code", state=query["state"])
+    browser(query, code="the-one-time-code", state=query["state"], iss=GOOGLE)
     finish(conn)
     status = conn.status()
     assert {s["id"]: s["granted"] for s in status["services"]}["calendar"] is False
@@ -221,7 +236,7 @@ def test_an_unanswered_sign_in_times_out(google):
 
 def connected(conn: GoogleConnection, fake: FakeGoogle, services: list[str]) -> None:
     query = begin(conn, fake, services)
-    browser(query, code="the-one-time-code", state=query["state"])
+    browser(query, code="the-one-time-code", state=query["state"], iss=GOOGLE)
     finish(conn)
 
 
@@ -292,7 +307,7 @@ def test_the_api_never_returns_a_secret_and_keys_stay_separate(env):  # noqa: F8
     assert started["auth_url"].startswith("https://accounts.google.com/o/oauth2/v2/auth?") and started["state"] == "signing_in"
     query = {k: v[0] for k, v in parse_qs(urlparse(started["auth_url"]).query).items()}
     fake.challenge, fake.grant = query["code_challenge"], query["scope"].split()
-    browser(query, code="the-one-time-code", state=query["state"])
+    browser(query, code="the-one-time-code", state=query["state"], iss=GOOGLE)
     finish(google)
     everything = "".join(client.get(p, headers=auth).text for p in ("/v1/connections", "/v1/connections/google", "/v1/secrets"))
     assert "me@gmail.com" in everything

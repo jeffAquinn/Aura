@@ -17,12 +17,18 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 from aura import personal_data
 from aura.developer.vault_tasks import Change, human_size
 
 OUT_OF_SCOPE = "outside the ticket's scope"
+# Said when the card's own reading of the scope would have called the file inside, and the gate that
+# decides at Ship does not (Aura's audit, 2026-12-23: the user approved on the card's word and then
+# met a refusal nothing explained).
+EXACT_SCOPE = ("the scope names it loosely: Ship takes a file by its exact path from the Vault's top folder, and a "
+               "folder only when it is written with a / at its end")
 RUNNABLE = frozenset({".py", ".sh", ".bash", ".zsh", ".command", ".js", ".mjs", ".ts", ".rb", ".pl", ".php", ".swift",
                       ".applescript", ".scpt", ".ps1", ".bat", ".cmd", ".lua", ".go", ".rs", ".c", ".cpp", ".java"})
 LARGE_BYTES, LARGE_LINES = 100_000, 400
@@ -99,13 +105,17 @@ def _runnable(change: Change, target: Path) -> bool:
         return False
 
 
-def review(change: Change, scope: list[str], work: Path) -> tuple[str, list[str], list[str]]:
+def review(change: Change, scope: list[str], work: Path,
+           gate: Callable[[str, list[str]], bool] | None = None) -> tuple[str, list[str], list[str]]:
     """(summary, risk flags, notes) for the card. `scope` is the one this file answers to: the open
     ticket's, or the passed tickets' for a file of theirs that still waits unchanged (empty: none);
-    `work` is the session's workspace copy, where the new content lies."""
-    scoped = in_scope(change.path, scope)
+    `work` is the session's workspace copy, where the new content lies. `gate`: the rule that holds
+    this session's files to their scope at Ship, when one does (neo_intent.in_scope). Then the card
+    says what that rule says, never its own looser reading, and names the difference when there is one."""
+    loose = in_scope(change.path, scope)
+    scoped = loose if gate is None else bool(gate(change.path, scope))
     flags = [OUT_OF_SCOPE] if scoped is False else []
-    notes = []
+    notes = [EXACT_SCOPE] if gate is not None and loose and not scoped else []
     if change.kind in ("delete", "delete_folder"):
         flags.append("deletes a file" if change.kind == "delete" else "deletes a folder")
     elif change.kind == "modify":

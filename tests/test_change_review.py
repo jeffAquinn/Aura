@@ -64,3 +64,52 @@ def test_a_scope_written_from_the_project_folder_still_matches(tmp_path):
     assert change_review.review(Change("Aura/src/a.md", "create", size=1), ["Aura/src"], work)[1] == []
     assert change_review.review(Change("Aura/src/ab.md", "create", size=1), ["src/a.md"], work)[1] == [
         "outside the ticket's scope"]
+
+
+# ── the card and the Ship gate read the scope by one rule (Aura's audit, 2026-12-23) ─────────────────
+
+
+def test_where_ship_holds_files_to_the_scope_the_card_says_what_ship_will_say(tmp_path):
+    from aura.neo_intent import in_scope as gate
+    work = _work(tmp_path, "Wisdom/tests/x.py")
+    for path, scope in (("Wisdom/tests/x.py", ["tests/"]), ("src/aura/x.py", ["src/aura"]), ("Wisdom/Note.md", ["Note.md"]),
+                        ("src/a.py", ["src/a.py and tests/ only."])):
+        change = Change(path, "create", size=1)
+        loose = change_review.review(change, scope, work)
+        assert "Inside the ticket's scope." in loose[0] and change_review.OUT_OF_SCOPE not in loose[1]  # the card's own reading
+        summary, flags, notes = change_review.review(change, scope, work, gate=gate)
+        assert not gate(path, scope)  # what Ship does with it
+        assert "Outside the ticket's scope." in summary and change_review.OUT_OF_SCOPE in flags, path
+        assert change_review.EXACT_SCOPE in notes  # and why the two readings differ, so the refusal is no surprise
+    # Written the way Ship reads it, both agree and nothing is added.
+    for path, scope in (("Wisdom/tests/x.py", ["Wisdom/tests/"]), ("src/a.py", ["src/a.py"])):
+        summary, flags, notes = change_review.review(Change(path, "create", size=1), scope, work, gate=gate)
+        assert "Inside the ticket's scope." in summary and flags == [] and change_review.EXACT_SCOPE not in notes
+    # A file neither reading takes is outside, with no note about the difference.
+    summary, flags, notes = change_review.review(Change("other/y.py", "create", size=1), ["src/"], work, gate=gate)
+    assert change_review.OUT_OF_SCOPE in flags and change_review.EXACT_SCOPE not in notes
+
+
+def test_the_gates_rule_is_used_for_a_session_bound_to_its_plan_and_for_no_other():
+    from types import SimpleNamespace
+
+    from aura.hol_agent import HolAgent
+    from aura.neo_intent import in_scope as gate
+    assert HolAgent._scope_gate(None) is None
+    assert HolAgent._scope_gate(SimpleNamespace(intent_mode="off", ledger=None)) is None
+    assert HolAgent._scope_gate(SimpleNamespace(intent_mode="off", ledger=SimpleNamespace(intent=None))) is None
+    assert HolAgent._scope_gate(SimpleNamespace(intent_mode="shadow", ledger=SimpleNamespace(intent=None))) is None
+    assert HolAgent._scope_gate(SimpleNamespace(intent_mode="enforce", ledger=None)) is gate
+    assert HolAgent._scope_gate(SimpleNamespace(intent_mode="off", ledger=SimpleNamespace(intent={"plan": "d"}))) is gate
+
+
+def test_the_card_a_bound_session_builds_reads_the_scope_by_the_gates_rule(tmp_path):
+    from types import SimpleNamespace
+
+    from aura.hol_agent import HolAgent
+    work = _work(tmp_path, "src/a.py")
+    change = Change("src/a.py", "create", size=1)
+    bound = SimpleNamespace(intent_mode="enforce", ledger=None, work=work)  # no ticket's scope takes the file: Ship would refuse it
+    assert change_review.OUT_OF_SCOPE in HolAgent._change(change, bound)["flags"]
+    free = SimpleNamespace(intent_mode="off", ledger=None, work=work)
+    assert change_review.OUT_OF_SCOPE not in HolAgent._change(change, free)["flags"]  # no gate here: the card's own reading, as before
