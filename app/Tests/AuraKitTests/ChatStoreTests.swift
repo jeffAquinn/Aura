@@ -152,6 +152,15 @@ final class FakeTransport: AuraTransport, @unchecked Sendable {
         return ledgerChanges
     }
     func corrections() async throws -> [CorrectionInfo] { ledgerCorrections }
+    var securityCaseList: SecurityCaseList?  // nil: refused, as the server refuses Neo
+    var securityCasesGate: AsyncStream<Void>?  // when set, the answer waits until it ends
+    private(set) var securityCasesAsked = 0
+    func securityCases() async throws -> SecurityCaseList {
+        securityCasesAsked += 1
+        if let securityCasesGate { for await _ in securityCasesGate {} }
+        guard let securityCaseList else { throw AuraClientError.badResponse }
+        return securityCaseList
+    }
     func integrity() async throws -> IntegrityReport {
         guard let integrityReport else { throw AuraClientError.badResponse }
         return integrityReport

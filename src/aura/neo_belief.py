@@ -71,6 +71,9 @@ NEO_PATH_TOOLS = frozenset({"write_file", "create_folder"})
 # (the user's decision 2026-12-22, after Aura's review of read aloud).
 NEO_MAY_NOT_READ = re.compile(r"^/v1/chats/[^/]+/messages/?$")
 PRIVATE_CHAT = "A saved chat is the user's private conversation. Neo can't read it through the Aura app."
+# The user's security cases (Security T6): which file is held, and what it reached, is the user's alone.
+NEO_MAY_NOT_SEE = re.compile(r"^/v1/security(/.*)?$")
+PRIVATE_CASE = "That part of the Observer is the user's alone. Neo can't read it through the Aura app."
 
 
 def neo_refusal(method: str, path: str) -> str | None:
@@ -78,6 +81,8 @@ def neo_refusal(method: str, path: str) -> str | None:
     saved chat's messages."""
     if NEO_MAY_NOT_READ.match(path):
         return PRIVATE_CHAT
+    if NEO_MAY_NOT_SEE.match(path):
+        return PRIVATE_CASE
     if method.upper() in ("GET", "HEAD", "OPTIONS") or NEO_MAY.match(path):
         return None
     return CORE

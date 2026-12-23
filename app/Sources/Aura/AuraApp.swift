@@ -349,6 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             store.followMirror()  // and its turns, so a Slack command shows here as it runs
             observer.transport = client  // a new server: the Observer follows it from its history
             ledger.transport = client
+            ledger.security.hideBeforeNeoActs()  // Security T6: no case is on screen when Neo acts in Aura's own window
             if let old = computerLoop { Task { await old.stop() } }
             let loop = ComputerActionLoop(transport: { client }, performer: ComputerActuator())
             computerLoop = loop
@@ -654,6 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func observerClosed() {
+        ledger.security.hide()  // Security T6: a case is never left behind a closed window
         observer.stop()
         observerWindow = nil
         if let observerClosing { NotificationCenter.default.removeObserver(observerClosing) }

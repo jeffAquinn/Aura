@@ -161,6 +161,14 @@ public final class NeoActing: @unchecked Sendable {
     private let lock = NSLock()
     private var acting = 0
     private var until = Date.distantPast
+    private var beforeActing: (@Sendable () async -> Void)?
+
+    /// Run before each action of Neo's in Aura's own window is carried out (Security T6): the app
+    /// takes the user's security cases off the screen first, so a screenshot of Aura never holds one.
+    public var willAct: (@Sendable () async -> Void)? {
+        get { lock.withLock { beforeActing } }
+        set { lock.withLock { beforeActing = newValue } }
+    }
 
     public init(now: @escaping @Sendable () -> Date = { Date() }) { self.now = now }
 
@@ -201,6 +209,7 @@ public actor ComputerActionLoop {
         guard action.app == NeoActing.auraBundle else { return await performer.perform(action) }
         acting.begin()
         defer { acting.end() }
+        await acting.willAct?()
         return await performer.perform(action)
     }
 

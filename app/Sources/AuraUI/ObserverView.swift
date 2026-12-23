@@ -10,7 +10,7 @@ public struct ObserverView: View {
     @State private var expanded: Set<Int> = []
     @State private var page = Page.live
 
-    enum Page: String, CaseIterable { case live = "Live", changes = "Changes" }
+    enum Page: String, CaseIterable { case live = "Live", changes = "Changes", security = "Security" }
 
     public init(store: ObserverStore, changes: ChangesStore? = nil) {
         self.store = store
@@ -35,6 +35,8 @@ public struct ObserverView: View {
             }
             if let changes, page == .changes {
                 LedgerChangesView(store: changes)
+            } else if let changes, page == .security {
+                SecurityCaseView(store: changes.security)  // Security T6: hidden until the user presses Show
             } else {
                 live
             }

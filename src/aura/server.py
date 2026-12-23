@@ -2386,6 +2386,18 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         entries, latest = aura.toolbox.audit.snapshot(limit, lambda: broadcast.latest)
         return {"entries": [described(e) for e in entries], "latest": latest}
 
+    @app.get("/v1/security/cases", response_model=None)
+    def security_cases(response: Response):
+        """Security T6: the user's private, read-only view of the active holds, for the Observer.
+        Refused to a request the app sends while Neo acts in it (neo_belief.neo_refusal, and again
+        here). Nothing here changes a case: flagging and releasing stay the owner's own command."""
+        from aura.security_case import cases
+
+        response.headers["Cache-Control"] = "no-store"
+        if asked_by() != "user":
+            return _error(403, "The security cases are the owner's alone.")
+        return cases(aura.toolbox)
+
     @app.get("/v1/turns/live")
     async def turns_live(after: int = -1, hold: float = 600.0) -> StreamingResponse:
         """The mirror feed (SSE): every turn's frames as they happen, each with its `seq`,

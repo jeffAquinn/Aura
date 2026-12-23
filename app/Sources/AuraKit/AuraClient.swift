@@ -129,6 +129,8 @@ public protocol AuraTransport: ComputerChannel {
     func retireCorrection(_ id: String) async throws -> CorrectionInfo
     /// Proof of Integrity: whether the ledger is intact.
     func integrity() async throws -> IntegrityReport
+    /// The user's private security cases (Security T6). Refused while Neo acts in the app.
+    func securityCases() async throws -> SecurityCaseList
     /// The conversation the server kept (after a restart: the history, and any approval still waiting).
     func conversation() async throws -> ConversationInfo
     /// The local models for the Models window's Local page.
@@ -360,6 +362,7 @@ extension AuraTransport {
     }
     public func retireCorrection(_ id: String) async throws -> CorrectionInfo { throw AuraClientError.badResponse }
     public func integrity() async throws -> IntegrityReport { throw AuraClientError.badResponse }
+    public func securityCases() async throws -> SecurityCaseList { throw AuraClientError.badResponse }
     public func conversation() async throws -> ConversationInfo { throw AuraClientError.badResponse }
     public func chats() async throws -> SavedChats { throw AuraClientError.badResponse }
     public func activePlan() async throws -> ActivePlan? { nil }
@@ -1261,6 +1264,10 @@ public final class AuraClient: AuraTransport {
 
     public func resolution() async throws -> ResolutionList {
         try Self.decoder.decode(ResolutionList.self, from: await send(request("/v1/resolution")))
+    }
+
+    public func securityCases() async throws -> SecurityCaseList {
+        try Self.decoder.decode(SecurityCaseList.self, from: await send(request("/v1/security/cases")))
     }
 
     public func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws {

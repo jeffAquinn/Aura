@@ -281,6 +281,15 @@ class HoldStore:
         mark = hashlib.sha256("".join(sorted(made)).encode()).hexdigest()[:16]
         return Policy(f"{policy.revision}+{mark}", policy.paths, policy.digests | made, flagged=policy.digests)
 
+    def cases(self) -> list[dict] | None:
+        """The active cases as they are in the ledger, for the user's own read-only view (Security
+        T6: security_case.py): id, path key, content digest, when. None when the holds can't be
+        read. Never for a tool or an agent, and nothing here can change a case."""
+        try:
+            return [dict(row) for row in self._load()[1] if not row["released"]]
+        except (OSError, TypeError, ValueError, RecursionError):
+            return None
+
     def _save(self, cases: list[dict]) -> None:
         payload = json.dumps(cases, sort_keys=True).encode()
         raw = hashlib.sha256(payload).hexdigest().encode() + b"\n" + payload

@@ -174,6 +174,8 @@ public final class ChangesStore {
     public let resolution = ResolutionStore()
     /// The Concept Ledger Aura proposes to: shown beside what plans taught.
     public let concepts = ConceptStore()
+    /// The Observer's Security page (Security T6): shown only when the user asks.
+    public let security = SecurityCaseStore()
     public internal(set) var integrity: IntegrityReport?
     public internal(set) var error: String?
     /// An Undo or Edit that met a later change: the newer state. Only an Undo's can be confirmed.
@@ -200,6 +202,7 @@ public final class ChangesStore {
         guard let transport else { return }
         resolution.transport = transport
         concepts.transport = transport
+        security.transport = transport
         async let checked = try? transport.integrity()
         async let taught: Void = resolution.load()
         async let ledger: Void = concepts.load()

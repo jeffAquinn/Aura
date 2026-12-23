@@ -713,6 +713,10 @@ class Lineage:
         only what it wrote from then on is a descendant, so work it finished earlier is shown to be
         separate. "From then on" goes by the records' sequence numbers. A linked holder (a saved chat, a
         plan) is affected whole."""
+        since, digests = self._trace(policy)
+        return Affected(frozenset(since), frozenset(digests))
+
+    def _trace(self, policy: Policy) -> tuple[dict[str, int], set[str]]:
         since: dict[str, int] = {}  # holder -> from when
         digests: set[str] = set()
         pending: dict[str, int] = {}
@@ -737,7 +741,30 @@ class Lineage:
             digests |= written
             for who, at in self._rows("SELECT holder, MIN(seq) FROM edges WHERE kind = 'in' AND digest IN ({}) GROUP BY holder", written):
                 reach(who, at)
-        return Affected(frozenset(since), frozenset(digests))
+        return since, digests
+
+    def report(self, policy: Policy) -> dict[str, Any] | None:
+        """For the user's own case card (Security T6): what these holds reach, in the records' own
+        terms. {"holders": names, "outputs": the path keys of what they wrote from then on, "sends":
+        (destination, outcome, count) for every send they made}. Every send of an affected holder is
+        listed, whenever it was made: the ledger has no sequence number to place it by, and "may have
+        carried it" is the safe reading. None when the records are uncertain or can't be asked. Not
+        cached: it must not displace the answer the hot path keeps."""
+        if policy.unavailable or self.uncertain_marker.exists() or self._db is None:
+            return None
+        with self._lock:
+            if not self._anchored():
+                self._mark_uncertain("the record file doesn't fit the hold records")
+                return None
+            try:
+                since, _ = self._trace(policy)
+                outputs = {path for who, path, at in self._rows(
+                    "SELECT holder, path, seq FROM edges WHERE kind = 'out' AND holder IN ({})", since) if path and at >= since[who]}
+                sends = self._rows("SELECT destination, outcome, COUNT(*) FROM outbound WHERE holder IN ({}) "
+                                   "GROUP BY destination, outcome ORDER BY destination, outcome", since)
+            except sqlite3.Error:
+                return None
+        return {"holders": sorted(since), "outputs": outputs, "sends": [tuple(row) for row in sends]}
 
     def earliest_use(self, policy: Policy) -> int | None:
         """When the held bytes or the held paths were first given to or written by anyone, as far as the

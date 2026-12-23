@@ -135,3 +135,17 @@ page is unchanged.
   name or `trinity`.
 - **Only the user.** Every route here needs the app's token, and the server refuses Create's actor header
   on all of them at every Belief level, Full Approval included.
+
+## 10. The Security page (2026-12-23)
+
+Security containment T6 (`docs/security-containment-plan.md`). The Observer has a third page, **Security**: one read-only case for each file the owner flagged.
+
+- **What a case says.** The file and when it was flagged. The work the lineage records show it reached, by kind and count. The stops: confirmed, told and not yet ended, and those that could not be told. The files on record as written from it: Aura withholds what was written, and a file changed since is not told apart. Every send the affected work made, confirmed ones apart from those that may have gone. Then what stays open on every case: the HOL Terminal, sync programs and other programs on the Mac.
+- **What it never says.** It never says that nothing left the Mac: an empty log is not proof. It never says work was stopped, or that nothing was running, beyond the stops on record. When the records of file use are lost or can't be asked, it says so and lists nothing as known. It carries no hash, no whole case id and no id of a piece of work.
+- **Where it comes from.** `GET /v1/security/cases`, built in `src/aura/security_case.py`. The hold records and the lineage records keep only hashes of paths, so a name on the card is found by walking the Vault's file names for this view, and is written nowhere. A link is never taken for the file. When the Vault has more names than the walk looks at (200,000), a name that wasn't found is shown as not looked up, never as gone.
+- **Who sees it.** The user alone. No tool returns it and it is never added to a conversation. The server refuses the route to a request the app sends while Neo acts in the app (`neo_belief.neo_refusal`, and again in the route).
+- **On screen.** The page is covered until the user presses Show, and leaving it drops what was fetched. Before the app carries out any action of Neo's in its own window, a screenshot included, it takes the cases off the screen (`SecurityCaseStore.hideBeforeNeoActs`). An answer to Show that arrives after that, or while Neo acts, is dropped. Closing the Observer window drops them too.
+- **Names.** A file name is untrusted. The server writes out every control, direction, zero-width and line-separator character as its code, and the app draws names as plain text, never as Markdown or a link.
+- **Nothing here changes a case.** Flagging and releasing stay the owner's own command in Terminal.
+
+No notification is sent for a case. The app's two notifications (an answer from Slack, a card waiting) don't name a held file.
