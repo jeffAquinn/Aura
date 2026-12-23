@@ -162,13 +162,21 @@ def _line(text: Any) -> str:
     return " ".join(shown.split())
 
 
+# The words that open and close the findings section in Neo's prompt and the reviewers', and that lead Neo's
+# answer there. A finding is one line, so it can't start a line of its own; with these words in it, it could still
+# read as the section's end followed by something else (Aura's review, 2026-12-23).
+_SECTION_WORDS = re.compile(r"(end of review findings|review findings from earlier tickets|neo's answer)(?! \(quoted\))", re.IGNORECASE)
+
+
 def _inert(text: str) -> str:
-    """Text with no plan or handoff marker left whole in it. A finding is a reviewer's text about what it read, and
-    the user may paste into an entry: neither may reach Neo or a saved conversation looking like a plan or a
-    handoff that Trinity wrote (as neo_plan._plain does for the goal and the tasks)."""
+    """Text with no plan or handoff marker left whole in it, and none of the findings section's own words as
+    they stand. A finding is a reviewer's text about what it read, and the user may paste into an entry: neither
+    may reach Neo or a saved conversation looking like a plan or a handoff that Trinity wrote (as neo_plan._plain
+    does for the goal and the tasks), or like the end of the section it is shown in. Applying it twice changes
+    nothing more."""
     for marker in PLAN_MARKERS:
         text = text.replace(marker, marker.replace("<<", "\u2039\u2039").replace(">>", "\u203a\u203a"))
-    return text
+    return _SECTION_WORDS.sub(lambda found: f"{found.group(1)} (quoted)", text)
 
 
 def _cut(text: str, limit: int) -> str:
@@ -560,7 +568,7 @@ class ResolutionStore:
                             how.count("addressed"), how.count("n/a"), how.count("unanswered"), bool(override), _now(), source)
             with self._lock:
                 kept = self._load()
-                kept.rounds = [*(r for r in kept.rounds if (r.ticket, r.source) != (ticket, source)), made][-MAX_ROUNDS:]
+                kept.rounds = [*(r for r in kept.rounds if (r.ticket, r.source) != (made.ticket, source)), made][-MAX_ROUNDS:]
                 self._fits(kept, ROOM)
                 self._save(kept)
         except Exception as error:  # noqa: BLE001 — the ticket has passed; only its row is missing

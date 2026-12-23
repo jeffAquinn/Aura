@@ -40,7 +40,7 @@ Each piece of work has its own name in the records, and a hold follows the links
 | A Neo session | `neo:h-<id>` | Its whole copy of the Vault, a staged source, files put back, and what a Ship wrote. |
 | Neo acting through the Aura app | `neo:app` | Linked both ways with every session, and with the open conversation when he reads or speaks in it. |
 | A plan | `plan:p-<id>` | Whoever wrote into it and whoever was shown its text. Its copy in `_scratch/Plans/`. |
-| A Resolution entry | its plan; a review finding follows the session whose review gave it (`neo:h-<id>`) | The index and the graph are `resolution:files`, made from plans alone. A finding's text is in no Vault file; it is linked into each session whose Neo or reviewers are given it, and is used nowhere once its session is stopped. |
+| A Resolution entry | its plan; a review finding follows the session whose review gave it (`neo:h-<id>`) | The index and the graph are `resolution:files`, made from plans alone. A finding's text is in no Vault file; it is linked into each session whose Neo or reviewers are given it, and is used nowhere once its session is stopped. Every session is linked both ways with `neo:app`, so a hold that reaches any session reaches every session's findings until it is released: that costs availability, never safety. |
 | A concept | `concept:CL-<n>`, and `concept_copy:CL-<n>` for its copy with the cases | Who proposed it, whose prompt it reached, who added a case. |
 
 A plan, a concept or an entry that a hold reaches is shown to no model. Its copy in the Vault is left as it is and is refused when read, searched, listed or copied for a job. The user can still see it in the app and can stop, drop or retire it.

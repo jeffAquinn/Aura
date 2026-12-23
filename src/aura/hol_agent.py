@@ -5386,8 +5386,10 @@ class HolAgent:
                    "array of such chains. The conclusion is a proposal. Never guess missing evidence.\n"
                    if "diagnosing-bugs" in getattr(session, "skills", ()) else "")
                 + belief_text(session.belief) + "\n\n"  # 2026-12-04, approved by Aura
-                + HolAgent._findings_section(self, session)  # what earlier reviews found, chosen for the ticket he is implementing
                 + ((corrections + "\n\n") if (corrections := correction_section("neo")) else "")  # B3
+                # What earlier reviews found, chosen for the ticket he is implementing. After the user's corrections:
+                # its heading says "your rules above come first", and the corrections are law (Aura's review, 2026-12-23).
+                + HolAgent._findings_section(self, session)
                 + workflow_brief(HOL_DIVER_LEAD) + "\n"
                 + (WEB_TOOLS_NOTE + "\n\n" if reads_web(self) else "")
                 + ("The explicitly staged Neo intake source is mounted read-only at /neo-intake/source for this session. "
