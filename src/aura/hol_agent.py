@@ -42,6 +42,7 @@ from typing import Any, BinaryIO
 import aura.wisdom
 from aura import (
     change_review,
+    lineage,
     neo_consult,
     onion,
     personal_data,
@@ -2734,7 +2735,7 @@ class HolAgent:
             session.transcript.append(("Aura", (
                 "Trinity proposed a plan, and Aura is checking the packages it needs before the user can approve it. "
                 "None of its tickets is open, so none of its work is yours to start.")))
-            threading.Thread(target=self._check_needs, args=(session, plan), daemon=True).start()
+            threading.Thread(target=lineage.in_background("job:hol-needs", self._check_needs), args=(session, plan), daemon=True).start()
         else:
             self._plan_waits(session, plan)
 
@@ -3999,7 +4000,7 @@ class HolAgent:
                                                 latest=newest is None or newest["state"] != "running")
                 self._sandbox_done(job, report)
 
-        thread = threading.Thread(target=recover, name="aura-sandbox-recovery", daemon=True)
+        thread = threading.Thread(target=lineage.in_background("job:hol-recovery", recover), name="aura-sandbox-recovery", daemon=True)
         thread.start()
         return thread
 
@@ -4102,7 +4103,7 @@ class HolAgent:
             self._sandbox_audit("hol_sandbox_check_again", session_id, report)
             self._sandbox_done(job, report)
 
-        threading.Thread(target=check, name="aura-sandbox-check-again", daemon=True).start()
+        threading.Thread(target=lineage.in_background("job:hol-check", check), name="aura-sandbox-check-again", daemon=True).start()
         return 202, {"session": session_id, "job": job["job"], "state": "running"}
 
     def _consult_refused(self, session: AgentSession, why: str) -> None:
@@ -4182,7 +4183,7 @@ class HolAgent:
 
         try:
             # A daemon thread: a call that outlives its timeout is abandoned, and never holds up quitting.
-            worker = threading.Thread(target=ask, name="aura-consult", daemon=True)
+            worker = threading.Thread(target=lineage.in_background("job:hol-consult", ask), name="aura-consult", daemon=True)
             worker.start()
             worker.join(neo_consult.CONSULT_TIMEOUT)
             late = session.consult_turn != turn or session.stop.is_set()

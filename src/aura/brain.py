@@ -7,6 +7,7 @@ which streams `Event`s and pauses with an `ApprovalNeeded` event before any chan
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import hashlib
 import json
@@ -898,7 +899,8 @@ class _BoundedPlannerModel:
                         self.complete.set()
                 done.set()
 
-        threading.Thread(target=run, name="aura-path-planner", daemon=True).start()
+        # In this turn's own context: the planner's reads are the conversation's (Security T4).
+        threading.Thread(target=contextvars.copy_context().run, args=(run,), name="aura-path-planner", daemon=True).start()
         if not done.wait(remaining):
             raise TimeoutError("path planner deadline exceeded")
         ok, value = result[0]
@@ -907,16 +909,36 @@ class _BoundedPlannerModel:
         return value
 
 
+def _stepped(events: Any, who: str) -> Iterator[Any]:
+    """`events`, with each step run as the conversation `who`. The mark is set and reset inside one step:
+    a generator must not hold a context variable across a yield, where its caller's context is another."""
+    steps = iter(events)
+    try:
+        while True:
+            with lineage.acting_for(who):
+                try:
+                    event = next(steps)
+                except StopIteration:
+                    return
+            yield event
+    finally:
+        close = getattr(steps, "close", None)
+        if close is not None:
+            with lineage.acting_for(who):
+                close()
+
+
 def _as_conversation(method: Callable[..., Any]) -> Callable[..., Any]:
-    """Security T4: what a turn does before its first step (settling, planning, a direct handoff) is
-    the conversation's work, not the user's own, though it runs on the user's request. The steps that
-    follow are attributed where they run (the server's turn_step, and LineageMiddleware)."""
+    """Security T4: a turn is the conversation's work, not the user's own, though it runs on the user's
+    request, and not nobody's when something other than the server drives it (Slack, the terminal).
+    That covers what the method does before its first step and every step of what it returns."""
     @functools.wraps(method)
     def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
-        with lineage.acting_for(self._holder()):
-            return method(self, *args, **kwargs)
+        who = self._holder()
+        with lineage.acting_for(who):
+            events = method(self, *args, **kwargs)
+        return _stepped(events, who)
     return wrapper
-
 
 class Aura:
     def __init__(

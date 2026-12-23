@@ -522,7 +522,7 @@ def vault_mount(sandbox: Any, files: Any = (), *, private: bool = False, missing
         if records is not None and who is not None and staged.manifest:
             records.read_many(who, [(sandbox.vault_dir / rel, digest) for rel, digest in staged.manifest.items()])
         elif records is not None and staged.manifest:
-            lineage.note_unattributed("staged input")
+            lineage.attribute("staged input")  # raises for nobody's work during a run: nothing is mounted
         if neo and staged.left_out and sandbox.audit is not None:
             sandbox.audit.record("personal_data_refused", path=f"{staged.left_out} item(s) in /vault",
                                  reason="left out of the sandbox copy", actor="neo")

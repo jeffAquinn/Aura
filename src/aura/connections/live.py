@@ -43,6 +43,8 @@ from typing import Any
 
 import httpx
 
+from aura import lineage
+
 log = logging.getLogger(__name__)
 
 MAX_TEXT = 1500  # one message as kept; the model is shown at most 10 at a time
@@ -185,7 +187,7 @@ class Listener:
             return
         self._stop = stop = threading.Event()
         self._state, self._detail = "connecting", f"Connecting to {self.source}…"
-        self._thread = threading.Thread(target=self._loop, args=(stop,), name=f"aura-live-{self.source.lower()}",
+        self._thread = threading.Thread(target=lineage.in_background("job:live-messages", self._loop), args=(stop,), name=f"aura-live-{self.source.lower()}",
                                         daemon=True)  # fmt: skip
         self._thread.start()
 

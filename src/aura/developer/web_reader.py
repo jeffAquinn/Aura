@@ -338,7 +338,11 @@ class WebBridge(ComputerBridge):
             if request is None:
                 continue
             self._workers.acquire()
-            threading.Thread(target=self._answer, args=(request_id, request), name="aura-web-bridge",
+            from aura import (
+                lineage,  # here: this module loads while aura.holds is still loading
+            )
+
+            threading.Thread(target=lineage.in_background("job:web-bridge", self._answer), args=(request_id, request), name="aura-web-bridge",
                              daemon=True).start()
         return bool(names)
 

@@ -509,10 +509,15 @@ class Vault:
         if self.policy().blocks(target, data):
             raise VaultError(REFUSAL)
 
-    def _unattributed(self, what: str) -> None:
-        """A read or write with no holder that isn't the user's own (lineage.note_unattributed)."""
-        if getattr(self.holds, "lineage", None) is not None:
-            lineage.note_unattributed(what)
+    def _attribute(self, what: str) -> None:
+        """No holder to record this for: the user's own passes, a marked job passes and is counted, and
+        nobody's is refused while a conversation is running (lineage.attribute)."""
+        if getattr(self.holds, "lineage", None) is None:
+            return
+        try:
+            lineage.attribute(what)
+        except lineage.Unattributed as error:
+            raise VaultError(f"{error} So it wasn't made.") from error
 
     def _recording(self) -> bool:
         """Is there work running now whose reads and writes are recorded (Security T4)?"""
@@ -525,7 +530,7 @@ class Vault:
         records = getattr(self.holds, "lineage", None)
         who = lineage.current()
         if records is None or who is None:
-            self._unattributed("read")
+            self._attribute("read")
             return
         try:
             records.read_many(who, files)
@@ -537,8 +542,10 @@ class Vault:
         user's own writes name no holder and record nothing."""
         records = getattr(self.holds, "lineage", None)
         who = lineage.current()
-        if records is None or who is None or not data:  # an empty file carries nothing (and its digest is every empty file's)
-            self._unattributed("write")
+        if records is None or who is None:
+            self._attribute("write")
+            return
+        if not data:  # an empty file carries nothing (and its digest is every empty file's)
             return
         try:
             records.wrote(who, target, hashlib.sha256(data).hexdigest())
@@ -819,6 +826,8 @@ class Vault:
         exactly how to read its next part, so a model reads on instead of asking again for the
         same part (a 16k-character spec once stopped Aura's loop guard that way). `shown` collects the
         file's path when its text is returned."""
+        if not self._recording():  # nobody's work during a run is refused before a file is looked at: "nothing
+            self._attribute("read")  # there" is an answer too (code review, 2026-12-22)
         f = self.resolve(path)
         if not f.is_file():
             return f"'{path}' is a folder; use list_vault." if f.is_dir() else f"'{path}' does not exist."
@@ -855,6 +864,8 @@ class Vault:
         and more hits. Each file shows how it matched, its hits and its first line, then its matching
         lines with context; a short file near the top is shown in full, so it needn't be read again.
         `limit` caps the lines shown; `shown_files` collects the paths of the files whose lines they are. Skips build output, binary files, files over 2 MB and links."""
+        if not self._recording():  # nobody's work during a run is refused before a file is looked at: "nothing
+            self._attribute("search")  # there" is an answer too (code review, 2026-12-22)
         words = [w.casefold() for w in re.findall(r"\S+", query)]
         if not words:
             return "Give some words to search for."
@@ -978,6 +989,8 @@ class Vault:
         counts, so a long list doesn't outrank a note). The search ends itself after
         KNOWLEDGE_SEARCH_SECONDS, and its answer stays within KNOWLEDGE_RESULT_TOKENS.
         """
+        if not self._recording():  # nobody's work during a run is refused before a file is looked at: "nothing
+            self._attribute("search")  # there" is an answer too (code review, 2026-12-22)
         words = [word.casefold() for word in re.findall(r"[\w'-]{2,}", query)]
         terms = sorted({w for w in words if w not in KNOWLEDGE_STOPWORDS}) or sorted(set(words))
         if not terms:
@@ -1082,7 +1095,7 @@ class Vault:
             return f"No Knowledge sources matched '{_shown_query(query)}'."
         chosen = sorted(found, key=lambda match: (match[0], match[1]))[:keep]
         if not self._recording():
-            self._unattributed("search")
+            self._attribute("search")
         else:  # T4: the files whose passages are returned, on record before the answer is
             try:
                 given = []

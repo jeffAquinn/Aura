@@ -70,15 +70,26 @@ CREATE INDEX IF NOT EXISTS outbound_by_holder ON outbound (holder);
 _SEQ = "(SELECT value FROM meta WHERE key = 'seq')"
 
 
-# Whose work is running now. Three states, and "nothing was said" is its own state, never the same as
-# "the user's own" (Aura's review 2, 2026-12-22):
-#   a holder name: a conversation's model call or tool call, or a job. Its reads and writes are recorded.
-#   USER:          the user's own action (a request from their app). Never recorded.
-#   None:          unattributed. Background work, or a path nobody marked.
+# Whose work is running now. Four states, and "nobody said" is its own state, never the same as
+# "the user's own" (Aura's reviews 2 and 3, 2026-12-22):
+#   a holder name:    a conversation's turn (its steps, model calls and tool calls). Reads and writes are recorded.
+#   USER:             the user's own action (a request from their app). Never recorded, never refused.
+#   "background:…":   a job that said who it is (a build, the Workshop, HOL, a listener). Counted; its own
+#                     records come with T4i.
+#   None:             nobody said. While any conversation is running, its Vault reads, writes, searches and
+#                     staged inputs are refused: it may be that conversation's content on a path that lost
+#                     its holder, and a refusal shows a missed path at once where a count would not.
 USER = "user:self"
+BACKGROUND = "background:"
 _CURRENT: contextvars.ContextVar[str | None] = contextvars.ContextVar("aura_lineage_holder", default=None)
 _RUNS = 0  # model calls and tool calls of any conversation in progress, in this process
 _RUNS_LOCK = threading.Lock()
+unattributed_seen = 0  # refused: Vault work nobody attributed while a conversation was running
+background_seen = 0  # allowed and counted: Vault work by a marked job
+
+
+class Unattributed(OSError):
+    """Vault work with no holder, no user mark and no background mark, while a conversation is running."""
 
 
 @contextmanager
@@ -95,10 +106,25 @@ def as_user() -> Any:
     return acting_for(USER)
 
 
+def background(name: str) -> Any:
+    """A job that says who it is, e.g. background("job:build"). Set at each job's entry point."""
+    if not re.fullmatch(r"[a-z]{1,16}:[a-z0-9_.\-]{1,48}", name):
+        raise ValueError("not a job name")
+    return acting_for(BACKGROUND + name)
+
+
+def in_background(name: str, work: Callable[..., Any]) -> Callable[..., Any]:
+    """`work`, to be run as the job `name`: for a thread's target, which starts with no mark of its own."""
+    def marked(*args: Any, **kwargs: Any) -> Any:
+        with background(name):
+            return work(*args, **kwargs)
+    return marked
+
+
 def current() -> str | None:
-    """The holder to record for, or None (the user's own action, or unattributed work)."""
+    """The holder to record for, or None (the user's own action, a background job, or nobody)."""
     who = _CURRENT.get()
-    return None if who == USER else who
+    return None if who is None or who == USER or who.startswith(BACKGROUND) else who
 
 
 def unattributed() -> bool:
@@ -107,9 +133,7 @@ def unattributed() -> bool:
 
 @contextmanager
 def running() -> Iterator[None]:
-    """Around a conversation's model call or tool call. While any is in progress, a Vault read or write
-    that nobody attributed is counted and logged (Vault._unattributed): it may be that run's content
-    on a path that lost its holder. It becomes a refusal when jobs carry holders too (T4i)."""
+    """Around a conversation's model call or tool call."""
     global _RUNS
     with _RUNS_LOCK:
         _RUNS += 1
@@ -124,20 +148,22 @@ def runs_active() -> int:
     return _RUNS
 
 
-unattributed_seen = 0  # Vault reads, writes and staged inputs nobody attributed while a conversation was running
-
-
-def note_unattributed(what: str) -> None:
-    """Neither a conversation's nor marked as the user's own, while some conversation's run is in
-    progress: it may be that run's content on a path that lost its holder. Counted, and the first few
-    are logged with their stack, so the paths are found before T4i turns this into a refusal."""
-    global unattributed_seen
-    if not unattributed() or not runs_active():
-        return
-    unattributed_seen += 1
-    if unattributed_seen <= 5:
-        logging.getLogger(__name__).warning("a Vault %s during a conversation's run had no holder and wasn't the user's own",
-                                            what, stack_info=True)
+def attribute(what: str) -> None:
+    """Called where Vault content is about to be read, written, searched or staged with no holder to
+    record it for. The user's own action passes. A marked job passes and is counted. Nobody's work
+    passes while no conversation is running (start-up, tests, a script), and is refused while one is."""
+    global unattributed_seen, background_seen
+    who = _CURRENT.get()
+    if who is None:
+        if not runs_active():
+            return
+        unattributed_seen += 1
+        if unattributed_seen <= 5:
+            logging.getLogger(__name__).warning("refused a Vault %s during a conversation's run: no holder, not the "
+                                                "user's own, not a marked job", what, stack_info=True)
+        raise Unattributed(f"This {what} couldn't be attributed to a conversation, a job or the user.")
+    if who.startswith(BACKGROUND):
+        background_seen += 1
 
 
 # A holder whose history is not on record: a chat saved before T4. Whatever is opened from one is
@@ -163,6 +189,16 @@ def own_view() -> Iterator[None]:
         _VIEW.reset(token)
 
 
+@contextmanager
+def no_view() -> Iterator[None]:
+    """Inside a model call or a tool call the housekeeping flag is off, whatever the caller had set."""
+    token = _VIEW.set(False)
+    try:
+        yield
+    finally:
+        _VIEW.reset(token)
+
+
 def guard_checkpointer(saver: Any, held: Callable[[str], bool]) -> None:
     """Make a LangGraph checkpointer refuse to load the state of a thread that `held` says is affected
     (Aura's ruling on T4d, 2026-12-22): one point that covers a model call, a resumed approval, another
@@ -170,19 +206,57 @@ def guard_checkpointer(saver: Any, held: Callable[[str], bool]) -> None:
     (New Chat still forgets its old thread, as it always has; the saved chat keeps the lineage.)"""
     if getattr(saver, "_aura_held_guard", False):
         return
-    def refuse(config: Any) -> None:
+    def thread_of(config: Any) -> str | None:
         thread = ((config or {}).get("configurable") or {}).get("thread_id")
-        if thread and not _VIEW.get() and held(str(thread)):
+        return str(thread) if thread else None
+
+    def refuse(config: Any) -> None:
+        thread = thread_of(config)
+        if thread and not _VIEW.get() and held(thread):
             raise HeldContext("This conversation used material that is now unavailable.")
 
-    for name in ("get_tuple", "list"):
-        inner = getattr(saver, name)
+    def shown(item: Any, asked: dict[str, bool]) -> bool:
+        """A listing across threads (no thread named) leaves out each affected thread's checkpoints
+        (Aura's review 3): the item's own thread decides, not the config that was passed."""
+        thread = thread_of(getattr(item, "config", None))
+        if thread is None or _VIEW.get():
+            return True
+        if thread not in asked:
+            asked[thread] = held(thread)
+        return not asked[thread]
 
-        def guarded(config: Any, *args: Any, _inner: Any = inner, **kwargs: Any) -> Any:
-            refuse(config)
-            return _inner(config, *args, **kwargs)
+    inner_get_tuple, inner_listing = saver.get_tuple, saver.list
 
-        setattr(saver, name, guarded)
+    def get_tuple(config: Any, *args: Any, **kwargs: Any) -> Any:
+        refuse(config)
+        return inner_get_tuple(config, *args, **kwargs)
+
+    def listing(config: Any, *args: Any, **kwargs: Any) -> Any:
+        refuse(config)
+        asked: dict[str, bool] = {}
+        for item in inner_listing(config, *args, **kwargs):
+            if shown(item, asked):
+                yield item
+
+    saver.get_tuple, saver.list = get_tuple, listing
+
+    # Every other way this saver reads one thread's stored state (code review, 2026-12-22): with a
+    # checkpoint id in the config, the channel history is read by SQL without going through get_tuple.
+    for name in ("get_delta_channel_history",):
+        inner = getattr(saver, name, None)
+        if inner is not None:
+            def history(*args: Any, _inner: Any = inner, **kwargs: Any) -> Any:
+                refuse(kwargs.get("config", args[0] if args else None))
+                return _inner(*args, **kwargs)
+
+            setattr(saver, name, history)
+    inner_history = getattr(saver, "aget_delta_channel_history", None)
+    if inner_history is not None:
+        async def ahistory(*args: Any, **kwargs: Any) -> Any:
+            refuse(kwargs.get("config", args[0] if args else None))
+            return await inner_history(*args, **kwargs)
+
+        saver.aget_delta_channel_history = ahistory
 
     # The async pair too (Aura's review 2): an async run, endpoint or channel loads through these.
     inner_get = getattr(saver, "aget_tuple", None)
@@ -196,8 +270,10 @@ def guard_checkpointer(saver: Any, held: Callable[[str], bool]) -> None:
     if inner_list is not None:
         async def alist(config: Any, *args: Any, **kwargs: Any) -> Any:
             refuse(config)
+            asked: dict[str, bool] = {}
             async for item in inner_list(config, *args, **kwargs):
-                yield item
+                if shown(item, asked):
+                    yield item
 
         saver.alist = alist
     saver._aura_held_guard = True

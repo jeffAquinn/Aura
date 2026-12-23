@@ -30,6 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from aura import lineage
 from aura.agents import AgentError, AgentRegistry, without_finders_files
 from aura.agents import load_manifest as load_agent_manifest
 from aura.audit import AuditLog
@@ -376,7 +377,7 @@ class Workshop:
         if wait:
             self._run(task)
         else:
-            threading.Thread(target=self._run, args=(task,), daemon=True).start()
+            threading.Thread(target=lineage.in_background("job:workshop", self._run), args=(task,), daemon=True).start()
         return task
 
     # ── modules the user asks for (module-allowlist-design.md, M4; governor/module_audit.py) ──
@@ -408,7 +409,7 @@ class Workshop:
         if wait:
             self._run_module(task, name, version)
         else:
-            threading.Thread(target=self._run_module, args=(task, name, version), daemon=True).start()
+            threading.Thread(target=lineage.in_background("job:workshop-module", self._run_module), args=(task, name, version), daemon=True).start()
         return task
 
     def _run_module(self, task: Task, name: str, version: str) -> None:
@@ -947,7 +948,7 @@ class Workshop:
         if wait:
             self._run(task)
         else:
-            threading.Thread(target=self._run, args=(task,), daemon=True).start()
+            threading.Thread(target=lineage.in_background("job:workshop", self._run), args=(task,), daemon=True).start()
         return task
 
     def _run(self, task: Task) -> None:

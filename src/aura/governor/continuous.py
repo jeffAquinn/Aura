@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx
 
+from aura import lineage
 from aura.agents import AgentRegistry
 from aura.audit import AuditLog
 from aura.governor import Finding, quarantine
@@ -232,6 +233,6 @@ class ContinuousAudit:
                     self.run(DEEP)
                 time.sleep(every)
 
-        thread = threading.Thread(target=loop, name="continuous-audit", daemon=True)
+        thread = threading.Thread(target=lineage.in_background("job:continuous-audit", loop), name="continuous-audit", daemon=True)
         thread.start()
         return thread

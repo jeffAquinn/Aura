@@ -22,7 +22,7 @@ import unicodedata
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
-from aura import personal_data
+from aura import lineage, personal_data
 from aura.audit import AuditLog
 from aura.brain import Event, Status, Text
 from aura.corrections import section
@@ -296,7 +296,7 @@ class TrinityAgent:
                     sandbox.stop()  # a call still running is cancelled; its thread finishes S2's cleanup
                 events.put(None)
 
-        worker = threading.Thread(target=work, name="trinity-turn", daemon=True)
+        worker = threading.Thread(target=lineage.in_background("job:trinity", work), name="trinity-turn", daemon=True)
         try:
             # Here, not in turn(): a generator's cleanup runs only once it is iterated (and inside this
             # try, so the finally removes what it copied).

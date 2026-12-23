@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from aura import lineage
 from aura.audit import AuditLog
 from aura.config import Settings
 from aura.developer import vault_tasks as vt
@@ -37,8 +38,8 @@ from aura.developer.model_choice import ModelChoices
 from aura.governor.workshop import Task, Workshop
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.secrets import Secrets
-from aura.state import StateStore, cap
 from aura.skills import NAME
+from aura.state import StateStore, cap
 from aura.tools.vault import Vault, human_size
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "examples" / "skills" / "pdf_text"
@@ -471,7 +472,7 @@ class Developer:
         if wait:
             self._run(build, e)
         else:
-            threading.Thread(target=self._run, args=(build, e), daemon=True, name=f"build-{build.id}").start()
+            threading.Thread(target=lineage.in_background("job:build", self._run), args=(build, e), daemon=True, name=f"build-{build.id}").start()
         return build
 
     def stop(self, build_id: str) -> Build:

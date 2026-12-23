@@ -6,7 +6,8 @@ import json
 import logging
 import math
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import monotonic
@@ -467,18 +468,45 @@ class LineageMiddleware(AgentMiddleware):
         emit({"reply": HELD_CONTEXT})
         return {"messages": [AIMessage(HELD_CONTEXT, additional_kwargs=stamp())], "jump_to": "end"}
 
+    def _refusal(self, request: Any) -> ToolMessage:
+        return ToolMessage("Error: not run. " + HELD_CONTEXT, tool_call_id=request.tool_call["id"],
+                           name=request.tool_call["name"], status="error")
+
+    @contextmanager
+    def _as_conversation(self) -> Iterator[None]:
+        # The conversation's name, a run in progress, and the housekeeping flag off: nothing inside a model
+        # call or a tool call loads a held conversation's state "as housekeeping" (Aura's review 3).
+        with lineage.acting_for(self.who()), lineage.running(), lineage.no_view():
+            yield
+
     def wrap_model_call(self, request: Any, handler: Callable) -> Any:
         # Outermost: whatever the other middleware reads to build this request (Wisdom, the shelf,
         # the files a claim check opens) is read as this conversation.
-        with lineage.acting_for(self.who()), lineage.running():
+        with self._as_conversation():
             return handler(request)
 
     def wrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
         if self.held():
-            return ToolMessage("Error: not run. " + HELD_CONTEXT, tool_call_id=request.tool_call["id"],
-                               name=request.tool_call["name"], status="error")
-        with lineage.acting_for(self.who()), lineage.running():
+            return self._refusal(request)
+        with self._as_conversation():
             return handler(request)
+
+    # The same three hooks for an async run (Aura's review 3). Today's checkpointer has no async path,
+    # so no async run exists yet; a run that came with another saver would otherwise lose both the
+    # attribution and the refusal.
+    @hook_config(can_jump_to=["end"])
+    async def abefore_model(self, state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
+        return self.before_model(state, runtime)
+
+    async def awrap_model_call(self, request: Any, handler: Callable) -> Any:
+        with self._as_conversation():
+            return await handler(request)
+
+    async def awrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
+        if self.held():
+            return self._refusal(request)
+        with self._as_conversation():
+            return await handler(request)
 
 
 class PlanStepMiddleware(AgentMiddleware):

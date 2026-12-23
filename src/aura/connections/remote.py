@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from aura import lineage
 from aura.audit import acting_as
 from aura.tools.egress import QUERY_LINE
 
@@ -159,7 +160,7 @@ class RemoteChat:
             self._say(ask, BUSY)
             return
         if self._worker is None or not self._worker.is_alive():
-            self._worker = threading.Thread(target=self._work, name="aura-remote-chat", daemon=True)
+            self._worker = threading.Thread(target=lineage.in_background("job:remote-chat", self._work), name="aura-remote-chat", daemon=True)
             self._worker.start()
 
     def _work(self) -> None:

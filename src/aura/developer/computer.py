@@ -297,7 +297,11 @@ class ComputerBridge:
 
     def start(self) -> None:
         self.prepare()
-        self._thread = threading.Thread(target=self._serve, name="aura-computer-bridge", daemon=True)
+        from aura import (
+            lineage,  # here: this module loads while aura.holds is still loading
+        )
+
+        self._thread = threading.Thread(target=lineage.in_background("job:computer-bridge", self._serve), name="aura-computer-bridge", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:

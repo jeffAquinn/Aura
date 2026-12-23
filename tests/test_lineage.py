@@ -948,28 +948,6 @@ def test_a_chat_saved_without_its_link_is_blocked_once_a_hold_is_active(settings
     assert records.blocks(holder("chat", "chat-unlinked"), vault.holds.snapshot())
 
 
-def test_an_unattributed_read_during_a_run_is_counted_and_the_users_own_is_not(app):
-    from aura import lineage as lin
-    from aura.tools.sandbox import vault_mount
-    _, aura = app
-    vault = aura.toolbox.vault
-    (vault.root / "a.md").write_text("a\n")
-    (vault.root / "Knowledge").mkdir(exist_ok=True)
-    (vault.root / "Knowledge/tides.md").write_text("# Tides\n\nTides follow the moon.\n")
-    before = lin.unattributed_seen
-    vault.read("a.md")  # no run in progress: nothing to suspect
-    assert lin.unattributed_seen == before
-    with lin.running():
-        with lin.as_user():
-            vault.read("a.md")  # the user's own, marked
-        assert lin.unattributed_seen == before
-        vault.read("a.md")  # nobody's: counted (a refusal from T4i on), on every channel
-        vault.search_knowledge("tides moon")
-        with vault_mount(aura.toolbox.sandbox, ["a.md"]):
-            pass
-    assert lin.unattributed_seen == before + 3
-
-
 # ── code review of the fix round, 2026-12-22 ────────────────────────────────────────────────
 
 
@@ -1012,3 +990,282 @@ def test_a_reopened_chat_saved_without_its_new_link_counts_as_unknown(settings):
     aura.open_chat("chat-x", [{"role": "user", "text": "Earlier."}, {"role": "aura", "text": "The figures."}])
     said = "".join(getattr(e, "text", "") for e in run_turn(aura, "Go on."))
     assert HELD_CONTEXT in said and len(model.calls) == asked and aura.transcript() == []
+
+
+# ── the plan-check ticket: a check is not a yes-or-no oracle on held content ────────────────
+
+
+def probe(vault, kind: str, path: str, text: str = ""):
+    from aura.path_checks import evaluate
+    check = {"kind": kind, "path": path, **({"text": text} if kind == "contains" else {})}
+    return evaluate(check, "", vault)
+
+
+def test_plan_check_on_held_bytes_a_held_path_or_a_descendant_says_unavailable(app, owner):
+    from aura import lineage as lin
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    secret = "zq" + "5secret"
+    (vault.root / "report.md").write_text(f"the code is {secret}\n")
+    (vault.root / "same-bytes.md").write_text(f"the code is {secret}\n")
+    (vault.root / "plain.md").write_text("nothing special\n")
+    thread = holder("thread", "t-plan")
+    records.begin(thread)
+    with lin.acting_for(thread):
+        vault.read("report.md")
+        vault.write("derived.md", f"copied out: {secret}\n")
+    assert probe(vault, "contains", "report.md", secret).status == "passed"  # before any hold: an ordinary check
+    assert probe(vault, "contains", "report.md", "not there").status == "failed"
+    owner.flag(vault.root / "report.md")
+    (vault.root / "report-edited.md").write_text("x")
+    for path in ("report.md", "same-bytes.md", "derived.md"):  # the held path, the held bytes, a descendant
+        for guess in (secret, "not there", "the"):
+            result = probe(vault, "contains", path, guess)
+            assert (result.status, result.why) == ("unproven", holds.REFUSAL), (path, guess, result)
+        assert probe(vault, "file_exists", path).status == "unproven"
+    (vault.root / "report.md").write_text("rewritten since the flag\n")  # the path is still held
+    assert probe(vault, "contains", "report.md", "rewritten").why == holds.REFUSAL
+    assert probe(vault, "contains", "plain.md", "special").status == "passed"  # other files are checked as before
+    assert probe(vault, "file_exists", "plain.md").status == "passed"
+
+
+def test_plan_check_on_a_large_held_file_is_checked_whole(app, owner):
+    from aura import path_checks
+    _, aura = app
+    vault = aura.toolbox.vault
+    (vault.root / "big.md").write_text("start\n" + "x" * (path_checks.MAX_READ + 50) + "\nzq6tail\n")
+    (vault.root / "big-copy.md").write_bytes((vault.root / "big.md").read_bytes())
+    owner.flag(vault.root / "big-copy.md")  # held by its whole bytes, under another name
+    assert probe(vault, "contains", "big.md", "start").why == holds.REFUSAL
+
+
+def test_plan_check_reads_are_on_record_for_the_conversation(app):
+    from aura import lineage as lin
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    (vault.root / "report.md").write_text("figures\n")
+    thread = holder("thread", "t-check")
+    records.begin(thread)
+    with lin.acting_for(thread):
+        assert probe(vault, "contains", "report.md", "figures").status == "passed"
+        assert probe(vault, "file_exists", "report.md").status == "passed"  # no content read: nothing to record
+    assert records.blocks(thread, policy((vault.root / "report.md", b"figures\n")))
+    (vault.root / "second.md").write_text("more figures\n")
+    records.close()
+    with lin.acting_for(thread):
+        result = probe(vault, "contains", "second.md", "figures")  # a read not yet on record
+    assert result.status == "unproven" and "recorded" in result.why  # not compared when it can't be recorded
+
+
+# ── Aura's architect review 3 (2026-12-22) ──────────────────────────────────────────────────
+
+
+def test_unmarked_vault_work_during_a_run_is_refused_and_marked_background_work_is_counted(app):
+    # Ruling on blocker 1: counting fails open. Only "nobody said" is refused; a job says who it is.
+    from aura import lineage as lin
+    from aura.tools.sandbox import SandboxUnavailable, vault_mount
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault = aura.toolbox.vault
+    (vault.root / "a.md").write_text("a\n")
+    (vault.root / "Knowledge").mkdir(exist_ok=True)
+    (vault.root / "Knowledge/tides.md").write_text("# Tides\n\nTides follow the moon.\n")
+    assert vault.read("a.md")  # no run in progress: background work needs no mark
+    with lin.running():
+        for unmarked in (lambda: vault.read("a.md"), lambda: vault.search("a"), lambda: vault.search_knowledge("tides moon"),
+                         lambda: vault.write("new.md", "text\n")):
+            with pytest.raises(VaultError, match="attributed"):
+                unmarked()
+        with pytest.raises((SandboxUnavailable, OSError)), vault_mount(aura.toolbox.sandbox, ["a.md"]):
+            pytest.fail("staged an input for nobody")
+        assert not (vault.root / "new.md").exists()
+        before = lin.background_seen
+        with lin.background("job:test"):
+            assert vault.read("a.md") and "moon" in vault.search_knowledge("tides moon")
+            vault.write("by-the-job.md", "text\n")
+            with vault_mount(aura.toolbox.sandbox, ["a.md"]):
+                pass
+        assert lin.background_seen >= before + 4  # counted, so T4i knows what a job touches
+        with lin.as_user():
+            assert vault.read("a.md")  # the user's own is never refused
+    assert lin.unattributed_seen >= 5 and lin.runs_active() == 0
+
+
+def test_a_thread_started_as_background_work_carries_its_mark(app):
+    import threading
+
+    from aura import lineage as lin
+    seen = []
+    worker = threading.Thread(target=lin.in_background("job:builder", lambda: seen.append((lin.current(), lin.unattributed()))))
+    worker.start()
+    worker.join()
+    assert seen == [(None, False)]  # marked: not a conversation's, and not "nobody said"
+
+
+def test_every_step_of_a_turn_is_the_conversations_whoever_drives_it(settings):
+    # A turn driven outside the server (Slack, the terminal, a test) must not run unattributed.
+    from aura import lineage as lin
+    aura, _ = chat(settings, ("read_file", {"path": "report.md"}))
+    (aura.toolbox.vault.root / "report.md").write_text("figures\n")
+    seen = []
+    real = aura._run_once
+
+    def spy(*args, **kwargs):
+        seen.append(lin.current())
+        for event in real(*args, **kwargs):
+            seen.append(lin.current())
+            yield event
+        seen.append(lin.current())
+    aura._run_once = spy
+    events = aura.stream("Go on.")
+    assert lin.current() is None  # nothing leaks into the caller between steps
+    for _ in events:
+        assert lin.current() is None
+    assert seen and set(seen) == {thread_of(aura)}
+
+
+def test_a_listing_across_all_threads_leaves_out_an_affected_conversation(settings):
+    # T4d: list(None) went past the guard.
+    import asyncio
+
+    from conftest import make_aura
+    from langchain_core.messages import AIMessage
+    aura, _ = chat(settings, ("read_file", {"path": "report.md"}))
+    (aura.toolbox.vault.root / "report.md").write_text("figures\n")
+    run_turn(aura)
+    other, _ = make_aura(settings, AIMessage("hello"), fresh=False)  # a second Aura on the same store
+    other.role, other.toolbox = "second", aura.toolbox
+    saver = aura.toolbox.checkpointer()
+
+    def threads(items):
+        return {item.config["configurable"]["thread_id"] for item in items}
+    assert aura.thread_id in threads(saver.list(None))
+    everything = threads(saver.list(None))
+    flag(settings, aura, "report.md")
+    assert aura.thread_id not in threads(saver.list(None))
+    assert threads(saver.list(None)) <= everything - {aura.thread_id}
+
+    async def alisted():
+        return [item async for item in saver.alist(None)]
+    try:
+        assert aura.thread_id not in threads(asyncio.run(alisted()))
+    except NotImplementedError:  # this saver has no async listing at all: nothing to leak
+        pass
+
+
+def test_the_lineage_middleware_has_the_async_hooks_and_they_refuse_and_attribute(settings):
+    import asyncio
+    from types import SimpleNamespace
+
+    from aura import lineage as lin
+    from aura.middleware import HELD_CONTEXT, LineageMiddleware
+    state = {"held": False}
+    middleware = LineageMiddleware(lambda: CHAT, lambda: state["held"])
+    request = SimpleNamespace(tool_call={"id": "c1", "name": "read_file", "args": {}})
+
+    async def handler(_):
+        return (lin.current(), lin.runs_active(), lin._VIEW.get())
+    with lin.own_view():  # even a caller's housekeeping flag doesn't reach a model call or a tool call
+        assert asyncio.run(middleware.awrap_tool_call(request, handler)) == (CHAT, 1, False)
+        assert asyncio.run(middleware.awrap_model_call(request, handler)) == (CHAT, 1, False)
+        assert middleware.wrap_tool_call(request, lambda _: (lin.current(), lin._VIEW.get())) == (CHAT, False)
+        assert middleware.wrap_model_call(request, lambda _: (lin.current(), lin._VIEW.get())) == (CHAT, False)
+    state["held"] = True
+    refused = asyncio.run(middleware.awrap_tool_call(request, handler))
+    assert refused.status == "error" and HELD_CONTEXT in refused.content
+    ended = asyncio.run(middleware.abefore_model({"messages": []}, None))
+    assert ended["jump_to"] == "end" and HELD_CONTEXT in ended["messages"][0].content
+
+
+def test_plan_check_decides_by_the_held_path_even_when_the_file_is_gone(app, owner):
+    _, aura = app
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("figures\n")
+    owner.flag(vault.root / "report.md")
+    (vault.root / "report.md").unlink()
+    for kind in ("file_exists", "contains"):  # not "doesn't exist": that would answer a question about a held file
+        result = probe(vault, kind, "report.md", "figures")
+        assert (result.status, result.why) == ("unproven", holds.REFUSAL)
+    assert probe(vault, "file_exists", "never-there.md").status == "failed"  # an unheld path answers as before
+
+
+def test_plan_check_that_is_unproven_never_counts_as_passed(app, owner):
+    from aura import path_checks
+    from aura.plans import make
+    from aura.tools.plans import goal_results
+    _, aura = app
+    vault = aura.toolbox.vault
+    (vault.root / "report.md").write_text("figures\n")
+    criterion = {"kind": "contains", "path": "report.md", "text": "figures"}
+    plan = make("g", [{"does": "a", "tool": "think", "done_when": "x"}], {"think"}, criteria=[criterion])
+    assert goal_results(plan, vault, {})[0].status == path_checks.PASSED
+    owner.flag(vault.root / "report.md")
+    result = goal_results(plan, vault, {})[0]
+    assert result.status == path_checks.UNPROVEN and result.status != path_checks.PASSED
+    plan.criteria_results = [{"status": path_checks.PASSED, "why": ""}]  # it had passed before the hold
+    assert goal_results(plan, vault, {})[0].status == path_checks.UNPROVEN  # and doesn't stay passed on that
+
+
+# ── code review of the third round, 2026-12-22 ──────────────────────────────────────────────
+
+
+def test_nobodys_search_during_a_run_is_refused_even_when_nothing_would_be_found(app):
+    # "No file contains it" is an answer too: a yes-or-no about the Vault for nobody.
+    from aura import lineage as lin
+    from aura.tools.vault import VaultError
+    _, aura = app
+    vault = aura.toolbox.vault
+    (vault.root / "a.md").write_text("a\n")
+    with lin.running():
+        for ask in (lambda: vault.search("zq" + "8nowhere"), lambda: vault.search_knowledge("zq" + "8nowhere"),
+                    lambda: vault.read("never-there.md")):
+            with pytest.raises(VaultError, match="attributed"):
+                ask()
+        with lin.as_user():
+            assert "No file" in vault.search("zq" + "8nowhere")
+
+
+def test_plan_check_with_no_holder_passes_the_same_gate_as_a_read(app):
+    from aura import lineage as lin
+    _, aura = app
+    vault = aura.toolbox.vault
+    (vault.root / "notes.md").write_text("a guess\n")
+    with lin.running():
+        result = probe(vault, "contains", "notes.md", "guess")
+        assert result.status == "unproven" and "attributed" in result.why  # nobody's check: no yes and no no
+        before = lin.background_seen
+        with lin.background("job:checker"):
+            assert probe(vault, "contains", "notes.md", "guess").status == "passed"
+        assert lin.background_seen > before
+
+
+def test_plan_check_records_the_version_it_compared(app, monkeypatch):
+    from aura import lineage as lin
+    from aura import path_checks
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    monkeypatch.setattr(path_checks, "MAX_READ", 16)
+    long_text = b"start " + b"x" * 64 + b" end\n"
+    (vault.root / "long.md").write_bytes(long_text)
+    (vault.root / "short.md").write_bytes(b"short\n")
+    thread = holder("thread", "t-versions")
+    records.begin(thread)
+    with lin.acting_for(thread):
+        probe(vault, "contains", "long.md", "start")
+        probe(vault, "contains", "short.md", "short")
+    digests = {row[0] for row in records._db.execute("SELECT digest FROM edges WHERE holder = ?", (thread,))}
+    assert digests == {sha(long_text), sha(b"short\n")}  # the whole file's bytes, from the one read
+
+
+def test_every_way_the_saver_reads_a_thread_is_guarded(settings):
+    from aura.lineage import HeldContext
+    aura, _ = chat(settings, ("read_file", {"path": "report.md"}))
+    (aura.toolbox.vault.root / "report.md").write_text("figures\n")
+    run_turn(aura)
+    saver = aura.toolbox.checkpointer()
+    config = {"configurable": {"thread_id": aura.thread_id, "checkpoint_id": "any"}}
+    flag(settings, aura, "report.md")
+    reader = getattr(saver, "get_delta_channel_history", None)
+    if reader is not None:
+        with pytest.raises(HeldContext):
+            reader(config=config, channels=["messages"])

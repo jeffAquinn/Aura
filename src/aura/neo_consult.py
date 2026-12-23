@@ -30,7 +30,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from aura import personal_data, reasoning
+from aura import lineage, personal_data, reasoning
 from aura.developer.computer import REQUEST_ID, ComputerBridge, read_json_nofollow
 from aura.display_names import names
 from aura.neo_plan import MARKERS
@@ -184,7 +184,7 @@ class ConsultBridge(ComputerBridge):
             request = self._read_request(folder / name)
             if request is None:
                 continue
-            threading.Thread(target=self._answer, args=(request_id, request), name=self.THREAD, daemon=True).start()
+            threading.Thread(target=lineage.in_background("job:neo-consult", self._answer), args=(request_id, request), name=self.THREAD, daemon=True).start()
             taken = True
         return taken
 

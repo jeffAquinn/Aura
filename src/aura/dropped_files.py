@@ -194,7 +194,10 @@ class DroppedFiles:
                 except OSError:
                     return "Blocked: this read couldn't be recorded, so it wasn't made."
             elif records is not None:
-                lineage.note_unattributed("dropped-file read")
+                try:
+                    lineage.attribute("dropped-file read")
+                except lineage.Unattributed:
+                    return "Blocked: this read couldn't be attributed to a conversation, so it wasn't made."
         except DroppedFileRefused as e:
             self.audit.record("dropped_file_refused", path=str(target), reason=str(e))
             return f"Blocked: {e}"

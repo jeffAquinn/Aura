@@ -833,9 +833,12 @@ class Guard:
             # A turn's own work is put back to Aura in `stream_turn`.
             actor = "neo" if is_neo(headers) else "user"
         # Who asked, kept through the turn's own steps: Neo's requests never see personal data.
-        # T4: the user's own request is marked as theirs for the lineage records. A turn's model and tool
-        # calls then run as its conversation (LineageMiddleware); Neo's requests stay unattributed until T4i.
-        with acting_as(actor), asked_by_actor(actor), (lineage.as_user() if actor == "user" else nullcontext()):
+        # T4: the user's own request is marked as theirs for the lineage records, and one the app sends
+        # while carrying out Neo's action as a background job's (his own records come with T4i). A turn's
+        # work then runs as its conversation (turn_step, LineageMiddleware). Anything else is nobody's.
+        marked = (lineage.as_user() if actor == "user" else lineage.background("request:neo") if actor == "neo"
+                  else nullcontext())
+        with acting_as(actor), asked_by_actor(actor), marked:
             await self.app(scope, receive, send)
 
 
@@ -1778,7 +1781,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                     log.exception("change store sweep failed")
                 time.sleep(24 * 3600)
 
-        threading.Thread(target=sweep_temporary_files, name="aura-scratch-sweep", daemon=True).start()
+        threading.Thread(target=lineage.in_background("job:scratch-sweep", sweep_temporary_files), name="aura-scratch-sweep", daemon=True).start()
 
     def idle(quiet_for: float = 300) -> bool:
         """Low activity: no turn running, no audit in progress, and nothing asked for a while."""
@@ -3847,7 +3850,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         continuous = aura.toolbox.continuous
         if continuous.state()["running"]:
             return _error(409, "A check is already running.")
-        threading.Thread(target=continuous.run, args=(DEEP,), daemon=True).start()
+        threading.Thread(target=lineage.in_background("job:continuous-audit", continuous.run), args=(DEEP,), daemon=True).start()
         return JSONResponse({**continuous.state(), "running": True}, status_code=202)
 
     @app.post("/v1/tasks", status_code=202)

@@ -20,6 +20,7 @@ result with its reason.
 from __future__ import annotations
 
 import ast
+import hashlib
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -201,9 +202,20 @@ def describe(check: dict) -> str:
             "judged": "judged (unproven)"}.get(kind, str(kind))
 
 
+class _Unavailable(Exception):
+    """The file is held, or the read couldn't be recorded: the check has no answer. Not "no"."""
+
+
 def _file(vault: Any, path: str, need_text: bool) -> tuple[str | None, str]:
     """The file's text ("" when not needed) through the Vault, or None and why not. Neo is never
-    shown personal data: the Vault refuses it and audits the refusal, as every read does."""
+    shown personal data: the Vault refuses it and audits the refusal, as every read does.
+
+    A check is another way to a file's content (Aura's ruling, 2026-12-22): asked again and again, a
+    `contains` check would spell held bytes out one guess at a time. So this read passes the same
+    hold check as every Vault read, over the whole file, and a held file (by its path, its bytes or
+    as something written from held content) raises _Unavailable: the check is unproven, never passed
+    or failed. The text that is compared is on record for the conversation first (Security T4)."""
+    from aura.holds import REFUSAL
     from aura.tools.vault import VaultError
 
     try:
@@ -211,15 +223,34 @@ def _file(vault: Any, path: str, need_text: bool) -> tuple[str | None, str]:
         if personal_data.for_neo():  # by its name and before looking: the answer never tells whether it is there
             for is_dir in (False, True):
                 vault._refuse_personal(vault.rel(target), is_dir=is_dir)
+        policy = vault.policy()
+        # The held path decides before the file is looked at (Aura's review 3): "doesn't exist" would
+        # answer a question about a held file, and so would a difference in how long the answer takes.
+        if policy.restricted and policy.matches(target, ""):
+            raise _Unavailable(REFUSAL)
         if target.is_dir() and not need_text:  # "Notes/Meetings exists": the folder a plan made
             return "", ""
         if not target.is_file():
             return None, f"{path} doesn't exist"
+        if not (need_text or personal_data.for_neo() or policy.restricted):
+            return "", ""
+        with personal_data.open_plain(target) as handle:
+            data = handle.read(MAX_READ + 1)
+            cut = len(data) > MAX_READ
+            # One read: the bytes that are hold-checked are the bytes that are recorded and compared. A
+            # prefix can't show the whole file is permitted, so a longer file is hashed to its end.
+            whole = hashlib.sha256(data)
+            while cut and (chunk := handle.read(1 << 20)):
+                whole.update(chunk)
+        if policy.restricted and policy.matches(target, whole.hexdigest()):
+            raise _Unavailable(REFUSAL)
+        if need_text:  # recorded for the conversation, or refused for nobody: the same gate as a Vault read
+            try:
+                vault._record_inputs([(target, whole.hexdigest())])
+            except VaultError as error:
+                raise _Unavailable(str(error)) from error
         if not (need_text or personal_data.for_neo()):
             return "", ""
-        with target.open("rb") as handle:
-            data = handle.read(MAX_READ + 1)
-        cut = len(data) > MAX_READ
         data = data[:MAX_READ]
         text = None if b"\x00" in data[:8192] else data.decode("utf-8", errors="replace")
         vault._refuse_personal(vault.rel(target), text)
@@ -301,7 +332,10 @@ def evaluate(check: Any, result: str, vault: Any, runs: Any = None) -> CheckResu
             why = f"found {count}, needed at least {normal['n']}"
             return (CheckResult(UNPROVEN, f"{why} in the first {len(sample):,} characters")
                     if truncated else CheckResult(FAILED, why))
-        text, why = _file(vault, normal["path"], need_text=kind == "contains")
+        try:
+            text, why = _file(vault, normal["path"], need_text=kind == "contains")
+        except _Unavailable as held:
+            return CheckResult(UNPROVEN, str(held))  # no yes and no no about held content
         if text is None:
             return CheckResult(FAILED, why)
         if kind == "file_exists" or normal["text"].casefold() in text.casefold():
