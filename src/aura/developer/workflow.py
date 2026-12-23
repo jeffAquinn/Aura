@@ -199,7 +199,7 @@ class VaultTask:
         copy = self.copy
         return {"key": key, "id": self.id, "engine": self.engine, "task": cap(self.task, 300),
                 "copy": copy and {"folder": copy.folder, "files": copy.files, "folders": sorted(copy.folders),
-                                  "bytes": copy.bytes},
+                                  "bytes": copy.bytes, "times": copy.times},
                 "changes": [{k: v for k, v in vars(c).items() if k != "diff"} for c in self.changes],
                 "summary": self.summary, "error": cap(self.error, 500), "stopped": self.stopped,
                 "timed_out": self.timed_out}  # fmt: skip
@@ -207,7 +207,8 @@ class VaultTask:
     @classmethod
     def restore(cls, data: dict[str, Any]) -> VaultTask:
         c = data.get("copy")
-        copy = vt.Copy(c["folder"], dict(c["files"]), set(c["folders"]), int(c["bytes"])) if c else None
+        copy = vt.Copy(c["folder"], dict(c["files"]), set(c["folders"]), int(c["bytes"]),
+                       times={k: int(v) for k, v in (c.get("times") or {}).items()}) if c else None
         return cls(id=data["id"], engine=data["engine"], task=data.get("task", ""), copy=copy,
                    changes=[vt.Change(**ch) for ch in data.get("changes", [])], summary=data.get("summary", ""),
                    error=data.get("error"), stopped=bool(data.get("stopped")), timed_out=bool(data.get("timed_out")))  # fmt: skip

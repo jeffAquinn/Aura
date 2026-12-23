@@ -1628,3 +1628,28 @@ def test_the_maps_refresh_doesnt_wash_a_version_made_from_held_content(app, owne
     before = (vault.root / vault_map.MAP).read_bytes()
     (vault.root / "Knowledge" / "moon.md").write_text("# Moon\n")
     assert vault_map.refresh(vault) == "on hold" and (vault.root / vault_map.MAP).read_bytes() == before
+
+
+def test_a_jobs_copy_is_judged_by_the_time_recorded_when_it_was_copied(app, owner, tmp_path):
+    # Aura's ruling on T4i-2 (same cause as decision 6, finding 1): judged by the Vault path now, a
+    # copied file that was since replaced by an older-looking one, or deleted, fell out of the line.
+    import os
+    import time
+
+    from aura.developer import vault_tasks as vt
+    _, aura = app
+    vault, records = aura.toolbox.vault, aura.toolbox.lineage
+    _aged(vault.root / "report.md", 3600, "figures\n")
+    (vault.root / "Project").mkdir()
+    (vault.root / "Project" / "derived.md").write_text("made from the figures just now\n")
+    copy = vt.prepare(vault, "Project", tmp_path / "work")  # before any hold
+    assert copy.times["derived.md"] == os.stat(vault.root / "Project" / "derived.md").st_mtime_ns
+    (tmp_path / "work" / "summary.md").write_text("a summary\n")
+    changes = vt.collect(vault, copy, tmp_path / "work")
+    owner.flag(vault.root / "report.md")
+    records.uncertain_marker.write_text("lost\n")
+    long_ago = time.time() - 86_400
+    os.utime(vault.root / "Project" / "derived.md", (long_ago, long_ago))  # the path now looks older than the line
+    assert vt.blocked(vault, copy, changes, [True])
+    copy.times.clear()  # a copy from before the times were recorded: the path now can't speak for it
+    assert vt.blocked(vault, copy, changes, [True])

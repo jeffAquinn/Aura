@@ -282,9 +282,10 @@ def test_a_sandbox_call_runs_one_command_and_leaves_nothing(env):
 def test_a_sandbox_call_records_its_outcome(env, tmp_path):
     calls, _world, _audit, work = env
     seen = []
-    calls.outcomes = type("O", (), {"record": lambda self, *a: seen.append(a) or True})()
+    calls.outcomes = type("O", (), {"record": lambda self, *a, **k: seen.append((a, k)) or True})()
     calls.call(S1, work, "true")
-    assert seen == [("microvm-run", "aura-" + S1, "completed, exit 0; cleanup: removed")]
+    # T4i-2: the line is the session's, for the lineage records
+    assert seen == [(("microvm-run", "aura-" + S1, "completed, exit 0; cleanup: removed"), {"holder": "neo:" + S1})]
 
 
 # ── preflight: nothing is made ────────────────────────────────────────────────────────────────────

@@ -269,6 +269,7 @@ EARLIER_CHAT = "trinity-earlier.json"  # the last session's ChatView turns, for 
 EARLIER_TURNS, EARLIER_CHARS, EARLIER_DAYS = 16, 1_500, 7
 NEO_LOG_HEADS = "neo-log-heads"  # each Neo_Logs session's newest hash (Trust Ledger T4)
 WORKFLOWS_FOLDER = "hol-workflows"  # a session's workflow records, kept after its folder is removed (W10 F6)
+OUTCOME_LOG = lineage.holder("log", "outcomes")  # the outcomes log's own holder: every session adds to the one file
 RECORD = "session.json"
 # Where the app stages Neo intake (NeoIntake.folderComponent); the only mountable source.
 NEO_INTAKE_FOLDER = "The_Interface_Many/Neo/Incoming"
@@ -480,9 +481,10 @@ class HolAgent:
         self.masker = masker or PATTERNS_ONLY
         # Aura_Vault/Neo_Logs: the session history, each file a hash chain whose heads stay in the
         # data folder, out of every agent's reach (Trust Ledger T4).
-        self.log = NeoLog(vault.root, self.masker, heads=developer.settings.data_dir / NEO_LOG_HEADS)
+        self.log = NeoLog(vault.root, self.masker, heads=developer.settings.data_dir / NEO_LOG_HEADS,
+                          wrote=self._log_wrote)
         # Neo_Logs/outcomes.log (F6): one line per event worth counting. Only this server appends.
-        self.outcomes = OutcomeLog(vault.root, audit, self.masker)
+        self.outcomes = OutcomeLog(vault.root, audit, self.masker, wrote=self._outcome_wrote)
         self._misses: set[tuple[str, str]] = set()  # (workflow and check, what was missing) already recorded
         self._observed: set[tuple[str, str, str]] = set()  # (session, place, name) already in the audit log (N6)
         self._observing = threading.Lock()
@@ -542,6 +544,7 @@ class HolAgent:
         root = self.sessions_dir / ("h-" + uuid.uuid4().hex[:8])
         try:
             work, copy = self._prepare(self.vault.root.resolve(), root / "work")
+            HolAgent._record_copy(self.vault, root.name, copy, begin=True)
         except vt.VaultTaskError as error:
             shutil.rmtree(root, ignore_errors=True)
             raise HolAgentError(str(error)) from error
@@ -559,7 +562,7 @@ class HolAgent:
         )
         session.primary_thread_id = primary.id
         session.belief = belief  # the user's Choice 5, made before launch; Low unless chosen
-        session.earlier_chat = self._earlier_chat()
+        session.earlier_chat = self._carry_chat(root.name)
         session.blueprint = blueprint
         session.intent_mode = self.developer.settings.intent_mode
         session.adviser = adviser
@@ -1032,7 +1035,7 @@ class HolAgent:
 
             intake_mount = None
             if session.staged_source is not None:
-                intake_mount = (session.staged_source, "/neo-intake/source")
+                intake_mount = (self._intake_copy(session), "/neo-intake/source")
             # W5: Neo changes files only while the head ticket is in a stage that allows edits
             # (Check first, Implement). Every other turn runs with /work mounted read-only, which
             # refuses writes from every tool, the shell and the crew alike (A1).
@@ -1315,7 +1318,7 @@ class HolAgent:
               stop: threading.Event | None = None, by: str = USER) -> list[str]:
         """Apply the user's per-file decisions as a Ship (live and ended sessions alike): the gate
         first, before anything is written; then the commit, the Ship record, the ledger and the logs."""
-        if vt.blocked(self.vault, copy, changes, allowed):
+        if vt.blocked(self.vault, copy, changes, allowed) or (any(allowed) and HolAgent._session_held(self.vault, session_id)):
             raise ShipRefused("This material is unavailable.", False)
         override = self.masker.mask(override)  # it goes into the history, which is pushed to GitHub
         link = self._ship_intent(session_id, ledger, work, changes, allowed)
@@ -1346,10 +1349,11 @@ class HolAgent:
         if gate.kind == "reviewed" and self._lock_broken(work.parent, work):  # the checks above take minutes
             raise ShipRefused("Not shipped: the approved acceptance test changed while the checks ran. Review the "
                               "current files.", False)
-        if vt.blocked(self.vault, copy, changes, allowed):
+        if vt.blocked(self.vault, copy, changes, allowed) or (any(allowed) and HolAgent._session_held(self.vault, session_id)):
             raise ShipRefused("This material is unavailable.", False)
-        lines = vt.apply(self.vault, copy, work, changes, allowed, actor="neo", by="user" if by == USER else "neo",
-                         approval=by, session=session_id, tickets=list(gate.tickets))
+        with lineage.acting_for(HolAgent._session_holder(session_id)):  # T4i-2: what lands is the session's output
+            lines = vt.apply(self.vault, copy, work, changes, allowed, actor="neo", by="user" if by == USER else "neo",
+                             approval=by, session=session_id, tickets=list(gate.tickets))
         missed = sum(line.startswith("Not applied") for line in lines)
         if gate.kind == "reviewed" and missed:  # what lands isn't the reviewed revision: never record it as reviewed
             gate = ShipGate("unreviewed", Revision(gate.revision.snapshot, f"{missed} of the allowed file"
@@ -1436,7 +1440,7 @@ class HolAgent:
                 shutil.copytree(work, ships, symlinks=True)
                 refused = [change for change, ok in zip(changes, allowed) if not ok]
                 for change in sorted(refused, key=lambda c: (c.kind.endswith("folder"), -len(Path(c.path).parts))):
-                    self._put_back(ships, change)
+                    self._put_back(ships, change, work.parent.name if work.parent.name.startswith("h-") else "")
             checked = workspace_snapshot(ships)
             outcome = self.developer.container.run_check(ships, command, CHECK_TIMEOUT, stop, **self._goal_needs(work.parent))
         self._note_miss(outcome, f"{ledger.id}:{command}", work.parent, ledger)
@@ -1791,8 +1795,15 @@ class HolAgent:
         flagged = [(change, flags) for change, flags in reviewed if flags]
         if not flagged:
             raise HolAgentError("There are no flagged file changes to send back.")
-        for change, _ in flagged:
-            self._drop_from_workspace(session, change)
+        try:
+            for change, _ in flagged:
+                self._drop_from_workspace(session, change)
+        except HolAgentError:
+            # Stopped part-way (a held file): what is pending is read again from the workspace, so no
+            # card is left showing a change that is no longer there.
+            session.pending = vt.collect(self.vault, session.copy, session.work)
+            self._save_record(session)
+            raise
         session.pending = [change for change, flags in reviewed if not flags]
         if not session.pending:
             session.held, session.user_files = False, False
@@ -1826,11 +1837,12 @@ class HolAgent:
         return {"output": [line], "changes": [self._change(change, session) for change in session.pending]}
 
     def _drop_from_workspace(self, session: AgentSession, change: vt.Change) -> None:
-        self._put_back(session.work, change)
+        self._put_back(session.work, change, session.root.name)
 
-    def _put_back(self, folder: Path, change: vt.Change) -> None:
+    def _put_back(self, folder: Path, change: vt.Change, session_id: str = "") -> None:
         """Put one path of a workspace copy back as the Vault has it. Only inside that copy:
-        a link is removed as a link, never followed."""
+        a link is removed as a link, never followed. The Vault's file as it is now is something new
+        the session is given (T4i-2): a held one is refused, and with `session_id` it is recorded."""
         work = folder.resolve()
         target = folder / change.path
         if ".." in Path(change.path).parts or not target.parent.resolve().is_relative_to(work):
@@ -1846,7 +1858,21 @@ class HolAgent:
             source = self.vault.root / change.path
             if source.is_file() and not source.is_symlink():
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, target)
+                arriving = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.back")
+                try:  # beside it first: a refusal leaves the workspace's own version as it was
+                    copied = vt.copy_listed(source, arriving, self.vault.policy())
+                    if copied and session_id and (records := HolAgent._records(self.vault)) is not None:
+                        records.read(HolAgent._session_holder(session_id), source, copied[0])
+                    if copied:
+                        arriving.replace(target)
+                    else:  # gone from the Vault meanwhile
+                        target.unlink(missing_ok=True)
+                except vt.VaultTaskError as error:  # a held file is never copied into a workspace
+                    raise HolAgentError(str(error)) from error
+                except OSError as error:
+                    raise HolAgentError("The file couldn't be recorded, so it wasn't put back.") from error
+                finally:
+                    arriving.unlink(missing_ok=True)
 
     def _hold(self, session: AgentSession, by: str = USER) -> dict:
         terminal_id = session.terminal_id
@@ -2470,7 +2496,8 @@ class HolAgent:
         with self._lock:
             # Seen only once it is in the log (Aura's review, 2026-12-09): an append that failed is
             # tried again at the next run, never lost.
-            if key not in self._misses and self.outcomes.record("sandbox-miss", *miss):
+            who = self._session_holder(root.name) if root is not None and root.name.startswith("h-") else None
+            if key not in self._misses and self.outcomes.record("sandbox-miss", *miss, holder=who):
                 self._misses.add(key)
 
     @staticmethod
@@ -3682,6 +3709,7 @@ class HolAgent:
         fresh = session.root / ("work-" + uuid.uuid4().hex[:8])
         try:
             work, copy = self._prepare(self.vault.resolve(session.copy.folder), fresh)
+            HolAgent._record_copy(self.vault, session.root.name, copy)
         except (HolAgentError, vt.VaultTaskError, OSError) as error:  # VaultTaskError: a held file (T2)
             shutil.rmtree(fresh, ignore_errors=True)
             said = error if isinstance(error, (HolAgentError, vt.VaultTaskError)) else type(error).__name__
@@ -4500,6 +4528,7 @@ class HolAgent:
         fresh = session.root / ("work-" + uuid.uuid4().hex[:8])
         try:  # a held file refuses the copy part-way: no partial copy is left, and callers get a HolAgentError
             work, copy = self._prepare(project, fresh)
+            HolAgent._record_copy(self.vault, session.root.name, copy)
         except vt.VaultTaskError as error:
             shutil.rmtree(fresh, ignore_errors=True)
             raise HolAgentError(str(error)) from error
@@ -4562,8 +4591,8 @@ class HolAgent:
             path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:  # as written: an escape is six characters of the read cap
-                json.dump({"ended": datetime.now(UTC).isoformat(timespec="seconds"), "turns": turns}, handle,
-                          ensure_ascii=False)
+                json.dump({"ended": datetime.now(UTC).isoformat(timespec="seconds"), "turns": turns,
+                           "session": session.root.name}, handle, ensure_ascii=False)
         except OSError:
             pass  # best effort: the next session's Trinity starts without it
 
@@ -4583,6 +4612,26 @@ class HolAgent:
         if not turns or old:
             return "", []
         return raw["ended"], turns
+
+    def _carry_chat(self, session_id: str) -> tuple[str, list[tuple[str, str]]]:
+        """The earlier session's turns for this one's Trinity, with the link on record: what that
+        session was given reaches this one with its words (code review, 2026-12-23). Turns whose
+        session isn't named (kept before T4i) carry an unknown history. Not carried at all when the
+        link can't be saved, or a hold reaches the earlier session."""
+        ended, turns = self._earlier_chat()
+        records = self._records(self.vault)
+        if not turns or records is None:
+            return ended, turns
+        try:
+            with os.fdopen(os.open(self._earlier_chat_file(), os.O_RDONLY | os.O_NOFOLLOW), encoding="utf-8") as handle:
+                earlier = str(json.loads(handle.read(4 * EARLIER_TURNS * EARLIER_CHARS)).get("session") or "")
+            source = self._session_holder(earlier) if re.fullmatch(r"h-[0-9a-f]{8}", earlier) else lineage.UNKNOWN
+            if source != lineage.UNKNOWN and self._session_held(self.vault, earlier):
+                return "", []
+            records.derive(source, self._session_holder(session_id))
+        except (OSError, ValueError):
+            return "", []
+        return ended, turns
 
     def forget_earlier_chat(self) -> None:
         """The user left the conversation (New Chat, another chat, deleting it): the next session's
@@ -4641,7 +4690,7 @@ class HolAgent:
             record = json.loads((root / RECORD).read_text(encoding="utf-8"))
             raw = record["copy"]
             copy = vt.Copy(raw["folder"], dict(raw["files"]), set(raw["folders"]), int(raw["bytes"]),
-                           raw.get("profile", "hol"))
+                           raw.get("profile", "hol"), times={k: int(v) for k, v in (raw.get("times") or {}).items()})
             work = root / str(record["work"])
         except (OSError, KeyError, TypeError, ValueError) as error:
             raise HolAgentError("No such ended Neo session.") from error
@@ -4896,7 +4945,97 @@ class HolAgent:
             if copied := vt.copy_listed(path, target, policy):  # None: deleted or moved meanwhile
                 copy.files[rel.as_posix()] = copied[0]
                 copy.bytes += copied[1]
+                copy.times[rel.as_posix()] = copied[2]
         return work, copy
+
+    # ── Security T4i-2: a Neo session has its own name in the lineage records ────────────────────
+    # Aura's rulings (2026-12-23): the whole copy is the session's input, since Neo can read all of
+    # it; what a Ship writes is the session's output; a session from before this has no record, so
+    # its history is unknown and nothing of it ships while a hold is active.
+
+    @staticmethod
+    def _session_holder(session_id: str) -> str:
+        return lineage.holder("neo", session_id)
+
+    # These three take the Vault, not the agent: tests call _ship and _refresh_workspace unbound.
+    @staticmethod
+    def _records(vault: Any) -> Any:
+        return getattr(getattr(vault, "holds", None), "lineage", None)
+
+    @staticmethod
+    def _record_copy(vault: Any, session_id: str, copy: vt.Copy, begin: bool = False) -> None:
+        """Every file of the copy, as the session's input, before a turn can read it. `begin`: the
+        session starts here. Raises HolAgentError when it can't be saved: the copy isn't used."""
+        records = HolAgent._records(vault)
+        if records is None:
+            return
+        who = HolAgent._session_holder(session_id)
+        try:
+            if begin:
+                records.begin(who)
+            origin = vault.root / copy.folder
+            records.read_many(who, [(origin / rel, digest) for rel, digest in copy.files.items()])
+        except OSError as error:
+            raise HolAgentError("The session's copy couldn't be recorded, so it wasn't used.") from error
+
+    @staticmethod
+    def _session_held(vault: Any, session_id: str) -> bool:
+        """Does an active hold reach this session: something it was given, or an unknown history?"""
+        policy = vault.policy()
+        if not policy.restricted:
+            return False
+        records = HolAgent._records(vault)
+        try:
+            return records is None or records.blocks(HolAgent._session_holder(session_id), policy)
+        except (OSError, ValueError):
+            return True
+
+    def _log_wrote(self, session_id: str, path: Path, before: bytes, after: bytes) -> None:
+        # A session's own log and summary: its output, version by version.
+        if after and (records := self._records(self.vault)) is not None:
+            records.wrote(self._session_holder(session_id), path, hashlib.sha256(after).hexdigest())
+
+    def _outcome_wrote(self, holder: str | None, path: Path, before: bytes, after: bytes) -> None:
+        # One file for every session, so it has its own holder and each session that adds a line is
+        # linked into it: a hold on one session reaches the log, never the next session to append.
+        if (records := self._records(self.vault)) is not None:
+            records.added_to(OUTCOME_LOG, path, hashlib.sha256(after).hexdigest(), by=holder)
+
+    def _intake_copy(self, session: AgentSession) -> Path:
+        """The staged source as the session is given it this turn: a copy under the session's own
+        folder, each file checked against the holds and recorded as the session's input before the
+        container can read it. The Vault's intake folder itself is never mounted (code review,
+        2026-12-23: mounted live, a staged file was an input nothing checked or recorded)."""
+        source = session.staged_source
+        place = session.root / "intake"
+        target = place / source.name
+        policy, given = self.vault.policy(), []
+        shutil.rmtree(place, ignore_errors=True)
+        try:
+            place.mkdir(parents=True)
+            if source.is_file() and not source.is_symlink():
+                if copied := vt.copy_listed(source, target, policy):
+                    given.append((source, copied[0]))
+            else:
+                for current, dirs, files in os.walk(source, followlinks=False):
+                    here = Path(current)
+                    dirs[:] = [name for name in dirs if not (here / name).is_symlink()]
+                    (target / here.relative_to(source)).mkdir(parents=True, exist_ok=True)
+                    for name in files:
+                        plain = not (here / name).is_symlink() and (here / name).is_file()
+                        if plain and (copied := vt.copy_listed(here / name, target / here.relative_to(source) / name, policy)):
+                            given.append((here / name, copied[0]))
+            if given and (records := self._records(self.vault)) is not None:
+                records.read_many(self._session_holder(session.root.name), given)
+        except vt.VaultTaskError as error:  # a held file
+            shutil.rmtree(place, ignore_errors=True)
+            raise HolAgentError(str(error)) from error
+        except OSError as error:
+            shutil.rmtree(place, ignore_errors=True)
+            raise HolAgentError("The staged source couldn't be copied and recorded, so the turn didn't start.") from error
+        if not target.exists():
+            raise HolAgentError("The staged Neo intake path is unavailable.")
+        return target
 
     @staticmethod
     def chatview_text(session: AgentSession) -> str:

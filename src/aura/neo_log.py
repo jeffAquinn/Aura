@@ -16,6 +16,7 @@ from __future__ import annotations
 import gzip
 import json
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,11 @@ ENGINES = {"claude": "Claude Code", "codex": "Codex"}
 
 
 class NeoLog:
-    def __init__(self, vault_root: Path, masker: Masker | None = None, heads: Path | None = None):
+    def __init__(self, vault_root: Path, masker: Masker | None = None, heads: Path | None = None,
+                 wrote: Callable[[str, Path, bytes, bytes], None] | None = None):
+        # Security T4i-2: called with (session id, path, the file's bytes now, its bytes after) before
+        # each write here, for the lineage records. If it raises OSError, nothing is written.
+        self.wrote = wrote
         self.root = vault_root / FOLDER
         self.masker = masker or PATTERNS_ONLY
         self.heads = heads  # each session's newest hash; None: chained without heads (cut-offs not found)
@@ -83,8 +88,12 @@ class NeoLog:
                         self._last[path] = (read_head(head) if head is not None else None) or GENESIS
                 entry["prev"] = self._last[path]
                 line = json.dumps(entry, ensure_ascii=False)
-                with gzip.open(path, "at", encoding="utf-8", compresslevel=9, newline="\n") as out:
-                    out.write(line + "\n")
+                member = gzip.compress((line + "\n").encode("utf-8"), compresslevel=9)  # one more gzip member
+                if self.wrote is not None:
+                    before = path.read_bytes() if path.exists() else b""
+                    self.wrote(session_id, path, before, before + member)
+                with open(path, "ab") as out:
+                    out.write(member)
                 self._last[path] = line_hash(line)
                 if (head := self._head(path)) is not None:
                     write_head(head, self._last[path])
@@ -191,7 +200,10 @@ class NeoLog:
         summary = self._base(session_id, created).with_suffix(".md")
         try:
             with self._lock:
-                summary.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                text = ("\n".join(lines) + "\n").encode("utf-8")
+                if self.wrote is not None:  # made from the session's events
+                    self.wrote(session_id, summary, self.path(session_id, created).read_bytes(), text)
+                summary.write_bytes(text)
         except OSError:
             return None
         return summary

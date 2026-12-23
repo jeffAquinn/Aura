@@ -165,7 +165,9 @@ def test_hol_agent_mounts_only_the_explicit_staged_source_read_only(settings):
 
     assert result["changes"]
     mount = developer.container.mounts[-1]
-    assert mount == (staged, "/neo-intake/source")
+    # A copy in the session's own folder: the Vault's intake folder itself is never mounted (T4i-2).
+    assert mount[1] == "/neo-intake/source" and mount[0] != staged and not mount[0].is_relative_to(settings.vault_dir)
+    assert mount[0].read_text() == "untrusted staged source"
     assert "/neo-intake/source" in developer.container.prompts[-1]
     assert "/vault/The_Interface_Many/Neo/Incoming/source" not in developer.container.prompts[-1]
     agent.stop("terminal")
@@ -259,7 +261,9 @@ def test_hol_agent_keeps_the_staged_source_for_the_session_and_says_so(settings)
 
     # The Ingestion message stages once; later lifecycle turns still need the source. The mount
     # and the prompt must agree that it lasts for the session, not just "this turn".
-    assert developer.container.mounts == [(staged, "/neo-intake/source")] * 2
+    mounts = developer.container.mounts
+    assert len(mounts) == 2 and mounts[0] == mounts[1] and mounts[0][1] == "/neo-intake/source"
+    assert mounts[0][0].read_text() == "untrusted staged source" and not mounts[0][0].is_relative_to(settings.vault_dir)
     for prompt in developer.container.prompts:
         assert "for this session" in prompt and "for this turn" not in prompt
     agent.stop("terminal")

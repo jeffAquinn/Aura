@@ -121,6 +121,10 @@ class Copy:
     bytes: int
     profile: str = "task"  # which paths _walk leaves out: "task" (Vault tasks) or "hol" (Neo sessions)
     left_out: dict[str, str] = field(default_factory=dict)  # Vault path -> why the copy doesn't hold it (HOL: personal data)
+    # workspace-relative path -> the file's modification time (ns) when it was copied. A hold's line is
+    # judged by this, not by the Vault path now (T4i-2). A copy from before this has none, and while a
+    # line is drawn such a file counts as inside it: the path now can't say what was copied then.
+    times: dict[str, int] = field(default_factory=dict)
 
 
 def unified(vault: Vault, copy: Copy, work: Path, changes: list[Change]) -> str:
@@ -279,9 +283,10 @@ def total_size(files: list[Path]) -> int:
     return size
 
 
-def copy_listed(path: Path, target: Path, policy: Policy = EMPTY) -> tuple[str, int] | None:
-    """Copy one listed file, opened once: the sha256 and size of what was written, or None when it went since it
-    was listed. A link in the file's own place isn't followed; a folder above it swapped for one is (accepted)."""
+def copy_listed(path: Path, target: Path, policy: Policy = EMPTY) -> tuple[str, int, int] | None:
+    """Copy one listed file, opened once: the sha256 and size of what was written and the modification
+    time (ns) the file had, or None when it went since it was listed. A link in the file's own place
+    isn't followed; a folder above it swapped for one is (accepted)."""
     try:
         source = open_plain(path)
     except OSError as error:
@@ -291,18 +296,20 @@ def copy_listed(path: Path, target: Path, policy: Policy = EMPTY) -> tuple[str, 
     if policy.restricted:
         # Check before writing any bytes to an agent-visible workspace.
         with source:
+            modified = os.fstat(source.fileno()).st_mtime_ns
             data = source.read(MAX_FILE_BYTES + 1)
         if len(data) > MAX_FILE_BYTES or policy.blocks(path, data):
             raise VaultTaskError(REFUSAL)
         target.write_bytes(data)
-        return hashlib.sha256(data).hexdigest(), len(data)
+        return hashlib.sha256(data).hexdigest(), len(data), modified
     digest, size = hashlib.sha256(), 0
     with source, open(target, "wb") as out:
+        modified = os.fstat(source.fileno()).st_mtime_ns
         while chunk := source.read(1 << 20):
             out.write(chunk)
             digest.update(chunk)
             size += len(chunk)
-    return digest.hexdigest(), size
+    return digest.hexdigest(), size, modified
 
 
 def prepare(vault: Vault, folder: str, work: Path) -> Copy:
@@ -325,6 +332,7 @@ def prepare(vault: Vault, folder: str, work: Path) -> Copy:
         if copied := copy_listed(f, work / rel, policy):
             copy.files[rel] = copied[0]
             copy.bytes += copied[1]
+            copy.times[rel] = copied[2]
     # Security T4: the conversation whose tool call started this job was given these versions. On
     # record before the Developer sees the copy; a job started outside a conversation records nothing.
     vault._record_inputs([(path / rel, digest) for rel, digest in copy.files.items()])
@@ -489,6 +497,9 @@ def collect(vault: Vault, copy: Copy, work: Path) -> list[Change]:
 ORDER = {"modify": 0, "create": 0, "create_folder": 1, "delete": 2, "delete_folder": 3}
 
 
+NO_TIME = 2**63 - 1  # no time was recorded for a copied file: later than any line
+
+
 def blocked(vault: Vault, copy: Copy, changes: list[Change], allowed: list[bool]) -> bool:
     """A held input invalidates the whole proposal. Never partly apply a blocked batch."""
     if not any(allowed):
@@ -497,7 +508,9 @@ def blocked(vault: Vault, copy: Copy, changes: list[Change], allowed: list[bool]
     if not policy.restricted:
         return False
     return (policy.unavailable
-            or any(policy.matches(vault.root / copy.folder / rel, digest) for rel, digest in copy.files.items())
+            # what the job was given, as it was when it was copied: its bytes and the time they had then
+            or any(policy.matches(vault.root / copy.folder / rel, digest, modified=copy.times.get(rel, NO_TIME))
+                   for rel, digest in copy.files.items())
             # what is about to be written: a path with nothing at it is a new file (write_atomic asks again)
             or any(policy.matches(vault.root / c.path, c.after or "", missing_ok=True)
                    for c, ok in zip(changes, allowed) if ok))

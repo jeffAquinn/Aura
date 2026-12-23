@@ -73,13 +73,17 @@ def _is_date(text: str) -> bool:
 
 class OutcomeLog:
     def __init__(self, vault_root: Path, audit: AuditLog, masker: Masker | None = None,
-                 today: Callable[[], date] | None = None):
+                 today: Callable[[], date] | None = None,
+                 wrote: Callable[[str | None, Path, bytes, bytes], None] | None = None):
+        # Security T4i-2: called with (holder or None, path, the log's bytes now, its bytes after)
+        # before each append, for the lineage records. If it raises, no line is written.
+        self.wrote = wrote
         self.root, self.audit, self.masker = vault_root, audit, masker or PATTERNS_ONLY
         self.today = today or (lambda: datetime.now(UTC).date())  # UTC, as the audit log's times are
         self.path = vault_root / OUTCOME_LOG
         self._lock = threading.Lock()
 
-    def record(self, symbol: str, target: str, reason: str, proposed_by: str = "") -> bool:
+    def record(self, symbol: str, target: str, reason: str, proposed_by: str = "", holder: str | None = None) -> bool:
         """The server's own append: one line, or nothing. True exactly when the line was appended
         (Aura's review, 2026-12-09): an audit row that then can't be written doesn't make a landed
         line a refusal. Never raises: a log that can't be written must not stop the work it describes."""
@@ -92,9 +96,14 @@ class OutcomeLog:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 if self.path.parent.is_symlink() or self.path.is_symlink():
                     return False  # never written through a link
-                descriptor = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
-                with os.fdopen(descriptor, "a", encoding="utf-8", errors="replace") as handle:
-                    handle.write(line)
+                descriptor = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+                with os.fdopen(descriptor, "a+b") as handle:
+                    added = line.encode("utf-8", errors="replace")
+                    if self.wrote is not None:  # `holder`: the session whose event this is, if one
+                        handle.seek(0)
+                        before = handle.read()
+                        self.wrote(holder, self.path, before, before + added)
+                    handle.write(added)
         except Exception:  # noqa: BLE001 — whatever went wrong (the clock, the masker, the disk): no line, no raise
             return False
         try:

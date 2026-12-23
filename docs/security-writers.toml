@@ -6,7 +6,9 @@
 #
 # [vault]: functions that create, replace, move or rename something inside the Vault. `holder` says who
 # answers for what is written, for the lineage records (src/aura/lineage.py):
-#   recorded     the write is recorded for the conversation, job or chat it belongs to
+#   recorded     the write is recorded for the conversation, job, session or chat it belongs to (a
+#                Developer task is job:<id>, a Neo session neo:<id>; a log that several write is
+#                recorded as made from its earlier bytes, so a hold follows it from version to version)
 #   user         the user's own action (a request from their app); never recorded
 #   generated    Aura's own rendering or seed. `reads` says what it is made from: code, settings, the
 #                source checkout, or the names, counts and dates of Vault files. Never a Vault file's
@@ -37,7 +39,7 @@
 "chats.py:ChatArchive.save" = { holder = "recorded", writes = "Chats/<stamp title>.tmp, then published as the chat's .md by _replace (root = vault_root/Chats)", by = "the server after every turn and before a chat change (save_chat), for the open conversation" }
 "chats.py:ChatArchive.set_archived" = { holder = "recorded", writes = "rewrites the front matter of Chats/<chat>.md through a .tmp beside it", by = "user request (server archive-chat route)" }
 "concepts.py:ConceptStore._write" = { holder = "open:T4h", writes = "Concept_Ledger/CL-*.md reading copies (vault_root/Concept_Ledger); a rewrite keeps creation time only (keep_birth_time)", by = "publish() after every ledger save: conversation tool call (propose_concept, add_case) or user request (server concept change route)" }
-"developer/vault_tasks.py:_apply_one" = { holder = "open:T4i-2", writes = "creates or replaces the approved files anywhere in the Vault through Vault.write_atomic", by = "user request: approval of a Developer vault task (developer/workflow.py apply) or a HOL Ship decision (hol_agent._ship, the user's or Neo's own at his belief level)" }
+"developer/vault_tasks.py:_apply_one" = { holder = "recorded", writes = "creates or replaces the approved files anywhere in the Vault through Vault.write_atomic", by = "user request: approval of a Developer vault task (developer/workflow.py apply) or a HOL Ship decision (hol_agent._ship, the user's or Neo's own at his belief level)" }
 "dropped_files.py:DroppedFiles.copy_into_vault" = { holder = "user", writes = "Dropped/<date>/<name> through Vault.write_atomic", by = "user request (file dropped on the chat, server route)" }
 "governor/quarantine.py:clean" = { holder = "user", writes = "writes the cleaned copy's files into a hidden .clean-* folder of the Skills Inbox or Agent Inbox (its only caller is Workshop._replace_with_clean); new files, new times", by = "user request (Clean copy on a blocked Workshop card)" }
 "governor/workshop.py:Workshop._bump_improvement_version" = { holder = "open:T4i-4", writes = "rewrites skill.toml of the copy inside the Skills Inbox .offering-* folder (finish step of _into_inbox)", by = "user request (Audit of an edited installed skill) or job thread (job:build improvement)" }
@@ -60,9 +62,9 @@
 "hol.py:HolManager.prepare_session_candidate" = { holder = "user", writes = "rewrites skill.toml of the candidate in a hidden .hol-prepare-* folder of the Skills Inbox, then renames it to Skills Inbox/<name>", by = "user request (server HOL prepare route)" }
 "hol.py:HolManager.restore_original" = { holder = "user", writes = "extracts the checkout's git HEAD into a hidden .original-* folder at the Vault root, then swaps it in as Aura/ (new files, new times)", by = "user request (server restore-original route)" }
 "moments/store.py:replace" = { holder = "user", writes = "publishes Moments files (*.md.gz and the index) in the Vault's Moments folders through Store.sync (directory(self.vault, ...)); the same function also writes state.json.gz and preferences.json in the data dir (data/moments)", by = "user request (Moments approve/delete/review routes) and the moments command line" }
-"neo_log.py:NeoLog.record" = { holder = "open:T4i-2", writes = "appends each of Neo's turns to Neo_Logs/<month>/<session id>.jsonl.gz", by = "every turn of a HOL session" }
-"neo_log.py:NeoLog.summarize" = { holder = "open:T4i-2", writes = "Neo_Logs/<month>/<session id>.md (root = vault_root/Neo_Logs)", by = "HOL session end, stop or a kept session's decision (user request)" }
-"outcomes.py:OutcomeLog.record" = { holder = "open:T4i-2", writes = "appends one line to Neo_Logs/outcomes.log (vault_root/OUTCOME_LOG)", by = "user request (blueprint confirmed, server), HOL sandbox miss and microVM run during a Neo turn or sandbox bridge" }
+"neo_log.py:NeoLog.record" = { holder = "recorded", writes = "appends each of Neo's turns to Neo_Logs/<month>/<session id>.jsonl.gz", by = "every turn of a HOL session" }
+"neo_log.py:NeoLog.summarize" = { holder = "recorded", writes = "Neo_Logs/<month>/<session id>.md (root = vault_root/Neo_Logs)", by = "HOL session end, stop or a kept session's decision (user request)" }
+"outcomes.py:OutcomeLog.record" = { holder = "recorded", writes = "appends one line to Neo_Logs/outcomes.log (vault_root/OUTCOME_LOG)", by = "user request (blueprint confirmed, server), HOL sandbox miss and microVM run during a Neo turn or sandbox bridge" }
 "plans.py:PlanStore._write_copy" = { holder = "open:T4f", writes = "_scratch/Plans/<plan>.md reading copy (copy_dir = copy_folder(vault.root)); a rewrite keeps creation time only (keep_birth_time)", by = "conversation tool call (tools/plans.py creates a plan) and step transitions saved during a turn (PlanStore.save from plans.py and neo_intent.py)" }
 "resolution.py:ResolutionStore._write" = { holder = "open:T4f", writes = "Resolution/ folder copies (methodology .md files, index, graph JSON under vault_root/Resolution); a rewrite keeps creation time only (keep_birth_time)", by = "start-up (server publish), plan finished in a turn, user request (server resolution change route)" }
 "skills.py:Reading.write" = { holder = "user", writes = "writes a skill's files as read into the destination it is given: a hidden .hol-prepare-* folder of the Skills Inbox (hol.py prepare_session_candidate, inside the Vault); its other callers write a copy out of the Vault into tempfile folders (aura-skill-run-, aura-skill-tests-, aura-offer-)", by = "user request (HOL prepare), conversation tool call (skill run), job thread (skill tests), start-up (offer)" }
@@ -131,7 +133,7 @@
 "hol_agent.py:HolAgent._keep_chat" = { where = "data dir", from = "_earlier_chat_file = settings.data_dir/trinity-earlier.json" }
 "hol_agent.py:HolAgent._open_approved_plan" = { where = "session root", from = "session.root/PLAN_FILE" }
 "hol_agent.py:HolAgent._publish_skills" = { where = "workspace copy", from = "dir fd of work/.claude (_claude_folder(session.work)): skills.new, skills, skills.old" }
-"hol_agent.py:HolAgent._put_back" = { where = "workspace copy (copy out of the Vault)", from = "target = folder/change.path, folder = session.work or the goal-check copy; source = self.vault.root/change.path is only read" }
+"hol_agent.py:HolAgent._put_back" = { where = "workspace copy (copy out of the Vault)", from = "a file beside the target in session.work or the goal-check copy, written by vt.copy_listed under the hold check, then renamed into place" }
 "hol_agent.py:HolAgent._put_file" = { where = "workspace copy", from = "opened by dir fd under work = session.work (session root/work)" }
 "hol_agent.py:HolAgent._remove" = { where = "data dir", from = "kept = settings.data_dir/hol-workflows/<session id>" }
 "hol_agent.py:HolAgent._remove_entry" = { where = "workspace copy", from = "renames by dir fd inside the workspace (.claude folder or a work subfolder opened by _enter/_claude_folder)" }

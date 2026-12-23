@@ -493,7 +493,8 @@ class SandboxCalls:
             if outcome is not None and self.outcomes is not None:
                 code = f", exit {outcome.exit_code}" if outcome.ran else ""
                 try:
-                    self.outcomes.record("microvm-run", name, f"{outcome.kind}{code}; cleanup: {report}")
+                    who = f"neo:{session}" if re.fullmatch(r"h-[0-9a-f]{8}", str(session)) else None  # T4i-2: the session's line
+                    self.outcomes.record("microvm-run", name, f"{outcome.kind}{code}; cleanup: {report}", holder=who)
                 except Exception:  # noqa: BLE001 — the outcome log never changes the call
                     log.warning("the outcome log couldn't take a microvm run")
             return CallResult(outcome, message, report)

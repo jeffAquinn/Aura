@@ -438,6 +438,26 @@ class Lineage:
         """`who` is about to publish these bytes (to `path`, if they have one). Saved before it returns."""
         self._edges("out", who, [(path, digest)])
 
+    def added_to(self, shared: str, path: Path, digest: str, by: str | None = None) -> None:
+        """A file that several holders add to (a log) is about to get these bytes. The file has its own
+        holder, `shared`: every version is its output, and whoever adds a line (`by`) is linked into
+        it. So a hold that reaches one writer reaches every version of the file, and no other writer:
+        a link from each writer's earlier version would taint the next one to append (code review,
+        2026-12-23). One committed step."""
+        if not _HOLDER.fullmatch(shared) or (by is not None and not _HOLDER.fullmatch(by)):
+            raise ValueError("not a holder name")
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("not a SHA-256")
+        now, key = time.time_ns(), _key(path)
+        statements = [(f"INSERT OR IGNORE INTO holders (name, seq, at) VALUES (?, {_SEQ}, ?)", (shared, now))]
+        seen: list[tuple[str, ...]] = [("out", shared, digest, key)]
+        if by is not None and by != shared:
+            statements.append((f"INSERT OR IGNORE INTO links (parent, child, seq, at) VALUES (?, ?, {_SEQ}, ?)", (by, shared, now)))
+            seen.append(("link", by, shared))
+        statements.append((f"INSERT OR IGNORE INTO edges (kind, holder, digest, path, seq, at) VALUES (?, ?, ?, ?, {_SEQ}, ?)",
+                           ("out", shared, digest, key, now)))
+        self._commit(statements, seen=seen)
+
     def derive(self, parent: str, child: str) -> None:
         """`parent`'s content goes into `child` (a thread saved as a chat, a chat's text copied into a plan)."""
         if not _HOLDER.fullmatch(parent) or not _HOLDER.fullmatch(child):

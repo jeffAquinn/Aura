@@ -101,11 +101,17 @@ class Policy:
             digest.update(chunk)
         return digest.hexdigest() in self.digests
 
-    def matches(self, path: Path, digest: str, handle: Any = None, missing_ok: bool = False) -> bool:
+    def matches(self, path: Path, digest: str, handle: Any = None, missing_ok: bool = False,
+                modified: int | None = None) -> bool:
         """`handle`: the open file whose digest this is (a copy keeps its source's times), so the
-        window is judged by the bytes in hand and not by whatever is at `path` now."""
-        return (self.unavailable or digest in self.digests or _key(path) in self.paths
-                or self.in_window(path, handle, missing_ok))
+        window is judged by the bytes in hand and not by whatever is at `path` now. `modified`: the
+        modification time (ns) those bytes had when they were copied, recorded then: a job's copy is
+        judged by it, whatever has happened at `path` since (Aura's ruling on T4i-2)."""
+        if self.unavailable or digest in self.digests or _key(path) in self.paths:
+            return True
+        if modified is not None:
+            return self.after is not None and modified >= self.after
+        return self.in_window(path, handle, missing_ok)
 
 
 def keep_birth_time(old: Path | str, new: Path | str, dir_fd: int | None = None) -> None:
