@@ -800,6 +800,31 @@ NEO_SPEAKS = re.compile(r"^/v1/chat/?$")
 NEO_UNDER_HOLD = re.compile(r"^/v1/(conversation|chat|chat/capacity|approvals|hol/.+)/?$")
 
 
+HOLD_WATCH_S = 2.0  # how often the server looks for a change of the holds (a small file read)
+HOLD_RETRY_S = 30.0  # and how long it waits before trying again a stop that couldn't be made
+CARD_CLOSE_WAIT_S = 5.0  # how long closing a stopped conversation's card waits for the turn lock
+
+
+def hold_watch(toolbox: Any, seen: str | None) -> tuple[str | None, bool]:
+    """One look (Security T5-5): if the holds changed since `seen`, stop what they now reach. Returns
+    the revision to remember and whether every stop was made. When one couldn't be saved or told
+    ("uncertain"), the revision returned is the old one, so the next look sweeps again; a repeat
+    changes nothing for the stops that stand. The first look of a process runs the sweep too: a hold
+    flagged while Aura was not running finds whatever waited (a card, a vault task's decisions)."""
+    containment = getattr(toolbox, "containment", None)
+    if containment is None:
+        return seen, True
+    policy = toolbox.vault.policy()
+    if policy.revision == seen:
+        return seen, True
+    stops = containment.sweep(getattr(toolbox, "lineage", None), policy)
+    for stop in stops:
+        log.info("a security hold stopped %s work: %s", stop["holder"].split(":")[0], stop["state"])
+    if any(stop["state"] == "uncertain" for stop in stops):
+        return seen, False
+    return policy.revision, True
+
+
 class Guard:
     """ASGI middleware: Host check, bearer token, JSON-only POSTs, before any route runs."""
 
@@ -1670,6 +1695,24 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     lifecycle = Lifecycle(aura.toolbox.state, turn, on_cancel=cancel_turn)
     if getattr(aura.toolbox, "containment", None) is not None:
         aura.toolbox.containment.lifecycle = lifecycle  # Security T5-3: a conversation's turn is stopped by its name
+
+        def close_card(conversation: str) -> None:
+            """T5-5: the open conversation was stopped with no turn running: its waiting card is dropped,
+            as when the user starts a new chat. Its record is already void."""
+            if not turn.acquire(timeout=CARD_CLOSE_WAIT_S):  # a turn began meanwhile: it is stopped, and its own end settles it
+                return
+            try:  # under the turn lock, as every other change to the conversation between turns
+                if conversation == aura.thread_id and aura._pending is not None:
+                    with lineage.own_view():
+                        aura._settle("A security hold stopped this work; nothing was carried out.")
+            finally:
+                turn.release()
+
+        aura.toolbox.containment.close_card = close_card
+        try:  # T5-6: nothing from before this start is still running; a stop that waited for its work is confirmed
+            aura.toolbox.containment.at_start()
+        except Exception:  # the stops stay as they were, which reads as still waiting
+            log.warning("the stops couldn't be settled at start", exc_info=True)
     app.state.lifecycle = lifecycle
     masker = aura.toolbox.masker
     moments = MomentReview(aura.settings.data_dir, aura.toolbox.vault, masker.mask)
@@ -1858,6 +1901,20 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
                 time.sleep(24 * 3600)
 
         threading.Thread(target=lineage.in_background("job:scratch-sweep", sweep_temporary_files), name="aura-scratch-sweep", daemon=True).start()
+
+        def watch_holds() -> None:
+            """Security T5-5: the owner flags a file from their own terminal, in another process. When the
+            holds here change, every piece of work in flight that they now reach is stopped."""
+            seen, settled = None, True
+            while True:
+                try:
+                    seen, settled = hold_watch(aura.toolbox, seen)
+                except Exception:  # keep watching after one failed look
+                    log.exception("the hold watch failed")
+                    settled = False
+                time.sleep(HOLD_WATCH_S if settled else HOLD_RETRY_S)
+
+        threading.Thread(target=lineage.in_background("job:hold-watch", watch_holds), name="aura-hold-watch", daemon=True).start()
 
     def idle(quiet_for: float = 300) -> bool:
         """Low activity: no turn running, no audit in progress, and nothing asked for a while."""
@@ -4150,6 +4207,14 @@ def main() -> None:
         log.warning("couldn't look for abandoned sandbox input folders", exc_info=True)
     try:
         aura = Aura(settings, publish_capabilities=True)  # keeps the vault's read-only Capabilities.md current
+        if (containment := getattr(aura.toolbox, "containment", None)) is not None:
+            # Security T5-6: a job, build or session stopped before a crash may have left its container
+            # running. Aura's own are removed (as at exit) before such a stop is called confirmed. Only
+            # when one is waiting, and before this start has made any container of its own.
+            try:
+                containment.at_start(lambda: cleanup_aura_docker(aura.toolbox.audit))
+            except Exception:  # the stops stay as they were
+                log.warning("the stops from before this start couldn't be settled", exc_info=True)
         vault_map.seed(aura.toolbox.vault)  # the Codex of Emergence, laid out once
         aura.toolbox.resolution.publish()  # its folder, with today's methodology
         aura.toolbox.concepts.publish()  # T4h: a copy left as it was under a hold is brought up to date after release

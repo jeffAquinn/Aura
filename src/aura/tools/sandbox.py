@@ -119,8 +119,10 @@ def retire_old_images(docker: str, keep: str, audit: AuditLog | None = None, now
     return removed
 
 
-def cleanup_aura_docker(audit: AuditLog | None = None) -> None:
-    """Stop only Docker resources that Aura owns when its server exits.
+def cleanup_aura_docker(audit: AuditLog | None = None) -> bool:
+    """Stop only Docker resources that Aura owns when its server exits. True when none is left: every
+    one was removed, or there is no Docker to have run any. (Security T5-6 asks this at start, before
+    a stop from before a crash is called confirmed.)
 
     This is namespace-scoped: it never runs Docker's global prune commands and never stops
     containers belonging to another app. Images remain cached because they are inert and needed
@@ -131,21 +133,24 @@ def cleanup_aura_docker(audit: AuditLog | None = None) -> None:
         listed = subprocess.run([docker, "ps", "-a", "--format", "{{.ID}} {{.Names}}"],
                                 capture_output=True, text=True, timeout=15)
         if listed.returncode != 0:
-            return
+            return False
         owned = []
         for line in listed.stdout.splitlines():
             parts = line.split(maxsplit=1)
             if len(parts) == 2 and parts[1].startswith(AURA_CONTAINER_PREFIXES):
                 owned.append(parts[0])
-        for container in owned:
-            subprocess.run([docker, "rm", "-f", container], capture_output=True, timeout=30)
+        removed = [subprocess.run([docker, "rm", "-f", container], capture_output=True, timeout=30).returncode == 0
+                   for container in owned]
         # The Developer's internal network has no user data or volumes and is recreated on demand.
         subprocess.run([docker, "network", "rm", AURA_NETWORK], capture_output=True, timeout=30)
         if audit is not None:
             audit.record("docker_cleanup", containers=len(owned), network=AURA_NETWORK)
-    except (OSError, subprocess.SubprocessError, SandboxUnavailable):
+        return all(removed)
+    except SandboxUnavailable:
+        return True  # no Docker here: nothing of Aura's can be running in it
+    except (OSError, subprocess.SubprocessError):
         # Shutdown must never block Aura from quitting. The next server exit retries this cleanup.
-        return
+        return False
 
 
 @dataclass(frozen=True)

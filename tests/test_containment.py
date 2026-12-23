@@ -6,6 +6,7 @@ T7, checked against the code on 2026-12-23)."""
 from __future__ import annotations
 
 import pytest
+from test_governor import EXAMPLE, env, offline_provenance, workshop_client  # noqa: F401 (fixtures)
 from test_vault_tasks import vault_files  # noqa: F401
 
 from aura.state import StateStore
@@ -234,7 +235,8 @@ def test_a_stop_is_on_record_before_its_work_is_told_and_says_how_it_stands(tmp_
     assert found.stopped("build:b-00000000") and not found.stopped("build:b-11111111")
     again = found.stop_holder("build:b-0000beef", "asked again")
     assert not again["new"] and len(seen) == 3  # harmless: the first record stands, and the work is told again
-    assert [e["event"] for e in events] == ["containment_stop"] * 3 and "b-0000beef" not in str(events)  # by kind, never by name
+    # by kind, never by name; and once per change: asking again, with the stop standing as it stood, adds nothing
+    assert [e["event"] for e in events] == ["containment_stop"] * 2 and "b-0000beef" not in str(events)
 
 
 def test_work_that_cant_be_told_leaves_an_uncertain_stop_and_a_failed_record_signals_nothing(tmp_path, monkeypatch):
@@ -583,3 +585,305 @@ def test_the_server_gives_containment_its_workers(settings):
     assert found.plans is aura.toolbox.plans and aura.toolbox.developer.containment is found
     assert aura.toolbox.lineage.stopped == found.stopped_now
     assert found.end_session("h-00000000") is False  # nothing live by that name
+
+
+# ── T5-5: a hold stops what it reaches ──────────────────────────────────────────────────────
+# The plan: cancel affected chats, child sessions, Developer jobs, builds, queued tool calls and
+# unused approvals; a failed cancellation stays visible. A default of mine, put to Aura: work whose
+# history is only unknown is refused while the hold is active, as before, but not stopped for good.
+
+
+def test_a_new_hold_stops_the_work_in_flight_that_it_reaches_and_only_that(contained_aura):
+    import threading
+    from types import SimpleNamespace
+
+    from test_lineage import flag
+
+    from aura.lifecycle import Lifecycle
+    from aura.lineage import holder
+    aura, vault, records, containment, state = contained_aura
+    settings = aura.settings
+    reached, apart, old = holder("job", "v-0000beef"), holder("job", "v-11111111"), holder("job", "v-from-before")
+    for who in (reached, apart, aura._holder()):
+        records.begin(who)
+    (vault.root / "report.md").write_text("SOURCE-MARK\n")
+    records.read(reached, vault.root / "report.md", "0" * 64)  # a digest that is not the file's: by path
+    records.read(aura._holder(), vault.root / "report.md", "0" * 64)
+    tasks = {name: SimpleNamespace(id=name.split(":")[1], stop=threading.Event()) for name in (reached, apart, old)}
+    containment.developer = SimpleNamespace(tasks={f"call-{i}": t for i, t in enumerate(tasks.values())}, builds={},
+                                            stop_task=lambda task_id: bool(next(t for t in tasks.values() if t.id == task_id).stop.set()) or True,
+                                            stop_build=lambda build_id: False)
+    containment.lifecycle = Lifecycle(state, threading.Lock())
+    turn = containment.lifecycle.begin("chat", "mac", aura.thread_id)
+    state.add_approval("a-1", turn.id, aura.thread_id, "i-1", "d" * 64, [], "sig")
+    assert containment.sweep(records, vault.policy()) == []  # no hold: nothing is stopped
+    flag(settings, aura, "report.md")
+    done = {row["holder"]: row["state"] for row in containment.sweep(records, vault.policy())}
+    assert set(done) == {reached, aura._holder()}  # the job that read it and the conversation that read it
+    assert tasks[reached].stop.is_set() and turn.cancel.is_set() and state.approval("a-1")["state"] == "stale"
+    assert not tasks[apart].stop.is_set()  # shown to be separate: it goes on
+    assert not tasks[old].stop.is_set() and state.stop_of(old) is None  # unknown history: refused, not stopped for good
+    assert records.blocks(old, vault.policy())
+    assert containment.sweep(records, vault.policy()) and len(state.stops()) == 2  # asked again: the same two, no new record
+
+
+def test_when_the_records_are_uncertain_everything_in_flight_is_stopped(contained_aura):
+    import threading
+    from types import SimpleNamespace
+
+    from test_lineage import flag
+
+    from aura.lineage import holder
+    aura, vault, records, containment, _ = contained_aura
+    apart = holder("job", "v-11111111")
+    records.begin(apart)
+    task = SimpleNamespace(id="v-11111111", stop=threading.Event())
+    containment.developer = SimpleNamespace(tasks={"call-1": task}, builds={}, stop_task=lambda task_id: bool(task.stop.set()) or True,
+                                            stop_build=lambda build_id: False)
+    (vault.root / "report.md").write_text("SOURCE-MARK\n")
+    records.uncertain_marker.write_text("lost\n")
+    assert containment.sweep(records, vault.policy()) == [] and not task.stop.is_set()  # uncertain, but no hold: nothing to stop
+    flag(aura.settings, aura, "report.md")
+    assert [row["holder"] for row in containment.sweep(records, vault.policy())] == [apart] and task.stop.is_set()
+
+
+def test_holds_that_cant_be_read_refuse_everything_but_stop_nothing_for_good(contained_aura):
+    import threading
+    from types import SimpleNamespace
+
+    from test_lineage import flag
+
+    from aura.holds import OwnerCases
+    from aura.lineage import holder
+    aura, vault, records, containment, state = contained_aura
+    job = holder("job", "v-11111111")
+    records.begin(job)
+    task = SimpleNamespace(id="v-11111111", stop=threading.Event())
+    containment.developer = SimpleNamespace(tasks={"call-1": task}, builds={}, stop_task=lambda task_id: bool(task.stop.set()) or True,
+                                            stop_build=lambda build_id: False)
+    (vault.root / "report.md").write_text("SOURCE-MARK\n")
+    flag(aura.settings, aura, "report.md")
+    OwnerCases(aura.settings.data_dir, vault.root).path.write_bytes(b"not the hold records")
+    policy = vault.policy()
+    assert policy.unavailable and records.blocks(job, policy)  # refused while it lasts
+    assert containment.sweep(records, policy) == [] and state.stops() == [] and not task.stop.is_set()
+
+
+def test_a_card_waiting_with_no_turn_running_is_closed_when_its_conversation_is_stopped(contained_aura):
+    from test_lineage import flag
+    aura, vault, records, containment, state = contained_aura
+    records.begin(aura._holder())
+    (vault.root / "report.md").write_text("SOURCE-MARK\n")
+    records.read(aura._holder(), vault.root / "report.md", "0" * 64)
+    state.add_approval("a-1", None, aura.thread_id, "i-1", "d" * 64, [], "sig")  # a card from an earlier turn, still waiting
+    closed = []
+    containment.close_card = closed.append
+    flag(aura.settings, aura, "report.md")
+    done = containment.sweep(records, vault.policy())
+    assert [row["state"] for row in done] == ["confirmed"] and state.approval("a-1")["state"] == "stale"
+    assert closed == [aura.thread_id]  # the brain's own waiting card is dropped too, or it would come back
+
+
+# ── T5-6: a restart keeps every stop ────────────────────────────────────────────────────────
+# Finding 1: after a restart a stopped build offered Retry, a stopped session's kept files could be
+# Shipped, and a card the stopped turn never registered was shown as new.
+
+
+def test_after_a_restart_a_stop_that_was_waiting_is_confirmed_and_stays(tmp_path):
+    from aura.containment import Containment
+    path = tmp_path / "state.sqlite"
+    first = StateStore(path)
+    first.begin_turn("t-1", "chat", "mac", "c-1")
+    first.stop("thread:c-1", "a hold reaches it")
+    first.stop("build:b-0000beef", "a hold reaches it")
+    first.stop("neo:h-0000beef", "a hold reaches it")
+    first.settle_stop("neo:h-0000beef", "uncertain")
+    first.close()
+    again = StateStore(path)
+    again.interrupt_unfinished_turns()
+    # A turn ran in the process that ended. A build's and a session's containers outlive a killed
+    # process, so their stops are confirmed only once Aura's containers are known to be gone.
+    assert Containment(again).at_start() == 1
+    assert Containment(again).at_start(lambda: False) == 0
+    assert {s["holder"]: s["state"] for s in again.stops()} == {
+        "thread:c-1": "confirmed", "build:b-0000beef": "requested", "neo:h-0000beef": "uncertain"}
+    asked = []
+    assert Containment(again).at_start(lambda: asked.append(1) or True) == 2 and asked == [1]  # removed once, for both
+    assert {s["state"] for s in again.stops()} == {"confirmed"}
+    assert Containment(again).at_start(lambda: asked.append(1) or True) == 0 and asked == [1]  # nothing waiting: nothing removed
+    assert again.stopped_by_hold("c-1") and not again.stopped_by_user("c-1")
+
+
+def test_a_stopped_build_offers_no_retry_after_a_restart(env, tmp_path):  # noqa: F811
+    from test_developer import SPEC, FakeContainer, developer, good
+
+    from aura.developer.workflow import DeveloperError
+    settings, workshop = env[0], env[1]
+    kept = StateStore(tmp_path / "kept-state.sqlite")  # the same store before and after the restart
+    d = developer(env, FakeContainer(good, error="the engine stopped"), state=kept)
+    build = d.start("csv_rows", SPEC, "claude", wait=True)
+    _, data = d.state.record("build", build.id)
+    d.state.put_record("build", build.id, "developing", data)  # as a restart finds a build that was running
+    d.state.stop("build:" + build.id, "a hold reaches what it was given")
+    restarted = developer(env, FakeContainer(good), state=kept)
+    found = restarted.builds[build.id]
+    assert found.stage == "interrupted" and not found.recoverable and "stopped" in found.message
+    with pytest.raises(DeveloperError, match="stopped"):
+        restarted.retry(build.id)
+    assert settings and workshop
+    d.state.put_record("build", build.id, "ready", data)  # or one that was ready, its Audit Card lost
+    found = developer(env, FakeContainer(good), state=kept).builds[build.id]
+    assert found.stage == "interrupted" and not found.recoverable and "Retry" not in found.message and "stopped" in found.message
+
+
+def test_a_card_from_a_turn_a_hold_stopped_is_not_shown_again_after_a_restart(settings):
+    from conftest import call, make_aura, tool_turn
+    from langchain_core.messages import AIMessage
+    aura, _ = make_aura(settings, tool_turn(call("write_file", path="note.md", content="x")), AIMessage("Done."))
+    events = list(aura.stream("Write a note."))
+    assert aura._pending is not None and events
+    state = aura.toolbox.state
+    state.begin_turn("t-1", "chat", "mac", aura.thread_id)
+    state.stop("thread:" + aura.thread_id, "a hold reaches this conversation")
+    state.interrupt_unfinished_turns()
+    state._db.execute("DELETE FROM approvals")  # as when the stopped turn never got to register its card
+    restarted, _ = make_aura(settings, fresh=False)
+    assert restarted._pending is None and "hold" in (restarted.recovery_note or "")
+    assert not (settings.vault_dir / "note.md").exists()
+
+
+def test_a_card_a_stop_voided_is_not_shown_again_after_a_restart(settings):
+    from conftest import call, make_aura, tool_turn
+    from langchain_core.messages import AIMessage
+    aura, _ = make_aura(settings, tool_turn(call("write_file", path="note.md", content="x")), AIMessage("Done."))
+    list(aura.stream("Write a note."))
+    assert aura._pending is not None
+    aura.toolbox.state.stop("thread:" + aura.thread_id, "a hold reaches this conversation")
+    restarted, _ = make_aura(settings, fresh=False)
+    assert restarted._pending is None and "not carried out" in (restarted.recovery_note or "")
+    assert not (settings.vault_dir / "note.md").exists()
+
+
+def test_the_watch_runs_the_sweep_when_the_holds_change_and_once_at_start(contained_aura):
+    from types import SimpleNamespace
+
+    from test_lineage import flag
+
+    from aura.server import hold_watch
+    aura, vault, records, containment, _ = contained_aura
+    swept = []
+    aura.toolbox.containment = SimpleNamespace(sweep=lambda found, policy: swept.append(policy.revision) or [])
+    first, made = hold_watch(aura.toolbox, None)
+    assert swept == [first] and made  # the first look of a process
+    assert hold_watch(aura.toolbox, first) == (first, True) and len(swept) == 1  # nothing changed: nothing done
+    (vault.root / "report.md").write_text("SOURCE-MARK\n")
+    flag(aura.settings, aura, "report.md")
+    second, made = hold_watch(aura.toolbox, first)
+    assert second != first and made and swept == [first, second]
+    assert records is not None and containment is not None
+    # A stop that couldn't be made is tried again: the revision isn't taken as seen (code review).
+    aura.toolbox.containment = SimpleNamespace(sweep=lambda found, policy: [{"holder": "job:v-1", "state": "uncertain"}])
+    assert hold_watch(aura.toolbox, first) == (first, False)
+
+
+# ── from the code review of T5-5 and T5-6 (2026-12-23) ──────────────────────────────────────
+
+
+def test_what_is_in_flight_is_named_as_the_records_name_it(tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace
+    builds = {"b-running": SimpleNamespace(stage="developing", decision=None), "b-ready": SimpleNamespace(stage="ready", decision=None),
+              "b-decided": SimpleNamespace(stage="ready", decision="approved"), "b-failed": SimpleNamespace(stage="failed", decision=None)}
+    found, store, _ = contain(
+        tmp_path, developer=SimpleNamespace(tasks={"call-1": SimpleNamespace(id="v-0000beef")}, builds=builds),
+        hol_agent=SimpleNamespace(sessions={"terminal": SimpleNamespace(root=Path("/sessions/h-0000beef"))}),
+        plans=SimpleNamespace(active=lambda: [SimpleNamespace(id="p-0000beef")]),
+        lifecycle=SimpleNamespace(current=SimpleNamespace(conversation="c-1")))
+    a_card(store, "a-2", "c-2", "t-2")
+    # A build that is ready and waiting on its Audit Card is in flight too: Approve would install it.
+    assert found.in_flight() == ["thread:c-1", "thread:c-2", "job:v-0000beef", "build:b-running", "build:b-ready",
+                                 "neo:h-0000beef", "plan:p-0000beef"]
+
+
+def test_records_that_cant_be_asked_in_this_run_stop_nothing_for_good(contained_aura):
+    import threading
+    from types import SimpleNamespace
+
+    from test_lineage import flag
+
+    from aura.lineage import holder
+    aura, vault, records, containment, state = contained_aura
+    job = holder("job", "v-11111111")
+    records.begin(job)
+    task = SimpleNamespace(id="v-11111111", stop=threading.Event())
+    containment.developer = SimpleNamespace(tasks={"call-1": task}, builds={}, stop_task=lambda task_id: bool(task.stop.set()) or True,
+                                            stop_build=lambda build_id: False)
+    (vault.root / "report.md").write_text("SOURCE-MARK\n")
+    flag(aura.settings, aura, "report.md")
+    records._db = None  # as when the record file was locked at start: a restart ends it, and nothing was lost
+    policy = vault.policy()
+    assert records.affected(policy).uncertain and not records.lost() and records.blocks(job, policy)
+    assert containment.sweep(records, policy) == [] and state.stops() == [] and not task.stop.is_set()
+
+
+def test_a_stop_tried_again_is_written_to_the_audit_log_once(tmp_path):
+    from types import SimpleNamespace
+    found, _, events = contain(tmp_path, developer=SimpleNamespace(stop_task=lambda task_id: False))
+    for _ in range(3):
+        assert found.stop_holder("job:v-0000beef", "a hold reaches it")["state"] == "confirmed"
+    assert len(events) == 1
+
+
+def test_at_start_a_plan_that_is_still_running_is_stopped_before_its_stop_is_confirmed(tmp_path):
+    from test_plans import TOOLS, step
+
+    from aura.audit import AuditLog
+    from aura.plans import PlanStore, make
+    found, store, _ = contain(tmp_path)
+    plans = PlanStore(store, AuditLog(tmp_path / "audit.jsonl"), copy_dir=tmp_path / "vault" / "_scratch" / "Plans")
+    plan = plans.create(make("Tidy the notes", [step("Search the vault", tool="search_vault", done_when="listed")], TOOLS))
+    store.stop("plan:" + plan.id, "a hold reaches it")
+    store.settle_stop("plan:" + plan.id, "uncertain")  # it couldn't be told: the plan is still active
+    assert found.at_start() == 0 and store.stop_of("plan:" + plan.id)["state"] == "uncertain"  # no plans to ask: not known
+    found.plans = plans
+    assert found.at_start() == 1 and plans.get(plan.id).stopped and plans.active() == []
+
+
+def waiting_card(settings):
+    from conftest import call, make_aura, tool_turn
+    from fastapi.testclient import TestClient
+    from langchain_core.messages import AIMessage
+    from test_lineage import TOKEN
+
+    from aura.server import create_app
+    aura, _ = make_aura(settings, tool_turn(call("write_file", path="note.md", content="x")), AIMessage("Done."))
+    app = create_app(aura, TOKEN, None)
+    TestClient(app, base_url="http://127.0.0.1")
+    list(aura.stream("Write a note."))
+    assert aura._pending is not None and aura.approval_id
+    return aura, app
+
+
+def test_the_servers_own_closing_of_a_stopped_card_waits_for_the_turn_lock(settings, monkeypatch):
+    from aura import server
+    monkeypatch.setattr(server, "CARD_CLOSE_WAIT_S", 0.05)
+    aura, app = waiting_card(settings)
+    found = aura.toolbox.containment
+    found.close_card("another-conversation")
+    assert aura._pending is not None  # not this conversation's card
+    with app.state.turn:  # a turn, or anything else that changes the conversation, is at work
+        found.close_card(aura.thread_id)
+        assert aura._pending is not None
+    assert found.stop_holder("thread:" + aura.thread_id, "a hold reaches it")["state"] == "confirmed"
+    assert aura._pending is None and aura.approval_id is None  # stopped with no turn running: the card is closed
+    assert not (settings.vault_dir / "note.md").exists()
+
+
+def test_a_card_voided_while_its_turn_was_ending_is_closed_when_it_is_answered(settings):
+    from aura.brain import StaleApproval
+    aura, _ = waiting_card(settings)
+    aura.toolbox.state.stop("thread:" + aura.thread_id, "a hold reaches it")  # the record is void; the card still waits
+    with pytest.raises(StaleApproval, match="cancelled"):
+        list(aura.resume([True]))
+    assert aura._pending is None  # a later message isn't blocked by a card nobody can answer
+    assert not (settings.vault_dir / "note.md").exists()

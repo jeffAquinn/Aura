@@ -231,6 +231,17 @@ class StateStore:
         return bool(self._query("SELECT 1 FROM turns WHERE conversation = ? AND state = 'running' AND cancel_requested & ? "
                                 "LIMIT 1", (conversation, CONTAINED)))  # fmt: skip
 
+    def stopped_by_hold(self, conversation: str) -> bool:
+        """Was this conversation's last turn stopped by a hold? Asked at start, before a card of it is
+        shown again (Security T5-6)."""
+        rows = self._query("SELECT cancel_requested FROM turns WHERE conversation = ? AND state != 'refused' "
+                           "ORDER BY rowid DESC LIMIT 1", (conversation,))  # fmt: skip
+        return bool(rows and rows[0]["cancel_requested"] & CONTAINED)
+
+    def pending_conversations(self) -> list[str]:
+        """The conversations with a card still waiting for an answer."""
+        return [row["conversation"] for row in self._query("SELECT DISTINCT conversation FROM approvals WHERE state = 'pending'")]
+
     def contained(self, turn_id: str | None) -> bool:
         """Was this turn stopped by a hold? Asked at each of its last steps (Security T5)."""
         rows = self._query("SELECT cancel_requested FROM turns WHERE id = ?", (turn_id,)) if turn_id else []

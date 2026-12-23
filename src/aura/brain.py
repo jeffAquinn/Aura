@@ -1933,6 +1933,9 @@ class Aura:
                            "unknown, so it was not repeated.")  # fmt: skip
             elif record and record["state"] != "pending":
                 problem = "An approval request went stale while Aura was restarting; it was not carried out."
+            elif self.toolbox.state.stopped_by_hold(self.thread_id):
+                # T5-6: the turn was stopped by a hold before its card was registered. It is not shown as new.
+                problem = "A security hold stopped this work before Aura restarted; it was not carried out."
             elif self._needs_lost_task(state):
                 problem = ("Aura restarted, and the developer's working copy for the changes you were reviewing "
                            "couldn't be kept. Nothing was written to your vault.")  # fmt: skip
@@ -2881,6 +2884,12 @@ class Aura:
         answering = self.approval_id
         origin, reply_to = self.pending_origin()  # the continuation belongs to the card's turn
         if answering and not self.toolbox.state.claim_approval(answering):  # exactly one answer runs
+            record = self.toolbox.state.approval(answering)
+            if record is not None and record["state"] == "stale":
+                # T5-5: voided while its turn was still ending (a stop, a hold). The card can't be
+                # answered any more; left waiting it would block every later message.
+                self._settle("That request was cancelled, so nothing was carried out.")
+                raise StaleApproval("That request was cancelled, so nothing was carried out. Ask again if you still want it.")
             raise StaleApproval("That approval was already answered.")
         self.turn_id = turn_id
         self.origin, self.reply_to = origin, reply_to

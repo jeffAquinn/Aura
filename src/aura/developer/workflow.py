@@ -265,15 +265,18 @@ class Developer:
         for build_id, stage, data in self.state.records("build"):
             build = Build.restore(data)
             build.feed.extend(self.state.events("build", build_id))
+            stopped = self.state.stop_of(lineage.holder("build", build_id)) is not None  # T5-6: a stop outlives a restart
             if stage in RUNNING:
-                build.stage, build.recoverable, build.finished = "interrupted", True, _now()
+                build.stage, build.recoverable, build.finished = "interrupted", not stopped, _now()
                 build.message = (f"Aura restarted while this build was {stage}. Nothing was installed; its "
-                                 "log is kept. Retry to build it again.")  # fmt: skip
+                                 "log is kept. " + ("A security hold stopped it: a new build starts clean."
+                                                    if stopped else "Retry to build it again."))  # fmt: skip
                 build.scratch = str(self._dir(build)) if self._dir(build).exists() else None
             elif stage == "ready" and build.decision is None and build.task_id not in self.workshop.tasks:
-                build.stage, build.recoverable = "interrupted", True
+                build.stage, build.recoverable = "interrupted", not stopped
                 build.message = ("Aura restarted before you reviewed this build, and its Audit Card couldn't "
-                                 "be kept. Nothing was installed. Retry to build it again.")  # fmt: skip
+                                 "be kept. Nothing was installed. " + ("A security hold stopped it: a new build starts clean."
+                                                                       if stopped else "Retry to build it again."))  # fmt: skip
             self._attach(build)
             if build.stage != stage:
                 self._save(build)
@@ -355,6 +358,8 @@ class Developer:
 
     def retry(self, build_id: str) -> Build:
         old = self.builds.get(build_id)
+        if old is not None and self.state.stop_of(lineage.holder("build", build_id)) is not None:
+            raise DeveloperError("this build was stopped by a security hold, so it can't be retried; a new build starts clean")
         if old is None or not old.recoverable:
             raise DeveloperError("only an interrupted build can be retried")
         # T4i-4: started by the user, but its specification is the old build's, which came from a

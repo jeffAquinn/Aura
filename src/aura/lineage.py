@@ -674,6 +674,11 @@ class Lineage:
                               first=(who,))
         return [dict(zip(("id", "holder", "destination", "at", "outcome"), row, strict=True)) for row in rows]
 
+    def lost(self) -> bool:
+        """Were records lost (the mark only the user's trust-records clears)? Not the same as records
+        that can't be asked in this run, which a restart ends by itself."""
+        return self.uncertain_marker.exists()
+
     def affected(self, policy: Policy) -> Affected:
         """Everything the active holds reach. Uncertain when holds can't be read, or when records were
         lost while a hold is active."""
