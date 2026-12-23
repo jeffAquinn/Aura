@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import shutil
 import threading
 import time
@@ -45,6 +46,7 @@ from aura.state import StateStore, cap
 from aura.tools.vault import Vault, VaultError, human_size
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "examples" / "skills" / "pdf_text"
+log = logging.getLogger(__name__)
 RUNNING = ("queued", "developing", "auditing", "repairing")
 KEEP_SCRATCH = 24 * 3600.0  # seconds a failed or interrupted job's scratch folder is kept, for diagnosis
 CREDENTIAL_COPIES = ("codex", "codex.sum")  # an engine's per-run sign-in copy: never kept
@@ -236,6 +238,7 @@ class Developer:
         self.connection_checks: dict[str, dict[str, str | None]] = {}
         self.on_ready: Callable[[Build], None] = lambda b: None  # e.g. a spoken status line
         self.policy: Callable[[], Any] | None = None  # the active holds (the Vault's), set where Aura is built
+        self.containment: Any = None  # aura.containment.Containment: told when a job or build reaches its end (T5)
         self._busy = threading.Lock()
         self.state = state or StateStore(None)
         self.masker = masker or PATTERNS_ONLY
@@ -244,6 +247,13 @@ class Developer:
                                    getattr(self.engines.get("codex"), "home", CODEX_HOME))
         self._recover()
         self.sweep()
+
+    def _ended(self, holder: str) -> None:
+        if self.containment is not None:
+            try:
+                self.containment.ended(holder)
+            except Exception:  # a stop that can't be confirmed stays as it is
+                log.warning("the end of %s couldn't be recorded for its stop", holder.split(":")[0], exc_info=True)
 
     # ── restart recovery ────────────────────────────────────────────────────────────────────
 
@@ -564,6 +574,7 @@ class Developer:
             self.state.put_record("vault_task", key, "awaiting", t.record(key))
             self.audit.record("vault_task_ran", task=t.id, engine=engine, changes=len(t.changes), stopped=t.stopped,
                               timed_out=t.timed_out, error=bool(t.error))  # fmt: skip
+            self._ended(lineage.holder("job", t.id))  # T5: its engine has ended; a stop waiting for that is confirmed
             return t
         finally:
             self._busy.release()
@@ -601,12 +612,37 @@ class Developer:
         try:
             if allowed is None or t.copy is None:
                 return []
+            stopped = getattr(getattr(vault.holds, "lineage", None), "stopped", None)
+            if stopped is not None and stopped(lineage.holder("job", t.id)):
+                # T5-4: asked before the first change, so a stopped job's proposal is never partly applied.
+                return [f"Not applied: this work was stopped: {change.headline()}" for change in t.changes]
             with lineage.acting_for(lineage.holder("job", t.id)):  # T4i: what is written is the job's output
                 return vt.apply(vault, t.copy, self.settings.dev_dir / t.id / "work", t.changes, allowed)
         finally:
             shutil.rmtree(self.settings.dev_dir / t.id, ignore_errors=True)
             self.state.delete_record("vault_task", key)
             self.audit.record("vault_task_finished", task=t.id, allowed=sum(allowed or []), changes=len(t.changes))
+
+    def stop_build(self, build_id: str) -> bool:
+        """Tell the build with this id to stop (Security T5-3). True if it was running."""
+        build = self.builds.get(build_id)
+        if build is None or build.stage not in RUNNING:
+            return False
+        if not build.stop.is_set():
+            build.stop.set()
+            build.say("Stopping…")
+        return True
+
+    def stop_task(self, task_id: str) -> bool:
+        """Tell the vault task with this id (v-…) to stop (Security T5-3). True if it was running: a
+        task is kept under its tool call's id, so it is found by its own."""
+        told = False
+        for key, t in list(self.tasks.items()):
+            if t.id == task_id:
+                t.stop.set()
+                found = self.state.record("vault_task", key)
+                told = told or (found is not None and found[0] == "running")  # awaiting a decision: nothing is running
+        return told
 
     def stop_tasks(self) -> None:
         """Stop any vault task that's running (e.g. the user pressed Stop in the chat)."""
@@ -633,6 +669,7 @@ class Developer:
                     shutil.rmtree(folder, ignore_errors=True)  # the scratch workspace and run files
                 self._save(build)
                 self._record(build)
+                self._ended(lineage.holder("build", build.id))  # T5: a stop that was waiting for this is confirmed
                 if build.stage == "ready":
                     self.on_ready(build)
 

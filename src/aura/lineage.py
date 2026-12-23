@@ -177,6 +177,11 @@ def attribute(what: str) -> None:
         background_seen += 1
 
 
+class Stopped(OSError):
+    """The work this record is for has been stopped (Security T5): nothing is recorded for it, so by
+    the rule every caller already follows, nothing is read, written or sent."""
+
+
 class Sent:
     """One send being made. `outcome` is what is recorded when it ends: the caller sets "unknown" for a
     call it gave up waiting for, since it may still have arrived."""
@@ -467,6 +472,7 @@ class Lineage:
     def _edges(self, kind: str, who: str, files: Iterable[tuple[Path | None, str]]) -> None:
         if not _HOLDER.fullmatch(who):
             raise ValueError("not a holder name")
+        self._refuse_stopped(who)
         rows = []
         for path, digest in files:
             if not re.fullmatch(r"[0-9a-f]{64}", digest):
@@ -475,6 +481,21 @@ class Lineage:
         if rows:
             self._commit([(f"INSERT OR IGNORE INTO edges (kind, holder, digest, path, seq, at) VALUES (?, ?, ?, ?, {_SEQ}, ?)",
                            (*row, time.time_ns())) for row in rows], seen=rows)
+
+    # Security T5-4: set where Aura is built (Containment.stopped_now). Asked at every last step that
+    # needs a record: an input about to be given, an output about to be published, a send about to
+    # leave. A stop on record for that work refuses the record, and with it the step.
+    stopped: Callable[[str], bool] | None = None
+
+    def _refuse_stopped(self, who: str) -> None:
+        if self.stopped is not None and self.stopped(who):
+            raise Stopped("this work was stopped, so nothing more is recorded for it")
+
+    def refuse_stopped(self, who: str | None) -> None:
+        """Raise Stopped if `who`'s work has been stopped. For a last step that needs no record of its
+        own: a deletion, a new folder, an emptied file, a decision about to be applied."""
+        if who is not None:
+            self._refuse_stopped(who)
 
     def read(self, who: str, path: Path | None, digest: str) -> None:
         """`who` is about to be given these bytes (from `path`, if they have one). Saved before it returns."""
@@ -498,6 +519,8 @@ class Lineage:
             raise ValueError("not a holder name")
         if not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError("not a SHA-256")
+        if by is not None:
+            self._refuse_stopped(by)
         now, key = time.time_ns(), _key(path)
         statements = [(f"INSERT OR IGNORE INTO holders (name, seq, at) VALUES (?, {_SEQ}, ?)", (shared, now))]
         seen: list[tuple[str, ...]] = [("out", shared, digest, key)]
@@ -535,6 +558,10 @@ class Lineage:
         unknown only while nothing is linked into it: its first link from a known parent would make
         it look on record too (code reviews, 2026-12-23). So a new holder is begun before it is
         linked, and one that is unknown at this moment is marked as such for good."""
+        if parent != UNKNOWN:
+            # T5-4: stopped work starts nothing and hands nothing on: no new job, plan or reply is made
+            # from it under another name.
+            self._refuse_stopped(parent)
         if (child != UNKNOWN and self.unknown_history(child)) or (parent != UNKNOWN and self.unknown_history(parent)):
             self.derive(UNKNOWN, child)
         self.derive(parent, child)
@@ -545,6 +572,7 @@ class Lineage:
         No address and no payload is ever stored."""
         if not _HOLDER.fullmatch(who) or not _DESTINATION.fullmatch(destination):
             raise ValueError("not a holder name or a destination class")
+        self._refuse_stopped(who)
         return self._commit([("INSERT INTO outbound (holder, destination, at, outcome) VALUES (?, ?, ?, 'attempted')",
                               (who, destination, time.time_ns()))], follows=False)
 

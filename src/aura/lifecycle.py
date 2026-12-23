@@ -85,7 +85,10 @@ class Lifecycle:
             if self.current is turn:
                 self.current = None
         try:
+            contained = self.store.contained(turn.id)
             self.store.finish_turn(turn.id, state, turn.tools, turn.chars, turn.error)
+            if contained:  # Security T5: a hold stopped this turn, and it has now reached its end
+                self.store.settle_stop("thread:" + turn.conversation, "confirmed")
             if state == "failed":
                 self.last_failure = f"{now()}: {turn.error or 'the turn failed'}"
                 self.store.set_meta("last_failure", self.last_failure)
@@ -102,15 +105,35 @@ class Lifecycle:
             past = self.store.turn(turn_id) if turn_id else None
             return {"stopped": False, "turn": past and {k: past[k] for k in ("id", "kind", "origin", "state")}}
         first = not turn.cancel.is_set()
-        turn.cancel.set()
+        try:
+            if first:
+                self.store.request_cancel(turn.id)  # on record before the turn is told (Security T5, finding 1)
+        finally:
+            turn.cancel.set()  # also when the record failed (a full drive): the user's Stop still stops the turn
         if first:
-            self.store.request_cancel(turn.id)
-            try:
-                self.on_cancel()
-            except Exception:  # noqa: BLE001: the turn still ends at its next step
-                pass
+            self._tell_workers()
         released = turn.released.wait(wait)
         return {"stopped": released, "turn": turn.public() | {"state": turn.state if released else "stopping"}}
+
+    def stop_conversation(self, conversation: str) -> bool:
+        """Tell the running turn to stop if it is this conversation's (Security T5-3). The stop itself
+        is already on record (StateStore.stop); this only signals. True if a turn was told. It does
+        not wait: the turn ends at its next step, and its end is what confirms the stop."""
+        with self._guard:
+            turn = self.current
+        if turn is None or turn.conversation != conversation:
+            return False
+        first = not turn.cancel.is_set()
+        turn.cancel.set()
+        if first:
+            self._tell_workers()
+        return True
+
+    def _tell_workers(self) -> None:
+        try:
+            self.on_cancel()
+        except Exception:  # noqa: BLE001: the turn still ends at its next step
+            pass
 
     def status(self) -> dict[str, Any]:
         with self._guard:

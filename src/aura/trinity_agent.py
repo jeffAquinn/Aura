@@ -46,7 +46,7 @@ from aura.neo_blueprints import header as blueprint_header
 from aura.neo_plan import plan_request
 from aura.persona import TRINITY_GUIDANCE, UNSLOP_CHAT_GUIDANCE
 from aura.reasoning import PLAN, REVIEW
-from aura.sandbox_tool import SandboxSlot
+from aura.sandbox_tool import Either, SandboxSlot
 
 MAX_HISTORY = 8_000  # characters of each transcript carried into a turn
 MAX_TURNS = 40  # ChatView exchanges kept per Neo session
@@ -271,6 +271,10 @@ class TrinityAgent:
             session.sandbox_lines.append(line)
             events.put(Status(f"[Trinity] {said or line}"))
 
+        # T5: her run ends with the reply's own Stop or with the session's. Stopping a session used to
+        # leave her engine sending its workspace to the vendor until the timeout (code review).
+        ended = Either(cancel, session.stop)
+
         def work() -> None:
             # Trinity reads web pages through Aura, for sites the user allows (spec T6); read-only.
             web = sandbox = None
@@ -279,19 +283,19 @@ class TrinityAgent:
                 runner = self.developer.models.apply(engine)  # the ChatView's model and effort (Model settings, 2026-12-22)
                 if reads_web(self.hol_agent):
                     web = self.hol_agent.web_bridge(session, "Trinity", lambda line: events.put(Status(f"[Trinity] {line}")),
-                                                    run_dir=run_dir, stop=cancel)
+                                                    run_dir=run_dir, stop=ended)
                     runner = WithWebTools(runner)
                 # S4: run_in_sandbox in a reply to the user, with its own count; never for the plan request
                 # the server sends her, which reads the workspace (Aura's answer 4).
                 if asked_by != AUTO:
                     sandbox = self.hol_agent.sandbox_bridge(session, "Trinity", slot=SandboxSlot(), run_dir=run_dir,
-                                                            stop=cancel, shown=said_in_both, late="reply")
+                                                            stop=ended, shown=said_in_both, late="reply")
                 if sandbox is not None:
                     runner = WithSandboxTool(runner)
                 outcome_box.append(lineage.run_as(
                     self.hol_agent._session_holder(session.root.name), self.developer.container.run,  # T4j: the session's send
                     runner, session.work, run_dir, prompt, 0.0,
-                    self.developer.timeout, on_event, cancel, workspace_read_only=True,
+                    self.developer.timeout, on_event, ended, workspace_read_only=True,
                     **({"extra_read_only_mount": (current, CURRENT)} if mounted else {})))
             except Exception as error:  # noqa: BLE001 - reported to the user as a failed turn
                 outcome_box.append(error)

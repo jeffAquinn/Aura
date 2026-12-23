@@ -1403,6 +1403,11 @@ class Workshop:
         assert task.report is not None and task.worktree is not None
         if task.report.blocked:
             raise WorkshopError("blocked skills can't be deployed")
+        made_by = str((task.origin or {}).get("build") or "")
+        stopped = getattr(self.records, "stopped", None)
+        if made_by and stopped is not None and stopped(lineage.holder("build", made_by)):
+            # Security T5-4: asked in the step that would install it. Rejecting stays possible.
+            raise WorkshopError("the build that made this was stopped, so it can't be deployed. Reject it; a new build starts clean.")
         self._deploy(task)
         # Keep the completed task in memory for the originating Developer build to observe its
         # decision.  The UI's visible-task filter hides completed cards, while the audit log is

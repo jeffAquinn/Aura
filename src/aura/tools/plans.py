@@ -656,6 +656,20 @@ def replaced(store: PlanStore | None) -> Plan | None:
     return running
 
 
+def stop_plan(store: PlanStore | None, plan_id: str) -> bool:
+    """Stop the plan with this id if it is still running (Security T5-3). True if it was."""
+    if store is None or not any(plan.id == plan_id for plan in store.active()):
+        return False
+    for _ in range(3):  # a turn may save the plan at the same moment: read it again and retry
+        try:
+            store.change(plan_id, lambda p: p.stop(), words=False)
+            return True
+        except PlanError:
+            if not any(plan.id == plan_id for plan in store.active()):
+                return False
+    raise PlanError([f"plan {plan_id} kept changing and couldn't be stopped"])  # still running: the stop stays uncertain
+
+
 def stop_running(store: PlanStore | None) -> Plan | None:
     """The user's Stop: the running plan ends and every unfinished step is skipped. None if none runs."""
     def once() -> Plan | None:

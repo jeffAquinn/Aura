@@ -115,6 +115,7 @@ class Toolbox:
     concepts: Any = None  # aura.concepts.ConceptStore: the Concept Ledger, approved by the user
     shelf: Any = None  # aura.shelf_index.ShelfIndex: the Best Practices shelf's Guides and Notes
     lineage: Any = None  # aura.lineage.Lineage: who used which file version, and what came of it (T4)
+    containment: Any = None  # aura.containment.Containment: stops work by its name in those records (T5)
     reading: WebReading | None = None  # read_page, map_site, crawl_site: the Web Reader behind site grants
     _checkpointer: Any = field(default=None, repr=False)
 
@@ -309,5 +310,11 @@ class Toolbox:
         vault.derived = (*vault.derived, box.concepts.copy_held)
         box.shelf = ShelfIndex(vault.root, holds=holds)
         box.lineage = lineage
+        from aura.containment import Containment
+
+        box.containment = Containment(state, audit)  # Security T5-3: the server adds the turn and the sessions
+        box.containment.developer, box.containment.plans = developer, box.plans
+        developer.containment = box.containment
+        lineage.stopped = box.containment.stopped_now  # T5-4: every recorded step asks whether its work was stopped
         box.tools += concept_tools(box.concepts)
         return box

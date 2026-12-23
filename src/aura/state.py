@@ -225,6 +225,12 @@ class StateStore:
                            "ORDER BY rowid DESC LIMIT 1", (conversation,))  # fmt: skip
         return bool(rows and rows[0]["cancel_requested"] & USER_STOP)  # a hold's stop (T5) is another bit
 
+    def conversation_contained(self, conversation: str) -> bool:
+        """Is a turn of this conversation that is still running stopped by a hold? (A turn begun later
+        is new work: it carries no flag.)"""
+        return bool(self._query("SELECT 1 FROM turns WHERE conversation = ? AND state = 'running' AND cancel_requested & ? "
+                                "LIMIT 1", (conversation, CONTAINED)))  # fmt: skip
+
     def contained(self, turn_id: str | None) -> bool:
         """Was this turn stopped by a hold? Asked at each of its last steps (Security T5)."""
         rows = self._query("SELECT cancel_requested FROM turns WHERE id = ?", (turn_id,)) if turn_id else []
@@ -255,6 +261,8 @@ class StateStore:
                 voided = db.execute("UPDATE approvals SET state = 'stale', reason = ?, decided = ? "
                                     "WHERE conversation = ? AND state = 'pending'",
                                     (cap(reason, 500), now(), conversation)).rowcount  # fmt: skip
+                if turns and not new:  # stopped before, and a turn is running again: not confirmed until it ends
+                    db.execute("UPDATE stops SET state = 'requested', settled = NULL WHERE holder = ?", (holder,))
             return {"new": new, "turns": turns, "approvals": voided}
 
     def stop_of(self, holder: str) -> dict[str, Any] | None:

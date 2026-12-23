@@ -4560,6 +4560,16 @@ class HolAgent:
         self._save_record(session)
         shutil.rmtree(previous, ignore_errors=True)
 
+    def stop_session(self, session_id: str) -> bool:
+        """End the live session with this id (h-…), as `stop` does for its terminal (Security T5-3).
+        True if one was live. Its unreviewed changes are kept, and a stop on record refuses their Ship."""
+        with self._lock:
+            terminal = next((key for key, session in self.sessions.items() if session.root.name == session_id), None)
+        if terminal is None:
+            return False
+        self.stop(terminal)
+        return True
+
     def stop(self, terminal_id: str) -> None:
         """End the container session. Changes still awaiting a decision are kept for later review."""
         with self._lock:
@@ -5005,10 +5015,13 @@ class HolAgent:
     @staticmethod
     def _session_held(vault: Any, session_id: str) -> bool:
         """Does an active hold reach this session: something it was given, or an unknown history?"""
+        records = HolAgent._records(vault)
+        stopped = getattr(records, "stopped", None)
+        if stopped is not None and stopped(HolAgent._session_holder(session_id)):
+            return True  # T5-4: a stopped session ships nothing, hold or no hold: its stop is never lifted
         policy = vault.policy()
         if not policy.restricted:
             return False
-        records = HolAgent._records(vault)
         try:
             return records is None or records.blocks(HolAgent._session_holder(session_id), policy)
         except (OSError, ValueError):

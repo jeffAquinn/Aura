@@ -5,6 +5,9 @@ T7, checked against the code on 2026-12-23)."""
 
 from __future__ import annotations
 
+import pytest
+from test_vault_tasks import vault_files  # noqa: F401
+
 from aura.state import StateStore
 
 
@@ -195,3 +198,388 @@ def test_yesterdays_database_gains_the_stops_and_keeps_what_it_had(tmp_path, mon
     late = StateStore(path)
     monkeypatch.undo()
     assert late.version == state_module.SCHEMA_VERSION and late.stops() == []
+
+
+# ── T5-3: stop one piece of work by its name ────────────────────────────────────────────────
+# Finding 3: nothing mapped a holder to what stops it. A vault task and a plan had no stop by id, a
+# session only by its terminal. Finding 1: the record comes before the signal.
+
+
+def contain(tmp_path, **workers):
+    from types import SimpleNamespace
+
+    from aura.containment import Containment
+    store = StateStore(tmp_path / "state.sqlite")
+    events: list[dict] = []
+    found = Containment(store, SimpleNamespace(record=lambda event, **fields: events.append({"event": event, **fields})))
+    for name, worker in workers.items():
+        setattr(found, name, worker)
+    return found, store, events
+
+
+def test_a_stop_is_on_record_before_its_work_is_told_and_says_how_it_stands(tmp_path):
+    from types import SimpleNamespace
+    seen = []
+
+    def stop_build(build_id):
+        seen.append((build_id, found.stopped("build:" + build_id)))  # the record is there when the signal arrives
+        return build_id == "b-0000beef"
+    found, store, events = contain(tmp_path, developer=SimpleNamespace(stop_build=stop_build, stop_task=lambda task_id: False))
+    told = found.stop_holder("build:b-0000beef", "a hold reaches what it was given")
+    assert seen == [("b-0000beef", True)] and told["state"] == "requested" and told["new"]  # told: its own end confirms it
+    found.ended("build:b-0000beef")
+    assert store.stop_of("build:b-0000beef")["state"] == "confirmed"
+    gone = found.stop_holder("build:b-00000000", "a hold reaches what it was given")
+    assert gone["state"] == "confirmed" and gone["found"] == "none"  # nothing running: still on record, for a Retry to ask
+    assert found.stopped("build:b-00000000") and not found.stopped("build:b-11111111")
+    again = found.stop_holder("build:b-0000beef", "asked again")
+    assert not again["new"] and len(seen) == 3  # harmless: the first record stands, and the work is told again
+    assert [e["event"] for e in events] == ["containment_stop"] * 3 and "b-0000beef" not in str(events)  # by kind, never by name
+
+
+def test_work_that_cant_be_told_leaves_an_uncertain_stop_and_a_failed_record_signals_nothing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    told = []
+
+    def breaks(task_id):
+        told.append(task_id)
+        raise RuntimeError("the worker went away")
+    found, store, _ = contain(tmp_path, developer=SimpleNamespace(stop_task=breaks, stop_build=lambda build_id: False))
+    assert found.stop_holder("job:v-0000beef", "a hold reaches it")["state"] == "uncertain"  # visible until someone looks
+
+    def fails(holder, reason):
+        raise OSError("the disk is full")
+    monkeypatch.setattr(store, "stop", fails)
+    import pytest
+    with pytest.raises(OSError):
+        found.stop_holder("job:v-11111111", "a hold reaches it")
+    assert told == ["v-0000beef"]  # not saved, so not signalled
+
+
+def test_each_kind_of_work_is_reached_by_its_own_name(tmp_path, settings):
+    import threading
+    from types import SimpleNamespace
+
+    from test_plans import TOOLS, step
+
+    from aura.audit import AuditLog
+    from aura.developer.workflow import Developer
+    from aura.lifecycle import Lifecycle
+    from aura.plans import PlanStore, make
+    from aura.tools.plans import stop_plan
+    store = StateStore(tmp_path / "state.sqlite")
+    # a conversation's turn
+    cancelled = []
+    lifecycle = Lifecycle(store, threading.Lock(), on_cancel=lambda: cancelled.append(True))
+    turn = lifecycle.begin("chat", "mac", "c-1")
+    assert not lifecycle.stop_conversation("c-other") and not turn.cancel.is_set()
+    assert lifecycle.stop_conversation("c-1") and turn.cancel.is_set() and cancelled == [True]
+    lifecycle.end(turn, "stopped")
+    assert not lifecycle.stop_conversation("c-1")  # nothing running
+    # a vault task and a build, each by its own id
+    task = SimpleNamespace(id="v-0000beef", stop=threading.Event())
+    build = SimpleNamespace(stage="developing", stop=threading.Event(), say=lambda text: None)
+    waiting = SimpleNamespace(id="v-waiting", stop=threading.Event())
+    stages = {"call-1": ("running", {}), "call-2": ("awaiting", {})}
+    developer = SimpleNamespace(tasks={"call-1": task, "call-2": waiting}, state=SimpleNamespace(record=lambda kind, key: stages.get(key)),
+                                builds={"b-0000beef": build, "b-done": SimpleNamespace(stage="ready")})
+    assert Developer.stop_task(developer, "v-0000beef") and task.stop.is_set() and not Developer.stop_task(developer, "v-none")
+    assert not Developer.stop_task(developer, "v-waiting") and waiting.stop.is_set()  # awaiting a decision: nothing is running
+    assert Developer.stop_build(developer, "b-0000beef") and build.stop.is_set()
+    assert not Developer.stop_build(developer, "b-done") and not Developer.stop_build(developer, "b-none")
+    # a plan
+    plans = PlanStore(store, AuditLog(tmp_path / "audit.jsonl"))
+    plan = plans.create(make("Tidy the notes", [step("Search the vault", tool="search_vault", done_when="listed")], TOOLS))
+    assert not stop_plan(plans, "p-none") and stop_plan(plans, plan.id) and plans.get(plan.id).stopped
+    assert not stop_plan(plans, plan.id)  # already ended
+
+
+def test_the_users_own_stop_is_saved_before_the_turn_is_told(tmp_path):
+    import threading
+
+    from aura.lifecycle import Lifecycle
+    store = StateStore(tmp_path / "state.sqlite")
+    lifecycle = Lifecycle(store, threading.Lock())
+    turn = lifecycle.begin("chat", "mac", "c-1")
+    order = []
+    real = store.request_cancel
+
+    def saved(turn_id):
+        order.append(("saved", turn.cancel.is_set()))
+        return real(turn_id)
+    store.request_cancel = saved
+    lifecycle.stop(turn.id, wait=0.0)
+    assert order == [("saved", False)] and turn.cancel.is_set() and store.stopped_by_user("c-1")
+
+
+@pytest.mark.usefixtures("editing_turns")
+def test_a_live_session_is_stopped_by_its_own_id(settings):
+    from test_lineage_jobs import neo
+    agent, _aura, project = neo(settings)
+    agent.start("terminal", "review", "Make the requested scoped change.", "codex", project)
+    session = agent.sessions["terminal"].root.name
+    assert not agent.stop_session("h-00000000") and "terminal" in agent.sessions
+    assert agent.stop_session(session) and "terminal" not in agent.sessions
+    assert not agent.stop_session(session)  # nothing live
+
+
+# ── T5-4: the stop is asked again at every last step ────────────────────────────────────────
+# Finding 2: the hold was asked before the claim, and Ship's last recheck asked about holds, not a
+# stop. Now the lineage records ask at every step that needs a record: an input about to be given,
+# an output about to be published, a send about to leave.
+
+
+@pytest.fixture
+def contained_aura(settings):
+    from conftest import make_aura
+    aura, _ = make_aura(settings)
+    return aura, aura.toolbox.vault, aura.toolbox.lineage, aura.toolbox.containment, aura.toolbox.state
+
+
+def test_a_stopped_job_reads_writes_and_sends_nothing_more(contained_aura):
+    from aura import lineage as lin
+    from aura.lineage import holder
+    from aura.tools.vault import VaultError
+    _, vault, records, containment, _ = contained_aura
+    job, other = holder("job", "v-0000beef"), holder("job", "v-11111111")
+    for who in (job, other):
+        records.begin(who)
+    (vault.root / "note.md").write_text("a note\n")
+    with lin.acting_for(job):
+        assert vault.read("note.md") == "a note\n"
+    assert containment.stop_holder(job, "a hold reaches what it was given")["state"] == "confirmed"  # nothing running to tell
+    (vault.root / "keep.md").write_text("to be kept\n")
+    with lin.acting_for(job):
+        with pytest.raises(VaultError, match="stopped"):
+            vault.write("result.md", "what the job made\n")
+        with pytest.raises(VaultError):
+            vault.read("note.md")
+        # The changes that need no record of their own are refused too (code review, 2026-12-23).
+        with pytest.raises(VaultError, match="stopped"):
+            vault.delete("keep.md")
+        with pytest.raises(VaultError, match="stopped"):
+            vault.make_folder("Made by a stopped job")
+        with pytest.raises(VaultError, match="stopped"):
+            vault.write_atomic("keep.md", b"", overwrite=True)
+        with pytest.raises(VaultError, match="stopped"):
+            vault.trash(["_scratch/x.md"])
+        with pytest.raises(lin.Stopped):  # and it starts nothing under a new name, nor adds to a shared file
+            records.passes(job, holder("job", "v-22222222"))
+        with pytest.raises(lin.Stopped):
+            records.added_to(holder("log", "outcomes"), vault.root / "Neo_Logs" / "outcomes.log", "a" * 64, by=job)
+        made = []
+        with pytest.raises(lin.Stopped), lin.sending(records, job, "engine:anthropic"):
+            made.append("sent")
+    assert (vault.root / "keep.md").read_text() == "to be kept\n" and not (vault.root / "Made by a stopped job").exists()
+    assert made == [] and not (vault.root / "result.md").exists() and records.outbound_of(job) == []
+    with lin.acting_for(other):  # other work is untouched
+        vault.write("other.md", "another job's work\n")
+        assert vault.read("note.md") == "a note\n"
+
+
+def test_a_stopped_conversation_takes_no_further_step_and_its_next_turn_is_new_work(contained_aura):
+    from aura import lineage as lin
+    from aura.tools.vault import VaultError
+    aura, vault, records, containment, state = contained_aura
+    thread, conversation = aura._holder(), aura.thread_id
+    records.begin(thread)
+    state.begin_turn("t-1", "chat", "mac", conversation)
+    assert not containment.stopped_now(thread)
+    containment.stop_holder(thread, "a hold reaches this conversation")
+    assert containment.stopped_now(thread)
+    with lin.acting_for(thread), pytest.raises(VaultError, match="stopped"):
+        vault.write("late.md", "written after the stop\n")
+    state.finish_turn("t-1", "stopped")
+    state.begin_turn("t-2", "chat", "mac", conversation)  # what the user starts later
+    assert not containment.stopped_now(thread)
+    with lin.acting_for(thread):
+        vault.write("new.md", "new work\n")
+    assert state.stop_of(thread) is not None  # the record of the stop stays
+
+
+def test_a_turns_end_confirms_its_conversations_stop(tmp_path):
+    import threading
+
+    from aura.lifecycle import Lifecycle
+    store = StateStore(tmp_path / "state.sqlite")
+    lifecycle = Lifecycle(store, threading.Lock())
+    turn = lifecycle.begin("chat", "mac", "c-1")
+    store.stop("thread:c-1", "a hold reaches this conversation")
+    assert store.stop_of("thread:c-1")["state"] == "requested"
+    lifecycle.end(turn)
+    assert store.stop_of("thread:c-1")["state"] == "confirmed"
+    other = lifecycle.begin("chat", "mac", "c-2")
+    lifecycle.end(other)
+    assert store.stop_of("thread:c-2") is None  # an ordinary turn leaves no stop behind
+
+
+def test_a_stopped_sessions_ship_and_a_stopped_builds_deploy_are_refused(contained_aura):
+    from types import SimpleNamespace
+
+    from aura.governor.workshop import Workshop, WorkshopError
+    from aura.hol_agent import HolAgent
+    from aura.lineage import holder
+    aura, vault, records, containment, _ = contained_aura
+    session = "h-0000beef"
+    records.begin(holder("neo", session))
+    assert not HolAgent._session_held(vault, session)
+    containment.stop_holder(holder("neo", session), "its copy holds the flagged file")
+    assert HolAgent._session_held(vault, session)  # with no hold active: a stop is never lifted
+    containment.stop_holder(holder("build", "b-0000beef"), "a hold reaches what it was given")
+    workshop = aura.toolbox.workshop
+    task = SimpleNamespace(id="w-1", stage="awaiting", kind="skill", skill="pdf_text", worktree=vault.root,
+                           report=SimpleNamespace(blocked=False), origin={"build": "b-0000beef"})
+    workshop.tasks["w-1"] = task
+    with pytest.raises(WorkshopError, match="stopped"):
+        Workshop.decide(workshop, "w-1", approve=True)
+    assert task.stage == "awaiting"  # nothing installed; rejecting stays possible
+
+
+def test_when_the_stops_cant_be_read_nothing_goes_on(contained_aura):
+    aura, _, _, containment, state = contained_aura
+    state.close()
+    assert containment.stopped_now("job:v-0000beef") and containment.stopped_now(aura._holder())
+
+
+# ── from the code review of T5-3 and T5-4 (2026-12-23) ──────────────────────────────────────
+
+
+def test_only_work_in_flight_can_be_stopped(tmp_path):
+    # A stop is never lifted. On a name that isn't a piece of work it would close that name for good:
+    # Neo's every later read through the app, or the user's own edit of a concept.
+    found, store, _ = contain(tmp_path)
+    for name in ("neo:app", "concept:CL-001", "concept_copy:CL-001", "chat:c-1", "log:outcomes", "resolution:files", "unknown:history"):
+        with pytest.raises(ValueError):
+            found.stop_holder(name, "a hold reaches it")
+    assert store.stops() == []
+    assert found.stop_holder("neo:h-0000beef", "its copy holds the flagged file")["state"] == "confirmed"
+
+
+def test_a_stopped_turns_remaining_tool_calls_dont_run(tmp_path):
+    from types import SimpleNamespace
+
+    from aura.middleware import LineageMiddleware
+    stopped = {"now": False}
+    records = SimpleNamespace(stopped=lambda who: stopped["now"])
+    middleware = LineageMiddleware(lambda: "thread:c-1", sends=lambda: (records, None))
+    request = SimpleNamespace(tool_call={"id": "call-1", "name": "ask_developer", "args": {}})
+    ran = []
+    assert middleware.wrap_tool_call(request, lambda r: ran.append(r) or "done") == "done"
+    stopped["now"] = True
+    refused = middleware.wrap_tool_call(request, lambda r: ran.append(r) or "done")
+    assert len(ran) == 1 and "stopped" in refused.content and refused.status == "error"
+
+
+def test_a_stopped_job_proposal_is_never_partly_applied(settings, vault_files, monkeypatch):  # noqa: F811
+    # Creates and modifies were refused by the record; deletions and emptied files were applied.
+    from conftest import call, tool_turn
+    from langchain_core.messages import AIMessage
+    from test_lineage_jobs import job_of
+    from test_vault_tasks import TASK, FakeVaultContainer, aura_with, run, tidy
+    aura, _ = aura_with(settings, FakeVaultContainer(tidy), tool_turn(call("ask_developer", task=TASK, engine="Claude Code")),
+                        AIMessage("Done."))
+    import aura.developer.workflow as workflow_module
+    applying, real_apply = [], workflow_module.vt.apply
+    monkeypatch.setattr(workflow_module.vt, "apply", lambda *args, **kwargs: applying.append(1) or real_apply(*args, **kwargs))
+    vault = aura.toolbox.vault
+    before = {p.relative_to(vault.root).as_posix(): p.read_bytes() for p in vault.root.rglob("*") if p.is_file()}
+    run(aura.stream("Have Claude Code file my forms note."))
+    _, per_file = run(aura.resume([True]))
+    assert per_file is not None and aura.toolbox.developer.tasks
+    job = job_of(aura)
+    assert aura.toolbox.containment.stop_holder(job, "a hold reaches what it was given")["state"] == "confirmed"
+    run(aura.resume([True] * len(per_file.actions)))
+    after = {p.relative_to(vault.root).as_posix(): p.read_bytes() for p in vault.root.rglob("*") if p.is_file()}
+    changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name) and not name.startswith(("Chats/", "Capabilities"))}
+    assert changed == set()  # nothing of it landed: not the new files, and not its deletions either
+    assert applying == []  # refused as one, before the first change was tried
+
+
+def test_trinitys_run_ends_with_her_session(settings):
+    import threading
+
+    from test_trinity_agent import TrinityAgent, live_neo
+
+    from aura.developer.container import RunOutcome
+    developer, hol_agent, audit = live_neo(settings)
+    session = hol_agent.sessions["terminal"]
+    watched = []
+
+    def run(engine, workspace, run_dir, prompt, budget, timeout, on_event, stop, **kwargs):
+        watched.append(stop)
+        return RunOutcome(exit_code=0, ok=True, result="Reviewed.")
+    developer.container.run = run
+    cancel = threading.Event()
+    list(TrinityAgent(developer, hol_agent, audit).turn("Review it.", "codex", cancel))
+    assert watched and not watched[0].is_set()
+    session.stop.set()  # the session is stopped: her engine's run sees it
+    assert watched[0].is_set()
+
+
+def test_stop_states_say_what_is_so(tmp_path):
+    import threading
+    from types import SimpleNamespace
+
+    from test_plans import TOOLS, step
+
+    from aura.audit import AuditLog
+    from aura.developer.workflow import Developer
+    from aura.lifecycle import Lifecycle
+    from aura.plans import PlanStore, make
+    store = StateStore(tmp_path / "state.sqlite")
+    lifecycle = Lifecycle(store, threading.Lock())
+    plans = PlanStore(store, AuditLog(tmp_path / "audit.jsonl"), copy_dir=tmp_path / "vault" / "_scratch" / "Plans")
+    found, _, _ = contain(tmp_path / "other")
+    found.state, found.lifecycle, found.plans = store, lifecycle, plans
+    ended = []
+    found.end_session = lambda session_id: ended.append(session_id) or session_id == "h-0000beef"
+    # a conversation: told, then confirmed by its turn's end; stopped again while a new turn runs, requested again
+    first = lifecycle.begin("chat", "mac", "c-1")
+    assert found.stop_holder("thread:c-1", "a hold reaches it")["state"] == "requested" and first.cancel.is_set()
+    lifecycle.end(first)
+    assert store.stop_of("thread:c-1")["state"] == "confirmed"
+    second = lifecycle.begin("chat", "mac", "c-1")
+    assert found.stop_holder("thread:c-1", "another hold reaches it")["state"] == "requested"
+    lifecycle.end(second)
+    # a session: ended the way the user's Stop ends it
+    assert found.stop_holder("neo:h-0000beef", "a hold reaches it")["state"] == "confirmed" and ended == ["h-0000beef"]
+    # a plan: ended, and its copy says so
+    plan = plans.create(make("Tidy the notes", [step("Search the vault", tool="search_vault", done_when="listed")], TOOLS))
+    assert found.stop_holder("plan:" + plan.id, "a hold reaches it")["state"] == "confirmed"
+    assert plans.get(plan.id).stopped and "stopped" in plans.copy_path(plan).read_text().lower()
+    assert not found.stopped_now("plan:" + plan.id)  # its own state refuses every further step
+    # a job's or a build's own end confirms a stop that was waiting for it
+    store.stop("build:b-0000beef", "a hold reaches it")
+    Developer._ended(SimpleNamespace(containment=found), "build:b-0000beef")
+    assert store.stop_of("build:b-0000beef")["state"] == "confirmed"
+
+
+def test_the_users_stop_still_stops_the_turn_when_its_record_cant_be_saved(tmp_path):
+    import threading
+
+    from aura.lifecycle import Lifecycle
+    store = StateStore(tmp_path / "state.sqlite")
+    lifecycle = Lifecycle(store, threading.Lock())
+    turn = lifecycle.begin("chat", "mac", "c-1")
+
+    def fails(turn_id):
+        raise OSError("the drive is full")
+    store.request_cancel = fails
+    with pytest.raises(OSError):
+        lifecycle.stop(turn.id, wait=0.0)
+    assert turn.cancel.is_set()
+
+
+def test_the_server_gives_containment_its_workers(settings):
+    from conftest import make_aura
+    from fastapi.testclient import TestClient
+    from test_lineage import TOKEN
+
+    from aura.server import create_app
+    aura, _ = make_aura(settings)
+    TestClient(create_app(aura, TOKEN, None), base_url="http://127.0.0.1")
+    found = aura.toolbox.containment
+    assert found.lifecycle is not None and found.hol_agent is not None and found.developer is aura.toolbox.developer
+    assert found.plans is aura.toolbox.plans and aura.toolbox.developer.containment is found
+    assert aura.toolbox.lineage.stopped == found.stopped_now
+    assert found.end_session("h-00000000") is False  # nothing live by that name

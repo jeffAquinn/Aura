@@ -1668,6 +1668,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             cancel()
 
     lifecycle = Lifecycle(aura.toolbox.state, turn, on_cancel=cancel_turn)
+    if getattr(aura.toolbox, "containment", None) is not None:
+        aura.toolbox.containment.lifecycle = lifecycle  # Security T5-3: a conversation's turn is stopped by its name
     app.state.lifecycle = lifecycle
     masker = aura.toolbox.masker
     moments = MomentReview(aura.settings.data_dir, aura.toolbox.vault, masker.mask)
@@ -2992,6 +2994,8 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     hol_agent = HolAgent(aura.toolbox.developer, aura.toolbox.vault, aura.toolbox.audit,
                          masker=aura.toolbox.masker)
     hol_agent.savepoint = lambda label: hol.create_savepoint(label)  # The ONE begins with one
+    if getattr(aura.toolbox, "containment", None) is not None:
+        aura.toolbox.containment.hol_agent = hol_agent  # Security T5-3: a session is stopped by its name
     try:
         hol_agent.prune_orphans()  # folders and run files of sessions a quit ended without a stop
     except Exception as error:  # noqa: BLE001 - tidying never keeps the server from starting
@@ -3024,6 +3028,23 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     def sync_trinity() -> None:
         """Aura answers as Trinity exactly while a connected Neo session is live."""
         aura.trinity = bool(hol_agent.sessions)
+
+    def end_session(session_id: str) -> bool:
+        """Security T5-3: end the live session with this id as the user's Stop does: its engine, the
+        terminal's container (the shell with the Vault mounted) and Trinity's link to it."""
+        terminal = next((key for key, session in list(hol_agent.sessions.items()) if session.root.name == session_id), None)
+        if terminal is None:
+            return False
+        hol_agent.stop(terminal)
+        sync_trinity()
+        try:
+            hol_terminal.stop(terminal)
+        except HolTerminalError:
+            pass  # no terminal by that name: nothing left to end
+        return True
+
+    if getattr(aura.toolbox, "containment", None) is not None:
+        aura.toolbox.containment.end_session = end_session
 
     def hol_snapshot() -> dict[str, Any]:
         """One server-issued HOL availability representation, including its allowed model choices."""

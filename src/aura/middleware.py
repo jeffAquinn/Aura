@@ -506,9 +506,23 @@ class LineageMiddleware(AgentMiddleware):
         with self._as_conversation(), ExitStack() as stack:
             return self._sent(stack) or handler(request)
 
+    def _stopped(self) -> bool:
+        """Security T5-4: has this conversation's turn in flight been stopped? Its remaining tool calls
+        don't run: one that starts a job, a build or a plan would otherwise carry on under a new name."""
+        records = self.sends()[0]
+        asked = getattr(records, "stopped", None)
+        who = self.who()
+        return bool(asked is not None and who is not None and asked(who))
+
+    def _stopped_refusal(self, request: Any) -> ToolMessage:
+        return ToolMessage("Error: not run. This work was stopped.", tool_call_id=request.tool_call["id"],
+                           name=request.tool_call["name"], status="error")
+
     def wrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
         if self.held():
             return self._refusal(request)
+        if self._stopped():
+            return self._stopped_refusal(request)
         with self._as_conversation():
             return handler(request)
 
@@ -526,6 +540,8 @@ class LineageMiddleware(AgentMiddleware):
     async def awrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
         if self.held():
             return self._refusal(request)
+        if self._stopped():
+            return self._stopped_refusal(request)
         with self._as_conversation():
             return await handler(request)
 

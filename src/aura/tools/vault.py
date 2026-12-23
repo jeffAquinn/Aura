@@ -572,6 +572,18 @@ class Vault:
         except OSError as error:
             raise VaultError("The read couldn't be recorded, so it wasn't made.") from error
 
+    def _refuse_stopped(self) -> None:
+        """Security T5-4: work that has been stopped changes nothing more in the Vault. Asked where a
+        change needs no lineage record of its own (a deletion, a new folder, an emptied file), so
+        the record's own refusal never sees it (code review, 2026-12-23)."""
+        records = getattr(self.holds, "lineage", None)
+        if records is None:
+            return
+        try:
+            records.refuse_stopped(lineage.current())
+        except lineage.Stopped as error:
+            raise VaultError("This work was stopped, so nothing was changed.") from error
+
     def _record_output(self, target: Path, data: bytes) -> None:
         """Security T4: the work running now (a conversation's tool call, a job) wrote these bytes. The
         user's own writes name no holder and record nothing."""
@@ -580,10 +592,13 @@ class Vault:
         if records is None or who is None:
             self._attribute("write")
             return
+        self._refuse_stopped()  # before the empty-file return: emptying a file is a change too
         if not data:  # an empty file carries nothing (and its digest is every empty file's)
             return
         try:
             records.wrote(who, target, hashlib.sha256(data).hexdigest())
+        except lineage.Stopped as error:
+            raise VaultError("This work was stopped, so nothing was written.") from error
         except OSError as error:
             raise VaultError("The write couldn't be recorded, so nothing was written.") from error
 
@@ -1334,6 +1349,7 @@ class Vault:
             os.close(descriptor)
 
     def make_folder(self, path: str, change: dict | None = None) -> str:
+        self._refuse_stopped()
         d = self.writable(path)
         if d.exists():
             return f"'{self.rel(d)}' already exists."
@@ -1381,6 +1397,7 @@ class Vault:
         """Move each path to the macOS Trash (recoverable, unlike delete). Only clutter is moved: a
         build-output or cache folder, or a file in a _scratch folder; never the vault itself, a
         generated file, the user's other files, or anything outside the vault."""
+        self._refuse_stopped()
         trash_dir = trash_dir or Path.home() / ".Trash"
         moved, refused = [], []
         for path in paths:
@@ -1446,6 +1463,7 @@ class Vault:
         return stale
 
     def delete(self, path: str, change: dict | None = None) -> str:
+        self._refuse_stopped()
         candidate = self._candidate(path)
         self._refuse_generated(candidate)  # generated files are read-only, links included
         if candidate.is_symlink() and candidate.name != "..":
