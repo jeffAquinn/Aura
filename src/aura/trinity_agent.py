@@ -44,7 +44,7 @@ from aura.masking import PATTERNS_ONLY, Masker
 from aura.moral_code import GUIDING_PRINCIPLE, MORAL_CODE, ONION_NOTE
 from aura.neo_blueprints import header as blueprint_header
 from aura.neo_plan import plan_request
-from aura.persona import TRINITY_GUIDANCE, UNSLOP_CHAT_GUIDANCE
+from aura.persona import CHART_GUIDANCE, TRINITY_GUIDANCE, UNSLOP_CHAT_GUIDANCE
 from aura.reasoning import PLAN, REVIEW
 from aura.sandbox_tool import Either, SandboxSlot
 
@@ -399,6 +399,7 @@ class TrinityAgent:
                f"Neo's progress:\n{self.hol_agent.progress(session)}\n\n"
                + earlier
                + f"Our ChatView conversation so far (bounded):\n{ours[-MAX_HISTORY:] or '(none)'}\n\n")
+            + ("" if automatic else CHART_GUIDANCE + "\n\n")
             + ("A request from Aura's server (not a message the user typed)" if automatic else "The user's new message")
             + f":\n{text}\n\n"
             + ("" if automatic else onion_note(self.hol_agent))  # last: near the top, Codex skipped it

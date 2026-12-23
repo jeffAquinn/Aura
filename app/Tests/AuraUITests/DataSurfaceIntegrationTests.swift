@@ -28,6 +28,8 @@ struct DataSurfaceIntegrationTests {
             #expect(snapshot.svg.contains("2 rows × 3 columns"))
             for mark in snapshot.marks {
                 switch mark {
+                case let .path(points, _, _):
+                    #expect(points.allSatisfy { CGRect(origin: .zero, size: snapshot.size).contains($0) })
                 case let .box(rect, _), let .label(_, rect, _, _):
                     #expect(CGRect(origin: .zero, size: snapshot.size).contains(rect))
                 }
@@ -55,7 +57,10 @@ struct DataSurfaceIntegrationTests {
             ["Billing", "Check totals", "Lee", "Jan 15", "Active"],
             ["Shipping", "Confirm the delivery date", "Sam", "Jan 16", "Done"]
         ])
-        for input in [table, wide, SurfaceInput(data: chart)] {
+        let source = "Month,Widgets\nJan,12\nFeb,19\nMar,15\nApr,27\nMay,23\nJun,31"
+        let pie = try #require(SurfaceData(chart: source, language: "pie"))
+        let line = try #require(SurfaceData(chart: source, language: "line"))
+        for input in [table, wide, SurfaceInput(data: chart), SurfaceInput(data: pie), SurfaceInput(data: line)] {
             let session = SurfaceSession(input)
             let root = SurfaceBody(session: session, detached: false).frame(width: 360, height: input.height)
             let host = NSHostingView(rootView: root)
@@ -66,7 +71,12 @@ struct DataSurfaceIntegrationTests {
                 try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
                 let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                 host.cacheDisplay(in: host.bounds, to: bitmap)
-                let name = input.data.isChart ? "chart.png" : input == wide ? "wide-table.png" : "table.png"
+                let name = input.data.graph.map { $0.rawValue + ".png" } ?? (input == wide ? "wide-table.png" : "table.png")
+                if input.data.isChart {
+                    let snapshot = SurfaceSnapshot(session.projection)
+                    let png = try #require(snapshot.png(scale: 1))
+                    try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("Export-" + name))
+                }
                 try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
             }
         }

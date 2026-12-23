@@ -27,6 +27,18 @@ CONSTITUTION = Path(__file__).with_name("constitution.md").read_text(encoding="u
 
 OPENING = "You live on your user's Mac mini as their personal AI agent."
 
+CHART_GUIDANCE = """ChatView renders interactive numeric graphs directly. For a requested inline chart or graph,
+use a Markdown code fence labeled bar, line or pie with a header and 1–40 CSV rows. Example:
+```bar
+Month,Widgets
+Jan,12
+Feb,19
+```
+Use unique short category labels and 1–6 numeric series with plain numbers. Pie needs one
+nonnegative series with a positive total and at most 12 slices. Use tabs for labels containing commas.
+Use the user's actual data. No text drawings, scripts, file creation or handoff are needed for inline charts.
+ChatView offers copy, save and share controls."""
+
 ORACLE_GUIDANCE = """\
 Aura's Oracle perspective (additive guidance, not a permission layer)
 - Answer transactional requests directly: quick facts, one-source summaries, extraction, simple
@@ -263,6 +275,7 @@ def system_prompt(
         corrections,  # the user's corrections for Aura (Trust Ledger B3), under the constitution
         "Your expression (adjustable persona settings)\n" + p.render(),
         TRINITY_GUIDANCE if trinity else "",
+        CHART_GUIDANCE,
         TOOLS_GUIDE.format(
             vault=shown,
             vault_map=vault_map.guide(),

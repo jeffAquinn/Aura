@@ -1,5 +1,4 @@
 import AuraKit
-import Charts
 import SwiftUI
 
 struct SurfaceInput: Equatable {
@@ -30,7 +29,7 @@ struct SurfaceInput: Equatable {
     }
 
     var height: CGFloat {
-        if data.isChart { return 284 }
+        if data.isChart { return 410 }
         if compact { return 82 + CGFloat(min(8, max(1, data.rows.count))) * 34 }
         return 132 + CGFloat(min(5, max(2, data.rows.count))) * 60
     }
@@ -55,7 +54,7 @@ final class SurfaceSession: NSObject, NSWindowDelegate {
 
     func update(_ next: SurfaceInput) {
         guard input != next else { return }
-        let reset = input.data.header != next.data.header || input.data.isChart != next.data.isChart
+        let reset = input.data.header != next.data.header || input.data.graph != next.data.graph
         widths = SurfaceTableLayout.measure(next)
         input = next
         selected = reset ? [] : selected.filter { next.data.rows.indices.contains($0) }
@@ -125,7 +124,9 @@ struct SurfaceBody: View {
         VStack(spacing: 6) {
             HStack {
                 if session.input.data.isChart {
-                    Label("Chart", systemImage: "chart.bar.fill").fontWeight(.semibold)
+                    Text(session.projection.header.dropFirst().joined(separator: " · "))
+                        .font(.headline).lineLimit(2)
+                        .help(session.projection.header.dropFirst().joined(separator: " · "))
                     Spacer()
                 } else {
                     TextField("Search rows", text: $session.query.search)
@@ -424,82 +425,5 @@ private struct SurfaceTable: View {
         let parts = raw.dropFirst().dropLast().split(separator: ",", omittingEmptySubsequences: false)
         let values = parts.compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         return values.count >= 3 && values.count == parts.count && values.allSatisfy(\.isFinite) ? values : nil
-    }
-}
-
-private struct SurfaceChart: View {
-    @Bindable var session: SurfaceSession
-    @State private var hover: String?
-    private var view: SurfaceProjection { session.projection }
-    private var data: SurfaceData { view.data }
-    private var range: Range<Int> { session.query.range ?? data.rows.indices }
-
-    var body: some View {
-        HStack {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack {
-                    ForEach(data.header.indices.dropFirst(), id: \.self) { c in
-                        Button {
-                            session.query.series = session.query.series == c ? nil : c
-                        } label: {
-                            HStack(spacing: 4) {
-                                Circle().fill(Color(surfaceHex: SurfaceSnapshot.palette[c-1])).frame(width: 9)
-                                Text(data.header[c]).lineLimit(1)
-                            }.opacity(view.columns.contains(c) ? 1 : 0.55)
-                        }.buttonStyle(.plain).help("Isolate \(data.header[c]) or show all series")
-                    }
-                }
-            }
-            Button("Previous", systemImage: "chevron.left") {
-                session.query.range = (range.lowerBound-1)..<(range.upperBound-1)
-            }.disabled(range.lowerBound == 0)
-            Button("Zoom in", systemImage: "plus.magnifyingglass") {
-                session.query.range = range.lowerBound..<(range.lowerBound + (range.count+1)/2)
-            }.disabled(range.count < 2)
-            Button("Next", systemImage: "chevron.right") {
-                session.query.range = (range.lowerBound+1)..<(range.upperBound+1)
-            }.disabled(range.upperBound == data.rows.count)
-            Button("Reset", systemImage: "arrow.counterclockwise") { session.query = .init() }
-        }.labelStyle(.iconOnly).controlSize(.small).frame(height: 24)
-        Chart {
-            ForEach(view.ids, id: \.self) { id in
-                ForEach(view.columns.dropFirst(), id: \.self) { c in
-                    BarMark(x: .value(data.header[0], data.rows[id][0]),
-                            y: .value(data.header[c], Double(data.rows[id][c]) ?? 0))
-                        .position(by: .value("Series", data.header[c]))
-                        .foregroundStyle(Color(surfaceHex: SurfaceSnapshot.palette[c-1]))
-                        .opacity(hover == nil || hover == data.rows[id][0] ? 1 : 0.6)
-                }
-            }
-        }
-        .chartXAxisLabel(data.header[0])
-        .chartXAxis {
-            AxisMarks { value in
-                AxisValueLabel { Text(value.as(String.self) ?? "").font(.caption.monospacedDigit()).lineLimit(1) }
-            }
-        }
-        .chartYAxis {
-            AxisMarks { value in
-                AxisGridLine()
-                AxisValueLabel {
-                    if let n = value.as(Double.self) { Text(n, format: .number.notation(.compactName)).font(.caption.monospacedDigit()) }
-                }
-            }
-        }
-        .chartOverlay { proxy in
-            GeometryReader { geo in
-                Color.clear.contentShape(Rectangle()).onContinuousHover { phase in
-                    if case let .active(point) = phase, let frame = proxy.plotFrame, geo[frame].contains(point) {
-                        hover = proxy.value(atX: point.x - geo[frame].minX, as: String.self)
-                    } else { hover = nil }
-                }
-            }
-        }
-        .onChange(of: range) { hover = nil }
-        let detail = view.ids.first(where: { data.rows[$0][0] == hover }).map { id in
-            view.columns.map { "\(data.header[$0]) \(data.rows[id][$0])" }.joined(separator: "   ·   ")
-        } ?? "\(range.lowerBound + 1)–\(range.upperBound) of \(data.rows.count)   ·   Hover for values"
-        Text(detail).font(.caption.monospacedDigit()).lineLimit(1).help(detail)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -27,6 +27,15 @@ extension SurfaceSnapshot {
         context.cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
         for mark in marks {
             switch mark {
+            case let .path(points, color, filled):
+                let path = NSBezierPath()
+                for (index, point) in points.enumerated() {
+                    let p = CGPoint(x: point.x, y: size.height - point.y)
+                    if index == 0 { path.move(to: p) } else { path.line(to: p) }
+                }
+                NSColor(surfaceHex: color).set()
+                if filled { path.close(); path.fill() }
+                else { path.lineWidth = 3; path.stroke() }
             case let .box(rect, color):
                 NSColor(surfaceHex: color).setFill()
                 rect.offsetBy(dx: 0, dy: size.height - rect.maxY - rect.minY).fill()

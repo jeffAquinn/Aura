@@ -64,3 +64,64 @@ extension DataSurfaceTests {
         #expect(SurfaceData(chart: "x,y,z\na,1", language: "graph") == nil)
     }
 }
+
+extension DataSurfaceTests {
+    @Test func textGraphsFromSavedReplies() throws {
+        func parse(_ body: String) throws -> SurfaceData? {
+            let block = try #require(Markdown.blocks("\u{60}\u{60}\u{60}\n\(body)\n\u{60}\u{60}\u{60}").first)
+            guard case let .code(language) = block.kind else { return nil }
+            return SurfaceData(chart: block.plainText, language: language)
+        }
+        let bars = """
+        Sample data: widgets shipped per month (fictional)
+
+        Jan │█████         12
+        Feb │███████       19
+            └────┬────┬────┬
+                 5   10   15
+        """
+        let bar = try #require(try parse(bars))
+        #expect(bar.graph == .bar)
+        #expect(bar.rows == [["Jan","12"],["Feb","19"]])
+        #expect(SurfaceData(chart: bars, language: "swift") == nil)
+        let pie = """
+        Widgets shipped per month (fictional), total 127
+
+             UUUJJJJ
+          UUUUJJJFFFF
+          YYYYYMMFFFF
+             AAAAMM
+
+        J  Jan  12   9.4%
+        F  Feb  19  15.0%
+        M  Mar  15  11.8%
+        A  Apr  27  21.3%
+        Y  May  23  18.1%
+        U  Jun  31  24.4%
+        """
+        let graph = try #require(try parse(pie))
+        #expect(graph.graph == .pie)
+        #expect(graph.project(.init()).pieTotal == 127)
+        #expect(graph.rows.last == ["Jun","31"])
+        #expect(try parse(pie.replacingOccurrences(of: "9.4%", with: "40%")) == nil)
+        #expect(try parse("Jan,12\nFeb,19\nMar,13") == nil)
+    }
+
+    @Test func graphFormatsAndExport() throws {
+        let series = "Month,Widgets\nJan,12\nFeb,19\nMar,15"
+        let graph = try #require(SurfaceData(chart: series, language: "pie"))
+        var query = SurfaceQuery()
+        #expect(SurfaceSnapshot(graph.project(query)).svg.contains("<polygon"))
+        query.format = .line
+        #expect(SurfaceSnapshot(graph.project(query)).svg.contains("<polyline"))
+        query.format = .bar
+        #expect(graph.project(query).export(.csv).contains("Jan,12"))
+        #expect(SurfaceData(chart: "X,Y\nA,0\nB,0", language: "pie") == nil)
+        #expect(SurfaceData(chart: "X,Y\nA,-1\nB,2", language: "pie") == nil)
+        let multi = try #require(SurfaceData(chart: "X,Y,Z\nA,-1,3\nB,2,1", language: "line"))
+        query.format = .pie
+        #expect(multi.project(query).format == .bar)
+        query.series = 2
+        #expect(multi.project(query).pieTotal == 4)
+    }
+}

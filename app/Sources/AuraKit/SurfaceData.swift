@@ -13,6 +13,7 @@ public struct SurfaceQuery: Equatable, Sendable {
     public var search = ""
     public var hidden = Set<Int>()
     public var sort: [Sort] = []
+    public var format: GraphFormat?
     public var series: Int?
     public var range: Range<Int>?
     public init() {}
@@ -28,23 +29,34 @@ public struct SurfaceQuery: Equatable, Sendable {
 public struct SurfaceData: Equatable, Sendable {
     public let header: [String]
     public let rows: [[String]]
-    public let isChart: Bool
+    public let graph: GraphFormat?
+    public var isChart: Bool { graph != nil }
 
     public init(_ header: [String], _ rows: [[String]]) {
         self.header = header
         self.rows = rows.map { row in header.indices.map { row.indices.contains($0) ? row[$0] : "" } }
-        isChart = false
+        graph = nil
     }
 
     /// Local chart fences only. Keep malformed or oversized payloads as code.
     public init?(chart: String, language: String?) {
-        guard ["chart","graph","bar"].contains(language?.lowercased() ?? ""), chart.utf8.count <= 16384 else { return nil }
+        guard chart.utf8.count <= 16384 else { return nil }
+        let language = language?.lowercased() ?? ""
         let lines = chart.split(whereSeparator: \.isNewline)
-        guard let first = lines.first, (2...41).contains(lines.count) else { return nil }
-        let separator: Character = first.contains("\t") ? "\t" : ","
-        let cells = lines.map { line in
-            line.split(separator: separator, omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
-        }
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard let first = lines.first, (2...120).contains(lines.count) else { return nil }
+        let cells: [[String]]
+        if let kind = GraphFormat.parse(language) {
+            guard lines.count <= 41 else { return nil }
+            graph = kind
+            let separator: Character = first.contains("\t") ? "\t" : ","
+            cells = lines.map { line in
+                line.split(separator: separator, omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            }
+        } else if ["", "text", "plaintext"].contains(language), let legacy = TextGraph(lines) {
+            graph = legacy.format
+            cells = legacy.cells
+        } else { return nil }
         let titles = cells[0]
         let body = Array(cells.dropFirst())
         guard (2...7).contains(titles.count), !titles.contains(""), Set(titles.dropFirst()).count == titles.count - 1,
@@ -54,7 +66,7 @@ public struct SurfaceData: Equatable, Sendable {
               }), Set(body.map { $0[0] }).count == body.count else { return nil }
         header = titles
         rows = body
-        isChart = true
+        if graph == .pie && !project(.init()).canShowPie { return nil }
     }
 
     public func project(_ query: SurfaceQuery) -> SurfaceProjection {
@@ -82,7 +94,9 @@ public struct SurfaceData: Equatable, Sendable {
                 return a < b
             }
         }
-        return SurfaceProjection(data: self, ids: ids, columns: columns)
+        var result = SurfaceProjection(data: self, ids: ids, columns: columns, format: query.format ?? graph ?? .bar)
+        if result.format == .pie && !result.canShowPie { result.format = .bar }
+        return result
     }
 }
 
@@ -91,6 +105,7 @@ public struct SurfaceProjection: Sendable {
     public let data: SurfaceData
     public let ids: [Int]
     public let columns: [Int]
+    public fileprivate(set) var format: GraphFormat
     public var header: [String] { columns.map { data.header[$0] } }
     public func row(_ id: Int) -> [String] { columns.map { data.rows[id][$0] } }
     public var rows: [[String]] { ids.map(row) }

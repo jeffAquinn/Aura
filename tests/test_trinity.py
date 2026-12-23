@@ -27,6 +27,7 @@ def test_trinity_is_added_beside_the_constitution_never_in_place_of_it(tmp_path)
     trinity_prompt = system_prompt(date(2026, 12, 2), "test", tmp_path, trinity=True)
 
     assert TRINITY_GUIDANCE not in aura_prompt
+    assert "labeled bar, line or pie" in aura_prompt
     assert TRINITY_GUIDANCE in trinity_prompt
     assert CONSTITUTION in trinity_prompt
     assert trinity_prompt.replace(TRINITY_GUIDANCE + "\n\n", "") == aura_prompt
