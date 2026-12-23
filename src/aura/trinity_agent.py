@@ -522,10 +522,10 @@ class TrinityAgent:
                 return None
             not_started = [one["reader"] for one in plan.slices if one["reader"] not in reports and one["reader"] not in failed]
             note = architect_review.coverage(plan, reports, failed, not_started, cut)
+            held()  # before anything is given or sent on, also when no reader reported (Aura, 2026-12-23)
             if not reports:
                 finished(stopped=False, combined=False)
                 return f"{unread('no reader could report.')}\n\n{note}"
-            held()
             yield Status(f"[Trinity · {engine.label}] Writing the review from "
                          + ("1 reader's report…" if len(reports) == 1 else f"{len(reports)} readers' reports…"))
             spoken: list[str] = []

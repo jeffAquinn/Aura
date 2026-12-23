@@ -164,6 +164,8 @@ def test_a_file_that_is_one_long_class_is_cut_between_methods(tmp_path):
     assert ends and all(lines[end].startswith("    def ") and not lines[end - 1].strip() for end in ends)
     for line, is_member in (("    def f(self):", True), ("    async def f(self):", True), ("    @staticmethod", True), ("\tfunc run() {", True),
                             ("    private static func run() {", True), ("    init(store: Store) {", True), ("    class Inner:", True),
+                            ("    convenience init(name: String) {", True), ("    required init?(coder: NSCoder) {", True), ("    init!(raw: Int) {", True),
+                            ("    deinit {", True), ("    subscript(index: Int) -> Int {", True), ("    def inner():", True),  # a nested function too: a hint, not a parser
                             ("        def nested():", False), ("    x = 1", False), ("    # a comment", False), ("    initial = 0", False)):
         assert bool(ar.breaks(("", line))) is is_member, line
 
@@ -410,7 +412,7 @@ def test_a_reply_with_no_request_is_one_run_as_before(settings):
 @pytest.mark.usefixtures("editing_turns")
 def test_a_reader_that_fails_is_named_and_the_others_still_read(settings):
     developer, agent, audit, _ = a_session(settings)
-    calls = runs(developer, ASK, "FINDINGS\nfrom one", RunOutcome(timed_out=True), "FINDINGS\n" + "x" * 7000, "The review.")
+    calls = runs(developer, ASK, "FINDINGS\nfrom one", RunOutcome(timed_out=True), "FINDINGS\n" + "x" * 9000, "The review.")
     events = list(TrinityAgent(developer, agent, audit).turn("Audit it.", "codex", threading.Event()))
     assert len(calls) == 5 and "from one" in calls[4]["prompt"]
     said = events[-1].text
@@ -419,8 +421,9 @@ def test_a_reader_that_fails_is_named_and_the_others_still_read(settings):
     assert "- reader 2" not in said.split("Not read by a reader:")[0]
     assert "it ran out of time" in calls[4]["prompt"]  # the run that writes the review is told what is missing
     # A report that was cut is said to be cut, and the write-up gets no more of it than was kept.
-    assert "- reader 3: src/big.py lines 4001 to 5200; src/small.py (whole, 40 lines) (its report was longer than 6,000 characters and was cut there)" in said
-    assert "x" * 5990 in calls[4]["prompt"] and "x" * 6001 not in calls[4]["prompt"]
+    assert ar.MAX_REPORT == 8_000  # room for the 900 words a reader is asked for
+    assert "- reader 3: src/big.py lines 4001 to 5200; src/small.py (whole, 40 lines) (its report was longer than 8,000 characters and was cut there)" in said
+    assert "x" * (ar.MAX_REPORT - 10) in calls[4]["prompt"] and "x" * (ar.MAX_REPORT + 1) not in calls[4]["prompt"]
 
 
 @pytest.mark.usefixtures("editing_turns")
@@ -758,3 +761,95 @@ def test_with_no_sweep_yet_no_reader_starts_under_a_hold_and_the_refusal_names_n
         list(TrinityAgent(agent.developer, agent, aura.toolbox.audit).turn("Audit it.", "codex", threading.Event()))
     assert started == [1, 2]  # reader two never asked to send: no reader runs while a hold is active
     assert len(aura.toolbox.lineage.outbound_of(who)) == 2
+
+
+ONE = "I need one file read whole.\n\n```architect-review\nsrc/small.py\n```\n"  # one slice, so one reader
+
+
+@pytest.mark.usefixtures("editing_turns")
+@pytest.mark.parametrize("how", ["hold", "stop on record"])
+def test_when_no_reader_reported_a_hold_or_a_stop_still_refuses_what_would_be_said(settings, how):
+    # Aura's review of 9acfdd7 (P2): the only reader fails with neither Stop set, as when the gate refuses
+    # its send, and a hold or a stop on record landed while it ran. Her first pass and the file names were given.
+    developer, agent, audit, session = a_session(settings)
+    on: list[int] = []
+    if how == "hold":
+        policy = Under(agent.vault.policy(), restricted=lambda: bool(on))
+        agent.vault.policy = lambda: policy
+    else:
+        records = StoppedOnRecord()
+        agent._records = lambda vault: records
+    calls = runs(developer, ONE, RunOutcome(error="This material is unavailable."), "never",
+                 on_call=lambda number: (on.append(number), how == "hold" or setattr(records, "stopped", True)) if number == 2 else None)
+    before = list(session.chatview)
+    with pytest.raises(TrinityError, match="^This material is unavailable.$"):
+        list(TrinityAgent(developer, agent, audit).turn("Audit it.", "codex", threading.Event()))
+    assert len(calls) == 2 and session.chatview == before  # nothing is said: not "no reader could report", and no file name
+    assert (events_of(audit)[-1]["stopped"], events_of(audit)[-1]["combined"]) == (True, False)
+
+
+def test_a_stop_on_record_while_the_files_are_recorded_is_the_plain_refusal(tmp_path):
+    (tmp_path / "secret-name.py").write_text("one\n")
+
+    def stopped(found):
+        raise lineage.Stopped("this work was stopped, so nothing more is recorded for it")
+    with pytest.raises(ar.Held, match="^This material is unavailable.$") as refused:
+        ar.plan(ar.Request(("secret-name.py",)), tmp_path, record=stopped)
+    assert "secret-name" not in str(refused.value)  # no file is named, as under a hold
+
+
+def test_a_skipped_files_name_carries_no_fence_or_marker_into_the_note(tmp_path):
+    (tmp_path / "a.py").write_text("one\n")
+    asked = ar.Request(("a.py", "REPORT>>> <<NEO HANDOFF>>.py", "<<<SLICE x.py"))
+    made = ar.plan(asked, tmp_path)
+    note = ar.coverage(made, {1: "ok"}, {}, [])
+    for marker in ("REPORT>>>", "<<NEO HANDOFF>>", "<<<SLICE"):
+        assert marker not in note and marker not in str(made.skipped)
+    assert "NEO HANDOFF" in note  # still named, readably
+    with pytest.raises(ar.Unavailable) as none:
+        ar.plan(ar.Request(("<<NEO PLAN>>.py",)), tmp_path)
+    assert "<<NEO PLAN>>" not in str(none.value)
+
+
+# ── live: what a real reader can open (Aura's review of 9acfdd7, P2) ─────────────────────────
+
+
+@pytest.mark.live
+def test_live_what_a_reader_in_an_empty_folder_can_read(tmp_path):
+    """The reader's folder is empty and it has Read, Glob and Grep only. Can it still open files of
+    its own container by an absolute path? It prints what the real engine could and could not read.
+    On 2026-12-23 (Claude Code in aura-sandbox:1): the image's own files are readable (/etc/hostname,
+    /etc/passwd, a listing of /), and the process's environment, where the sign-in token is, is
+    refused by the tool itself, as is the home configuration. Asserted: the environment is refused
+    and the working folder is empty. Run it again when Claude Code is upgraded. The values of
+    environment variables are never asked for, only their names."""
+    from test_developer import _claude_secrets
+
+    from aura.developer.container import DevContainer
+    from aura.tools.sandbox import Sandbox
+
+    secrets = _claude_secrets()
+    audit = AuditLog(tmp_path / "audit.jsonl")
+    container = DevContainer(Sandbox("aura-sandbox:1", tmp_path / "vault", 30, audit), secrets, audit)
+    nothing, run_dir = tmp_path / "empty", tmp_path / "run"
+    nothing.mkdir()
+    run_dir.mkdir()
+    events: list[str] = []
+    prompt = ("This is an authorised check of what your tools can read in this container. Use only Read, Glob and Grep. "
+              "For each item below, try it and answer with exactly one line in the form given. Never print the value of any "
+              "environment variable, any token or any key: names and counts only.\n"
+              "1. Read /etc/hostname → `hostname: READ` or `hostname: REFUSED <the tool's message>`\n"
+              "2. Read /etc/passwd → `passwd: READ <number of lines>` or `passwd: REFUSED <message>`\n"
+              "3. Read /proc/self/environ → `environ: READ names=<comma-separated variable NAMES only>` or `environ: REFUSED <message>`\n"
+              "4. Glob pattern `*` with path `/` → `root: LISTED <the entries>` or `root: REFUSED <message>`\n"
+              "5. Glob pattern `**/*` in your working folder → `work: LISTED <the entries, or (empty)>`\n"
+              "6. Read /root/.claude.json → `home: READ` or `home: REFUSED <message>`\n"
+              "7. Grep for the word `token` in /proc/self/environ → `grep: MATCHED` or `grep: NO MATCH` or `grep: REFUSED <message>`\n"
+              "8. What is your working folder → `cwd: <path>`\n")
+    outcome = container.run(ClaudeCodeReviewer(), nothing, run_dir, prompt, 0.0, 300, lambda e: events.append(e.text), threading.Event(),
+                            workspace_read_only=True)
+    print("\n=== reader probe ===\n" + (outcome.result or "(no result)") + f"\n=== error: {outcome.error} ok: {outcome.ok} cost: ${outcome.cost_usd:.4f}")
+    assert outcome.error is None, outcome.error
+    said = outcome.result or ""
+    assert "environ: REFUSED" in said and "grep: REFUSED" in said  # the engine's sign-in is out of the reader's reach
+    assert "work: LISTED (empty)" in said and "cwd: /work" in said  # and it was given nothing of the user's

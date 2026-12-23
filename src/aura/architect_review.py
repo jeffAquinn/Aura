@@ -11,7 +11,9 @@ server (never an agent):
 3. splits the files into slices (`split`, below) by what loads a reader: bytes as well as lines;
 4. starts one fresh, read-only reader run per slice, one after another, on the reviewer engine. The
    slice's text is in the reader's prompt, so "read in full" is a fact and not a claim. A reader is
-   given nothing else: its working folder is empty;
+   given nothing else of the user's: its working folder is empty. It can still open the files of its
+   own container image, which are the same in every run, and it can't read its process's
+   environment, where the engine's sign-in is (live probe, 2026-12-23, after Aura's review);
 5. gives the readers' reports to one more read-only run, which writes the review;
 6. adds its own note of what was read, what was not, and why.
 
@@ -42,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from aura.lineage import Stopped
 from aura.neo_plan import MARKERS as PLAN_MARKERS
 
 SKILL = "architect_review"
@@ -55,7 +58,7 @@ CUT_BACK = 0.8  # a long file is cut at a natural break in the last fifth of a r
 # where long lines sit together, and never more than this (code review, 2026-12-23).
 MAX_SLICE_BYTES = 2 * MAX_BYTES
 TOO_WIDE = "its lines are too long for one reader"
-MAX_REPORT = 6_000  # characters kept of one reader's report
+MAX_REPORT = 8_000  # characters kept of one reader's report: the 900 words asked for, as path:line lines, with room (Aura, 2026-12-23)
 MAX_FOCUS = 600
 MAX_WHY = 2_000  # characters of the user's request, and of the session's goal, shown to a reader
 BLOCK = re.compile(r"^```architect-review[ \t]*\n(.*?)^```[ \t]*$", re.DOTALL | re.MULTILINE)
@@ -68,7 +71,10 @@ HELD = "This material is unavailable."  # as every refusal under a hold: no deta
 ODD_BREAKS = dict.fromkeys(map(ord, "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"), "\u2424")
 FENCES = ("<<<SLICE", "SLICE>>>", "<<<REPORT", "REPORT>>>")
 # One level in, the start of a method or a member: where a file that is one long class can be cut.
-MEMBER = re.compile(r"(?: {1,4}|\t)(?:@\w|(?:async +)?def |class |(?:(?:public|private|fileprivate|internal|open|static|final|override|mutating|nonisolated) +)*(?:func |init[(?<]))")
+# It is a hint for where to cut, never a parser: it also takes a function nested one level in, and a
+# line of a docstring that starts with "@". A cut there costs a reader some context and loses no line.
+MEMBER = re.compile(r"(?: {1,4}|\t)(?:@\w|(?:async +)?def |class |(?:(?:public|private|fileprivate|internal|open|static|final|override|"
+                    r"mutating|nonisolated|convenience|required) +)*(?:func |init[(?<!]|deinit\b|subscript[(<]))")
 
 READER = (
     "You are one of several readers for Aura's architect review, running on {label}. You work alone and read-only, "
@@ -227,7 +233,7 @@ def sources(asked: Request, work: Path, current: Path | None = None, current_nam
         root, relative, now = work, name.removeprefix("/work/"), False
         if name.startswith(current_name + "/"):
             root, relative, now = current, name.removeprefix(current_name + "/"), True
-        shown = _plain(name)
+        shown = inert(_plain(name))  # it is shown in the note, the reply and the write-up's prompt: no fence or marker of ours
         if root is None:
             skipped.append((shown, "there is no copy of the Vault's current files in this turn"))
             continue
@@ -251,7 +257,7 @@ def sources(asked: Request, work: Path, current: Path | None = None, current_nam
         key = f"{current_name.strip('/')}/{relative}" if now else relative
         if key not in found:
             found[key] = Source(key, relative, now, _lines(text), len(data), hashlib.sha256(data).hexdigest())
-    skipped += [(_plain(name), f"more than {MAX_FILES} files were named") for name in asked.files[MAX_FILES:]]
+    skipped += [(inert(_plain(name)), f"more than {MAX_FILES} files were named") for name in asked.files[MAX_FILES:]]
     return found, skipped
 
 
@@ -346,6 +352,8 @@ def plan(asked: Request, work: Path, current: Path | None = None, blocked: Calla
     if record is not None:
         try:
             record(list(found.values()))
+        except Stopped as stopped:  # the session's work was stopped: the plain refusal, with no file named
+            raise Held(HELD) from stopped
         except OSError as error:
             raise Unavailable("the files couldn't be put on record as read, so no reader was given them") from error
     slices, unread = split([(name, len(source.lines), source.size, breaks(source.lines)) for name, source in found.items()])
@@ -360,7 +368,9 @@ def plan(asked: Request, work: Path, current: Path | None = None, blocked: Calla
 def fitted(slices: list[dict[str, Any]], unread: list[dict[str, Any]], found: dict[str, Source]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The slices by their real size. From a slice of more than MAX_SLICE_BYTES its largest parts are
     taken out and named as unread, with the reason, until the rest fits; a slice left empty is
-    dropped and the readers are numbered again. Every line is still in one slice or named as unread."""
+    dropped and the readers are numbered again. Every line is still in one slice or named as unread.
+    A part taken out is not split again, so a cluster of very long lines can leave up to a reader's
+    worth of lines unread: named, never lost (Aura, 2026-12-23; splitting it again is for later)."""
     kept: list[dict[str, Any]] = []
     unread = list(unread)
     for one in slices:
