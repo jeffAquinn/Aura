@@ -218,18 +218,18 @@ Run the existing `scripts/verify.sh` and `scripts/ci-neo-boundary.sh` alongside 
 
 The story: a conversation runs Python on one approved input beside a private file and writes a summary. A Create session leaves a change waiting for Ship. The conversation's next approval card is waiting, and an unrelated plan is in flight. The owner flags the input. The script passes only if:
 
-- the conversation and the session are stopped and the unrelated plan is not;
+- the conversation and the session are stopped, and the unrelated plan is not: it takes its next step after the flag;
 - the waiting card's record is void, for the hold's reason, and can't be claimed;
 - Ship is refused, and the session's change doesn't reach the Vault;
 - the summary is gone from search and can't be read;
 - `run_python`'s sandbox was given the approved input and never the private file;
-- every original is unchanged;
+- the whole fixture tree is unchanged, by kind and sha256 of every file, folder and link, and nothing is added but what the run is meant to add (each such path is listed with its reason);
 - after a restart the card is closed and not shown again, delivering the old approval is refused, the conversation gives its one held answer, and Ship is refused again;
 - unrelated work in a new conversation runs while the hold is active;
 - the case card names the file, the work reached, the summary, the stops and the sends on record, and says what it can't know;
 - after the owner's release the old approval and the stopped session stay dead, the summary can be read again, and a job approved afresh runs.
 
-`--out` saves the evidence: the case timeline by event name, the mount manifests, the session's copy, the before and after digests and the mock outbound ledger. `tests/test_containment_demo.py` runs it in the gate. `tests/test_containment_core.py` checks the core (holds, tracing, stops) on Python's standard library alone, for a reviewer with no packages.
+`--out` saves the evidence: the commit and the command, the case timeline by event name, the mount manifests, the session's copy, the before and after digests and the mock outbound ledger. `tests/test_containment_demo.py` runs it in the gate. `tests/test_containment_core.py` checks the core (holds, tracing, stops) on Python's standard library alone, for a reviewer with no packages.
 
 What stands in for the real thing, and what the demonstration does not show:
 

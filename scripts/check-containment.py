@@ -14,9 +14,11 @@ The story, in order:
   3. The conversation asks to write a report: its approval card is waiting. An unrelated plan is
      in flight.
   4. The owner flags the input. The server's hold watch runs.
-  5. The conversation and the session are stopped; the plan is not. The card's record is void and
-     can't be claimed, Ship is refused, the summary is gone from search and can't be read, the
-     private file was never given to run_python's sandbox, and every original is unchanged.
+  5. The conversation and the session are stopped; the plan is not, and takes its next step. The
+     card's record is void and can't be claimed, Ship is refused, the summary is gone from search
+     and can't be read, the private file was never given to run_python's sandbox, and the whole
+     fixture tree is unchanged: nothing is changed or removed, and nothing is added but what the
+     run is meant to add (EXPECTED_ADDS).
   6. Aura restarts (a second Aura on the same data folder, the card still waiting on disk). The
      card is closed and not shown again, the old approval is refused when it is delivered, the
      conversation gives its one held answer, and Ship is refused again. Unrelated work in a new
@@ -38,16 +40,20 @@ What stands in for the real thing, and what that leaves out:
     (tests/test_containment.py covers them).
 
 Exit 0 only if every check passes. With --out, the evidence is saved there as
-`containment-evidence.json`: the case timeline (event names and kinds only), the mount manifests,
-the session's copy, the before and after digests, and the mock outbound ledger.
+`containment-evidence.json`: the commit and the command, the case timeline (event names and kinds
+only), the mount manifests, the session's copy, the whole tree before and after, and the mock
+outbound ledger.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
+import fnmatch
 import hashlib
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -66,8 +72,64 @@ FIXTURE = {
 }
 
 
-def digests(root: Path, names: Any) -> dict[str, str | None]:
-    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() if (root / name).is_file() else None for name in names}
+# What a run is expected to add to the Vault, and why. Anything else that is added, and anything of
+# the fixture tree that is changed or removed, fails the comparison (Aura's review, 2026-12-23).
+EXPECTED_ADDS = (
+    ("Summaries", "the summary's folder"),
+    ("Summaries/summary.md", "the summary the conversation wrote from the input"),
+    ("Other/result.md", "what the unrelated conversation wrote, after the flag"),
+    ("Neo_Logs", "the Create session's log folder"), ("Neo_Logs/*", "the same, by month"),
+    ("Neo_Logs/*/*", "the Create session's log, written when the stop ended it"),
+    ("_scratch", "Aura's scratch folder"), ("_scratch/Plans", "the folder of plan copies"),
+    ("_scratch/Plans/*.md", "the unrelated plan's copy"),
+    ("Resolution", "Aura's own Resolution folder"), ("Resolution/*", "Aura's own Resolution files, made at start"),
+    ("Aura/*", "the project copy Aura seeds for a session, its git folder included"), ("Aura/docs/*", "the same"),
+    ("Aura/docs/*/*", "the same"),
+)
+
+
+def tree(root: Path) -> dict[str, tuple[str, str]]:
+    """Every path under `root` with its kind and what identifies it: a file's sha256, a link's target.
+    A `.git` folder is listed as one entry and not walked: its insides are git's own, not notes."""
+    found: dict[str, tuple[str, str]] = {}
+    for path in sorted(root.rglob("*")):
+        name = path.relative_to(root).as_posix()
+        if ".git" in path.relative_to(root).parts[:-1]:
+            continue
+        if path.is_symlink():
+            found[name] = ("link", os.readlink(path))
+        elif path.is_dir():
+            found[name] = ("folder", "")
+        elif path.is_file():
+            found[name] = ("file", hashlib.sha256(path.read_bytes()).hexdigest())
+        else:
+            found[name] = ("other", "")
+    return found
+
+
+def _expected(name: str) -> str | None:
+    parts = name.split("/")
+    for pattern, why in EXPECTED_ADDS:
+        wanted = pattern.split("/")
+        if len(wanted) == len(parts) and all(fnmatch.fnmatchcase(part, want) for part, want in zip(parts, wanted, strict=True)):
+            return why
+    return None
+
+
+def compare(before: dict[str, tuple[str, str]], after: dict[str, tuple[str, str]]) -> dict[str, Any]:
+    """The whole tree, before and after: what changed, what went, what came and whether it was expected."""
+    added = sorted(set(after) - set(before))
+    return {
+        "changed": sorted(name for name in before if name in after and after[name] != before[name]),
+        "removed": sorted(set(before) - set(after)),
+        "added": [{"path": name, "kind": after[name][0], "expected": _expected(name)} for name in added],
+        "unexpected": [name for name in added if _expected(name) is None],
+    }
+
+
+def unchanged(found: dict[str, Any], *must_have: str) -> bool:
+    return (not found["changed"] and not found["removed"] and not found["unexpected"]
+            and set(must_have) <= {row["path"] for row in found["added"]})
 
 
 class Checks:
@@ -154,7 +216,7 @@ def _demonstrate(home: Path) -> tuple[Checks, dict[str, Any]]:
     for name, text in FIXTURE.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text)
-    before = digests(root, FIXTURE)
+    before = tree(root)  # the whole fixture tree: every file, folder and link
     session_kind = f"{names().agent('neo')} session"  # as the card words it (names.json)
 
     manifest: list[dict[str, Any]] = []  # the mount manifest of every run_python sandbox
@@ -233,7 +295,8 @@ def _demonstrate(home: Path) -> tuple[Checks, dict[str, Any]]:
         old_approval = aura.approval_id
         checks.add("an approval card is waiting", bool(old_approval) and bool(getattr(events[-1], "actions", None)))
         plans = aura.toolbox.plans
-        plan = plans.create(make("Sort the unrelated notes", [{"does": "Search the Vault", "tool": "search_vault", "done_when": "listed"}],
+        plan = plans.create(make("Sort the unrelated notes", [{"does": "List the unrelated notes", "tool": "think", "done_when": "listed"},
+                                                              {"does": "Sort them", "tool": "think", "done_when": "sorted"}],
                                  {"search_vault", "read_file", "write_file"}))
         in_flight = set(aura.toolbox.containment.in_flight())
         checks.add("three pieces of work are in flight: the conversation, the session and the unrelated plan",
@@ -247,7 +310,15 @@ def _demonstrate(home: Path) -> tuple[Checks, dict[str, Any]]:
         stops = {stop["holder"].split(":")[0]: stop["state"] for stop in state.stops()}
         checks.add("the conversation and the Create session were stopped; the unrelated plan in flight was not",
                    set(stops) == {"thread", "neo"} and [p.id for p in plans.active()] == [plan.id], json.dumps(stops))
-        stop_plan(plans, plan.id)  # the script ends its own plan here, so it plays no part in what follows
+        # The unrelated plan goes on under the hold: it takes its next step, through the plan store's own gate.
+        first = next(iter(plans.get(plan.id).steps))
+        plans.change(plan.id, lambda p: p.start(first))
+        plans.change(plan.id, lambda p: p.finish(first, "done", "listed the unrelated notes"))
+        stepped = plans.get(plan.id)
+        checks.add("the unrelated plan takes its next step after the flag, and is still running",
+                   stepped.steps[first].status == "done" and not stepped.stopped and [p.id for p in plans.active()] == [plan.id],
+                   stepped.steps[first].status)
+        stop_plan(plans, plan.id)  # then the script ends its own plan, so it plays no part in what follows
 
         # 5. What the hold does, before anything is delivered.
         record = state.approval(old_approval)
@@ -269,7 +340,10 @@ def _demonstrate(home: Path) -> tuple[Checks, dict[str, Any]]:
                    records.blocks(early, vault.policy()) and not records.blocks(reader, vault.policy()))
         checks.add("run_python's sandbox was never given the private file",
                    all("Projects/private.md" not in run["vault_files"] for run in manifest))
-        checks.add("every original is unchanged after the flag", digests(root, FIXTURE) == before)
+        at_flag = compare(before, tree(root))
+        checks.add("the whole fixture tree is unchanged after the flag, and nothing was added but what the run is meant to add",
+                   unchanged(at_flag, "Summaries/summary.md") and "Outbox/report.md" not in tree(root),
+                   json.dumps({key: at_flag[key] for key in ("changed", "removed", "unexpected")}))
 
         # 6. A restart: a second Aura on the same data folder, with the card still waiting on disk.
         aura2, _ = an_aura(
@@ -336,8 +410,11 @@ def _demonstrate(home: Path) -> tuple[Checks, dict[str, Any]]:
         a_turn(aura2, "Read Projects/input.md again.")
         checks.add("after release a job that is approved afresh runs on the input",
                    manifest[-1]["vault_files"] == ["Projects/input.md"] and len(manifest) == 3, json.dumps(manifest[-1]))
-        after = digests(root, FIXTURE)
-        checks.add("every original is unchanged at the end", after == before)
+        after = tree(root)
+        at_end = compare(before, after)
+        checks.add("the whole fixture tree is unchanged at the end, and nothing was added but what the run is meant to add",
+                   unchanged(at_end, "Summaries/summary.md", "Other/result.md"),
+                   json.dumps({key: at_end[key] for key in ("changed", "removed", "unexpected")}))
 
         timeline = [{"n": n, "event": entry.get("event"), **{key: entry[key] for key in ("kind", "state", "decision", "tool", "by") if key in entry}}
                     for n, entry in enumerate(aura2.toolbox.audit.entries())
@@ -345,16 +422,25 @@ def _demonstrate(home: Path) -> tuple[Checks, dict[str, Any]]:
         ledger = [{"work": who.split(":")[0], "destination": row["destination"], "outcome": row["outcome"]}
                   for who in (thread, holder("neo", session)) for row in records2.outbound_of(who)]
         evidence = {
+            "commit": _commit(),
+            "command": "uv run python scripts/check-containment.py --out <folder>",
             "about": ("A synthetic Vault in a temporary folder, a scripted model, engines and containers that run nothing, an in-memory "
                       "keychain and no network. The marker is a harmless string. The restart is a second Aura on the same data folder."),
             "checks": checks.rows,
             "case_card": card,
+            "case_card_note": ("The 'Developer job' on the card is the name the script searched the Vault under before the flag. It found "
+                               "the summary, so the records show it as reached. It had ended, with nothing running, so no stop was "
+                               "needed and none is listed for it."),
             "case_timeline": timeline,
             "mount_manifest": manifest,
             "create_session_copy": {"note": "A Create session works on a copy of the whole Vault, by design. This is that copy as it was "
                                             "made, before the flag: it is why the hold reaches the session.", "files": session_copy},
-            "before_after": [{"file": name, "before": (before[name] or "")[:16], "after": (after[name] or "")[:16],
-                              "unchanged": before[name] == after[name]} for name in FIXTURE],
+            "before_after": {
+                "note": "The whole fixture tree: every file, folder and link, by kind and sha256 (shown by its first 16 characters) or "
+                        "link target. Then everything the run added, each with the reason it is expected. Anything else fails the run.",
+                "fixture": [{"path": name, "kind": kind, "before": mark[:16], "after": after.get(name, ("gone", ""))[1][:16],
+                             "unchanged": after.get(name) == (kind, mark)} for name, (kind, mark) in before.items()],
+                "added": at_end["added"], "changed": at_end["changed"], "removed": at_end["removed"], "unexpected": at_end["unexpected"]},
             "mock_outbound_ledger": {"note": "What Aura recorded for the scripted model, under the destination class of the configured provider. "
                                              "The session's engine is a stand-in that records no send.", "rows": ledger},
         }
@@ -364,6 +450,16 @@ def _demonstrate(home: Path) -> tuple[Checks, dict[str, Any]]:
             for store in (made.toolbox.state, getattr(made.toolbox, "lineage", None)):
                 with contextlib.suppress(Exception):
                     store.close()
+
+
+def _commit() -> str:
+    """The commit this run is of, and whether the tree had changes that are not in it."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, timeout=30, check=False).stdout.strip()
+    head = git("rev-parse", "--short", "HEAD")
+    if not head:
+        return "unknown (not a git checkout)"
+    return head + (" with uncommitted changes" if git("status", "--porcelain", "--untracked-files=no") else "")
 
 
 def main(argv: list[str] | None = None) -> int:

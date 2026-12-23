@@ -312,7 +312,11 @@ class HoldStore:
 
 
 class OwnerCases(HoldStore):
-    """Local owner command only. Never register this class with a tool, HTTP route or computer bridge."""
+    """Local owner command only. Never register this class with a tool, HTTP route or computer bridge.
+
+    The one thing a route may read is on the base class: `HoldStore.cases()`, read-only, for the
+    owner's own case card (`GET /v1/security/cases`, refused to Neo; Aura's ruling, 2026-12-23).
+    Flagging and releasing stay here, with the owner."""
 
     @staticmethod
     def _owner() -> None:
