@@ -9,11 +9,11 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct TranscriptScrollTests {
-    private static func conversation(_ count: Int) -> [ChatStore.Item] {
+    private static func conversation(_ count: Int, reply: String = Self.rich) -> [ChatStore.Item] {
         (0..<count).map { i in
             i.isMultiple(of: 2)
                 ? ChatStore.Item(role: .user, text: "Question \(i): what happened with the build this morning?")
-                : ChatStore.Item(role: .aura, text: i % 3 == 1 ? Self.rich : String(repeating: "Here is a fairly long answer that wraps over several lines in the panel. ", count: 1 + i % 7))
+                : ChatStore.Item(role: .aura, text: i % 3 == 1 ? reply : String(repeating: "Here is a fairly long answer that wraps over several lines in the panel. ", count: 1 + i % 7))
         }
     }
 
@@ -56,8 +56,21 @@ struct TranscriptScrollTests {
         return total == 0 ? 0 : Double(inked) / Double(total)
     }
 
-    @Test func sendingInALongConversationNeverBlanksTheTranscript() async throws {
-        let store = ChatStore(items: Self.conversation(60))
+    @Test(arguments: [false, true])
+    func sendingInALongConversationNeverBlanksTheTranscript(wide: Bool) async throws {
+        let reply = wide ? Self.rich.replacingOccurrences(of: """
+            | Pillar | Focus |
+            |--------|-------|
+            | Content | Density |
+            | Links | Mapping |
+            """, with: """
+            | Pillar | Focus | Instruction | Owner |
+            |--------|-------|-------------|-------|
+            | Content | Density | Review the full text in the first column and compare it with the last | James |
+            | Links | Mapping | Confirm delivery | Devin |
+            """) : Self.rich
+        if wide { #expect(reply != Self.rich) }
+        let store = ChatStore(items: Self.conversation(60, reply: reply))
         store.transport = HangingTransport()
         let host = NSHostingView(rootView: TranscriptView(store: store, avatar: nil)
             .frame(width: 420, height: 520)

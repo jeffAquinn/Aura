@@ -50,7 +50,12 @@ struct DataSurfaceIntegrationTests {
             ["Denver", "Active", "[1, 3, 2, 6]"], ["London", "Pending", "[6, 2, 3, 1]"]
         ])
         let chart = try #require(SurfaceData(chart: "Day,Visits,Orders\nMon,5,3\nTue,8,4\nWed,9,7", language: "chart"))
-        for input in [table, SurfaceInput(data: chart)] {
+        let wide = SurfaceInput(header: ["Project name", "Next action", "Owner", "Due date", "Status"], rows: [
+            ["Customer onboarding", "Review the revised welcome email and update the checklist.", "Taylor", "Jan 12", "Pending"],
+            ["Billing", "Check totals", "Lee", "Jan 15", "Active"],
+            ["Shipping", "Confirm the delivery date", "Sam", "Jan 16", "Done"]
+        ])
+        for input in [table, wide, SurfaceInput(data: chart)] {
             let session = SurfaceSession(input)
             let root = SurfaceBody(session: session, detached: false).frame(width: 360, height: input.height)
             let host = NSHostingView(rootView: root)
@@ -61,10 +66,74 @@ struct DataSurfaceIntegrationTests {
                 try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
                 let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                 host.cacheDisplay(in: host.bounds, to: bitmap)
-                let name = input.data.isChart ? "chart.png" : "table.png"
+                let name = input.data.isChart ? "chart.png" : input == wide ? "wide-table.png" : "table.png"
                 try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
             }
         }
+    }
+
+    @Test func horizontalScrollInWindow() async throws {
+        let header = ["First", "Second", "Third", "Fourth", "Last"]
+        var rows = (0..<80).map { ["A long wrapped instruction with several lines", "42", "A", "B", "Row \($0)"] }
+        let session = SurfaceSession(SurfaceInput(data: SurfaceData(header, rows)))
+        let host = NSHostingView(rootView: SurfaceBody(session: session, detached: false))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 360, height: 320),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func marker(in view: NSView) -> TableScrollMarker.Marker? {
+            if let marker = view as? TableScrollMarker.Marker { return marker }
+            for child in view.subviews {
+                if let match = marker(in: child) { return match }
+            }
+            return nil
+        }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        let markerView = try #require(marker(in: host))
+        let scroll = try #require(markerView.enclosingScrollView)
+        let clip = scroll.contentView
+        let end = try #require(scroll.documentView).bounds.width - clip.bounds.width
+        #expect(end > 100)
+        clip.setBoundsOrigin(CGPoint(x: 0, y: 60))
+        for x in stride(from: 0.0, to: end, by: 4) { markerView.scroller.move(to: x) }
+        markerView.scroller.move(to: end + 100)
+        markerView.scroller.move(to: .nan)
+        markerView.scroller.move(to: .infinity)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(abs(clip.bounds.minX - end) < 1)
+        #expect(abs(clip.bounds.minY - 60) < 1)
+        // Resize partway down the table, then stream a very tall cell beyond the sizing sample.
+        let document = try #require(scroll.documentView)
+        clip.setBoundsOrigin(CGPoint(x: end, y: floor(document.bounds.height / 2)))
+        try await Task.sleep(for: .milliseconds(100))
+        let anchor = clip.bounds.minY
+        window.setContentSize(NSSize(width: 590, height: 320))
+        host.layoutSubtreeIfNeeded()
+        rows[44][2] = String(repeating: "Tall cell\n", count: 600)
+        session.update(SurfaceInput(data: SurfaceData(header, rows)))
+        try await Task.sleep(for: .milliseconds(160))
+        #expect(clip.bounds.width > 500)
+        #expect(clip.bounds.minX.isFinite && clip.bounds.minX >= 0)
+        #expect(clip.bounds.maxX <= document.bounds.maxX + 1)
+        #expect(abs(clip.bounds.minY - anchor) < 1)
+        markerView.scroller.move(to: -10, resetVertical: true)
+        #expect(clip.bounds.origin == .zero)
+    }
+
+    @Test func tableNavigation() {
+        let layout = SurfaceTableLayout(preferred: [200, 292, 120, 150], columns: [0, 1, 2, 3], viewport: 344)
+        #expect(layout.total == 800)
+        let next = layout.step(from: 0, right: true, viewport: 344)
+        #expect(next == 238)
+        let last = layout.step(from: next, right: true, viewport: 344)
+        #expect(last == 456)
+        #expect(layout.step(from: last, right: false, viewport: 344) == next)
+        #expect(layout.step(from: next, right: false, viewport: 344) == 0)
+        let compact = SurfaceTableLayout(preferred: [200, 292, 120, 150], columns: [0, 3], viewport: 640)
+        #expect(compact.total == 640)
+        #expect(compact.step(from: 0, right: true, viewport: 640) == 0)
     }
 
     @Test func streamingTableUpdate() throws {

@@ -1152,7 +1152,19 @@ struct TranscriptContent: View {
         let rows = Group {
             let vaultRoot = store.health?.vault
             let newest = store.items.last?.id
-            ForEach(Array(store.items.enumerated()), id: \.element.id) { index, item in
+            // A lazy stack can overestimate the end of a long conversation when
+            // wrapped tables vary in height. Give the scroll view a measured tail
+            // to anchor on while older messages remain virtualized.
+            let split = lazy ? max(0, store.items.count - 6) : 0
+            if split > 0 {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(store.items.enumerated().prefix(split), id: \.element.id) { index, item in
+                        ItemView(item: item, store: store, avatar: avatar, vaultRoot: vaultRoot)
+                            .padding(.top, spacing(before: index))
+                    }
+                }
+            }
+            ForEach(store.items.enumerated().dropFirst(split), id: \.element.id) { index, item in
                 ItemView(item: item, store: store, avatar: avatar, vaultRoot: vaultRoot)
                     .modifier(Arrival(animated: item.id == newest))
                     .padding(.top, spacing(before: index))
@@ -1171,9 +1183,7 @@ struct TranscriptContent: View {
                     .padding(.top, 10)
             }
         }
-        Group {
-            if lazy { LazyVStack(alignment: .leading, spacing: 0) { rows } } else { VStack(alignment: .leading, spacing: 0) { rows } }
-        }
+        VStack(alignment: .leading, spacing: 0) { rows }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
     }
