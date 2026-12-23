@@ -230,10 +230,11 @@ def test_results_are_kept_short(store):
     assert len(plans.get(plan.id).steps["s1"].summary) <= 600
 
 
-def test_plans_work_in_todays_schema_2_database_without_a_migration(tmp_path):
+def test_plans_work_in_todays_database_without_a_migration_of_their_own(tmp_path):
+    from aura.state import SCHEMA_VERSION
     path = tmp_path / "state.sqlite"
     StateStore(path).close()
-    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone()[0] == 2
+    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION  # plans are records: no table of their own
     state = StateStore(path)
     plans = PlanStore(state, AuditLog(tmp_path / "a.jsonl"))
     assert plans.get(plans.create(five_tasks()).id).goal == "Ship the change"

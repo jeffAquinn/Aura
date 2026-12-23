@@ -18,6 +18,7 @@ migrations, and state transitions that are atomic compare-and-set updates.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from collections.abc import Iterable, Iterator
@@ -26,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 FEED_KEEP = 300  # status lines kept per feed
 RECORDS_KEEP = 100  # finished records kept per kind
 TEXT_CAP = 2_000  # characters of any one stored text field
@@ -59,7 +60,23 @@ MIGRATIONS: dict[int, list[str]] = {
         """ALTER TABLE approvals ADD COLUMN origin TEXT NOT NULL DEFAULT 'mac'""",
         """ALTER TABLE approvals ADD COLUMN reply_to TEXT""",
     ],
+    # Security T5 (docs/security-containment-plan.md): a stop is a record, kept for good. `holder` is
+    # the work's name in the lineage records (thread:<id>, job:v-<id>, build:b-<id>, neo:h-<id>,
+    # plan:p-<id>). requested: saved before anything is signalled. confirmed: the work is known to
+    # have ended. uncertain: it couldn't be confirmed, and says so until someone looks.
+    3: [
+        """CREATE TABLE stops (
+            holder TEXT PRIMARY KEY, state TEXT NOT NULL, reason TEXT NOT NULL, requested TEXT NOT NULL,
+            settled TEXT)""",
+        """CREATE INDEX stops_by_state ON stops (state)""",
+    ],
 }
+
+STOP_STATES = ("requested", "confirmed", "uncertain")
+# turns.cancel_requested holds both kinds of stop, as bits: the user's own Stop and a stop made by a
+# hold. Either may come first, and neither erases the other.
+USER_STOP, CONTAINED = 1, 2
+HOLDER_NAME = re.compile(r"[a-z_]{1,24}:[^\x00-\x1f]{1,200}")  # as aura.lineage names a holder
 
 
 def now() -> str:
@@ -95,6 +112,11 @@ class StateStore:
             if str(mode).lower() != "wal":
                 raise StateError(f"couldn't switch {path.name} to WAL mode (got {mode})")
             self._db.execute("PRAGMA synchronous = NORMAL")  # durable at every checkpoint in WAL mode
+            # On macOS a plain fsync leaves the data in the drive's cache. With this, every sync SQLite
+            # makes (a checkpoint, a FULL commit) asks the drive to flush. Left on for good: a durable
+            # commit is later copied into the database file by a checkpoint, and that copy must be as
+            # safe as the commit was (code review, 2026-12-23). A NORMAL commit makes no sync at all.
+            self._db.execute("PRAGMA fullfsync = ON")
         self._migrate()
 
     # ── plumbing ────────────────────────────────────────────────────────────────────────────
@@ -111,6 +133,28 @@ class StateStore:
                 raise
             self._db.execute("COMMIT")
 
+    @contextmanager
+    def durable_tx(self) -> Iterator[sqlite3.Connection]:
+        """One transaction that is on the disk itself before it returns (Security T5, Aura's finding 8).
+
+        The rest of this store runs with synchronous = NORMAL, which in WAL mode syncs only at a
+        checkpoint: after a power cut or a kernel crash a committed change can roll back. That is
+        acceptable for a feed line and not for a stop, a claimed approval or a voided one. A Stop that
+        rolls back is forgotten, and a claim that rolls back reads "pending" again, so the card of an
+        action that already ran would be shown once more. For these few writes the WAL is synced at
+        the commit (FULL), which with fullfsync (set when the store opens) flushes the drive; the
+        lighter setting is put back afterwards. The setting can't change inside a transaction, so it is set around it."""
+        with self._lock:
+            synced = self.path is not None  # nothing to sync for a store kept in memory
+            try:
+                if synced:
+                    self._db.execute("PRAGMA synchronous = FULL")
+                with self.tx() as db:
+                    yield db
+            finally:
+                if synced:
+                    self._db.execute("PRAGMA synchronous = NORMAL")
+
     def _query(self, sql: str, args: Iterable[Any] = ()) -> list[sqlite3.Row]:
         with self._lock:
             return self._db.execute(sql, tuple(args)).fetchall()
@@ -125,6 +169,10 @@ class StateStore:
             raise StateError(f"state.sqlite is from a newer Aura (schema {current}; this Aura knows {SCHEMA_VERSION})")
         for version in range(current + 1, SCHEMA_VERSION + 1):
             with self.tx() as db:
+                # Asked again under the write lock: the app's server and a terminal can open the same
+                # file at once after an upgrade, and the second must not run the step twice.
+                if int(db.execute("PRAGMA user_version").fetchone()[0]) >= version:
+                    continue
                 for statement in MIGRATIONS[version]:
                     db.execute(statement)
                 db.execute(f"PRAGMA user_version = {version}")
@@ -155,9 +203,9 @@ class StateStore:
                        (turn_id, kind, origin, conversation, now()))  # fmt: skip
 
     def request_cancel(self, turn_id: str) -> bool:
-        with self.tx() as db:
-            return db.execute("UPDATE turns SET cancel_requested = 1 WHERE id = ? AND state = 'running'",
-                              (turn_id,)).rowcount == 1  # fmt: skip
+        with self.durable_tx() as db:
+            return db.execute("UPDATE turns SET cancel_requested = cancel_requested | ? WHERE id = ? AND state = 'running'",
+                              (USER_STOP, turn_id)).rowcount == 1  # fmt: skip
 
     def finish_turn(self, turn_id: str, state: str, tools: int = 0, chars: int = 0, error: str | None = None) -> bool:
         """running → state, once (a second finish is a no-op and returns False)."""
@@ -175,7 +223,61 @@ class StateStore:
         whose app went away doesn't. A refused turn never ran.)"""
         rows = self._query("SELECT cancel_requested FROM turns WHERE conversation = ? AND state != 'refused' "
                            "ORDER BY rowid DESC LIMIT 1", (conversation,))  # fmt: skip
-        return bool(rows and rows[0]["cancel_requested"])
+        return bool(rows and rows[0]["cancel_requested"] & USER_STOP)  # a hold's stop (T5) is another bit
+
+    def contained(self, turn_id: str | None) -> bool:
+        """Was this turn stopped by a hold? Asked at each of its last steps (Security T5)."""
+        rows = self._query("SELECT cancel_requested FROM turns WHERE id = ?", (turn_id,)) if turn_id else []
+        return bool(rows and rows[0]["cancel_requested"] & CONTAINED)
+
+    # ── stops (Security T5) ─────────────────────────────────────────────────────────────────
+
+    def stop(self, holder: str, reason: str) -> dict[str, Any]:
+        """Record that `holder`'s work is stopped, before anything is signalled. One durable transaction.
+        The first record stands: asking again changes nothing ("new" is False). For a conversation
+        ("thread:<id>") the same transaction flags its running turns and voids its unanswered cards,
+        so an Approve and the stop can't both win: whichever commits first decides, and a turn whose
+        card was already claimed is still flagged for its last step (Aura's findings 1 and 2).
+        Returns what it did: {"new", "turns", "approvals"}."""
+        if not HOLDER_NAME.fullmatch(holder):
+            raise ValueError("not a holder name")
+        with self.durable_tx() as db:
+            new = db.execute("INSERT OR IGNORE INTO stops (holder, state, reason, requested) VALUES (?, 'requested', ?, ?)",
+                             (holder, cap(reason, 500) or "stopped", now())).rowcount == 1  # fmt: skip
+            turns: list[str] = []
+            voided = 0
+            if holder.startswith("thread:"):
+                conversation = holder.removeprefix("thread:")
+                turns = [row["id"] for row in db.execute("SELECT id FROM turns WHERE conversation = ? AND state = 'running'",
+                                                         (conversation,))]  # fmt: skip
+                db.execute("UPDATE turns SET cancel_requested = cancel_requested | ? WHERE conversation = ? AND state = 'running'",
+                           (CONTAINED, conversation))
+                voided = db.execute("UPDATE approvals SET state = 'stale', reason = ?, decided = ? "
+                                    "WHERE conversation = ? AND state = 'pending'",
+                                    (cap(reason, 500), now(), conversation)).rowcount  # fmt: skip
+            return {"new": new, "turns": turns, "approvals": voided}
+
+    def stop_of(self, holder: str) -> dict[str, Any] | None:
+        rows = self._query("SELECT * FROM stops WHERE holder = ?", (holder,))
+        return dict(rows[0]) if rows else None
+
+    def settle_stop(self, holder: str, state: str) -> bool:
+        """requested → confirmed (the work is known to have ended) or uncertain (it couldn't be confirmed).
+        An uncertain stop can still be confirmed later. Nothing lifts a stop."""
+        if state not in ("confirmed", "uncertain"):
+            raise ValueError("a stop is confirmed or uncertain, never lifted")
+        with self.durable_tx() as db:
+            return db.execute("UPDATE stops SET state = ?, settled = ? WHERE holder = ? AND state != 'confirmed'",
+                              (state, now(), holder)).rowcount == 1  # fmt: skip
+
+    def stops(self, states: Iterable[str] | str | None = None) -> list[dict[str, Any]]:
+        """Every stop on record, the oldest first; with `states`, only those."""
+        asked = STOP_STATES if states is None else [states] if isinstance(states, str) else list(states)
+        wanted = [s for s in asked if s in STOP_STATES]
+        if not wanted:
+            return []
+        marks = ",".join("?" * len(wanted))
+        return [dict(row) for row in self._query(f"SELECT * FROM stops WHERE state IN ({marks}) ORDER BY requested, holder", wanted)]
 
     def interrupt_unfinished_turns(self) -> int:
         """At startup: a turn still 'running' was cut off by the restart."""
@@ -195,9 +297,14 @@ class StateStore:
             # An earlier approval of this conversation that was never answered is superseded.
             db.execute("UPDATE approvals SET state = 'stale', reason = 'superseded', decided = ? "
                        "WHERE conversation = ? AND state = 'pending'", (now(), conversation))  # fmt: skip
+            # T5: a card raised by a turn a hold has already stopped is void from the start. The stop
+            # voided the cards there were; this one came after, from the same stopped work.
+            stopped = bool(turn_id) and db.execute("SELECT 1 FROM turns WHERE id = ? AND cancel_requested & ?",
+                                                   (turn_id, CONTAINED)).fetchone() is not None  # fmt: skip
             db.execute("INSERT INTO approvals (id, turn_id, conversation, interrupt_id, digest, tools, signature, state, "
-                       "created, origin, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
-                       (approval_id, turn_id, conversation, interrupt_id, digest, json.dumps(tools), signature, now(),
+                       "reason, created, origin, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (approval_id, turn_id, conversation, interrupt_id, digest, json.dumps(tools), signature,
+                        "stale" if stopped else "pending", "its turn was stopped by a hold" if stopped else None, now(),
                         origin, json.dumps(reply_to) if reply_to else None))  # fmt: skip
 
     @staticmethod
@@ -216,18 +323,20 @@ class StateStore:
 
     def claim_approval(self, approval_id: str) -> bool:
         """pending → submitted, atomically: exactly one answer wins; a retry gets False."""
-        with self.tx() as db:
-            return db.execute("UPDATE approvals SET state = 'submitted', decided = ? WHERE id = ? AND state = 'pending'",
-                              (now(), approval_id)).rowcount == 1  # fmt: skip
+        with self.durable_tx() as db:
+            # In the one statement that decides: never the card of a turn a hold has stopped (T5).
+            return db.execute("UPDATE approvals SET state = 'submitted', decided = ? WHERE id = ? AND state = 'pending' "
+                              "AND NOT EXISTS (SELECT 1 FROM turns WHERE turns.id = approvals.turn_id "
+                              "AND turns.cancel_requested & ?)", (now(), approval_id, CONTAINED)).rowcount == 1  # fmt: skip
 
     def settle_approval(self, approval_id: str, state: str, reason: str | None = None) -> None:
         """submitted → done (the continuation finished), or any open state → stale/unrecoverable."""
-        with self.tx() as db:
+        with self.durable_tx() as db:
             db.execute("UPDATE approvals SET state = ?, reason = COALESCE(?, reason), decided = COALESCE(decided, ?) "
                        "WHERE id = ? AND state IN ('pending', 'submitted')", (state, reason, now(), approval_id))  # fmt: skip
 
     def stale_approvals(self, conversation: str, reason: str) -> int:
-        with self.tx() as db:
+        with self.durable_tx() as db:
             return db.execute("UPDATE approvals SET state = 'stale', reason = ?, decided = ? "
                               "WHERE conversation = ? AND state = 'pending'", (reason, now(), conversation)).rowcount  # fmt: skip
 
