@@ -1337,6 +1337,11 @@ public final class HOLStore {
     @ObservationIgnored private let sandboxClock: any HOLSandboxClock
     @ObservationIgnored private var sandboxPolling = false
     public private(set) var catalog: ModelCatalog?
+    /// The review findings ranked for the active ticket, as last read (loadFindings).
+    public internal(set) var findings: ReviewFindingChoice?
+    /// A choice of findings is on its way to the server: the next tick waits for its answer, so that it
+    /// starts from what the server holds and never from a selection already replaced.
+    public internal(set) var choosingFindings = false
     public var selectedModel = ModelChoice(provider: "ollama", model: "")
     /// The currently selected approved declarative HOL session. Empty means no eligible session
     /// exists; the first eligible session is selected automatically after refresh.
@@ -1514,6 +1519,41 @@ public final class HOLStore {
         blueprint = nil
         starterSkill = nil
         goal = ""
+    }
+
+    /// The review findings ranked for the active ticket (review-findings-memory-design.md). A failed read
+    /// keeps the last answer; with no running session there is nothing to choose.
+    public func loadFindings() async {
+        guard let terminal, terminal.running, let transport = transport() else {
+            findings = nil
+            return
+        }
+        if let read = try? await transport.holFindings(terminal.id) { findings = read }
+    }
+
+    /// The user ticks or unticks one finding for the active ticket. A tick past the most is refused
+    /// here and by the server. True once the server took the choice.
+    @discardableResult
+    public func toggleFinding(_ id: String) async -> Bool {
+        guard !choosingFindings, let chosen = findings?.toggling(id) else { return false }
+        return await chooseFindings(chosen)
+    }
+
+    /// `entries` nil: back to the best-ranked ones.
+    @discardableResult
+    public func chooseFindings(_ entries: [String]?) async -> Bool {
+        guard !choosingFindings, let terminal, terminal.running, let transport = transport() else { return false }
+        choosingFindings = true
+        defer { choosingFindings = false }
+        do {
+            findings = try await transport.chooseHOLFindings(terminal.id, entries: entries)
+            lastError = nil
+            return true
+        } catch {
+            lastError = FriendlyMessage.describe(error)
+            await loadFindings()
+            return false
+        }
     }
 
     /// The user's choice of Neo's belief level for this session. The server owns it and checks each of

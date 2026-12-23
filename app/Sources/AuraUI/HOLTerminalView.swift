@@ -972,6 +972,7 @@ public struct HOLTerminalView: View {
                         NeoWorkflowPanel(workflow: workflow,
                                          label: { displayWorkflowCopy(neo.workflowLabel($0)) },
                                          planOnly: neo.planOnly)
+                        ReviewFindingsPanel(store: store, watching: workflow.tickets.map { "\($0.id):\($0.stage)" }.joined(separator: ","))
                     }
                     ForEach(neo.agents) { agent in
                         MatrixAgentCard(agent: agent,
@@ -1898,6 +1899,64 @@ enum HOLTerminalReadiness: Equatable {
 
     var terminalID: String? {
         if case let .active(id) = self { id } else { nil }
+    }
+}
+
+/// Which approved review findings Create is given for the active ticket (review-findings-memory-design.md).
+/// The two best-ranked are ticked until the user chooses; at most `most` can be. Shown only when there is
+/// a finding to choose from. `watching`: reloads when a ticket opens or moves.
+struct ReviewFindingsPanel: View {
+    let store: HOLStore
+    let watching: String
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Always there, with no size: the task below needs a view to run on while there is nothing
+            // to show yet (code review, 2026-12-23: on an empty Group it never ran, so nothing ever loaded).
+            Color.clear.frame(height: 0)
+            if let choice = store.findings, choice.ticket != nil, !choice.candidates.isEmpty {
+                DisclosureGroup(isExpanded: $open) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(Self.note(choice)).font(.caption2).foregroundStyle(.white.opacity(0.6))
+                            .fixedSize(horizontal: false, vertical: true)
+                        ForEach(choice.candidates) { candidate in
+                            Toggle(isOn: Binding(get: { candidate.selected },
+                                                 set: { _ in Task { await store.toggleFinding(candidate.id) } })) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(verbatim: candidate.text).font(.caption2).lineLimit(3)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text(verbatim: candidate.source).font(.caption2).foregroundStyle(.white.opacity(0.55))
+                                }
+                            }
+                            .toggleStyle(.checkbox)
+                            .disabled(store.choosingFindings || (!candidate.selected && !choice.hasRoom))
+                            .help(!candidate.selected && !choice.hasRoom ? "At most \(choice.most) findings go to Create for one ticket. Untick one first." : "")
+                        }
+                        if choice.chosen {
+                            Button("Use the Best-Ranked") { Task { await store.chooseFindings(nil) } }
+                                .buttonStyle(.link).font(.caption2).disabled(store.choosingFindings)
+                        }
+                    }
+                } label: {
+                    Text(Self.title(choice)).font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.78))
+                }
+                .accessibilityLabel(Self.title(choice))
+            }
+        }
+        .task(id: watching) { await store.loadFindings() }
+        .onChange(of: open) { _, isOpen in
+            if isOpen { Task { await store.loadFindings() } }  // a finding approved or retired since is in the list
+        }
+    }
+
+    static func title(_ choice: ReviewFindingChoice) -> String {
+        "Review findings for \(choice.ticket ?? "this ticket"): \(choice.selected.count) of \(choice.candidates.count) go to Create"
+    }
+
+    static func note(_ choice: ReviewFindingChoice) -> String {
+        let how = choice.chosen ? "You chose these." : "The best-ranked are ticked."
+        return "\(how) Tick up to \(choice.most). Create gets them while the ticket is in Implement and answers each one."
     }
 }
 

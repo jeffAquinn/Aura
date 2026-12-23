@@ -430,6 +430,7 @@ struct ResolutionSection: View {
         switch entry.state {
         case "proposed": "Waiting for you · \(entry.source)"
         case "approved" where entry.rests == true: "Not in use: its tool or model changed. Does it still hold? · \(entry.source)"
+        case "approved" where entry.stopped == true: "Not in use: the session it came from was stopped · \(entry.source)"
         case "replaced": "Replaced by \(entry.replacedBy ?? "a newer entry") · \(entry.source)"
         case "retired": "Retired · \(entry.source)"
         default: entry.source
@@ -466,16 +467,30 @@ struct ResolutionSheet: View {
 
     private var title: String {
         switch action {
+        case .approve where entry.isFinding: "The reviewer's reasons are filled in. Change or add to them, then approve"
         case .approve: "Change the entry, then approve it"
         case .replace: "Write the entry that replaces this one"
         default: "Edit the entry"
         }
     }
 
+    /// One line; a finding has room for a reviewer's reasons (the server's own limits).
+    static func prompt(_ entry: ResolutionEntry) -> String {
+        entry.isFinding ? "The finding, at most 1,000 characters" : "One sentence, at most 300 characters"
+    }
+
+    static func fits(_ text: String, _ entry: ResolutionEntry) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.count <= entry.limit
+    }
+
     var body: some View {
         Form {
             Text(title).font(.headline)
-            TextField("One sentence, at most 300 characters", text: $text, axis: .vertical).lineLimit(2...6)
+            TextField(Self.prompt(entry), text: $text, axis: .vertical).lineLimit(entry.isFinding ? 4...14 : 2...6)
+            if entry.isFinding {
+                Text(verbatim: "\(text.count) of \(entry.limit) characters")
+                    .font(.caption).foregroundStyle(text.count > entry.limit ? .red : .secondary)
+            }
             if let error = store.error { Text(DisplayNames.text(error)).font(.caption).foregroundStyle(.red) }
             HStack {
                 Spacer()
@@ -483,12 +498,12 @@ struct ResolutionSheet: View {
                 Button(action == .approve ? "Approve" : "Save") {
                     Task { if await store.decide(entry.id, action, text: text) { dismiss() } }
                 }
-                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text.count > 300)
+                .disabled(!Self.fits(text, entry))
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding()
-        .frame(width: 480)
+        .frame(width: entry.isFinding ? 560 : 480)
         .onAppear { if action != .replace { text = entry.text } }
     }
 }

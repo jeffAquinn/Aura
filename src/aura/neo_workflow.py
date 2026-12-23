@@ -132,6 +132,11 @@ class Ticket:
     override: str = ""  # a recorded user override of a BLOCK
     spec: str = ""  # the forwarded handoff the reviewers judge the change against (W6, A3)
     intent: dict | None = None
+    # Review findings (review-findings-memory-design.md). `findings`: the user's own choice of approved
+    # findings for this ticket, at most three; None means the best-ranked ones. `answers`: Neo's answer
+    # to each finding he was given, by entry id: ["addressed" | "n/a" | "unanswered", where or why].
+    findings: list[str] | None = None
+    answers: dict[str, list[str]] = field(default_factory=dict)
 
 
 ARCHITECT_FLAG = "flagged"  # a skill's evidence status: security_controls asks for Aura's architect review
@@ -515,6 +520,33 @@ class WorkflowLedger:
                         before.unlink(missing_ok=True)
             self._announce(*(("workflow_move", move) for move in moves), ("workflow_evidence", item))
             return list(stages)
+
+    def choose_findings(self, ticket_id: str, entries: list[str] | None) -> Ticket:
+        """The user's choice of review findings for a ticket; None goes back to the best-ranked ones."""
+        with self._lock:
+            ticket = self._ticket(ticket_id)
+            ticket.findings = None if entries is None else list(dict.fromkeys(entries))
+            self._save()
+            return ticket
+
+    def answer_findings(self, ticket_id: str, answers: dict[str, tuple[str, str]]) -> Ticket:
+        """Neo's answers to the findings he was given this turn. An answer from an earlier turn stands
+        until he gives another: a turn in which he says nothing about an entry doesn't unsay it."""
+        with self._lock:
+            ticket = self._ticket(ticket_id)
+            merged = {entry: list(answer) for entry, answer in ticket.answers.items()}
+            for entry, (how, detail) in answers.items():
+                if how != "unanswered" or entry not in merged:
+                    merged[entry] = [how, detail]
+            if merged != ticket.answers:
+                ticket.answers = merged
+                self._save()
+            return ticket
+
+    def review_rounds(self, ticket_id: str) -> int:
+        """How often the ticket went into Review: 1 is a first-round PASS."""
+        with self._lock:
+            return sum(move.subject == ticket_id and move.to_stage == "review" for move in self.moves)
 
     def override_block(self, ticket_id: str, reason: str, actor: str) -> Move:
         """Only the user can pass a ticket over a BLOCK; the override is recorded."""

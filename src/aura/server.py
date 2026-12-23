@@ -33,7 +33,7 @@ from contextlib import nullcontext
 from dataclasses import asdict
 from itertools import chain
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 from urllib.parse import unquote, urlsplit
 
 import anyio
@@ -1519,6 +1519,13 @@ class ComputerResultIn(BaseModel):
 
 class HolOverrideIn(BaseModel):
     reason: str = Field(min_length=1, max_length=500)  # the user's reason, recorded in the ledger (W6)
+
+
+class HolFindingsIn(BaseModel):
+    """The user's choice of review findings for the active ticket: at most three approved findings, or
+    none of them. `entries: null` goes back to the two best-ranked (review-findings-memory-design.md)."""
+    model_config = ConfigDict(extra="forbid")
+    entries: list[Annotated[str, Field(pattern=r"^res-[0-9a-f]{8,12}$")]] | None = Field(None, max_length=3)
 
 
 def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kokoro | None = None) -> FastAPI:
@@ -3073,6 +3080,7 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     hol_agent = HolAgent(aura.toolbox.developer, aura.toolbox.vault, aura.toolbox.audit,
                          masker=aura.toolbox.masker)
     hol_agent.savepoint = lambda label: hol.create_savepoint(label)  # The ONE begins with one
+    hol_agent.resolution = aura.toolbox.resolution  # review findings: a BLOCK's reasons, for later tickets
     if getattr(aura.toolbox, "containment", None) is not None:
         aura.toolbox.containment.hol_agent = hol_agent  # Security T5-3: a session is stopped by its name
     try:
@@ -3605,6 +3613,22 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         try:
             result = hol_agent.override(terminal_id, body.reason)
             return JSONResponse({**result, "neo": hol_agent.neo_state(terminal_id)})
+        except HolAgentError as e:
+            return _error(409, str(e))
+
+    @app.get("/v1/hol/terminals/{terminal_id}/findings")
+    def hol_terminal_findings(terminal_id: str) -> Response:
+        """The approved review findings ranked for the active ticket, and which of them Neo gets."""
+        try:
+            return JSONResponse(hol_agent.findings(terminal_id))
+        except HolAgentError as e:
+            return _error(409, str(e))
+
+    @app.post("/v1/hol/terminals/{terminal_id}/findings")
+    def hol_terminal_choose_findings(terminal_id: str, body: HolFindingsIn) -> Response:
+        """The user's choice of findings for the active ticket. Neo can't call this (neo_refusal)."""
+        try:
+            return JSONResponse(hol_agent.choose_findings(terminal_id, body.entries))
         except HolAgentError as e:
             return _error(409, str(e))
 

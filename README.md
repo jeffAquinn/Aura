@@ -352,6 +352,13 @@ answer: the step fails, and the plan stops and asks you what to do.
   lines that fit a later task are added to it, with their source. A limit stops being used when the tool or
   model it was met with changes, until you look at it again. The Vault's `Resolution/` folder holds copies
   for reading, and an index with one row for each finished plan.
+- **Review findings:** when Agent Smith, Agent Jones or Agent Brown blocks a ticket, the reviewer's reasons
+  wait in the same list as a proposed finding, already filled in. You can add to them, then approve or drop
+  it. An approved finding goes to Neo while he implements a later ticket: the two that best match the
+  ticket, or up to three you tick for it in the HOL Terminal. Neo answers each one (`addressed:` with where,
+  or `n/a:` with why), and the reviewers check his answers first. Findings never go into Aura's own prompt,
+  and their text is kept in Aura's data folder, not in the Vault. The index has a second table, Review
+  rounds, with how many reviews each passed ticket took.
 - **Reflective Synthesis:** on a complex task in your own chat (a plan, `/plan`, or a design question of 12
   words or more), Aura's prompt gets up to two concepts you approved from the Concept Ledger and two sections
   from the Best Practices shelf's Guides and Notes, one of each on a model with a 32K window or less. She is

@@ -119,6 +119,10 @@ public protocol AuraTransport: ComputerChannel {
     func chat(_ text: String, model: ModelChoice?, expression: TurnExpression) -> AsyncThrowingStream<AuraEvent, Error>
     func resolution() async throws -> ResolutionList
     func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws
+    /// The review findings ranked for a session's active ticket, and the user's choice of them
+    /// (`entries` nil: back to the best-ranked). review-findings-memory-design.md.
+    func holFindings(_ id: String) async throws -> ReviewFindingChoice
+    func chooseHOLFindings(_ id: String, entries: [String]?) async throws -> ReviewFindingChoice
     /// The Concept Ledger, and the user's decision on one concept (reflective-synthesis.md).
     func concepts() async throws -> ConceptList
     /// A saved or archived chat's messages, read without opening it (chat-read-aloud.md).
@@ -352,6 +356,8 @@ extension AuraTransport {
         chat(text, developer: nil, model: model)
     }
     public func resolution() async throws -> ResolutionList { ResolutionList() }
+    public func holFindings(_ id: String) async throws -> ReviewFindingChoice { ReviewFindingChoice() }
+    public func chooseHOLFindings(_ id: String, entries: [String]?) async throws -> ReviewFindingChoice { throw AuraClientError.badResponse }
     public func concepts() async throws -> ConceptList { ConceptList() }
     public func chatMessages(_ id: String) async throws -> [ConversationInfo.Message] { throw AuraClientError.badResponse }
     public func decideConcept(_ id: String, _ action: ConceptAction, edits: ConceptEdits?) async throws { throw AuraClientError.badResponse }
@@ -1273,6 +1279,16 @@ public final class AuraClient: AuraTransport {
     public func decideResolution(_ id: String, _ action: ResolutionAction, text: String?) async throws {
         struct Body: Encodable { let action: ResolutionAction; let text: String? }
         _ = try await send(request("/v1/resolution/\(id)", body: Body(action: action, text: text)))
+    }
+
+    public func holFindings(_ id: String) async throws -> ReviewFindingChoice {
+        try Self.decoder.decode(ReviewFindingChoice.self, from: await send(request("/v1/hol/terminals/\(id)/findings")))
+    }
+
+    public func chooseHOLFindings(_ id: String, entries: [String]?) async throws -> ReviewFindingChoice {
+        struct Body: Encodable { let entries: [String]? }  // nil is left out: the server goes back to the best-ranked
+        return try Self.decoder.decode(ReviewFindingChoice.self,
+                                       from: await send(request("/v1/hol/terminals/\(id)/findings", body: Body(entries: entries))))
     }
 
     public func concepts() async throws -> ConceptList {
