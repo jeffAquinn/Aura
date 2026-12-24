@@ -836,6 +836,17 @@ def hold_watch(toolbox: Any, seen: str | None) -> tuple[str | None, bool]:
     return now, True
 
 
+def scout_follows_holds(toolbox: Any, seen: str | None) -> str | None:
+    """The improvement report is remade when the holds change, so the id of a record a new hold reaches
+    leaves the report and its Vault copy at once, and comes back when the hold is released (Aura's review
+    of fde0858). The first look only remembers. Returns the holds' revision to remember."""
+    scout = getattr(toolbox, "scout", None)
+    revision = toolbox.vault.policy().revision
+    if scout is not None and seen is not None and revision != seen and scout.made() is not None:
+        scout.run()
+    return revision
+
+
 class Guard:
     """ASGI middleware: Host check, bearer token, JSON-only POSTs, before any route runs."""
 
@@ -1935,10 +1946,11 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         def watch_holds() -> None:
             """Security T5-5: the owner flags a file from their own terminal, in another process. When the
             holds here change, every piece of work in flight that they now reach is stopped."""
-            seen, settled = None, True
+            seen, settled, reported = None, True, None
             while True:
                 try:
                     seen, settled = hold_watch(aura.toolbox, seen)
+                    reported = scout_follows_holds(aura.toolbox, reported)
                 except Exception:  # keep watching after one failed look
                     log.exception("the hold watch failed")
                     settled = False

@@ -320,13 +320,36 @@ class ResolutionStore:
     def _stopped(self, entry: Entry) -> bool:
         """Was the session a finding came from stopped for good (a containment stop is never lifted)? Then
         nothing of it can be linked into other work again, so it is used nowhere, and the list says so."""
-        if entry.kind != FINDING or self.records is None or not entry.source:
+        return entry.kind == FINDING and self._source_stopped(entry.source)
+
+    def _source_stopped(self, source: str) -> bool:
+        if self.records is None or not source:
             return False
         try:
-            self.records.refuse_stopped(entry.source)
+            self.records.refuse_stopped(source)
         except OSError:
             return True
         return False
+
+    def scout_view(self) -> dict[str, Any]:
+        """What the Improvement Scout may be told: ids and counts, and only of records that can be shown
+        now. A ticket's row is left out while a hold reaches its session or once that session is stopped;
+        a finding's id is given only while the finding is usable; a resting limit's id only while no hold
+        reaches its plan (Aura's review of fde0858: an id names a record, and the report is a Vault file)."""
+        policy = self._restricted()
+
+        def shown(source: str) -> bool:
+            if self._source_stopped(source):
+                return False
+            if policy is None:
+                return True
+            try:
+                return bool(self.records is not None and source and not self.records.blocks(source, policy))
+            except (OSError, ValueError):
+                return False
+        return {"rounds": [row for row in self._load().rounds if shown(row.source)],
+                "findings": sorted(self._usable_findings()),
+                "resting": [e.id for e in self.entries() if e.kind != FINDING and self.rests(e) and not self.held(e, policy)]}
 
     def _usable_findings(self) -> dict[str, Entry]:
         """The approved findings that no hold reaches and whose session was not stopped, by id."""

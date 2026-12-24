@@ -317,9 +317,14 @@ class Toolbox:
                         tickets.setdefault(str(entry), set()).add(str(row.get("ticket") or ""))
             return {entry: len(on) for entry, on in tickets.items()}
 
+        def _shown_uses() -> dict[str, int]:
+            shown = set(box.resolution.scout_view()["findings"])  # only findings that can be used now
+            return {entry: count for entry, count in _finding_uses().items() if entry in shown}
+
+        # Resolution says which ids may be told: none that a hold reaches, none from a stopped session.
         box.scout = Scout(settings.project_dir, settings.data_dir, audit, vault_root=vault.root,
-                          own=lambda: continuous.state()["own"], rounds=lambda: box.resolution.rounds(), used=_finding_uses,
-                          resting=lambda: [e.id for e in box.resolution.entries() if box.resolution.rests(e)])
+                          own=lambda: continuous.state()["own"], rounds=lambda: box.resolution.scout_view()["rounds"],
+                          used=_shown_uses, resting=lambda: box.resolution.scout_view()["resting"])
         def _after_audit(kind: str) -> None:
             """The report follows a daily pass that finished, and the first pass when there is none yet. A pass
             that failed is tried again every ten minutes: the report is not remade each time."""
