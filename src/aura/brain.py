@@ -1170,6 +1170,38 @@ class Aura:
                         **dict.fromkeys(GATED, egress), "make_plan": plan, "review_step": review,
                         **dict.fromkeys(R2_TOOLS, r2), **dict.fromkeys(SITE_READS, site)}  # fmt: skip
         self._interrupt_on = interrupt_on  # which tools wait for a card (tests check it against the Registry)
+
+        def describe_asked(tool_call: dict, state: Any, runtime: Any) -> str:
+            """The card of a row the user set to Ask (permissions.py): the call as it is, and that the card
+            is their own setting. Where the call would have had a card of its own right now (a site the user
+            hasn't allowed yet, a send after a private read), that card's words come first: they say what
+            approving does, and approving still does it."""
+            name, args = tool_call["name"], tool_call["args"]
+            own = (name in SITE_READS and self._site_card(args)) or (
+                name in R2_TOOLS and self._r2_card(tool_call["id"], (state or {}).get("messages", [])))
+            if own:
+                return f"{describe(tool_call, state, runtime)}\n{ASKED_NOTE}"
+            # Every argument in full, hidden or look-alike characters written as \u codes: what the card
+            # shows is exactly what the call is (the rule the R2 card follows; code review, 2026-12-24).
+            return f"use {name} with {json.dumps(args, ensure_ascii=True, sort_keys=True, default=str)}\n{ASKED_NOTE}"
+
+        asked = InterruptOnConfig(allowed_decisions=["approve", "reject"], description=describe_asked)
+
+        def cards() -> dict[str, Any]:
+            """The approval map for the agent being built: the Registry's cards, and one plain card for
+            each row with no floor that the user set to Ask, in place of a conditional card that row may
+            have (a site read, an R2 read): every call of it asks. Made at every build: it was made
+            once here, so a rebuild kept the old cards (Aura's P1, 2026-12-24). A row with a floor is
+            never among them and keeps its own card."""
+            store = getattr(self.toolbox, "permissions", None)
+            if store is None:
+                return dict(interrupt_on)
+            # A tool that is off has no card either: a model may still call it by name, and a card for a
+            # tool that can't run would approve a site or issue a grant for nothing (code review).
+            off = store.off()
+            return {name: card for name, card in {**interrupt_on, **dict.fromkeys(store.asking(), asked)}.items()
+                    if name not in off}
+
         # Conversation memory (and paused approvals): checkpointed per thread_id in SQLite, so it
         # survives agent rebuilds (deploying a skill) and restarts of the server.
         self._checkpointer = self.toolbox.checkpointer()
@@ -1195,6 +1227,7 @@ class Aura:
             on_decision=lambda d: self.meter.fitted(d.window, d.prompt, d.reply, d.cut, d.refused))
 
         def build(tools: list) -> Any:
+            self._interrupt_on = cards()  # with the user's settings as they are now
             # The memory budget follows the model answering and its runtime (_context_capacity):
             # nothing about a local model's window is fixed. Rebuilt on a switch.
             budget = self._budget  # worked out when the model was built (select_model, refresh_model)
@@ -1256,7 +1289,7 @@ class Aura:
                     # so a refused call still counts towards the recursion halt, as before.
                     self._selection,
                     RecursionMiddleware(),
-                    HumanInTheLoopMiddleware(interrupt_on=interrupt_on),
+                    HumanInTheLoopMiddleware(interrupt_on=self._interrupt_on),
                     # Innermost of the model-call wrappers: it sizes the request as sent (C2).
                     *([self.request_fit] if self.settings.fit_requests else []),
                     # Inside it: the same fitted request, asked again when a local model says nothing at all.
@@ -1330,18 +1363,32 @@ class Aura:
             f"{digests.get(t.name, '')}\n{t.description}\n{sorted(t.args)}".encode()).hexdigest()[:16] for t in self._tools}
         if self.primary:
             self.toolbox.answering = lambda: f"{self.active_model.provider}:{self.active_model.model}"
-        self._tool_signature = self._signature(tools)
         self._agent = self._build(self._tools)
+        self._tool_signature = self._signature(tools)  # only once it is built: a build that failed is tried again
         if self.publish_capabilities:  # the vault's read-only Capabilities.md (only if it changed)
             try:
-                self.toolbox.vault.write_generated(RENDERED, render_capabilities((t.name for t in self._tools),
-                                                                                 self.toolbox.skill_rows))  # fmt: skip
+                store = getattr(self.toolbox, "permissions", None)
+                self.toolbox.vault.write_generated(RENDERED, render_capabilities(
+                    (t.name for t in self._tools), self.toolbox.skill_rows,
+                    off=store.off() if store is not None else (), asking=store.asking() if store is not None else ()))
             except (OSError, VaultError) as e:  # a note for reading: it never blocks a turn or an approval
                 self.toolbox.audit.record("capabilities_not_published", error=f"{type(e).__name__}: {e}")
 
     def _signature(self, tools: list) -> tuple:
         """What the agent was built from: tool names, connections, and each loaded skill's digest."""
-        return (tuple(t.name for t in tools), self.toolbox.connections.signature(), self.toolbox.skill_state)
+        return (tuple(t.name for t in tools), self.toolbox.connections.signature(), self.toolbox.skill_state,
+                self._settings_version())
+
+    def _setting(self, name: str) -> str:
+        """The user's setting for one capability: off, ask or allowed (allowed with no store)."""
+        store = getattr(self.toolbox, "permissions", None)
+        return store.setting(name) if store is not None else "allowed"
+
+    def _settings_version(self) -> str:
+        """The user's permission settings as they are now (permissions.py): a change rebuilds the agent
+        at the next turn, with its cards."""
+        store = getattr(self.toolbox, "permissions", None)
+        return store.version() if store is not None else ""
 
     @property
     def _visible_tool_names(self) -> frozenset[str]:
@@ -2234,7 +2281,10 @@ class Aura:
             skills = sorted(s.name for s in self.toolbox.skills.scan() if s.loaded)
         except Exception:  # noqa: BLE001
             skills = []
-        return json.dumps({"connections": self.toolbox.connections.signature(), "skills": skills}, default=str)
+        # The settings too: a card asked before the user changed one is not carried out (Aura's P2: a
+        # waiting card whose tool is then turned off fails closed).
+        return json.dumps({"connections": self.toolbox.connections.signature(), "skills": skills,
+                           "settings": self._settings_version()}, default=str)
 
     def _live_skill_context(self) -> str:
         """A compact, current skill fact base that takes precedence over restored chat text."""
@@ -2367,8 +2417,9 @@ class Aura:
             return False
 
     def _files_left(self) -> int:
-        """How many files Aura's code may open now."""
-        if "read_file" not in self.toolbox.registered:
+        """How many files Aura's code may open now. None unless `read_file` is Allowed: her code's own
+        read has no card, so with the row at Ask (or Off) it would go round the user's setting."""
+        if "read_file" not in self.toolbox.registered or self._setting("read_file") != "allowed":
             return 0
         # A running plan's own steps come first. Asking its gate would count as a detour (off_path).
         if self.settings.guided_path and self._plan_running() and "read_file" not in steps_in_use(self.toolbox.plans):
@@ -2533,6 +2584,9 @@ class Aura:
             engine = self.toolbox.developer.engines.get(developer)
             if engine is None:
                 raise ValueError(f"unknown developer '{developer}'")
+            if "ask_developer" not in self.toolbox.registered:  # the user turned it off: no card for a tool that can't run
+                raise ValueError("Handing work to Claude Code or Codex is turned off (ask_developer in Settings, "
+                                 "Permissions). Turn it on there to use it.")
             # A person who explicitly chooses Claude Code or Codex expects the Developer handoff,
             # not another model turn that might stall before presenting the approval card. Seed a
             # normal ``ask_developer`` tool call as the model node so the existing approval,
@@ -2567,7 +2621,9 @@ class Aura:
         # Live messages since the last turn: a private read (R2), framed as untrusted (R5). Recorded
         # first; during a plan, if that fails they don't join this turn (fail closed): the app still
         # lists them, but the model doesn't read them.
-        if fresh and self._private_read("new_messages"):
+        # Only while `new_messages` is Allowed (permissions.py): handed over here it has no card, so with the
+        # row at Ask the model calls the tool itself, and with it Off the model doesn't get them at all.
+        if fresh and self._setting("new_messages") == "allowed" and self._private_read("new_messages"):
             messages += inbox_exchange(fresh)
         enforce = self.settings.intent_mode == "enforce"
         planned, ask = text, False
@@ -2598,6 +2654,7 @@ class Aura:
                 self._load(["make_plan"])  # with no local planner, or none of its paths, the model may make it
         path_candidate = (
             (self.settings.creative_process or enforce)
+            and "make_plan" in self.toolbox.registered  # off in Settings, Permissions: no plan is drafted or carded
             and self.primary
             and self.origin == "mac"
             and developer is None
@@ -3108,6 +3165,9 @@ def prune_checkpoints(saver: Any, thread_id: str, keep: int = CHECKPOINTS_KEPT) 
         conn.execute(f"DELETE FROM writes WHERE thread_id = ? AND checkpoint_id IN ({old})", (thread_id, thread_id, keep))
         conn.execute(f"DELETE FROM checkpoints WHERE thread_id = ? AND checkpoint_id IN ({old})", (thread_id, thread_id, keep))
         conn.commit()
+
+
+ASKED_NOTE = "You set this to ask first (Settings, Permissions)."
 
 
 def _brief(args: dict[str, Any]) -> dict[str, Any]:

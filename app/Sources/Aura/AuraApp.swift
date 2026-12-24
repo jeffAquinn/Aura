@@ -134,6 +134,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var connections = ConnectionsStore(transport: { [weak self] in self?.store.transport },
                                                     openURL: { NSWorkspace.shared.open($0) })  // the user's browser
     private var connectionsWindow: NSWindow?
+    private lazy var permissions = PermissionStore(transport: { [weak self] in self?.store.transport })
+    private var permissionsWindow: NSWindow?
     private var modelsWindow: NSWindow?
     private let modelsNavigation = ModelsNavigation()
     private let feed = MessageFeed()  // live Slack and Discord messages
@@ -178,6 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }, speechInput: speechInput, audioRouting: audioRouting)
         .environment(\.openWorkshop, OpenWorkshopAction { [weak self] taskID in self?.openWorkshop(taskID) })
         .environment(\.openConnections, OpenConnectionsAction { [weak self] id in self?.openConnections(id) })
+        .environment(\.openPermissions, OpenPermissionsAction { [weak self] in self?.openPermissions() })
         .environment(\.openModels, OpenModelsAction { [weak self] page, model in self?.openModels(page, model: model) })
         panel = AuraPanel(rootView: chat)
         panel.onHide = { [weak self] in self?.panelHidden() }
@@ -510,6 +513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add("Open Onion of Understanding…", #selector(openOnion))
         add("Open Observer…", #selector(openObserver))
         add("Connections…", #selector(openConnectionsFromMenu))
+        add("Permissions…", #selector(openPermissionsFromMenu))
         add("Models…", #selector(openModelsFromMenu))
         menu.addItem(.separator())
         add("Open Vault in Finder", #selector(openVault))
@@ -598,6 +602,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         connectionsWindow?.makeKeyAndOrderFront(nil)
         Task { await connections.refresh() }
         AppLog.write("connections opened\(id.map { " on \($0)" } ?? "")")
+    }
+
+    @objc private func openPermissionsFromMenu() { openPermissions() }
+
+    /// Settings → Permissions: what Aura may use, tool by tool (permissions-design.md). Only the user changes it here.
+    func openPermissions() {
+        if permissionsWindow == nil {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 720, height: 760),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered, defer: false)
+            window.title = "Aura Permissions"
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(
+                rootView: PermissionsView(store: permissions)
+                    .environment(\.openWorkshop, OpenWorkshopAction { [weak self] taskID in self?.openWorkshop(taskID) }))
+            window.setFrameAutosaveName("AuraPermissions")
+            if window.frame.origin == .zero { window.center() }
+            permissionsWindow = window
+        }
+        panel.hide()  // the floating panel would sit on top of it
+        NSApp.activate()
+        permissionsWindow?.makeKeyAndOrderFront(nil)
+        Task { await permissions.load() }
+        AppLog.write("permissions opened")
     }
 
     @objc private func newConversation() {

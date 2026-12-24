@@ -376,10 +376,12 @@ def _sentence(text: str) -> str:
     return text[:1].upper() + text[1:].rstrip(".") + "."
 
 
-def render(available: Iterable[str], skills: Iterable[Capability] = ()) -> str:
+def render(available: Iterable[str], skills: Iterable[Capability] = (), off: Iterable[str] = (),
+           asking: Iterable[str] = ()) -> str:
     """The Registry as a vault note, grouped by family: for reading only. It is regenerated from
-    code whenever Aura's tools change, and no tool may edit it (Aura's ruling D6)."""
-    shown = set(available)
+    code whenever Aura's tools change, and no tool may edit it (Aura's ruling D6). `off` and `asking`
+    are the user's own settings (permissions.py): a tool turned off, and one with no floor set to Ask."""
+    shown, off, asking = set(available), set(off), set(asking)
     rows = [*CAPABILITIES, *skills]
     lines = ["# Aura's capabilities", "",
              (f"{GENERATED_MARK} (`src/aura/capabilities.py`). It is read-only: "
@@ -391,8 +393,10 @@ def render(available: Iterable[str], skills: Iterable[Capability] = ()) -> str:
         lines += [f"## {family}", "", _sentence(FAMILY_SUMMARY.get(family, "Aura's own tools")), "",
                   "| Tool | Approval card | What leaves this Mac | From | Now |", "|---|---|---|---|---|"]  # fmt: skip
         for r in members:
-            now = "available" if r.name in shown else ("not connected" if r.owner == "connection" else "not loaded")
-            lines.append(f"| `{r.name}` | {_FLOOR_TEXT[r.floor]} | {_EGRESS_TEXT[r.egress]} | {r.owner} | {now} |")
+            now = ("off in Settings, Permissions" if r.name in off else "available" if r.name in shown
+                   else "not connected" if r.owner == "connection" else "not loaded")
+            card = "each call (your setting)" if r.name in asking else _FLOOR_TEXT[r.floor]
+            lines.append(f"| `{r.name}` | {card} | {_EGRESS_TEXT[r.egress]} | {r.owner} | {now} |")
         lines += ["", *(f"- `{r.name}`: {r.note}" for r in members if r.note)]
         if lines[-1] != "":
             lines.append("")

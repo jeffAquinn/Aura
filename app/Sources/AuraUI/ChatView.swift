@@ -261,6 +261,7 @@ struct HeaderView: View {
     @Environment(\.rendersOffscreen) private var offscreen
     @Environment(\.openWorkshop) private var openWorkshop
     @Environment(\.openConnections) private var openConnections
+    @Environment(\.openPermissions) private var openPermissions
     @Environment(\.openModels) private var openModels
 
     private var speaking: Bool { store.speech?.isSpeaking == true }
@@ -364,6 +365,7 @@ struct HeaderView: View {
             Button("Models") { openModels(nil) }
             Divider()
             Button("Connections") { openConnections(nil) }
+            Button("Permissions") { openPermissions() }
             Button("Workshop") { openWorkshop(nil) }
             Button("HOL Terminal", action: onOpenHOLTerminal)
             Button("Workstation", action: onOpenWorkstation)

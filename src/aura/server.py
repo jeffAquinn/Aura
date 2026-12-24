@@ -107,6 +107,7 @@ from aura.neo_belief import ACTOR_HEADER, is_neo, neo_card_refusal, neo_refusal
 from aura.omlx_memory import server_refusal_message
 from aura.omlx_server import OmlxServerError, omlx_models
 from aura.outcomes import counts as outcome_counts
+from aura.permissions import Refused as PermissionRefused
 from aura.persona import TRINITY_PERSONA
 from aura.personal_data import personal
 from aura.personal_data import refusal as personal_refusal
@@ -806,6 +807,9 @@ HOLD_RETRY_S = 30.0  # and how long it waits before trying again a stop that cou
 CARD_CLOSE_WAIT_S = 5.0  # how long closing a stopped conversation's card waits for the turn lock
 
 
+PERMISSIONS_WAIT_S = 5.0  # a change of setting waits this long for a turn in flight to end, then says so
+
+
 def archive_builds(toolbox: Any) -> dict[str, int]:
     """Sprint 8, at start: every finished skill build has its note in Knowledge/Builds and a row in the
     index (developer/workflow.py `archive_finished`, librarian.py). Counts by result; never raises."""
@@ -1153,6 +1157,21 @@ class ScoutIn(BaseModel):
     """The user picks an item of the Improvement Scout's report, or dismisses it."""
     model_config = ConfigDict(extra="forbid")
     action: Literal["adopt", "dismiss"]
+
+
+class PermissionChangeIn(BaseModel):
+    """One capability and the setting the user gives it: off, ask or allowed."""
+    model_config = ConfigDict(extra="forbid")
+    capability: str = Field(max_length=120)
+    setting: str = Field(max_length=20)
+
+
+class PermissionsIn(BaseModel):
+    """The user's change to the permissions (permissions.py): some settings, or a reset of one family
+    or of everything ("all"). One or the other."""
+    model_config = ConfigDict(extra="forbid")
+    changes: list[PermissionChangeIn] = Field(default_factory=list, max_length=200)
+    reset: str | None = Field(default=None, max_length=40)
 
 
 class ScoutSourceIn(BaseModel):
@@ -2465,6 +2484,40 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return _error(404, str(error))
         except (ScoutError, OSError) as error:
             return _error(503, str(error))
+
+    @app.get("/v1/permissions")
+    def permissions() -> dict:
+        """Every capability by family with the user's setting, its default, its floor and why a choice is
+        locked (Sprint 7, phase 1; permissions.py). For the Permissions page."""
+        return aura.toolbox.permissions.view()
+
+    @app.put("/v1/permissions", response_model=None)
+    def permissions_change(body: PermissionsIn) -> dict | Response:
+        """The user changes settings, or resets a family or everything. Only the user: Neo's marked
+        requests are refused before any route runs (neo_belief.NEO_MAY), and no tool reaches the store.
+        A floor can't be lowered (409), and under a security hold nothing is loosened (409). It takes
+        the turn lock, so the agent is never rebuilt under a turn in flight (Aura's P2, 2026-12-24);
+        the change applies from Aura's next turn."""
+        store = aura.toolbox.permissions
+        if bool(body.changes) == (body.reset is not None):
+            return _error(422, "Send the settings to change, or what to reset: one or the other.")
+        if not turn.acquire(timeout=PERMISSIONS_WAIT_S):
+            return _error(409, "Aura is answering now. Change this when her turn has ended.")
+        try:
+            try:
+                if body.reset is not None:
+                    done = store.reset(None if body.reset == "all" else body.reset)
+                else:
+                    done = store.change([(change.capability, change.setting) for change in body.changes])
+            except PermissionRefused as refused:
+                return _error(refused.status, str(refused))
+            except OSError as error:
+                return _error(503, f"The settings couldn't be saved ({type(error).__name__}), so nothing changed.")
+            if done:  # the Mac panel's agent now; the Slack chat's own agent at its next turn (one toolbox)
+                aura.reload_tools()
+        finally:
+            turn.release()
+        return {"changed": done, **store.view()}
 
     @app.get("/v1/activity/integrity")
     def activity_integrity() -> dict:

@@ -101,6 +101,7 @@ struct SettingsView: View {
             DeveloperAccountsSection(store: store)
             WebSitesSection(store: store)
             ConnectionsSection(store: store)
+            PermissionsSection(store: store)
             KeysSection(store: store)
         }
         .formStyle(.grouped)

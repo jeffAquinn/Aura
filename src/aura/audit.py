@@ -34,7 +34,8 @@ T = TypeVar("T")
 ALERTS = {"skill_flagged", "recursion_halted", "model_limit_halted", "skill_rejected", "approval_unrecoverable", "sandbox_cleanup_failed",
           "path_blocked", "agent_audit_failed", "capabilities_not_published", "hol_agent_vault_drift",
           "continuous_audit_failed", "continuous_audit_own_failed", "continuous_audit_own_flagged", "connection_sign_in_failed", "dropped_file_refused",
-          "wisdom_failed", "containment_stop"}  # fmt: skip
+          "wisdom_failed", "containment_stop",
+          "permissions_unreadable"}  # fmt: skip  (the user's settings couldn't be read: every unfloored row asks)
 VAULT = {"deleted", "trashed", "scratch_swept", "file_written", "folder_created", "generated_file_kept", "project_sandbox_seeded", "project_sandbox_failed",
          "project_sandbox_workflow_seeded", "dropped_file_granted", "dropped_file_read", "dropped_file_copied",
          "wisdom_retrieved"}
@@ -44,7 +45,8 @@ KINDS = (("containers", ("container_", "sandbox_", "docker_", "developer_image_"
          ("actions", ("approval", "code_run", "skill_", "module_", "resolution_", "agent_", "build_", "developer_run", "developer_model_", "hol_", "continuous_", "scout_",
                          "persona_", "voice_", "capabilities_", "local_model_", "local_provider_", "context_", "model_advice_", "model_reply_", "plan_",
                          "verification_", "correction_", "ledger_", "change_", "disk_cache_", "personal_data_", "path_",
-                      "conversation_tainted", "defensive_analysis_", "agency_", "read_claim", "concept_", "synthesis_")))  # fmt: skip
+                      "conversation_tainted", "defensive_analysis_", "agency_", "read_claim", "concept_", "synthesis_",
+                      "permission")))  # fmt: skip
 
 
 GENESIS = "0" * 64

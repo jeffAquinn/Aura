@@ -146,6 +146,8 @@ partly = "Covered: Concept Ledger entries and Resolution entries follow the plan
 "GET /v1/scout" = "response"
 "POST /v1/scout/items/{key}" = "write"
 "POST /v1/scout/sources/{source}" = "write"
+"GET /v1/permissions" = "response"
+"PUT /v1/permissions" = "write"
 [surface.memory.tools]
 "propose_concept" = "write"
 [surface.memory.paths]

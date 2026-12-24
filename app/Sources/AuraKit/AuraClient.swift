@@ -77,6 +77,11 @@ public protocol AuraTransport: ComputerChannel {
     func scout() async throws -> ScoutReport
     func decideScout(_ key: String, adopt: Bool) async throws -> ScoutReport
     func switchScoutSource(_ source: String, on: Bool) async throws -> ScoutReport
+    /// The user's Off / Ask / Allowed for each capability (permissions-design.md). Only the user changes one.
+    func permissions() async throws -> PermissionList
+    func changePermissions(_ changes: [PermissionChange]) async throws -> PermissionList
+    /// `scope`: a family's name, or "all".
+    func resetPermissions(_ scope: String) async throws -> PermissionList
     func developer() async throws -> DeveloperInfo
     /// A user-requested, no-write verification of the signed-in Claude Code or Codex account.
     func checkDeveloper(_ engine: String) async throws -> EngineInfo
@@ -317,6 +322,9 @@ extension AuraTransport {
     public func scout() async throws -> ScoutReport { ScoutReport() }
     public func decideScout(_ key: String, adopt: Bool) async throws -> ScoutReport { throw AuraClientError.badResponse }
     public func switchScoutSource(_ source: String, on: Bool) async throws -> ScoutReport { throw AuraClientError.badResponse }
+    public func permissions() async throws -> PermissionList { PermissionList() }
+    public func changePermissions(_ changes: [PermissionChange]) async throws -> PermissionList { throw AuraClientError.badResponse }
+    public func resetPermissions(_ scope: String) async throws -> PermissionList { throw AuraClientError.badResponse }
     public func approve(decisions: [ApprovalDecision]) -> AsyncThrowingStream<AuraEvent, Error> {
         approve(decisions.map(\.approved))
     }
@@ -1140,6 +1148,26 @@ public final class AuraClient: AuraTransport {
     public func switchScoutSource(_ source: String, on: Bool) async throws -> ScoutReport {
         struct Body: Encodable { let on: Bool }
         return try Self.decoder.decode(ScoutReport.self, from: await send(request("/v1/scout/sources/\(source)", body: Body(on: on))))
+    }
+
+    // MARK: - permissions (Sprint 7, phase 1)
+
+    public func permissions() async throws -> PermissionList {
+        try Self.decoder.decode(PermissionList.self, from: await send(request("/v1/permissions")))
+    }
+
+    public func changePermissions(_ changes: [PermissionChange]) async throws -> PermissionList {
+        struct Body: Encodable { let changes: [PermissionChange] }
+        var r = request("/v1/permissions", body: Body(changes: changes))
+        r.httpMethod = "PUT"
+        return try Self.decoder.decode(PermissionList.self, from: await send(r))
+    }
+
+    public func resetPermissions(_ scope: String) async throws -> PermissionList {
+        struct Body: Encodable { let reset: String }
+        var r = request("/v1/permissions", body: Body(reset: scope))
+        r.httpMethod = "PUT"
+        return try Self.decoder.decode(PermissionList.self, from: await send(r))
     }
 
     // MARK: - the Developer and keys (Sprint 6)

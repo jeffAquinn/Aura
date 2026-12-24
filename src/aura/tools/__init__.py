@@ -19,6 +19,9 @@ from aura.capabilities import (
     check_registered,
     skill_capability,
 )
+from aura.capabilities import (
+    rows as capability_rows,
+)
 from aura.changes import CHANGES_FOLDER, ChangeStore
 from aura.config import Settings
 from aura.connections import Connections
@@ -114,6 +117,7 @@ class Toolbox:
     resolution: Any = None  # aura.resolution.ResolutionStore: what finished plans taught, approved by the user
     scout: Any = None  # aura.scout.Scout: the read-only report of what to improve next
     librarian: Any = None  # aura.librarian.Librarian: each finished skill build's record as a Knowledge note
+    permissions: Any = None  # aura.permissions.PermissionStore: the user's Off / Ask / Allowed for each capability
     concepts: Any = None  # aura.concepts.ConceptStore: the Concept Ledger, approved by the user
     shelf: Any = None  # aura.shelf_index.ShelfIndex: the Best Practices shelf's Guides and Notes
     lineage: Any = None  # aura.lineage.Lineage: who used which file version, and what came of it (T4)
@@ -164,6 +168,9 @@ class Toolbox:
         self.skill_rows = self.skills.capabilities(loaded)
         self.skill_state = tuple((s.name, s.digest) for s in loaded)  # a re-approved skill changes its digest
         check_registered((t.name for t in tools), self.skill_rows)  # no row: no known floor
+        if self.permissions is not None:  # Sprint 7: a tool the user turned off isn't loaded, for any agent built from this
+            off = self.permissions.off()
+            tools = [t for t in tools if t.name not in off]
         return tools
 
     @classmethod
@@ -310,6 +317,12 @@ class Toolbox:
         box.librarian = developer.librarian = Librarian(vault.root, settings.data_dir / "builds", audit, mask=masker.mask)
         box.librarian.records, box.librarian.policy = lineage, vault.policy
         vault.derived = (*vault.derived, box.librarian.note_held)  # a note of a build whose history is unknown
+        # Permissions (Sprint 7, phase 1; permissions.py): the user's own setting for each row of the Registry, in
+        # the data folder. Only the app's routes change it; no tool reads or writes it.
+        from aura.permissions import PermissionStore
+
+        box.permissions = PermissionStore(settings.data_dir, audit, lambda: capability_rows(box.skill_rows), state=state,
+                                          held=lambda: bool(vault.policy().restricted))
         # The Improvement Scout (improvement-scout-design.md): a read-only, ranked report of what Aura's own code and
         # records suggest improving next. It is made after the daily deep pass, and after the first pass when there is
         # none yet. It is given plain data: ids, names and counts, never a session's or a plan's text.

@@ -719,6 +719,30 @@ Anything that sends, posts or writes still asks first. A request from a Slack tu
 still goes to Slack. A request raised at the Mac can only be answered on the Mac. Your Mac shows a
 notification when Aura answers you in Slack. See `docs/unified-command-stream.md`.
 
+### Permissions
+
+Settings (the gear) → Permissions → **Manage…**, or **Permissions…** in the menu bar menu, lists every one of
+Aura's capabilities by family, each with your own setting:
+
+- **Off:** Aura doesn't have the tool. The model never sees it, `find_capabilities` doesn't list it and a plan
+  can't use it.
+- **Ask:** Aura shows you a card before each use, with Deny as the default.
+- **Allowed:** it runs.
+
+Nothing changes until you change a setting: the defaults are how Aura behaved before this page existed. The
+page can only tighten. Anything that writes, sends, creates, deletes or runs code always asks first and can't be
+set to Allowed; those rows show a lock and the reason. `find_capabilities` stays on, and a skill is switched on
+and off in the Workshop. A change applies from Aura's next turn, and a card that was waiting when you changed a
+setting is cancelled.
+
+Only you change a setting. Aura has no tool for it, and a request Create makes through the app is refused. The
+settings are kept in Aura's data folder, not in the Vault, with the last 50 versions, and every change is in the
+audit log. If the settings file can't be read, nothing loosens: the last saved version is used and the page
+says so, and with no readable version every capability without a card of its own asks first until you set it
+again. While a security hold is active you can tighten a setting, and nothing loosens until the hold is
+released. `Capabilities.md` shows what is off. These settings govern Aura's own agent, on the Mac, from Slack
+and in a terminal session. Create, Trinity and the Developers have none of Aura's tools.
+
 ### Supervised paid work (pilot)
 
 Aura, Create and Trinity can take on one supervised paid job at a time, for a client you find and approve
@@ -739,6 +763,7 @@ the client. See [docs/defensive-pilot.md](docs/defensive-pilot.md).
 | `src/aura/audit.py`, `integrity.py` | The JSONL audit log and the Trust Ledger's integrity checks |
 | `src/aura/plans.py`, `path_planner.py`, `resolution.py` | Plans, the path to a goal and its checks, and what finished plans taught |
 | `src/aura/librarian.py` | The Librarian: each finished skill build's record as a note in `Knowledge/Builds`, and their index |
+| `src/aura/permissions.py` | Permissions: your Off / Ask / Allowed for each capability, kept in the data folder |
 | `src/aura/read_claims.py` | Opens a file before Aura answers about it, and checks her claims of having read one |
 | `src/aura/tools/` | `vault.py` (whitelist + file tools), `vault_map.py` (the vault's layout), `web.py` (search), `sandbox.py` (Docker runner), `workshop.py` (skill tools), `developer.py` (`ask_developer`) |
 | `src/aura/identity.py`, `voice.py`, `speech.py` | Persona store, voice settings, Kokoro neural speech |
@@ -781,10 +806,11 @@ Done:
 - [x] Reflective Synthesis: approved concepts and the Best Practices shelf on complex tasks, with a checked Synthesis block
 - [x] The skill tool for Create itself, Trinity, the reviewers and Codex (off by default: `AURA_SKILL_TOOL=all`)
 - [x] Sprint 8: the Librarian (each build's record as a Knowledge note, with an index; the Keychain store is the secret vault)
+- [x] Sprint 7: Permissions, your own Off / Ask / Allowed for each of Aura's capabilities (it can only tighten)
 
 Next:
 
-- [ ] Sprint 7, the rest: MCP servers through the Workshop's audit, and a Permissions screen for connections (Google, Slack and Discord are done)
+- [ ] Sprint 7, the rest: MCP servers through the Workshop's audit (Google, Slack, Discord and the Permissions page are done)
 - [ ] The first supervised paid job, chosen and approved by you
 - [ ] The Onion: show the top five jobs for an interest that pass Aura's checks, ranked by pay and growth
 - [ ] Aura Synthesis, a public library of methods: on hold at Phase 0 ([docs/aura-synthesis-roadmap.md](docs/aura-synthesis-roadmap.md))
