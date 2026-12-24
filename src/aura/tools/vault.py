@@ -52,6 +52,7 @@ OUTCOME_LOG = "Neo_Logs/outcomes.log"
 RESOLUTION = "Resolution"
 # The Concept Ledger the user approves, as copies for reading (concepts.py): only Aura's server writes there.
 CONCEPT_LEDGER = "Knowledge/Concept_Ledger"
+BUILD_NOTES = "Knowledge/Builds"  # the Librarian's notes on finished skill builds (librarian.py): the server's copies
 # Files Aura generates from code (the Capability Registry): readable, never changed by a tool.
 GENERATED = frozenset({RENDERED})
 
@@ -799,6 +800,9 @@ class Vault:
         if inside[:2] == folded_parts(tuple(PurePosixPath(CONCEPT_LEDGER).parts)):
             raise VaultError("The Concept Ledger holds copies Aura's server writes. Aura proposes a concept; the user "
                              "approves, edits and drops it in the app. No tool writes or deletes there.")
+        if inside[:2] == folded_parts(tuple(PurePosixPath(BUILD_NOTES).parts)):
+            raise VaultError(f"'{BUILD_NOTES}' holds the notes the Librarian writes from Aura's own build records. "
+                             "No tool writes or deletes there.")
         if inside[:1] == folded_parts((RESOLUTION,)):
             raise VaultError(f"'{RESOLUTION}' holds copies Aura's server writes. The user approves, edits and retires "
                              "its entries in the app; no tool writes or deletes there.")

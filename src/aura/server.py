@@ -806,6 +806,13 @@ HOLD_RETRY_S = 30.0  # and how long it waits before trying again a stop that cou
 CARD_CLOSE_WAIT_S = 5.0  # how long closing a stopped conversation's card waits for the turn lock
 
 
+def archive_builds(toolbox: Any) -> dict[str, int]:
+    """Sprint 8, at start: every finished skill build has its note in Knowledge/Builds and a row in the
+    index (developer/workflow.py `archive_finished`, librarian.py). Counts by result; never raises."""
+    developer = getattr(toolbox, "developer", None)
+    return developer.archive_finished() if developer is not None else {}
+
+
 def hold_watch(toolbox: Any, seen: str | None) -> tuple[str | None, bool]:
     """One look (Security T5-5): if the holds changed since `seen`, or the lineage records grew while
     a hold is active, stop what the holds now reach. Returns what to remember and whether every stop was made. When one couldn't be saved or told
@@ -844,6 +851,18 @@ def scout_follows_holds(toolbox: Any, seen: str | None) -> str | None:
     revision = toolbox.vault.policy().revision
     if scout is not None and seen is not None and revision != seen and scout.made() is not None:
         scout.run()
+    return revision
+
+
+def librarian_follows_holds(toolbox: Any, seen: str | None) -> str | None:
+    """Knowledge/Builds is brought level when the holds change: a build a new hold reaches leaves the
+    index at once (its note is already the build's on the lineage records), and one whose hold was
+    released gets its note and its row back. The first look only remembers. Returns the holds'
+    revision to remember."""
+    librarian = getattr(toolbox, "librarian", None)
+    revision = toolbox.vault.policy().revision
+    if librarian is not None and seen is not None and revision != seen:
+        librarian.catch_up()
     return revision
 
 
@@ -1946,17 +1965,23 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         def watch_holds() -> None:
             """Security T5-5: the owner flags a file from their own terminal, in another process. When the
             holds here change, every piece of work in flight that they now reach is stopped."""
-            seen, settled, reported = None, True, None
+            seen, settled, reported, archived = None, True, None, None
             while True:
                 try:
                     seen, settled = hold_watch(aura.toolbox, seen)
                     reported = scout_follows_holds(aura.toolbox, reported)
+                    archived = librarian_follows_holds(aura.toolbox, archived)
                 except Exception:  # keep watching after one failed look
                     log.exception("the hold watch failed")
                     settled = False
                 time.sleep(HOLD_WATCH_S if settled else HOLD_RETRY_S)
 
         threading.Thread(target=lineage.in_background("job:hold-watch", watch_holds), name="aura-hold-watch", daemon=True).start()
+
+        # Sprint 8: the Librarian brings Knowledge/Builds level with the build records (a build that ended while
+        # the server was down, the builds from before it), on its own thread: the start never waits for the Vault.
+        threading.Thread(target=lineage.in_background("job:librarian", lambda: archive_builds(aura.toolbox)),
+                         name="aura-librarian", daemon=True).start()
 
     def idle(quiet_for: float = 300) -> bool:
         """Low activity: no turn running, no audit in progress, and nothing asked for a while."""

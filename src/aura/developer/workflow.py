@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
 import threading
 import time
@@ -238,6 +239,8 @@ class Developer:
         self.connection_checks: dict[str, dict[str, str | None]] = {}
         self.on_ready: Callable[[Build], None] = lambda b: None  # e.g. a spoken status line
         self.policy: Callable[[], Any] | None = None  # the active holds (the Vault's), set where Aura is built
+        self.librarian: Any = None  # aura.librarian.Librarian (Sprint 8), set where Aura is built
+        self._records_lock = threading.Lock()  # one writer at a time for a build's record file
         self.containment: Any = None  # aura.containment.Containment: told when a job or build reaches its end (T5)
         self._busy = threading.Lock()
         self.state = state or StateStore(None)
@@ -372,10 +375,14 @@ class Developer:
 
     def task_decided(self, task_id: str, stage: str) -> None:
         """The user decided on an Audit Card: remember it on the build (it outlives a restart)."""
-        for build in self.builds.values():
+        for build in list(self.builds.values()):  # a copy: a build may start while a note is being written
             if build.task_id == task_id and stage in ("deployed", "rejected"):
                 build.decision = stage
                 self._save(build)
+                try:  # the record file and the Librarian's note now say what the user decided
+                    self._keep(build)
+                except OSError as error:  # the decision stands, and is in the state store: the next start writes it
+                    self._noted("build_record_failed", build.id, error)
 
     def _label(self, engine: str) -> str:
         return self.engines[engine].label if engine in self.engines else engine
@@ -795,7 +802,64 @@ class Developer:
         """Every build's record, for the Librarian (Sprint 8) and the audit trail."""
         self.audit.record("build_finished", build=build.id, skill=build.skill, engine=build.engine, stage=build.stage,
                           rounds=build.round, cost_usd=round(build.cost_usd, 4))  # fmt: skip
+        self._keep(build)
+
+    def _write_record(self, build: Build) -> dict[str, Any]:
+        """The build's record in the data folder as it stands now: the user's decision included, once made.
+        Replaced whole or not at all, one writer at a time: it is the lasting record of the build."""
         folder = self.settings.data_dir / "builds"
         folder.mkdir(parents=True, exist_ok=True)
         record = {k: v for k, v in build.public().items() if k != "feed"}
-        (folder / f"{build.id}.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        path, text = folder / f"{build.id}.json", json.dumps(record, indent=2) + "\n"
+        with self._records_lock:
+            try:
+                level = path.read_text(encoding="utf-8") == text
+            except (OSError, ValueError):
+                level = False
+            if not level:  # a start finds most of them level, and leaves those files alone
+                temporary = folder / f".{build.id}.{uuid.uuid4().hex}.tmp"
+                try:
+                    temporary.write_text(text, encoding="utf-8")
+                    os.replace(temporary, path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        return record
+
+    def _noted(self, event: str, build: str, error: Exception) -> None:
+        """An audit line for a record or a note that couldn't be kept. Never raises: the audit log is a
+        file on the same drive, and a decision or a start must not fail for it."""
+        try:
+            self.audit.record(event, build=build, error=type(error).__name__)
+        except Exception:  # noqa: BLE001
+            log.warning("%s for build %s (%s) couldn't be audited", event, build or "(all)", type(error).__name__)
+
+    def _keep(self, build: Build) -> None:
+        """The record file, then its note in the Vault (librarian.py). The note is the Librarian's: a
+        failure of it is audited and reaches neither the build nor the decision."""
+        record = self._write_record(build)
+        if self.librarian is not None:
+            try:
+                self.librarian.archive(record)
+            except Exception as error:  # noqa: BLE001 - an archive is a record of a build, never its failure
+                self._noted("build_archive_failed", build.id, error)
+
+    def archive_finished(self) -> dict[str, int]:
+        """At start (Sprint 8): every finished build's record file is brought level with what the state
+        store kept, then the Librarian archives every record that has no current note. The file is the
+        lasting record (the state store keeps the newest builds only), so this is where it catches up
+        after a decision whose write failed, a stop between the two saves, or an Aura from before the
+        Librarian, which never wrote a decision to the file. One record that can't be written is audited
+        and the rest go on. Counts by result, {} without a Librarian or when it failed. Never raises."""
+        if self.librarian is None:
+            return {}
+        for build in list(self.builds.values()):
+            if build.finished and build.stage not in RUNNING:
+                try:
+                    self._write_record(build)
+                except Exception as error:  # noqa: BLE001 - this one waits for the next start
+                    self._noted("build_record_failed", build.id, error)
+        try:
+            return dict(self.librarian.catch_up())
+        except Exception as error:  # noqa: BLE001 - the server starts without it
+            self._noted("build_archive_failed", "", error)
+            return {}

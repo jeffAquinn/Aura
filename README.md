@@ -627,8 +627,22 @@ skill to **Improve** it).
    (the Developer, the round, the cost) with its specification. Deploying is still your click. When a
    build is ready, the menu bar says so and, if spoken replies are on, Aura tells you.
 
+**The Librarian (Sprint 8)** keeps a record of every build where you and Aura can read it. When a build
+finishes, whatever its result, Aura's server writes a note to `Knowledge/Builds/` in the Vault: the skill, the
+Developer, the result, the rounds, the cost, the build's last message, the specification and each round's
+findings. The note is written
+again when you Deploy or Reject on the Audit Card, and `Build_Index.md` in the same folder lists every build,
+the newest first. At start, builds that have no note yet are brought in. Secrets are masked and the Developer's
+live feed is left out. The specification and the findings are quoted line by line, because Aura's Knowledge
+search reads these notes and nothing in them is an instruction. The notes are Aura's copies for reading: a
+change you make to one is overwritten, and a file of your own under the same name is kept as it is. No model
+writes these notes, and none of Aura's tools can write or delete in that folder. While a security hold reaches
+a build, its note isn't written, listed, read or searched; a build that a hold stopped gets no further note.
+
 **Keys** live only in the macOS Keychain: Settings (the gear in the chat header) → Keys. A key is
-never shown again (only a masked hint), and never written to a file, a log or the chat.
+never shown again (only a masked hint), and never written to a file, a log or the chat. This Keychain store,
+with the connections' credentials in Settings → Connections, is the secret vault the Librarian was planned to
+have. It holds only the keys Aura itself uses: it is not a general password store.
 
 **Your own plans only.** Claude Code runs on your Claude plan: run `claude setup-token` in Terminal once, and
 paste the token it prints in Settings → Keys. The token is passed to Claude Code's container only, and no API
@@ -723,6 +737,7 @@ the client. See [docs/defensive-pilot.md](docs/defensive-pilot.md).
 | `src/aura/config.py` | Settings from env / `.env` |
 | `src/aura/audit.py`, `integrity.py` | The JSONL audit log and the Trust Ledger's integrity checks |
 | `src/aura/plans.py`, `path_planner.py`, `resolution.py` | Plans, the path to a goal and its checks, and what finished plans taught |
+| `src/aura/librarian.py` | The Librarian: each finished skill build's record as a note in `Knowledge/Builds`, and their index |
 | `src/aura/read_claims.py` | Opens a file before Aura answers about it, and checks her claims of having read one |
 | `src/aura/tools/` | `vault.py` (whitelist + file tools), `vault_map.py` (the vault's layout), `web.py` (search), `sandbox.py` (Docker runner), `workshop.py` (skill tools), `developer.py` (`ask_developer`) |
 | `src/aura/identity.py`, `voice.py`, `speech.py` | Persona store, voice settings, Kokoro neural speech |
@@ -764,11 +779,11 @@ Done:
 - [x] On-screen names from `names.json`
 - [x] Reflective Synthesis: approved concepts and the Best Practices shelf on complex tasks, with a checked Synthesis block
 - [x] The skill tool for Create itself, Trinity, the reviewers and Codex (off by default: `AURA_SKILL_TOOL=all`)
+- [x] Sprint 8: the Librarian (each build's record as a Knowledge note, with an index; the Keychain store is the secret vault)
 
 Next:
 
 - [ ] Sprint 7, the rest: MCP servers through the Workshop's audit, and a Permissions screen for connections (Google, Slack and Discord are done)
-- [ ] Sprint 8: the Librarian (build records archived as Knowledge notes, a secret vault, an index)
 - [ ] The first supervised paid job, chosen and approved by you
 - [ ] The Onion: show the top five jobs for an interest that pass Aura's checks, ranked by pay and growth
 - [ ] Aura Synthesis, a public library of methods: on hold at Phase 0 ([docs/aura-synthesis-roadmap.md](docs/aura-synthesis-roadmap.md))

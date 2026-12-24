@@ -113,6 +113,7 @@ class Toolbox:
     answering: Callable[[], str] = str  # answering: what a limit was met with (resolution.py)
     resolution: Any = None  # aura.resolution.ResolutionStore: what finished plans taught, approved by the user
     scout: Any = None  # aura.scout.Scout: the read-only report of what to improve next
+    librarian: Any = None  # aura.librarian.Librarian: each finished skill build's record as a Knowledge note
     concepts: Any = None  # aura.concepts.ConceptStore: the Concept Ledger, approved by the user
     shelf: Any = None  # aura.shelf_index.ShelfIndex: the Best Practices shelf's Guides and Notes
     lineage: Any = None  # aura.lineage.Lineage: who used which file version, and what came of it (T4)
@@ -302,6 +303,13 @@ class Toolbox:
         box.plans.records = box.resolution.records = lineage
         box.plans.policy = box.resolution.policy = vault.policy
         vault.derived = (box.plans.copy_held, box.resolution.files_held)  # their Vault copies, asked about by the Vault
+        # The Librarian (Sprint 8, librarian.py): each finished skill build's record as a note in Knowledge/Builds,
+        # with an index. A note is on the lineage records as its build's, and isn't written under a hold on it.
+        from aura.librarian import Librarian
+
+        box.librarian = developer.librarian = Librarian(vault.root, settings.data_dir / "builds", audit, mask=masker.mask)
+        box.librarian.records, box.librarian.policy = lineage, vault.policy
+        vault.derived = (*vault.derived, box.librarian.note_held)  # a note of a build whose history is unknown
         # The Improvement Scout (improvement-scout-design.md): a read-only, ranked report of what Aura's own code and
         # records suggest improving next. It is made after the daily deep pass, and after the first pass when there is
         # none yet. It is given plain data: ids, names and counts, never a session's or a plan's text.
