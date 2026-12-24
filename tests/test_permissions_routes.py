@@ -31,11 +31,14 @@ def events(aura, name):
     return [row for row in aura.toolbox.audit.entries() if row["event"] == name]
 
 
-def test_get_lists_every_row_by_family_with_its_setting(settings):
+def test_get_lists_the_rows_by_family_with_their_settings(settings):
+    """Every row of Aura's own, and a connection's only while its account is connected (none is here)."""
     _, client = served(settings)
     view = client.get("/v1/permissions", headers=AUTH).json()
     listed = {row["capability"]: row for family in view["families"] for row in family["rows"]}
-    assert set(listed) >= {row.name for row in CAPABILITIES} and view["state"] == "ok" and view["held"] is False
+    own = {row.name for row in CAPABILITIES if row.owner != "connection"}
+    assert set(listed) >= own | {"list_connections"} and view["state"] == "ok" and view["held"] is False
+    assert not {"gmail_read", "slack_send", "discord_read"} & set(listed)
     assert listed["read_file"]["setting"] == "allowed" and listed["read_file"]["choices"] == ["off", "ask", "allowed"]
     assert listed["write_file"]["choices"] == ["off", "ask"] and listed["write_file"]["locked"]
     assert client.get("/v1/permissions").status_code == 401  # the app's token, like every route

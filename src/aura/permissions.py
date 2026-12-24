@@ -27,6 +27,7 @@ import shutil
 import threading
 import uuid
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,9 @@ TIGHTNESS = {ALLOWED: 0, ASK: 1, OFF: 2}  # a higher number is tighter
 FIXED = frozenset({"find_capabilities"})  # not a permission: the way the other rows are found
 FILE, HISTORY, MARKER = "permissions.json", "permissions-history", "permissions_store"
 KEEP = 50  # replaced versions kept
+KEEP_ASIDE = 5  # unreadable files put aside for the user to look at
+# What a plan's file check says while Aura's code may not read files (path_checks._file).
+NOT_CHECKED = "not checked (read_file is Off or Ask in Settings, Permissions)"
 MAX_FILE = 200_000  # bytes of a settings file read
 REASONS = {
     "ask": "It writes, sends, creates, deletes or runs something, so it always asks first.",
@@ -50,6 +54,15 @@ REASONS = {
     "skill": "A skill is enabled, disabled and audited in the Workshop.",
 }
 HELD = "A security hold is active. A setting can be tightened now, and loosened again once the hold is released."
+
+
+@dataclass(frozen=True)
+class Seen:
+    """The settings as one reading found them (PermissionStore.snapshot)."""
+
+    version: str
+    off: frozenset[str]
+    asking: frozenset[str]
 
 
 class Refused(Exception):
@@ -83,8 +96,9 @@ class PermissionStore:
     a question that fails counts as yes."""
 
     def __init__(self, data_dir: Path, audit: AuditLog, rows: Callable[[], dict[str, Capability]], state: Any = None,
-                 held: Callable[[], bool] = lambda: False):
+                 held: Callable[[], bool] = lambda: False, connected: Callable[[], Iterable[str]] | None = None):
         self.path, self.history = Path(data_dir) / FILE, Path(data_dir) / HISTORY
+        self.connected = connected  # the names of the connection tools loaded now; None: the page lists every row
         self.audit, self.rows, self.state, self._held = audit, rows, state, held
         self._lock = threading.RLock()
         self._changes: dict[str, str] | None = None  # the user's differences from the defaults; None: not read yet
@@ -153,12 +167,17 @@ class PermissionStore:
         changes = self._valid(found, FILE) if found is not None else None
         if changes is None:
             why = "missing" if found is None else "not a settings file"
-            if found is not None:  # put aside, never deleted: the user may want to look at it
+            if found is not None:  # put aside for the user to look at, not deleted (the newest KEEP_ASIDE are kept)
                 aside = self.path.with_name(f"{FILE}.unreadable-{_stamp()}")
                 try:
                     os.replace(self.path, aside)
                 except OSError:
                     log.warning("the unreadable permissions file couldn't be put aside")
+                try:  # the newest few are enough to look at (Aura's review); one that stays is no reason to stop
+                    for older in sorted(self.path.parent.glob(f"{FILE}.unreadable-*"), reverse=True)[KEEP_ASIDE:]:
+                        older.unlink(missing_ok=True)
+                except OSError:
+                    log.warning("an older unreadable permissions file couldn't be removed")
             for version in self._versions():
                 changes = self._valid(read_json_nofollow(version, MAX_FILE), f"{HISTORY}/{version.name}")
                 if changes is not None:
@@ -189,31 +208,53 @@ class PermissionStore:
     def setting(self, name: str) -> str:
         return self.effective().get(name, ASK)
 
+    def snapshot(self) -> Seen:
+        """What Aura's agent is built from, from one reading: the tools left out, the rows that ask by the
+        user's setting, and the version. Taken once per rebuild and passed through (Aura's review,
+        2026-12-24): three readings could straddle another process's change, and give an agent with the
+        older cards under the newer version, which is then never rebuilt."""
+        with self._lock:
+            changes, rows = self._load(), self.rows()
+            settings = {name: self._setting(row, changes) for name, row in rows.items()}
+        text = json.dumps(sorted((name, setting) for name, setting in settings.items() if setting != ALLOWED))
+        return Seen(version=hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
+                    off=frozenset(name for name, setting in settings.items() if setting == OFF),
+                    asking=frozenset(name for name, setting in settings.items()
+                                     if setting == ASK and rows[name].floor == "none"))
+
     def off(self) -> frozenset[str]:
         """The tools that aren't loaded."""
-        return frozenset(name for name, setting in self.effective().items() if setting == OFF)
+        return self.snapshot().off
 
     def asking(self) -> frozenset[str]:
         """The rows with no floor that the user set to Ask (or that an unreadable store made so): each
-        call waits for one plain card. From one reading of the rows, under the lock."""
-        with self._lock:
-            changes = self._load()
-            return frozenset(name for name, row in self.rows().items()
-                             if row.floor == "none" and self._setting(row, changes) == ASK)
+        call waits for one plain card."""
+        return self.snapshot().asking
 
     def version(self) -> str:
         """Changes whenever a setting does: part of what Aura's agent is built from."""
-        settings = self.effective()
-        text = json.dumps(sorted((name, setting) for name, setting in settings.items() if setting != ALLOWED))
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        return self.snapshot().version
+
+    def _shown(self, rows: dict[str, Capability]) -> list[Capability]:
+        """The rows the screen lists. A connection's rows only while its tools are loaded (design section 4):
+        an account that isn't connected has nothing to set, and is set up on the Connections page. A
+        setting made while it was connected is kept. If what is connected can't be asked, every row shows."""
+        if self.connected is None:
+            return list(rows.values())
+        try:
+            loaded = set(self.connected())
+        except Exception:  # a page with a row too many, never a row that can't be reached
+            log.warning("what is connected couldn't be asked: the page lists every row", exc_info=True)
+            return list(rows.values())
+        return [row for row in rows.values() if row.owner != "connection" or row.name in loaded]
 
     def view(self) -> dict[str, Any]:
         """What the screen shows: the families in the Registry's order, each row with its setting."""
         with self._lock:
-            changes, rows = self._load(), self.rows()
+            changes, shown = self._load(), self._shown(self.rows())
             families = []
             for family in FAMILIES:
-                members = [row for row in rows.values() if row.family == family]
+                members = [row for row in shown if row.family == family]
                 if members:
                     # the words Capabilities.md uses for a family (capabilities.render)
                     families.append({"family": family, "summary": FAMILY_SUMMARY.get(family, "Aura's own tools"), "rows": [

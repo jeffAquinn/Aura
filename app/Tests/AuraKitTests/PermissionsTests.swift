@@ -85,6 +85,10 @@ private final class FakePermissions: AuraTransport, @unchecked Sendable {
         var lost = list
         lost.state = "unreadable"
         #expect(lost.summary.hasPrefix("Your settings couldn't be read"))
+        // A family of a connected account links to Connections; Aura's own families don't.
+        let slack = PermissionList.Family(family: "Slack", rows: [
+            .init(capability: "slack_read", setting: "allowed", usual: "allowed", choices: ["off", "ask", "allowed"], owner: "connection")])
+        #expect(slack.isAccount && !list.families.contains(where: \.isAccount))
         var restored = list
         restored.state = "restored"
         #expect(restored.summary == "Your settings file couldn't be read, so the last saved version is in use. 1 turned off, 1 asks first by your setting.")

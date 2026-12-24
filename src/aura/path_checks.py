@@ -218,6 +218,16 @@ def _file(vault: Any, path: str, need_text: bool) -> tuple[str | None, str]:
     from aura.holds import REFUSAL
     from aura.tools.vault import VaultError
 
+    # The user's own setting comes first (Aura's ruling, 2026-12-24): this read has no card, so while
+    # `read_file` is Off or Ask a check has no answer, by the same reasoning as a held file. Before the
+    # path is looked at, so the answer says nothing about the file. A question that fails counts as a refusal.
+    if (refused := getattr(vault, "checks_refused", None)) is not None:
+        try:
+            why_not = refused()
+        except Exception:  # noqa: BLE001 - fail closed
+            why_not = "not checked (the permissions couldn't be read)"
+        if why_not:
+            raise _Unavailable(why_not)
     try:
         target = vault.resolve(path)
         if personal_data.for_neo():  # by its name and before looking: the answer never tells whether it is there

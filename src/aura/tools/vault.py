@@ -530,6 +530,9 @@ class Vault:
     # bytes alone don't say: a copy written before the records has no digest on record, and a holder
     # whose history is unknown has none in the policy.
     derived: tuple[Callable[[Path], bool], ...] = ()
+    # Why Aura's code may not read a file for a plan's check now ("" when it may): the user's setting for
+    # read_file (permissions.py). Set where Aura is built; with none, checks read as before.
+    checks_refused: Callable[[], str] | None = None
 
     def _chat_on_hold(self, target: Path, data: bytes) -> bool:
         """Is `target` a saved chat's file whose chat may not be reused under the active holds (affected,

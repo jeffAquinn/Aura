@@ -17,7 +17,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from types import MappingProxyType
@@ -1187,20 +1187,27 @@ class Aura:
 
         asked = InterruptOnConfig(allowed_decisions=["approve", "reject"], description=describe_asked)
 
-        def cards() -> dict[str, Any]:
-            """The approval map for the agent being built: the Registry's cards, and one plain card for
-            each row with no floor that the user set to Ask, in place of a conditional card that row may
-            have (a site read, an R2 read): every call of it asks. Made at every build: it was made
-            once here, so a rebuild kept the old cards (Aura's P1, 2026-12-24). A row with a floor is
-            never among them and keeps its own card."""
+        def cards(tools: list, seen: Any = None) -> dict[str, Any]:
+            """The approval map for the agent being built from `tools`: the Registry's cards, and one plain
+            card for each row with no floor that the user set to Ask, in place of a conditional card that
+            row may have (a site read, an R2 read): every call of it asks. Made at every build: it was
+            made once here, so a rebuild kept the old cards (Aura's P1, 2026-12-24). A row with a floor is
+            never among them and keeps its own card.
+
+            `seen` is the reading of the settings that `tools` were filtered by (_fresh_tools), passed in and
+            never kept on the agent, so another thread's look can't change it under this build."""
             store = getattr(self.toolbox, "permissions", None)
-            if store is None:
+            if seen is None and store is not None:  # an agent built some other way: one reading of its own
+                seen = store.snapshot()
+            if seen is None:
                 return dict(interrupt_on)
             # A tool that is off has no card either: a model may still call it by name, and a card for a
-            # tool that can't run would approve a site or issue a grant for nothing (code review).
-            off = store.off()
-            return {name: card for name, card in {**interrupt_on, **dict.fromkeys(store.asking(), asked)}.items()
-                    if name not in off}
+            # tool that can't run would approve a site or issue a grant for nothing (code review). Only
+            # when it really isn't in this agent: a tool that is loaded always has its card, whatever a
+            # reading says (a reading newer than the tools would otherwise take a floor's card away).
+            loaded = {tool.name for tool in tools}
+            return {name: card for name, card in {**interrupt_on, **dict.fromkeys(seen.asking, asked)}.items()
+                    if name not in seen.off or name in loaded}
 
         # Conversation memory (and paused approvals): checkpointed per thread_id in SQLite, so it
         # survives agent rebuilds (deploying a skill) and restarts of the server.
@@ -1226,8 +1233,8 @@ class Aura:
             audit=self.toolbox.audit,
             on_decision=lambda d: self.meter.fitted(d.window, d.prompt, d.reply, d.cut, d.refused))
 
-        def build(tools: list) -> Any:
-            self._interrupt_on = cards()  # with the user's settings as they are now
+        def build(tools: list, seen: Any = None) -> Any:
+            self._interrupt_on = cards(tools, seen)  # with the user's settings as `tools` were read under them
             # The memory budget follows the model answering and its runtime (_context_capacity):
             # nothing about a local model's window is fixed. Rebuilt on a switch.
             budget = self._budget  # worked out when the model was built (select_model, refresh_model)
@@ -1351,8 +1358,18 @@ class Aura:
     def reload_tools(self) -> None:
         """Rebuild the agent with the current tools (e.g. a newly deployed skill), every schema
         visible (as after an approval). Memory is kept."""
-        self._install_tools(self.toolbox.all_tools())
+        self._install_tools(self._fresh_tools())
         self._selection.visible = None
+
+    def _fresh_tools(self) -> Tools:
+        """The tools as the user's settings stand now. The settings are read once, here, and the tools, the
+        cards and the signature of the agent all come from that one reading (Aura's review, 2026-12-24):
+        a change by another process during a rebuild then shows as a different version at the next turn.
+        The reading travels with the list it filtered and is kept nowhere else, so a second look from
+        another thread (a skill deployed in the Workshop) can't swap it under a build."""
+        store = getattr(self.toolbox, "permissions", None)
+        seen = store.snapshot() if store is not None else None
+        return Tools(self.toolbox.all_tools(seen), seen)
 
     def _install_tools(self, tools: list) -> None:
         """Build the agent around `tools` (plus find_capabilities) and publish the Registry."""
@@ -1363,7 +1380,7 @@ class Aura:
             f"{digests.get(t.name, '')}\n{t.description}\n{sorted(t.args)}".encode()).hexdigest()[:16] for t in self._tools}
         if self.primary:
             self.toolbox.answering = lambda: f"{self.active_model.provider}:{self.active_model.model}"
-        self._agent = self._build(self._tools)
+        self._agent = self._build(self._tools, getattr(tools, "seen", None))
         self._tool_signature = self._signature(tools)  # only once it is built: a build that failed is tried again
         if self.publish_capabilities:  # the vault's read-only Capabilities.md (only if it changed)
             try:
@@ -1375,9 +1392,11 @@ class Aura:
                 self.toolbox.audit.record("capabilities_not_published", error=f"{type(e).__name__}: {e}")
 
     def _signature(self, tools: list) -> tuple:
-        """What the agent was built from: tool names, connections, and each loaded skill's digest."""
+        """What the agent was built from: tool names, connections, each loaded skill's digest, and the
+        user's settings as `tools` were read under them (the reading _fresh_tools attached to the list)."""
+        seen = getattr(tools, "seen", None)
         return (tuple(t.name for t in tools), self.toolbox.connections.signature(), self.toolbox.skill_state,
-                self._settings_version())
+                seen.version if seen is not None else self._settings_version())
 
     def _setting(self, name: str) -> str:
         """The user's setting for one capability: off, ask or allowed (allowed with no store)."""
@@ -1417,7 +1436,7 @@ class Aura:
         """Refresh the registered tools (rebuilding the agent only if they changed: a skill
         deployed, edited or flagged, an account connected), then show the model only those this
         turn's request needs."""
-        tools = self.toolbox.all_tools()
+        tools = self._fresh_tools()
         if self._signature(tools) != self._tool_signature:
             self._install_tools(tools)
         selected = relevant_turn_tools(self._tools, text, developer, self.toolbox.skill_rows)
@@ -3168,6 +3187,14 @@ def prune_checkpoints(saver: Any, thread_id: str, keep: int = CHECKPOINTS_KEPT) 
 
 
 ASKED_NOTE = "You set this to ask first (Settings, Permissions)."
+
+
+class Tools(list):
+    """A list of tools with the reading of the user's settings it was filtered by (Aura._fresh_tools)."""
+
+    def __init__(self, tools: Iterable[Any] = (), seen: Any = None):
+        super().__init__(tools)
+        self.seen = seen
 
 
 def _brief(args: dict[str, Any]) -> dict[str, Any]:

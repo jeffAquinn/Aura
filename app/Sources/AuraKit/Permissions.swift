@@ -56,6 +56,8 @@ public struct PermissionList: Decodable, Sendable, Equatable {
         }
 
         public var changedCount: Int { rows.filter(\.isChanged).count }
+        /// Its rows belong to a connected account: the header links to Connections, where the account is set up.
+        public var isAccount: Bool { rows.contains { $0.owner == "connection" } }
     }
 
     public struct Change: Decodable, Sendable, Equatable {

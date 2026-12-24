@@ -729,19 +729,21 @@ Aura's capabilities by family, each with your own setting:
 - **Ask:** Aura shows you a card before each use, with Deny as the default.
 - **Allowed:** it runs.
 
-Nothing changes until you change a setting: the defaults are how Aura behaved before this page existed. The
-page can only tighten. Anything that writes, sends, creates, deletes or runs code always asks first and can't be
-set to Allowed; those rows show a lock and the reason. `find_capabilities` stays on, and a skill is switched on
-and off in the Workshop. A change applies from Aura's next turn, and a card that was waiting when you changed a
-setting is cancelled.
+Nothing changes until you change a setting: the defaults are how Aura behaved before this page existed. The page
+can only tighten. Anything that writes, sends, creates, deletes or runs code always asks first and can't be set
+to Allowed; those rows show a lock and the reason. `find_capabilities` stays on, and a skill is switched on and
+off in the Workshop. An account's rows (Google, Slack, Discord) are listed while that account is connected; the
+family's header links to Connections. A change applies from Aura's next turn, and a card that was waiting when
+you changed a setting is cancelled.
 
 Only you change a setting. Aura has no tool for it, and a request Create makes through the app is refused. The
 settings are kept in Aura's data folder, not in the Vault, with the last 50 versions, and every change is in the
-audit log. If the settings file can't be read, nothing loosens: the last saved version is used and the page
-says so, and with no readable version every capability without a card of its own asks first until you set it
-again. While a security hold is active you can tighten a setting, and nothing loosens until the hold is
-released. `Capabilities.md` shows what is off. These settings govern Aura's own agent, on the Mac, from Slack
-and in a terminal session. Create, Trinity and the Developers have none of Aura's tools.
+audit log. If the settings file can't be read, nothing loosens: the last saved version is used and the page says
+so, and with no readable version every capability without a card of its own asks first until you set it again.
+While a security hold is active you can tighten a setting, and nothing loosens until the hold is released.
+`Capabilities.md` shows what is off. While `read_file` is Off or Ask, Aura's code doesn't read a file to check a
+plan's criterion either: the criterion counts as unproven. These settings govern Aura's own agent, on the Mac,
+from Slack and in a terminal session. Create, Trinity and the Developers have none of Aura's tools.
 
 ### Supervised paid work (pilot)
 

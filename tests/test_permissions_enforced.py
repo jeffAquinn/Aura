@@ -337,11 +337,11 @@ def test_a_rebuild_that_fails_is_tried_again_at_the_next_turn(settings):
     list(aura.stream("hello"))
     build, built = aura._build, []
 
-    def once(tools):
+    def once(*given):
         built.append(len(built))
         if len(built) == 1:
             raise RuntimeError("no agent could be built")
-        return build(tools)
+        return build(*given)
 
     aura._build = once
     aura.toolbox.permissions.change([("read_file", "off")])
@@ -351,4 +351,117 @@ def test_a_rebuild_that_fails_is_tried_again_at_the_next_turn(settings):
         pass
     list(aura.stream("and again"))
     assert len(built) == 2 and "read_file" not in aura.toolbox.registered
+
+
+# ── Aura's review of deaa343 (2026-12-24) ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("setting", ["off", "ask"])
+def test_a_plans_file_check_has_no_answer_unless_read_file_is_allowed(settings, setting):
+    """C1: a `contains` criterion is a one-bit answer about a file, and asked again and again it spells the
+    file out. Aura's code reads the file for it with no card, so with `read_file` Off or Ask the check is
+    not run: unproven, never met or unmet, when the plan card is prepared and at a plan's end."""
+    from aura import path_checks
+
+    vault_with_budget(settings)
+    aura, _ = make_aura(settings)
+    vault = aura.toolbox.vault
+    there = {"kind": "contains", "path": "budget.csv", "text": "rent"}
+    absent = {"kind": "contains", "path": "budget.csv", "text": "yacht"}
+    exists = {"kind": "file_exists", "path": "budget.csv"}
+    missing = {"kind": "file_exists", "path": "nothing.csv"}
+    said = [path_checks.evaluate(check, "", vault).status for check in (there, absent, exists, missing)]
+    assert said == [path_checks.PASSED, path_checks.FAILED, path_checks.PASSED, path_checks.FAILED]  # the control
+    _, lacking = path_checks.agreement("Tidy the budget", ["the budget"], ["the notes"], [there], vault)
+    assert any("already met" in reason for reason in lacking)
+
+    aura.toolbox.permissions.change([("read_file", setting)])
+    for check in (there, absent, exists, missing):
+        result = path_checks.evaluate(check, "", vault)
+        assert result.status == path_checks.UNPROVEN, check
+        assert "not checked" in result.why and "Permissions" in result.why
+    _, lacking = path_checks.agreement("Tidy the budget", ["the budget"], ["the notes"], [there, exists], vault)
+    assert not any("already met" in reason for reason in lacking)
+
+    aura.toolbox.permissions.change([("read_file", "allowed")]) if setting == "ask" else aura.toolbox.permissions.reset()
+    assert path_checks.evaluate(there, "", vault).status == path_checks.PASSED
+
+
+def test_an_account_that_isnt_connected_has_no_rows_on_the_page(settings):
+    """C2 (design section 4): Google, Slack and Discord rows appear only while that account is connected."""
+    aura, _ = make_aura(settings)
+    shown = {row["capability"] for family in aura.toolbox.permissions.view()["families"] for row in family["rows"]}
+    assert "list_connections" in shown and "read_file" in shown  # always a tool, whatever is connected
+    assert not {"gmail_read", "gmail_draft", "slack_read", "slack_send", "discord_send"} & shown
+    assert not {"Google", "Slack", "Discord"} & {family["family"] for family in aura.toolbox.permissions.view()["families"]}
+
+
+def test_a_setting_changed_while_the_agent_is_built_is_seen_at_the_next_turn(settings):
+    """Aura's nit: the settings were read three times in one rebuild. A terminal session's change that landed
+    between those readings gave an agent with the older cards under the newer version, and no rebuild."""
+    aura, _ = make_aura(settings, AIMessage("ok"), AIMessage("ok"), AIMessage("ok"))
+    list(aura.stream("hello"))
+    store = aura.toolbox.permissions
+    elsewhere = pm.PermissionStore(store.path.parent, store.audit, store.rows, state=store.state, held=store.held)
+    build, built = aura._build, []
+
+    def meanwhile(*given):
+        agent = build(*given)
+        if not built:
+            elsewhere.change([("list_vault", "ask")])  # another process, after the cards were made
+        built.append(1)
+        return agent
+
+    aura._build = meanwhile
+    store.change([("read_file", "ask")])
+    list(aura.stream("again"))
+    assert built == [1] and "read_file" in aura._interrupt_on and "list_vault" not in aura._interrupt_on
+    list(aura.stream("and again"))
+    assert built == [1, 1] and "list_vault" in aura._interrupt_on
+
+
+def test_a_file_check_has_no_answer_when_the_setting_cant_be_asked(settings):
+    from aura import path_checks
+
+    vault_with_budget(settings)
+    aura, _ = make_aura(settings)
+
+    def broken():
+        raise RuntimeError("the store is gone")
+
+    aura.toolbox.vault.checks_refused = broken
+    result = path_checks.evaluate({"kind": "contains", "path": "budget.csv", "text": "rent"}, "", aura.toolbox.vault)
+    assert result.status == path_checks.UNPROVEN and "not checked" in result.why
+
+
+def test_a_tool_that_is_loaded_always_has_its_card_whatever_a_later_reading_says(settings):
+    """Code review: a card was dropped for every name a reading of the settings called Off. If that reading
+    was newer than the one the tools came from (a terminal session's change, or another thread's rebuild,
+    in between), a tool that was loaded lost its card, a floor's card included. The card is dropped only
+    for a tool that isn't in the agent, and the reading travels with the tools it filtered."""
+    aura, _ = make_aura(settings)
+    store = aura.toolbox.permissions
+    tools = aura._fresh_tools()  # write_file and read_file loaded
+    store.change([("write_file", "off"), ("read_file", "off")])
+    tools.seen = store.snapshot()  # the later reading, under the earlier tools
+    aura._install_tools(tools)
+    assert {"write_file", "read_file"} <= aura.toolbox.registered
+    assert "write_file" in aura._interrupt_on  # its floor's card stands
+    later = aura._fresh_tools()
+    assert later.seen is not tools.seen and aura._signature(later) != aura._tool_signature  # and the next turn rebuilds
+    aura._install_tools(later)
+    assert not {"write_file", "read_file"} & aura.toolbox.registered and "write_file" not in aura._interrupt_on
+
+
+def test_each_rebuild_carries_its_own_reading_of_the_settings(settings):
+    """No reading is kept on the agent between a turn's look at the settings and its build: a second
+    thread that looks in between can't change what the first one builds from."""
+    aura, _ = make_aura(settings)
+    store = aura.toolbox.permissions
+    first = aura._fresh_tools()
+    store.change([("list_vault", "ask")])
+    second = aura._fresh_tools()  # another thread's look, later
+    aura._install_tools(first)
+    assert "list_vault" not in aura._interrupt_on and aura._tool_signature == aura._signature(first)
+    assert aura._signature(second) != aura._tool_signature
 

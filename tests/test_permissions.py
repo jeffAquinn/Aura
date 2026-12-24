@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -474,4 +475,74 @@ def test_a_change_that_cant_be_audited_is_not_made(made, monkeypatch):
     assert store.setting("read_file") == "ask" and store.off() == frozenset()
     assert json.loads((data / pm.FILE).read_text())["settings"] == json.loads(before)["settings"]
     assert again(made).setting("read_file") == "ask"
+
+
+# ── Aura's review of deaa343 (2026-12-24) ──────────────────────────────────────────────────────
+
+
+def test_a_connections_rows_show_only_while_its_tools_are_loaded(tmp_path):
+    connected = {"list_connections", "slack_read", "slack_send"}
+    store = pm.PermissionStore(tmp_path / "data", AuditLog(tmp_path / "audit.jsonl"), lambda: rows([SKILL]), State(),
+                               connected=lambda: connected)
+    shown = {row["capability"]: family["family"] for family in store.view()["families"] for row in family["rows"]}
+    assert {"slack_read", "slack_send", "list_connections", "read_file", SKILL.name} <= set(shown)
+    assert not {"gmail_read", "drive_read", "discord_send", "new_messages"} & set(shown)
+    assert "Google" not in shown.values() and "Discord" not in shown.values()
+    store.change([("gmail_read", "off")])  # a setting made while it was connected stays, shown or not
+    assert "gmail_read" in store.off() and "gmail_read" not in {r["capability"] for f in store.view()["families"] for r in f["rows"]}
+    connected.add("gmail_read")
+    (row,) = [r for f in store.view()["families"] for r in f["rows"] if r["capability"] == "gmail_read"]
+    assert row["setting"] == "off"
+
+
+def test_a_question_about_what_is_connected_that_fails_shows_every_row(tmp_path):
+    def broken():
+        raise RuntimeError("the connections couldn't be read")
+
+    store = pm.PermissionStore(tmp_path / "data", AuditLog(tmp_path / "audit.jsonl"), rows, State(), connected=broken)
+    assert "gmail_read" in {row["capability"] for family in store.view()["families"] for row in family["rows"]}
+
+
+def test_what_the_agent_is_built_from_comes_from_one_reading(made):
+    store, _, _, _, _ = made
+    store.change([("read_file", "off"), ("list_vault", "ask")])
+    seen = store.snapshot()
+    assert (seen.off, seen.asking, seen.version) == (store.off(), store.asking(), store.version())
+    assert "write_file" not in seen.asking  # a row with a floor keeps its own card
+    store.change([("search_vault", "off")])
+    assert seen.off == {"read_file"} and store.snapshot().version != seen.version
+
+
+def test_only_the_newest_put_aside_files_are_kept(made, monkeypatch):
+    store, data, _, _, _ = made
+    monkeypatch.setattr(pm, "KEEP_ASIDE", 3)
+    store.change([("read_file", "off")])
+    for n in range(6):
+        (data / pm.FILE).write_text(f"{{not json {n}")
+        later = again(made)
+        assert "read_file" in later.off()
+        later.change([("list_vault", "off" if n % 2 == 0 else "allowed")])  # a readable file again
+    aside = sorted(p for p in data.iterdir() if p.name.startswith(pm.FILE + ".unreadable-"))
+    assert len(aside) == 3 and aside[-1].read_text() == "{not json 5"
+
+
+def test_a_put_aside_file_that_cant_be_removed_doesnt_stop_the_settings_being_read(made, monkeypatch):
+    """Code review: the removal of older put-aside files wasn't guarded, so one that couldn't be removed
+    made every reading raise, in place of the last saved version."""
+    store, data, _, _, _ = made
+    monkeypatch.setattr(pm, "KEEP_ASIDE", 1)
+    store.change([("read_file", "off")])
+    for n in range(3):
+        (data / f"{pm.FILE}.unreadable-2026010{n}T000000000000Z").write_text("old")
+    (data / pm.FILE).write_text("{not json")
+    unlink = Path.unlink
+
+    def refuses(self, *args, **kwargs):
+        if ".unreadable-" in self.name:
+            raise PermissionError("the folder can't be written")
+        return unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refuses)
+    later = again(made)
+    assert later.off() == {"read_file"} and later.view()["state"] == "restored"
 

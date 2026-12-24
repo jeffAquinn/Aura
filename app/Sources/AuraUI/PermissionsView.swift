@@ -8,6 +8,7 @@ import SwiftUI
 public struct PermissionsView: View {
     let store: PermissionStore
     @Environment(\.openWorkshop) private var openWorkshop
+    @Environment(\.openConnections) private var openConnections
 
     public init(store: PermissionStore) { self.store = store }
 
@@ -72,9 +73,14 @@ public struct PermissionsView: View {
             Spacer()
             if family.family == "Skills" {
                 Button("Workshop") { openWorkshop(nil) }.controlSize(.small)
-            } else if family.changedCount > 0 {
-                Button("Reset") { Task { await store.reset(family.family) } }
-                    .controlSize(.small).disabled(store.busy)
+            } else {
+                if family.isAccount {  // connecting and disconnecting stays on the Connections page
+                    Button("Connections") { openConnections(nil) }.controlSize(.small)
+                }
+                if family.changedCount > 0 {
+                    Button("Reset") { Task { await store.reset(family.family) } }
+                        .controlSize(.small).disabled(store.busy)
+                }
             }
         }
         .padding(.vertical, 4)

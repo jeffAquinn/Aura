@@ -160,16 +160,17 @@ class Toolbox:
             return hashlib.sha256("\n".join(sorted(self.registered)).encode()).hexdigest()[:16]
         return self.answering()
 
-    def all_tools(self) -> list[BaseTool]:
+    def all_tools(self, seen: Any = None) -> list[BaseTool]:
         """The built-in tools, every approved and enabled skill, and the tools of whatever is
-        connected (all re-read on each rebuild)."""
+        connected (all re-read on each rebuild). `seen`: the user's settings as the caller read them
+        for this rebuild (PermissionStore.snapshot); with none they are read here."""
         loaded = self.skills.loaded()  # one scan of the skill folders for both
         tools = [*self.tools, *self.skills.tools(loaded=loaded), *connection_tools(self.connections, self.live.inbox)]
         self.skill_rows = self.skills.capabilities(loaded)
         self.skill_state = tuple((s.name, s.digest) for s in loaded)  # a re-approved skill changes its digest
         check_registered((t.name for t in tools), self.skill_rows)  # no row: no known floor
         if self.permissions is not None:  # Sprint 7: a tool the user turned off isn't loaded, for any agent built from this
-            off = self.permissions.off()
+            off = (seen or self.permissions.snapshot()).off
             tools = [t for t in tools if t.name not in off]
         return tools
 
@@ -319,10 +320,13 @@ class Toolbox:
         vault.derived = (*vault.derived, box.librarian.note_held)  # a note of a build whose history is unknown
         # Permissions (Sprint 7, phase 1; permissions.py): the user's own setting for each row of the Registry, in
         # the data folder. Only the app's routes change it; no tool reads or writes it.
-        from aura.permissions import PermissionStore
+        from aura.permissions import ALLOWED, NOT_CHECKED, PermissionStore
 
-        box.permissions = PermissionStore(settings.data_dir, audit, lambda: capability_rows(box.skill_rows), state=state,
-                                          held=lambda: bool(vault.policy().restricted))
+        box.permissions = PermissionStore(
+            settings.data_dir, audit, lambda: capability_rows(box.skill_rows), state=state,
+            held=lambda: bool(vault.policy().restricted),
+            connected=lambda: [t.name for t in connection_tools(box.connections, box.live.inbox)])
+        vault.checks_refused = lambda: "" if box.permissions.setting("read_file") == ALLOWED else NOT_CHECKED
         # The Improvement Scout (improvement-scout-design.md): a read-only, ranked report of what Aura's own code and
         # records suggest improving next. It is made after the daily deep pass, and after the first pass when there is
         # none yet. It is given plain data: ids, names and counts, never a session's or a plan's text.

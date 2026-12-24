@@ -617,7 +617,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(
                 rootView: PermissionsView(store: permissions)
-                    .environment(\.openWorkshop, OpenWorkshopAction { [weak self] taskID in self?.openWorkshop(taskID) }))
+                    .environment(\.openWorkshop, OpenWorkshopAction { [weak self] taskID in self?.openWorkshop(taskID) })
+                    // The page's own window: each action its buttons use is given here, or the button does nothing.
+                    .environment(\.openConnections, OpenConnectionsAction { [weak self] id in self?.openConnections(id) }))
             window.setFrameAutosaveName("AuraPermissions")
             if window.frame.origin == .zero { window.center() }
             permissionsWindow = window
