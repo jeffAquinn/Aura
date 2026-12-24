@@ -14,8 +14,16 @@ image ID, in a fresh skill sandbox.
 - `framed`: what the agent is told, masked before it is cut, framed as data;
 - `SkillBridge`: one actor's mailbox.
 
-The tool is off unless the `skill_tool` setting is on (config.py). A skill run is never ticket
+The tool is off unless the `skill_tool` setting is on (config.py): `on` gives it to Create's crew on
+Claude Code, `all` also to Create himself, to Trinity in a reply to the user and to each reviewer in
+his run, on Claude Code or Codex (hol_agent.py `skill_own`, `skill_bridge`). A skill run is never ticket
 evidence (condition 8): only the ticket's agreed Check counts.
+
+Known limit (security review, 2026-12-24): the stream is the stdout pipe of the container's first
+process, and any process in that container can write a line into it. So the stream match keeps the
+requests of agents that share a container (Create and his crew) apart against mix-ups, not against one
+of them forging another's call: there the role limit and the actor in the records are advisory. A
+reviewer has no shell or write tool, and a Trinity reply or a Codex session has one actor.
 """
 
 from __future__ import annotations
@@ -41,6 +49,8 @@ TOOL = "run_skill"
 CALLS_PER_TURN = 20  # Aura's ruling C: a server-wide ceiling, concurrent calls included
 MAX_REQUEST = 64_000  # bytes of the serialized request, as the mailbox carries it (ruling C)
 MATCH_WAIT = 10.0  # seconds a request waits for its own actor's stream call
+MAX_WAITING = CALLS_PER_TURN  # requests of one turn in hand at once: more are refused at once, never queued
+MAX_REFUSALS_SHOWN = 5  # refusals of one turn that reach the terminal and the audit log (as the sandbox tool's)
 MAX_INPUTS = 8  # load_manifest's limit on a skill's inputs
 STDOUT_KEPT, STDERR_KEPT = 6_000, 2_000
 NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}$")  # skills.NAME
@@ -141,6 +151,8 @@ class TurnBudget:
 
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     calls: int = 0
+    waiting: int = 0  # requests in hand now: waiting for their stream call, or running
+    refusals: int = 0  # this turn's refusals: only the first few are shown and audited
 
     def admit(self) -> bool:
         with self.lock:
@@ -149,9 +161,28 @@ class TurnBudget:
             self.calls += 1
             return True
 
+    def enter(self) -> bool:
+        """Take a request in hand, unless MAX_WAITING already are: a container that floods its mailbox
+        is answered at once and holds no more of the server's threads than that."""
+        with self.lock:
+            if self.waiting >= MAX_WAITING:
+                return False
+            self.waiting += 1
+            return True
+
+    def leave(self) -> None:
+        with self.lock:
+            self.waiting = max(0, self.waiting - 1)
+
+    def refused(self) -> bool:
+        """Count a refusal; whether it is one of the first few, which alone are shown and audited."""
+        with self.lock:
+            self.refusals += 1
+            return self.refusals <= MAX_REFUSALS_SHOWN
+
     def new_turn(self) -> None:
         with self.lock:
-            self.calls = 0
+            self.calls = self.refusals = 0
 
 
 # ── what comes back ──────────────────────────────────────────────────────────────────────────────
@@ -243,24 +274,37 @@ class SkillBridge(neo_consult.ConsultBridge):
             return False
         return path.is_file()
 
-    def _end(self, request_id: str | None, answer: dict[str, Any], call: SkillCall) -> dict[str, Any] | None:
+    def _end(self, request_id: str | None, answer: dict[str, Any], call: SkillCall,
+             report: bool = True) -> dict[str, Any] | None:
         with self._turn:
             current = self._deliver(request_id, answer)
             try:
-                self.finished(SkillCall(**{**call.__dict__, "answered": current}))
+                if report:
+                    self.finished(SkillCall(**{**call.__dict__, "answered": current}))
             except Exception:  # a report that fails never takes back the answer
                 log.exception("skill call couldn't be reported")
         return answer if current else None
 
     def _refused(self, request_id: str | None, skill: str, reason: str, why: str, call: str = "") -> dict[str, Any] | None:
+        """Answered always; shown and audited only for the turn's first few refusals, so a container
+        that floods its mailbox can't fill the terminal or the audit log (code review, 2026-12-24)."""
         why = _defused(self.mask(why))[:300]
         return self._end(request_id, {"ok": False, "error": why},
-                         SkillCall(self.actor, skill[:80], "refused", reason, call))
+                         SkillCall(self.actor, skill[:80], "refused", reason, call), report=self.budget.refused())
 
     def handle(self, request: Any, request_id: str | None = None) -> dict[str, Any] | None:
         name, inputs, why = envelope(request)
         if why:
             return self._refused(request_id, "", "request", why)
+        if not self.budget.enter():
+            return self._refused(request_id, name, "busy", f"{MAX_WAITING} skill requests are already waiting; "
+                                                           "ask again when one has been answered")
+        try:
+            return self._handle(name, inputs, request_id)
+        finally:
+            self.budget.leave()
+
+    def _handle(self, name: str, inputs: dict[str, str], request_id: str | None) -> dict[str, Any] | None:
         stop = Either(self.session_stop, self._stop)
         call, why = self.calls.claim(self.actor, {"name": name, "args": inputs}, self.match_wait, stop)
         if why == "stopped":

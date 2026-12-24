@@ -23,7 +23,7 @@ from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from aura import architect_review, lineage, personal_data
+from aura import architect_review, lineage, personal_data, skill_tool
 from aura.audit import AuditLog
 from aura.brain import Event, Status, Text
 from aura.corrections import section
@@ -32,6 +32,7 @@ from aura.developer.engines import (
     ClaudeCodeReviewer,
     EngineEvent,
     WithSandboxTool,
+    WithSkillTool,
     WithWebTools,
 )
 from aura.developer.workflow import Developer
@@ -48,6 +49,7 @@ from aura.hol_agent import (
 )
 from aura.masking import PATTERNS_ONLY, Masker
 from aura.moral_code import GUIDING_PRINCIPLE, MORAL_CODE, ONION_NOTE
+from aura.neo_agents import CHATVIEW_LEAD, crew_slug
 from aura.neo_blueprints import header as blueprint_header
 from aura.neo_plan import plan_request
 from aura.persona import CHART_GUIDANCE, TRINITY_GUIDANCE, UNSLOP_CHAT_GUIDANCE
@@ -265,8 +267,11 @@ class TrinityAgent:
         spoken: list[str] = []
         outcome_box: list = []
         run_dir = Path(tempfile.mkdtemp(prefix="trinity-", dir=self._runs_dir()))
+        skill_calls = skill_tool.StreamCalls()  # R13: this reply's own run_skill calls, as its stream shows them
+        heard = self.hol_agent.skill_heard(CHATVIEW_LEAD, skill_calls)
 
         def on_event(event: EngineEvent) -> None:
+            heard(event)
             if event.kind == "status" and event.text:
                 events.put(Status(f"[Trinity · {engine.label}] {event.text}"))
             elif event.kind == "message" and event.text:
@@ -283,7 +288,7 @@ class TrinityAgent:
 
         def work() -> None:
             # Trinity reads web pages through Aura, for sites the user allows (spec T6); read-only.
-            web = sandbox = None
+            web = sandbox = skill = None
             runner = engine
             try:  # inside, so a bridge that fails to start still ends the turn (events.put(None))
                 runner = self.developer.models.apply(engine)  # the ChatView's model and effort (Model settings, 2026-12-22)
@@ -298,6 +303,15 @@ class TrinityAgent:
                                                             stop=ended, shown=said_in_both, late="reply")
                 if sandbox is not None:
                     runner = WithSandboxTool(runner)
+                # R13, at `all`: her role's skills in a reply to the user, on either engine, through a server
+                # and a mailbox of her own with the reply's own count. Never for the server's plan request.
+                if asked_by != AUTO:
+                    own = self.hol_agent.skill_own(session, CHATVIEW_LEAD)
+                    skill = self.hol_agent.skill_bridge(session, CHATVIEW_LEAD, own, skill_calls, run_dir=run_dir,
+                                                        stop=ended, shown=lambda line: said_in_both(line, None),
+                                                        late="reply")
+                    if skill is not None:
+                        runner = WithSkillTool(runner, {}, own=(crew_slug(CHATVIEW_LEAD), own))
                 outcome_box.append(lineage.run_as(
                     self.hol_agent._session_holder(session.root.name), self.developer.container.run,  # T4j: the session's send
                     runner, session.work, run_dir, prompt, 0.0,
@@ -310,6 +324,8 @@ class TrinityAgent:
                     web.stop()
                 if sandbox is not None:
                     sandbox.stop()  # a call still running is cancelled; its thread finishes S2's cleanup
+                if skill is not None:
+                    skill.stop()  # a request that comes after her reply reaches no one
                 events.put(None)
 
         worker = threading.Thread(target=lineage.in_background("job:trinity", work), name="trinity-turn", daemon=True)

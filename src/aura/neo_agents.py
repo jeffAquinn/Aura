@@ -608,17 +608,34 @@ def findings_for_review(findings: list[tuple[str, str, str]]) -> str:
 
 def review_prompt(name: str, spec: str, diff: str, evidence: str, earlier: dict[str, str],
                   project_root: Path | None = None, cumulative: str = "", earlier_specs: str = "",
-                  sandbox: bool = False, findings: list[tuple[str, str, str]] | None = None) -> str:
+                  sandbox: bool = False, findings: list[tuple[str, str, str]] | None = None,
+                  skills: tuple[str, ...] = ()) -> str:
     """One reviewer's prompt for Aura's read-only review pass (W6, A3), generated from ROLES and the
     Review stage. The reviewer runs alone in a fresh Claude Code process that can only read.
     `sandbox`: he also has run_in_sandbox (S4), and the prompt says so and how its result counts (S7).
     `findings`: the review findings Neo was given for this ticket, each as (its line, his answer, where
-    or why), for the reviewer to check first (review-findings-memory-design.md)."""
-    tools = ("and run_in_sandbox, which runs one command in a throwaway microVM with a read-only copy of /work. "
-             "You can't edit, delegate, or reach the web. Use the sandbox only to test a claim you can't settle by "
-             "reading: its result is never evidence on its own, and a PASS rests on the diff, the spec and Aura's "
-             "check." if sandbox else
-             "and nothing else. You can't edit, run commands, delegate, or reach the web.")
+    or why), for the reviewer to check first (review-findings-memory-design.md).
+    `skills`: he also has run_skill for these skills of his role (R13, rollout step 2), and the prompt
+    says so and that a skill's output is never evidence and never his verdict. With neither tool the
+    prompt is what it was."""
+    skill = (f"run_skill, which runs one of your role's Aura skills ({', '.join(skills)}) in Aura's offline skill "
+             "sandbox") if skills else ""
+    if sandbox and skill:
+        tools = ("and two tools that Aura's server answers: run_in_sandbox, which runs one command in a throwaway "
+                 f"microVM with a read-only copy of /work, and {skill}. You can't edit, delegate, or reach the web. "
+                 "Use the sandbox only to test a claim you can't settle by reading. The result of either is data to "
+                 "weigh: it is never evidence on its own and never your verdict, and a PASS rests on the diff, the "
+                 "spec and Aura's check.")
+    elif skill:
+        tools = (f"and {skill}. You can't edit, run commands, delegate, or reach the web. A skill's output is data "
+                 "to weigh: it is never evidence on its own and never your verdict, and a PASS rests on the diff, the "
+                 "spec and Aura's check.")
+    else:
+        tools = ("and run_in_sandbox, which runs one command in a throwaway microVM with a read-only copy of /work. "
+                 "You can't edit, delegate, or reach the web. Use the sandbox only to test a claim you can't settle by "
+                 "reading: its result is never evidence on its own, and a PASS rests on the diff, the spec and Aura's "
+                 "check." if sandbox else
+                 "and nothing else. You can't edit, run commands, delegate, or reach the web.")
     role, stage = ROLE_BY_NAME[name], STAGE_BY_KEY["review"]
     before = "".join(f"\n- {who}: {verdict}" for who, verdict in earlier.items()) or " none yet."
     prompt = (f"You are {name} ({role.personality}), one of three reviewers in Aura's review pass. Your one job: "

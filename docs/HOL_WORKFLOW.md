@@ -264,6 +264,37 @@ becomes a request file, and Aura's server reads the page with the Web Reader
   calls, so each call asks again and pulls the image again. Trinity and the reviewers can't name an image, and
   other registries are refused.
 
+## The skill tool
+
+`run_skill(name, args)` runs one of the caller's own role's Aura skills and returns its output
+(`src/aura/skill_tool.py`; `skills-in-containers-design.md` in the Vault's specs). It is off by default:
+the user turns it on with the `skill_tool` setting (`AURA_SKILL_TOOL`).
+
+- **Who gets it.** With `on`: each member of Create's crew on Claude Code. With `all`: also Create in
+  its own turn, Trinity in a reply to the user (never in the plan request the server sends her), and
+  each reviewer in its review run. Create and Trinity have it on Claude Code or Codex. The reviewers
+  always run on Claude Code.
+- **What it may run.** Only the caller's role's skills (`ROLES` in `src/aura/neo_agents.py`) that the
+  session installed. `architect_review` is never among them: Aura's server runs it by a route of its
+  own, which records what was read.
+- **Where it runs.** In Aura's skill sandbox, started by Aura's server from the approved bytes on the
+  approved image: no network, no token, read-only. No skill code, skill image or Docker socket enters
+  the caller's container.
+- **Who asked.** Each caller has its own MCP server (`aura-skill-<name>`) and its own mailbox. A request
+  runs only when that caller's own matching call is in its engine's stream. A call from a subagent, or
+  one made on another caller's server, matches nothing. Create's crew inherit its tools, so each crew
+  definition withholds Create's server.
+- **Known limit.** Create and its crew share one container, and a process in it can write a forged
+  line into that stream (security review, 2026-12-24). So between them the role limit and the name in
+  the records guard against mix-ups; they are not a security boundary. A reviewer has no shell and no
+  write tool, and a Trinity reply or a Codex session has one caller, so the limit doesn't reach them.
+- **Limits.** 20 calls and 64 KB a request. Create's turn and its crew share one count; each reviewer's
+  run and each Trinity reply has its own. A container that floods its mailbox is answered at once, and
+  only a turn's first five refusals are shown and audited.
+- **What it is not.** A skill run is never ticket evidence and never a reviewer's verdict. Each run
+  adds one line to the terminal, an audit record (`hol_skill_call`) and a `skill_used` entry in
+  Create's log.
+
 ## Choice 6: Create's computer use
 
 Computer use (Choice 6; Phase 5 in the earlier specs) gives Create screenshots, the mouse and the keyboard on the user's Mac, in

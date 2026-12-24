@@ -200,6 +200,9 @@ ESTIMATE_ROWS = 20_000  # of the audit log's newest rows, read once for each pla
 PLAN_FILE = "plan.json"  # the approved plan, beside workflow.json: neither work/ nor run/, so never mounted
 GOAL_FILE = "goal.json"  # beside it: the goal's cycles (P9)
 AUTO = "Aura (automatic)"  # who speaks, and who holds, in a turn the server started itself
+# Skills the server runs by a route of its own, which records what was read (architect_review.py): no
+# actor reaches them through run_skill, whatever its role lists (R13, rollout step 2).
+SKILLS_BY_OWN_ROUTE = frozenset({"architect_review"})
 # Who holds after the user's "Return to Neo" (first live run at The ONE, 2026-12-07). Not USER: the
 # user's own Hold is their takeover of the decision, and a return takes nothing over.
 RETURNED = "the user's Return to Neo"
@@ -1034,8 +1037,12 @@ class HolAgent:
                             verdicts[crew_task.assigned_agent] = review_verdict(event.text or "") or "BLOCK"
                 elif event.kind == "skill_call":  # R13: the actor is the stream's (its Agent call), never the request's
                     crew_task = delegated.get(event.tool_id) if event.tool_id else None
-                    if crew_task is not None:
-                        skill_stream.seen(crew_task.assigned_agent, event.call, event.arguments)
+                    # No Agent call around it: Neo's own. A call counts only on its own actor's server, so
+                    # one made on another's (a crew member reaching Neo's, or the reverse) matches no request.
+                    caller = (crew_task.assigned_agent if crew_task is not None
+                              else HOL_DIVER_LEAD if not event.tool_id else "")
+                    if caller and event.text == crew_slug(caller):
+                        skill_stream.seen(caller, event.call, event.arguments)
                 elif event.tool_id:
                     return  # a subagent's own steps and words are not Neo's answer
                 elif event.kind == "status" and event.text:
@@ -1104,11 +1111,13 @@ class HolAgent:
             web = bridge = consult = sandbox = None
             skill_bridges: list[skill_tool.SkillBridge] = []
             try:  # the bridges start inside, so a failure to start one still stops the other
-                if engine.name == "claude":  # R13: the crew's run_skill, with the switch on
-                    roles = self.skill_roles(session)
-                    skill_bridges = self.skill_bridges(session, roles, skill_stream, skill_budget)
-                    if skill_bridges:
-                        runner = WithSkillTool(runner, roles)
+                # R13: the crew's run_skill on Claude Code with the switch on (Codex has no crew); Neo's own at
+                # `all`, on either engine
+                roles = self.skill_roles(session) if engine.name == "claude" else {}
+                lead = self.skill_own(session, HOL_DIVER_LEAD)
+                skill_bridges = self.skill_bridges(session, roles, skill_stream, skill_budget, lead=lead)
+                if skill_bridges:
+                    runner = WithSkillTool(runner, roles, own=(crew_slug(HOL_DIVER_LEAD), lead) if lead else None)
                 web = self.web_bridge(session, "Neo", used.append)
                 if web is not None:
                     runner = WithWebTools(runner)
@@ -2195,27 +2204,40 @@ class HolAgent:
                     continue  # passed already in this round (a retry after a failed run)
                 # S4: with the switch on, the reviewer's one MCP server is aura-sandbox. His run has its own
                 # count and a fresh mailbox; a sandbox run is never evidence, and nothing of it is recorded.
-                runner, sandbox = self.developer.models.apply(ClaudeCodeReviewer(), "create"), None
+                runner, sandbox, skill = self.developer.models.apply(ClaudeCodeReviewer(), "create"), None, None
+                heard = skill_tool.StreamCalls()  # R13: this run's own run_skill calls, as its stream shows them
                 try:
                     sandbox = self.sandbox_bridge(session, name, slot=sandbox_tool.SandboxSlot(), shown=ran,
                                                   late="review run")
                     if sandbox is not None:
                         runner = WithSandboxTool(runner)
+                    # R13, at `all`: his role's skills through a server and a mailbox of his own, with his
+                    # run's own count. A skill run is never evidence and never his verdict.
+                    own = self.skill_own(session, name)
+                    skill = self.skill_bridge(session, name, own, heard, ticket=ticket.id,
+                                              shown=lambda line: ran(line, None), late="review run")
+                    if skill is not None:
+                        runner = WithSkillTool(runner, {}, own=(crew_slug(name), own))
                     prompt = review_prompt(name, ticket.spec + ticket_note(ticket) + self._needs_note(session.root), session.review_diff, evidence, earlier,
                                            self.developer.settings.project_dir, *self._stacked_context(session, ticket),
                                            sandbox=sandbox is not None,  # S7: he is told what he has
+                                           skills=own if skill is not None else (),
                                            findings=self._findings_for_review(session, ticket))
                     self._intent_gate(session, passed.snapshot)
                     with acting_as(name):  # B5: the crew member's run is recorded as theirs
                         outcome = lineage.run_as(self._session_holder(session.root.name), self.developer.container.run,
                                                  runner, session.work, self._run_dir(session),
-                                                               prompt, 0.0, self.developer.timeout, lambda _event: None,
+                                                               prompt, 0.0, self.developer.timeout, self.skill_heard(name, heard),
                                                                session.stop, workspace_read_only=True)
                     self._count_run(session, outcome.cost_usd)
                     self._observe(session.root, CREATES, lambda run=outcome: run.missed, ledger)
                 finally:
-                    if sandbox is not None:
-                        sandbox.stop()  # before the next reviewer: a late result reaches no one's run
+                    try:
+                        if sandbox is not None:
+                            sandbox.stop()  # before the next reviewer: a late result reaches no one's run
+                    finally:
+                        if skill is not None:
+                            skill.stop()
                 if not outcome.ok:
                     why = outcome.error or ("stopped" if outcome.stopped else "timed out" if outcome.timed_out
                                             else f"exit code {outcome.exit_code}")
@@ -4071,7 +4093,7 @@ class HolAgent:
                               actor=crew_slug(actor), reason=why[:200])
             shown(f"Refused: {actor} → sandbox: {why}.", None)
 
-    # ── run_skill for the crew (R13, skills-in-containers-design.md and -build.md) ─────────────────
+    # ── run_skill for the crew and for Create (R13, skills-in-containers-design.md and -build.md) ──
 
     def skill_roles(self, session: AgentSession) -> dict[str, tuple[str, ...]]:
         """Each crew member's slug -> the skills its role may run: its role's skills (ROLES) that this
@@ -4082,28 +4104,53 @@ class HolAgent:
                  for role in CREW}
         return {slug: skills for slug, skills in roles.items() if skills}
 
+    def skill_own(self, session: AgentSession, actor: str) -> tuple[str, ...]:
+        """The skills an actor with a run of its own (Neo in his turn, a reviewer in his run, Trinity in
+        a reply) may run: its role's skills (ROLES) that this session installed, without those the
+        server runs by a route of its own. Empty unless the switch is at `all`, and for a name with no role."""
+        settings = self.developer.settings
+        role = ROLE_BY_NAME.get(actor)
+        if role is None or not (settings.skill_tool and settings.skill_tool_all):
+            return ()
+        return tuple(name for name in role.skills
+                     if skill_slug(name) in session.skills and name not in SKILLS_BY_OWN_ROUTE)
+
+    def _skill_bridge(self, session: AgentSession, manager: Any, actor: str, skills: tuple[str, ...],
+                      calls: skill_tool.StreamCalls, budget: skill_tool.TurnBudget, *, ticket: str,
+                      run_dir: Path | None = None, stop: threading.Event | None = None,
+                      shown: Callable[[str], None] | None = None, late: str = "turn") -> skill_tool.SkillBridge:
+        """One actor's bridge, not started: its mailbox is its slug's folder, and a run is bound by the
+        server to these skills, this ticket, the session's workspace and terminal."""
+        allowed = frozenset(skills)
+
+        def run(name: str, args: dict[str, str]) -> Any:
+            return manager.run_checked(name, args, allowed=set(allowed), workspace=session.work, actor=actor,
+                                       ticket=ticket, container=session.terminal_id)
+
+        return skill_tool.SkillBridge(
+            (run_dir or self._run_dir(session)) / SKILL_MAILBOX / crew_slug(actor), actor=actor, calls=calls,
+            budget=budget, run=run,
+            session_stop=session.stop if stop is None else sandbox_tool.Either(session.stop, stop),
+            mask=self.masker.mask, finished=lambda call: self._skill_finished(session, call, shown, late),
+            match_wait=self.developer.settings.skill_match_wait)
+
     def skill_bridges(self, session: AgentSession, roles: dict[str, tuple[str, ...]],
-                      calls: skill_tool.StreamCalls, budget: skill_tool.TurnBudget) -> list[skill_tool.SkillBridge]:
-        """One started bridge per crew member in `roles`, each bound by the server to that member's role,
-        the active ticket, the session's workspace and terminal. None without the Workshop's manager."""
+                      calls: skill_tool.StreamCalls, budget: skill_tool.TurnBudget,
+                      lead: tuple[str, ...] = ()) -> list[skill_tool.SkillBridge]:
+        """One started bridge per crew member in `roles`, and one for Neo when `lead` names his skills,
+        each bound by the server to that actor's role, the active ticket, the session's workspace and
+        terminal. They share the turn's calls and budget. None without the Workshop's manager."""
         manager = getattr(getattr(self.developer, "workshop", None), "manager", None)
-        if manager is None or not roles:
+        actors = [(ROLE_BY_SLUG[slug].name, skills) for slug, skills in sorted(roles.items())]
+        if lead:
+            actors.append((HOL_DIVER_LEAD, tuple(lead)))
+        if manager is None or not actors:
             return []
         active = self._active_ticket(session)
         ticket = active.id if active is not None else ""
         bridges = []
-        def bound(allowed: frozenset[str], actor: str) -> Callable[[str, dict[str, str]], Any]:
-            return lambda name, args: manager.run_checked(name, args, allowed=set(allowed), workspace=session.work,
-                                                          actor=actor, ticket=ticket, container=session.terminal_id)
-
-        for slug, skills in sorted(roles.items()):
-            role = ROLE_BY_SLUG[slug]
-            bridge = skill_tool.SkillBridge(
-                self._run_dir(session) / SKILL_MAILBOX / slug, actor=role.name, calls=calls, budget=budget,
-                run=bound(frozenset(skills), role.name),
-                session_stop=session.stop, mask=self.masker.mask,
-                finished=lambda call: self._skill_finished(session, call),
-                match_wait=self.developer.settings.skill_match_wait)
+        for actor, skills in actors:
+            bridge = self._skill_bridge(session, manager, actor, skills, calls, budget, ticket=ticket)
             try:
                 bridge.start()
             except Exception:  # those already started are stopped: the caller never gets the list (code review)
@@ -4113,7 +4160,35 @@ class HolAgent:
             bridges.append(bridge)
         return bridges
 
-    def _skill_finished(self, session: AgentSession, call: skill_tool.SkillCall) -> None:
+    def skill_bridge(self, session: AgentSession, actor: str, skills: tuple[str, ...], calls: skill_tool.StreamCalls,
+                     *, ticket: str = "", run_dir: Path | None = None, stop: threading.Event | None = None,
+                     shown: Callable[[str], None] | None = None, late: str = "turn") -> skill_tool.SkillBridge | None:
+        """A started bridge for a run with one actor (a reviewer's run), with that run's own count and a
+        fresh mailbox, or None when the actor has no skills here (`skill_own`) or there is no Workshop
+        manager. `shown(line)` takes the line of a call answered inside the run; one that ends after it
+        goes to the terminal: "After the `late` ended". `stop` is the run's own, beside the session's."""
+        manager = getattr(getattr(self.developer, "workshop", None), "manager", None)
+        if manager is None or not skills:
+            return None
+        bridge = self._skill_bridge(session, manager, actor, tuple(skills), calls, skill_tool.TurnBudget(),
+                                    ticket=ticket, run_dir=run_dir, stop=stop, shown=shown, late=late)
+        bridge.start()
+        return bridge
+
+    @staticmethod
+    def skill_heard(actor: str, calls: skill_tool.StreamCalls) -> Callable[[EngineEvent], None]:
+        """The stream's handler for a run with one actor: its own `run_skill` calls on its own server are
+        what a request is matched to. A subagent's call, or one on another server, is never the actor's."""
+        slug = crew_slug(actor)
+
+        def heard(event: EngineEvent) -> None:
+            if event.kind == "skill_call" and not event.tool_id and event.text == slug:
+                calls.seen(actor, event.call, event.arguments)
+
+        return heard
+
+    def _skill_finished(self, session: AgentSession, call: skill_tool.SkillCall,
+                        shown: Callable[[str], None] | None = None, late: str = "turn") -> None:
         """One request's end: the audit record, one compact HOL Terminal line (Aura's ruling B: the skill,
         the actor and the outcome, no arguments and no output), and for a run R12's use record. Nothing
         reaches the ticket's evidence (condition 8)."""
@@ -4128,7 +4203,12 @@ class HolAgent:
         else:
             outcome = f"refused ({call.reason})"
         line = f"{call.actor} → skill {call.skill or '(unreadable request)'}: {outcome}"
-        session.sandbox_lines.append(line if call.answered else f"After the turn ended: {line}")
+        if not call.answered:
+            session.sandbox_lines.append(f"After the {late} ended: {line}")
+        elif shown is not None:
+            shown(line)
+        else:
+            session.sandbox_lines.append(line)
 
     # Recovery at server start and Check again: each a job on its own thread, so neither server start
     # nor a request ever waits for S2's namespace lock (Aura's S3 condition and finding 2).

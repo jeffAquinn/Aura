@@ -361,3 +361,41 @@ def test_the_container_script_offers_run_skill_and_relays_one_call(tmp_path, mon
     thread.join(3)
     answer = json.loads(capsys.readouterr().out)
     assert answer["result"] == {"content": [{"type": "text", "text": "framed"}], "isError": False}
+
+
+# ── a container that floods its mailbox (code review, 2026-12-24) ──────────────────────────────
+
+
+def test_a_flood_of_refused_requests_reports_only_the_first_few(tmp_path, shared):
+    calls, budget, log = shared
+    smith, finished = make(tmp_path, "Agent Smith", calls, budget, log)
+    answers = [smith.handle({"tool": "run_in_sandbox", "args": call_args()}) for _ in range(st.MAX_REFUSALS_SHOWN + 7)]
+    assert all(answer is not None and not answer["ok"] for answer in answers)  # each is still answered
+    assert len(finished) == st.MAX_REFUSALS_SHOWN and all(call.reason == "request" for call in finished)
+    calls.seen("Agent Smith", "c1", call_args())
+    assert smith.handle(request())["ok"] and finished[-1].outcome == "ran"  # a run is always reported
+    budget.new_turn()
+    smith.handle({"tool": "run_in_sandbox", "args": call_args()})
+    assert finished[-1].reason == "request"  # the next turn's refusals are shown again
+
+
+def test_requests_beyond_the_waiting_limit_are_refused_at_once(tmp_path, shared, monkeypatch):
+    monkeypatch.setattr(st, "MAX_WAITING", 2)
+    calls, budget, log = shared
+    smith, finished = make(tmp_path, "Agent Smith", calls, budget, log, wait=1.5)
+    jones, _ = make(tmp_path, "Agent Jones", calls, budget, log, wait=1.5)
+    waiting = [threading.Thread(target=bridge.handle, args=(request(),)) for bridge in (smith, jones)]
+    for thread in waiting:
+        thread.start()
+    deadline = time.monotonic() + 1.0
+    while budget.waiting < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    started = time.monotonic()
+    answer = smith.handle(request())  # the third, while two wait for their stream calls: the turn's, not one actor's
+    assert time.monotonic() - started < 0.5 and not answer["ok"] and "waiting" in answer["error"]
+    assert finished[-1].reason == "busy" and log == []
+    for thread in waiting:
+        thread.join(timeout=5)
+    assert budget.waiting == 0
+    calls.seen("Agent Smith", "c1", call_args())
+    assert smith.handle(request())["ok"]  # room again once they were answered

@@ -34,8 +34,9 @@ SANDBOX_MCP = Path(__file__).with_name("sandbox_mcp.py")  # run_in_sandbox over 
 SANDBOX_MAILBOX, SANDBOX_INSIDE, SANDBOX_TOOL_DIR = "sandbox", "/aura-sandbox", "/opt/aura-sandbox"
 SKILL_MCP = Path(__file__).with_name("skill_mcp.py")  # run_skill over one mailbox per crew member (skill_tool.py, R13)
 SKILL_MAILBOX, SKILL_INSIDE, SKILL_TOOL_DIR = "skill", "/aura-skill", "/opt/aura-skill"
-SKILL_SERVER = "aura-skill-"  # + the crew member's slug: one server per actor, none a prefix of another's "__"
+SKILL_SERVER = "aura-skill-"  # + the actor's slug: one server per actor, none a prefix of another's "__"
 SKILL_CALL = re.compile(r"^mcp__aura-skill-([a-z][a-z0-9-]{0,39})__run_skill$")
+SKILL_SERVER_NAME = re.compile(r"^aura-skill-([a-z][a-z0-9-]{0,39})$")  # as Codex's stream names the server
 DECIDE_MCP = Path(__file__).with_name("decide_mcp.py")  # Neo's decide_changes (belief levels, T3)
 DECIDE_FOLDER, DECIDE_INSIDE, DECIDE_TOOL_DIR = "decide", "/aura-decide", "/opt/aura-decide"
 # Neo's own notes and his blocker report (create-process-review.md, C2 and C7): a folder in the run
@@ -289,7 +290,8 @@ class ClaudeCodeReviewer(ClaudeCode):
 
     Read, Glob and Grep are the only built-in tools the client is given (`--tools`), the only ones
     allowed, and in dontAsk mode nothing else is: no edit or write, no shell, no delegation (no Agent
-    tool and no --agents), no web and no MCP server (with the sandbox tool on, exactly one: S4). The
+    tool and no --agents), no web and no MCP server (with the sandbox tool on, aura-sandbox: S4; with the
+    skill tool at `all`, his own run_skill server: R13; each answered by Aura's server, never run here). The
     allow list alone wasn't enough: on Claude Code 2.1.330 other built-in tools (ToolSearch, ListAgents,
     CronList and more) stayed callable under it, as the live boundary check of 2026-12-11 found. The
     workspace is also mounted read-only for the run. Managed settings with allowManagedHooksOnly and
@@ -407,6 +409,13 @@ class Codex(Engine):
         except ValueError:
             return []
         kind, item = e.get("type"), e.get("item") or {}
+        if kind == "item.started" and item.get("type") == "mcp_tool_call" and item.get("tool") == "run_skill":
+            # R13: a run_skill call as it starts, with its arguments, before its answer (Codex 0.171.0, live
+            # turn of 2026-12-24): what a request is matched to. Its end is not a second call.
+            served = SKILL_SERVER_NAME.match(str(item.get("server") or ""))
+            given = item.get("arguments")
+            return [EngineEvent("skill_call", served.group(1), call=str(item.get("id") or ""),
+                                arguments=given if isinstance(given, dict) else {})] if served else []
         if kind == "item.completed":
             t = item.get("type")
             if t == "command_execution":
@@ -609,14 +618,18 @@ class WithSandboxTool(_MailboxTool):
 
 
 class WithSkillTool:
-    """run_skill (skill_mcp.py) for Neo's crew on Claude Code (R13, skills-in-containers-design.md): each
-    crew member in `roles` (its slug -> the skills its role may run) gets its own inline MCP server in
-    its subagent definition, so only that subagent has it, with its own mailbox: requests it can write,
-    responses it can only read. Aura's server binds the actor to the mailbox (skill_tool.SkillBridge).
-    No skill folder, skill image or Docker socket enters the container."""
+    """run_skill (skill_mcp.py) on Claude Code (R13, skills-in-containers-design.md). Each crew member
+    in `roles` (its slug -> the skills its role may run) gets its own inline MCP server in its subagent
+    definition, so only that subagent has it. `own` (a slug and its skills) is the run's own actor:
+    Create in his turn. Its server is in the session's MCP configuration, and since a subagent inherits
+    the session's MCP tools, every crew definition withholds it. Each actor has its own mailbox:
+    requests it can write, responses it can only read. Aura's server binds the actor to the mailbox
+    (skill_tool.SkillBridge) and never takes it from the server's name alone. No skill folder, skill
+    image or Docker socket enters the container."""
 
-    def __init__(self, inner, roles: dict[str, tuple[str, ...]]):
+    def __init__(self, inner, roles: dict[str, tuple[str, ...]], own: tuple[str, tuple[str, ...]] | None = None):
         self.inner, self.roles = inner, dict(roles)
+        self.own = (own[0], tuple(own[1])) if own is not None and own[1] else None  # no skills: no server
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.inner, name)
@@ -629,9 +642,13 @@ class WithSkillTool:
 
         return int(CLIENT_TIMEOUT), int(MAILBOX_WAIT)
 
+    def _slugs(self) -> list[str]:
+        """Every actor with a mailbox: the crew in `roles`, then the run's own."""
+        return [*sorted(self.roles), *([self.own[0]] if self.own is not None else [])]
+
     def mounts(self, run_dir: Path) -> list[tuple[Path, str]]:
         mounts = [*self.inner.mounts(run_dir), (run_dir / "skill-tool", f"{SKILL_TOOL_DIR}:ro")]
-        for slug in sorted(self.roles):
+        for slug in self._slugs():
             mounts += [(run_dir / SKILL_MAILBOX / slug / "requests", f"{SKILL_INSIDE}/{slug}/requests"),
                        (run_dir / SKILL_MAILBOX / slug / "responses", f"{SKILL_INSIDE}/{slug}/responses:ro")]
         return mounts
@@ -642,7 +659,7 @@ class WithSkillTool:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
         shutil.copyfile(SKILL_MCP, folder / SKILL_MCP.name)
-        for slug in self.roles:  # the bridges make them fresh; they must exist to mount
+        for slug in self._slugs():  # the bridges make them fresh; they must exist to mount
             for name in ("requests", "responses"):
                 (run_dir / SKILL_MAILBOX / slug / name).mkdir(parents=True, exist_ok=True)
 
@@ -650,24 +667,42 @@ class WithSkillTool:
         shutil.rmtree(run_dir / "skill-tool", ignore_errors=True)
         self.inner.finish(run_dir)
 
+    def _server(self, slug: str, skills: tuple[str, ...]) -> dict[str, Any]:
+        _, wait = self._waits()
+        return {"command": "python3", "args": [f"{SKILL_TOOL_DIR}/{SKILL_MCP.name}"],
+                "env": {"AURA_SKILL_MAILBOX": f"{SKILL_INSIDE}/{slug}", "AURA_SKILL_WAIT": str(wait),
+                        "AURA_SKILL_NAMES": ",".join(skills)}}
+
     def command(self, budget_usd: float) -> list[str]:
         argv = self.inner.command(budget_usd)
-        if argv[0] != "claude" or "--agents" not in argv:
-            return argv  # the crew exists only on Claude Code
-        at = argv.index("--agents") + 1
-        agents = json.loads(argv[at])
-        _, wait = self._waits()
-        tool = f"{SKILL_TOOL_DIR}/{SKILL_MCP.name}"
-        for slug, skills in sorted(self.roles.items()):
-            if slug not in agents or not skills:
-                continue
-            server = f"{SKILL_SERVER}{slug}"
-            agents[slug]["mcpServers"] = [{server: {
-                "type": "stdio", "command": "python3", "args": [tool],
-                "env": {"AURA_SKILL_MAILBOX": f"{SKILL_INSIDE}/{slug}", "AURA_SKILL_WAIT": str(wait),
-                        "AURA_SKILL_NAMES": ",".join(skills)}}}]
-            argv.insert(argv.index("--allowedTools") + 1, f"mcp__{server}")
-        argv[argv.index("--agents") + 1] = json.dumps(agents, separators=(",", ":"))
+        if argv[0] == "codex" and self.own is not None:  # one actor, one mailbox: Codex has no crew
+            server, settings = f"{SKILL_SERVER}{self.own[0]}", self._server(*self.own)
+            argv[-1:-1] = ["-c", f'mcp_servers.{server}.command="{settings["command"]}"',
+                           "-c", f'mcp_servers.{server}.args=["{settings["args"][0]}"]',
+                           "-c", f"mcp_servers.{server}.tool_timeout_sec={self._waits()[0]}",
+                           *_codex_env(server, settings["env"])]
+        if argv[0] != "claude":
+            return argv
+        mine = f"mcp__{SKILL_SERVER}{self.own[0]}" if self.own is not None else ""
+        if "--agents" in argv:  # the crew exists only on Claude Code with a crew
+            at = argv.index("--agents") + 1
+            agents = json.loads(argv[at])
+            for slug, skills in sorted(self.roles.items()):
+                if slug not in agents or not skills:
+                    continue
+                server = f"{SKILL_SERVER}{slug}"
+                agents[slug]["mcpServers"] = [{server: {"type": "stdio", **self._server(slug, skills)}}]
+                argv.insert(argv.index("--allowedTools") + 1, f"mcp__{server}")
+            if mine:  # a subagent inherits the session's MCP tools: every one of them is told to do without
+                for agent in agents.values():
+                    agent["disallowedTools"] = _adding(list(agent.get("disallowedTools") or []), mine)
+            argv[argv.index("--agents") + 1] = json.dumps(agents, separators=(",", ":"))
+        if self.own is not None:
+            at = argv.index("--mcp-config") + 1
+            config = json.loads(argv[at])
+            config.setdefault("mcpServers", {})[f"{SKILL_SERVER}{self.own[0]}"] = self._server(*self.own)
+            argv[at] = json.dumps(config)
+            argv.insert(argv.index("--allowedTools") + 1, mine)
         return argv
 
     def env_names(self) -> list[str]:
