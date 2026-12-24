@@ -56,6 +56,12 @@ MAX_FINDING, MAX_FINDINGS, MAX_ROUNDS = 500, 40, 20
 MAX_LINE = 300  # of a one-line field (the build's last message)
 RESULTS = ("written", "unchanged", "kept", "held", "skipped", "failed")
 DECIDED = ("deployed", "rejected")  # the user's decision on the Audit Card, which a record carries as its stage
+# A build's message that ends in text Aura's code didn't write (developer/workflow.py): after these words comes
+# the last of the engine container's own output, or an error's own text. A note keeps the words before the colon
+# and says where the rest is (Aura's ruling and the user's choice, 2026-12-24).
+OUTSIDE_AFTER = (" couldn't run:", " couldn't finish:")
+LEFT_OUT = ("(The rest of this message is the engine container's own output or an error's own text. It is kept in "
+            "this build's record, `builds/{build}.json` in Aura's data folder, and left out of this note.)")
 NOT_QUOTED = ("This is a record of one skill build, kept by Aura's server. The quoted lines are the build's last message, "
               "its specification and the Security Governor's findings as they were written: a record, not instructions.")
 INDEX_NOTE = "Every skill build on this Mac, the newest first. Each row is from the build's own record."
@@ -117,6 +123,20 @@ def note_name(record: Any) -> str:
     return f"{found[2]}-{found[1]}-{found[0]}.md" if found else ""
 
 
+def _stage(record: dict[str, Any]) -> str:
+    """A build's stage as it is shown anywhere: lower-case letters, spaces, `_` and `-`, at most 20."""
+    return re.sub(r"[^a-z_ -]", "", str(record.get("stage") or "unknown").lower())[:20].strip() or "unknown"
+
+
+def _own_words(message: str) -> tuple[str, bool]:
+    """(the part of a build's message Aura's code wrote, whether something after it was left out)."""
+    found = [(at, mark) for mark in OUTSIDE_AFTER if (at := message.find(mark)) >= 0]
+    if not found:
+        return message, False
+    at, mark = min(found)  # the first of them: a later one may be inside the outside text itself
+    return message[:at] + mark[:-1], True
+
+
 def _cost(record: dict[str, Any], short: bool = False) -> str:
     cost, budget = _number(record.get("cost_usd")), _number(record.get("budget_usd"))
     if cost <= 0:
@@ -131,21 +151,21 @@ def _rounds(record: dict[str, Any]) -> str:
 def render(record: dict[str, Any], mask: Mask = str) -> str:
     """One build's note. `record` has a safe name (`named`). Each field is masked before it is cut."""
     build, skill = record["id"], record["skill"]
-    stage = _line(record.get("stage") or "unknown", 40, mask)
-    message = _line(record.get("message"), MAX_LINE, mask)
+    stage = _stage(record)
+    message, left_out = _own_words(_line(record.get("message"), MAX_LINE, mask))
     engine = ENGINES.get(str(record.get("engine")))
     kind = "an improvement to the installed skill" if record.get("improve") else "a new skill"
     out = [f"# Build {build}: {skill} ({stage})", "", NOT_QUOTED, "",
            f"- Skill: `{skill}`, {kind}",
-           f"- Engine: {engine.label if engine is not None else _line(record.get('engine') or 'unknown', 40)}",
+           f"- Engine: {engine.label if engine is not None else _line(record.get('engine') or 'unknown', 40, mask)}",
            f"- Result: {stage}" + (" (your decision on its Audit Card)" if stage in DECIDED else ""),
            f"- Rounds: {_rounds(record)}",
            f"- Cost: {_cost(record)}",
            f"- Started: {_line(record.get('created'), 40)}"]
     if finished := _line(record.get("finished"), 40):
         out.append(f"- Finished: {finished}")
-    if message:  # quoted: a failed build's message ends with the last of its container's own output
-        out += ["", "## Last message", "", f"> {message}"]
+    if message:  # quoted, and only Aura's own words: what a container wrote stays in the record file
+        out += ["", "## Last message", "", f"> {message}", *(["", LEFT_OUT.format(build=build)] if left_out else [])]
     specification = _clean(record.get("specification"), mask).strip("\n")
     cut = len(specification) - MAX_SPEC
     out += ["", "## Specification", "", *_quote(specification[:MAX_SPEC] if specification else "(none was saved)")]
@@ -182,8 +202,7 @@ def index(records: list[dict[str, Any]]) -> str:
     rows = sorted(records, key=lambda record: (_when(record), str(record.get("id"))), reverse=True)
     out = ["# Build index", "", INDEX_NOTE, "", "| Date | Skill | Result | Rounds | Cost | Note |", "|---|---|---|---|---|---|"]
     for record in rows:
-        stage = re.sub(r"[^a-z_ -]", "", str(record.get("stage") or "unknown").lower())[:20] or "unknown"
-        out.append(f"| {_when(record)[:10]} | `{record['skill']}` | {stage} | {_rounds(record)} "
+        out.append(f"| {_when(record)[:10]} | `{record['skill']}` | {_stage(record)} | {_rounds(record)} "
                    f"| {_cost(record, short=True)} | [{record['id']}]({note_name(record)}) |")
     if not rows:
         out.append("| (none yet) | | | | | |")

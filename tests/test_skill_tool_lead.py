@@ -163,13 +163,13 @@ def test_the_leads_call_runs_bound_to_neos_role_and_is_recorded(settings, monkey
     assert seen["engine"].own == LEAD
     assert seen["answer"]["ok"] and "This is a skill's output" in seen["answer"]["text"]
     run = developer.workshop.manager.runs[0]
-    assert run["allowed"] == {"implement_spec", "diagnosing_bugs"} and run["actor"] == "Neo"
+    assert run["allowed"] == {"implement_spec", "diagnosing_bugs"} and (run["actor"], run["claimed"]) == ("Neo", "")
     assert run["workspace"] == session.work and run["container"] == "terminal"
     used = [e for e in agent.log.events(session.root.name, session.created) if e["event"] == "skill_used"]
     assert [(e["skill"], e["actor"], e["version"], e["digest"]) for e in used] == [
         ("implement_spec", "Neo", "1.4.0", "0123456789ab")]
     audited = _records(settings, "hol_skill_call")
-    assert audited[0]["actor"] == "neo" and audited[0]["outcome"] == "ran"
+    assert (audited[0]["actor"], audited[0]["claimed"], audited[0]["outcome"]) == ("neo", "", "ran")  # his own call
     assert "UNIQUE-SPEC-TEXT" not in json.dumps(audited)  # ruling B: no arguments in the record or the line
     assert any("Neo → skill implement_spec: exit 0" in text for text in result["output"])
     assert not any("UNIQUE-SPEC-TEXT" in text for text in result["output"])
@@ -300,3 +300,16 @@ def test_a_lead_with_none_of_its_roles_skills_installed_gets_nothing(settings, m
     assert agent.skill_own(agent.sessions["terminal"], "Neo") == ()
     assert seen["engine"].own is None and seen["folders"] == ["agent-smith"]
     agent.stop("terminal")
+
+
+def test_the_session_summary_calls_the_crews_in_turn_verdicts_advice(tmp_path):
+    """The same words Aura's P2 relabelled in the commit body: what the crew said in Create's own turn
+    is read from his engine's stream, which his container could have written."""
+    from aura.neo_log import NeoLog
+
+    log = NeoLog(tmp_path)
+    log.record("h-1", "2026-12-24T00:00:00+00:00", "session_started", engine="claude")
+    log.record("h-1", "2026-12-24T00:00:00+00:00", "neo_turn", engine="claude", verdicts={"Agent Smith": "PASS"})
+    text = log.summarize("h-1", "2026-12-24T00:00:00+00:00").read_text()
+    assert "- Crew in Create's turn (advisory): Agent Smith PASS." in text and "Review chain" not in text
+

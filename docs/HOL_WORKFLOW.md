@@ -284,13 +284,19 @@ the user turns it on with the `skill_tool` setting (`AURA_SKILL_TOOL`).
   runs only when that caller's own matching call is in its engine's stream. A call from a subagent, or
   one made on another caller's server, matches nothing. Create's crew inherit its tools, so each crew
   definition withholds Create's server.
-- **Known limit.** Create and its crew share one container, and a process in it can write a forged
-  line into that stream (security review, 2026-12-24). So between them the role limit and the name in
-  the records guard against mix-ups; they are not a security boundary. A reviewer has no shell and no
-  write tool, and a Trinity reply or a Codex session has one caller, so the limit doesn't reach them.
+- **One container, one principal.** Create and its crew share one container, and a process in it can
+  write a forged line into that stream (security review, 2026-12-24). Aura's ruling: a call is bound to
+  its container's run, not to a member of it. So the records name Create as the actor and the crew
+  member as "claimed", and a member's role limit guards against mix-ups; it is not a security boundary.
+  What can run this way is only an approved skill, offline and read-only, and never evidence. A reviewer
+  has no shell and no write tool, and a Trinity reply or a Codex session has one caller.
 - **Limits.** 20 calls and 64 KB a request. Create's turn and its crew share one count; each reviewer's
-  run and each Trinity reply has its own. A container that floods its mailbox is answered at once, and
-  only a turn's first five refusals are shown and audited.
+  run and each Trinity reply has its own. A container that floods its mailbox is answered at once. Only a
+  turn's first five refusals are shown and audited one by one, and when there were more their count is
+  audited once at the turn's end.
+- **Before it is turned on** (Aura, 2026-12-24). At `on`: at least 10 crew calls across 3 sessions and 3
+  tickets, each run with a matching use record and no unexplained refusal. Then, for `all`, one live run
+  the user watches for each kind of caller.
 - **What it is not.** A skill run is never ticket evidence and never a reviewer's verdict. Each run
   adds one line to the terminal, an audit record (`hol_skill_call`) and a `skill_used` entry in
   Create's log.

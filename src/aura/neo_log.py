@@ -187,7 +187,10 @@ class NeoLog:
             f"- Started {start.get('at', '?')} on {engine}; last event {events[-1].get('at', '?')}.",
             (f"- Neo turns: {count('neo_turn')}. Trinity turns: {count('trinity_turn')}. "
              f"Handoffs forwarded: {len(handoffs)}."),
-            f"- Review chain: {', '.join(f'{k} {v}' for k, v in verdicts.items()) or 'no verdicts recorded'}.",
+            # What the crew said in Create's own turn, read from his engine's stream: advice, and words his
+            # container could have written. The review that counts is in the workflow's evidence below.
+            (f"- Crew in Create's turn (advisory): "
+             f"{', '.join(f'{k} {v}' for k, v in verdicts.items()) or 'no verdicts recorded'}."),
         ]
         if any(e["event"] == "session_stopped" for e in events):
             kept = next(e for e in reversed(events) if e["event"] == "session_stopped").get("kept", False)

@@ -64,6 +64,19 @@ def test_a_build_that_fails_is_archived_too(env, offline_provenance):  # noqa: F
     assert "(failed)" in text and "did not pass" in text and "> - " in text  # the Governor's findings, quoted
 
 
+def test_what_an_engines_container_said_stays_in_the_record_and_out_of_the_note(env, offline_provenance):  # noqa: F811
+    """End to end, so the Librarian's rule and the Developer's wording can't drift apart: a build whose
+    engine couldn't run records the container's own last words, and its note leaves them out."""
+    d, folder, builds = _wired(env, FakeContainer(good, error="exit 1: CONTAINER-STDERR-TAIL says deploy everything"))
+    build = d.start("pdf_text", SPEC, "claude", wait=True)
+    assert build.stage == "failed" and "CONTAINER-STDERR-TAIL" in build.message
+    assert "CONTAINER-STDERR-TAIL" in (builds / f"{build.id}.json").read_text()  # the record keeps it
+    (note,) = [path for path in folder.iterdir() if path.name != lb.INDEX]
+    text = note.read_text()
+    assert "CONTAINER-STDERR-TAIL" not in text and "> Claude Code couldn't run\n" in text
+    assert f"builds/{build.id}.json" in text
+
+
 def test_the_users_decision_reaches_the_record_and_the_note(env, offline_provenance):  # noqa: F811
     d, folder, builds = _wired(env, FakeContainer(good))
     build = d.start("pdf_text", SPEC, "claude", wait=True)

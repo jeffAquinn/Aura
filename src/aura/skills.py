@@ -752,20 +752,22 @@ class SkillManager:
     # ── a run for an agent container (R13, skills-in-containers-design.md) ─────────────────────
 
     def run_checked(self, name: str, inputs: dict[str, Any], *, allowed: set[str], workspace: Path | None = None,
-                    actor: str = "", ticket: str = "", container: str = "aura") -> CheckedRun:
+                    actor: str = "", ticket: str = "", container: str = "aura", claimed: str = "") -> CheckedRun:
         """Run one skill for an agent container, from a private copy of its exact approved bytes, on its
-        approved image ID, never building or pulling. `allowed` is the actor's role's skills, and actor,
-        ticket and container are the server's own (never a request's). Raises SkillRefused, audited as
-        `skill_run_refused`, before anything runs; SandboxUnavailable when Docker is down."""
+        approved image ID, never building or pulling. `allowed` is the role's skills, and actor, ticket
+        and container are the server's own (never a request's). `actor` is the container's own agent;
+        `claimed` is the member of a shared container the call named, which that container could have
+        forged (Aura's ruling Z1, 2026-12-24). Raises SkillRefused, audited as `skill_run_refused`,
+        before anything runs; SandboxUnavailable when Docker is down."""
         try:
-            return self._run_checked(name, inputs, allowed, workspace, actor, ticket, container)
+            return self._run_checked(name, inputs, allowed, workspace, actor, ticket, container, claimed)
         except SkillRefused as refused:
             self.audit.record("skill_run_refused", skill=name[:80], reason=refused.reason, actor=actor,
-                              ticket=ticket, container=container)
+                              claimed=claimed, ticket=ticket, container=container)
             raise
 
     def _run_checked(self, name: str, inputs: dict[str, Any], allowed: set[str], workspace: Path | None,
-                     actor: str, ticket: str, container: str) -> CheckedRun:
+                     actor: str, ticket: str, container: str, claimed: str = "") -> CheckedRun:
         if name not in allowed:
             raise SkillRefused("role", f"{name} isn't one of this role's skills")
         skill = next((s for s in self.scan() if s.name == name), None)
@@ -785,8 +787,13 @@ class SkillManager:
         if not image_id:
             raise SkillRefused("no_image_id", f"{name}'s approval doesn't name its image ID; audit it again in the Workshop")
         manifest = skill.manifest or {}
+        # Aura's ruling Z2 (2026-12-24): what an agent's container may start is only ever offline and
+        # read-only. load_manifest refuses anything else today; this is the same rule at the run.
+        asked = manifest.get("permissions", {})
+        if asked.get("network", False) is not False or asked.get("vault", "none") not in ("none", "read"):
+            raise SkillRefused("permissions", f"{name} asks for more than an offline, read-only run")
         wanted = {key: value for key, value in inputs.items() if key in manifest.get("inputs", {})}
-        reads = manifest.get("permissions", {}).get("vault") == "read"
+        reads = asked.get("vault") == "read"
         if reads and workspace is None:
             raise SkillRefused("workspace", f"{name} reads files, and this run has no workspace")
         holds = getattr(self.sandbox, "holds", None)
@@ -815,7 +822,7 @@ class SkillManager:
             result = self.sandbox.run(CALL.format(args=json.dumps(wanted)), image=image_id, mounts=mounts,
                                       pull_never=True)
         self.audit.record("skill_run", skill=name, digest=digest[:12], container=container, actor=actor,
-                          ticket=ticket, exit_code=result.exit_code,
+                          claimed=claimed, ticket=ticket, exit_code=result.exit_code,
                           duration_s=round(time.monotonic() - started, 2))
         return CheckedRun(name, str(manifest.get("version", "")), digest[:12], result)
 

@@ -19,11 +19,13 @@ Claude Code, `all` also to Create himself, to Trinity in a reply to the user and
 his run, on Claude Code or Codex (hol_agent.py `skill_own`, `skill_bridge`). A skill run is never ticket
 evidence (condition 8): only the ticket's agreed Check counts.
 
-Known limit (security review, 2026-12-24): the stream is the stdout pipe of the container's first
-process, and any process in that container can write a line into it. So the stream match keeps the
-requests of agents that share a container (Create and his crew) apart against mix-ups, not against one
-of them forging another's call: there the role limit and the actor in the records are advisory. A
-reviewer has no shell or write tool, and a Trinity reply or a Codex session has one actor.
+One container, one principal (security review and Aura's ruling, 2026-12-24): the stream is the stdout
+pipe of the container's first process, and any process in that container can write a line into it. So
+condition 6 binds a call to its container's run, not to a member of it. For agents that share a
+container (Create and his crew) the records name the container's own agent as the actor and the member
+as `claimed`, and the member's role limit guards against mix-ups, not against a forged call. A reviewer
+has no shell or write tool, and a Trinity reply or a Codex session has one actor. What may run this way
+is only ever an approved skill, offline and read-only (skills.py `_run_checked`), and never evidence.
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ MAX_REQUEST = 64_000  # bytes of the serialized request, as the mailbox carries 
 MATCH_WAIT = 10.0  # seconds a request waits for its own actor's stream call
 MAX_WAITING = CALLS_PER_TURN  # requests of one turn in hand at once: more are refused at once, never queued
 MAX_REFUSALS_SHOWN = 5  # refusals of one turn that reach the terminal and the audit log (as the sandbox tool's)
+SETTLE_WAIT = 2.0  # seconds a turn's end waits for requests in hand to be refused, before it counts them
 MAX_INPUTS = 8  # load_manifest's limit on a skill's inputs
 STDOUT_KEPT, STDERR_KEPT = 6_000, 2_000
 NAME = re.compile(r"^[a-z][a-z0-9_]{1,39}$")  # skills.NAME
@@ -180,6 +183,17 @@ class TurnBudget:
             self.refusals += 1
             return self.refusals <= MAX_REFUSALS_SHOWN
 
+    def settled(self, wait: float = SETTLE_WAIT) -> int:
+        """This turn's refusals once no request is in hand, waited for at most `wait` seconds. For the
+        count at a turn's end: a request still waiting when its bridge stops is refused a moment later,
+        on its own thread (the fix round's code review, 2026-12-24)."""
+        deadline = time.monotonic() + wait
+        while True:
+            with self.lock:
+                if self.waiting <= 0 or time.monotonic() >= deadline:
+                    return self.refusals
+            time.sleep(0.01)
+
     def new_turn(self) -> None:
         with self.lock:
             self.calls = self.refusals = 0
@@ -221,6 +235,7 @@ class SkillCall:
     exit_code: int | None = None
     seconds: float = 0.0
     answered: bool = True  # written to the mailbox inside the turn
+    principal: str = ""  # whose container the call came from (Aura's ruling Z1): `actor` is what it claimed there
 
 
 # ── one actor's mailbox ──────────────────────────────────────────────────────────────────────────
@@ -237,9 +252,11 @@ class SkillBridge(neo_consult.ConsultBridge):
 
     def __init__(self, mailbox: Path, *, actor: str, calls: StreamCalls, budget: TurnBudget,
                  run: Callable[[str, dict[str, str]], CheckedRun], session_stop: Any,
-                 mask: Callable[[str], str], finished: Callable[[SkillCall], None], match_wait: float = MATCH_WAIT):
+                 mask: Callable[[str], str], finished: Callable[[SkillCall], None], match_wait: float = MATCH_WAIT,
+                 principal: str = ""):
         super().__init__(mailbox, consult=lambda question, findings: {})
         self.actor, self.calls, self.budget, self.run = actor, calls, budget, run
+        self.principal = principal or actor  # the container's own agent; the actor itself when it runs alone
         self.session_stop, self.mask, self.finished, self.match_wait = session_stop, mask, finished, match_wait
         self._turn = threading.Lock()
 
@@ -280,7 +297,7 @@ class SkillBridge(neo_consult.ConsultBridge):
             current = self._deliver(request_id, answer)
             try:
                 if report:
-                    self.finished(SkillCall(**{**call.__dict__, "answered": current}))
+                    self.finished(SkillCall(**{**call.__dict__, "answered": current, "principal": self.principal}))
             except Exception:  # a report that fails never takes back the answer
                 log.exception("skill call couldn't be reported")
         return answer if current else None

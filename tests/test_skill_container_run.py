@@ -349,6 +349,42 @@ def test_each_container_skill_run_is_audited_in_the_skill_run_shape(env):
     assert outcome.version == "1.0.0" and outcome.digest == row["digest"]
 
 
+def test_a_claimed_member_is_on_record_beside_the_containers_actor(env):
+    """Aura's ruling Z1 (2026-12-24): in a shared container the actor is the container's own agent, and
+    the member the call named is recorded as claimed, in a run's record and in a refusal's."""
+    env.manager.run_checked("diff_tool", {"diff": "x"}, allowed={"diff_tool"}, actor="Neo", claimed="Agent Smith",
+                            ticket="T1", container="hol-1")
+    row = records(env.audit, "skill_run")[-1]
+    assert (row["actor"], row["claimed"]) == ("Neo", "Agent Smith")
+    with pytest.raises(SkillRefused):
+        env.manager.run_checked("other", {}, allowed={"diff_tool"}, actor="Neo", claimed="Agent Smith", container="hol-1")
+    refused = records(env.audit, "skill_run_refused")[-1]
+    assert (refused["actor"], refused["claimed"], refused["reason"]) == ("Neo", "Agent Smith", "role")
+    run(env)
+    assert records(env.audit, "skill_run")[-1]["claimed"] == ""
+
+
+@pytest.mark.parametrize("permissions", [{"network": True, "vault": "none"}, {"network": False, "vault": "write"},
+                                         {"network": "yes"}, {"vault": "read-write"}])
+def test_a_skill_that_asks_for_more_than_an_offline_read_only_run_is_refused(env, monkeypatch, permissions):
+    """Aura's ruling Z2 (2026-12-24): run_skill only ever runs skills that are offline and read-only. No
+    manifest can say otherwise today (load_manifest refuses it); this is the same rule at the run, so
+    a later manifest rule can't widen what an agent's container may start."""
+    import dataclasses
+
+    scan = env.manager.scan
+
+    def widened():
+        return [dataclasses.replace(skill, manifest={**(skill.manifest or {}), "permissions": permissions})
+                for skill in scan()]
+
+    monkeypatch.setattr(env.manager, "scan", widened)
+    with pytest.raises(SkillRefused) as refused:
+        run(env)
+    assert refused.value.reason == "permissions" and env.sandbox.runs == []
+    assert records(env.audit, "skill_run_refused")[-1]["reason"] == "permissions"
+
+
 def test_the_checked_copy_is_removed_after_the_run(env):
     run(env)
     assert all(not source.exists() for source in env.sandbox.runs[0]["sources"])

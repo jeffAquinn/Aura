@@ -1160,6 +1160,7 @@ class HolAgent:
                     sandbox.stop()  # sets each call's stop; a call's thread still owns its cleanup
                 for skill_bridge in skill_bridges:
                     skill_bridge.stop()  # a waiting request is refused; a late result is never written
+                self.skill_ended(session, skill_bridges)
                 session.consult_turn += 1  # the turn is over: an answer still on its way is dropped
                 session.consulting = False
                 used += session.consult_lines  # what he asked and what came back, shown with his turn
@@ -2238,6 +2239,7 @@ class HolAgent:
                     finally:
                         if skill is not None:
                             skill.stop()
+                            self.skill_ended(session, [skill])
                 if not outcome.ok:
                     why = outcome.error or ("stopped" if outcome.stopped else "timed out" if outcome.timed_out
                                             else f"exit code {outcome.exit_code}")
@@ -4118,21 +4120,25 @@ class HolAgent:
     def _skill_bridge(self, session: AgentSession, manager: Any, actor: str, skills: tuple[str, ...],
                       calls: skill_tool.StreamCalls, budget: skill_tool.TurnBudget, *, ticket: str,
                       run_dir: Path | None = None, stop: threading.Event | None = None,
-                      shown: Callable[[str], None] | None = None, late: str = "turn") -> skill_tool.SkillBridge:
+                      shown: Callable[[str], None] | None = None, late: str = "turn",
+                      principal: str | None = None) -> skill_tool.SkillBridge:
         """One actor's bridge, not started: its mailbox is its slug's folder, and a run is bound by the
-        server to these skills, this ticket, the session's workspace and terminal."""
-        allowed = frozenset(skills)
+        server to these skills, this ticket, the session's workspace and terminal. `principal`: the
+        container's own agent when `actor` shares it (a crew member in Create's turn). A call is then
+        on record as the principal's, with the member as claimed (Aura's ruling Z1, 2026-12-24)."""
+        allowed, principal = frozenset(skills), principal or actor
 
         def run(name: str, args: dict[str, str]) -> Any:
-            return manager.run_checked(name, args, allowed=set(allowed), workspace=session.work, actor=actor,
-                                       ticket=ticket, container=session.terminal_id)
+            return manager.run_checked(name, args, allowed=set(allowed), workspace=session.work, actor=principal,
+                                       claimed=actor if actor != principal else "", ticket=ticket,
+                                       container=session.terminal_id)
 
         return skill_tool.SkillBridge(
             (run_dir or self._run_dir(session)) / SKILL_MAILBOX / crew_slug(actor), actor=actor, calls=calls,
             budget=budget, run=run,
             session_stop=session.stop if stop is None else sandbox_tool.Either(session.stop, stop),
             mask=self.masker.mask, finished=lambda call: self._skill_finished(session, call, shown, late),
-            match_wait=self.developer.settings.skill_match_wait)
+            match_wait=self.developer.settings.skill_match_wait, principal=principal)
 
     def skill_bridges(self, session: AgentSession, roles: dict[str, tuple[str, ...]],
                       calls: skill_tool.StreamCalls, budget: skill_tool.TurnBudget,
@@ -4149,8 +4155,9 @@ class HolAgent:
         active = self._active_ticket(session)
         ticket = active.id if active is not None else ""
         bridges = []
-        for actor, skills in actors:
-            bridge = self._skill_bridge(session, manager, actor, skills, calls, budget, ticket=ticket)
+        for actor, skills in actors:  # every one of them is in Create's container: he is its principal
+            bridge = self._skill_bridge(session, manager, actor, skills, calls, budget, ticket=ticket,
+                                        principal=HOL_DIVER_LEAD)
             try:
                 bridge.start()
             except Exception:  # those already started are stopped: the caller never gets the list (code review)
@@ -4192,23 +4199,48 @@ class HolAgent:
         """One request's end: the audit record, one compact HOL Terminal line (Aura's ruling B: the skill,
         the actor and the outcome, no arguments and no output), and for a run R12's use record. Nothing
         reaches the ticket's evidence (condition 8)."""
+        # Aura's ruling Z1: the actor is the container's own agent; a member of a shared container is `claimed`.
+        principal = call.principal or call.actor
+        claimed = call.actor if call.actor != principal else ""
         self.audit.record("hol_skill_call", terminal=session.terminal_id, session=session.root.name,
-                          actor=crew_slug(call.actor), skill=call.skill, outcome=call.outcome, reason=call.reason,
-                          exit=call.exit_code, seconds=call.seconds, digest=call.digest, answered=call.answered)
+                          actor=crew_slug(principal), claimed=crew_slug(claimed) if claimed else "", skill=call.skill,
+                          outcome=call.outcome, reason=call.reason, exit=call.exit_code, seconds=call.seconds,
+                          digest=call.digest, answered=call.answered)
         if call.outcome == "ran":
             outcome = f"exit {call.exit_code}" if call.exit_code is not None else "timed out"
             revision = {**self._skill_revision(session, skill_slug(call.skill)),
                         "version": call.version, "digest": call.digest}  # the exact revision that ran
-            self._record_skill_use(session, skill_slug(call.skill), call.actor, revision)
+            self._record_skill_use(session, skill_slug(call.skill), principal, revision, claimed=claimed)
         else:
             outcome = f"refused ({call.reason})"
-        line = f"{call.actor} → skill {call.skill or '(unreadable request)'}: {outcome}"
+        who = f"{principal}'s container, as {claimed}" if claimed else principal
+        line = f"{who} → skill {call.skill or '(unreadable request)'}: {outcome}"
         if not call.answered:
             session.sandbox_lines.append(f"After the {late} ended: {line}")
         elif shown is not None:
             shown(line)
         else:
             session.sandbox_lines.append(line)
+
+    def skill_ended(self, session: AgentSession, bridges: list[skill_tool.SkillBridge]) -> None:
+        """A turn's or a run's skill bridges have stopped. Only its first few refusals were shown and
+        audited one by one, so when there were more their whole count goes on record once: a burst of
+        forged requests still leaves a trace (Aura's P3, 2026-12-24). Never raises: it runs as a turn ends."""
+        counted: set[int] = set()
+        for bridge in bridges:
+            budget = bridge.budget
+            if id(budget) in counted:
+                continue
+            counted.add(id(budget))
+            refused = budget.settled()  # a request still in hand at the stop is refused a moment after it
+            if refused <= skill_tool.MAX_REFUSALS_SHOWN:
+                continue
+            try:
+                self.audit.record("hol_skill_refusals", terminal=session.terminal_id, session=session.root.name,
+                                  actor=crew_slug(bridge.principal), refused=refused,
+                                  shown=skill_tool.MAX_REFUSALS_SHOWN)
+            except Exception:  # noqa: BLE001 - a count that can't be written doesn't end the turn badly
+                log.warning("a turn's skill refusals (%d) couldn't be audited", refused)
 
     # Recovery at server start and Check again: each a job on its own thread, so neither server start
     # nor a request ever waits for S2's namespace lock (Aura's S3 condition and finding 2).
@@ -4966,7 +4998,10 @@ class HolAgent:
         files = ", ".join(inside[:8]) + (f" and {len(inside) - 8} more" if len(inside) > 8 else "")
         body = [f"Session {session_id} on {ENGINES.get(engine, engine)}.", f"Files: {files}."]
         if verdicts:
-            body.append("Review: " + ", ".join(f"{name} {verdict}" for name, verdict in verdicts.items()) + ".")
+            # What Create's crew said in his own turn, read from his engine's stream: advice, and words his
+            # container could have written. The review that counts is the ledger's (Aura's P2, 2026-12-24).
+            body.append("Crew in Create's turn (advisory): "
+                        + ", ".join(f"{name} {verdict}" for name, verdict in verdicts.items()) + ".")
         subject = f"neo: {goal[:60]}" if goal else f"neo: {len(inside)} change{'s' if len(inside) != 1 else ''} allowed"
         if notes is not None:  # W8b: release_notes drafted it from the reviewed diff
             subject, body = f"neo: {notes[0]}", [*notes[1].splitlines(), "", *body]  # keep Files and Review
@@ -5519,7 +5554,7 @@ class HolAgent:
         return revision
 
     def _record_skill_use(self, session: AgentSession, slug: str, actor: str, revision: dict[str, str],
-                          event: str = "skill_used") -> None:
+                          event: str = "skill_used", claimed: str | None = None) -> None:
         """R12 (skills-audit-plan.md Step 2): one `skill_used` entry in the Neo log for a Skill call
         that succeeded: the skill, who used it, the active ticket and its stage, and the revision it
         used, as `_skill_revision` read it at the call. The time is the entry's own `at` (the result's).
@@ -5529,7 +5564,10 @@ class HolAgent:
         name = next((known for known in TEAM_SKILLS if skill_slug(known) == slug), slug)
         ticket = self._active_ticket(session)
         stage = ticket.stage if ticket is not None else (session.ledger.stage if session.ledger is not None else "")
+        # `claimed` (a run_skill call only): the member of a shared container the call named; `actor` is then
+        # that container's own agent (Aura's ruling Z1, 2026-12-24).
         self.log.record(session.root.name, session.created, event, skill=name, **revision, actor=actor,
+                        **({} if claimed is None else {"claimed": claimed}),
                         ticket=ticket.id if ticket is not None else "", stage=stage)
 
     def _install_skills(self, session: AgentSession, idle: bool = False) -> list[str]:

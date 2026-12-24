@@ -170,15 +170,18 @@ def test_a_crew_members_call_runs_bound_to_its_role_and_is_recorded(settings, mo
     assert isinstance(seen["engine"], WithSkillTool) and isinstance(base_engine(seen["engine"]), ClaudeCodeWithCrew)
     assert seen["answer"]["ok"] and "This is a skill's output" in seen["answer"]["text"]
     run = developer.workshop.manager.runs[0]
-    assert run["allowed"] == {"diff_scope_review"} and run["actor"] == "Agent Smith"
+    # Aura's ruling Z1 (2026-12-24): agents that share a container are one principal. The actor on
+    # record is the container's own agent; the member is what the call claimed. The role's skills still
+    # limit what the member may ask for.
+    assert run["allowed"] == {"diff_scope_review"} and (run["actor"], run["claimed"]) == ("Neo", "Agent Smith")
     assert run["workspace"] == session.work and run["container"] == "terminal"
     used = [e for e in agent.log.events(session.root.name, session.created) if e["event"] == "skill_used"]
-    assert [(e["skill"], e["actor"], e["version"], e["digest"]) for e in used] == [
-        ("diff_scope_review", "Agent Smith", "1.4.0", "0123456789ab")]
+    assert [(e["skill"], e["actor"], e["claimed"], e["version"], e["digest"]) for e in used] == [
+        ("diff_scope_review", "Neo", "Agent Smith", "1.4.0", "0123456789ab")]
     audited = _records(settings, "hol_skill_call")
-    assert audited[0]["actor"] == "agent-smith" and audited[0]["outcome"] == "ran"
+    assert (audited[0]["actor"], audited[0]["claimed"], audited[0]["outcome"]) == ("neo", "agent-smith", "ran")
     assert "UNIQUE-DIFF-TEXT" not in json.dumps(audited)  # ruling B: no arguments in the record or the line
-    line = "Agent Smith → skill diff_scope_review: exit 0"
+    line = "Neo's container, as Agent Smith → skill diff_scope_review: exit 0"
     assert any(line in text for text in result["output"])
     assert not any("UNIQUE-DIFF-TEXT" in text for text in result["output"])
     assert seen["ledger_before"] == seen["ledger_after"]  # condition 8: not ticket evidence
@@ -197,7 +200,57 @@ def test_a_request_in_another_members_mailbox_is_refused_unmatched(settings, mon
     agent.send("terminal", "Check the spec.")
     assert not seen["answer"]["ok"] and "no matching run_skill call by Agent Jones" in seen["answer"]["error"]
     assert developer.workshop.manager.runs == []
-    assert _records(settings, "hol_skill_call")[0]["reason"] == "unmatched"
+    refused = _records(settings, "hol_skill_call")[0]
+    assert (refused["reason"], refused["actor"], refused["claimed"]) == ("unmatched", "neo", "agent-jones")
+    agent.stop("terminal")
+
+
+@pytest.mark.usefixtures("editing_turns")
+def test_a_burst_of_refusals_leaves_one_count_at_the_turns_end(settings, monkeypatch):
+    """Only a turn's first few refusals are shown and audited one by one; Aura's P3 (2026-12-24): the whole
+    count is on record once, so a burst of forged requests still leaves a trace."""
+    from aura import skill_tool
+
+    def turn(on_event, run_dir, seen):
+        paths = [_ask(run_dir, "agent-smith", f"{n:032x}", {"name": "Bad Name", "args": {}}) for n in range(8)]
+        seen["answers"] = [_answer(path) for path in paths]
+
+    agent, _, seen = _agent(settings, monkeypatch, turn)
+    agent.send("terminal", "Check the diff.")
+    assert all(answer is not None and not answer["ok"] for answer in seen["answers"])  # each is still answered
+    assert len(_records(settings, "hol_skill_call")) == skill_tool.MAX_REFUSALS_SHOWN
+    (count,) = _records(settings, "hol_skill_refusals")
+    assert (count["refused"], count["shown"], count["actor"]) == (8, skill_tool.MAX_REFUSALS_SHOWN, "neo")
+    agent.stop("terminal")
+
+
+@pytest.mark.usefixtures("editing_turns")
+def test_requests_still_waiting_when_the_turn_ends_are_in_the_count(settings, monkeypatch):
+    """They are refused a moment after the bridges stop (each on its own thread), so the count is read
+    only once none is in hand (the fix round's code review, 2026-12-24)."""
+    waiting = {"name": "diff_scope_review", "args": {"diff": "d"}}  # well-formed, and no call in the stream
+
+    def turn(on_event, run_dir, seen):
+        for n in range(8):
+            _ask(run_dir, "agent-smith", f"{n:032x}", waiting)
+        time.sleep(0.5)  # taken in hand, each waiting for a stream call that never comes; the turn ends first
+
+    agent, developer, _ = _agent(settings, monkeypatch, turn)
+    agent.send("terminal", "Check the diff.")
+    (count,) = _records(settings, "hol_skill_refusals")
+    assert count["refused"] == 8 and count["actor"] == "neo"
+    assert developer.workshop.manager.runs == []
+    agent.stop("terminal")
+
+
+@pytest.mark.usefixtures("editing_turns")
+def test_a_turn_with_few_refusals_adds_no_count(settings, monkeypatch):
+    def turn(on_event, run_dir, seen):
+        seen["answer"] = _answer(_ask(run_dir, "agent-smith", "a" * 32, {"name": "Bad Name", "args": {}}))
+
+    agent, _, _ = _agent(settings, monkeypatch, turn)
+    agent.send("terminal", "Check the diff.")
+    assert len(_records(settings, "hol_skill_call")) == 1 and not _records(settings, "hol_skill_refusals")
     agent.stop("terminal")
 
 

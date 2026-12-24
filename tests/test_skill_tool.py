@@ -399,3 +399,12 @@ def test_requests_beyond_the_waiting_limit_are_refused_at_once(tmp_path, shared,
     assert budget.waiting == 0
     calls.seen("Agent Smith", "c1", call_args())
     assert smith.handle(request())["ok"]  # room again once they were answered
+
+
+def test_the_tools_own_text_says_the_count_is_this_runs():
+    """Aura's P2 (2026-12-24): a reviewer's run and a Trinity reply have a count of their own, so the text an
+    agent reads no longer says "across the crew"."""
+    source = (Path(st.__file__).parent / "developer" / "skill_mcp.py").read_text(encoding="utf-8")
+    assert "At most 20 skill calls in this run" in source and "across the crew" not in source
+    assert st.CALLS_PER_TURN == 20
+

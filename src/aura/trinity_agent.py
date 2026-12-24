@@ -326,6 +326,7 @@ class TrinityAgent:
                     sandbox.stop()  # a call still running is cancelled; its thread finishes S2's cleanup
                 if skill is not None:
                     skill.stop()  # a request that comes after her reply reaches no one
+                    self.hol_agent.skill_ended(session, [skill])
                 events.put(None)
 
         worker = threading.Thread(target=lineage.in_background("job:trinity", work), name="trinity-turn", daemon=True)

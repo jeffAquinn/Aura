@@ -107,6 +107,7 @@ def test_a_reviewers_call_runs_as_that_reviewer_on_the_ticket_under_review(setti
     assert run["ticket"] == ticket.id and run["workspace"] == session.work and run["container"] == "terminal"
     (audited,) = _records(settings, "hol_skill_call")
     assert audited["actor"] == "agent-smith" and audited["outcome"] == "ran" and audited["answered"] is True
+    assert audited["claimed"] == "" and run["claimed"] == ""  # a reviewer is alone in his run: the actor is himself
     assert "UNIQUE-DIFF-TEXT" not in json.dumps(audited)  # ruling B
     line = "Agent Smith → skill diff_scope_review: exit 0"
     assert any(line in text for text in result["output"])
