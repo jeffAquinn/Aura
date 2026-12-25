@@ -763,6 +763,13 @@ def test_clean_copy_is_finished_when_only_the_live_one_cant_be_moved(env, tmp_pa
             raise PermissionError(1, "Operation not permitted")
         return real(source, target)
     monkeypatch.setattr(ws.shutil, "move", move)
+    renamed = ws.platform_paths._rename_new  # off the Mac the move out of the Vault is this one rename
+
+    def rename(source, held, name):
+        if Path(source).parents[1].name.startswith(".removing-"):
+            raise PermissionError(1, "Operation not permitted")
+        return renamed(source, held, name)
+    monkeypatch.setattr(ws.platform_paths, "_rename_new", rename)
     result = workshop.clean_copy(task.id)
     assert task.stage == "rejected" and live.is_dir() and [s["error"] for s in workshop.inbox()] == [None]
     assert "couldn't be moved to the Trash" in result["installed"] and result["remaining"] == [] and result["brief"] == ""
@@ -1444,6 +1451,7 @@ def test_an_older_edit_is_never_audited_in_the_place_of_a_newer_one(env, monkeyp
     def full(*args):
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(ws.shutil, "move", full)
+    monkeypatch.setattr(ws.platform_paths, "_rename_new", full)  # off the Mac the move out of the Vault is this one rename
     with pytest.raises(ws.WorkshopError, match="Trash"):
         workshop.start_audit("pdf_text", wait=True)
     assert len(workshop.tasks) == before and (settings.skills_inbox / "pdf_text" / "README.md").read_text() == "Edit one."
@@ -1698,6 +1706,7 @@ def test_an_installation_that_fails_puts_back_what_was_there(env, monkeypatch): 
     def full(*args):  # the edit can't be kept, so nothing may change
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(ws.shutil, "move", full)
+    monkeypatch.setattr(ws.platform_paths, "_rename_new", full)  # off the Mac the move out of the Vault is this one rename
     with pytest.raises(ws.WorkshopError, match="nothing was changed"):
         workshop.decide(task.id, approve=True)
     live = env[0].skills_dir / "pdf_text"
@@ -1801,6 +1810,7 @@ def test_what_was_flagged_is_always_said_to_be_where_it_is(env, monkeypatch):  #
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(Path, "rename", taken)
     monkeypatch.setattr(ws.shutil, "move", full)
+    monkeypatch.setattr(ws.platform_paths, "_rename_new", full)  # off the Mac the move out of the Vault is this one rename
     with pytest.raises(ws.WorkshopError, match="hidden folder '.clean-"):
         workshop.clean_copy(task.id)
     assert len(list(settings.skills_inbox.glob(".clean-*/out/pdf_text/README.md"))) == 1
@@ -1900,6 +1910,7 @@ def test_an_undo_that_fails_says_where_the_edit_is(env, monkeypatch):  # noqa: F
     def rename(self, target):
         return full() if Path(target).parent.name == "undone" else real(self, target)
     monkeypatch.setattr(ws.shutil, "move", full)
+    monkeypatch.setattr(ws.platform_paths, "_rename_new", full)  # off the Mac the move out of the Vault is this one rename
     monkeypatch.setattr(Path, "rename", rename)
     with pytest.raises(ws.WorkshopError, match="hidden folder '.installing-"):
         workshop.decide(task.id, approve=True)
@@ -2171,6 +2182,7 @@ def test_an_inbox_copy_that_cant_go_to_the_trash_stays_where_it_was(env, monkeyp
     def full(*args):
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(ws.shutil, "move", full)
+    monkeypatch.setattr(ws.platform_paths, "_rename_new", full)  # off the Mac the move out of the Vault is this one rename
     workshop.decide(task.id, approve=True)
     assert task.stage == "deployed" and (settings.skills_inbox / "pdf_text" / "__pycache__" / "notes.md").read_text() == "mine"
     assert [p.name for p in settings.skills_inbox.iterdir()] == ["pdf_text"]
@@ -2277,10 +2289,11 @@ def test_undoing_a_clean_copy_never_takes_an_edit_along(env, monkeypatch):  # no
     (original / "README.md").write_text("Hello\u200b")
     task = workshop.propose("pdf_text", wait=True)
 
-    def full(source, target):  # the user edits the clean copy while the flagged one is on its way to the Trash
+    def full(*args):  # the user edits the clean copy while the flagged one is on its way to the Trash
         (original / "README.md").write_text("My edit of the clean copy.")
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(ws.shutil, "move", full)
+    monkeypatch.setattr(ws.platform_paths, "_rename_new", full)  # off the Mac the move out of the Vault is this one rename
     with pytest.raises(ws.WorkshopError, match="hidden folder"):
         workshop.clean_copy(task.id)
     assert (original / "README.md").read_text() == "My edit of the clean copy."

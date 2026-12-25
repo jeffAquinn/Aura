@@ -249,7 +249,8 @@ class Settings:
                             ("Aura's audit log", self.audit_log.parent), ("The Developer's workspace folder", self.dev_dir)):
             if problem := platform_paths.disk_problem(place, what):
                 return problem
-        return backend_problem()
+        # What Aura removes goes beside the Vault there: on its disk, in a folder Aura can make and keep.
+        return platform_paths.removed_problem(self.vault_dir) or backend_problem()
 
     @property
     def staging_dir(self) -> Path:

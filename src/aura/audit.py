@@ -36,7 +36,7 @@ ALERTS = {"skill_flagged", "recursion_halted", "model_limit_halted", "skill_reje
           "continuous_audit_failed", "continuous_audit_own_failed", "continuous_audit_own_flagged", "connection_sign_in_failed", "dropped_file_refused",
           "wisdom_failed", "containment_stop",
           "permissions_unreadable"}  # fmt: skip  (the user's settings couldn't be read: every unfloored row asks)
-VAULT = {"deleted", "trashed", "scratch_swept", "file_written", "folder_created", "generated_file_kept", "project_sandbox_seeded", "project_sandbox_failed",
+VAULT = {"deleted", "trashed", "scratch_swept", "scratch_sweep_left", "file_written", "folder_created", "generated_file_kept", "project_sandbox_seeded", "project_sandbox_failed",
          "project_sandbox_workflow_seeded", "dropped_file_granted", "dropped_file_read", "dropped_file_copied",
          "wisdom_retrieved"}
 KINDS = (("containers", ("container_", "sandbox_", "docker_", "developer_image_", "needs_image_", "hol_terminal_started",

@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from aura import platform_paths
 from aura.audit import AuditLog
 from aura.holds import fresh_copy
 from aura.skills import SkillError, is_approved, read_approvals, real_folder
@@ -91,7 +92,9 @@ class AgentRegistry:
         # the Vault holds, or a history line written there, never makes an agent recognized by itself.
         self.approvals_path = approvals
         self._lock = threading.RLock()  # an approval and a retirement may be decided at the same moment
-        self.trash_dir = Path.home() / ".Trash"  # where an unaudited record goes when its name is archived already
+        # Where an unaudited record goes when its name is archived already: the Trash, or off the Mac the
+        # folder beside the Vault (platform_paths.removed_dir).
+        self.trash_dir = platform_paths.removed_dir(vault_dir) if vault_dir is not None else Path.home() / ".Trash"
         self.live, self.inbox, self.audit = live, inbox, audit
         self.workstation = live.parent
         self.retired = self.workstation / "Retired Agents"
@@ -393,7 +396,7 @@ class AgentRegistry:
         approvals = self.kept_approvals()  # before anything moves: an approved agent is archived, and never thrown away
         if self._standing(name, approvals) != "approved":  # never audited as it is: it leaves the Vault, and no archive keeps its words
             place = self.trash_dir / f"{name} (removed by Aura {uuid.uuid4().hex[:8]})"
-            shutil.move(str(source), str(place))
+            platform_paths.remove_to(source, place, was=f"{source} (an agent record never approved)")
             if name in approvals:
                 self._approve(name, None)
             self.audit.record("agent_record_removed", agent=name, reason="unaudited")

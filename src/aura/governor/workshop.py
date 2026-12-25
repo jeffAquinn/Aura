@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from aura import lineage
+from aura import lineage, platform_paths
 from aura.agents import AgentError, AgentRegistry, without_finders_files
 from aura.agents import load_manifest as load_agent_manifest
 from aura.audit import AuditLog
@@ -231,7 +231,7 @@ class Workshop:
         self._mine: dict[str, dict[str, str]] = {}
         self._changed_audited: dict[str, str] = {}
         self._changed_waiting: dict[str, str] = {}
-        self.trash_dir = Path.home() / ".Trash"  # where a flagged original goes (clean_copy)
+        self.trash_dir = platform_paths.removed_dir(settings.vault_dir)  # where a flagged original goes (clean_copy)
         self._cleaning = threading.Lock()
         self._changed_reconcile = threading.Lock()
         self._cleanup_orphaned_staging()
@@ -983,7 +983,7 @@ class Workshop:
         except OSError:
             return False
         try:
-            shutil.move(str(candidate), str(self._trash_place(name, "replaced")))
+            self._trash(candidate, name, "replaced")
         except OSError as error:
             raise WorkshopError(f"the copy of your earlier edit of '{name}' couldn't be moved from the Skills Inbox to the Trash, so "
                                 f"no audit was started: {error.strerror or type(error).__name__}") from error
@@ -1657,7 +1657,7 @@ class Workshop:
             if task.report.suite.get("failed", 0) > 0:
                 found.append(Finding("tests", "red", "Aura's own tests failed with it", str(task.report.suite.get("summary") or "")[:200]))
             left = [f for f in found if f.severity in ("red", "reject")]
-            if original.exists() and not self.trash_dir.is_dir():
+            if original.exists() and not platform_paths.removed_ready(self.trash_dir):
                 raise WorkshopError("the Trash can't be reached, so nothing was changed")
             undone = making / "undone" / task.skill
             undone.parent.mkdir()  # both before anything is moved: on a full drive they fail while nothing has changed
@@ -1669,7 +1669,7 @@ class Workshop:
                 if original.exists():  # something else stands there now: to move it back would put one in the other
                     if out is not None:
                         try:
-                            shutil.move(str(out), str(self._trash_place(task.skill)))
+                            self._trash(out, task.skill)
                         except OSError:
                             self._put_back(out, original)  # it can't be, and this says where it is
                     raise WorkshopError(f"another '{task.skill}' appeared in the inbox, so no clean copy was made"
@@ -1679,7 +1679,7 @@ class Workshop:
                 raise
             if out is not None:
                 try:
-                    shutil.move(str(out), str(self._trash_place(task.skill)))
+                    self._trash(out, task.skill)
                 except OSError as error:  # the flagged one may not stay here unseen, so all of it is undone
                     with suppress(OSError):
                         original.rename(undone)
@@ -1754,7 +1754,7 @@ class Workshop:
                 try:
                     out = self._take_out(live, making, staged, "" if agent else "skill.toml")
                     try:
-                        shutil.move(str(out), str(self._trash_place(task.skill)))
+                        self._trash(out, task.skill)
                     except OSError:
                         self._put_back(out, live)
                         raise
@@ -1779,6 +1779,11 @@ class Workshop:
                 with suppress(Exception):
                     self.on_deployed()
             return f"{step} ({getattr(error, 'strerror', None) or type(error).__name__})."
+
+    def _trash(self, source: Path, name: str, what: str = "flagged") -> None:
+        """Move it out of the Vault to where the user can get it back: the Trash, or off the Mac the
+        folder beside the Vault, with its line in that folder's record (platform_paths.remove_to)."""
+        platform_paths.remove_to(source, self._trash_place(name, what), was=f"{source} ({what})")
 
     def _trash_place(self, name: str, what: str = "flagged") -> Path:
         """A free name in the Trash. No `.py` or other ending: what is there is a folder, flagged by name."""
@@ -1975,7 +1980,7 @@ class Workshop:
                 placed = True
                 if edited:
                     try:
-                        shutil.move(str(before), str(self._trash_place(name, "replaced")))
+                        self._trash(before, name, "replaced")
                     except OSError as error:
                         raise WorkshopError("your edit of the installed copy couldn't be moved to the Trash, so nothing was "
                                             f"changed: {error.strerror or type(error).__name__}") from error
@@ -2011,7 +2016,7 @@ class Workshop:
                         place = root / aside.name
                         where = "put back" if not place.exists() else "the Trash"
                         if place.exists():
-                            shutil.move(str(aside), str(self._trash_place(aside.name, "found")))
+                            self._trash(aside, aside.name, "found")
                         else:
                             aside.rename(place)
                         self.audit.record("skill_folder_recovered", name=aside.name, folder=root.name, where=where)
@@ -2078,7 +2083,7 @@ class Workshop:
             without_finders_files(out)
             if quarantine.passed_over(out):  # nobody compared that, so it isn't deleted
                 try:
-                    shutil.move(str(out), str(self._trash_place(task.skill, "replaced")))
+                    self._trash(out, task.skill, "replaced")
                 except OSError:
                     self._put_back(out, source)
                     raise

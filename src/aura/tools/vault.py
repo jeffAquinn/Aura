@@ -23,7 +23,7 @@ from typing import Any
 
 from langchain_core.tools import BaseTool, tool
 
-from aura import lineage, personal_data, private_places
+from aura import lineage, personal_data, platform_paths, private_places
 from aura.audit import AuditLog, acting_as, asked_by, current_actor
 from aura.capabilities import GENERATED_MARK, RENDERED
 from aura.changes import ChangeStore
@@ -1405,7 +1405,7 @@ class Vault:
         build-output or cache folder, or a file in a _scratch folder; never the vault itself, a
         generated file, the user's other files, or anything outside the vault."""
         self._refuse_stopped()
-        trash_dir = trash_dir or Path.home() / ".Trash"
+        trash_dir = trash_dir or platform_paths.removed_dir(self.root)  # the Trash; off the Mac, a folder beside the Vault
         moved, refused = [], []
         for path in paths:
             try:
@@ -1414,6 +1414,10 @@ class Vault:
                 if target == self.root or not target.exists():
                     raise VaultError("not there" if target != self.root else "the vault itself")
                 rel = self.rel(target)
+                try:  # before anything moves: a name the audit log and the record can't hold stays where it is
+                    rel.encode()
+                except UnicodeError:
+                    raise VaultError("its name isn't text Aura can write down, so it was left") from None
                 # Only clutter: a build-output or cache folder, or a file in a _scratch folder. Any
                 # other path is refused even when approved: tidying must never sweep up the user's work.
                 parts = target.relative_to(self.root).parts
@@ -1428,15 +1432,24 @@ class Vault:
                     self._require(target, personal_data.read_plain(target))
                 destination = trash_dir / target.name
                 n = 2
-                while destination.exists():
-                    destination = trash_dir / f"{target.name} {n}"
-                    n += 1
-                shutil.move(str(target), str(destination))
+                while True:
+                    while os.path.lexists(destination):  # anything there, a link that leads nowhere included
+                        destination = trash_dir / f"{target.name} {n}"
+                        n += 1
+                    try:
+                        platform_paths.remove_to(target, destination, was=str(target))
+                        break
+                    except FileExistsError:  # taken at this moment by another removal: the next name, never this one again
+                        if n > 100:  # a hundred names taken in a row is not a race
+                            raise
+                        destination = trash_dir / f"{target.name} {n}"
+                        n += 1
                 self.audit.record("trashed", path=rel)
                 moved.append(rel)
-            except (VaultError, OSError) as e:
-                refused.append(f"{path} ({e})")
-        lines = [f"Moved {len(moved)} item(s) to the Trash: " + ", ".join(moved)] if moved else ["Nothing was moved."]
+            except (VaultError, OSError, UnicodeError) as e:  # UnicodeError: a name no encoding can write down
+                # The name as it can be written: this goes to the model, and from a sweep into the audit log.
+                refused.append(f"{platform_paths.written(path)} ({platform_paths.written(str(e))})")
+        lines = [f"Moved {len(moved)} item(s) to {platform_paths.removed_name()}: " + ", ".join(moved)] if moved else ["Nothing was moved."]
         if refused:
             lines.append("Left as they were: " + "; ".join(refused))
         return "\n".join(lines)
@@ -1463,7 +1476,9 @@ class Vault:
                     stale.append(self.rel(item).rstrip("/"))
         if stale:
             with acting_as("user"):  # the user chose this cleanup (2026-11-27): their fences don't hold them
-                self.trash(stale, trash_dir)
+                said = self.trash(stale, trash_dir)
+            if "Left as they were" in said:  # nobody reads a sweep's answer: what it couldn't move is recorded
+                self.audit.record("scratch_sweep_left", detail=said.partition("Left as they were: ")[2][:500])
             stale = [path for path in stale if not (self.root / path).exists()]  # only what moved is recorded
         if stale:
             self.audit.record("scratch_swept", items=len(stale), paths=stale[:50])

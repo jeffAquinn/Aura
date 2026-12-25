@@ -65,9 +65,9 @@ macos = { proof = ["tests/test_provenance_arch.py::test_each_chooser_takes_this_
 linux = { proof = ["tests/test_provenance_arch.py::test_each_chooser_takes_this_machines_file_and_never_the_others", "tests/test_provenance_arch.py::test_this_machine_is_named_as_it_is"] }
 
 [controls.removal-is-recoverable]
-what = "What Aura removes from the Vault goes to the Trash, where the user can get it back."
-macos = { proof = "tests/test_tidy.py::test_tidying_moves_to_the_trash_and_refuses_what_it_must_not_touch" }
-linux = { blocks = "Vault.trash, the Workshop's clean copy and AgentRegistry.retire move things to ~/.Trash, which Linux and WSL don't have: there a file's move fails and a folder lands in a hidden folder no Recycle Bin shows. Ticket T3 named this and did not build it. It needs a place the user can see from Windows, and Aura's ruling on which." }
+what = "What Aura removes from the Vault goes where the user can get it back, and where Aura's own tools can't read it."
+macos = { proof = ["tests/test_tidy.py::test_tidying_moves_to_the_trash_and_refuses_what_it_must_not_touch", "tests/test_removed_files.py::test_on_the_mac_a_removed_file_goes_to_the_trash_and_no_record_is_kept"] }
+linux = { proof = ["tests/test_removed_files.py::test_a_removed_file_goes_there_with_a_line_saying_when_and_where_it_was", "tests/test_removed_files.py::test_aura_cant_read_a_removed_file_back", "tests/test_removed_files.py::test_when_the_record_cant_be_written_nothing_moves"] }
 
 # Writers known to make or rewrite a Vault file in place, with no temporary file, and so never to pass
 # the step that records where a file began (holds.keep_birth_time). On Linux a hold on such a file
@@ -107,6 +107,8 @@ approved-modules = "The approved-modules list keeps one hash for a name and vers
 memory-store = "Off the Mac the one store named for Aura's keys is memory, for a scratch run: each process has its own, so a second process (the terminal chat, a Synthesis run) masks none of the server's keys by value. Real keys wait for the app's store (secrets-store-kept, which blocks)."
 scripts = "The start-up refusals (a Vault on the wrong disk, no store for the keys) are asked by every command in src/aura that builds the Vault's writers. A script under scripts/ that builds them by itself doesn't pass there: those are the developer's tools, run with scratch folders."
 temp-cleanup = "Off the Mac the cleanup of old temporary folders removes nothing, because there is no reading of what is in use to trust there (temp_cleanup.READS_IN_USE). One built from /proc has to be proved on a PC, a file held open by a Windows program through \\\\wsl$ included."
+removed-files-odd-names = "On Linux a file can be named with bytes that are no text in any encoding. Aura can't write such a name into its records, so it refuses to remove that file, in words, and goes on to the next."
+removed-files-wording = "Off the Mac removed files go to 'Aura Removed', a folder beside the Vault (the user's ruling, 2026-12-25). The Vault tool says so. The Workshop's messages and the tool's own description still say 'the Trash': words for the Windows app's work (W2). The Windows Recycle Bin, through the app, is also W2."
 memory-reading = "Ticket T3 named reading the machine's memory among the calls only macOS has. It was not looked at: local models, which use it, are not in the first Windows release."
 
 # What can only be shown on the user's PC. Each is a log named for its commit on the Windows work

@@ -1575,7 +1575,9 @@ def test_the_server_waits_for_low_activity(env):
 
     client, _, _ = workshop_client(env)
     state = client.app.state
-    assert state.idle()
+    # Nobody has spoken to it yet. "A while" is five minutes on the machine's own clock since it
+    # started, so on one that has been up for less (a container's fresh VM) the wait is that much.
+    assert state.last_active == 0.0 and state.idle(quiet_for=min(300, time.monotonic()))
     state.last_active = time.monotonic()
     assert not state.idle()  # someone just spoke to Aura
     state.last_active = time.monotonic() - 600
@@ -2358,6 +2360,7 @@ def test_an_install_that_cant_be_undone_leaves_whole_folders(env, tmp_path, monk
     def full(*args):
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(ws.shutil, "move", full)
+    monkeypatch.setattr(ws.platform_paths, "_rename_new", full)  # off the Mac the move out of the Vault is this one rename
     monkeypatch.setattr(workshop, "_put_back", lambda aside, folder: full())
     with pytest.raises(OSError):
         workshop.decide(task.id, approve=True)

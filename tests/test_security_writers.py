@@ -50,7 +50,9 @@ def _writes(call: ast.Call) -> bool:
         return name in SHUTIL
     if on == "os":
         return name in OS or (name == "open" and any(flag in ast.unparse(call) for flag in CREATES))
-    if name in METHODS or name in ("copytree", "fresh_copy") or "clonefile" in name:
+    # remove_to (platform_paths) is the move out of the Vault to the Trash or, off the Mac, to the folder
+    # beside it; the Workshop reaches it through its own _trash.
+    if name in METHODS or name in ("copytree", "fresh_copy", "remove_to", "_trash") or "clonefile" in name:
         return True
     if name == "replace":
         return bool(on) and len(call.args) == 1 and not call.keywords  # Path.replace(target); str.replace takes two

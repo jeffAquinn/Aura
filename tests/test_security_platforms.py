@@ -18,7 +18,7 @@ CONTROLS = INVENTORY["controls"]
 PLATFORMS = ("macos", "linux")
 KINDS = ("proof", "not_applicable", "limit", "blocks")
 # What stops the Windows release today.
-BLOCKING = {("hold-owner-command", "linux"), ("secrets-store-kept", "linux"), ("removal-is-recoverable", "linux")}
+BLOCKING = {("hold-owner-command", "linux"), ("secrets-store-kept", "linux")}
 # What a control doesn't do on a platform, accepted and stated.
 LIMITS = {("hold-line-outside-saves", "macos"), ("vault-disk", "macos"), ("secrets-store-pinned", "macos"), ("secrets-store-kept", "macos")}
 NOT_APPLICABLE = {("locked-file-copied-unlocked", "linux")}
@@ -102,7 +102,8 @@ def test_the_writers_unknown_on_linux_are_real_and_dont_pass_the_recording_step(
 
 
 def test_the_limits_and_the_pc_proofs_say_what_they_are():
-    assert set(INVENTORY["limits"]) == {"first-seen-growth", "first-seen-key", "approved-modules", "memory-store", "scripts", "temp-cleanup", "memory-reading"}
+    assert set(INVENTORY["limits"]) == {"first-seen-growth", "first-seen-key", "approved-modules", "memory-store", "scripts", "temp-cleanup", "memory-reading",
+                                        "removed-files-wording", "removed-files-odd-names"}
     assert set(INVENTORY["prove_on_the_pc"]) == {"suite", "machine", "creation-time", "device-number", "loopback", "token", "lifetime", "outside-writers", "containers"}
     for said in (*INVENTORY["limits"].values(), *INVENTORY["prove_on_the_pc"].values()):
         assert len(said) > 40
