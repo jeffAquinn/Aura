@@ -198,3 +198,24 @@ def test_the_audit_log_and_the_developers_workspaces_are_kept_off_a_windows_driv
     monkeypatch.setenv(which, "/mnt/c/Users/someone/Documents/aura/actions.jsonl" if which == "AURA_AUDIT_LOG" else "/mnt/c/dev")
     said = Settings.from_env().start_problem()
     assert said is not None and said.startswith(named) and "/mnt/c" in said
+
+
+def test_a_link_that_leads_back_to_itself_is_refused_in_words(tmp_path):
+    (tmp_path / "a").symlink_to(tmp_path / "b")
+    (tmp_path / "b").symlink_to(tmp_path / "a")
+    said = places.disk_problem(tmp_path / "a" / "Vault", "The Vault", mounts=WSL, mac=False, device=ROOT)
+    assert said is not None and said.startswith("The Vault") and "couldn't be followed" in said
+
+
+def test_every_command_that_reads_the_settings_asks_the_start_up_question():
+    # Aura's answer on packet 2: a new way in that builds the settings and doesn't ask is a way
+    # round both refusals. The commands are the files in src/aura that define main() and read the
+    # settings; brain.py reads them for whoever built it, and holds.main refuses off the Mac itself.
+    source = Path(__file__).resolve().parents[1] / "src" / "aura"
+    reads = {path.relative_to(source).as_posix() for path in source.rglob("*.py") if "Settings.from_env()" in path.read_text()}
+    assert reads == {"server.py", "main.py", "moments/__main__.py", "synthesis.py", "agency/__main__.py", "brain.py", "holds.py"}
+    for name in reads - {"brain.py", "holds.py"}:
+        text = (source / name).read_text()
+        assert ".start_problem()" in text, f"{name} reads the settings and never asks whether Aura may start here"
+        assert text.index("Settings.from_env()") < text.index(".start_problem()") < text.index("Settings.from_env()") + 400, name
+    assert 'sys.platform != "darwin"' in (source / "holds.py").read_text()

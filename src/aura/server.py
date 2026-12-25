@@ -117,6 +117,7 @@ from aura.progress import Progress
 from aura.resolution import ResolutionError
 from aura.scout import ScoutError
 from aura.secrets import GONE, KEYS, LEFT, SecretError, connection_token
+from aura.secrets import backend_notice as secrets_backend_notice
 from aura.ship_records import prepush_report
 from aura.skills import SkillError
 from aura.speech import Kokoro, SpeechUnavailable
@@ -4466,6 +4467,9 @@ def main() -> None:
     if problem := settings.start_problem():  # off the Mac: the wrong disk, or no store for its keys
         sys.exit(f"aura-server: {problem}")
     _log_to(settings.audit_log.parent / "server.log")
+    if notice := secrets_backend_notice():  # a scratch run says that it is one, on the terminal and in the log
+        print(f"aura-server: {notice}", file=sys.stderr, flush=True)
+        log.warning(notice)
     try:  # T3: copies of Vault files an earlier server left behind (a crash or a kill), before any run
         if left := sandbox_inputs.reconcile():
             log.info("removed %d abandoned sandbox input folder(s)", left)

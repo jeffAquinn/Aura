@@ -92,9 +92,12 @@ def disk_problem(path: Path, what: str, mounts: str | None = None, mac: bool | N
     point is called. What can't be told is refused. Nothing is asked on the Mac."""
     if MAC if mac is None else mac:
         return None
-    real = path.resolve()
-    here = f"{what} is at {real}"
     fix = "On Windows, Aura keeps it on WSL's own disk: choose a folder in your Linux home."
+    try:
+        real = path.resolve()
+    except (OSError, RuntimeError):  # a link that leads back to itself
+        return f"{what} is at {path}, and where that really is couldn't be followed. {fix}"
+    here = f"{what} is at {real}"
     if real == Path("/mnt") or Path("/mnt") in real.parents:
         return f"{here}, under /mnt, where Windows drives are mounted. {fix}"
     try:

@@ -66,7 +66,8 @@ def test_each_control_says_one_thing_for_each_platform(name):
             found = _function(ROOT / file, test) if (ROOT / file).is_file() else None
             assert found is not None, f"{name} on {platform}: no such test as {proof}"
             node, source = found
-            skips = "pytest.skip(" in source or any("skip" in ast.unparse(d) for d in node.decorator_list)
+            skips = ("pytest.skip(" in source or any("skip" in ast.unparse(d) for d in node.decorator_list)
+                     or "pytestmark" in (ROOT / file).read_text())  # a mark on the whole file counts too
             assert skips == (proof in SKIPS_ON), f"{proof}: say in SKIPS_ON which platform it skips on, or take it off"
             assert SKIPS_ON.get(proof) != platform, f"{proof} skips itself on {platform}: it proves nothing there"
 

@@ -182,7 +182,17 @@ def left_behind(vault: Vault, copy: Copy, work: Path) -> str:
             return False
         return any(names for _, _, names in os.walk(folder))
 
-    held = sorted("/".join(rest) for rest in _left_out(vault, copy) if has_files(work.joinpath(*rest)))
+    def spelled(rest: tuple[str, ...]) -> list[Path]:
+        """The folders in `work` that `rest` names. It is kept folded to lower case, as the folders are
+        compared, and a disk that tells letter case apart (Linux) has the folder under its own spelling,
+        or under several."""
+        found = [work]
+        for part in rest:
+            found = [entry for folder in found if folder.is_dir() and not folder.is_symlink()
+                     for entry in folder.iterdir() if folded_parts((entry.name,)) == folded_parts((part,))]
+        return found
+
+    held = sorted("/".join(rest) for rest in _left_out(vault, copy) if any(has_files(folder) for folder in spelled(rest)))
     if not held:
         return ""
     private = {"/".join(rest) for parts in private_places.PARTS if (rest := within(copy.folder, parts))}

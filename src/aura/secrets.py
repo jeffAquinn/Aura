@@ -151,6 +151,15 @@ def backend_problem(mac: bool | None = None, env: Mapping[str, str] = os.environ
     return f"AURA_SECRETS_BACKEND is {named!r}, which isn't a store Aura uses. {scratch}"
 
 
+def backend_notice(mac: bool | None = None, env: Mapping[str, str] = os.environ) -> str | None:
+    """What the server says at start when its keys are in memory only (Aura's condition, 2026-12-25):
+    a scratch run must say that it is one. None on the Mac and wherever the start is refused."""
+    if (MAC if mac is None else mac) or env.get("AURA_SECRETS_BACKEND", "") != MEMORY:
+        return None
+    return ("Aura's keys are kept in memory for this run (AURA_SECRETS_BACKEND=memory) and are gone when it stops. "
+            "This is for a scratch run with test keys: don't give it a key you use elsewhere.")
+
+
 def default_backend(mac: bool | None = None, env: Mapping[str, str] = os.environ) -> Any:
     """The store Aura's secrets live in: the Keychain on the Mac, the named one elsewhere. Raises
     SecretError where there is none (`backend_problem` says why)."""

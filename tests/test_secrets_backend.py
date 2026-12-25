@@ -92,3 +92,48 @@ def test_the_server_refuses_to_start_and_builds_nothing(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as refused:
         server.main()
     assert str(refused.value).startswith("aura-server: ") and "AURA_SECRETS_BACKEND=memory" in str(refused.value)
+
+
+def test_a_scratch_run_says_that_it_is_one():
+    # Aura's condition (2026-12-25): whenever memory is the store, the server says so at start.
+    assert store.backend_notice(mac=True, env={"AURA_SECRETS_BACKEND": "memory"}) is None
+    assert store.backend_notice(mac=False, env={}) is None and store.backend_notice(mac=False, env={"AURA_SECRETS_BACKEND": "file"}) is None
+    said = store.backend_notice(mac=False, env={"AURA_SECRETS_BACKEND": "memory"})
+    assert said is not None and "in memory" in said and "gone when it stops" in said and "test keys" in said
+
+
+def test_the_server_says_it_at_start_on_the_terminal_and_in_the_log(monkeypatch, capsys):
+    from aura import server
+
+    monkeypatch.setenv("AURA_SERVER_TOKEN", "t" * 64)
+    monkeypatch.setattr(store, "MAC", False)
+    monkeypatch.setenv("AURA_SECRETS_BACKEND", "memory")
+    logged = []
+    monkeypatch.setattr(server, "_log_to", lambda path: None)
+    monkeypatch.setattr(server.log, "warning", lambda message, *args, **kwargs: logged.append(message))
+
+    class Stop(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Stop
+
+    monkeypatch.setattr(server.sandbox_inputs, "reconcile", stop)  # the first thing after the notice
+    with pytest.raises(Stop):
+        server.main()
+    assert "in memory" in capsys.readouterr().err and any("in memory" in message for message in logged)
+
+
+def test_nothing_aura_ships_sets_the_scratch_store():
+    # Aura's condition: the switch is for the person starting a scratch run. No code of Aura's sets
+    # it: not the server, not the app that starts it. (The containment demonstration under scripts/
+    # sets it around its own stand-in store, as the test suite does.)
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    named = [path for folder in ("src", "app/Sources") for path in (root / folder).rglob("*")
+             if path.is_file() and path.suffix in {".py", ".swift", ".sh", ".toml", ".json", ".plist"}
+             and "AURA_SECRETS_BACKEND" in path.read_text(errors="ignore")]
+    assert [path.relative_to(root).as_posix() for path in named] == ["src/aura/secrets.py"]
+    source = (root / "src/aura/secrets.py").read_text()
+    assert "environ[" not in source and "setenv" not in source and "putenv" not in source
