@@ -43,6 +43,8 @@ public enum FriendlyMessage {
                 }
             case let .filesChanged(message, _), let .shipRefused(message, _, _), let .pushCheck(message, _), let .changeConflict(message, _, _):
                 return message  // the server's own reason, written for the user (W8b)
+            case .noCardID:
+                return AuraClientError.noCardIDWords
             case .badResponse:
                 return "Aura ran into a problem. Please try again."
             }

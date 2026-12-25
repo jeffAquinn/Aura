@@ -81,7 +81,14 @@ struct ContractTests {
         "custom-server-approved": { try decoder.decode(ConnectionReview.self, from: $0) },
         "models-list": { try decoder.decode(ModelCatalog.self, from: $0) },
         "models-change": { try decoder.decode(ModelCatalog.self, from: $0) },
+        // The app reads the waiting card from the conversation's answer, with this type; the route by itself has the same card.
+        "approval-waiting": { try decoder.decode(Waiting.self, from: $0) },
+        "approval-none-waiting": { try decoder.decode(Waiting.self, from: $0) },
+        "stop-nothing-running": { try decoder.decode(Stopped.self, from: $0) },
     ]
+    struct Waiting: Decodable { let pending: PendingApproval? }
+    /// What `AuraClient.stopTurn` reads of the answer.
+    struct Stopped: Decodable { let stopped: Bool }
     static let unread = ["custom-server-removed": "the app reads nothing from this answer: a 2xx is all it needs"]
 
     /// The fields of an answer that the app's type has no property for, by name, at every level
@@ -94,6 +101,7 @@ struct ContractTests {
         "custom-server-approved": ["created", "error", "kind", "origin", "progress"],
         "custom-servers-review": ["reviews[].created", "reviews[].error", "reviews[].kind", "reviews[].origin", "reviews[].progress"],
         "custom-servers-one": ["servers[].approvedAt"],
+        "stop-nothing-running": ["turn"],
     ]
     /// A field the app reads into a property of another name (its coding key says so): not ignored.
     static let renamed = ["families[].rows[].default": "usual"]
@@ -215,7 +223,7 @@ struct ContractTests {
         // The body the app's client really sends for a card (AuraClient.Answer): the decisions, and
         // the id of the card they answer, so an answer can never approve another card.
         func sent(_ decision: ApprovalDecision) throws -> NSDictionary {
-            let body = try JSONEncoder().encode(AuraClient.Answer(approvals: [decision], approval_id: parser.approvalID))
+            let body = try JSONEncoder().encode(AuraClient.Answer(approvals: [decision], approval_id: try #require(parser.approvalID)))
             return try #require(try JSONSerialization.jsonObject(with: body) as? NSDictionary)
         }
         let deny: NSDictionary = ["approvals": [false], "approval_id": "<id>"], allow: NSDictionary = ["approvals": [true], "approval_id": "<id>"]
@@ -223,6 +231,13 @@ struct ContractTests {
         #expect(try sent(.allow) == allow && (answers["allow"] as NSDictionary?) == allow)
         #expect(try Self.example("approval-denied").request["body"] as? NSDictionary == deny)
         #expect(try Self.example("approval-allowed").request["body"] as? NSDictionary == allow)
+        // An answer that names no card is refused by the server (approval-no-id), and the app never
+        // sends one: its answer's id is not optional, so the key can't be left out.
+        let unnamed = try Self.example("approval-no-id")
+        #expect(unnamed.status == 422 && (unnamed.request["body"] as? [String: Any])?["approval_id"] == nil)
+        #expect(Mirror(reflecting: AuraClient.Answer(approvals: [true], approval_id: "a-1")).children.contains {
+            $0.label == "approval_id" && $0.value is String
+        })
         // An answer for another card than the one waiting: refused, with the card that waits now.
         let stale = try Self.example("approval-stale")
         #expect(stale.status == 409 && (stale.body as? [String: Any])?["stale"] as? Bool == true)
@@ -233,6 +248,34 @@ struct ContractTests {
         ])
     }
 
+    /// A client that has seen no card sends nothing: the stream fails with `noCardID` before any
+    /// request is made (a request to this port would fail with a connection error, not this one).
+    @Test func anAnswerWithNoCardIsNeverSent() async {
+        let client = AuraClient(port: 9, token: "t0ken-for-a-test-that-sends-nothing-at-all")
+        for stream in [client.approve([true]), client.approve(decisions: [.allow]), client.approve(decisions: [.deny], approvalID: nil),
+                       client.approve(decisions: [.allow], approvalID: "")] {
+            do {
+                for try await _ in stream {}
+                Issue.record("an answer with no card went out")
+            } catch {
+                #expect(error as? AuraClientError == .noCardID)
+            }
+        }
+        // The chat panel's answer names the card that was pressed or is not sent: it never falls back to the
+        // last card this client was shown, which may be another one.
+        client.ids.approval = "a-the-last-card-seen"
+        for stream in [client.approve(decisions: [.allow], approvalID: nil), client.approve(decisions: [.allow], approvalID: "")] {
+            do {
+                for try await _ in stream {}
+                Issue.record("an answer went out under another card's id")
+            } catch {
+                #expect(error as? AuraClientError == .noCardID)
+            }
+        }
+        #expect(FriendlyMessage.describe(AuraClientError.noCardID) == AuraClientError.noCardIDWords)
+        #expect(AuraClientError.noCardIDWords.contains("nothing was decided"))
+    }
+
     @Test func aRefusalIsReadAsItsSentence() throws {
         struct Refusal: Decodable { let error: String }
         let refusals = try Self.examples().filter { !(200..<300).contains($0.status) }
@@ -240,8 +283,8 @@ struct ContractTests {
         for example in refusals {
             #expect((400..<500).contains(example.status), "\(example.name)")
             let body = try Self.data(try #require(example.body))
-            if example.name == "error-invalid-body" {
-                // The one refusal with no `error`: the app shows its text as it came (AuraClient.check).
+            if example.name == "error-invalid-body" || example.name == "approval-no-id" {
+                // A body the route doesn't take has no `error`: the app shows its text as it came (AuraClient.check).
                 #expect((try? Self.decoder.decode(Refusal.self, from: body)) == nil)
                 #expect(((example.body as? [String: Any])?["detail"] as? [Any])?.isEmpty == false)
             } else {

@@ -1,0 +1,19 @@
+{
+  "name": "approval-none-waiting",
+  "about": "No card waits: `pending` is null, and there is nothing to answer.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/approvals/pending",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "pending": null
+    }
+  }
+}

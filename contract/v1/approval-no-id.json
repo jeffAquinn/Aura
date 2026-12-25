@@ -1,0 +1,38 @@
+{
+  "name": "approval-no-id",
+  "about": "An answer that names no card is refused before anything is decided, as any body the route doesn't take is. The card still waits, and nothing ran.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/approvals",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "approvals": [
+        true
+      ]
+    }
+  },
+  "response": {
+    "status": 422,
+    "content_type": "application/json",
+    "body": {
+      "detail": [
+        {
+          "type": "missing",
+          "loc": [
+            "body",
+            "approval_id"
+          ],
+          "msg": "Field required",
+          "input": {
+            "approvals": [
+              true
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

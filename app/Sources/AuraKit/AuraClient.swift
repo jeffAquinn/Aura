@@ -507,15 +507,24 @@ public enum AuraClientError: Error, LocalizedError, Equatable {
     case pushCheck(message: String, check: HOLPushCheck)
     /// T8: an Undo met a later change; the file now, for the user to look at and confirm.
     case changeConflict(message: String, current: String?, currentSha256: String?)
+    /// An answer to a card was not sent, because the client holds no id for the card: the server takes
+    /// no answer that names no card (the contract's approval-no-id). Nothing was decided.
+    case noCardID
     case badResponse
 
     public var errorDescription: String? {
         switch self {
         case let .http(status, message): "Aura Server said \(status): \(message)"
         case let .filesChanged(message, _), let .shipRefused(message, _, _), let .pushCheck(message, _), let .changeConflict(message, _, _): message
+        case .noCardID: Self.noCardIDWords
         case .badResponse: "Aura Server sent an unexpected response."
         }
     }
+}
+
+extension AuraClientError {
+    /// What the user reads when an answer couldn't be sent for want of the card's id.
+    public static let noCardIDWords = "Aura couldn't tell which request this answer was for, so nothing was decided. The request is shown again if it still waits."
 }
 
 /// HTTP + SSE client for the local Aura Server. Every request carries the per-launch token.
@@ -523,7 +532,7 @@ public final class AuraClient: AuraTransport {
     public let baseURL: URL
     private let token: String
     private let session: URLSession
-    private let ids = TurnIDs()
+    let ids = TurnIDs()  // not private: a test sets the last card seen, to show an answer never falls back to it
 
     public init(port: Int, token: String, session: URLSession = .shared) {
         baseURL = URL(string: "http://127.0.0.1:\(port)")!
@@ -555,21 +564,35 @@ public final class AuraClient: AuraTransport {
         return stream("/v1/chat", body: Body(text: "plan", developer: engine, trinity: true, plan: true))
     }
 
+    /// An answer to a card: the decisions, and the id of the card they answer. The id is never left
+    /// out: an answer that named no card would be taken for whichever card waits (Aura's ruling, 2026-12-25).
     struct Answer<A: Encodable & Sendable>: Encodable, Sendable {
         let approvals: A
-        let approval_id: String?
+        let approval_id: String
     }
 
+    /// Send an answer for the card with this id, or send nothing: with no id the stream fails at once
+    /// with `noCardID`, and no request is made.
+    private func answer<A: Encodable & Sendable>(_ approvals: A, card id: String?) -> AsyncThrowingStream<AuraEvent, Error> {
+        guard let id, !id.isEmpty else { return AsyncThrowingStream { $0.finish(throwing: AuraClientError.noCardID) } }
+        return stream("/v1/approvals", body: Answer(approvals: approvals, approval_id: id))
+    }
+
+    /// For a caller that follows one conversation and has one card at a time (the smoke tool): the
+    /// answer names the last card this client was shown.
     public func approve(_ approvals: [Bool]) -> AsyncThrowingStream<AuraEvent, Error> {
-        stream("/v1/approvals", body: Answer(approvals: approvals, approval_id: ids.approval))
+        answer(approvals, card: ids.approval)
     }
 
     public func approve(decisions: [ApprovalDecision]) -> AsyncThrowingStream<AuraEvent, Error> {
-        approve(decisions: decisions, approvalID: nil)
+        answer(decisions, card: ids.approval)
     }
 
+    /// For the chat panel, where two cards can wait at once: the answer names the card that was
+    /// pressed and no other. With no id it is not sent. It never falls back to the last card this
+    /// client was shown, which may be another one (code review, 2026-12-25).
     public func approve(decisions: [ApprovalDecision], approvalID: String?) -> AsyncThrowingStream<AuraEvent, Error> {
-        stream("/v1/approvals", body: Answer(approvals: decisions, approval_id: approvalID ?? ids.approval))
+        answer(decisions, card: approvalID)
     }
 
     public func stopTurn() async throws -> Bool {

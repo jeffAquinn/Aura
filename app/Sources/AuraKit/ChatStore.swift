@@ -859,8 +859,49 @@ public final class ChatStore {
             let seen = items[i].changeDigests
             runDeveloperDecision(decisions.map(\.approved)) { try await onDeveloperDecision($0, seen) }
         } else if let transport {
-            run(transport.approve(decisions: decisions, approvalID: items[i].actions.first?.approvalID))
+            run(transport.approve(decisions: decisions, approvalID: items[i].actions.first?.approvalID), answering: items[i].id)
         }
+    }
+
+    /// Whether an answer to a card failed with nothing decided: it was never sent (the card had no
+    /// id), or the server refused the request before deciding. Every refusal of the answer's route is
+    /// one of those: another turn is running or the card isn't the one that waits (409), the answer
+    /// wasn't one the route takes (422), the request was marked as Neo's while he acted (403). A
+    /// failure of the server itself (5xx) says nothing either way, so it isn't counted.
+    static func nothingDecided(_ error: Error) -> Bool {
+        switch error as? AuraClientError {
+        case .noCardID: true
+        case let .http(status, _): (400..<500).contains(status)
+        default: false
+        }
+    }
+
+    /// A card whose answer decided nothing is not left looking answered (code review, 2026-12-25).
+    /// The server is asked what waits now. Its card, with its id, takes this one's place and can be
+    /// answered; if nothing waits any more, the card goes. If the server can't be asked, the card
+    /// is only made answerable again.
+    func showAgain(_ card: UUID) async {
+        var asked = false, waiting: PendingApproval?
+        if let transport, let info = try? await transport.conversation() {
+            asked = true
+            waiting = info.pending.flatMap { $0.actions.isEmpty ? nil : $0 }
+        }
+        guard let i = items.firstIndex(where: { $0.id == card && $0.role == .approval }) else { return }
+        if asked, waiting == nil {
+            items.remove(at: i)
+            return
+        }
+        // The card that waits is on screen already (two can wait at once): this one was the stale one, and goes.
+        if let waiting, items.contains(where: { $0.id != card && $0.role == .approval && $0.decisions == nil && !$0.fromDeveloper
+                                                && $0.actions.first?.approvalID == waiting.approvalId }) {
+            items.remove(at: i)
+            phase = .awaitingApproval
+            return
+        }
+        if let waiting { items[i].actions = waiting.actions.bound(to: waiting.approvalId) }
+        items[i].decisions = nil
+        items[i].edited = false
+        phase = .awaitingApproval
     }
 
     /// Stop the reply being generated and stop speaking it. The server stops the turn (and a
@@ -1789,7 +1830,9 @@ public final class ChatStore {
 
     @ObservationIgnored public var growthJournal: OnionJournal?
 
-    private func run(_ events: AsyncThrowingStream<AuraEvent, Error>, growth: OnionJournal.Moment? = nil) {
+    /// `answering`: the card this stream is the answer to, so that an answer that decided nothing
+    /// doesn't leave the card looking answered.
+    private func run(_ events: AsyncThrowingStream<AuraEvent, Error>, growth: OnionJournal.Moment? = nil, answering: UUID? = nil) {
         phase = .thinking
         turnTask = Task { [weak self] in
             do {
@@ -1814,6 +1857,7 @@ public final class ChatStore {
             } catch let error as URLError where error.code == .cancelled {
             } catch {
                 self?.apply(.error(FriendlyMessage.turnFailed(error)))
+                if let answering, ChatStore.nothingDecided(error) { await self?.showAgain(answering) }
             }
             self?.endTurn()
         }

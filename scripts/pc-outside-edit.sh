@@ -11,8 +11,9 @@
 # 2026-12-25). After the edit the note is either the same file, still named by the record, or another
 # file in its place (the editor saved by replacing), which the record doesn't name. Either way the
 # line a hold would draw from it must be no later than where the note began: the recorded time, or 0.
-# The rule itself is holds.py's and is proved by tests/test_first_seen.py; this shows what a Windows
-# editor really does to the file on this disk.
+# The line is drawn by the rule itself, holds.line_since, the function a hold calls (not a copy of
+# it; Aura's review, 2026-12-25), and tests/test_first_seen.py proves that rule. This shows what a
+# Windows editor really does to the file on this disk.
 #
 # Scratch folders under ~/aura-scratch only. Never a real Vault, starts no server, sends nothing.
 set -eu
@@ -31,7 +32,7 @@ export AURA_DEV_DIR="$scratch/dev" AURA_SECRETS_BACKEND=memory
 uv run --locked python - "$step" <<'PY' 2>&1 | tee -a "$out/outside-edit.log"
 import json, os, sys, time
 from pathlib import Path
-from aura import first_seen
+from aura import first_seen, holds
 
 vault, data = Path(os.environ["AURA_VAULT_DIR"]), Path(os.environ["AURA_DATA_DIR"])
 note, kept, seen = vault / "Edit me from Windows.md", data / "outside-edit.json", first_seen.FirstSeen(data)
@@ -60,9 +61,13 @@ else:
         sys.exit("nothing to compare with: run `scripts/pc-outside-edit.sh before` first")
     was = json.loads(kept.read_text())
     assert note.read_text() != was["text"], "the note reads as Aura left it: edit it from Windows and save, then run this again"
-    first, changed = seen.first(note), os.stat(note).st_mtime_ns
-    since = first if first is not None and first <= changed else 0  # a hold's line: holds.py, decision 6 off the Mac
+    first = seen.first(note)
+    # A hold's line, by the function a hold calls, as it is where a save can't carry a creation time
+    # (the PC, and this distro: holds.CARRIES_BIRTH is False there, so naming it changes nothing).
+    since = holds.line_since(os.stat(note), first, carries_birth=False)
     same = named(note) == was["file"]
+    if holds.CARRIES_BIRTH:
+        print("NOTE  this system carries a creation time over a save (a Mac): a hold here draws its line from that, not from the record")
     print("the same file, edited in place" if same else "another file in its place: the editor saved by replacing")
     print(f"file {named(note)}\nthe record says it began {first}\nit began {was['first']}\na hold's line would start at {since}")
     assert since <= was["first"], "a hold's line would start later than the note began"

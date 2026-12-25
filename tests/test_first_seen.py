@@ -283,6 +283,32 @@ def test_the_creation_time_is_read_from_this_file_system(tmp_path):
     assert first_seen.born_ns(tmp_path / "missing") is None
 
 
+def test_the_line_is_drawn_by_one_rule_that_a_hold_and_the_pcs_proof_both_call(monkeypatch):
+    # holds.line_since (Aura's review, 2026-12-25: the PC's script had a copy of the rule). Both halves of
+    # decision 6, on any machine.
+    from pathlib import Path
+    from types import SimpleNamespace as Stat
+
+    second = 1_000_000_000
+    held = Stat(st_mtime_ns=5 * second, st_birthtime=3.0)
+    # Where a save carries the creation time: the earlier of creation and last change, and the record isn't asked.
+    assert holds.line_since(held, 4 * second, carries_birth=True) == 3 * second
+    assert holds.line_since(Stat(st_mtime_ns=2 * second, st_birthtime=3.0), None, carries_birth=True) == 2 * second
+    assert holds.line_since(Stat(st_mtime_ns=5 * second), None, carries_birth=True) == 5 * second  # no creation time to read
+    # Where it can't: the record, and 0 where there is none or the file was set back to before it.
+    assert holds.line_since(held, 4 * second, carries_birth=False) == 4 * second
+    assert holds.line_since(held, 5 * second, carries_birth=False) == 5 * second
+    assert holds.line_since(held, None, carries_birth=False) == 0
+    assert holds.line_since(held, 6 * second, carries_birth=False) == 0
+    # A hold names neither: it follows the file system it is on.
+    monkeypatch.setattr(holds, "CARRIES_BIRTH", False)
+    assert holds.line_since(held, 4 * second) == 4 * second
+    monkeypatch.setattr(holds, "CARRIES_BIRTH", True)
+    assert holds.line_since(held, 4 * second) == 3 * second
+    script = (Path(__file__).resolve().parents[1] / "scripts/pc-outside-edit.sh").read_text()
+    assert "holds.line_since(os.stat(note), first, carries_birth=False)" in script and "first <= changed" not in script
+
+
 def test_on_the_mac_nothing_is_recorded_and_the_line_is_the_creation_time(vault, owner, settings, monkeypatch):
     # The Mac's behaviour is what it was: the file system carries the creation time, and the record
     # isn't written or read.

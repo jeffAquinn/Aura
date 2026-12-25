@@ -980,6 +980,91 @@ struct ChatStoreTests {
         #expect(s.phase == .idle)
     }
 
+    /// An answer the server refuses, or that is never sent, decides nothing: the card must not be left
+    /// looking answered while the server's card still waits (code review, 2026-12-25).
+    @Test func anAnswerThatDecidedNothingLeavesTheCardToBeAnsweredAgain() async {
+        var mine = PendingAction(tool: "delete_path", description: "delete file 'a.txt'")
+        mine.approvalID = "a-1"
+        let other = PendingAction(tool: "create_folder", description: "create folder 'X/'")
+        let refusals: [Error] = [
+            AuraClientError.http(status: 409, message: "That approval card is out of date: it isn't the request Aura is waiting on."),
+            AuraClientError.http(status: 422, message: "Expected 1 decisions, got 2."),
+            AuraClientError.http(status: 403, message: "Neo can't answer this card."),  // the click was marked as Neo's while he acted
+            AuraClientError.noCardID,
+        ]
+        for refusal in refusals {
+            let fake = FakeTransport(chat: [[.thinking, .approval([mine]), .done]], approve: [[], [.thinking, .text("Done."), .done]])
+            let s = store(fake)
+            s.send("Delete a.txt")
+            await s.turnTask?.value
+            // The server's card is another one by now, with its own id.
+            fake.kept = ConversationInfo(messages: [], pending: PendingApproval(approvalId: "a-2", actions: [other]), recoveryNote: nil)
+            fake.failChat = refusal
+            s.decide([true])
+            await s.turnTask?.value
+            let card = s.items.first { $0.role == .approval }
+            #expect(card?.decisions == nil && s.phase == .awaitingApproval, "\(refusal)")
+            #expect(card?.actions.map(\.tool) == ["create_folder"] && card?.actions.first?.approvalID == "a-2")
+            #expect(s.items.contains { $0.role == .error })
+            // And the next answer names the card that waits now, not the one first shown.
+            fake.failChat = nil
+            s.decide([false])
+            await s.turnTask?.value
+            #expect(fake.answeredCards == ["a-1", "a-2"] && fake.approvals == [[true], [false]])
+            #expect(s.items.first { $0.role == .approval }?.decisions == [false] && s.phase == .idle)
+        }
+        #expect(!ChatStore.nothingDecided(AuraClientError.http(status: 500, message: "x")) && !ChatStore.nothingDecided(AuraClientError.badResponse))
+        #expect(ChatStore.nothingDecided(AuraClientError.http(status: 401, message: "x")) && !ChatStore.nothingDecided(URLError(.timedOut)))
+    }
+
+    /// Two cards on screen, and the one pressed is not the one that waits: it goes, and the one that
+    /// waits stays as the only card to answer (not shown twice).
+    @Test func aStaleCardPressedBesideTheOneThatWaitsIsTakenAwayNotDoubled() async {
+        var stale = PendingAction(tool: "delete_path", description: "delete file 'a.txt'")
+        stale.approvalID = "a-1"
+        var live = PendingAction(tool: "create_folder", description: "create folder 'X/'")
+        live.approvalID = "a-2"
+        let fake = FakeTransport(chat: [[.thinking, .approval([stale]), .done]], approve: [[]])
+        let s = store(fake)
+        s.send("Delete a.txt")
+        await s.turnTask?.value
+        let first = s.items.first { $0.role == .approval }!.id
+        s.applyMirror(MirrorFrame(kind: "turn", seq: 1, turnID: "r", origin: "slack", said: nil, place: nil, event: nil, approvalID: nil))
+        s.applyMirror(MirrorFrame(kind: "approval", seq: 2, turnID: "r", origin: "slack", said: nil, place: nil, event: .approval([live]), approvalID: "a-2"))
+        s.applyMirror(MirrorFrame(kind: "done", seq: 3, turnID: "r", origin: "slack", said: nil, place: nil, event: nil, approvalID: nil))
+        #expect(s.items.filter { $0.role == .approval && $0.decisions == nil }.count == 2)
+        fake.kept = ConversationInfo(messages: [], pending: PendingApproval(approvalId: "a-2", actions: [live]), recoveryNote: nil)
+        fake.failChat = AuraClientError.http(status: 409, message: "That approval card is out of date: it isn't the request Aura is waiting on.")
+        s.decide([true], on: first)
+        await s.turnTask?.value
+        let cards = s.items.filter { $0.role == .approval }
+        #expect(cards.count == 1 && cards[0].actions.first?.approvalID == "a-2" && cards[0].decisions == nil && s.phase == .awaitingApproval)
+    }
+
+    @Test func aRefusedAnswerForACardThatNoLongerWaitsTakesTheCardAway() async {
+        var mine = PendingAction(tool: "delete_path", description: "delete file 'a.txt'")
+        mine.approvalID = "a-1"
+        let fake = FakeTransport(chat: [[.thinking, .approval([mine]), .done]], approve: [[]])
+        let s = store(fake)
+        s.send("Delete a.txt")
+        await s.turnTask?.value
+        fake.kept = ConversationInfo(messages: [], pending: nil, recoveryNote: nil)  // nothing waits at the server
+        fake.failChat = AuraClientError.http(status: 409, message: "Nothing is waiting for approval.")
+        s.decide([true])
+        await s.turnTask?.value
+        #expect(!s.items.contains { $0.role == .approval } && s.phase == .idle && s.items.contains { $0.role == .error })
+        // The server can't be asked: the card is only made answerable again, as it was.
+        let offline = FakeTransport(chat: [[.thinking, .approval([mine]), .done]], approve: [[]])
+        let t = store(offline)
+        t.send("Delete a.txt")
+        await t.turnTask?.value
+        offline.failChat = AuraClientError.noCardID
+        t.decide([true])
+        await t.turnTask?.value
+        let card = t.items.first { $0.role == .approval }
+        #expect(card?.decisions == nil && card?.actions.first?.approvalID == "a-1" && t.phase == .awaitingApproval)
+    }
+
     @Test func wakingStateLastsUntilTheFirstWord() async {
         let s = store(FakeTransport(chat: [[.thinking, .waking]]))
         let fake = s.transport as! FakeTransport

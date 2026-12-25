@@ -140,6 +140,21 @@ def install(seen: FirstSeen | None) -> None:
     _seen = seen
 
 
+def line_since(held: os.stat_result, seen: int | None, carries_birth: bool | None = None) -> int:
+    """Where a hold's line starts for a file with this stat (decision 6): from when the held content
+    could first have been read. Where the file system carries a creation time over a save, that is the
+    file's creation or its last change, whichever is earlier (an edit today doesn't hide a summary made
+    last month). Where it can't, the server's own record of the file (`seen`, first_seen.py) stands in
+    for the creation time, and the line starts at 0 where there is none or the file's last change is
+    earlier than it (Aura's rulings on the Windows design, 2026-12-24): a file Aura didn't see from its
+    beginning. A later line could only hide more. `carries_birth`: which of the two, for a caller that
+    shows the rule of another platform (the PC's proof script); a hold itself never passes it."""
+    if CARRIES_BIRTH if carries_birth is None else carries_birth:
+        born = getattr(held, "st_birthtime", None)
+        return min(held.st_mtime_ns, int(born * 1_000_000_000)) if born else held.st_mtime_ns
+    return seen if seen is not None and seen <= held.st_mtime_ns else 0
+
+
 def keep_birth_time(old: Path | str, new: Path | str, dir_fd: int | None = None) -> None:
     """Before `new` replaces `old` (or with nothing at `old`: before `new` is published there). The
     one step every save by replacing goes through, so it is called for a new file too. It carries
@@ -365,17 +380,7 @@ class OwnerCases(HoldStore):
         with personal_data.open_plain(self.marker) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             rows = self._load()[1]
-            # Decision 6: from when the held content could first have been read. The file's creation or
-            # its last change, whichever is earlier (an edit today doesn't hide a summary made last month).
-            # Where the file system can't carry a creation time over a save, the server's record of the
-            # file stands in for it, and the line starts at 0 where there is none or the file's last
-            # change is earlier than it (Aura's rulings on the Windows design, 2026-12-24): a file Aura
-            # didn't see from its beginning. A later line could only hide more.
-            if CARRIES_BIRTH:
-                born = getattr(before, "st_birthtime", None)
-                since = min(before.st_mtime_ns, int(born * 1_000_000_000)) if born else before.st_mtime_ns
-            else:
-                since = seen if seen is not None and seen <= before.st_mtime_ns else 0
+            since = line_since(before, seen)  # decision 6: from when the held content could first have been read
             for row in rows:
                 # The same file, unchanged, flagged before the time was stored: the time goes onto that
                 # hold. Nothing is released in between, so the hold never lapses (code review, 2026-12-22).

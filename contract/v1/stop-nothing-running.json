@@ -1,0 +1,21 @@
+{
+  "name": "stop-nothing-running",
+  "about": "Stopping is safe to repeat: with no turn running it changes nothing and says so.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/stop",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "stopped": false,
+      "turn": null
+    }
+  }
+}

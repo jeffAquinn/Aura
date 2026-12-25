@@ -1,0 +1,31 @@
+{
+  "name": "approval-waiting",
+  "about": "The card that waits now, with its id: what a client asks when it starts or connects again, so that it can show the card and answer that card and no other.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/approvals/pending",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "pending": {
+        "approval_id": "<id>",
+        "origin": "mac",
+        "actions": [
+          {
+            "tool": "create_folder",
+            "args": {
+              "path": "Project Aura"
+            },
+            "description": "create folder 'Project Aura/'"
+          }
+        ]
+      }
+    }
+  }
+}

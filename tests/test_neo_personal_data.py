@@ -84,7 +84,7 @@ def test_the_server_applies_neos_fences_to_his_cards(settings):
     aura.pending = lambda: {"actions": [{"tool": "write_file", "args": {"path": "Wisdom/note.md", "content": "x"}}]}
     client = TestClient(create_app(aura, token, None), base_url="http://127.0.0.1")
     neo = {"Authorization": f"Bearer {token}", "X-Aura-Actor": "neo"}
-    reply = client.post("/v1/approvals", json={"approvals": []}, headers=neo)
+    reply = client.post("/v1/approvals", json={"approvals": [], "approval_id": "a-any"}, headers=neo)
     assert reply.status_code == 403 and "fence" in reply.json()["error"]
 
 

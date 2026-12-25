@@ -404,7 +404,19 @@ def test_no_test_can_move_anything_into_the_real_trash(real_trash_guard, tmp_pat
     (tmp_path / "leads to the Trash").symlink_to(conftest.REAL_TRASH)
     with pytest.raises(AssertionError, match="real Trash"):
         places.remove_to(tmp_path / "old.md", tmp_path / "leads to the Trash" / "old.md", was="a test")
-    assert len(real_trash_guard) == 3 and (tmp_path / "old.md").read_text() == "x"
+    # Off the Mac a removal goes beside the Vault: the folder beside a real Vault is guarded the same way.
+    monkeypatch.setattr(places, "MAC", False)
+    assert places.removed_dir(Path.home() / "Documents" / "Aura_Vault", mac=False) in conftest.REAL_REMOVED
+    assert places.removed_dir(Path.home() / "Aura_Vault", mac=False) in conftest.REAL_REMOVED
+    def state(path):
+        return (path.stat().st_size, path.stat().st_mtime_ns) if path.exists() else None
+
+    for beside in conftest.REAL_REMOVED:
+        before = (state(beside), state(places.removed_record(beside)))
+        with pytest.raises(AssertionError, match="beside a real Vault"):
+            places.remove_to(tmp_path / "old.md", beside / "old.md", was="a test")
+        assert (state(beside), state(places.removed_record(beside))) == before  # nothing made, nothing written
+    assert len(real_trash_guard) == 3 + len(conftest.REAL_REMOVED) and (tmp_path / "old.md").read_text() == "x"
     assert not places.removed_record(conftest.REAL_TRASH).exists()
     real_trash_guard.clear()
 

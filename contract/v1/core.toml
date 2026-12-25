@@ -20,7 +20,9 @@
 [core]
 "GET /v1/status" = ["error-no-token", "error-wrong-host", "status"]
 "POST /v1/chat" = ["approval-card", "chat-turn", "error-busy", "error-invalid-body", "error-not-json"]
-"POST /v1/approvals" = ["approval-allowed", "approval-denied", "approval-stale", "approval-wrong-count"]
+"POST /v1/approvals" = ["approval-allowed", "approval-denied", "approval-no-id", "approval-stale", "approval-wrong-count"]
+"GET /v1/approvals/pending" = ["approval-none-waiting", "approval-waiting"]
+"POST /v1/stop" = ["stop-nothing-running"]
 "GET /v1/permissions" = ["permissions-list"]
 "PUT /v1/permissions" = ["permissions-change", "permissions-floor-refused"]
 "GET /v1/connections" = ["connections-list"]
@@ -54,8 +56,6 @@ fields = ["POST /v1/mcp: token"]
 why = "Part of the first Windows release, and not recorded yet. Each is added to v1 with its examples; none is changed by that."
 routes = [
     "GET /v1/health",
-    "POST /v1/stop",
-    "GET /v1/approvals/pending",
     "GET /v1/conversation",
     "POST /v1/conversation/new",
     "POST /v1/chat/capacity",

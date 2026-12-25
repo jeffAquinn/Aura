@@ -315,7 +315,8 @@ def test_the_server_accepts_a_developer_and_keeps_a_long_run_alive(settings, vau
     assert client.post("/v1/chat", json={"text": "x", "developer": "gpt"}, headers=AUTH).status_code == 422
     r = client.post("/v1/chat", json={"text": "File my forms note.", "developer": "codex"}, headers=AUTH)
     assert "event: approval" in r.text
-    r = client.post("/v1/approvals", json={"approvals": [True]}, headers=AUTH)
+    card = client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
+    r = client.post("/v1/approvals", json={"approvals": [True], "approval_id": card}, headers=AUTH)
     assert ": working\n\n" in r.text  # the app's connection stays open while the engine works
     [approval] = [json.loads(b.split("data: ", 1)[1]) for b in r.text.split("\n\n") if b.startswith("event: approval")]
     assert {a["tool"] for a in approval["actions"]} == {"apply_change"}

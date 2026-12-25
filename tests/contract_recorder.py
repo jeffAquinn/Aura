@@ -53,7 +53,10 @@ PLACEHOLDERS: dict[str, tuple[str, type]] = {
 # A field whose name means something else elsewhere ("id" is a connection's fixed name and a review's
 # random one) is named with what holds it: "reviews.id" is the `id` of each item of `reviews`, and
 # "body.id" the `id` at the top of an answer's body ("request.body.task" for a field of the request).
-# An exchange says which of these it has.
+# An exchange says which of these it has. It can also say the opposite of one field, with AS_WRITTEN:
+# the value it sends is the point of the example and stays as written (the id of a card that isn't
+# the one waiting, which as `<id>` would read like any valid answer; Aura's review, 2026-12-25).
+AS_WRITTEN = ("", object)
 TMP = "<tmp>"  # a path into the test's temporary folders
 TOKEN_WORD = "Bearer <token>"
 # What an example may never hold: a path of the machine it was recorded on.
@@ -73,8 +76,8 @@ def stable(value: Any, tmp: Path, field: str = "", holder: str = "", varies: Map
     """`value` as it is written in an example: a listed field's value becomes its placeholder (after
     its type is checked), a path into the temporary folders becomes `<tmp>`, the rest stays as it is.
     `varies`: this exchange's own fields, each named with what holds it ("reviews.id")."""
-    listed = PLACEHOLDERS.get(field) or (varies or {}).get(f"{holder}.{field}")
-    if listed is not None and value is not None:
+    listed = (varies or {}).get(f"{holder}.{field}") or PLACEHOLDERS.get(field)
+    if listed is not None and listed is not AS_WRITTEN and value is not None:
         word, kind = listed
         if type(value) is not kind or (kind is list and not all(type(item) is str for item in value)):
             raise ContractError(f"'{field}' is a {type(value).__name__} here, and the contract says {kind.__name__}"

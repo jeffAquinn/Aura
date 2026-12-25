@@ -1345,7 +1345,11 @@ class EditedApproval(BaseModel):
 
 class ApprovalsIn(BaseModel):
     approvals: list[bool | EditedApproval]
-    approval_id: str | None = Field(default=None, max_length=64)  # binds the answer to the card it answers
+    # Binds the answer to the card it answers, and is required: an answer that names no card would be
+    # taken for whichever card waits, so a late Allow could approve another request (Aura's ruling,
+    # 2026-12-25; the contract's approval-no-id). The terminal chat and the remote answers call
+    # Aura.resume themselves and are not this route.
+    approval_id: str = Field(min_length=1, max_length=64)
 
 
 class AdviceIn(BaseModel):

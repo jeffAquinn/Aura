@@ -179,6 +179,11 @@ def said(evs: list[tuple[str, dict]]) -> str:
     return "".join(d["text"] for k, d in evs if k == "text")
 
 
+def waiting(client: TestClient) -> str:
+    """The id of the card that waits now: every answer names it (the route takes none without)."""
+    return client.get("/v1/approvals/pending", headers=AUTH).json()["pending"]["approval_id"]
+
+
 # ── the streaming protocol ──────────────────────────────────────────────────────────────────
 
 
@@ -251,7 +256,7 @@ def test_tool_status_then_approval_then_continuation(settings):
     assert client.get("/v1/health", headers=AUTH).json()["awaiting_approval"] is True
     assert not (settings.vault_dir / "Project Aura").exists()
 
-    evs = events(post(client, "/v1/approvals", {"approvals": [True]}))
+    evs = events(post(client, "/v1/approvals", {"approvals": [True], "approval_id": evs[2][1]["approval_id"]}))
     assert kinds(evs) == ["thinking", "status", "text", "done"]
     assert evs[1][1]["text"] == "[Tool: File_System_Tool] Creating folder 'Project Aura'..."
     assert (settings.vault_dir / "Project Aura").is_dir()
@@ -260,8 +265,26 @@ def test_tool_status_then_approval_then_continuation(settings):
 def test_denial_over_http_is_the_exact_line(settings):
     client, _, _ = server(settings, tool_turn(call("delete_path", path="keep.txt")))
     post(client, "/v1/chat", {"text": "Delete keep.txt"})
-    evs = events(post(client, "/v1/approvals", {"approvals": [False]}))
+    evs = events(post(client, "/v1/approvals", {"approvals": [False], "approval_id": waiting(client)}))
     assert said(evs) == DENIAL
+
+
+def test_an_answer_that_names_no_card_is_refused_and_the_card_still_waits(settings):
+    # Aura's ruling, 2026-12-25: without the card's id an answer was taken for whichever card waited, so a
+    # late Allow could approve another request. Refused before anything is decided, in each way of leaving it out.
+    client, aura, _ = server(settings, tool_turn(call("create_folder", path="Project Aura")), AIMessage("Created it."))
+    post(client, "/v1/chat", {"text": "Create a folder named Project Aura."})
+    card = waiting(client)
+    for body in ({"approvals": [True]}, {"approvals": [True], "approval_id": None}, {"approvals": [True], "approval_id": ""},
+                 {"approvals": [True], "approval_id": "a" * 65}):
+        refused = post(client, "/v1/approvals", body)
+        assert refused.status_code == 422 and refused.json()["detail"][0]["loc"] == ["body", "approval_id"], body
+        assert waiting(client) == card and client.get("/v1/health", headers=AUTH).json()["awaiting_approval"] is True
+        assert not (settings.vault_dir / "Project Aura").exists() and client.get("/v1/health", headers=AUTH).json()["busy"] is False
+    assert not [row for row in aura.toolbox.audit.entries() if row["event"] == "approval"]  # nothing was decided, either way
+    assert kinds(events(post(client, "/v1/approvals", {"approvals": [True], "approval_id": card})))[-1] == "done"
+    assert (settings.vault_dir / "Project Aura").is_dir()
+    assert [row["decision"] for row in aura.toolbox.audit.entries() if row["event"] == "approval"] == ["approved"]
 
 
 class Unreachable(ScriptedModel):
@@ -351,12 +374,107 @@ def test_hol_start_diagnostic_is_fixed_and_actionable(stage):
 # ── turn control ────────────────────────────────────────────────────────────────────────────
 
 
+# Requests that raise a card, by what asks: files, the tidy, the web, the sandbox, a Developer. Each goes
+# through the one step that gives a card its id (the end of a turn in brain.py).
+CARDS = {
+    "create_folder": {"path": "X"}, "write_file": {"path": "note.md", "content": "x"}, "delete_path": {"path": "keep.txt"},
+    "tidy_vault": {"paths": ["_scratch/old.md"]}, "web_search": {"query": "aura"}, "read_page": {"url": "https://example.com/"},
+    "crawl_site": {"url": "https://example.com/"}, "run_python": {"code": "print(1)"}, "ask_developer": {"task": "Tidy docs", "engine": "codex"},
+}
+
+
+@pytest.mark.parametrize("tool", sorted(CARDS))
+def test_every_kind_of_card_has_its_id_and_takes_its_answer(settings, tool):
+    # Aura's regression check, 2026-12-25: now that an answer must name its card, a card with no id could
+    # never be answered. Every card has one, the same in its event and in what waits, and its answer is taken.
+    import re
+    client, _, _ = server(settings, tool_turn(call(tool, **CARDS[tool])), AIMessage("Understood."))
+    (settings.vault_dir / "keep.txt").write_text("x")
+    evs = events(post(client, "/v1/chat", {"text": "Do it."}))
+    (card,) = [data for kind, data in evs if kind == "approval"]
+    assert re.fullmatch(r"a-[0-9a-f]{16}", card["approval_id"]) and [action["tool"] for action in card["actions"]] == [tool]
+    assert waiting(client) == card["approval_id"]
+    answered = post(client, "/v1/approvals", {"approvals": [False], "approval_id": card["approval_id"]})
+    assert answered.status_code == 200 and said(events(answered)) == DENIAL
+    assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None}
+    assert (settings.vault_dir / "keep.txt").read_text() == "x"
+
+
+def test_a_wrong_id_is_refused_and_the_card_still_waits(settings):
+    client, aura, _ = server(settings, tool_turn(call("create_folder", path="Project Aura")), AIMessage("Created it."))
+    post(client, "/v1/chat", {"text": "Create a folder named Project Aura."})
+    card = waiting(client)
+    refused = post(client, "/v1/approvals", {"approvals": [True], "approval_id": "a-0123456789abcdef"})
+    assert refused.status_code == 409 and refused.json()["stale"] is True and refused.json()["pending"]["approval_id"] == card
+    assert waiting(client) == card and not (settings.vault_dir / "Project Aura").exists()
+    assert not [row for row in aura.toolbox.audit.entries() if row["event"] == "approval"]
+    assert kinds(events(post(client, "/v1/approvals", {"approvals": [True], "approval_id": card})))[-1] == "done"
+    assert (settings.vault_dir / "Project Aura").is_dir()
+
+
+def test_a_card_that_cant_be_given_an_id_never_waits(settings):
+    # Code review, 2026-12-25: a card is given its id by a write to the state store. Where that write
+    # failed, the card waited with no id. No answer names such a card, so nothing could answer it, and
+    # it refused every later message until a restart. Now it doesn't wait: nothing runs, the turn says
+    # that it failed, and the next message is taken.
+    import sqlite3
+    client, aura, _ = server(settings, tool_turn(call("create_folder", path="Project Aura")), AIMessage("I couldn't ask you that."),
+                             AIMessage("Hello again."))
+    real = aura.toolbox.state.add_approval
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    aura.toolbox.state.add_approval = full
+    evs = events(post(client, "/v1/chat", {"text": "Create a folder named Project Aura."}))
+    assert "approval" not in kinds(evs) and kinds(evs)[-2:] == ["error", "done"]
+    assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None}
+    health = client.get("/v1/health", headers=AUTH).json()
+    assert health["awaiting_approval"] is False and health["busy"] is False
+    assert not (settings.vault_dir / "Project Aura").exists()
+    assert not [row for row in aura.toolbox.audit.entries() if row["event"] == "approval"]
+    aura.toolbox.state.add_approval = real
+    evs = events(post(client, "/v1/chat", {"text": "Hello?"}))  # not refused for a card that waits
+    assert kinds(evs)[-1] == "done" and said(evs)
+    # The model was told the request was never asked and never carried out.
+    from langchain_core.messages import ToolMessage
+    told = [m for m in aura._state().values["messages"] if isinstance(m, ToolMessage)]
+    assert told and "not asked and not carried out" in told[0].content and told[0].status == "error"
+    assert not (settings.vault_dir / "Project Aura").exists()
+
+
+def test_a_card_with_no_id_is_dropped_even_when_that_cant_be_written_down_either(settings):
+    # The same store may refuse both writes. The card still doesn't wait: the next message settles what was left.
+    import sqlite3
+    client, aura, _ = server(settings, tool_turn(call("create_folder", path="Project Aura")), AIMessage("Hello again."))
+    real_add, real_settle, settled = aura.toolbox.state.add_approval, aura._settle, []
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    def failing(*args, **kwargs):  # the settling of this card fails; a new message's own settling is the real one
+        from aura.brain import NOT_RECORDED
+        if args != (NOT_RECORDED,):
+            return real_settle(*args, **kwargs)
+        settled.append(args)
+        raise sqlite3.OperationalError("database or disk is full")
+
+    aura.toolbox.state.add_approval, aura._settle = full, failing
+    evs = events(post(client, "/v1/chat", {"text": "Create a folder named Project Aura."}))
+    assert "approval" not in kinds(evs) and "error" in kinds(evs) and len(settled) == 1
+    assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None}
+    assert client.get("/v1/health", headers=AUTH).json()["awaiting_approval"] is False
+    aura.toolbox.state.add_approval, aura._settle = real_add, real_settle
+    evs = events(post(client, "/v1/chat", {"text": "Hello?"}))
+    assert kinds(evs)[-1] == "done" and said(evs) == "Hello again." and not (settings.vault_dir / "Project Aura").exists()
+
+
 def test_one_turn_at_a_time(settings):
     client, _, _ = server(settings, AIMessage("x"))
     client.app.state.turn.acquire()
     try:
         assert post(client, "/v1/chat", {"text": "hi"}).status_code == 409
-        assert post(client, "/v1/approvals", {"approvals": [True]}).status_code == 409
+        assert post(client, "/v1/approvals", {"approvals": [True], "approval_id": "a-any"}).status_code == 409
         assert post(client, "/v1/conversation/new").status_code == 409
         assert client.get("/v1/health", headers=AUTH).json()["busy"] is True
     finally:
@@ -372,13 +490,13 @@ def test_a_pending_approval_must_be_answered_before_a_new_message(settings):
 
 def test_approvals_need_something_pending_and_the_right_count(settings):
     client, _, _ = server(settings, tool_turn(call("create_folder", path="X")))
-    assert post(client, "/v1/approvals", {"approvals": [True]}).status_code == 409
+    assert post(client, "/v1/approvals", {"approvals": [True], "approval_id": "a-none"}).status_code == 409
 
     post(client, "/v1/chat", {"text": "Create X"})
-    assert post(client, "/v1/approvals", {"approvals": [True, False]}).status_code == 422
+    assert post(client, "/v1/approvals", {"approvals": [True, False], "approval_id": waiting(client)}).status_code == 422
     # A malformed answer must not lose the pending approval.
     assert client.get("/v1/health", headers=AUTH).json()["awaiting_approval"] is True
-    assert kinds(events(post(client, "/v1/approvals", {"approvals": [True]})))[-1] == "done"
+    assert kinds(events(post(client, "/v1/approvals", {"approvals": [True], "approval_id": waiting(client)})))[-1] == "done"
 
 
 @pytest.mark.parametrize("body", [{"text": ""}, {"text": "x" * (CHAT_INPUT_TRANSPORT_MAX_CHARS + 1)}, {}, {"text": 5}])

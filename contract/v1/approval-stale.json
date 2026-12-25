@@ -1,6 +1,6 @@
 {
   "name": "approval-stale",
-  "about": "An answer that names another card than the one waiting is refused, whatever it decides: `stale` says so, and `pending` is the card that waits now.",
+  "about": "An answer that names another card than the one waiting is refused, whatever it decides: `stale` says so, and `pending` is the card that waits now. The id sent here is written as it was sent, since being the wrong one is the point.",
   "request": {
     "method": "POST",
     "path": "/v1/approvals",
@@ -12,7 +12,7 @@
       "approvals": [
         true
       ],
-      "approval_id": "<id>"
+      "approval_id": "a-0123456789abcdef"
     }
   },
   "response": {

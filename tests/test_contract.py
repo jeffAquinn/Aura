@@ -32,6 +32,7 @@ SOURCE = Path(__file__).read_text()
 # Every example in contract/v1/, by name. The folder holds exactly these, and each is held by one
 # exchange below.
 EXAMPLES = {"status", "chat-turn", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
+            "approval-no-id", "approval-waiting", "approval-none-waiting", "stop-nothing-running",
             "error-no-token", "error-wrong-host", "error-not-json", "error-invalid-body", "error-busy",
             "permissions-list", "permissions-change", "permissions-floor-refused",
             "connections-list", "connection-one", "connection-unknown", "connection-connect-refused", "connection-check-refused",
@@ -42,7 +43,7 @@ EXAMPLES = {"status", "chat-turn", "approval-card", "approval-denied", "approval
 MODEL = "example-model"  # the examples' model, by a name no default will ever change
 # What a client does with a card. The answer it gives when the person gives none is Deny, and every
 # answer names the card it answers by the card's own `approval_id`, so it can never approve another
-# card that has come to wait since (code review, 2026-12-25: the server takes an answer without one).
+# card that has come to wait since. The server takes no answer without one (`approval-no-id`).
 CARD = {"default": "deny", "bound": "every answer carries the card's approval_id",
         "answers": {"deny": {"approvals": [False], "approval_id": "<id>"}, "allow": {"approvals": [True], "approval_id": "<id>"}}}
 
@@ -106,14 +107,24 @@ def test_an_approval_card_and_its_answers_deny_first(settings, tmp_path):
     assert not (settings.vault_dir / "Project Aura").exists()
     server.exchange("approval-wrong-count", "An answer must hold one decision for each action. Any other number is refused, "
                     "and the card still waits.", "POST", "/v1/approvals", {**answer(card, "deny"), "approvals": []})
-    server.exchange("approval-stale", "An answer that names another card than the one waiting is refused, whatever it decides: "
-                    "`stale` says so, and `pending` is the card that waits now.",
-                    "POST", "/v1/approvals", {**answer(card, "allow"), "approval_id": "a-0123456789abcdef"})
+    server.exchange("approval-no-id", "An answer that names no card is refused before anything is decided, as any body the "
+                    "route doesn't take is. The card still waits, and nothing ran.",
+                    "POST", "/v1/approvals", {"approvals": [True]})
     assert not (settings.vault_dir / "Project Aura").exists()
+    server.exchange("approval-stale", "An answer that names another card than the one waiting is refused, whatever it decides: "
+                    "`stale` says so, and `pending` is the card that waits now. The id sent here is written as it was sent, "
+                    "since being the wrong one is the point.",
+                    "POST", "/v1/approvals", {**answer(card, "allow"), "approval_id": "a-0123456789abcdef"},
+                    varies={"request.body.approval_id": contract.AS_WRITTEN})
+    assert not (settings.vault_dir / "Project Aura").exists()
+    server.exchange("approval-waiting", "The card that waits now, with its id: what a client asks when it starts or connects "
+                    "again, so that it can show the card and answer that card and no other.", "GET", "/v1/approvals/pending")
     server.exchange("approval-denied", "Deny: nothing runs, and the reply is the fixed line that says so.",
                     "POST", "/v1/approvals", answer(card, "deny"))
     assert not (settings.vault_dir / "Project Aura").exists()
     assert kept("approval-denied")["response"]["events"][1] == {"event": "text", "data": {"text": DENIAL}}
+    server.exchange("approval-none-waiting", "No card waits: `pending` is null, and there is nothing to answer.",
+                    "GET", "/v1/approvals/pending")
     # The same card again in a new conversation, allowed this time. The card's own example is the one already held.
     server = serve(settings, tmp_path, ask, AIMessage("Created it."))
     again = server.client.post("/v1/chat", json=said, headers={"Authorization": f"Bearer {TOKEN}"})
@@ -134,6 +145,8 @@ def test_the_errors_every_client_meets(settings, tmp_path):
     server.exchange("error-invalid-body", "A body that is JSON but not what the route takes. This one refusal has another shape "
                     "than the rest: `detail`, a list that names each field at fault, where the others have `error`, a sentence.",
                     "POST", "/v1/chat", {"words": "Hi"})
+    server.exchange("stop-nothing-running", "Stopping is safe to repeat: with no turn running it changes nothing and says so.",
+                    "POST", "/v1/stop", {})
     server.client.app.state.turn.acquire()  # a turn is under way
     try:
         server.exchange("error-busy", "One turn at a time: a second is refused while the first runs.",
@@ -403,6 +416,15 @@ def test_a_card_whose_default_became_allow_fails():
             "approvals": [decision == "allow"], "approval_id": "<id>"}
     stale = kept("approval-stale")["response"]
     assert stale["status"] == 409 and stale["body"]["stale"] is True and stale["body"]["pending"]["approval_id"] == "<id>"
+    # The stale answer's own id is the wrong one, written as sent: as <id> it would read like a valid Allow (Aura's review).
+    sent = kept("approval-stale")["request"]["body"]["approval_id"]
+    assert sent == "a-0123456789abcdef" and sent != "<id>"
+    # An answer that names no card: refused as a body the route doesn't take, and the card still waits.
+    unnamed = kept("approval-no-id")
+    assert "approval_id" not in unnamed["request"]["body"] and unnamed["response"]["status"] == 422
+    assert unnamed["response"]["body"]["detail"][0]["loc"] == ["body", "approval_id"]
+    assert kept("approval-waiting")["response"]["body"]["pending"]["approval_id"] == "<id>"
+    assert kept("approval-none-waiting")["response"]["body"] == {"pending": None}
     contract.compare("approval-card", kept("approval-card"), kept("approval-card"))
 
 
@@ -443,6 +465,14 @@ def test_a_field_that_varies_is_still_held_to_its_type(tmp_path):
     assert contract.stable({"anthropic_models": ["a", "b"], "ollama_models": []}, tmp_path) == {"anthropic_models": "<names>", "ollama_models": "<names>"}
     with pytest.raises(ContractError, match="of strings"):
         contract.stable({"anthropic_models": ["a", 3]}, tmp_path)
+
+
+def test_a_field_can_be_kept_as_written_in_one_exchange(tmp_path):
+    sent = {"body": {"approval_id": "a-wrong", "approvals": [True]}}
+    assert contract.stable(sent, tmp_path) == {"body": {"approval_id": "<id>", "approvals": [True]}}
+    assert contract.stable(sent, tmp_path, varies={"body.approval_id": contract.AS_WRITTEN}) == sent
+    answer = {"body": {"pending": {"approval_id": "a-right"}}}  # and only there: the same name elsewhere still varies
+    assert contract.stable(answer, tmp_path, varies={"body.approval_id": contract.AS_WRITTEN}) == {"body": {"pending": {"approval_id": "<id>"}}}
 
 
 def test_a_field_named_with_what_holds_it_varies_only_there(tmp_path):

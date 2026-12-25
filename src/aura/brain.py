@@ -215,6 +215,9 @@ CHAT_INPUT_MIN_REPLY_TOKENS = 1_024
 CUT_SHORT = ("This was cut short (the user stopped the turn, or Aura restarted) before it finished, so it may "
              "have partly run. Don't assume either way; check before relying on it, and don't repeat it unless "
              "the user asks.")  # fmt: skip
+# What the model reads for a tool call whose approval card couldn't be recorded: it never waited, and nothing ran.
+NOT_RECORDED = ("Aura couldn't record this request for the user's approval, so it was not asked and not carried out. "
+                "Say so, and ask again only if the user still wants it.")  # fmt: skip
 DIRECT_FOLDER = re.compile(r"(?im)^\s*folder:\s*(\.|[A-Za-z0-9][A-Za-z0-9._/-]{0,199})\s*$")
 
 
@@ -3170,7 +3173,20 @@ class Aura:
             for request in self._pending.value["action_requests"]:
                 self._plan_steps.carded(request["name"], request["args"])  # the step waits for this card
             actions = self._actions(self._pending)
-            self.approval_id = self._register(self._pending, actions)
+            try:
+                self.approval_id = self._register(self._pending, actions)
+            except Exception:
+                # A card that couldn't be given its id can't be answered: no answer is taken that names no
+                # card. One that waited anyway would refuse every later message until a restart (code
+                # review, 2026-12-25). So it doesn't wait. What it asked for is recorded as not carried
+                # out, now or by the next message's own settling where that can't be written either, and
+                # the turn ends in the error.
+                self.approval_id = None
+                try:
+                    self._settle(NOT_RECORDED)
+                finally:
+                    self._pending = None
+                raise
             yield from self._advise(self._pending)  # model advice comes with a plan card (docs/model-advice.md)
             yield ApprovalNeeded(actions, self.approval_id)
         else:

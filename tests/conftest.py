@@ -356,11 +356,18 @@ def editing_turns(monkeypatch):
 
 
 REAL_TRASH = Path.home() / ".Trash"  # read once, before any test names another home
+# Off the Mac a removal goes to the folder beside the Vault, so the real Vault's own is guarded as
+# well (Aura's review, 2026-12-25): the usual one for a Mac and for Linux, and the one this run's
+# environment names. The variable is read as it is, not through Settings.from_env(), which would
+# load the project's .env file into every test's environment (security review, 2026-12-25).
+REAL_REMOVED = {platform_paths.removed_dir(Path(vault), mac=False)
+                for vault in (platform_paths.vault_dir(mac=True), platform_paths.vault_dir(mac=False), os.environ.get("AURA_VAULT_DIR")) if vault}
 
 
 @pytest.fixture(autouse=True)
 def real_trash_guard(monkeypatch):
-    """No test moves anything into the user's own Trash, or starts a record beside it. A test names
+    """No test moves anything into the user's own Trash or into the folder beside a real Vault
+    (`Aura Removed`), or starts a record beside either. A test names
     the place it removes to (`trash_dir`, a temporary Vault); one that doesn't, or code changed so
     that it no longer asks, would put test files among the user's own. That happened once, in a run
     that broke the code on purpose (2026-12-25; Aura's review asked for a guard, not a habit). Every
@@ -370,15 +377,16 @@ def real_trash_guard(monkeypatch):
 
     def guarded(source, destination, *args, **kwargs):
         place = Path(os.path.abspath(destination))
-        if any(REAL_TRASH in (path, *path.parents) for path in (place, Path(os.path.realpath(place.parent)))):
+        if any(real in (path, *path.parents) for real in (REAL_TRASH, *REAL_REMOVED)
+               for path in (place, Path(os.path.realpath(place.parent)))):
             reached.append(str(destination))
-            raise AssertionError(f"a test tried to move {source} into the real Trash ({destination})")
+            raise AssertionError(f"a test tried to move {source} into the real Trash, or beside a real Vault ({destination})")
         return real(source, destination, *args, **kwargs)
 
     monkeypatch.setattr(platform_paths, "remove_to", guarded)
     yield reached
     if reached:
-        pytest.fail(f"this test tried to move something into the real Trash: {reached}")
+        pytest.fail(f"this test tried to move something into the real Trash, or beside a real Vault: {reached}")
 
 
 # ---------------------------------------------------------------------------------------------------
