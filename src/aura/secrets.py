@@ -12,8 +12,9 @@ needs it. Only the names below can be stored: this is not a general-purpose pass
 
 from __future__ import annotations
 
+import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +34,20 @@ class KeySpec:
     example: str = ""  # what it looks like, for the error message
     last4_only: bool = False  # its hint shows only the last 4 characters (no fixed prefix to show)
     retired: bool = False  # no longer used: listed only while still stored (so it can be removed), never set
+
+
+log = logging.getLogger(__name__)
+
+CONNECTION_ID = r"[a-z][a-z0-9]{0,15}"  # a custom server's id: also the front of its tools' names (mcp_host.SERVER_ID)
+CONNECTION_TOKEN = re.compile(rf"conn\.({CONNECTION_ID})\.token")
+
+
+def connection_token(server_id: str) -> str:
+    """The Keychain name of a custom server's token. Raises SecretError for an id that isn't one."""
+    name = f"conn.{server_id}.token"
+    if not CONNECTION_TOKEN.fullmatch(name):
+        raise SecretError("that isn't a connection's id")
+    return name
 
 
 KEYS = {
@@ -89,6 +104,13 @@ class Secrets:
             backend = keyring.get_keyring()
         self.backend = backend
         self.record = audit_record
+        # The ids of the custom servers there are now (the Keychain can't be asked for a list). Set where Aura is built.
+        self.connections: Callable[[], Iterable[str]] = lambda: ()
+        self._token_names: list[str] = []
+        # Tokens typed for a custom server's review, by connection id, until the review is approved. In memory
+        # only: nothing is in the Keychain for a server the user hasn't approved, a denied review leaves no trace,
+        # and an approved connection's own token isn't touched by a review of the same id (code review, 2026-12-24).
+        self._held: dict[str, str] = {}
 
     def get(self, name: str) -> str | None:
         self._spec(name)
@@ -159,8 +181,43 @@ class Secrets:
             return f"{spec.prefix}…{value[-4:]}"
         return f"{value[:6]}…{spec.suffix.lstrip('.')}" if spec.suffix else f"{value[:4]}…{value[-4:]}"
 
+    def connection_tokens(self) -> list[str]:
+        """The names of the custom servers' tokens there may be now (the Keychain can't be asked for a list):
+        one for each connection `connections` names. Set where Aura is built."""
+        try:
+            self._token_names = [connection_token(server_id) for server_id in self.connections()]
+        except Exception:  # noqa: BLE001 - it never stops a read; the last list that could be made still stands
+            log.warning("the custom servers' ids couldn't be listed: their tokens are masked from the last list")
+        return self._token_names
+
+    def hold(self, server_id: str, token: str) -> None:
+        """Keep a pasted token for a review, after checking its shape. Raises SecretError."""
+        self._held[server_id] = self.spec_check(connection_token(server_id), token)
+
+    def held(self, server_id: str) -> str | None:
+        return self._held.get(server_id)
+
+    def drop(self, server_id: str) -> None:
+        self._held.pop(server_id, None)
+
+    def keep(self, server_id: str) -> None:
+        """The review was approved: the token typed for it becomes the connection's, in the Keychain."""
+        token = self._held.pop(server_id, None)
+        if token is not None:
+            self.set(connection_token(server_id), token)
+
+    def held_values(self) -> list[str]:
+        return list(self._held.values())
+
     @staticmethod
     def _spec(name: str) -> KeySpec:
-        if name not in KEYS:
-            raise SecretError(f"unknown key '{name}'")
-        return KEYS[name]
+        if name in KEYS:
+            return KEYS[name]
+        if found := CONNECTION_TOKEN.fullmatch(name):
+            # A custom server's token (Sprint 7 phase 2a): what the user pasted when they added it. Printable
+            # ASCII with no space, so it can't carry a line break into a header.
+            # Twelve characters at least: the masker doesn't mask anything shorter (masking.MIN_LITERAL).
+            return KeySpec(name, f"token of the custom server {found.group(1)}", min_length=12, group=f"conn.{found.group(1)}",
+                           pattern=r"[\x21-\x7e]{12,4096}", example="the token the server gave you: 12 characters or more, no spaces",
+                           last4_only=True)
+        raise SecretError(f"unknown key '{name}'")

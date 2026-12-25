@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -17,6 +17,7 @@ from aura.capabilities import (
     CAPABILITIES,
     Capability,
     check_registered,
+    may_arrive,
     skill_capability,
 )
 from aura.capabilities import (
@@ -108,6 +109,10 @@ class Toolbox:
     state: StateStore = field(default_factory=lambda: StateStore(None))  # turns, approvals, builds, vault tasks
     masker: Masker = field(default_factory=Masker)  # secrets out of tool output, audit entries and replies
     skill_rows: list[Capability] = field(default_factory=list)  # the loaded skills' rows, as of all_tools()
+    # Tools from outside that arrive at run time, each with a row of its own (a custom server's, from Sprint 7
+    # phase 2): a source gives (tool, row) pairs at every rebuild, as the skills give theirs.
+    sources: list[Callable[[], Iterable[tuple[BaseTool, Capability]]]] = field(default_factory=list)
+    added_rows: list[Capability] = field(default_factory=list)  # their rows, as of all_tools()
     skill_state: tuple[tuple[str, str], ...] = ()  # the loaded skills' (name, digest), as of all_tools()
     local_server: Any = None  # Aura's llama-server (aura.llama_server), set by the server only
     plans: Any = None  # aura.plans.PlanStore: plans in state.sqlite, a copy in _scratch/Plans/
@@ -121,6 +126,8 @@ class Toolbox:
     concepts: Any = None  # aura.concepts.ConceptStore: the Concept Ledger, approved by the user
     shelf: Any = None  # aura.shelf_index.ShelfIndex: the Best Practices shelf's Guides and Notes
     lineage: Any = None  # aura.lineage.Lineage: who used which file version, and what came of it (T4)
+    mcp: Any = None  # connections.mcp_host.McpHost: the custom servers' tools, one of `sources`
+    pins: Any = None  # connections.mcp_pins.PinStore: the custom servers the user approved, and their pins
     containment: Any = None  # aura.containment.Containment: stops work by its name in those records (T5)
     reading: WebReading | None = None  # read_page, map_site, crawl_site: the Web Reader behind site grants
     _checkpointer: Any = field(default=None, repr=False)
@@ -164,15 +171,52 @@ class Toolbox:
         """The built-in tools, every approved and enabled skill, and the tools of whatever is
         connected (all re-read on each rebuild). `seen`: the user's settings as the caller read them
         for this rebuild (PermissionStore.snapshot); with none they are read here."""
+        return self.fresh(seen)[0]
+
+    def fresh(self, seen: Any = None) -> tuple[list[BaseTool], Any]:
+        """The tools, and the reading of the user's settings they were filtered by. The settings are read
+        after the tools and their rows are gathered: a setting for a row that arrives at run time (a custom
+        server's tool) can only be applied once that row is there (code review, 2026-12-24: taken first, a
+        custom tool the user had turned off loaded again after a restart)."""
         loaded = self.skills.loaded()  # one scan of the skill folders for both
         tools = [*self.tools, *self.skills.tools(loaded=loaded), *connection_tools(self.connections, self.live.inbox)]
         self.skill_rows = self.skills.capabilities(loaded)
         self.skill_state = tuple((s.name, s.digest) for s in loaded)  # a re-approved skill changes its digest
-        check_registered((t.name for t in tools), self.skill_rows)  # no row: no known floor
+        arrived, self.added_rows = self._arrived({t.name for t in tools})
+        tools += arrived
+        check_registered((t.name for t in tools), self.run_rows)  # no row: no known floor
         if self.permissions is not None:  # Sprint 7: a tool the user turned off isn't loaded, for any agent built from this
-            off = (seen or self.permissions.snapshot()).off
-            tools = [t for t in tools if t.name not in off]
-        return tools
+            seen = seen or self.permissions.snapshot()
+            tools = [t for t in tools if t.name not in seen.off]
+        return tools, seen
+
+    @property
+    def run_rows(self) -> list[Capability]:
+        """The rows that aren't in the code's table: the loaded skills' and those that arrived, as of all_tools()."""
+        return [*self.skill_rows, *self.added_rows]
+
+    def _arrived(self, taken: set[str]) -> tuple[list[BaseTool], list[Capability]]:
+        """The tools the sources give now, each with its row. One that may not arrive (capabilities.may_arrive)
+        is left out and audited, and so is everything from a source that fails: nothing from outside can
+        take a name, drop a floor or stop Aura's own tools loading."""
+        tools: list[BaseTool] = []
+        rows: list[Capability] = []
+        taken = set(taken)
+        for source in self.sources:
+            try:
+                pairs = list(source())
+            except Exception as error:  # noqa: BLE001 - whatever a source does, the rest still loads
+                self.audit.record("runtime_source_failed", error=type(error).__name__)
+                continue
+            for tool, row in pairs:
+                why = may_arrive(getattr(tool, "name", ""), row, taken)
+                if why:
+                    self.audit.record("runtime_tool_refused", tool=str(getattr(tool, "name", ""))[:80], why=why)
+                    continue
+                taken.add(tool.name)
+                tools.append(tool)
+                rows.append(row)
+        return tools, rows
 
     @classmethod
     def from_settings(
@@ -323,9 +367,10 @@ class Toolbox:
         from aura.permissions import ALLOWED, NOT_CHECKED, PermissionStore
 
         box.permissions = PermissionStore(
-            settings.data_dir, audit, lambda: capability_rows(box.skill_rows), state=state,
+            settings.data_dir, audit, lambda: capability_rows(box.run_rows), state=state,
             held=lambda: bool(vault.policy().restricted),
-            connected=lambda: [t.name for t in connection_tools(box.connections, box.live.inbox)])
+            connected=lambda: [*(t.name for t in connection_tools(box.connections, box.live.inbox)),
+                               *(row.name for row in box.added_rows)])
         vault.checks_refused = lambda: "" if box.permissions.setting("read_file") == ALLOWED else NOT_CHECKED
         # The Improvement Scout (improvement-scout-design.md): a read-only, ranked report of what Aura's own code and
         # records suggest improving next. It is made after the daily deep pass, and after the first pass when there is
@@ -367,6 +412,25 @@ class Toolbox:
         vault.derived = (*vault.derived, box.concepts.copy_held)
         box.shelf = ShelfIndex(vault.root, holds=holds)
         box.lineage = lineage
+        # Custom servers (Sprint 7 phase 2a; connections/mcp_host.py): their approved tools arrive at each rebuild
+        # with rows of their own. None is approved until the user adds a server in Settings, Connections.
+        from aura.connections.mcp_host import McpHost
+        from aura.connections.mcp_pins import PinStore
+
+        box.pins = PinStore(settings.data_dir, audit)
+        box.mcp = McpHost(audit, box.pins.servers, records=lineage)  # only what is approved and still matches its pins
+        box.sources.append(box.mcp.source)
+        box.mcp.on_changed = box.pins.pause  # a pinned definition changed: paused until the user approves it again
+        # A server's token (R6): in the Keychain under the connection's id, read at each connect, masked like every key.
+        from aura.secrets import connection_token
+
+        box.mcp.token = lambda server_id: secrets.get(connection_token(server_id))
+        secrets.connections = lambda: {*(r.id for r in box.pins.records()),
+                                       *(t.skill for t in workshop.connection_reviews(open_only=False))}
+        workshop.secrets, workshop.masker = secrets, masker
+        continuous.recheck_connections = box.mcp.recheck
+        workshop.mcp, workshop.pins = box.mcp, box.pins
+        workshop.held = lambda: bool(vault.policy().restricted)
         from aura.containment import Containment
 
         box.containment = Containment(state, audit)  # Security T5-3: the server adds the turn and the sessions

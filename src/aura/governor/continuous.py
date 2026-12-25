@@ -106,6 +106,8 @@ class ContinuousAudit:
         # Aura's own packages (installed_packages, the server's). None: they aren't checked.
         self.own = own
         self.on_change: Callable[[], None] = lambda: None  # reload Aura's tools
+        # The custom servers' daily look (connections/mcp_host.py McpHost.recheck): True if one was paused.
+        self.recheck_connections: Callable[[], bool] = lambda: False
         # Called with the kind after each pass that ran (the Improvement Scout makes its report then).
         self.after: Callable[[str], None] = lambda kind: None
         self._running = threading.Lock()  # one pass at a time
@@ -160,6 +162,12 @@ class ContinuousAudit:
             self._skills(kind, now)
         finally:
             self._check_own(kind, now)  # after the skills, on every way out: it never delays or stops their check
+            if kind == DEEP:  # once a day: what each custom server lists, against what was approved (R3)
+                try:
+                    if self.recheck_connections():
+                        self.on_change()
+                except Exception as e:  # noqa: BLE001 - never raises, and never holds up the rest
+                    log.warning("the custom servers' recheck failed: %s", type(e).__name__)
         return self.state()
 
     def _skills(self, kind: str, now: str) -> None:

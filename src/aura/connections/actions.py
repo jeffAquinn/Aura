@@ -23,17 +23,19 @@ from typing import Any
 import httpx
 from langchain_core.tools import BaseTool, tool
 
-from aura.capabilities import CAPABILITIES
+from aura.capabilities import CAPABILITIES, Capability, outward, r2_tools
 from aura.connections import Connections, ConnectionsError
 
 MAX_CHARS = 6000  # what one read returns: the model's window is 16k tokens
-PRIVATE_READS = ("gmail_read", "calendar_read", "drive_read", "slack_read", "discord_read", "new_messages")
+# The three tables below are the rows in the code. Rows can also arrive at run time, so what Aura's agent
+# works from is capabilities.private_reads, r2_tools and outward over the rows there are now (brain.py).
+PRIVATE_READS = tuple(c.name for c in CAPABILITIES if c.private)
 # R2 across a plan (docs/orchestration.md T8): the calls that send data off this Mac with no card of
 # their own. Once a running plan has read private data, each of these asks too. (Web searches, sends,
 # writes and Developer jobs always ask already.) Derived from the Registry, so a new row is covered.
-R2_TOOLS = tuple(c.name for c in CAPABILITIES if c.egress != "none" and c.floor == "none")
+R2_TOOLS = tuple(c.name for c in CAPABILITIES if c.name in r2_tools(CAPABILITIES))
 # R1 floors of the connections: sending, posting, drafting, adding events (from the Capability Registry).
-OUTWARD = tuple(c.name for c in CAPABILITIES if c.owner == "connection" and c.floor == "ask")
+OUTWARD = tuple(c.name for c in CAPABILITIES if c.name in outward(CAPABILITIES))
 
 
 def untrusted(source: str, text: str) -> str:
@@ -518,11 +520,28 @@ def describe_outward(name: str, args: dict[str, Any]) -> str:
     return name
 
 
-def describe_r2(name: str, args: dict[str, Any], tainted_by: str) -> str:
-    """The card for a call that asks only because the running plan read private data (R2, T8)."""
+def describe_added(row: Capability, args: dict[str, Any], tainted_by: str | None) -> str:
+    """The card for a call of a tool that arrived at run time and has a floor: every argument in full,
+    hidden or non-ASCII characters written as \\u codes, whether it leaves this Mac, and whether this
+    conversation has read private data. The tool's own description is the outside's word and isn't shown here."""
     import json
 
-    row = next(c for c in CAPABILITIES if c.name == name)
+    sent = json.dumps(args, ensure_ascii=True, sort_keys=True)
+    where = row.goes_to or {"internet": "the internet", "account": f"your {row.family} account"}.get(row.egress)
+    lines = [f"{row.name}: sends exactly this to {where}: {sent}" if where else f"{row.name}: runs with exactly this: {sent}"]
+    if where:
+        lines.append("This leaves this Mac.")
+        if tainted_by:
+            lines.append(f"This conversation read your private data ({tainted_by}): check it contains nothing private.")
+    return "\n".join(lines)
+
+
+def describe_r2(name: str, args: dict[str, Any], tainted_by: str, row: Capability | None = None) -> str:
+    """The card for a call that asks only because the running plan read private data (R2, T8). `row`: the
+    call's row when it arrived at run time (the table doesn't have it)."""
+    import json
+
+    row = row or next(c for c in CAPABILITIES if c.name == name)
     where = "the internet" if row.egress == "internet" else f"your {row.family} account"
     # Every argument in full, hidden or non-ASCII characters written as \u codes: what the card shows
     # is exactly what leaves (the Egress Gatekeeper's rule for queries).
@@ -535,13 +554,24 @@ def describe_r2(name: str, args: dict[str, Any], tainted_by: str) -> str:
             "from then on, anything that leaves this Mac waits for you (R2). Check it contains nothing private.")
 
 
-def turn_is_tainted(messages: list[Any]) -> bool:
-    """R2: has this turn read private data (or is it reading some in this same step)?"""
+def turn_has_read(messages: list[Any], private: Any = PRIVATE_READS) -> str | None:
+    """The private read whose result this turn already holds, or None. A call that is only being asked
+    for doesn't count: the card of a private read must not say that private data was read because of itself."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    start = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
+    return next((m.name for m in messages[start + 1:] if isinstance(m, ToolMessage) and m.name in private
+                 and getattr(m, "status", "") != "error"), None)
+
+
+def turn_is_tainted(messages: list[Any], private: Any = PRIVATE_READS) -> bool:
+    """R2: has this turn read private data (or is it reading some in this same step)? `private`: the
+    private reads among the rows there are now."""
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
     start = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
     turn = messages[start + 1 :]
-    if any(isinstance(m, ToolMessage) and m.name in PRIVATE_READS for m in turn):
+    if any(isinstance(m, ToolMessage) and m.name in private for m in turn):
         return True
     last = next((m for m in reversed(turn) if isinstance(m, AIMessage)), None)
-    return bool(last and any(c["name"] in PRIVATE_READS for c in last.tool_calls))
+    return bool(last and any(c["name"] in private for c in last.tool_calls))

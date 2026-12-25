@@ -82,6 +82,13 @@ public protocol AuraTransport: ComputerChannel {
     func changePermissions(_ changes: [PermissionChange]) async throws -> PermissionList
     /// `scope`: a family's name, or "all".
     func resetPermissions(_ scope: String) async throws -> PermissionList
+    /// Custom servers (Settings → Connections): the list, adding one, its review, the card's answer, removing one.
+    func customServers() async throws -> CustomServerList
+    /// `token`: handed over once, for the server to keep in the Keychain.
+    func addCustomServer(id: String, name: String, url: String, token: String?) async throws -> ConnectionReview
+    func connectionReview(_ id: String) async throws -> ConnectionReview
+    func decideCustomServer(_ id: String, task: String, approve: Bool, tools: [String]) async throws -> ConnectionReview
+    func removeCustomServer(_ id: String) async throws
     func developer() async throws -> DeveloperInfo
     /// A user-requested, no-write verification of the signed-in Claude Code or Codex account.
     func checkDeveloper(_ engine: String) async throws -> EngineInfo
@@ -325,6 +332,15 @@ extension AuraTransport {
     public func permissions() async throws -> PermissionList { PermissionList() }
     public func changePermissions(_ changes: [PermissionChange]) async throws -> PermissionList { throw AuraClientError.badResponse }
     public func resetPermissions(_ scope: String) async throws -> PermissionList { throw AuraClientError.badResponse }
+    public func customServers() async throws -> CustomServerList { CustomServerList() }
+    public func addCustomServer(id: String, name: String, url: String, token: String?) async throws -> ConnectionReview {
+        throw AuraClientError.badResponse
+    }
+    public func connectionReview(_ id: String) async throws -> ConnectionReview { throw AuraClientError.badResponse }
+    public func decideCustomServer(_ id: String, task: String, approve: Bool, tools: [String]) async throws -> ConnectionReview {
+        throw AuraClientError.badResponse
+    }
+    public func removeCustomServer(_ id: String) async throws { throw AuraClientError.badResponse }
     public func approve(decisions: [ApprovalDecision]) -> AsyncThrowingStream<AuraEvent, Error> {
         approve(decisions.map(\.approved))
     }
@@ -1168,6 +1184,32 @@ public final class AuraClient: AuraTransport {
         var r = request("/v1/permissions", body: Body(reset: scope))
         r.httpMethod = "PUT"
         return try Self.decoder.decode(PermissionList.self, from: await send(r))
+    }
+
+    public func customServers() async throws -> CustomServerList {
+        try Self.decoder.decode(CustomServerList.self, from: await send(request("/v1/mcp")))
+    }
+
+    public func addCustomServer(id: String, name: String, url: String, token: String?) async throws -> ConnectionReview {
+        struct Body: Encodable { let id: String; let name: String; let url: String; let token: String? }
+        return try Self.decoder.decode(ConnectionReview.self,
+                                       from: await send(request("/v1/mcp", body: Body(id: id, name: name, url: url, token: token))))
+    }
+
+    public func connectionReview(_ id: String) async throws -> ConnectionReview {
+        try Self.decoder.decode(ConnectionReview.self, from: await send(request("/v1/tasks/\(id)")))
+    }
+
+    public func decideCustomServer(_ id: String, task: String, approve: Bool, tools: [String]) async throws -> ConnectionReview {
+        struct Body: Encodable { let task: String; let approve: Bool; let tools: [String] }
+        return try Self.decoder.decode(ConnectionReview.self, from: await send(
+            request("/v1/mcp/\(id)/decide", body: Body(task: task, approve: approve, tools: tools))))
+    }
+
+    public func removeCustomServer(_ id: String) async throws {
+        var r = request("/v1/mcp/\(id)")
+        r.httpMethod = "DELETE"
+        _ = try await send(r)
     }
 
     // MARK: - the Developer and keys (Sprint 6)

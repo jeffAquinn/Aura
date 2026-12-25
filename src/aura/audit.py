@@ -41,12 +41,12 @@ VAULT = {"deleted", "trashed", "scratch_swept", "file_written", "folder_created"
          "wisdom_retrieved"}
 KINDS = (("containers", ("container_", "sandbox_", "docker_", "developer_image_", "needs_image_", "hol_terminal_started",
                          "hol_terminal_stopped", "web_reader_image_")), ("egress", ("egress_", "search_", "web_read", "site_")),
-         ("vault", ("vault_",)), ("connections", ("connection_", "secret_", "slack_", "developer_connection")),
+         ("vault", ("vault_",)), ("connections", ("connection_", "secret_", "slack_", "developer_connection", "mcp_")),
          ("actions", ("approval", "code_run", "skill_", "module_", "resolution_", "agent_", "build_", "developer_run", "developer_model_", "hol_", "continuous_", "scout_",
                          "persona_", "voice_", "capabilities_", "local_model_", "local_provider_", "context_", "model_advice_", "model_reply_", "plan_",
                          "verification_", "correction_", "ledger_", "change_", "disk_cache_", "personal_data_", "path_",
                       "conversation_tainted", "defensive_analysis_", "agency_", "read_claim", "concept_", "synthesis_",
-                      "permission")))  # fmt: skip
+                      "permission", "runtime_")))  # fmt: skip
 
 
 GENESIS = "0" * 64

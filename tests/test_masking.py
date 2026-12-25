@@ -123,6 +123,12 @@ def test_for_secrets_masks_the_original_long_json_scalar(literal):
         def get(self, name):
             return literal if name == "anthropic_api_key" else None
 
+        def connection_tokens(self):
+            return []
+
+        def held_values(self):
+            return []
+
     assert Masker.for_secrets(FakeSecrets()).mask(literal) == MASK
 
 

@@ -161,7 +161,7 @@ public final class PermissionStore {
             loaded = true
             error = nil
         } catch {
-            self.error = Self.words(error, else: "The permissions couldn't be loaded.")
+            self.error = FriendlyMessage.serverWords(error, else: "The permissions couldn't be loaded.")
         }
     }
 
@@ -186,12 +186,7 @@ public final class PermissionStore {
             list = try await work()
             error = nil
         } catch {
-            self.error = Self.words(error, else: "The setting couldn't be changed. Nothing was changed.")
+            self.error = FriendlyMessage.serverWords(error, else: "The setting couldn't be changed. Nothing was changed.")
         }
-    }
-
-    private static func words(_ error: Error, else fallback: String) -> String {
-        if case AuraClientError.http(_, let message) = error, !message.isEmpty { return message }
-        return fallback
     }
 }

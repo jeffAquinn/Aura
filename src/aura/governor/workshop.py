@@ -23,7 +23,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -35,9 +35,11 @@ from aura.agents import AgentError, AgentRegistry, without_finders_files
 from aura.agents import load_manifest as load_agent_manifest
 from aura.audit import AuditLog
 from aura.config import Settings
+from aura.connections import mcp_host
 from aura.governor import (
     AuditReport,
     Finding,
+    connection_audit,
     evidence,
     field_notes,
     module_audit,
@@ -55,6 +57,7 @@ from aura.governor.modules import (
 from aura.governor.provenance import check_package, normalize, resolve
 from aura.governor.scan import FileUse, scan_skill
 from aura.holds import fresh_copy
+from aura.secrets import SecretError, connection_token
 from aura.skills import (
     HOL_RUNNER,
     LIVE_SKILLS,
@@ -153,7 +156,7 @@ IMAGE_LOCK_WAIT = 2 * INSPECT_TIMEOUT + 2 * BUILD_TIMEOUT + 300.0
 class Task:
     id: str
     skill: str
-    kind: str = "skill"  # skill | skill_edit | agent | field_note | module; `skill` kept for older clients' labels
+    kind: str = "skill"  # skill | skill_edit | agent | field_note | module | connection; `skill` kept for older clients' labels
     stage: str = "staging"  # staging -> auditing -> awaiting -> deployed | rejected | failed
     message: str = ""
     created: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
@@ -179,12 +182,19 @@ class Task:
     note: field_notes.Change | None = None  # kind "field_note": the port's exact text before and after
     module: module_audit.Result | None = None  # kind "module": what was read, and what approving puts on the list
     proposal: str = ""  # kind "field_note": its proposal file's name, on every record of what became of it
+    # kind "connection": a custom server on its Connection Card. `connection` is the card as the app is shown it;
+    # `verdicts` the audit's word on each tool; `definitions` the server's own, as they were audited, by name
+    # (each whole: what is approved is pinned from these, and they are never published).
+    connection: dict[str, Any] | None = None
+    verdicts: list[connection_audit.ToolVerdict] = field(default_factory=list)
+    definitions: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def public(self) -> dict[str, Any]:
         r = self.report
         return {"id": self.id, "skill": self.skill, "kind": self.kind, "stage": self.stage, "message": self.message,
                 "created": self.created, "report": r.to_dict() if r else None, "origin": self.origin,
-                "progress": self.progress, "phase": self.phase, "error": self.error or None}  # fmt: skip
+                "progress": self.progress, "phase": self.phase, "error": self.error or None,
+                **({"connection": self.connection} if self.connection else {})}  # fmt: skip
 
 
 class Workshop:
@@ -199,6 +209,15 @@ class Workshop:
         self.modules = ModuleList(settings.data_dir / modules.FILE)
         self.run_suite = run_suite
         self.records: Any = None  # aura.lineage.Lineage, set where Aura is built (Security T4i-4)
+        # Custom servers (Sprint 7 phase 2a), each set where Aura is built: the host that asks a server for its
+        # list, the store approving writes to, whether a security hold is active (then nothing is approved), the
+        # Keychain store (a server's pasted token is kept there and nowhere else, R6) and the masker, which is
+        # told at once when a token is stored.
+        self.mcp: Any = None
+        self.pins: Any = None
+        self.held: Callable[[], bool] = lambda: False
+        self.secrets: Any = None
+        self.masker: Any = None
         self.on_deployed: Callable[[], None] = lambda: None
         self.tasks: dict[str, Task] = {}
         self._one_at_a_time = threading.Lock()
@@ -385,6 +404,134 @@ class Workshop:
     # ── modules the user asks for (module-allowlist-design.md, M4; governor/module_audit.py) ──
 
     _modules_lock = threading.Lock()  # one decision per card
+
+    # ── custom servers (Sprint 7 phase 2a; connections/mcp_host.py, governor/connection_audit.py) ─────────
+
+    _connections_lock = threading.Lock()  # one decision per card
+
+    def connection_reviews(self, open_only: bool = True) -> list[Task]:
+        """The reviews of custom servers, newest first: those still running or on their card, or all of them."""
+        return sorted((t for t in self.tasks.values() if t.kind == "connection" and (not open_only or t.stage in OPEN)),
+                      key=lambda t: t.created, reverse=True)
+
+    def request_connection(self, server_id: str, name: str, url: str, token: str | None = None) -> Task:
+        """Audit a custom server for its Connection Card. Only a person starts this, from Settings, Connections;
+        no model has a tool for it. Nothing is sent until the id, the name and the address pass the rules that
+        need no network; then the server is asked for its list of tools, and for nothing else."""
+        server_id, name, url = server_id.strip(), " ".join(name.split()), url.strip()
+        if self.mcp is None or self.pins is None:
+            raise WorkshopError("custom servers aren't available in this Aura")
+        if not name or len(name) > 60:
+            raise WorkshopError("give the connection a name of up to 60 characters")
+        if early := [f.message for f in connection_audit.preflight(server_id, name, url) if f.severity == "red"]:
+            raise WorkshopError(early[0])
+        if any(t.skill == server_id for t in self.connection_reviews()):
+            raise WorkshopError(f"{server_id} is already being reviewed")
+        existing = self.pins.get(server_id)
+        if existing is None:
+            if self.secrets is not None:  # an id with no connection has no token: one left by an earlier life is removed
+                self.secrets.delete(connection_token(server_id))
+        elif mcp_host.parse_address(existing.url)[1:] != mcp_host.parse_address(url)[1:]:
+            # A connection's token belongs to its host. Looking at the same id again asks that host only; another
+            # address under this id would be sent the token before any card (both reviews, 2026-12-24).
+            raise WorkshopError(f"'{server_id}' is the connection to {mcp_host.parse_address(existing.url)[1]}. "
+                                "Remove it first, or give this server another id.")
+        if token:  # held in memory for this review, its shape checked first; the Keychain gets it only on approval
+            if self.secrets is None:
+                raise WorkshopError("a token can't be kept in this Aura")
+            try:
+                self.secrets.hold(server_id, token)
+            except SecretError as error:
+                raise WorkshopError(str(error)) from None  # its words name the kind of value, never the value
+        task = Task(id=self._new_id(), skill=server_id, kind="connection", stage="auditing")
+        self.audit.record("connection_requested", connection=server_id, task=task.id)
+        self.tasks[task.id] = task
+        if token and self.masker is not None:
+            self.masker.refresh()  # masked from now, not from the masker's next look
+        threading.Thread(target=lineage.in_background("job:workshop-connection", self._run_connection),
+                         args=(task, server_id, name, url), daemon=True).start()
+        return task
+
+    def _run_connection(self, task: Task, server_id: str, name: str, url: str) -> None:
+        try:
+            self._checkpoint(task, 20, "Asking the server for its list of tools…")
+            typed = self.secrets.held(server_id) if self.secrets is not None else None
+            definitions = self.mcp.fetch(mcp_host.Server(id=server_id, name=name, url=url), token=typed)
+            self._checkpoint(task, 80, "Reading every definition…")
+            others = [r.id for r in self.pins.records() if r.id != server_id]  # its own id is free to it: a re-approval
+            report, verdicts = connection_audit.audit(server_id, name, url, definitions, others)
+            self.audit.record("connection_audited", connection=server_id, task=task.id, risk=report.risk,
+                              blocked=report.blocked, tools=len(verdicts))
+            task.report = report
+            before = self.pins.get(server_id)  # a re-approval: what was approved, against what the server lists now
+            has_token = bool(typed) or (self.secrets is not None and self.secrets.get(connection_token(server_id)) is not None)
+            task.verdicts = verdicts
+            usable = {v.name for v in verdicts if v.available}  # by name: an available tool's name is listed once
+            task.definitions = {d["name"]: d for d in definitions if isinstance(d, dict) and d.get("name") in usable}
+            task.connection = {"id": server_id, "name": name, "url": url, "host": mcp_host.parse_address(url)[1],
+                               "credential": mcp_host.CREDENTIAL[has_token],
+                               "tools": [v.public() for v in verdicts], "limit": connection_audit.MAX_CHOSEN,
+                               "changes": mcp_host.changes(before.tools, definitions) if before is not None else []}
+            task.progress, task.phase = 100, "Audit complete"
+            task.message = "Blocked: see the findings." if report.blocked else "Ready for your review."
+            task.stage = "awaiting"
+        except AuditCancelled:
+            task.stage, task.phase, task.message = "cancelled", "Cancelled", "Cancelled. Nothing was added."
+            self._forget_token(server_id)
+        except Exception as error:  # noqa: BLE001 — any failure ends the request, and nothing is added
+            task.error = (str(error).strip() or type(error).__name__)[:1_200]
+            task.stage, task.phase, task.message = "failed", "Failed", f"The audit couldn't finish: {task.error}"
+            self._forget_token(server_id)
+
+    def _forget_token(self, server_id: str) -> None:
+        """A review ended with nothing approved: the token typed for it is dropped. It was never in the Keychain,
+        and a connection of that id that is already approved keeps its own."""
+        if self.secrets is not None:
+            self.secrets.drop(server_id)
+
+    def decide_connection(self, task_id: str, server_id: str, approve: bool, tools: Iterable[str] = ()) -> Task:
+        """The user's answer on a Connection Card. Approving pins the tools they picked, from the definitions
+        that were audited (the server is asked nothing more), and loads them at Aura's next turn."""
+        task = self.tasks.get(task_id)
+        if task is None or task.kind != "connection" or task.skill != server_id:
+            raise WorkshopError("no such review of that connection")
+        with self._connections_lock:
+            if task.stage != "awaiting":
+                raise WorkshopError(f"this task is {task.stage}, not awaiting a decision")
+            assert task.report is not None and task.connection is not None
+            found = task.connection
+            if not approve:
+                task.stage, task.message = "rejected", "Denied. Nothing was added."
+                self._forget_token(server_id)
+                try:
+                    self.audit.record("connection_denied", connection=server_id, task=task.id)
+                except OSError as error:
+                    raise _not_recorded(f"The denial took effect: {server_id} wasn't added.", error) from error
+                return task
+            if self.held():
+                raise WorkshopError("A security hold is active: no connection is approved until it is released.")
+            if task.report.blocked:
+                raise WorkshopError("a blocked connection can't be approved")
+            try:
+                chosen = connection_audit.choose(task.verdicts, tools)
+            except ValueError as error:
+                raise WorkshopError(str(error)) from error
+            try:  # the store puts the approval on record before it saves: no connection loads without one
+                self.pins.approve(server_id, found["name"], found["url"], [task.definitions[v.name] for v in chosen])
+            except OSError as error:
+                raise WorkshopError("the approval couldn't be saved. Nothing was added; decide again.") from error
+            if self.secrets is not None and self.secrets.held(server_id) is not None:
+                try:  # the token typed for this review is now the connection's
+                    self.secrets.keep(server_id)
+                except Exception as error:  # approved without its token: paused, and said, never half-working
+                    self.pins.pause(server_id, "its token couldn't be kept in the Keychain. Add the server again with the token.")
+                    self.secrets.drop(server_id)
+                    task.stage, task.message = "failed", "Approved, but its token couldn't be kept, so it is paused. Add it again."
+                    raise WorkshopError(task.message) from error
+            self.mcp.forget(server_id)  # a session kept for the record this one replaces is another connection's
+            task.stage, task.message = "deployed", "Approved. Its tools load at Aura's next turn, and each call asks first."
+            self.on_deployed()
+            return task
 
     def request_module(self, name: str, version: str = "", wait: bool = False) -> Task:
         """Audit a module for the approved list. Only a person starts this, from the Workshop; no model has a
@@ -1390,6 +1537,8 @@ class Workshop:
             return self._decide_field_note(task, approve)
         if task.kind == "module":
             return self._decide_module(task, approve)
+        if task.kind == "connection":  # it needs the tools the user picked: its own route (decide_connection)
+            raise WorkshopError("a connection is decided on its own card, in Settings, Connections")
         if not approve:
             self._cleanup(task)
             self._ended_unapproved(task)

@@ -1,6 +1,14 @@
 # Aura Sprint 7: Connections. Technical Design (v1)
 
 **From:** Claude (Lead Developer) · **To:** Gemma (Architect) · **Status:** proposal for review. No Sprint 7 code has been written.
+
+**What was built, and where it departs from this proposal (2026-12-24).** Gemma approved D1 to D6 as proposed; Aura, architect since 2026-11-26, reaffirmed them on 2026-12-24 with the notes below. The proposal is kept as written. The designs that were built are in the Vault: `permissions-design.md` (phase 1, shipped) and `mcp-host-design.md` (phase 2).
+- **Google, Slack and Discord** are Aura's own connections on the vendors' REST APIs (`src/aura/connections/`), not MCP servers. That departs from D2's first choice and from D3, which proposed a first-party Discord MCP server in a container.
+- **Floors of custom servers (D1, §2).** The proposal floored every custom tool "that doesn't claim to be read-only". Phase 2 floors every custom tool: each call asks, and a read-only label is shown only as the server's claim (the user's decision, 2026-12-24; Aura agreed).
+- **The client (§3).** The proposal pinned the official SDK, `mcp` 2.3.x. Phase 2 uses a small client of Aura's own on `httpx` (the user's decision, 2026-12-24). The scan found the SDK clean, and it accepts a caller's HTTP client, but any import of it loads its whole server side, one of its dependencies replaces uvicorn's exit handler in the importing process (Aura's own server is one), and it adds five packages. The findings are in `mcp-t0-report.md`.
+- **Local servers (R4), npm provenance and OAuth discovery** are not in phase 2. Custom servers are remote (HTTPS) only, with no sign-in or a pasted token.
+- **Where it is in the app (§6).** Permissions opens from Settings and from the menus, and custom servers are added in Settings, Connections, not in the Workshop (the user's choices, 2026-12-24).
+- **R2's taint (D4)** belongs to the conversation (`docs/orchestration.md`, T8), and a custom server's result counts as a private read.
 **Baseline:** Sprint 6, `40c6fac`, plus the `.env` key cleanup you asked for (`80263ff`).
 **The user's request:**
 - add MCP servers in the Workshop;

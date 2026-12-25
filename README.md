@@ -745,6 +745,43 @@ While a security hold is active you can tighten a setting, and nothing loosens u
 plan's criterion either: the criterion counts as unproven. These settings govern Aura's own agent, on the Mac,
 from Slack and in a terminal session. Create, Trinity and the Developers have none of Aura's tools.
 
+### Custom servers
+
+Settings (the gear) → Connections → **Custom servers** adds a remote MCP server by its `https` address, with a
+token if the server needs one. Aura asks the server for its own list of tools and nothing else, and the
+Governor audits that list by rules, with no model involved. The Connection Card then shows each tool with the
+server's own words, each argument as Aura's model will read it, what the server claims about the tool, the one
+host that will be reached and the credential used. You pick up to 12 tools, and Deny is the default. Nothing is
+loaded before you approve.
+
+- **Every call asks.** An approved tool is named `<connection>__<tool>`. Each call shows a card with the host and
+  every argument in full, and no custom tool can be set to Allowed. A server's "read-only" label is shown as
+  its claim and changes nothing. What comes back is marked as untrusted and counts as a private read.
+- **What blocks a server.** In any text of a definition, at any depth: a character you can't see, words aimed
+  at an AI, a rule about other tools, or free text that names one of Aura's own tools. A server may give its own
+  tool a name Aura uses (`web_search`): loaded, it is `<connection>__web_search`. A tool with a field, a name or
+  a schema Aura doesn't take is listed as unavailable, with the reason, and the rest can still be approved.
+- **One host.** The client is Aura's own, on `httpx`. It reaches the connection's host only, at a public
+  address it resolves itself and then connects to, follows no redirect, takes no proxy from the environment,
+  reads an answer of 1 MiB at most, and gives a request up after 60 seconds by the clock. A server's error
+  message is marked as untrusted like any other text of its own. The official SDK isn't used: importing it
+  loads its server side and changes how the importing process handles its exit signal.
+- **Pins.** Approving stores each chosen definition whole, with its digest, in Aura's data folder. The server's
+  list is compared with the pins at every connect and once a day. If a pinned tool changed or is gone, the
+  connection is paused, the call in progress is refused before its arguments are sent, and the page shows the
+  words before and after. Only your approval, through the audit again, brings it back. A list that is missing
+  or can't be read loads no server.
+- **The token** (12 characters or more) is held in memory while its server is being looked at and goes into the
+  Keychain only when you approve. It is sent as a bearer header to that host only, masked like every key, and
+  removed with the connection. An id that is already a connection can only be looked at again at its own
+  address, so its token is never sent anywhere else.
+
+Only you add, approve, remove or look at a server: Aura has no tool for it, and Create's requests through the
+app are refused, reading included. Create, Trinity and the Developers get none of these tools. Your Off for a
+custom tool is kept while its connection is paused. Not in this phase: servers that run on
+this Mac, OAuth sign-in, the 2026-07-28 protocol revision (a server that speaks only that one is told apart and
+refused), and anything but text in a result.
+
 ### Supervised paid work (pilot)
 
 Aura, Create and Trinity can take on one supervised paid job at a time, for a client you find and approve
@@ -766,6 +803,7 @@ the client. See [docs/defensive-pilot.md](docs/defensive-pilot.md).
 | `src/aura/plans.py`, `path_planner.py`, `resolution.py` | Plans, the path to a goal and its checks, and what finished plans taught |
 | `src/aura/librarian.py` | The Librarian: each finished skill build's record as a note in `Knowledge/Builds`, and their index |
 | `src/aura/permissions.py` | Permissions: your Off / Ask / Allowed for each capability, kept in the data folder |
+| `src/aura/connections/mcp_host.py`, `mcp_pins.py`, `governor/connection_audit.py` | Custom servers: Aura's own MCP client, the approved servers and their pins, and the audit of a server's tool list |
 | `src/aura/read_claims.py` | Opens a file before Aura answers about it, and checks her claims of having read one |
 | `src/aura/tools/` | `vault.py` (whitelist + file tools), `vault_map.py` (the vault's layout), `web.py` (search), `sandbox.py` (Docker runner), `workshop.py` (skill tools), `developer.py` (`ask_developer`) |
 | `src/aura/identity.py`, `voice.py`, `speech.py` | Persona store, voice settings, Kokoro neural speech |
@@ -809,10 +847,10 @@ Done:
 - [x] The skill tool for Create itself, Trinity, the reviewers and Codex (off by default: `AURA_SKILL_TOOL=all`)
 - [x] Sprint 8: the Librarian (each build's record as a Knowledge note, with an index; the Keychain store is the secret vault)
 - [x] Sprint 7: Permissions, your own Off / Ask / Allowed for each of Aura's capabilities (it can only tighten)
+- [x] Sprint 7: custom servers, remote MCP servers added by address through the Governor's audit (every call asks)
 
 Next:
 
-- [ ] Sprint 7, the rest: MCP servers through the Workshop's audit (Google, Slack, Discord and the Permissions page are done)
 - [ ] The first supervised paid job, chosen and approved by you
 - [ ] The Onion: show the top five jobs for an interest that pass Aura's checks, ranked by pay and growth
 - [ ] Aura Synthesis, a public library of methods: on hold at Phase 0 ([docs/aura-synthesis-roadmap.md](docs/aura-synthesis-roadmap.md))

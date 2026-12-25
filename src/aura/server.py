@@ -67,6 +67,7 @@ from aura.citations import warning as citation_warning
 from aura.concepts import ConceptError
 from aura.config import Settings
 from aura.connections import ConnectionsError
+from aura.connections.mcp_host import CREDENTIAL
 from aura.developer.workflow import DeveloperError
 from aura.display_names import names
 from aura.goal_chain import asked_line
@@ -104,6 +105,7 @@ from aura.model_routing import (
 from aura.moments.review import Decision as MomentDecision
 from aura.moments.review import Review as MomentReview
 from aura.neo_belief import ACTOR_HEADER, is_neo, neo_card_refusal, neo_refusal
+from aura.neo_belief import SERVERS as NEO_SERVERS
 from aura.omlx_memory import server_refusal_message
 from aura.omlx_server import OmlxServerError, omlx_models
 from aura.outcomes import counts as outcome_counts
@@ -114,7 +116,7 @@ from aura.personal_data import refusal as personal_refusal
 from aura.progress import Progress
 from aura.resolution import ResolutionError
 from aura.scout import ScoutError
-from aura.secrets import KEYS, SecretError
+from aura.secrets import KEYS, SecretError, connection_token
 from aura.ship_records import prepush_report
 from aura.skills import SkillError
 from aura.speech import Kokoro, SpeechUnavailable
@@ -1157,6 +1159,19 @@ class ScoutIn(BaseModel):
     """The user picks an item of the Improvement Scout's report, or dismisses it."""
     model_config = ConfigDict(extra="forbid")
     action: Literal["adopt", "dismiss"]
+
+
+class McpServerIn(BaseModel):
+    id: str = Field(max_length=32)
+    name: str = Field(max_length=120)
+    url: str = Field(max_length=2048)
+    token: str | None = Field(default=None, max_length=8192)  # kept in the Keychain; never echoed, logged or stored elsewhere
+
+
+class McpDecisionIn(BaseModel):
+    task: str = Field(max_length=64)
+    approve: bool
+    tools: list[str] = Field(default_factory=list, max_length=64)
 
 
 class PermissionChangeIn(BaseModel):
@@ -4230,6 +4245,58 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
             return _error(409, str(e))
         return JSONResponse(task.public(), status_code=202)
 
+    # ── custom servers (Sprint 7 phase 2a; mcp-host-design.md section 7). Only the user reaches these, through the
+    # app: Neo's requests are refused (neo_belief.neo_refusal), and no tool of Aura's reads or writes any of it.
+
+    @app.get("/v1/mcp")
+    def custom_servers() -> dict:
+        """The custom servers: what is approved or paused, and the reviews waiting on a Connection Card."""
+        box = aura.toolbox
+        return {"state": box.pins.state(),
+                # that a connection has a credential, never what it is
+                "servers": [{**record.public(), "credential": CREDENTIAL[bool(box.mcp.token(record.id))]}
+                            for record in box.pins.records()],
+                "reviews": [t.public() for t in workshop.connection_reviews()]}
+
+    @app.post("/v1/mcp", status_code=202)
+    def add_custom_server(body: McpServerIn) -> Response:
+        """The user adds a server by its address. Its own list of tools is audited; nothing is approved here."""
+        try:
+            task = workshop.request_connection(body.id, body.name, body.url, body.token)
+        except WorkshopError as e:
+            return _error(409, str(e))
+        return JSONResponse(task.public(), status_code=202)
+
+    @app.post("/v1/mcp/{server_id}/decide")
+    def decide_custom_server(server_id: str, body: McpDecisionIn) -> Response:
+        if not turn.acquire(blocking=False):  # approving swaps the agent's tools between turns
+            return busy()
+        try:
+            t = workshop.decide_connection(body.task, server_id, body.approve, body.tools)
+        except DecisionNotRecorded as e:
+            return _error(507, str(e))
+        except WorkshopError as e:
+            return _error(409, str(e))
+        finally:
+            turn.release()
+        return JSONResponse(t.public())
+
+    @app.delete("/v1/mcp/{server_id}")
+    def remove_custom_server(server_id: str) -> Response:
+        if not turn.acquire(blocking=False):
+            return busy()
+        try:
+            if not aura.toolbox.pins.remove(server_id):
+                return _error(404, "There is no such connection.")
+            aura.toolbox.secrets.delete(connection_token(server_id))  # its token goes with it (R6), before anything else
+            aura.toolbox.mcp.forget(server_id)  # its session is ended on another thread: this waits on no server
+            aura.reload_tools()
+        except OSError:
+            return _error(503, "The connection couldn't be removed. Nothing changed.")
+        finally:
+            turn.release()
+        return JSONResponse({"ok": True})
+
     @app.post("/v1/agents/{name}/audit", status_code=202)
     def audit_agent(name: str) -> Response:
         try:
@@ -4241,13 +4308,17 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     @app.get("/v1/tasks")
     def tasks() -> list[dict]:
         workshop.collect_field_notes()  # proposals left by scripts/field-notes.py become cards here (F7)
-        return [t.public() for t in sorted(workshop.tasks.values(), key=lambda t: t.created, reverse=True)]
+        # A custom server's review is answered on its own card, in Settings, Connections (GET /v1/mcp), not here.
+        theirs = {t.id for t in workshop.connection_reviews(open_only=False)}
+        return [t.public() for t in sorted(workshop.tasks.values(), key=lambda t: t.created, reverse=True) if t.id not in theirs]
 
     @app.get("/v1/tasks/{task_id}")
-    def task(task_id: str) -> Response:
+    def task(task_id: str, request: Request) -> Response:
         t = workshop.tasks.get(task_id)
         if t is None:
             return _error(404, "No such task.")
+        if t.kind == "connection" and is_neo(request.headers):  # a card with a server's words nobody approved yet
+            return _error(403, NEO_SERVERS)
         return JSONResponse({**t.public(), "diff": workshop.diff(task_id)})
 
     @app.post("/v1/tasks/{task_id}/decision")

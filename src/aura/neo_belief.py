@@ -74,6 +74,10 @@ PRIVATE_CHAT = "A saved chat is the user's private conversation. Neo can't read 
 # The user's security cases (Security T6): which file is held, and what it reached, is the user's alone.
 NEO_MAY_NOT_SEE = re.compile(r"^/v1/security(/.*)?$")
 PRIVATE_CASE = "That part of the Observer is the user's alone. Neo can't read it through the Aura app."
+# The custom servers and their reviews (Sprint 7 phase 2a): a card holds a server's own words before the user has
+# approved them, and a paused connection's holds words nobody audited. Only the user reads those.
+NEO_MAY_NOT_SEE_SERVERS = re.compile(r"^/v1/mcp(/.*)?$")
+SERVERS = "The custom servers are the user's to add and to look at. Neo can't read them through the Aura app."
 
 
 def neo_refusal(method: str, path: str) -> str | None:
@@ -83,6 +87,8 @@ def neo_refusal(method: str, path: str) -> str | None:
         return PRIVATE_CHAT
     if NEO_MAY_NOT_SEE.match(path):
         return PRIVATE_CASE
+    if NEO_MAY_NOT_SEE_SERVERS.match(path):
+        return SERVERS
     if method.upper() in ("GET", "HEAD", "OPTIONS") or NEO_MAY.match(path):
         return None
     return CORE

@@ -133,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var observerClosing: NSObjectProtocol?
     private lazy var connections = ConnectionsStore(transport: { [weak self] in self?.store.transport },
                                                     openURL: { NSWorkspace.shared.open($0) })  // the user's browser
+    private lazy var customServers = CustomServersStore(transport: { [weak self] in self?.store.transport })
     private var connectionsWindow: NSWindow?
     private lazy var permissions = PermissionStore(transport: { [weak self] in self?.store.transport })
     private var permissionsWindow: NSWindow?
@@ -591,7 +592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 backing: .buffered, defer: false)
             window.title = "Aura Connections"
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: ConnectionsView(store: connections))
+            window.contentView = NSHostingView(rootView: ConnectionsView(store: connections, custom: customServers))
             window.setFrameAutosaveName("AuraConnections")
             if window.frame.origin == .zero { window.center() }
             connectionsWindow = window

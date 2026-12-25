@@ -74,6 +74,11 @@ def test_mcp_advertisements(inventory, monkeypatch):
     # Check both engine launch scripts and protocol handlers, including outside developer/.
     scripts = {path for key, path in vars(engines).items() if key.endswith("_MCP") and isinstance(path, Path)}
     handlers = {path for path in PACKAGE.rglob("*.py") if "tools/list" in path.read_text()}
+    # connections/mcp_host.py names that method because it is a client: it asks a custom server for its
+    # list. It advertises nothing and answers no request, which is what is checked of it here.
+    client = PACKAGE / "connections" / "mcp_host.py"
+    assert client in handlers and not {"handle", "reply", "serve"} & set(vars(importlib.import_module("aura.connections.mcp_host")))
+    handlers.discard(client)
     assert scripts == handlers
     for path in sorted(scripts):
         server = importlib.import_module(".".join(path.relative_to(PACKAGE.parent).with_suffix("").parts))

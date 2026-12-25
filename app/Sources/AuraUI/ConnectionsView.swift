@@ -5,9 +5,14 @@ import SwiftUI
 /// Settings → Connections: Aura's links to the user's accounts, set up one at a time.
 public struct ConnectionsView: View {
     let store: ConnectionsStore
+    /// The servers the user adds by address (Sprint 7 phase 2a). Nil in previews.
+    let custom: CustomServersStore?
+    /// The sidebar's entry for them; the accounts above keep their own ids.
+    static let customID = "custom-servers"
 
-    public init(store: ConnectionsStore) {
+    public init(store: ConnectionsStore, custom: CustomServersStore? = nil) {
         self.store = store
+        self.custom = custom
     }
 
     public var body: some View {
@@ -21,17 +26,29 @@ public struct ConnectionsView: View {
                             .tag(Optional(c.id))
                     }
                 }
+                if let custom {
+                    Section("Other") {
+                        ConnectionRow(icon: "server.rack", title: "Custom servers",
+                                      subtitle: custom.list.servers.isEmpty ? "Add a server by its address"
+                                          : "\(custom.list.servers.count) added",
+                                      connected: custom.list.servers.contains { !$0.isPaused })
+                            .tag(Optional(Self.customID))
+                    }
+                }
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
         } detail: {
             if let c = store.selected {
                 ConnectionSetupView(store: store, connection: c).id(c.id)
+            } else if let custom, store.selectedID == Self.customID {
+                CustomServersPane(store: custom)
             } else {
                 ContentUnavailableView("Choose a connection", systemImage: "link")
             }
         }
         .task { await store.refresh() }
+        .task { await custom?.load() }
         }
     }
 }

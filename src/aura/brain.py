@@ -71,6 +71,8 @@ from aura.capabilities import (
     RENDERED,
     Capability,
     finder_tool,
+    private_reads,
+    r2_tools,
 )
 from aura.capabilities import (
     render as render_capabilities,
@@ -86,11 +88,12 @@ from aura.chats import ChatArchive
 from aura.config import Settings
 from aura.connections.actions import (
     OUTWARD,
-    PRIVATE_READS,
     R2_TOOLS,
+    describe_added,
     describe_outward,
     describe_r2,
     inbox_exchange,
+    turn_has_read,
     turn_is_tainted,
 )
 from aura.context_capacity import MIN_WORKING_WINDOW, ContextProfiles
@@ -1103,14 +1106,22 @@ class Aura:
                 return describe_task(args, self.toolbox.developer, vault)
             if tool_call["name"] == "web_search":
                 return describe_search(args.get("query"), self.toolbox.search.destinations,
-                                       private=turn_is_tainted(state["messages"]))  # fmt: skip
+                                       private=turn_is_tainted(state["messages"], self._private_names()))  # fmt: skip
             if tool_call["name"] in SITE_READS and self._site_card(args):
                 return describe_site(tool_call["name"], str(args.get("url")), self.toolbox.reading.host(args.get("url")),
-                                     private=turn_is_tainted(state["messages"]))
+                                     private=turn_is_tainted(state["messages"], self._private_names()))
             if tool_call["name"] in OUTWARD:
                 return describe_outward(tool_call["name"], args)
             if tool_call["name"] in R2_TOOLS:
                 return describe_r2(tool_call["name"], args, self._conversation_taint() or "private data")
+            # A tool that arrived at run time (tools/__init__.py Toolbox.sources): its row says which card.
+            if (arrived := self._arrived_row(tool_call["name"])) is not None:
+                if arrived.floor == "none":  # here only by R2's card: it leaves this Mac after a private read
+                    return describe_r2(arrived.name, args, self._conversation_taint() or "private data", arrived)
+                # A private read whose result is already here, in this conversation or this turn. Not the call
+                # on the card: its own row is a private read, and the line would then be on every card.
+                return describe_added(arrived, args, self._conversation_taint()
+                                      or turn_has_read(state["messages"], self._private_names()))
             if tool_call["name"] == "review_step":
                 return review_card(self.toolbox.plans, args.get("step"), args.get("note"))
             if tool_call["name"] == "make_plan":
@@ -1178,7 +1189,7 @@ class Aura:
             approving does, and approving still does it."""
             name, args = tool_call["name"], tool_call["args"]
             own = (name in SITE_READS and self._site_card(args)) or (
-                name in R2_TOOLS and self._r2_card(tool_call["id"], (state or {}).get("messages", [])))
+                name in self._r2_names() and self._r2_card(tool_call["id"], (state or {}).get("messages", [])))
             if own:
                 return f"{describe(tool_call, state, runtime)}\n{ASKED_NOTE}"
             # Every argument in full, hidden or look-alike characters written as \u codes: what the card
@@ -1199,14 +1210,19 @@ class Aura:
             store = getattr(self.toolbox, "permissions", None)
             if seen is None and store is not None:  # an agent built some other way: one reading of its own
                 seen = store.snapshot()
+            loaded = {tool.name for tool in tools}
+            # The rows that arrived at run time and are in this agent (Aura's S5): one with a floor has a
+            # card on every call, and one with none that leaves this Mac has R2's card, as a row in the
+            # table would. The table's map alone knows nothing of them, so without this they had none.
+            arrived = {row.name: approval if row.floor != "none" else r2 for row in self.toolbox.added_rows
+                       if row.name in loaded and (row.floor != "none" or row.egress != "none")}
             if seen is None:
-                return dict(interrupt_on)
+                return {**interrupt_on, **arrived}
             # A tool that is off has no card either: a model may still call it by name, and a card for a
             # tool that can't run would approve a site or issue a grant for nothing (code review). Only
             # when it really isn't in this agent: a tool that is loaded always has its card, whatever a
             # reading says (a reading newer than the tools would otherwise take a floor's card away).
-            loaded = {tool.name for tool in tools}
-            return {name: card for name, card in {**interrupt_on, **dict.fromkeys(seen.asking, asked)}.items()
+            return {name: card for name, card in {**interrupt_on, **arrived, **dict.fromkeys(seen.asking, asked)}.items()
                     if name not in seen.off or name in loaded}
 
         # Conversation memory (and paused approvals): checkpointed per thread_id in SQLite, so it
@@ -1304,7 +1320,7 @@ class Aura:
                                     frozenset(LOCAL_PROVIDERS), self.toolbox.audit,
                                     may_retry=lambda: self._omlx_reply_cap is None),
                     # Innermost: only calls that run. A private read taints the running plan (R2, T8).
-                    PlanStepMiddleware(self._plan_steps.started, frozenset(PRIVATE_READS),
+                    PlanStepMiddleware(self._plan_steps.started, self._private_names(),  # as of this build's rows
                                        self._private_read,
                                        intent_problem=self._plan_steps.intent_problem,
                                        advance=self._plan_steps.advance if self.settings.guided_path else None,
@@ -1367,9 +1383,7 @@ class Aura:
         a change by another process during a rebuild then shows as a different version at the next turn.
         The reading travels with the list it filtered and is kept nowhere else, so a second look from
         another thread (a skill deployed in the Workshop) can't swap it under a build."""
-        store = getattr(self.toolbox, "permissions", None)
-        seen = store.snapshot() if store is not None else None
-        return Tools(self.toolbox.all_tools(seen), seen)
+        return Tools(*self.toolbox.fresh())  # the settings are read after the rows are gathered (Toolbox.fresh)
 
     def _install_tools(self, tools: list) -> None:
         """Build the agent around `tools` (plus find_capabilities) and publish the Registry."""
@@ -1384,10 +1398,13 @@ class Aura:
         self._tool_signature = self._signature(tools)  # only once it is built: a build that failed is tried again
         if self.publish_capabilities:  # the vault's read-only Capabilities.md (only if it changed)
             try:
-                store = getattr(self.toolbox, "permissions", None)
+                seen = getattr(tools, "seen", None)
+                if seen is None and (store := getattr(self.toolbox, "permissions", None)) is not None:
+                    seen = store.snapshot()
                 self.toolbox.vault.write_generated(RENDERED, render_capabilities(
-                    (t.name for t in self._tools), self.toolbox.skill_rows,
-                    off=store.off() if store is not None else (), asking=store.asking() if store is not None else ()))
+                    (t.name for t in self._tools), self.toolbox.run_rows,
+                    # the reading the agent was built from, so the note can't disagree with it (Aura's review)
+                    off=seen.off if seen is not None else (), asking=seen.asking if seen is not None else ()))
             except (OSError, VaultError) as e:  # a note for reading: it never blocks a turn or an approval
                 self.toolbox.audit.record("capabilities_not_published", error=f"{type(e).__name__}: {e}")
 
@@ -1395,8 +1412,29 @@ class Aura:
         """What the agent was built from: tool names, connections, each loaded skill's digest, and the
         user's settings as `tools` were read under them (the reading _fresh_tools attached to the list)."""
         seen = getattr(tools, "seen", None)
+        # The rows that arrived at run time, by what a card and the taint depend on: a floor that changes
+        # under the same name must rebuild the agent (Aura's S5).
+        # ... and what the model is shown of each (its description and arguments): a connection approved again
+        # under the same names rebuilds every agent that shares the toolbox, the Slack one too.
+        shown = {t.name: hashlib.sha256(f"{t.description}\n{sorted(t.args)}".encode()).hexdigest()[:16] for t in tools}
+        arrived = tuple(sorted((r.name, r.floor, r.egress, r.private, r.goes_to, shown.get(r.name, ""))
+                               for r in self.toolbox.added_rows))
         return (tuple(t.name for t in tools), self.toolbox.connections.signature(), self.toolbox.skill_state,
-                seen.version if seen is not None else self._settings_version())
+                seen.version if seen is not None else self._settings_version(), arrived)
+
+    def _private_names(self) -> frozenset[str]:
+        """The private reads among the rows there are now (the table's, and those that arrived)."""
+        return private_reads(self._rows_now())
+
+    def _r2_names(self) -> frozenset[str]:
+        """The calls R2 covers among the rows there are now."""
+        return r2_tools(self._rows_now())
+
+    def _rows_now(self) -> Iterable[Capability]:
+        return capability_rows(self.toolbox.run_rows).values()
+
+    def _arrived_row(self, name: str) -> Capability | None:
+        return next((row for row in self.toolbox.added_rows if row.name == name), None)
 
     def _setting(self, name: str) -> str:
         """The user's setting for one capability: off, ask or allowed (allowed with no store)."""
@@ -1439,7 +1477,7 @@ class Aura:
         tools = self._fresh_tools()
         if self._signature(tools) != self._tool_signature:
             self._install_tools(tools)
-        selected = relevant_turn_tools(self._tools, text, developer, self.toolbox.skill_rows)
+        selected = relevant_turn_tools(self._tools, text, developer, self.toolbox.run_rows)
         if self._requested_skill:
             # Keep supporting tools for inputs, but don't let mentions in the payload select other skills.
             supporting = {t.name for t in selected if not t.name.startswith("skill_")}
@@ -1452,7 +1490,7 @@ class Aura:
 
     def _families(self) -> dict[str, list[str]]:
         """Each family's registered tool names right now (find_capabilities lists and loads these)."""
-        known = capability_rows(self.toolbox.skill_rows)
+        known = capability_rows(self.toolbox.run_rows)
         families: dict[str, list[str]] = {}
         for tool in self._tools:
             if (row := known.get(tool.name)) is not None:
@@ -2280,8 +2318,9 @@ class Aura:
             if by is None and self._plan_steps.running():
                 # A private read this conversation made (recorded, or still in its messages), or one the
                 # running plan made in another conversation (the Slack Aura shares the plan).
+                private = self._private_names()  # once: the rows are the same for every message looked at
                 read = (self._conversation_read() or self._plan_steps.tainted_by()
-                        or next((m.name for m in messages if isinstance(m, ToolMessage) and m.name in PRIVATE_READS
+                        or next((m.name for m in messages if isinstance(m, ToolMessage) and m.name in private
                                  and m.status != "error"), None))  # a refused read read nothing
                 if read is not None:
                     self._taint_conversation(read)
@@ -2850,7 +2889,7 @@ class Aura:
                 text,
                 self._planner_tools(),
                 bounded,
-                self.toolbox.skill_rows,
+                self.toolbox.run_rows,
                 **({"intent": brief} if brief else {}),
                 **({"agree": lambda *said: agreement(*said, self.toolbox.vault)} if self.settings.success_agreement else {}),
             )

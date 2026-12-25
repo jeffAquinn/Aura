@@ -12,7 +12,7 @@ Terms (docs/aura-2-plan.md): a capability is one tool; a family is a user-facing
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Literal
@@ -29,7 +29,7 @@ Egress = Literal["none", "account", "internet"]
 Owner = Literal["core", "connection", "skill"]
 
 FAMILIES = ("Files", "Knowledge", "Web", "Code", "Voice", "Persona", "Models", "Workshop", "Developer",
-            "Google", "Slack", "Discord", "Connections", "Skills", "Plans", "Capabilities")  # fmt: skip
+            "Google", "Slack", "Discord", "Connections", "Custom servers", "Skills", "Plans", "Capabilities")  # fmt: skip
 # What find_capabilities says about each family (one line each, for a small local model).
 FAMILY_SUMMARY = {
     "Files": "list, read, write, create and delete files and folders in the vault",
@@ -46,6 +46,8 @@ FAMILY_SUMMARY = {
     "Slack": "read and send Slack messages",
     "Discord": "read and send Discord messages",
     "Connections": "list connected accounts and check new messages",
+    "Custom servers": ("the tools of servers you added in Settings, Connections; every call asks first and shows "
+                       "exactly what is sent"),
     "Skills": "run an installed skill (Workshop lists them)",
     "Plans": ("plan a job of several dependent steps before starting it, e.g. a research note from vault "
               "notes and web sources, or reorganising a folder; each step's tool still asks the user"),
@@ -68,6 +70,8 @@ class Capability:
     files: bool = False  # a file name or path in the request also shows it (names_a_file)
 
     purpose: str = ""  # approved Workshop description for intent matching
+    private: bool = False  # what it returns is the user's private data: a private read, for R2's taint
+    goes_to: str = ""  # a row that arrived at run time: where its arguments go, in words for its card
 
     def matches(self, text: str) -> bool:
         if self.files and names_a_file(text):
@@ -208,25 +212,25 @@ CAPABILITIES: tuple[Capability, ...] = (
     # Connections (Sprint 7): present only when the service is connected; sends are R1 floors
     _c("list_connections", "Connections", "Connections", lambda a: "Checking my connections...", owner="connection"),
     _c("new_messages", "Connections", "Connections", lambda a: "Checking new Slack and Discord messages...",
-       owner="connection"),
+       owner="connection", private=True),
     _c("gmail_read", "Google", "Gmail",
        lambda a: "Opening an email..." if a.get("message_id") else f"Searching Gmail for '{a.get('query') or 'your inbox'}'...",
-       egress="account", owner="connection"),
+       egress="account", owner="connection", private=True),
     _c("gmail_draft", "Google", "Gmail", lambda a: f"Saving a draft to {a.get('to')}...",
        floor="ask", egress="account", owner="connection"),
     _c("calendar_read", "Google", "Calendar",
-       lambda a: f"Looking at your calendar for the next {a.get('days', 7)} days...", egress="account", owner="connection"),
+       lambda a: f"Looking at your calendar for the next {a.get('days', 7)} days...", egress="account", owner="connection", private=True),
     _c("calendar_add", "Google", "Calendar", lambda a: f"Adding '{a.get('title')}' to your calendar...",
        floor="ask", egress="account", owner="connection"),
     _c("drive_read", "Google", "Drive",
        lambda a: "Opening a Drive file..." if a.get("file_id") else f"Searching Drive for '{a.get('query') or 'recent files'}'...",
-       egress="account", owner="connection"),
-    _c("slack_read", "Slack", "Slack", _slack_doing, egress="account", owner="connection"),
+       egress="account", owner="connection", private=True),
+    _c("slack_read", "Slack", "Slack", _slack_doing, egress="account", owner="connection", private=True),
     _c("slack_send", "Slack", "Slack", lambda a: f"Posting in Slack {a.get('channel')}...",
        floor="ask", egress="account", owner="connection"),
     _c("discord_read", "Discord", "Discord",
        lambda a: f"Reading Discord {a['channel']}..." if a.get("channel") else "Listing Discord channels...",
-       egress="account", owner="connection"),
+       egress="account", owner="connection", private=True),
     _c("discord_send", "Discord", "Discord", lambda a: f"Posting in Discord {a.get('channel')}...",
        floor="ask", egress="account", owner="connection"),
     # Plans (docs/orchestration.md T4). make_plan's card is the plan card: approving it approves the
@@ -290,6 +294,54 @@ def select(names: Iterable[str], text: str, skills: Iterable[Capability] = ()) -
 
 class UnregisteredTool(RuntimeError):
     """A tool was built with no row in the Registry: its floor would be unknown."""
+
+
+# ── The tables R2 works from, for whatever rows there are now ──────────────────────────────────────
+# A row can arrive at run time (a skill's, and from Sprint 7 phase 2 a custom server's tool), so these are
+# functions of the rows, not lists made once when the code is loaded (Aura's S5, 2026-12-24).
+
+
+def private_reads(rows: Iterable[Capability]) -> frozenset[str]:
+    """The tools whose result is the user's private data: reading with one taints, under R2's rule."""
+    return frozenset(c.name for c in rows if c.private)
+
+
+def r2_tools(rows: Iterable[Capability]) -> frozenset[str]:
+    """The calls that send something off this Mac with no card of their own: R2 gives them one once the
+    conversation is tainted."""
+    return frozenset(c.name for c in rows if c.egress != "none" and c.floor == "none")
+
+
+def outward(rows: Iterable[Capability]) -> frozenset[str]:
+    """R1 floors of the connections: sending, posting, drafting, adding events."""
+    return frozenset(c.name for c in rows if c.owner == "connection" and c.floor == "ask")
+
+
+def families(rows: Iterable[Capability]) -> list[str]:
+    """The families to list, in the table's order; one the table doesn't name (a row that arrived at run
+    time) comes after them, so no row is ever left off a page."""
+    rows = list(rows)
+    return [f for f in FAMILIES if any(r.family == f for r in rows)] + list(dict.fromkeys(
+        r.family for r in rows if r.family not in FAMILIES))
+
+
+def may_arrive(tool_name: str, row: Capability, taken: Collection[str]) -> str:
+    """Why a tool from outside may not be loaded with this row, or "". It can't take the name of one of
+    Aura's own tools, of a skill or of another tool that arrived; its floor is none or ask (the egress
+    floor is the Gatekeeper's, with a grant per query); and it is a connection's, never core's or a skill's."""
+    if row.name != tool_name:
+        return f"its row is named {row.name!r}"
+    if tool_name in BY_NAME:
+        return "the name is one of Aura's own tools"
+    if tool_name.startswith("skill_"):
+        return "names that begin skill_ are the skills'"
+    if tool_name in taken:
+        return "another tool already has this name"
+    if row.floor not in ("none", "ask"):
+        return f"a tool that arrives at run time can't have the {row.floor} floor"
+    if row.owner != "connection":
+        return f"it can't be {row.owner}'s"
+    return ""
 
 
 def check_registered(names: Iterable[str], skills: Iterable[Capability] = ()) -> None:
@@ -386,10 +438,8 @@ def render(available: Iterable[str], skills: Iterable[Capability] = (), off: Ite
     lines = ["# Aura's capabilities", "",
              (f"{GENERATED_MARK} (`src/aura/capabilities.py`). It is read-only: "
               "edits are refused, and the file is rewritten whenever Aura's tools change."), ""]  # fmt: skip
-    for family in FAMILIES:
+    for family in families(rows):
         members = [r for r in rows if r.family == family]
-        if not members:
-            continue
         lines += [f"## {family}", "", _sentence(FAMILY_SUMMARY.get(family, "Aura's own tools")), "",
                   "| Tool | Approval card | What leaves this Mac | From | Now |", "|---|---|---|---|---|"]  # fmt: skip
         for r in members:

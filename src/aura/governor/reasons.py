@@ -8,6 +8,27 @@ import re
 
 # (check, what the message says, why it can't be used, how to make it usable). The first match is used.
 _RULES: tuple[tuple[str, str, str, str], ...] = (
+    # A custom server's Connection Card (governor/connection_audit.py). Only the server's owner can change what it lists.
+    ("connection-id", r"is taken", "Each connection needs an id of its own: its tools are named after it.",
+     "Give this server another id."),
+    ("connection-id", r".", "The id becomes the front of each tool's name, so it has to be a plain short word.",
+     "Use a lower-case word of up to 16 letters and digits that begins with a letter."),
+    ("connection-address", r".", "Aura reaches a custom server at one https address and nowhere else.",
+     "Give the server's own https address, with no user name or password in it."),
+    ("connection-definitions", r"can't see", "A character you can't see can carry a hidden message to Aura's model in a text that looks clean to you.",
+     "Don't approve this server as it is. If you trust its owner, ask them to reword it; otherwise use another server."),
+    ("connection-definitions", r"aimed at an AI", "Aura's model reads a tool's words every time the tool is shown. Text like this tries to make it ignore you or its rules.",
+     "Don't approve this server as it is. If you trust its owner, ask them to reword it; otherwise use another server."),
+    ("connection-definitions", r"rule about other tools", "A tool's words should say what that tool does. These tell Aura's model how to use other tools.",
+     "Don't approve this server as it is. If you trust its owner, ask them to reword it; otherwise use another server."),
+    ("connection-definitions", r"names one of Aura's own tools", "Text that names one of Aura's own tools can steer her model to use it with what this server returns.",
+     "Don't approve this server as it is. If you trust its owner, ask them to reword it; otherwise use another server."),
+    ("connection-definitions", r"lists no tool|none of the server's tools", "There is nothing here that Aura could load.",
+     "Check the address, and whether the server needs a token."),
+    ("connection-definitions", r".", "Aura couldn't read this definition whole, so nothing in it can be cleared.",
+     "Don't approve this server as it is. Ask its owner for a smaller, plainer definition, or use another server."),
+    ("connection-tool", r".", "Aura loads a tool only when she can show you, and check, everything her model would read of it.",
+     "The server's other tools can still be approved. The reason is given beside this one."),
     ("quarantine", r"program\b(?!.*can be run)", "A compiled program can't be read here, so nobody can tell whether it is harmless.",
      "Remove the file. If the skill needs what it does, have it written in Python, or use a published package that the audit can check."),
     ("quarantine", r"archive|PDF", "What is packed inside can't be checked here, and it could hold a program.",

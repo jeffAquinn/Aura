@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import uuid
@@ -34,6 +35,7 @@ from typing import Any
 
 from aura.audit import AuditLog
 from aura.capabilities import FAMILIES, FAMILY_SUMMARY, Capability
+from aura.capabilities import families as listed_families
 from aura.developer.computer import read_json_nofollow
 
 log = logging.getLogger(__name__)
@@ -44,6 +46,8 @@ FIXED = frozenset({"find_capabilities"})  # not a permission: the way the other 
 FILE, HISTORY, MARKER = "permissions.json", "permissions-history", "permissions_store"
 KEEP = 50  # replaced versions kept
 KEEP_ASIDE = 5  # unreadable files put aside for the user to look at
+LATER = re.compile(r"[a-z][a-z0-9]{0,15}__[a-z][a-z0-9_]{0,60}")  # the name of a tool that arrives at run time: <connection>__<tool>
+MAX_WAITING = 200  # settings kept for rows that aren't there now
 # What a plan's file check says while Aura's code may not read files (path_checks._file).
 NOT_CHECKED = "not checked (read_file is Off or Ask in Settings, Permissions)"
 MAX_FILE = 200_000  # bytes of a settings file read
@@ -132,13 +136,20 @@ class PermissionStore:
         when it isn't a settings file at all."""
         if not isinstance(found, dict) or not isinstance(found.get("settings"), dict):
             return None
-        rows, kept, ignored = self.rows(), {}, []
+        rows, kept, ignored, waiting = self.rows(), {}, [], 0
         for name, setting in found["settings"].items():
             row = rows.get(name) if isinstance(name, str) else None
             if row is not None and isinstance(setting, str) and setting in choices(row):
                 if setting != row.default:
                     kept[name] = setting
-            else:  # not a row of this Registry, or a setting this row may not have: never applied
+            elif (row is None and isinstance(name, str) and LATER.fullmatch(name) and setting in (OFF, ASK)
+                  and waiting < MAX_WAITING):
+                # Not a row now: a tool that arrives at run time and isn't loaded at this moment (its
+                # connection is paused or not gathered yet). Kept, applied when its row is there, and never
+                # dropped: forgetting an Off would loosen it. Only a tightening is kept this way.
+                kept[name] = setting
+                waiting += 1
+            else:  # a setting this row may not have, or nothing that could be a row: never applied
                 ignored.append(str(name)[:60])
         if ignored:
             self.audit.record("permission_ignored", where=where, capabilities=sorted(ignored)[:20])
@@ -253,14 +264,13 @@ class PermissionStore:
         with self._lock:
             changes, shown = self._load(), self._shown(self.rows())
             families = []
-            for family in FAMILIES:
+            for family in listed_families(shown):
                 members = [row for row in shown if row.family == family]
-                if members:
-                    # the words Capabilities.md uses for a family (capabilities.render)
-                    families.append({"family": family, "summary": FAMILY_SUMMARY.get(family, "Aura's own tools"), "rows": [
-                        {"capability": row.name, "setting": self._setting(row, changes), "default": row.default,
-                         "choices": list(choices(row)), "floor": row.floor, "locked": locked(row), "owner": row.owner}
-                        for row in members]})
+                # the words Capabilities.md uses for a family (capabilities.render)
+                families.append({"family": family, "summary": FAMILY_SUMMARY.get(family, "Aura's own tools"), "rows": [
+                    {"capability": row.name, "setting": self._setting(row, changes), "default": row.default,
+                     "choices": list(choices(row)), "floor": row.floor, "locked": locked(row), "owner": row.owner}
+                    for row in members]})
             state = "unreadable" if self._unreadable else "restored" if self._restored else "ok"
             return {"state": state, "held": self.held(), "families": families,
                     "note": "Changes apply from Aura's next turn."}

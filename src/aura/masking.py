@@ -86,10 +86,12 @@ class Masker:
         from aura.secrets import KEYS
 
         def values() -> Iterable[str]:
-            for name in KEYS:
+            # The keys Aura knows by name, and the token of each custom server there is (secrets.connection_tokens).
+            for name in (*KEYS, *secrets.connection_tokens()):
                 value = secrets.get(name)
                 if value:
                     yield from _strings(value)
+            yield from secrets.held_values()  # typed for a review that isn't approved yet: masked all the same
 
         return cls(values)
 

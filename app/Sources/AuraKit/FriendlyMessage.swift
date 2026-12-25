@@ -6,6 +6,13 @@ public enum FriendlyMessage {
     public static let offline = "Aura is offline. Please check your connection."
     public static let reconnecting = "Aura is offline. Reconnecting…"
 
+    /// The server's own words for a refusal it gave (a floor, a hold, a turn in flight, a rule of the audit),
+    /// or `fallback` when it gave none. For pages that send one change and show what came back.
+    public static func serverWords(_ error: Error, else fallback: String) -> String {
+        if case AuraClientError.http(_, let message) = error, !message.isEmpty { return message }
+        return fallback
+    }
+
     /// For a reply that failed mid-turn. Connection status itself is shown by the banner.
     public static func turnFailed(_ error: Error) -> String {
         if describe(error) == offline { return "Aura went offline before answering. Try again once it's back." }
