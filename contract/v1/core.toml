@@ -1,0 +1,201 @@
+# The contract's routes (the Windows design, section 3; phase W1, T2).
+#
+# Every route the server has is in exactly one of the four lists below, and tests/test_contract.py
+# fails when one is in none or in two, when a core route has no example, and when an example names a
+# route that isn't core. The server has 159 routes today.
+#
+#   core     what the first Windows release needs and a second client may rely on. Each has its
+#            examples, by name, in this folder.
+#   held     routes that carry a key or a token. On Windows a secret goes through the app's own pipe
+#            (the design's section 5), so these wait for that to be proved on the PC and may never be
+#            part of the contract as they are (Aura's ruling, 2026-12-25).
+#   later    part of the first release, and not recorded yet. Each comes in as an addition to v1.
+#   outside  not in the first Windows release (the user's decision, 2026-12-24): voice, computer use,
+#            Create and the HOL Terminal, the Workshop, the Onion, Moments, local models and the rest.
+#            Nothing outside the Mac app may rely on one.
+#
+# [never] is the other direction: stems no route's path may hold. Placing or releasing a hold and
+# enrolling an owner are done by the owner at the machine, never over this interface.
+
+[core]
+"GET /v1/status" = ["error-no-token", "error-wrong-host", "status"]
+"POST /v1/chat" = ["approval-card", "chat-turn", "error-busy", "error-invalid-body", "error-not-json"]
+"POST /v1/approvals" = ["approval-allowed", "approval-denied", "approval-stale", "approval-wrong-count"]
+"GET /v1/permissions" = ["permissions-list"]
+"PUT /v1/permissions" = ["permissions-change", "permissions-floor-refused"]
+"GET /v1/connections" = ["connections-list"]
+"GET /v1/connections/{connection_id}" = ["connection-one", "connection-unknown"]
+"POST /v1/connections/{connection_id}/check" = ["connection-check-refused"]
+"POST /v1/connections/{connection_id}/connect" = ["connection-connect-refused"]
+"POST /v1/connections/{connection_id}/disconnect" = ["connection-disconnect"]
+"GET /v1/mcp" = ["custom-servers-none", "custom-servers-one", "custom-servers-review"]
+"POST /v1/mcp" = ["custom-server-add-refused", "custom-server-add"]
+"DELETE /v1/mcp/{server_id}" = ["custom-server-removed", "custom-server-unknown"]
+"POST /v1/mcp/{server_id}/decide" = ["custom-server-approved"]
+"GET /v1/models" = ["models-list"]
+"PUT /v1/models" = ["models-change-refused", "models-change"]
+"POST /v1/models/sync-cloud" = ["models-sync-refused"]
+
+[held]
+why = "It carries a key or a token. On Windows those go through the app's pipe (the design's section 5), which is not proved yet."
+routes = [
+    "GET /v1/secrets",
+    "PUT /v1/secrets/{name}",
+    "DELETE /v1/secrets/{name}",
+    "PUT /v1/connections/{connection_id}/credentials",
+    "DELETE /v1/connections/{connection_id}/credentials",
+    "PUT /v1/connections/{connection_id}/live",
+    "DELETE /v1/connections/{connection_id}/live",
+]
+# A field of a core route that waits for the same reason: the route is core, the field is not yet.
+fields = ["POST /v1/mcp: token"]
+
+[later]
+why = "Part of the first Windows release, and not recorded yet. Each is added to v1 with its examples; none is changed by that."
+routes = [
+    "GET /v1/health",
+    "POST /v1/stop",
+    "GET /v1/approvals/pending",
+    "GET /v1/conversation",
+    "POST /v1/conversation/new",
+    "POST /v1/chat/capacity",
+    "POST /v1/chat/attach",
+    "GET /v1/chats",
+    "GET /v1/chats/{chat_id}/messages",
+    "POST /v1/chats/open",
+    "POST /v1/chats/archive",
+    "POST /v1/chats/delete",
+    "GET /v1/settings",
+    "GET /v1/web/sites",
+    "DELETE /v1/web/sites/{host}",
+    "POST /v1/web/sites/requests/{request_id}",
+    "POST /v1/web/stage-site",
+    "GET /v1/changes",
+    "GET /v1/changes/{change_id}",
+    "POST /v1/changes/{change_id}/edit",
+    "POST /v1/changes/{change_id}/flag",
+    "POST /v1/changes/{change_id}/undo",
+    "PUT /v1/connections/{connection_id}/chat",
+    "GET /v1/messages",
+]
+
+[outside]
+why = "Not in the first Windows release. The Mac app calls most of these; a second client may not rely on any."
+routes = [
+    "GET /v1/activity",
+    "GET /v1/activity/integrity",
+    "POST /v1/advice",
+    "GET /v1/agents",
+    "POST /v1/agents/candidates",
+    "POST /v1/agents/imports",
+    "POST /v1/agents/{name}/audit",
+    "POST /v1/agents/{name}/retire",
+    "POST /v1/agents/{name}/revalidate",
+    "POST /v1/agents/{name}/suspend",
+    "GET /v1/alerts",
+    "POST /v1/audit",
+    "POST /v1/builds",
+    "GET /v1/builds/{build_id}",
+    "POST /v1/builds/{build_id}/retry",
+    "POST /v1/builds/{build_id}/stop",
+    "GET /v1/computer/next",
+    "POST /v1/computer/result",
+    "GET /v1/concepts",
+    "POST /v1/concepts/{concept_id}",
+    "GET /v1/corrections",
+    "POST /v1/corrections",
+    "POST /v1/corrections/{correction_id}",
+    "GET /v1/developer",
+    "POST /v1/developer/{engine}/check",
+    "PUT /v1/developer/{engine}/model",
+    "GET /v1/disk-caches",
+    "POST /v1/disk-caches/clear",
+    "GET /v1/download-progress",
+    "GET /v1/hol",
+    "POST /v1/hol/blueprint",
+    "GET /v1/hol/history",
+    "GET /v1/hol/history/check",
+    "POST /v1/hol/history/push",
+    "POST /v1/hol/history/remote",
+    "POST /v1/hol/kept/{session_id}/decide",
+    "POST /v1/hol/kept/{session_id}/discard",
+    "POST /v1/hol/restore-original",
+    "GET /v1/hol/sandbox",
+    "POST /v1/hol/sandbox/{session_id}/check-again",
+    "POST /v1/hol/savepoints",
+    "POST /v1/hol/savepoints/{savepoint_id}/restore",
+    "POST /v1/hol/sessions/candidate",
+    "GET /v1/hol/skills",
+    "GET /v1/hol/terminals/{terminal_id}",
+    "POST /v1/hol/terminals/{terminal_id}/belief",
+    "POST /v1/hol/terminals/{terminal_id}/command",
+    "GET /v1/hol/terminals/{terminal_id}/computer",
+    "POST /v1/hol/terminals/{terminal_id}/computer",
+    "POST /v1/hol/terminals/{terminal_id}/decide",
+    "GET /v1/hol/terminals/{terminal_id}/findings",
+    "POST /v1/hol/terminals/{terminal_id}/findings",
+    "POST /v1/hol/terminals/{terminal_id}/message",
+    "POST /v1/hol/terminals/{terminal_id}/override",
+    "GET /v1/hol/terminals/{terminal_id}/plan",
+    "POST /v1/hol/terminals/{terminal_id}/plan",
+    "GET /v1/hol/terminals/{terminal_id}/plan/abandon",
+    "POST /v1/hol/terminals/{terminal_id}/plan/abandon",
+    "POST /v1/hol/terminals/{terminal_id}/plan/acceptance",
+    "POST /v1/hol/terminals/{terminal_id}/plan/clarify",
+    "POST /v1/hol/terminals/{terminal_id}/plan/goal",
+    "POST /v1/hol/terminals/{terminal_id}/return",
+    "POST /v1/hol/terminals/{terminal_id}/send-back",
+    "POST /v1/hol/terminals/{terminal_id}/skills",
+    "POST /v1/hol/terminals/{terminal_id}/stop",
+    "POST /v1/hol/{name}/start",
+    "PUT /v1/models/coding-engine",
+    "POST /v1/models/delete",
+    "GET /v1/models/local",
+    "POST /v1/models/prepare",
+    "POST /v1/models/pull",
+    "GET /v1/models/settings",
+    "PUT /v1/models/settings",
+    "PUT /v1/models/sleep",
+    "POST /v1/models/startup/prepare",
+    "POST /v1/models/unload",
+    "POST /v1/modules",
+    "POST /v1/moments",
+    "GET /v1/persona",
+    "POST /v1/persona/reset",
+    "GET /v1/plans/active",
+    "POST /v1/plans/gap",
+    "POST /v1/plans/stop",
+    "POST /v1/providers/install",
+    "GET /v1/recovery",
+    "POST /v1/recovery/{item_id}/dismiss",
+    "GET /v1/resolution",
+    "POST /v1/resolution/{entry_id}",
+    "GET /v1/sandbox/pulls",
+    "POST /v1/sandbox/pulls/requests/{request_id}",
+    "GET /v1/scout",
+    "POST /v1/scout/items/{key}",
+    "POST /v1/scout/sources/{source}",
+    "GET /v1/security/cases",
+    "GET /v1/skills",
+    "DELETE /v1/skills/{name}",
+    "PATCH /v1/skills/{name}",
+    "POST /v1/skills/{name}/acknowledge",
+    "POST /v1/skills/{name}/audit",
+    "POST /v1/speech",
+    "GET /v1/tasks",
+    "POST /v1/tasks",
+    "GET /v1/tasks/{task_id}",
+    "POST /v1/tasks/{task_id}/cancel",
+    "POST /v1/tasks/{task_id}/clean",
+    "POST /v1/tasks/{task_id}/decision",
+    "GET /v1/turns/live",
+    "PUT /v1/voice",
+    "GET /v1/voices",
+    "POST /v1/voices",
+    "POST /v1/warmup",
+]
+
+[never]
+why = "A hold is placed and released, and an owner enrolled, by the owner at the machine: never by a route."
+# Stems, looked for anywhere in a path but a parameter's own name: "releas" finds release, released and releaseHold.
+stems = ["hold", "releas", "enrol", "owner"]

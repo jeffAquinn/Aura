@@ -1,0 +1,22 @@
+{
+  "name": "error-busy",
+  "about": "One turn at a time: a second is refused while the first runs.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "Hi"
+    }
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "Aura is busy with another turn."
+    }
+  }
+}

@@ -1,0 +1,479 @@
+"""contract/v1/: the wire format of the routes a second client needs, held to recorded examples (the
+Windows design, section 3; phase W1, T1). Synthetic data only.
+
+Each test here drives the real server, with the suite's usual stand-ins, and holds every exchange to
+its file through `contract_recorder.Recorder`. Run normally, nothing is written: a changed answer
+fails. `AURA_CONTRACT_RECORD=1` writes the files, for a change that is meant.
+
+Not here yet: the start-up exchange (the token on standard input, the ready line, the port). It
+waits for the design's section 5 to be proved on the PC (Aura's ruling, 2026-12-25)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import tomllib
+from pathlib import Path
+
+import contract_recorder as contract
+import pytest
+from conftest import call, make_aura, tool_turn
+from contract_recorder import ContractError, Recorder
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
+
+from aura.middleware import DENIAL
+from aura.server import create_app
+
+TOKEN = "t0ken-" + "c" * 40
+KEY = "tvly-" + "k" * 28  # a stored key, so that a test can see none is ever written out
+SOURCE = Path(__file__).read_text()
+# Every example in contract/v1/, by name. The folder holds exactly these, and each is held by one
+# exchange below.
+EXAMPLES = {"status", "chat-turn", "approval-card", "approval-denied", "approval-allowed", "approval-wrong-count", "approval-stale",
+            "error-no-token", "error-wrong-host", "error-not-json", "error-invalid-body", "error-busy",
+            "permissions-list", "permissions-change", "permissions-floor-refused",
+            "connections-list", "connection-one", "connection-unknown", "connection-connect-refused", "connection-check-refused",
+            "connection-disconnect",
+            "custom-servers-none", "custom-server-add", "custom-server-add-refused", "custom-servers-review", "custom-server-approved",
+            "custom-servers-one", "custom-server-unknown", "custom-server-removed",
+            "models-list", "models-change", "models-change-refused", "models-sync-refused"}
+MODEL = "example-model"  # the examples' model, by a name no default will ever change
+# What a client does with a card. The answer it gives when the person gives none is Deny, and every
+# answer names the card it answers by the card's own `approval_id`, so it can never approve another
+# card that has come to wait since (code review, 2026-12-25: the server takes an answer without one).
+CARD = {"default": "deny", "bound": "every answer carries the card's approval_id",
+        "answers": {"deny": {"approvals": [False], "approval_id": "<id>"}, "allow": {"approvals": [True], "approval_id": "<id>"}}}
+
+
+def answer(card, decision: str) -> dict:
+    """The contract's answer to a card, with that card's own id in it."""
+    (asked,) = [event["data"] for event in contract.events(card) if event["event"] == "approval"]
+    return {**CARD["answers"][decision], "approval_id": asked["approval_id"]}
+
+
+class Keeper:
+    def loaded(self) -> bool | None:
+        return True
+
+    def warm_soon(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        pass
+
+
+def serve(settings, tmp_path, *script) -> Recorder:
+    aura, _ = make_aura(settings, *script, model=MODEL)
+    aura.toolbox.secrets.set("tavily_api_key", KEY)
+    client = TestClient(create_app(aura, TOKEN, Keeper()), base_url="http://127.0.0.1")
+    server = Recorder(client, TOKEN, tmp_path, settings.vault_dir, never=(KEY,))
+    server.aura = aura  # for a test that stands in for something the server reaches (a custom server)
+    return server
+
+
+def kept(name: str) -> dict:
+    return json.loads((contract.CONTRACT / f"{name}.json").read_text())
+
+
+# ── the examples ────────────────────────────────────────────────────────────────────────────
+
+
+def test_status(settings, tmp_path):
+    server = serve(settings, tmp_path)
+    assert server.exchange("status", "What the server says of itself: the model, what is running, what needs attention.",
+                           "GET", "/v1/status").status_code == 200
+
+
+def test_a_chat_turn_and_its_events(settings, tmp_path):
+    server = serve(settings, tmp_path, AIMessage("Hello.\nSecond line."))
+    server.exchange("chat-turn", "One turn: the model that answers, the turn's id, the reply, the end. Each event is one "
+                    "`event:` line and one `data:` line holding JSON; a reply may come in several `text` events. While a step "
+                    "runs the server also sends a comment line, `: working`, about every twenty seconds: it is no event.",
+                    "POST", "/v1/chat", {"text": "Hi"})
+    assert [event["event"] for event in kept("chat-turn")["response"]["events"]] == ["model", "thinking", "text", "done"]
+
+
+def test_an_approval_card_and_its_answers_deny_first(settings, tmp_path):
+    ask = tool_turn(call("create_folder", path="Project Aura"))
+    server = serve(settings, tmp_path, ask)
+    said = {"text": "Create a folder named Project Aura."}
+    # Deny first: the card, then the answer a client gives when the person gives none.
+    card = server.exchange("approval-card", "A turn that stops at a card: the actions that wait, and the card's id. Nothing has "
+                           "run. The stream ends, and the turn goes on only when the card is answered.",
+                           "POST", "/v1/chat", said, client=CARD)
+    assert not (settings.vault_dir / "Project Aura").exists()
+    server.exchange("approval-wrong-count", "An answer must hold one decision for each action. Any other number is refused, "
+                    "and the card still waits.", "POST", "/v1/approvals", {**answer(card, "deny"), "approvals": []})
+    server.exchange("approval-stale", "An answer that names another card than the one waiting is refused, whatever it decides: "
+                    "`stale` says so, and `pending` is the card that waits now.",
+                    "POST", "/v1/approvals", {**answer(card, "allow"), "approval_id": "a-0123456789abcdef"})
+    assert not (settings.vault_dir / "Project Aura").exists()
+    server.exchange("approval-denied", "Deny: nothing runs, and the reply is the fixed line that says so.",
+                    "POST", "/v1/approvals", answer(card, "deny"))
+    assert not (settings.vault_dir / "Project Aura").exists()
+    assert kept("approval-denied")["response"]["events"][1] == {"event": "text", "data": {"text": DENIAL}}
+    # The same card again in a new conversation, allowed this time. The card's own example is the one already held.
+    server = serve(settings, tmp_path, ask, AIMessage("Created it."))
+    again = server.client.post("/v1/chat", json=said, headers={"Authorization": f"Bearer {TOKEN}"})
+    assert again.status_code == 200 and '"approval_id"' in again.text
+    server.exchange("approval-allowed", "Allow: the action runs, with a `status` event saying so, and the turn goes on.",
+                    "POST", "/v1/approvals", answer(again, "allow"))
+    assert (settings.vault_dir / "Project Aura").is_dir()
+
+
+def test_the_errors_every_client_meets(settings, tmp_path):
+    server = serve(settings, tmp_path, AIMessage("x"))
+    server.exchange("error-no-token", "No token, or a wrong one: refused before anything is read.", "GET", "/v1/status", token=False)
+    server.exchange("error-wrong-host", "A request not addressed to this machine's loopback: refused, token or not.",
+                    "GET", "/v1/status", headers={"Host": "evil.example"})
+    server.exchange("error-not-json", "A body that isn't sent as JSON: refused. The content type is one of the two "
+                    "headers a client always sends; the token is the other.",
+                    "POST", "/v1/chat", {"text": "Hi"}, headers={"Content-Type": "text/plain"})
+    server.exchange("error-invalid-body", "A body that is JSON but not what the route takes. This one refusal has another shape "
+                    "than the rest: `detail`, a list that names each field at fault, where the others have `error`, a sentence.",
+                    "POST", "/v1/chat", {"words": "Hi"})
+    server.client.app.state.turn.acquire()  # a turn is under way
+    try:
+        server.exchange("error-busy", "One turn at a time: a second is refused while the first runs.",
+                        "POST", "/v1/chat", {"text": "Hi"})
+    finally:
+        server.client.app.state.turn.release()
+
+
+# ── Settings: Permissions, the connections, custom servers, the cloud model (T2) ────────────
+
+
+def test_permissions_the_list_a_change_and_a_floor(settings, tmp_path):
+    server = serve(settings, tmp_path)
+
+    def two_families(body: dict) -> dict:
+        return {**body, "families": [family for family in body["families"] if family["family"] in ("Files", "Web")]}
+
+    server.exchange("permissions-list", "Every capability by family, with the user's setting, its default, the choices it has and "
+                    "why a choice is locked. The example shows two of the families, Files and Web; the others have the same rows.",
+                    "GET", "/v1/permissions", shown=two_families)
+    server.exchange("permissions-change", "The user changes settings. The answer is what changed, then the list as it now is "
+                    "(two families shown, as above). It applies from Aura's next turn.",
+                    "PUT", "/v1/permissions", {"changes": [{"capability": "read_page", "setting": "off"}]}, shown=two_families)
+    server.exchange("permissions-floor-refused", "A capability that writes, sends or runs something always asks first: making it "
+                    "allowed is refused, and nothing changes.",
+                    "PUT", "/v1/permissions", {"changes": [{"capability": "write_file", "setting": "allowed"}]})
+
+
+def test_the_connections_the_list_one_and_the_refusals(settings, tmp_path):
+    server = serve(settings, tmp_path)
+
+    def google_and_slack(body: list) -> list:
+        return [connection for connection in body if connection["id"] in ("google", "slack")]
+
+    server.exchange("connections-list", "The connections, each with its state, its services and which of its credentials are set. "
+                    "Never a secret or a token. The example shows two of them, Google and Slack.",
+                    "GET", "/v1/connections", shown=google_and_slack)
+    server.exchange("connection-one", "One connection, as it is in the list.", "GET", "/v1/connections/google")
+    server.exchange("connection-unknown", "No connection has that name.", "GET", "/v1/connections/nope")
+    server.exchange("connection-connect-refused", "A sign-in can't start before the connection's credentials are set.",
+                    "POST", "/v1/connections/google/connect", {"services": ["gmail"]})
+    server.exchange("connection-check-refused", "A connection that isn't connected can't be checked.",
+                    "POST", "/v1/connections/google/check", {})
+    server.exchange("connection-disconnect", "Disconnecting answers with the connection as it now is. It is safe to repeat.",
+                    "POST", "/v1/connections/google/disconnect", {})
+
+
+def test_a_custom_server_from_its_address_to_its_removal(settings, tmp_path):
+    import threading
+    import time
+
+    import httpx
+    from mcp_fakes import PUBLIC, URL, FakeServer, resolver
+
+    from aura.connections import mcp_host
+
+    server = serve(settings, tmp_path)
+    aura, listed, fake = server.aura, threading.Event(), FakeServer()
+
+    def connect(record, token):  # the stand-in server answers once the first answer has been recorded
+        listed.wait(10)
+        return mcp_host.Session(record.url, token=token, inner=httpx.MockTransport(fake), resolve=resolver(PUBLIC))
+
+    aura.toolbox.mcp.connect = connect
+    review = {"body.id": contract.ID, "reviews.id": contract.ID, "request.body.task": contract.ID}
+    # How far the review has come when the first answer is written depends on which thread ran first.
+    begun = {**review, "body.progress": contract.NUMBER, "body.phase": contract.TEXT, "body.message": contract.TEXT}
+    server.exchange("custom-servers-none", "The custom servers: those approved or paused, and the reviews that wait.", "GET", "/v1/mcp")
+    server.exchange("custom-server-add-refused", "A server's id is a short lower-case word. Anything else is refused before the "
+                    "server is asked anything.", "POST", "/v1/mcp", {"id": "Bad Id", "name": "Acme Notes", "url": URL})
+    added = server.exchange("custom-server-add", "The user adds a server by its address. The answer is its review, just begun: "
+                            "the server's own list of tools is audited, and nothing is approved here. The optional `token` field "
+                            "is not part of the contract yet (the design's section 5).",
+                            "POST", "/v1/mcp", {"id": "acme", "name": "Acme Notes", "url": URL}, varies=begun)
+    listed.set()
+    for _ in range(1000):
+        if server.client.get("/v1/mcp", headers={"Authorization": f"Bearer {TOKEN}"}).json()["reviews"][0]["stage"] != "auditing":
+            break
+        time.sleep(0.01)
+    server.exchange("custom-servers-review", "A review that waits for the user: the audit's report and the Connection Card, with "
+                    "each tool the server offers and its arguments.", "GET", "/v1/mcp", varies=review)
+    server.exchange("custom-server-approved", "The user approves, naming the tools to keep. They load at Aura's next turn, and "
+                    "each call asks first.", "POST", "/v1/mcp/acme/decide",
+                    {"task": added.json()["id"], "approve": True, "tools": ["echo"]}, varies=review)
+    server.exchange("custom-servers-one", "An approved server in the list: its tools as approved, and that it has a credential or "
+                    "none, never what it is.", "GET", "/v1/mcp")
+    server.exchange("custom-server-unknown", "No custom server has that id.", "DELETE", "/v1/mcp/nope")
+    server.exchange("custom-server-removed", "Removing a server ends its session and removes its token.", "DELETE", "/v1/mcp/acme")
+
+
+def test_the_cloud_model_the_list_a_change_and_the_refusals(settings, tmp_path):
+    server = serve(settings, tmp_path)
+    listed = server.exchange("models-list", "Which model has each role, and the models that can be chosen. The lists of names "
+                             "differ by machine and by account, so each is written as <names>.", "GET", "/v1/models")
+    roles = {**listed.json()["roles"], "chat": {"provider": "anthropic", "model": "claude-example"}}
+    server.exchange("models-change", "The user gives a role a model. The answer is the list as it now is.",
+                    "PUT", "/v1/models", {"roles": roles})
+    server.exchange("models-change-refused", "Every role needs a model: a change that leaves one out is refused, and nothing changes.",
+                    "PUT", "/v1/models", {"roles": {role: choice for role, choice in roles.items() if role != "chat"}})
+    server.exchange("models-sync-refused", "The list of cloud models is refreshed only when asked, and only with an Anthropic key.",
+                    "POST", "/v1/models/sync-cloud", {})
+
+
+# ── the folder, and what may be in it ───────────────────────────────────────────────────────
+
+
+def test_the_folder_holds_exactly_the_examples_named_here_and_each_is_held_once():
+    assert {file.stem for file in contract.CONTRACT.glob("*.json")} == EXAMPLES
+    assert [file.name for file in contract.CONTRACT.iterdir() if file.suffix != ".json"] == ["core.toml"]
+    for name in EXAMPLES:
+        assert SOURCE.count(f'exchange("{name}"') == 1, f"'{name}' must be held by exactly one exchange"
+        assert kept(name)["name"] == name and len(kept(name)["about"]) > 20
+
+
+def test_no_example_holds_a_secret_a_path_or_anything_of_the_users():
+    for file in contract.CONTRACT.glob("*.json"):
+        text = file.read_text()
+        assert TOKEN not in text and KEY not in text and "tvly-" not in text and "sk-ant-" not in text and "xoxb-" not in text, file.name
+        assert not any(place in text for place in contract.MACHINE_PATHS), file.name
+        assert kept(file.stem)["request"]["headers"].get("Authorization", contract.TOKEN_WORD) == contract.TOKEN_WORD
+
+
+def test_a_stored_key_or_the_token_in_an_answer_is_refused_not_written(settings, tmp_path, monkeypatch):
+    monkeypatch.setattr(contract, "CONTRACT", tmp_path / "contract")
+    monkeypatch.setenv(contract.SWITCH, "1")
+    server = serve(settings, tmp_path)
+    for secret in (KEY, TOKEN):
+        with pytest.raises(ContractError, match="a token or a key"):
+            server.hold("leak", {"name": "leak", "response": {"body": {"note": f"the key is {secret}"}}})
+    with pytest.raises(ContractError, match="a path of this machine"):
+        server.hold("path", {"name": "path", "response": {"body": {"vault": "/Users/someone/Documents/Aura_Vault"}}})
+    assert not (tmp_path / "contract").exists()
+
+
+def test_only_a_temporary_vault_is_ever_recorded_from(settings, tmp_path):
+    client = serve(settings, tmp_path).client
+    with pytest.raises(ContractError, match="temporary Vault only"):
+        Recorder(client, TOKEN, tmp_path / "elsewhere", settings.vault_dir)
+    with pytest.raises(ContractError, match="temporary Vault only"):
+        Recorder(client, TOKEN, tmp_path, Path.home() / "Documents" / "Aura_Vault")
+    assert contract.stable({"vault": f"{tmp_path}/vault", "said": "kept"}, tmp_path) == {"vault": "<tmp>/vault", "said": "kept"}
+
+
+# ── the routes: contract/v1/core.toml (T2) ──────────────────────────────────────────────────
+
+CORE = tomllib.loads((contract.CONTRACT / "core.toml").read_text())
+LISTS = ("core", "held", "later", "outside")
+
+
+def listed(name: str) -> list[str]:
+    return list(CORE["core"]) if name == "core" else CORE[name]["routes"]
+
+
+def matches(route: str, method: str, path: str) -> bool:
+    """Whether a request is one to `route` ("GET /v1/connections/{connection_id}")."""
+    verb, template = route.split(" ", 1)
+    return verb == method and re.fullmatch(re.sub(r"\{[^}]+\}", "[^/]+", template), path) is not None
+
+
+def forbidden(path: str, stems: list[str]) -> bool:
+    """Whether a route's path holds one of the stems no route may have, anywhere but in a parameter's
+    own name: `releas` finds release, released and releaseHold. A word that only happens to hold one
+    (a threshold) trips it too, and is then renamed: the check errs on that side."""
+    return any(stem in re.sub(r"\{[^}]*\}", "", path).lower() for stem in stems)
+
+
+def misplaced(served: set[str], lists: dict[str, list[str]]) -> list[str]:
+    """What is wrong between the routes the server has and the four lists: a route in two lists (or
+    twice in one), one the server has that no list names, one a list names that the server doesn't have."""
+    everything = [route for routes in lists.values() for route in routes]
+    return ([f"listed twice: {route}" for route in sorted(set(everything)) if everything.count(route) > 1]
+            + [f"in no list: {route}" for route in sorted(served - set(everything))]
+            + [f"listed, and the server has no such route: {route}" for route in sorted(set(everything) - served)])
+
+
+def test_every_route_the_server_has_is_in_exactly_one_list(settings, tmp_path):
+    app = serve(settings, tmp_path).client.app
+    served = {f"{method} {route.path}" for route in app.routes for method in (getattr(route, "methods", None) or ())
+              if method not in ("HEAD", "OPTIONS")}
+    lists = {name: listed(name) for name in LISTS}
+    assert misplaced(served, lists) == []
+    # Each route has one method and so one line. One with none (a WebSocket, a mounted app) would be in
+    # no list at all: there is none, and one that is added fails here until the lists have a place for it.
+    assert [route.path for route in app.routes if not getattr(route, "methods", None)] == []
+    assert len(served) == len(app.routes)
+    # And the check itself: each of the three ways a list can be wrong is named.
+    gone, new = "GET /v1/status", "POST /v1/something/new"
+    assert misplaced(served - {gone}, lists) == [f"listed, and the server has no such route: {gone}"]
+    assert misplaced(served | {new}, lists) == [f"in no list: {new}"]
+    assert misplaced(served, {**lists, "later": [*lists["later"], gone]}) == [f"listed twice: {gone}"]
+    assert set(CORE) == {*LISTS, "never"} and all(len(CORE[name]["why"]) > 60 for name in (*LISTS[1:], "never"))
+
+
+def test_every_core_route_has_its_examples_and_every_example_its_route():
+    named = [name for names in CORE["core"].values() for name in names]
+    assert sorted(named) == sorted(EXAMPLES) and all(CORE["core"].values())  # each example under one route, no route without one
+    for route, names in CORE["core"].items():
+        for name in names:
+            request = kept(name)["request"]
+            assert matches(route, request["method"], request["path"]), f"'{name}' is listed under {route} and asks {request['method']} {request['path']}"
+    # What waits for the design's section 5 has no example: neither a held route, nor a held field of a core one.
+    for field in CORE["held"]["fields"]:
+        route, _, key = field.partition(": ")
+        assert route in CORE["core"] and all(key not in (kept(name)["request"]["body"] or {}) for name in CORE["core"][route]), field
+    assert matches("GET /v1/connections/{connection_id}", "GET", "/v1/connections/google")
+    assert not matches("GET /v1/connections/{connection_id}", "GET", "/v1/connections/google/check")
+    assert not matches("GET /v1/connections/{connection_id}", "POST", "/v1/connections/google")
+
+
+def test_no_route_places_or_releases_a_hold_or_enrols_an_owner(settings, tmp_path):
+    stems = CORE["never"]["stems"]
+    assert stems == ["hold", "releas", "enrol", "owner"]
+    for route in serve(settings, tmp_path).client.app.routes:
+        assert not forbidden(route.path, stems), f"{route.path}: a hold and an owner are never reached by a route"
+    for path in ("/v1/holds", "/v1/security/cases/{case_id}/release", "/v1/hold-release", "/v1/owner/enrol", "/v1/security/unhold",
+                 "/v1/security/cases/{case_id}/released", "/v1/owners", "/v1/cases/{case_id}:release", "/v1/security/releaseHold",
+                 "/v1/enrollment", "/v1/Owner", "/v1/cases/{case_id}/enrolled"):
+        assert forbidden(path, stems), path
+    for path in ("/v1/hol/kept/{session_id}/decide", "/v1/security/cases", "/v1/hol/terminals/{terminal_id}/send-back",
+                 "/v1/tasks/{release_id}", "/v1/web/sites/{host}"):  # a parameter's own name is not a word of the path
+        assert not forbidden(path, stems), path
+
+
+# ── reading and writing ─────────────────────────────────────────────────────────────────────
+
+
+def test_a_normal_run_writes_nothing_and_recording_is_asked_for_in_so_many_words(settings, tmp_path, monkeypatch):
+    monkeypatch.setattr(contract, "CONTRACT", tmp_path / "contract")
+    for value in (None, "", "0", "true", "yes"):
+        monkeypatch.delenv(contract.SWITCH, raising=False)
+        if value is not None:
+            monkeypatch.setenv(contract.SWITCH, value)
+        assert not contract.recording()
+        with pytest.raises(ContractError, match="no recorded example"):
+            serve(settings, tmp_path).exchange("probe", "x", "GET", "/v1/status")
+        assert not (tmp_path / "contract").exists()
+    monkeypatch.setenv(contract.SWITCH, "1")
+    serve(settings, tmp_path).exchange("probe", "x", "GET", "/v1/status")
+    assert json.loads((tmp_path / "contract" / "probe.json").read_text())["response"]["status"] == 200
+    monkeypatch.delenv(contract.SWITCH)
+    serve(settings, tmp_path).exchange("probe", "x", "GET", "/v1/status")  # and now it is held to what was written
+
+
+# ── the rules bite: each of these is the comparison failing on a change that matters ────────
+
+
+def changed(name: str, change) -> dict:
+    example = copy.deepcopy(kept(name))
+    change(example)
+    return example
+
+
+def test_a_card_whose_default_became_allow_fails():
+    # Deny as the default is a value, not a type: a comparison of shapes would pass this (Aura's review).
+    assert kept("approval-card")["client"]["default"] == "deny"
+    with pytest.raises(ContractError, match="no longer matches"):
+        contract.compare("approval-card", changed("approval-card", lambda e: e["client"].update(default="allow")), kept("approval-card"))
+    with pytest.raises(ContractError):  # nor may the two answers change places
+        contract.compare("approval-card", changed("approval-card", lambda e: e["client"]["answers"].update(
+            deny=e["client"]["answers"]["allow"], allow=e["client"]["answers"]["deny"])), kept("approval-card"))
+    with pytest.raises(ContractError):  # nor an answer lose the card's id
+        contract.compare("approval-card", changed("approval-card", lambda e: e["client"]["answers"]["deny"].pop("approval_id")),
+                         kept("approval-card"))
+    # The recorded answers are the contract's own, each with the id of the card it answers.
+    for name, decision in (("approval-denied", "deny"), ("approval-allowed", "allow")):
+        assert kept(name)["request"]["body"] == kept("approval-card")["client"]["answers"][decision] == {
+            "approvals": [decision == "allow"], "approval_id": "<id>"}
+    stale = kept("approval-stale")["response"]
+    assert stale["status"] == 409 and stale["body"]["stale"] is True and stale["body"]["pending"]["approval_id"] == "<id>"
+    contract.compare("approval-card", kept("approval-card"), kept("approval-card"))
+
+
+@pytest.mark.parametrize(("name", "what", "change"), [
+    ("chat-turn", "the order of events", lambda e: e["response"]["events"].reverse()),
+    ("chat-turn", "an event's name", lambda e: e["response"]["events"][0].update(event="engine")),
+    ("chat-turn", "an event left out", lambda e: e["response"]["events"].pop()),
+    ("chat-turn", "a field that isn't on the list of those that vary", lambda e: e["response"]["events"][0]["data"].update(model="another")),
+    ("chat-turn", "a new field", lambda e: e["response"]["events"][2]["data"].update(tone="warm")),
+    ("approval-card", "an action's wording", lambda e: e["response"]["events"][2]["data"]["actions"][0].update(description="make it")),
+    ("approval-denied", "the fixed denial line", lambda e: e["response"]["events"][1]["data"].update(text="Denied.")),
+    ("error-no-token", "the status", lambda e: e["response"].update(status=403)),
+    ("error-no-token", "the error's words", lambda e: e["response"]["body"].update(error="No.")),
+    ("error-wrong-host", "the status", lambda e: e["response"].update(status=400)),
+    ("error-busy", "the status", lambda e: e["response"].update(status=503)),
+    ("error-not-json", "a header as sent", lambda e: e["request"]["headers"].update({"Content-Type": "application/json"})),
+    ("status", "the content type", lambda e: e["response"].update(content_type="text/plain")),
+    ("status", "a value's type", lambda e: e["response"]["body"].update(tasks_running="0")),
+], ids=lambda value: value if isinstance(value, str) else "")
+def test_a_change_to_a_literal_fails(name, what, change):
+    with pytest.raises(ContractError, match="no longer matches"):
+        contract.compare(name, changed(name, change), kept(name))
+
+
+def test_a_field_that_varies_is_still_held_to_its_type(tmp_path):
+    assert contract.stable({"turn_id": "t-1", "approval_id": "a-1", "server_memory_mb": 187, "docker": False}, tmp_path) == {
+        "turn_id": "<id>", "approval_id": "<id>", "server_memory_mb": "<number>", "docker": "<flag>"}
+    for field, wrong in (("turn_id", 7), ("approval_id", ["a-1"]), ("server_memory_mb", "187"), ("server_memory_mb", True), ("docker", "yes")):
+        with pytest.raises(ContractError, match=field):
+            contract.stable({"data": {field: wrong}}, tmp_path)
+    # The list is short and by name: what isn't on it is written as it is.
+    assert set(contract.PLACEHOLDERS) == {"turn_id", "approval_id", "server_memory_mb", "docker", "created", "approved_at", "manifest",
+                                          "ollama_models", "llamacpp_models", "mlx_models", "omlx_models", "anthropic_models"}
+    assert contract.stable({"model": "m", "busy": False, "n": 3}, tmp_path) == {"model": "m", "busy": False, "n": 3}
+    # Six words, one type each, so that a client's tests can put a value of that type back.
+    assert {word: kind for word, kind in contract.PLACEHOLDERS.values()} == {
+        "<id>": str, "<time>": str, "<text>": str, "<number>": int, "<flag>": bool, "<names>": list}
+    assert contract.stable({"anthropic_models": ["a", "b"], "ollama_models": []}, tmp_path) == {"anthropic_models": "<names>", "ollama_models": "<names>"}
+    with pytest.raises(ContractError, match="of strings"):
+        contract.stable({"anthropic_models": ["a", 3]}, tmp_path)
+
+
+def test_a_field_named_with_what_holds_it_varies_only_there(tmp_path):
+    # "id" is a connection's fixed name and a review's random one: only the second is replaced.
+    answer = {"body": {"id": "f00d", "connection": {"id": "acme"}, "reviews": [{"id": "beef", "skill": "acme"}], "servers": [{"id": "acme"}]}}
+    varies = {"body.id": contract.ID, "reviews.id": contract.ID}
+    assert contract.stable(answer, tmp_path, varies=varies) == {
+        "body": {"id": "<id>", "connection": {"id": "acme"}, "reviews": [{"id": "<id>", "skill": "acme"}], "servers": [{"id": "acme"}]}}
+    assert contract.stable(answer, tmp_path) == answer  # and nowhere unless the exchange says so
+    with pytest.raises(ContractError, match="id"):
+        contract.stable({"reviews": [{"id": 7}]}, tmp_path, varies=varies)
+
+
+def test_a_stream_that_isnt_one_event_line_and_one_data_line_is_refused():
+    class Answer:
+        text = "event: text\ndata: {}\nid: 7\n\n"
+
+    with pytest.raises(ContractError, match="one event line and one data line"):
+        contract.events(Answer())  # type: ignore[arg-type]
+
+
+def test_the_keep_alive_comment_is_passed_over_and_is_no_event():
+    # While a step runs the server sends `: working` about every twenty seconds (server.KEEPALIVE). Whether
+    # one comes depends on how long the step took, so it is in no example, and a client ignores it.
+    class Answer:
+        text = 'event: thinking\ndata: {"turn_id": "t-1"}\n\n: working\n\nevent: text\ndata: {"text": "Hi"}\n\n: working\n\nevent: done\ndata: {}\n\n'
+
+    assert [event["event"] for event in contract.events(Answer())] == ["thinking", "text", "done"]  # type: ignore[arg-type]
+
+    class Mixed:
+        text = ': working\nevent: text\ndata: {"text": "Hi"}\n\n'
+
+    with pytest.raises(ContractError, match="one event line and one data line"):
+        contract.events(Mixed())  # type: ignore[arg-type]

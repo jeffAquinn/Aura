@@ -1,0 +1,19 @@
+{
+  "name": "custom-server-unknown",
+  "about": "No custom server has that id.",
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/mcp/nope",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "content_type": "application/json",
+    "body": {
+      "error": "There is no such connection."
+    }
+  }
+}

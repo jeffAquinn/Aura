@@ -1,0 +1,22 @@
+{
+  "name": "error-not-json",
+  "about": "A body that isn't sent as JSON: refused. The content type is one of the two headers a client always sends; the token is the other.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "text/plain"
+    },
+    "body": {
+      "text": "Hi"
+    }
+  },
+  "response": {
+    "status": 415,
+    "content_type": "application/json",
+    "body": {
+      "error": "Send JSON (Content-Type: application/json)."
+    }
+  }
+}

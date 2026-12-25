@@ -1,0 +1,27 @@
+{
+  "name": "permissions-floor-refused",
+  "about": "A capability that writes, sends or runs something always asks first: making it allowed is refused, and nothing changes.",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/permissions",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "changes": [
+        {
+          "capability": "write_file",
+          "setting": "allowed"
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "It writes, sends, creates, deletes or runs something, so it always asks first."
+    }
+  }
+}

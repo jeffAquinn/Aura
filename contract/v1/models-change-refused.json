@@ -1,0 +1,39 @@
+{
+  "name": "models-change-refused",
+  "about": "Every role needs a model: a change that leaves one out is refused, and nothing changes.",
+  "request": {
+    "method": "PUT",
+    "path": "/v1/models",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "roles": {
+        "startup": {
+          "provider": "ollama",
+          "model": "example-model"
+        },
+        "coding": {
+          "provider": "ollama",
+          "model": "example-model"
+        },
+        "deep_research": {
+          "provider": "ollama",
+          "model": "example-model"
+        },
+        "web_search": {
+          "provider": "ollama",
+          "model": "example-model"
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 422,
+    "content_type": "application/json",
+    "body": {
+      "error": "Provide one model choice for every role."
+    }
+  }
+}

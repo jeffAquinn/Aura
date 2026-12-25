@@ -1,0 +1,20 @@
+{
+  "name": "error-wrong-host",
+  "about": "A request not addressed to this machine's loopback: refused, token or not.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/status",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Host": "evil.example"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 421,
+    "content_type": "application/json",
+    "body": {
+      "error": "Requests must be addressed to 127.0.0.1."
+    }
+  }
+}

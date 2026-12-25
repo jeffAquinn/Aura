@@ -1,0 +1,39 @@
+{
+  "name": "approval-stale",
+  "about": "An answer that names another card than the one waiting is refused, whatever it decides: `stale` says so, and `pending` is the card that waits now.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/approvals",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "approvals": [
+        true
+      ],
+      "approval_id": "<id>"
+    }
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "That approval card is out of date: it isn't the request Aura is waiting on.",
+      "stale": true,
+      "pending": {
+        "approval_id": "<id>",
+        "origin": "mac",
+        "actions": [
+          {
+            "tool": "create_folder",
+            "args": {
+              "path": "Project Aura"
+            },
+            "description": "create folder 'Project Aura/'"
+          }
+        ]
+      }
+    }
+  }
+}

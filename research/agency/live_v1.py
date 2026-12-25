@@ -9,9 +9,10 @@ from contextlib import contextmanager
 from dataclasses import asdict
 
 from acceptance_v1 import DIGESTS, ROOT, fixtures, run, unique
-from contract import parse
 from scoring import score
 from simulator import simulate, snapshot
+
+from contract import parse
 
 MODEL = "gemma-4-12B-it-4bit"
 CONFIG = {

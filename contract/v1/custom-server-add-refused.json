@@ -1,0 +1,24 @@
+{
+  "name": "custom-server-add-refused",
+  "about": "A server's id is a short lower-case word. Anything else is refused before the server is asked anything.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/mcp",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "id": "Bad Id",
+      "name": "Acme Notes",
+      "url": "https://mcp.acme.example/mcp"
+    }
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "the connection's id must be a short lower-case word (a letter, then letters or digits)"
+    }
+  }
+}

@@ -1,0 +1,139 @@
+{
+  "name": "custom-server-approved",
+  "about": "The user approves, naming the tools to keep. They load at Aura's next turn, and each call asks first.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/mcp/acme/decide",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "task": "<id>",
+      "approve": true,
+      "tools": [
+        "echo"
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": "<id>",
+      "skill": "acme",
+      "kind": "connection",
+      "stage": "deployed",
+      "message": "Approved. Its tools load at Aura's next turn, and each call asks first.",
+      "created": "<time>",
+      "report": {
+        "skill": "acme",
+        "version": "",
+        "purpose": "Acme Notes",
+        "findings": [
+          {
+            "check": "connection-address",
+            "severity": "info",
+            "message": "reaches one host only: mcp.acme.example",
+            "detail": "",
+            "why": "",
+            "fix": ""
+          }
+        ],
+        "tests": [
+          {
+            "detail": "2 definitions and 50 strings read",
+            "name": "definition scan",
+            "status": "passed"
+          }
+        ],
+        "suite": {},
+        "image": "",
+        "risk": "green",
+        "blocked": false
+      },
+      "origin": null,
+      "progress": 100,
+      "phase": "Audit complete",
+      "error": null,
+      "connection": {
+        "id": "acme",
+        "name": "Acme Notes",
+        "url": "https://mcp.acme.example/mcp",
+        "host": "mcp.acme.example",
+        "credential": "none",
+        "tools": [
+          {
+            "name": "echo",
+            "prefixed": "acme__echo",
+            "description": "Say the text back.",
+            "claims": {},
+            "available": true,
+            "why": "",
+            "arguments": [
+              {
+                "name": "text",
+                "kind": "string",
+                "required": true,
+                "description": "What to say",
+                "choices": []
+              }
+            ]
+          },
+          {
+            "name": "search",
+            "prefixed": "acme__search",
+            "description": "Search Acme's notes.",
+            "claims": {
+              "readOnlyHint": true
+            },
+            "available": true,
+            "why": "",
+            "arguments": [
+              {
+                "name": "query",
+                "kind": "string",
+                "required": true,
+                "description": "",
+                "choices": []
+              },
+              {
+                "name": "limit",
+                "kind": "integer",
+                "required": false,
+                "description": "",
+                "choices": []
+              },
+              {
+                "name": "exact",
+                "kind": "boolean",
+                "required": false,
+                "description": "",
+                "choices": []
+              },
+              {
+                "name": "tags",
+                "kind": "array",
+                "required": false,
+                "description": "",
+                "choices": []
+              },
+              {
+                "name": "order",
+                "kind": "string",
+                "required": false,
+                "description": "",
+                "choices": [
+                  "new",
+                  "old"
+                ]
+              }
+            ]
+          }
+        ],
+        "limit": 12,
+        "changes": []
+      }
+    }
+  }
+}

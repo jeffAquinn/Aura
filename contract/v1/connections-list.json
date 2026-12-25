@@ -1,0 +1,138 @@
+{
+  "name": "connections-list",
+  "about": "The connections, each with its state, its services and which of its credentials are set. Never a secret or a token. The example shows two of them, Google and Slack.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/connections",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": [
+      {
+        "id": "google",
+        "label": "Google",
+        "state": "not_set_up",
+        "configured": false,
+        "account": null,
+        "services": [
+          {
+            "id": "gmail",
+            "label": "Gmail",
+            "purpose": "Read and search your mail, and write drafts. Aura never sends mail.",
+            "granted": false
+          },
+          {
+            "id": "calendar",
+            "label": "Calendar",
+            "purpose": "Read your calendars and events, and add or change events.",
+            "granted": false
+          },
+          {
+            "id": "drive",
+            "label": "Drive",
+            "purpose": "Search and read your files, and create new ones.",
+            "granted": false
+          }
+        ],
+        "credentials": [
+          {
+            "name": "google_client_id",
+            "label": "Google OAuth client ID",
+            "set": false,
+            "hint": null,
+            "retired": false
+          },
+          {
+            "name": "google_client_secret",
+            "label": "Google OAuth client secret",
+            "set": false,
+            "hint": null,
+            "retired": false
+          }
+        ],
+        "problem": null,
+        "checks": []
+      },
+      {
+        "id": "slack",
+        "label": "Slack",
+        "state": "not_set_up",
+        "configured": false,
+        "account": null,
+        "services": [
+          {
+            "id": "read",
+            "label": "Read messages",
+            "purpose": "Read and search your channels, private channels and direct messages.",
+            "granted": false
+          },
+          {
+            "id": "send",
+            "label": "Send messages",
+            "purpose": "Post messages as you. Aura always shows you the exact message and asks first.",
+            "granted": false
+          }
+        ],
+        "credentials": [
+          {
+            "name": "slack_client_id",
+            "label": "Slack app Client ID",
+            "set": false,
+            "hint": null,
+            "retired": false
+          }
+        ],
+        "problem": null,
+        "checks": [],
+        "setup": {
+          "redirect_url": "http://localhost:47615/slack/callback",
+          "manifest": "<text>"
+        },
+        "live": {
+          "state": "off",
+          "detail": "",
+          "configured": false,
+          "credentials": [
+            {
+              "name": "slack_bot_token",
+              "label": "Slack bot token",
+              "set": false,
+              "hint": null,
+              "retired": false
+            },
+            {
+              "name": "slack_app_token",
+              "label": "Slack app-level token",
+              "set": false,
+              "hint": null,
+              "retired": false
+            },
+            {
+              "name": "slack_app_refresh",
+              "label": "Slack app-level refresh token",
+              "set": false,
+              "hint": null,
+              "retired": false
+            },
+            {
+              "name": "slack_client_secret",
+              "label": "Slack app Client Secret",
+              "set": false,
+              "hint": null,
+              "retired": false
+            }
+          ],
+          "chat": {
+            "enabled": false,
+            "channel": "aura-chat"
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "name": "connection-disconnect",
+  "about": "Disconnecting answers with the connection as it now is. It is safe to repeat.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/connections/google/disconnect",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": "google",
+      "label": "Google",
+      "state": "not_set_up",
+      "configured": false,
+      "account": null,
+      "services": [
+        {
+          "id": "gmail",
+          "label": "Gmail",
+          "purpose": "Read and search your mail, and write drafts. Aura never sends mail.",
+          "granted": false
+        },
+        {
+          "id": "calendar",
+          "label": "Calendar",
+          "purpose": "Read your calendars and events, and add or change events.",
+          "granted": false
+        },
+        {
+          "id": "drive",
+          "label": "Drive",
+          "purpose": "Search and read your files, and create new ones.",
+          "granted": false
+        }
+      ],
+      "credentials": [
+        {
+          "name": "google_client_id",
+          "label": "Google OAuth client ID",
+          "set": false,
+          "hint": null,
+          "retired": false
+        },
+        {
+          "name": "google_client_secret",
+          "label": "Google OAuth client secret",
+          "set": false,
+          "hint": null,
+          "retired": false
+        }
+      ],
+      "problem": null,
+      "checks": []
+    }
+  }
+}

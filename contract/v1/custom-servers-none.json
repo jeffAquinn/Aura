@@ -1,0 +1,21 @@
+{
+  "name": "custom-servers-none",
+  "about": "The custom servers: those approved or paused, and the reviews that wait.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/mcp",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "state": "ok",
+      "servers": [],
+      "reviews": []
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "connection-connect-refused",
+  "about": "A sign-in can't start before the connection's credentials are set.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/connections/google/connect",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "services": [
+        "gmail"
+      ]
+    }
+  },
+  "response": {
+    "status": 409,
+    "content_type": "application/json",
+    "body": {
+      "error": "Add your Google OAuth client ID and secret first."
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "connection-unknown",
+  "about": "No connection has that name.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/connections/nope",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "content_type": "application/json",
+    "body": {
+      "error": "no connection called 'nope'"
+    }
+  }
+}

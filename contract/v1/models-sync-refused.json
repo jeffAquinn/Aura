@@ -1,0 +1,20 @@
+{
+  "name": "models-sync-refused",
+  "about": "The list of cloud models is refreshed only when asked, and only with an Anthropic key.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/models/sync-cloud",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "response": {
+    "status": 422,
+    "content_type": "application/json",
+    "body": {
+      "error": "Add an Anthropic API key in Settings → Keys before syncing cloud models."
+    }
+  }
+}

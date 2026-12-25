@@ -1,0 +1,186 @@
+{
+  "name": "permissions-list",
+  "about": "Every capability by family, with the user's setting, its default, the choices it has and why a choice is locked. The example shows two of the families, Files and Web; the others have the same rows.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/permissions",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "state": "ok",
+      "held": false,
+      "families": [
+        {
+          "family": "Files",
+          "summary": "list, read, write, create and delete files and folders in the vault",
+          "rows": [
+            {
+              "capability": "list_vault",
+              "setting": "allowed",
+              "default": "allowed",
+              "choices": [
+                "off",
+                "ask",
+                "allowed"
+              ],
+              "floor": "none",
+              "locked": "",
+              "owner": "core"
+            },
+            {
+              "capability": "read_file",
+              "setting": "allowed",
+              "default": "allowed",
+              "choices": [
+                "off",
+                "ask",
+                "allowed"
+              ],
+              "floor": "none",
+              "locked": "",
+              "owner": "core"
+            },
+            {
+              "capability": "write_file",
+              "setting": "ask",
+              "default": "ask",
+              "choices": [
+                "off",
+                "ask"
+              ],
+              "floor": "ask",
+              "locked": "It writes, sends, creates, deletes or runs something, so it always asks first.",
+              "owner": "core"
+            },
+            {
+              "capability": "create_folder",
+              "setting": "ask",
+              "default": "ask",
+              "choices": [
+                "off",
+                "ask"
+              ],
+              "floor": "ask",
+              "locked": "It writes, sends, creates, deletes or runs something, so it always asks first.",
+              "owner": "core"
+            },
+            {
+              "capability": "delete_path",
+              "setting": "ask",
+              "default": "ask",
+              "choices": [
+                "off",
+                "ask"
+              ],
+              "floor": "ask",
+              "locked": "It writes, sends, creates, deletes or runs something, so it always asks first.",
+              "owner": "core"
+            },
+            {
+              "capability": "search_vault",
+              "setting": "allowed",
+              "default": "allowed",
+              "choices": [
+                "off",
+                "ask",
+                "allowed"
+              ],
+              "floor": "none",
+              "locked": "",
+              "owner": "core"
+            },
+            {
+              "capability": "find_clutter",
+              "setting": "allowed",
+              "default": "allowed",
+              "choices": [
+                "off",
+                "ask",
+                "allowed"
+              ],
+              "floor": "none",
+              "locked": "",
+              "owner": "core"
+            },
+            {
+              "capability": "tidy_vault",
+              "setting": "ask",
+              "default": "ask",
+              "choices": [
+                "off",
+                "ask"
+              ],
+              "floor": "ask",
+              "locked": "It writes, sends, creates, deletes or runs something, so it always asks first.",
+              "owner": "core"
+            }
+          ]
+        },
+        {
+          "family": "Web",
+          "summary": "search the internet (each query needs the user's approval) and read web pages and docs sites (each new site needs the user's approval)",
+          "rows": [
+            {
+              "capability": "web_search",
+              "setting": "ask",
+              "default": "ask",
+              "choices": [
+                "off",
+                "ask"
+              ],
+              "floor": "egress",
+              "locked": "It sends your words off this Mac, so each use always asks first.",
+              "owner": "core"
+            },
+            {
+              "capability": "read_page",
+              "setting": "allowed",
+              "default": "allowed",
+              "choices": [
+                "off",
+                "ask",
+                "allowed"
+              ],
+              "floor": "none",
+              "locked": "",
+              "owner": "core"
+            },
+            {
+              "capability": "map_site",
+              "setting": "allowed",
+              "default": "allowed",
+              "choices": [
+                "off",
+                "ask",
+                "allowed"
+              ],
+              "floor": "none",
+              "locked": "",
+              "owner": "core"
+            },
+            {
+              "capability": "crawl_site",
+              "setting": "allowed",
+              "default": "allowed",
+              "choices": [
+                "off",
+                "ask",
+                "allowed"
+              ],
+              "floor": "none",
+              "locked": "",
+              "owner": "core"
+            }
+          ]
+        }
+      ],
+      "note": "Changes apply from Aura's next turn."
+    }
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "name": "custom-server-add",
+  "about": "The user adds a server by its address. The answer is its review, just begun: the server's own list of tools is audited, and nothing is approved here. The optional `token` field is not part of the contract yet (the design's section 5).",
+  "request": {
+    "method": "POST",
+    "path": "/v1/mcp",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "id": "acme",
+      "name": "Acme Notes",
+      "url": "https://mcp.acme.example/mcp"
+    }
+  },
+  "response": {
+    "status": 202,
+    "content_type": "application/json",
+    "body": {
+      "id": "<id>",
+      "skill": "acme",
+      "kind": "connection",
+      "stage": "auditing",
+      "message": "<text>",
+      "created": "<time>",
+      "report": null,
+      "origin": null,
+      "progress": "<number>",
+      "phase": "<text>",
+      "error": null
+    }
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "name": "models-list",
+  "about": "Which model has each role, and the models that can be chosen. The lists of names differ by machine and by account, so each is written as <names>.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/models",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "roles": {
+        "startup": {
+          "provider": "ollama",
+          "model": "example-model"
+        },
+        "coding": {
+          "provider": "ollama",
+          "model": "example-model"
+        },
+        "chat": {
+          "provider": "ollama",
+          "model": "example-model"
+        },
+        "deep_research": {
+          "provider": "ollama",
+          "model": "example-model"
+        },
+        "web_search": {
+          "provider": "ollama",
+          "model": "example-model"
+        }
+      },
+      "role_labels": {
+        "startup": "startup",
+        "coding": "coding",
+        "chat": "chat",
+        "deep_research": "deep research",
+        "web_search": "web search"
+      },
+      "coding_engine": "claude",
+      "ollama_models": "<names>",
+      "llamacpp_models": "<names>",
+      "mlx_models": "<names>",
+      "omlx_models": "<names>",
+      "anthropic_models": "<names>",
+      "anthropic_key_set": false,
+      "sleep_mode": {
+        "enabled": false,
+        "model": "example-model"
+      },
+      "startup_model_problem": null
+    }
+  }
+}

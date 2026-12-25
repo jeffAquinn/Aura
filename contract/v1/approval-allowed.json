@@ -1,0 +1,46 @@
+{
+  "name": "approval-allowed",
+  "about": "Allow: the action runs, with a `status` event saying so, and the turn goes on.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/approvals",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "approvals": [
+        true
+      ],
+      "approval_id": "<id>"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "events": [
+      {
+        "event": "thinking",
+        "data": {
+          "turn_id": "<id>"
+        }
+      },
+      {
+        "event": "status",
+        "data": {
+          "text": "[Tool: File_System_Tool] Creating folder 'Project Aura'..."
+        }
+      },
+      {
+        "event": "text",
+        "data": {
+          "text": "Created it."
+        }
+      },
+      {
+        "event": "done",
+        "data": {}
+      }
+    ]
+  }
+}

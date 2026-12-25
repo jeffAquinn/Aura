@@ -1,0 +1,17 @@
+{
+  "name": "error-no-token",
+  "about": "No token, or a wrong one: refused before anything is read.",
+  "request": {
+    "method": "GET",
+    "path": "/v1/status",
+    "headers": {},
+    "body": null
+  },
+  "response": {
+    "status": 401,
+    "content_type": "application/json",
+    "body": {
+      "error": "Missing or invalid token."
+    }
+  }
+}

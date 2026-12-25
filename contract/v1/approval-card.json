@@ -1,0 +1,71 @@
+{
+  "name": "approval-card",
+  "about": "A turn that stops at a card: the actions that wait, and the card's id. Nothing has run. The stream ends, and the turn goes on only when the card is answered.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "Create a folder named Project Aura."
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "events": [
+      {
+        "event": "model",
+        "data": {
+          "provider": "ollama",
+          "model": "example-model"
+        }
+      },
+      {
+        "event": "thinking",
+        "data": {
+          "turn_id": "<id>"
+        }
+      },
+      {
+        "event": "approval",
+        "data": {
+          "actions": [
+            {
+              "tool": "create_folder",
+              "args": {
+                "path": "Project Aura"
+              },
+              "description": "create folder 'Project Aura/'"
+            }
+          ],
+          "approval_id": "<id>"
+        }
+      },
+      {
+        "event": "done",
+        "data": {}
+      }
+    ]
+  },
+  "client": {
+    "default": "deny",
+    "bound": "every answer carries the card's approval_id",
+    "answers": {
+      "deny": {
+        "approvals": [
+          false
+        ],
+        "approval_id": "<id>"
+      },
+      "allow": {
+        "approvals": [
+          true
+        ],
+        "approval_id": "<id>"
+      }
+    }
+  }
+}

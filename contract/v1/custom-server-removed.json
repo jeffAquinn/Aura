@@ -1,0 +1,19 @@
+{
+  "name": "custom-server-removed",
+  "about": "Removing a server ends its session and removes its token.",
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/mcp/acme",
+    "headers": {
+      "Authorization": "Bearer <token>"
+    },
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "ok": true
+    }
+  }
+}

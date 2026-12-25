@@ -1,0 +1,23 @@
+{
+  "name": "approval-wrong-count",
+  "about": "An answer must hold one decision for each action. Any other number is refused, and the card still waits.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/approvals",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "approvals": [],
+      "approval_id": "<id>"
+    }
+  },
+  "response": {
+    "status": 422,
+    "content_type": "application/json",
+    "body": {
+      "error": "Expected 1 decisions, got 0."
+    }
+  }
+}

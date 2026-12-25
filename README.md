@@ -824,6 +824,7 @@ the client. See [docs/defensive-pilot.md](docs/defensive-pilot.md).
 | `scripts/verify-linux.sh` | The same suite on Linux, in a container with no network. CI runs it too (`.github/workflows/linux-suite.yml`) |
 | `scripts/pc-proofs.sh`, `scripts/pc-server-scratch.sh`, `scripts/pc-outside-edit.sh`, `docs/windows-pc-setup.md` | The Windows work on the PC: setting up WSL2, and the proofs that can only be made there |
 | `scripts/check-containment.py` | Security containment, demonstrated end to end on a synthetic Vault (`docs/security-containment-plan.md`, T7). `--out` saves the evidence |
+| `contract/v1/`, `tests/contract_recorder.py` | The wire format a second client is built against: recorded examples of the routes the first Windows release needs, and `core.toml`, which puts every route the server has in one of four lists. `tests/test_contract.py` holds the server to them and `ContractTests` holds the Mac app to the same files. A route that is meant to change is recorded again with `AURA_CONTRACT_RECORD=1`, in the same commit |
 | `docs/` | Design notes; the sprint designs were approved by the architect of the time |
 
 ## Roadmap
@@ -855,7 +856,7 @@ Done:
 
 Next:
 
-- [ ] Aura on Windows: the server inside WSL2 and a native app. Phase W0 is done; the contract between server and app (W1) and the app itself (W2) are next. Two controls block a release until the app exists: placing a hold, and keeping real keys ([docs/windows-pc-setup.md](docs/windows-pc-setup.md))
+- [ ] Aura on Windows: the server inside WSL2 and a native app. Phase W0 is done and tagged. The contract between server and app (W1) has its first three tickets: the core routes' examples in `contract/v1/`, held by the server's tests and the Mac app's. The start-up exchange and the rules document wait for a proof on the PC, and the app itself (W2) comes after. Two controls block a release until the app exists: placing a hold, and keeping real keys ([docs/windows-pc-setup.md](docs/windows-pc-setup.md))
 - [ ] The first supervised paid job, chosen and approved by you
 - [ ] The Onion: show the top five jobs for an interest that pass Aura's checks, ranked by pay and growth
 - [ ] Aura Synthesis, a public library of methods: on hold at Phase 0 ([docs/aura-synthesis-roadmap.md](docs/aura-synthesis-roadmap.md))

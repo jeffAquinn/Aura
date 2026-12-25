@@ -1,0 +1,44 @@
+{
+  "name": "chat-turn",
+  "about": "One turn: the model that answers, the turn's id, the reply, the end. Each event is one `event:` line and one `data:` line holding JSON; a reply may come in several `text` events. While a step runs the server also sends a comment line, `: working`, about every twenty seconds: it is no event.",
+  "request": {
+    "method": "POST",
+    "path": "/v1/chat",
+    "headers": {
+      "Authorization": "Bearer <token>",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "Hi"
+    }
+  },
+  "response": {
+    "status": 200,
+    "content_type": "text/event-stream; charset=utf-8",
+    "events": [
+      {
+        "event": "model",
+        "data": {
+          "provider": "ollama",
+          "model": "example-model"
+        }
+      },
+      {
+        "event": "thinking",
+        "data": {
+          "turn_id": "<id>"
+        }
+      },
+      {
+        "event": "text",
+        "data": {
+          "text": "Hello.\nSecond line."
+        }
+      },
+      {
+        "event": "done",
+        "data": {}
+      }
+    ]
+  }
+}

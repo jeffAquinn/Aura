@@ -1,0 +1,270 @@
+import Foundation
+import Testing
+@testable import AuraKit
+
+/// `contract/v1/`: the wire format a second client is built against, as recorded examples (the
+/// Windows design, section 3; phase W1, T3). The server's tests hold the examples to the server
+/// (`tests/test_contract.py`). These hold the Mac app to the same files: every answer is read by
+/// the type the app itself reads it with, and every streamed event by the app's own parser. A
+/// change to a route then fails here as well as there, before a second app exists.
+///
+/// The files are read from the repository (SwiftPM takes no resources from outside the package).
+/// Nothing in AuraKit changes for this: where an example doesn't decode, the test says so, and the
+/// fix is its own piece of work.
+struct ContractTests {
+    static var folder: URL {
+        var url = URL(fileURLWithPath: #filePath)  // app/Tests/AuraKitTests/ContractTests.swift
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        return url.appendingPathComponent("contract/v1")
+    }
+
+    /// The decoder the app's client uses (`AuraClient.decoder` is private): snake case to camel case.
+    static var decoder: JSONDecoder {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return d
+    }
+
+    struct Example {
+        let name: String
+        let json: [String: Any]
+        var request: [String: Any] { json["request"] as? [String: Any] ?? [:] }
+        var response: [String: Any] { json["response"] as? [String: Any] ?? [:] }
+        var status: Int { response["status"] as? Int ?? 0 }
+        var body: Any? { response["body"] }
+        var events: [[String: Any]]? { response["events"] as? [[String: Any]] }
+    }
+
+    static func examples() throws -> [Example] {
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        return try files.map { file in
+            let json = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any] ?? [:]
+            return Example(name: file.deletingPathExtension().lastPathComponent, json: json)
+        }
+    }
+
+    static func example(_ name: String) throws -> Example {
+        try #require(try examples().first { $0.name == name }, "no example called \(name)")
+    }
+
+    /// The words an example writes where a value differs from run to run, each with a value of its
+    /// type to put back before decoding. `<id>` stays: it is a string already.
+    static var words: [String: Any] {
+        ["<number>": 1, "<flag>": true, "<names>": ["a-name"], "<time>": "2026-01-01T00:00:00+00:00", "<text>": "text", "<id>": "<id>"]
+    }
+
+    static func filled(_ value: Any) -> Any {
+        if let text = value as? String { return words[text] ?? text }
+        if let list = value as? [Any] { return list.map(filled) }
+        if let fields = value as? [String: Any] { return fields.mapValues(filled) }
+        return value
+    }
+
+    static func data(_ value: Any) throws -> Data {
+        try JSONSerialization.data(withJSONObject: filled(value), options: [.fragmentsAllowed])
+    }
+
+    /// Which of the app's types reads each answer the app reads. An example with a 2xx JSON answer
+    /// is here, or in `unread` with the reason.
+    static let readers: [String: @Sendable (Data) throws -> Any] = [
+        "status": { try decoder.decode(SystemStatus.self, from: $0) },
+        "permissions-list": { try decoder.decode(PermissionList.self, from: $0) },
+        "permissions-change": { try decoder.decode(PermissionList.self, from: $0) },
+        "connections-list": { try decoder.decode([ConnectionInfo].self, from: $0) },
+        "connection-one": { try decoder.decode(ConnectionInfo.self, from: $0) },
+        "connection-disconnect": { try decoder.decode(ConnectionInfo.self, from: $0) },
+        "custom-servers-none": { try decoder.decode(CustomServerList.self, from: $0) },
+        "custom-servers-review": { try decoder.decode(CustomServerList.self, from: $0) },
+        "custom-servers-one": { try decoder.decode(CustomServerList.self, from: $0) },
+        "custom-server-add": { try decoder.decode(ConnectionReview.self, from: $0) },
+        "custom-server-approved": { try decoder.decode(ConnectionReview.self, from: $0) },
+        "models-list": { try decoder.decode(ModelCatalog.self, from: $0) },
+        "models-change": { try decoder.decode(ModelCatalog.self, from: $0) },
+    ]
+    static let unread = ["custom-server-removed": "the app reads nothing from this answer: a 2xx is all it needs"]
+
+    /// The fields of an answer that the app's type has no property for, by name, at every level
+    /// (`reviews[].created` is `created` in each item of `reviews`). The Windows app is as free to
+    /// ignore them. A field the server adds shows up here as a failure until it is either read or
+    /// written down.
+    static let ignored: [String: Set<String>] = [
+        "status": ["activeTurn", "lastFailure", "interruptedAtStart", "recoverable", "recoveryNote"],
+        "custom-server-add": ["created", "error", "kind", "origin", "progress"],
+        "custom-server-approved": ["created", "error", "kind", "origin", "progress"],
+        "custom-servers-review": ["reviews[].created", "reviews[].error", "reviews[].kind", "reviews[].origin", "reviews[].progress"],
+        "custom-servers-one": ["servers[].approvedAt"],
+    ]
+    /// A field the app reads into a property of another name (its coding key says so): not ignored.
+    static let renamed = ["families[].rows[].default": "usual"]
+
+    static func camel(_ key: String) -> String {
+        let parts = key.split(separator: "_").map(String.init)
+        return ([parts.first ?? ""] + parts.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }).joined()
+    }
+
+    /// The JSON's fields that the decoded value has no property for, as paths. It walks the two
+    /// together: an object against a struct's stored properties, a list against a list, a map
+    /// against a map. A value the app keeps as it came (`JSONValue`, a string, a number) ends the walk.
+    static func unread(_ json: Any, _ value: Any, at path: String = "") -> Set<String> {
+        var mirror = Mirror(reflecting: value)
+        if mirror.displayStyle == .optional {
+            guard let some = mirror.children.first?.value else { return [] }
+            return unread(json, some, at: path)
+        }
+        if let list = json as? [Any] {
+            guard mirror.displayStyle == .collection || mirror.displayStyle == .set else { return [] }
+            return zip(list, mirror.children.map(\.value)).reduce(into: Set<String>()) { $0.formUnion(unread($1.0, $1.1, at: path + "[]")) }
+        }
+        guard let fields = json as? [String: Any] else { return [] }
+        if mirror.displayStyle == .dictionary {
+            var out = Set<String>()
+            for entry in mirror.children {
+                let pair = Mirror(reflecting: entry.value).children.map(\.value)
+                if pair.count == 2, let key = pair[0] as? String, let inner = fields[key] { out.formUnion(unread(inner, pair[1], at: path + "{}")) }
+            }
+            return out
+        }
+        guard mirror.displayStyle == .struct || mirror.displayStyle == .class else { return [] }
+        var has: [String: Any] = [:]
+        while true {
+            for child in mirror.children { if let label = child.label { has[label] = child.value } }
+            guard let parent = mirror.superclassMirror else { break }
+            mirror = parent
+        }
+        var out = Set<String>()
+        for (key, inner) in fields {
+            let name = camel(key), here = path.isEmpty ? name : path + "." + name
+            if let property = has[name] ?? renamed[here].flatMap({ has[$0] }) {
+                out.formUnion(unread(inner, property, at: here))
+            } else {
+                out.insert(here)
+            }
+        }
+        return out
+    }
+
+    @Test func everyAnswerTheAppReadsDecodesWithTheAppsOwnType() throws {
+        var problems: [String] = []
+        for example in try Self.examples() where (200..<300).contains(example.status) && example.events == nil {
+            guard let body = example.body else { problems.append("\(example.name): no body"); continue }
+            guard let read = Self.readers[example.name] else {
+                if Self.unread[example.name] == nil { problems.append("\(example.name): say which of the app's types reads it") }
+                continue
+            }
+            do {
+                let found = Self.unread(Self.filled(body), try read(Self.data(body)))
+                if found != Self.ignored[example.name, default: []] {
+                    problems.append("\(example.name): the app ignores \(found.sorted()), and this test says \(Self.ignored[example.name, default: []].sorted())")
+                }
+            } catch {
+                problems.append("\(example.name): \(error)")
+            }
+        }
+        #expect(problems.isEmpty, "\(problems.joined(separator: "\n"))")
+        // No reader is left for an example that is gone.
+        let names = Set(try Self.examples().map(\.name))
+        #expect(Set(Self.readers.keys).union(Self.unread.keys).isSubset(of: names))
+    }
+
+    /// One example's stream through the app's own parser, a line at a time, as the client feeds it.
+    static func parsed(_ example: Example) throws -> (events: [AuraEvent?], parser: SSEParser) {
+        var parser = SSEParser()
+        var out: [AuraEvent?] = []
+        for event in example.events ?? [] {
+            let name = try #require(event["event"] as? String)
+            #expect(parser.feed("event: \(name)") == nil)
+            let line = String(decoding: try JSONSerialization.data(withJSONObject: try #require(event["data"])), as: UTF8.self)
+            out.append(parser.feed("data: \(line)"))
+        }
+        return (out, parser)
+    }
+
+    @Test func everyStreamedEventIsOneTheAppsParserKnows() throws {
+        let streams = try Self.examples().filter { $0.events != nil }
+        #expect(streams.count >= 4)
+        for example in streams {
+            #expect((example.response["content_type"] as? String)?.hasPrefix("text/event-stream") == true, "\(example.name)")
+            let events = try Self.parsed(example).events
+            #expect(!events.contains { $0 == nil }, "\(example.name): an event the app would drop")
+            #expect(events.last == .done, "\(example.name): a stream ends with done")
+        }
+        // The keep-alive comment the server sends while a step runs is no event, here as in the contract.
+        var parser = SSEParser()
+        #expect(parser.feed(": working") == nil && parser.feed("") == nil)
+        #expect(try Self.parsed(Self.example("chat-turn")).events == [
+            .model(ModelChoice(provider: "ollama", model: "example-model")), .thinking, .text("Hello.\nSecond line."), .done,
+        ])
+        #expect(try Self.parsed(Self.example("approval-allowed")).events == [
+            .thinking, .status("[Tool: File_System_Tool] Creating folder 'Project Aura'..."), .text("Created it."), .done,
+        ])
+    }
+
+    @Test func aCardBindsItsActionsToItsIdAndDenyIsTheAnswerWhenNoneIsGiven() throws {
+        let card = try Self.example("approval-card")
+        let (events, parser) = try Self.parsed(card)
+        #expect(parser.turnID == "<id>" && parser.approvalID == "<id>")
+        guard case let .approval(actions)? = events[2] else { Issue.record("the third event is the card"); return }
+        #expect(actions.count == 1 && actions[0].tool == "create_folder" && actions[0].description == "create folder 'Project Aura/'")
+        #expect(actions[0].args == ["path": .string("Project Aura")] && actions[0].approvalID == "<id>")
+
+        // The contract's own words for a card, and the app's answers as it encodes them.
+        let client = try #require(card.json["client"] as? [String: Any])
+        #expect(client["default"] as? String == "deny")
+        let answers = try #require(client["answers"] as? [String: [String: Any]])
+        // The body the app's client really sends for a card (AuraClient.Answer): the decisions, and
+        // the id of the card they answer, so an answer can never approve another card.
+        func sent(_ decision: ApprovalDecision) throws -> NSDictionary {
+            let body = try JSONEncoder().encode(AuraClient.Answer(approvals: [decision], approval_id: parser.approvalID))
+            return try #require(try JSONSerialization.jsonObject(with: body) as? NSDictionary)
+        }
+        let deny: NSDictionary = ["approvals": [false], "approval_id": "<id>"], allow: NSDictionary = ["approvals": [true], "approval_id": "<id>"]
+        #expect(try sent(.deny) == deny && (answers["deny"] as NSDictionary?) == deny)
+        #expect(try sent(.allow) == allow && (answers["allow"] as NSDictionary?) == allow)
+        #expect(try Self.example("approval-denied").request["body"] as? NSDictionary == deny)
+        #expect(try Self.example("approval-allowed").request["body"] as? NSDictionary == allow)
+        // An answer for another card than the one waiting: refused, with the card that waits now.
+        let stale = try Self.example("approval-stale")
+        #expect(stale.status == 409 && (stale.body as? [String: Any])?["stale"] as? Bool == true)
+        #expect(((stale.body as? [String: Any])?["pending"] as? [String: Any])?["approval_id"] as? String == "<id>")
+        // Denied: the fixed line, and nothing else but the turn's start and its end.
+        #expect(try Self.parsed(Self.example("approval-denied")).events == [
+            .thinking, .text("[Action Denied by User]. I will not perform that action. How else can I help?"), .done,
+        ])
+    }
+
+    @Test func aRefusalIsReadAsItsSentence() throws {
+        struct Refusal: Decodable { let error: String }
+        let refusals = try Self.examples().filter { !(200..<300).contains($0.status) }
+        #expect(refusals.count >= 10)
+        for example in refusals {
+            #expect((400..<500).contains(example.status), "\(example.name)")
+            let body = try Self.data(try #require(example.body))
+            if example.name == "error-invalid-body" {
+                // The one refusal with no `error`: the app shows its text as it came (AuraClient.check).
+                #expect((try? Self.decoder.decode(Refusal.self, from: body)) == nil)
+                #expect(((example.body as? [String: Any])?["detail"] as? [Any])?.isEmpty == false)
+            } else {
+                #expect(try !Self.decoder.decode(Refusal.self, from: body).error.isEmpty, "\(example.name)")
+            }
+        }
+        #expect(try Self.example("error-no-token").status == 401 && Self.example("error-wrong-host").status == 421)
+        #expect(try Self.example("error-not-json").status == 415 && Self.example("error-busy").status == 409)
+    }
+
+    @Test func theWordsThatStandForValuesAreTheOnesThisTestCanPutBack() throws {
+        func strings(_ value: Any) -> [String] {
+            if let text = value as? String { return [text] }
+            if let list = value as? [Any] { return list.flatMap(strings) }
+            if let fields = value as? [String: Any] { return fields.values.flatMap(strings) }
+            return []
+        }
+        for example in try Self.examples() {
+            for text in strings(example.json) where text.hasPrefix("<") && text.hasSuffix(">") && !text.contains(" ") {
+                #expect(Self.words[text] != nil, "\(example.name): \(text) is a word this test doesn't know")
+            }
+            let headers = example.request["headers"] as? [String: String] ?? [:]
+            #expect(headers["Authorization"] == nil || headers["Authorization"] == "Bearer <token>", "\(example.name)")
+        }
+    }
+}
