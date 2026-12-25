@@ -71,7 +71,7 @@ def env(tmp_path):
     manager = SkillManager(settings.skills_dir, settings.data_dir, sandbox, audit)
     workshop = Workshop(settings, manager, sandbox, audit, run_suite=False)
     workshop.trash_dir = workshop.agents.trash_dir = tmp_path / "bin"  # never the user's own Trash
-    workshop.trash_dir.mkdir()
+    workshop.trash_dir.mkdir(mode=0o700)  # the owner's alone, as the folder for removed things must be
     return settings, workshop, manager, sandbox
 
 
@@ -2062,7 +2062,7 @@ def test_an_approval_never_empties_an_inbox_that_became_a_link(env, tmp_path):  
 def test_a_clean_copy_never_moves_a_live_skill_through_a_link(env, tmp_path):  # security review, 2026-12-16
     settings, workshop, _, _ = env
     workshop.trash_dir = tmp_path / "trash"
-    workshop.trash_dir.mkdir()
+    workshop.trash_dir.mkdir(mode=0o700)  # the owner's alone, as the folder for removed things must be
     workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
     (settings.skills_dir / "pdf_text" / "README.md").write_text("Hello\u200b")
     task = workshop.start_audit("pdf_text", wait=True)

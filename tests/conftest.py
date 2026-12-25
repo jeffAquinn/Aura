@@ -355,11 +355,44 @@ def editing_turns(monkeypatch):
     monkeypatch.setattr(HolAgent, "_plan_only", staticmethod(lambda session: (False, "")))
 
 
+REAL_TRASH = Path.home() / ".Trash"  # read once, before any test names another home
+
+
+@pytest.fixture(autouse=True)
+def real_trash_guard(monkeypatch):
+    """No test moves anything into the user's own Trash, or starts a record beside it. A test names
+    the place it removes to (`trash_dir`, a temporary Vault); one that doesn't, or code changed so
+    that it no longer asks, would put test files among the user's own. That happened once, in a run
+    that broke the code on purpose (2026-12-25; Aura's review asked for a guard, not a habit). Every
+    removal goes through `platform_paths.remove_to`, so that is where it is caught: the move isn't
+    made, and the test fails whatever the code under test did with the error."""
+    real, reached = platform_paths.remove_to, []
+
+    def guarded(source, destination, *args, **kwargs):
+        place = Path(os.path.abspath(destination))
+        if any(REAL_TRASH in (path, *path.parents) for path in (place, Path(os.path.realpath(place.parent)))):
+            reached.append(str(destination))
+            raise AssertionError(f"a test tried to move {source} into the real Trash ({destination})")
+        return real(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(platform_paths, "remove_to", guarded)
+    yield reached
+    if reached:
+        pytest.fail(f"this test tried to move something into the real Trash: {reached}")
+
+
 # ---------------------------------------------------------------------------------------------------
 # Tests that can only pass on some machines, each by name and with its reason (the Windows design,
-# phase W0, T9: the suite runs on Linux too, and nothing is skipped silently). A test named here is
-# skipped where its condition doesn't hold, and the reason is printed with the skip. An entry that
-# matches no test fails the run, so the table can't go stale.
+# phase W0, T9: the suite runs on Linux too). A test named here is skipped where its condition doesn't
+# hold, and the reason is printed with the skip. An entry that matches no test fails the run, so the
+# table can't go stale.
+#
+# The table is not every skip (Aura's review, 2026-12-25). A test file may still skip its own tests,
+# with `skipif` or `pytest.skip`, for what the machine lacks when it runs: Docker or Ollama not
+# running, no sign-in, no local model, the neural voices (all of tests/test_speech.py), macOS file
+# flags, and the three tests that are Linux's alone (tests/test_linux_refusals.py,
+# tests/test_removed_files.py). `-rs` prints each of those reasons too, so no skip is silent. The
+# check that an entry still names a test covers the table only.
 
 def _disk_ignores_case() -> bool:
     import tempfile
@@ -392,7 +425,9 @@ ONLY_WHERE = {
         "run on the Mac the work is shipped from")),
     "a git checkout": (
         lambda: (ROOT / ".git").exists(),
-        "reads this repository's own history, which a copy of the working tree doesn't have"),
+        ("reads this repository's own history, which a copy of the working tree doesn't have (scripts/verify-linux.sh "
+         "copies the files without .git, so on Linux the containment demonstration is shown on the PC: "
+         "docs/security-platforms.toml [prove_on_the_pc] containers)")),
     "Ollama installed": (
         lambda: bool(shutil.which("ollama")) or any(Path(p).is_file() for p in ("/opt/homebrew/bin/ollama", "/usr/local/bin/ollama")),
         "assumes Ollama is installed on this machine: the answer it compares has no 'not installed' note"),
@@ -422,8 +457,6 @@ MACHINE_TESTS = {
     "tests/test_chats.py::test_a_saved_chat_read_as_a_vault_file_brings_its_private_mark[*read_file]": "a disk that ignores letter case",
     "tests/test_sandbox_inputs.py::test_a_folder_left_out_of_neos_copies_cant_be_named_either[aura_source/src/a.py]": "a disk that ignores letter case",
     "tests/test_sandbox_inputs.py::test_f1_another_letter_case_or_unicode_form_gets_past_no_check": "a disk that ignores letter case",
-    "tests/test_skill_provenance.py::test_two_names_that_differ_by_case_in_the_shipped_commit_fail": "a disk that ignores letter case",
-    "tests/test_vault_tasks.py::test_a_developers_copy_never_holds_the_skill_folders": "a disk that ignores letter case",
     "tests/test_push_gate.py::*": "the Mac's ship gate",
     "tests/test_spec_packets.py::test_a_packet_cut_mid_character_is_written_again": "a git checkout",
     "tests/test_containment_demo.py::test_the_demonstration_passes_and_saves_its_evidence": "a git checkout",

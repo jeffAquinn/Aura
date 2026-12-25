@@ -822,7 +822,7 @@ the client. See [docs/defensive-pilot.md](docs/defensive-pilot.md).
 | `app/` | SwiftUI menu bar app: `AuraKit` (client, SSE, state, speech) + `AuraUI` (chat, settings, Workshop, HOL Terminal) + `Aura` (app shell) + `aura-smoke` |
 | `scripts/verify.sh`, `scripts/ship-from-clone.sh` | The full check before every commit, and shipping from a clean clone |
 | `scripts/verify-linux.sh` | The same suite on Linux, in a container with no network. CI runs it too (`.github/workflows/linux-suite.yml`) |
-| `scripts/pc-proofs.sh`, `scripts/pc-server-scratch.sh`, `docs/windows-pc-setup.md` | The Windows work on the PC: setting up WSL2, and the proofs that can only be made there |
+| `scripts/pc-proofs.sh`, `scripts/pc-server-scratch.sh`, `scripts/pc-outside-edit.sh`, `docs/windows-pc-setup.md` | The Windows work on the PC: setting up WSL2, and the proofs that can only be made there |
 | `scripts/check-containment.py` | Security containment, demonstrated end to end on a synthetic Vault (`docs/security-containment-plan.md`, T7). `--out` saves the evidence |
 | `docs/` | Design notes; the sprint designs were approved by the architect of the time |
 

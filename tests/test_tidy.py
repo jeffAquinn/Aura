@@ -38,7 +38,7 @@ def test_clutter_is_build_output_and_stale_one_time_files_only(tmp_path):
 def test_tidying_moves_to_the_trash_and_refuses_what_it_must_not_touch(tmp_path):
     vault = vault_with_clutter(tmp_path)
     trash = tmp_path / "Trash"
-    trash.mkdir()
+    trash.mkdir(mode=0o700)  # the owner's alone, as the folder for removed things must be
     result = vault.trash(["Project/app/.build", "Project/_scratch/plan.md", "../outside.txt", ".", "nope.md",
                           "Project/notes.md", "Project"], trash_dir=trash)
     assert sorted(p.name for p in trash.iterdir()) == [".build", "plan.md"]  # recoverable from the Trash
@@ -83,7 +83,7 @@ def test_the_temporary_folder_is_swept_of_what_went_unchanged_for_a_week(tmp_pat
     (root / "Notes.md").write_text("the user's own, however old")
     aged(root / "Notes.md")
     trash = tmp_path / "Trash"
-    trash.mkdir()
+    trash.mkdir(mode=0o700)  # the owner's alone, as the folder for removed things must be
 
     swept = vault.sweep_scratch(trash_dir=trash)
     assert sorted(swept) == ["Aura/_scratch/notes.md", "_scratch/draft.md", "_scratch/plans"]

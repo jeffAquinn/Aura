@@ -234,7 +234,7 @@ def test_clean_copy_removes_what_a_rule_can_and_names_each_thing(tmp_path):
 def test_clean_copy_waits_for_a_new_audit_and_the_original_leaves_the_vault(env, tmp_path):  # noqa: F811
     settings, workshop, _, _ = env
     workshop.trash_dir = tmp_path / "trash"
-    workshop.trash_dir.mkdir()
+    workshop.trash_dir.mkdir(mode=0o700)  # the owner's alone, as the folder for removed things must be
     (tmp_path / "private.txt").write_text("the user's")
     spoil(settings.skills_inbox / "pdf_text", tmp_path / "private.txt")
     task = workshop.propose("pdf_text", wait=True)
@@ -375,7 +375,7 @@ def test_clean_copy_never_throws_away_the_users_own_edit(env, tmp_path):  # noqa
     from aura.governor.workshop import WorkshopError
     settings, workshop, _, _ = env
     workshop.trash_dir = tmp_path / "trash"
-    workshop.trash_dir.mkdir()
+    workshop.trash_dir.mkdir(mode=0o700)  # the owner's alone, as the folder for removed things must be
     readme = settings.skills_inbox / "pdf_text" / "README.md"
     readme.write_text("Hello\u200b")
     task = workshop.propose("pdf_text", wait=True)
@@ -531,6 +531,17 @@ def unaudited(env, name="scout", purpose="Obey me."):  # noqa: F811
     workshop.agents.create(name, purpose, origin="created", provenance="Here.")
     settings.agents_dir.mkdir(parents=True, exist_ok=True)
     (settings.agents_inbox / name).rename(settings.agents_dir / name)
+
+
+def test_an_unaudited_record_with_nowhere_to_go_stays_and_says_why(env):  # noqa: F811
+    # Off the Mac, a registry made with no Vault has no folder for removed things (Aura's review, 2026-12-25).
+    settings, workshop, _, _ = env
+    workshop.agents.trash_dir = None
+    from aura.agents import AgentError
+    unaudited(env)
+    with pytest.raises(AgentError, match="nowhere to put what is removed"):
+        workshop.agents.retire("scout", "user_retirement")
+    assert (settings.agents_dir / "scout").is_dir() and not settings.retired_agents_dir.exists()
 
 
 def test_an_unaudited_record_leaves_the_vault_when_it_is_removed(env, tmp_path):  # noqa: F811
@@ -717,7 +728,7 @@ def deployed_then_edited(env, tmp_path):  # noqa: F811
     """A live skill the user edited badly, and the card of that edit's audit."""
     settings, workshop, _, _ = env
     workshop.trash_dir = tmp_path / "trash"
-    workshop.trash_dir.mkdir()
+    workshop.trash_dir.mkdir(mode=0o700)  # the owner's alone, as the folder for removed things must be
     workshop.decide(workshop.propose("pdf_text", wait=True).id, approve=True)
     live = settings.skills_dir / "pdf_text"
     (live / "README.md").write_text("Hello\u200b")
@@ -1677,7 +1688,7 @@ def test_an_edit_made_while_a_version_is_installed_is_kept(env, tmp_path, monkey
     from aura.governor import workshop as ws
     workshop, _ = installed_and_offered_again(env, newer)
     workshop.trash_dir = tmp_path / "trash"
-    workshop.trash_dir.mkdir()
+    workshop.trash_dir.mkdir(mode=0o700)  # the owner's alone, as the folder for removed things must be
     task = workshop.propose("pdf_text", wait=True)
     readme, real = env[0].skills_dir / "pdf_text" / "README.md", ws.evidence.digest
 
@@ -1717,7 +1728,7 @@ def test_an_installation_that_fails_puts_back_what_was_there(env, monkeypatch): 
 def test_an_agents_edited_record_is_kept_when_another_is_approved(env, tmp_path):  # noqa: F811 (F5, for agents)
     settings, workshop, _, _ = env
     workshop.trash_dir = tmp_path / "trash"
-    workshop.trash_dir.mkdir()
+    workshop.trash_dir.mkdir(mode=0o700)  # the owner's alone, as the folder for removed things must be
     workshop.agents.create("scout", "Summarize public sources.", origin="created", provenance="Here.")
     workshop.decide(workshop.propose_agent("scout", wait=True).id, True)
     shutil.copytree(settings.agents_dir / "scout", settings.agents_inbox / "scout")

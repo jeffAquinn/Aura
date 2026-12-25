@@ -149,15 +149,22 @@ def removed_name(mac: bool | None = None) -> str:
 
 
 def _own_folder(found: os.stat_result) -> bool:
-    """The user's own folder and nobody else's to write in: one made by another account, or open to
-    others, could have its contents or an item's name swapped under a move."""
-    return stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid() and not found.st_mode & 0o022
+    """The user's own folder and nobody else's: one made by another account, or that others can write
+    in, could have its contents or an item's name swapped under a move, and one that others can read
+    shows them what was removed (Aura's review, 2026-12-25)."""
+    return stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid() and not found.st_mode & 0o077
+
+
+def _own_record(found: os.stat_result) -> bool:
+    """The record as Aura keeps it: one plain file of the user's, under one name, for the owner alone.
+    Its lines hold the paths of files that were private."""
+    return stat.S_ISREG(found.st_mode) and found.st_nlink == 1 and found.st_uid == os.getuid() and not found.st_mode & 0o077
 
 
 def removed_ready(folder: Path, mac: bool | None = None) -> bool:
     """Whether things can be moved to the place for removed things. The Mac's Trash is there or it
     isn't. Off the Mac the folder is Aura's to make, for the owner only; one that is a link, or that
-    others could write in, isn't it."""
+    others could read or write in, isn't it."""
     if MAC if mac is None else mac:
         return folder.is_dir()
     try:
@@ -186,7 +193,15 @@ def removed_problem(vault: Path, mac: bool | None = None) -> str | None:
         return f"{here}, and that place couldn't be read."
     else:
         if not _own_folder(found):
-            return f"{here}, and what is there now is a link, or not yours alone to write in. Move it away, and Aura makes the folder."
+            return f"{here}, and what is there now is a link, or not yours alone. Move it away, and Aura makes the folder."
+    try:  # the record beside it: asked now, so a bad one isn't found in the middle of a tidy (Aura's review, 2026-12-25)
+        if not _own_record(removed_record(folder).lstat()):
+            return (f"{here}, and the record kept beside it ({removed_record(folder).name}) is a link, or not a plain file of "
+                    "yours alone. Move it away, and Aura starts a new one.")
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return f"{here}, and the record kept beside it couldn't be read."
     if _no_replace_rename() is None:
         return f"{here} by a rename that refuses to replace, and this system's C library has none (renameat2). Use the distro Aura names."
     if (theirs := _device(folder)) is None or theirs != _device(vault.resolve() if vault.exists() else vault):
@@ -259,8 +274,8 @@ def remove_to(source: Path, destination: Path, was: str, mac: bool | None = None
         record = os.open(removed_record(folder), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             kept = os.fstat(record)
-            if not stat.S_ISREG(kept.st_mode) or kept.st_nlink != 1 or kept.st_uid != os.getuid() or kept.st_mode & 0o022:
-                raise OSError(f"the record beside '{folder.name}' isn't a plain file of yours, so nothing was moved")
+            if not _own_record(kept):
+                raise OSError(f"the record beside '{folder.name}' isn't a plain file of yours alone, so nothing was moved")
             os.write(record, f"{when}\t{written(destination.name)}\twas\t{written(was)}\n".encode())
             os.fsync(record)
             try:

@@ -187,8 +187,24 @@ def test_aura_doesnt_start_where_removed_files_would_have_nowhere_to_go(monkeypa
     beside.mkdir(mode=0o777)
     beside.chmod(0o777)  # a folder anyone can write in
     assert "not yours alone" in settings.start_problem()
+    beside.chmod(0o755)  # one that others can only read is not the owner's alone either
+    assert "not yours alone" in settings.start_problem()
     beside.chmod(0o700)
     assert settings.start_problem() is None
+    # The record beside it is asked about too, so a bad one isn't first met in the middle of a tidy.
+    kept = places.removed_record(beside)
+    kept.write_text("")
+    kept.chmod(0o600)
+    assert settings.start_problem() is None
+    for spoil, mend in ((lambda: kept.chmod(0o644), lambda: kept.chmod(0o600)),
+                        (lambda: os.link(kept, tmp_path / "home" / "a second name"), lambda: (tmp_path / "home" / "a second name").unlink()),
+                        (lambda: (kept.unlink(), kept.symlink_to(tmp_path / "elsewhere.txt")), lambda: (kept.unlink(), kept.write_text(""), kept.chmod(0o600))),
+                        (lambda: (kept.unlink(), kept.mkdir()), lambda: kept.rmdir())):
+        spoil()
+        assert "the record kept beside it (Aura Removed (record).txt)" in settings.start_problem()
+        mend()
+        assert settings.start_problem() is None
+    kept.unlink(missing_ok=True)
     beside.rmdir()
     (tmp_path / "home").chmod(0o555)  # the Vault's parent won't take a new folder
     try:
@@ -264,7 +280,9 @@ def test_a_folder_someone_else_could_write_in_isnt_used(vault):
     (vault.root / "_scratch").mkdir(exist_ok=True)
     (vault.root / "_scratch" / "old.md").write_text("x")
     assert "Nothing was moved" in vault.trash(["_scratch/old.md"]) and (vault.root / "_scratch" / "old.md").exists()
-    folder.chmod(0o755)
+    folder.chmod(0o755)  # nobody else can write in it, but anyone can see what was removed (Aura's review, 2026-12-25)
+    assert "Nothing was moved" in vault.trash(["_scratch/old.md"]) and (vault.root / "_scratch" / "old.md").exists()
+    folder.chmod(0o700)
     assert "Moved 1 item" in vault.trash(["_scratch/old.md"])
 
 
@@ -285,7 +303,7 @@ def test_the_folder_that_was_opened_is_the_one_checked(vault, monkeypatch):
     assert "Nothing was moved" in vault.trash(["_scratch/old.md"]) and (vault.root / "_scratch" / "old.md").exists()
 
 
-@pytest.mark.parametrize("how", ["a second name", "open to others", "a pipe"])
+@pytest.mark.parametrize("how", ["a second name", "open to others", "readable by others", "a pipe"])
 def test_a_record_that_isnt_a_plain_file_of_the_users_own_is_never_written_to(vault, how):
     folder = places.removed_dir(vault.root)
     folder.mkdir(mode=0o700)
@@ -298,7 +316,7 @@ def test_a_record_that_isnt_a_plain_file_of_the_users_own_is_never_written_to(va
         if how == "a second name":
             os.link(record_file, folder.parent / "another name for the record")
         else:
-            record_file.chmod(0o666)
+            record_file.chmod(0o666 if how == "open to others" else 0o644)  # its lines hold the paths of private files
     (vault.root / "_scratch").mkdir(exist_ok=True)
     (vault.root / "_scratch" / "old.md").write_text("x")
     try:
@@ -335,6 +353,60 @@ def test_a_name_taken_again_and_again_ends_in_a_refusal_not_a_loop(vault, monkey
     said = vault.trash(["_scratch/old.md"])
     assert "Nothing was moved" in said and (vault.root / "_scratch" / "old.md").exists()
     assert 2 < len(tries) <= 101 and len(set(tries)) == len(tries)  # a new name each time, and an end
+
+
+def test_many_items_of_one_name_dont_count_as_names_taken_in_a_race(vault, monkeypatch):
+    # The limit is on names taken at the moment of the move, not on names already there: a folder that
+    # holds a hundred and fifty `old.md`s still takes the next one, and still survives a race for it
+    # (Aura's review, 2026-12-25: the count ran over both, so the first race there was refused).
+    folder = places.removed_dir(vault.root)
+    folder.mkdir(mode=0o700)
+    for n in range(1, 151):
+        (folder / ("old.md" if n == 1 else f"old.md {n}")).write_text("")
+    (vault.root / "_scratch").mkdir(exist_ok=True)
+    (vault.root / "_scratch" / "old.md").write_text("mine")
+    real, raced = places._rename_new, []
+
+    def once(source, held, name):
+        if not raced:
+            raced.append(name)
+            (folder / name).write_text("theirs, a moment earlier")
+        return real(source, held, name)
+
+    monkeypatch.setattr(places, "_rename_new", once)
+    assert "Moved 1 item" in vault.trash(["_scratch/old.md"])
+    assert raced == ["old.md 151"] and (folder / "old.md 151").read_text() == "theirs, a moment earlier"
+    assert (folder / "old.md 152").read_text() == "mine"
+
+
+def test_an_agent_registry_with_no_vault_has_nowhere_to_remove_to_off_the_mac(monkeypatch, tmp_path):
+    # ~/.Trash is the Mac's. Off it, a folder of that name is hidden and nobody empties or looks in it:
+    # the place for removed things is beside the Vault, and with no Vault named there is none.
+    from aura.agents import AgentRegistry
+    from aura.audit import AuditLog
+    audit = AuditLog(tmp_path / "log.jsonl")
+    monkeypatch.setattr(places, "MAC", False)
+    assert AgentRegistry(tmp_path / "live", tmp_path / "inbox", audit).trash_dir is None
+    assert AgentRegistry(tmp_path / "live", tmp_path / "inbox", audit, vault_dir=tmp_path / "Vault").trash_dir == tmp_path.resolve() / "Aura Removed"
+    monkeypatch.setattr(places, "MAC", True)
+    assert AgentRegistry(tmp_path / "live", tmp_path / "inbox", audit).trash_dir == Path.home() / ".Trash"
+
+
+def test_no_test_can_move_anything_into_the_real_trash(real_trash_guard, tmp_path, monkeypatch):
+    # tests/conftest.py's guard, on every test: the move isn't made and the test fails. Here its list is
+    # read and emptied, so this test alone passes after tripping it.
+    import conftest
+    (tmp_path / "old.md").write_text("x")
+    for mac in (True, False):
+        monkeypatch.setattr(places, "MAC", mac)
+        with pytest.raises(AssertionError, match="real Trash"):
+            places.remove_to(tmp_path / "old.md", conftest.REAL_TRASH / "old.md", was="a test")
+    (tmp_path / "leads to the Trash").symlink_to(conftest.REAL_TRASH)
+    with pytest.raises(AssertionError, match="real Trash"):
+        places.remove_to(tmp_path / "old.md", tmp_path / "leads to the Trash" / "old.md", was="a test")
+    assert len(real_trash_guard) == 3 and (tmp_path / "old.md").read_text() == "x"
+    assert not places.removed_record(conftest.REAL_TRASH).exists()
+    real_trash_guard.clear()
 
 
 def test_a_first_start_with_the_vaults_folders_not_made_yet_is_allowed(monkeypatch, tmp_path):

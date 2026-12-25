@@ -478,9 +478,28 @@ def test_a_developers_copy_never_holds_the_skill_folders(settings, tmp_path):  #
     (tmp_path / "work" / "skills" / "new.py").write_text("x")
     assert vt.collect(vault, copy, tmp_path / "work") == [] and vt.vault_changes(vault, copy) == ([], [])
     assert vt.baseline_drift(vault, copy) == []
-    for folder in ("Aura/skills", "aura/Skills/x", "Skills Inbox", "Skills Inbox/y"):
+    for folder in ("Aura/skills", "Aura/skills/x", "Skills Inbox", "Skills Inbox/y"):
         with pytest.raises(vt.VaultTaskError, match="Workshop"):
             vt.measure(vault, folder)
+
+
+def test_a_skill_folder_named_by_another_spelling_never_gets_a_task(settings, tmp_path):
+    # Its own test, and one that runs on every disk (Aura's review, 2026-12-25): the whole test above
+    # was skipped on Linux for this one name, which lost what holds everywhere.
+    from conftest import _disk_ignores_case
+
+    from aura.audit import AuditLog
+    from aura.developer import vault_tasks as vt
+    from aura.tools.vault import Vault
+    vault = Vault(settings.vault_dir, AuditLog(tmp_path / "log.jsonl"))
+    (vault.root / "Aura/skills/x").mkdir(parents=True)
+    (vault.root / "Aura/skills/x/skill.py").write_text("x")
+    with pytest.raises(vt.VaultTaskError) as refused:
+        vt.measure(vault, "aura/Skills/x")
+    # A disk that ignores letter case reaches the skill folder by this name, and the task is refused as
+    # the Workshop's. A disk that tells the spellings apart reaches nothing: no such folder to hand over.
+    assert ("only the Workshop changes" in str(refused.value)) == _disk_ignores_case()
+    assert _disk_ignores_case() or "is not a folder in the vault" in str(refused.value)
 
 
 def test_work_in_a_skill_folder_is_reported_not_dropped_in_silence(settings, tmp_path):  # code review

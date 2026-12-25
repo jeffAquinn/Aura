@@ -92,9 +92,11 @@ class AgentRegistry:
         # the Vault holds, or a history line written there, never makes an agent recognized by itself.
         self.approvals_path = approvals
         self._lock = threading.RLock()  # an approval and a retirement may be decided at the same moment
-        # Where an unaudited record goes when its name is archived already: the Trash, or off the Mac the
-        # folder beside the Vault (platform_paths.removed_dir).
-        self.trash_dir = platform_paths.removed_dir(vault_dir) if vault_dir is not None else Path.home() / ".Trash"
+        # Where a record that was never audited goes: the Trash, or off the Mac the folder beside the Vault
+        # (platform_paths.removed_dir). With no Vault named there is no such folder off the Mac, and a
+        # hidden ~/.Trash is not one (Aura's review, 2026-12-25): such a record is then not removed at all.
+        self.trash_dir = (platform_paths.removed_dir(vault_dir) if vault_dir is not None
+                          else Path.home() / ".Trash" if platform_paths.MAC else None)
         self.live, self.inbox, self.audit = live, inbox, audit
         self.workstation = live.parent
         self.retired = self.workstation / "Retired Agents"
@@ -395,6 +397,8 @@ class AgentRegistry:
         without_finders_files(source)
         approvals = self.kept_approvals()  # before anything moves: an approved agent is archived, and never thrown away
         if self._standing(name, approvals) != "approved":  # never audited as it is: it leaves the Vault, and no archive keeps its words
+            if self.trash_dir is None:
+                raise AgentError(f"'{name}' was never approved, and with no Vault named there is nowhere to put what is removed")
             place = self.trash_dir / f"{name} (removed by Aura {uuid.uuid4().hex[:8]})"
             platform_paths.remove_to(source, place, was=f"{source} (an agent record never approved)")
             if name in approvals:

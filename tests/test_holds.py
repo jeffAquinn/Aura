@@ -304,7 +304,7 @@ def test_a_flagged_file_cant_be_moved_out_of_the_vault_by_tidying(vault, owner, 
     (scratch / "other.md").write_bytes(b"plain clutter")
     owner.flag(scratch / "held.md")
     trash = tmp_path / "trash"
-    trash.mkdir()
+    trash.mkdir(mode=0o700)  # the owner's alone, as the folder for removed things must be
     said = vault.trash(["_scratch/held.md", "_scratch/build", "_scratch/other.md"], trash_dir=trash)
     assert (scratch / "held.md").exists() and (scratch / "build").is_dir()
     assert [p.name for p in trash.iterdir()] == ["other.md"]

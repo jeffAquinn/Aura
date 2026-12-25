@@ -74,7 +74,8 @@ The counts by cause are from the error line of each failure and overlap a little
 The same run, at the end of the phase: `scripts/verify-linux.sh tests`, Linux on ARM in a container on this Mac, no network.
 
 - **6,801 passed, none failed, 58 skipped**, 65 deselected (`live`), in 9 minutes. The Mac gate at 2cfa109, just before this ticket: 6,853 passed and 3 skipped.
-- Every skip has its reason, and `-rs` prints it. A test that can only pass on some machines is named in one table, `MACHINE_TESTS` in `tests/conftest.py`, with the condition it needs; an entry that matches no test fails the run.
+- Every skip has its reason, and `-rs` prints it. A test written for one kind of machine is named in a table, `MACHINE_TESTS` in `tests/conftest.py`, with the condition it needs; an entry that matches no test fails the run. The table is not every skip (corrected after Aura's review, 2026-12-25): a test file may also skip its own tests for what the machine lacks when it runs, which is how the voices (all of `tests/test_speech.py`), the macOS file flags, Docker, Ollama, the sign-ins and three Linux-only tests are skipped. Those print their reasons too, and the check for stale entries doesn't cover them.
+- Since that review the provenance check for names that differ only by case compares the names and no longer asks the disk, so its test runs on Linux, and the skill-folder test is split so that only one assertion depends on the disk. Both are in `docs/security-platforms.toml`. The counts above are the run before those two changes; after them the same run gives 6,817 passed, none failed, 56 skipped.
 
 | Skipped | Why |
 |---|---|

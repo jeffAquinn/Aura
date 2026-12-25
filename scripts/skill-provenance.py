@@ -121,6 +121,7 @@ def shipped(repo: Path, name: str, reviewed: str, commit: str) -> list[str]:
         folder = Path(scratch) / name
         folder.mkdir()
         names = set()
+        spelled: dict[str, str] = {}  # each file and folder of the skill: as a Mac's disk compares it → as the commit spells it
         for row in git(repo, "ls-tree", "-r", "-z", "--full-tree", sha).decode("utf-8", "surrogateescape").split("\0"):
             if not row:
                 continue
@@ -133,6 +134,12 @@ def shipped(repo: Path, name: str, reviewed: str, commit: str) -> list[str]:
             rel = PurePosixPath(path).relative_to(f"skills/{name}")
             if mode not in ("100644", "100755") or ".." in rel.parts:
                 return [*problems, f"{path} isn't a plain file in {sha[:7]}"]
+            # By the names themselves, not by what this disk does with them: Linux's keeps both spellings, and
+            # a check that asked the disk would pass there what a Mac merges (Aura's review, 2026-12-25).
+            for part in (rel, *rel.parents[:-1]):  # the file, and each folder above it inside the skill
+                if spelled.setdefault(folded(part.as_posix()), part.as_posix()) != part.as_posix():
+                    kind = "files" if part == rel else "folders"
+                    return [*problems, f"two {kind} in {sha[:7]} differ only by case: {path}"]
             (folder / rel).parent.mkdir(parents=True, exist_ok=True)
             if (folder / rel).exists():
                 return [*problems, f"two files in {sha[:7]} differ only by case: {path}"]

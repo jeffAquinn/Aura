@@ -624,7 +624,7 @@ def test_tidying_passes_over_the_guarded_folders_and_records_what_it_moved(env, 
         os.utime(root / path, (old, old))
     (root / "Aura" / "skills" / "y" / "__pycache__").mkdir()
     assert [item["path"] for item in vault.find_clutter()] == ["_scratch/mine.txt"]
-    (tmp_path / "trash").mkdir()
+    (tmp_path / "trash").mkdir(mode=0o700)  # the owner's alone, as the folder for removed things must be
     assert vault.sweep_scratch(trash_dir=tmp_path / "trash") == ["_scratch/mine.txt"]
     assert audit.entries()[-1]["paths"] == ["_scratch/mine.txt"]
     assert vault.sweep_scratch(trash_dir=tmp_path / "trash") == []

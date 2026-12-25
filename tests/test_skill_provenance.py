@@ -373,6 +373,21 @@ def test_two_names_that_differ_by_case_in_the_shipped_commit_fail(script, pushed
     assert "differ only by case" in capsys.readouterr().out
 
 
+def test_two_folders_that_differ_by_case_fail_by_their_names_on_any_disk(script, pushed, capsys):
+    """Told by the names in the commit, not by what this disk does with them: Linux's keeps both
+    spellings, so a check that asked the disk passed there what a Mac merges (Aura's review, 2026-12-25)."""
+    settings, digest, repo, git, stamped = pushed
+    for data, path in ((b"x", "skills/pdf_text/Sub/a"), (b"y", "skills/pdf_text/sub/b")):
+        blob = (repo / ".git" / "blob")
+        blob.write_bytes(data)
+        git("update-index", "--add", "--cacheinfo", f"100644,{git('hash-object', '-w', str(blob))},{path}")
+    git("commit", "-qm", "case")
+    git("push", "-q", "origin", "main")
+    stamped.add(git("rev-parse", "HEAD"))
+    assert run(script, settings, digest, "--commit", "origin/main", repo=repo) == 1
+    assert "two folders" in (said := capsys.readouterr().out) and "differ only by case: skills/pdf_text/sub/b" in said
+
+
 def test_a_loose_bytecode_file_is_refused_not_left_out_of_the_digest(script, deployed, tmp_path, capsys):
     folder = tmp_path / "copy" / "pdf_text"
     shutil.copytree(deployed[0].skills_dir / "pdf_text", folder)

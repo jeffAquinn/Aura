@@ -1431,7 +1431,7 @@ class Vault:
                         raise VaultError(REFUSAL)
                     self._require(target, personal_data.read_plain(target))
                 destination = trash_dir / target.name
-                n = 2
+                n, taken = 2, 0
                 while True:
                     while os.path.lexists(destination):  # anything there, a link that leads nowhere included
                         destination = trash_dir / f"{target.name} {n}"
@@ -1440,7 +1440,8 @@ class Vault:
                         platform_paths.remove_to(target, destination, was=str(target))
                         break
                     except FileExistsError:  # taken at this moment by another removal: the next name, never this one again
-                        if n > 100:  # a hundred names taken in a row is not a race
+                        taken += 1  # counted by itself: the names walked past above may be any number (Aura's review, 2026-12-25)
+                        if taken >= 100:  # a hundred names each taken at the moment of the move is not a race
                             raise
                         destination = trash_dir / f"{target.name} {n}"
                         n += 1

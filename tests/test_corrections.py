@@ -157,7 +157,7 @@ def test_tidying_is_fenced_but_the_users_own_scratch_sweep_is_not(vault, tmp_pat
     build = vault.root / "Projects/app/node_modules"
     build.mkdir(parents=True)
     trash = tmp_path / "Trash"
-    trash.mkdir()
+    trash.mkdir(mode=0o700)  # the owner's alone, as the folder for removed things must be
     with acting_as("aura"):
         said = vault.trash(["Projects/app/node_modules"], trash)
     assert rule.id in said and build.is_dir()
