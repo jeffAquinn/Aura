@@ -13,10 +13,13 @@ needs it. Only the names below can be stored: this is not a general-purpose pass
 from __future__ import annotations
 
 import logging
+import os
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
+
+from aura.platform_paths import MAC
 
 SERVICE = "local.aura"
 
@@ -95,15 +98,76 @@ class SecretError(ValueError):
     pass
 
 
+MEMORY = "memory"  # AURA_SECRETS_BACKEND: the one store Aura names off the Mac, for a scratch run
+
+
+class MemoryStore:
+    """Secrets kept in this process and nowhere else: gone when it stops. A keyring backend's three
+    calls, as Secrets uses them. For a scratch run with test keys only: another process (the
+    terminal chat, a Synthesis run) has a store of its own and knows none of the server's keys, so
+    what it masks by their value it doesn't mask here. The Keychain is one for all of them (code
+    review, 2026-12-24)."""
+
+    def __init__(self) -> None:
+        self._items: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service: str, name: str) -> str | None:
+        return self._items.get((service, name))
+
+    def set_password(self, service: str, name: str, value: str) -> None:
+        self._items[(service, name)] = value
+
+    def delete_password(self, service: str, name: str) -> None:
+        del self._items[(service, name)]  # KeyError for a name it doesn't hold, as a backend's own error
+
+
+_PROCESS_STORE = MemoryStore()
+
+
+def process_store() -> MemoryStore:
+    """The one memory store of this process: every Secrets made in it sees the same keys."""
+    return _PROCESS_STORE
+
+
+_scratch_store: Callable[[], Any] = process_store  # the test suite gives each Secrets its own
+
+
+def backend_problem(mac: bool | None = None, env: Mapping[str, str] = os.environ) -> str | None:
+    """Why there is no store for Aura's secrets here, in words for the person starting the server, or
+    None. On the Mac there always is one: the Keychain. Off the Mac the keyring library is never
+    asked, because it answers with whatever it finds, which in a WSL distro may be nothing or a
+    backend that keeps secrets in a file of plain text (Aura's review of the Windows design,
+    2026-12-24). The store there is one Aura names, or none."""
+    if MAC if mac is None else mac:
+        return None
+    named = env.get("AURA_SECRETS_BACKEND", "")
+    if named == MEMORY:
+        return None
+    scratch = (f"For a scratch run with test keys, set AURA_SECRETS_BACKEND={MEMORY}: they are kept in memory "
+               "and are gone when the server stops.")
+    if not named:
+        return ("no store for Aura's keys is set up on this system. On Windows the app will hold them and hand them "
+                f"to the server; that isn't built yet. {scratch}")
+    return f"AURA_SECRETS_BACKEND is {named!r}, which isn't a store Aura uses. {scratch}"
+
+
+def default_backend(mac: bool | None = None, env: Mapping[str, str] = os.environ) -> Any:
+    """The store Aura's secrets live in: the Keychain on the Mac, the named one elsewhere. Raises
+    SecretError where there is none (`backend_problem` says why)."""
+    if problem := backend_problem(mac, env):
+        raise SecretError(problem[0].upper() + problem[1:])
+    if MAC if mac is None else mac:
+        import keyring
+
+        return keyring.get_keyring()
+    return _scratch_store()
+
+
 class Secrets:
     """A thin, testable wrapper over a keyring backend (the macOS Keychain in production)."""
 
     def __init__(self, backend: Any = None, audit_record: Callable[..., None] = lambda *a, **k: None):
-        if backend is None:
-            import keyring
-
-            backend = keyring.get_keyring()
-        self.backend = backend
+        self.backend = default_backend() if backend is None else backend
         self.record = audit_record
         # The ids of the custom servers there are now (the Keychain can't be asked for a list). Set where Aura is built.
         self.connections: Callable[[], Iterable[str]] = lambda: ()

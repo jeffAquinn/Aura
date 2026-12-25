@@ -59,3 +59,57 @@ def temp_dir(mac: bool = MAC) -> Path:
 def temp_aliases(mac: bool = MAC) -> dict[str, str]:
     """The temporary folder's other names, as a command line may spell it."""
     return {"/private/tmp": "/tmp"} if mac else {}
+
+
+def _mounts() -> str:
+    """This process's mount table (Linux), read as the kernel writes it: lines end in a newline and
+    nothing else, and fields are parted by one space and nothing else."""
+    return Path("/proc/self/mountinfo").read_bytes().decode("utf-8", errors="surrogateescape")
+
+
+def _device(path: Path) -> str | None:
+    """The device that holds `path`, as the mount table names it ("8:32"): that of the nearest folder
+    above it that exists, since the place itself may not be made yet. None when it can't be read."""
+    for place in (path, *path.parents):
+        try:
+            found = os.stat(place).st_dev
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return None
+        return f"{os.major(found)}:{os.minor(found)}"
+    return None
+
+
+def disk_problem(path: Path, what: str, mounts: str | None = None, mac: bool | None = None,
+                 device: str | None = None) -> str | None:
+    """Why `path` can't hold the Vault or Aura's data on Linux, in words for the person starting
+    Aura, or None. On Windows the server runs inside WSL2 and both live on the distro's own ext4
+    disk (Aura's ruling, 2026-12-24): a Windows drive mounted into the distro (/mnt/c, as drvfs or
+    9p) doesn't keep the file rules the Vault's writers rely on (no-clobber publishing, modes, locks,
+    creation times). The place is judged where it really is, links followed, and by the device that
+    holds it: every mount of that device must be ext4, wherever it is mounted and whatever its mount
+    point is called. What can't be told is refused. Nothing is asked on the Mac."""
+    if MAC if mac is None else mac:
+        return None
+    real = path.resolve()
+    here = f"{what} is at {real}"
+    fix = "On Windows, Aura keeps it on WSL's own disk: choose a folder in your Linux home."
+    if real == Path("/mnt") or Path("/mnt") in real.parents:
+        return f"{here}, under /mnt, where Windows drives are mounted. {fix}"
+    try:
+        table = _mounts() if mounts is None else mounts
+    except OSError:
+        table = ""
+    device = device or _device(real)
+    kinds = set()
+    for line in table.split("\n"):  # never splitlines() or split(): a folder's name may hold other kinds of space
+        fields = line.split(" ")
+        # id, parent, major:minor, root, mount point, options, optional fields, "-", kind, source, options
+        if "-" in fields[6:] and fields.index("-", 6) + 1 < len(fields) and fields[2] == device:
+            kinds.add(fields[fields.index("-", 6) + 1])
+    if device is None or not kinds:
+        return f"{here}, and which disk that is couldn't be read. {fix}"
+    if other := sorted(kinds - {"ext4"}):
+        return f"{here}, on a {other[0]} file system. Aura keeps it on ext4. {fix}"
+    return None

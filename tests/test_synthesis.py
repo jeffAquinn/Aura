@@ -244,7 +244,8 @@ def test_operator_review_uses_exact_digest_and_never_writes_to_vault(library, mo
     from aura.synthesis import main
 
     lib, ref = library
-    settings = SimpleNamespace(audit_log=lib.records.audit.path, data_dir=lib.data, vault_dir=lib.vault.root)
+    settings = SimpleNamespace(audit_log=lib.records.audit.path, data_dir=lib.data, vault_dir=lib.vault.root,
+                               start_problem=lambda: None)  # its places are fine: not what this test is about
     monkeypatch.setattr(Settings, "from_env", lambda: settings)
     candidate = note(lib, ref)
 

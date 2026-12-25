@@ -235,6 +235,22 @@ class Settings:
         """
         return self.vault_dir / self.project_dir.expanduser().resolve().name
 
+    def start_problem(self) -> str | None:
+        """Why Aura can't start with these places on this system, in words for the person starting
+        it, or None. Asked by every command that builds the Vault's writers, before anything is made
+        or written (the server, the terminal chat, Moments, Synthesis, Agency): off the Mac the Vault,
+        the data folder (the security storage with it), the audit log's folder and the Developer's
+        workspaces must be on the distro's own disk, and Aura's keys in a store Aura names (the
+        Windows design, phase W0). Always None on the Mac. A script that builds these by itself
+        doesn't pass here: scripts/ are the developer's tools, run with scratch folders."""
+        from aura.secrets import backend_problem
+
+        for what, place in (("The Vault", self.vault_dir), ("Aura's data folder", self.data_dir),
+                            ("Aura's audit log", self.audit_log.parent), ("The Developer's workspace folder", self.dev_dir)):
+            if problem := platform_paths.disk_problem(place, what):
+                return problem
+        return backend_problem()
+
     @property
     def staging_dir(self) -> Path:
         """Short-lived audit staging, also contained entirely in the Vault."""

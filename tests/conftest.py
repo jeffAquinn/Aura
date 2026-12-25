@@ -164,6 +164,12 @@ def _isolate_from_real_keychain(monkeypatch):
     import keyring
 
     monkeypatch.setattr(keyring, "get_keyring", lambda: MemoryKeyring())
+    # Off the Mac the library is never asked (secrets.default_backend): the same stand-in, made anew
+    # for each Secrets as above, is the store Aura names there.
+    import aura.secrets
+
+    monkeypatch.setenv("AURA_SECRETS_BACKEND", aura.secrets.MEMORY)
+    monkeypatch.setattr(aura.secrets, "_scratch_store", MemoryKeyring)
 
 
 @pytest.fixture(autouse=True)
@@ -186,6 +192,16 @@ def _isolate_from_real_ollama(request, monkeypatch):
 
     for name in ("get", "post", "request", "stream"):
         monkeypatch.setattr(httpx, name, guard(getattr(httpx, name)))
+
+
+@pytest.fixture(autouse=True)
+def _a_disk_aura_may_start_on(monkeypatch):
+    # Off the Mac every command that builds the Vault's writers first asks what disk its folders are
+    # on, and refuses any but ext4 (Settings.start_problem). A test run's temporary folders are on
+    # whatever the machine has (an overlay in a container, tmpfs), so the suite answers for them:
+    # one ext4 disk. tests/test_linux_refusals.py passes its own mount tables and devices.
+    monkeypatch.setattr(platform_paths, "_device", lambda path: "8:1")
+    monkeypatch.setattr(platform_paths, "_mounts", lambda: "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n")
 
 
 @pytest.fixture(autouse=True)

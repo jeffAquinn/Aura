@@ -230,7 +230,8 @@ def test_cli_preserves_map_and_audit(vault, tmp_path, monkeypatch):
     wisdom = vault.root / "Wisdom/unchanged.md"
     wisdom.write_text("editorial decision")
     (vault.root / f".{vault_map.MAP}.aura-new").symlink_to(wisdom)
-    settings = SimpleNamespace(vault_dir=vault.root, data_dir=tmp_path / "data", audit_log=vault.audit.path)
+    settings = SimpleNamespace(vault_dir=vault.root, data_dir=tmp_path / "data", audit_log=vault.audit.path,
+                               start_problem=lambda: None)  # its places are fine: not what this test is about
     monkeypatch.setattr(cli.Settings, "from_env", lambda: settings)
     monkeypatch.setattr(sys, "argv", ["moments", "awe-ha"])
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)

@@ -4463,6 +4463,8 @@ def main() -> None:
             "line of stdin (or in AURA_SERVER_TOKEN)."
         )
     settings = Settings.from_env()
+    if problem := settings.start_problem():  # off the Mac: the wrong disk, or no store for its keys
+        sys.exit(f"aura-server: {problem}")
     _log_to(settings.audit_log.parent / "server.log")
     try:  # T3: copies of Vault files an earlier server left behind (a crash or a kill), before any run
         if left := sandbox_inputs.reconcile():

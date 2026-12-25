@@ -372,6 +372,8 @@ def main():
     parser.add_argument("--source", help="Vault-relative source for dependents")
     args = parser.parse_args()
     settings = Settings.from_env()
+    if problem := settings.start_problem():  # off the Mac: the wrong disk, or no store for Aura's keys
+        parser.error(problem)
     audit = AuditLog(settings.audit_log)
     vault = Vault(settings.vault_dir, audit)
     lib = Synthesis(IntentStore(settings.data_dir, digest(str(vault.root))[:24], audit), vault)

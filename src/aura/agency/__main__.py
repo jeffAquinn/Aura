@@ -457,6 +457,8 @@ def main():
     ):  # a closed terminal still removes a job's copy and container
         signal.signal(ended, lambda number, _frame: sys.exit(128 + number))
     settings = Settings.from_env()
+    if problem := settings.start_problem():  # off the Mac: the wrong disk, or no store for Aura's keys
+        parser.error(problem)
     root = Path.home() / "Library/Application Support/Aura/Agency"
     try:
         if root.resolve().is_relative_to(settings.vault_dir.resolve()):

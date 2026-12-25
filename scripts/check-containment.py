@@ -174,8 +174,15 @@ def offline() -> Iterator[None]:
     def refuse(*args: Any, **kwargs: Any) -> Any:
         raise httpx.ConnectError("the containment demonstration makes no network call")
 
-    kept = {(keyring, "get_keyring"): keyring.get_keyring, **{(httpx, name): getattr(httpx, name) for name in ("get", "post", "request", "stream")}}
+    import aura.secrets
+
+    kept = {(keyring, "get_keyring"): keyring.get_keyring, **{(httpx, name): getattr(httpx, name) for name in ("get", "post", "request", "stream")},
+            (aura.secrets, "_scratch_store"): aura.secrets._scratch_store}
     keyring.get_keyring = lambda: MemoryKeyring()
+    # Off the Mac the library is never asked (secrets.default_backend): the same stand-in is the store named there.
+    aura.secrets._scratch_store = MemoryKeyring
+    named = os.environ.get("AURA_SECRETS_BACKEND")
+    os.environ["AURA_SECRETS_BACKEND"] = aura.secrets.MEMORY
     for name in ("get", "post", "request", "stream"):
         setattr(httpx, name, refuse)
     try:
@@ -183,6 +190,10 @@ def offline() -> Iterator[None]:
     finally:
         for (module, name), real in kept.items():
             setattr(module, name, real)
+        if named is None:
+            os.environ.pop("AURA_SECRETS_BACKEND", None)
+        else:
+            os.environ["AURA_SECRETS_BACKEND"] = named
 
 
 def demonstrate(home: Path) -> tuple[Checks, dict[str, Any]]:

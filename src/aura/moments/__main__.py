@@ -55,6 +55,8 @@ def main():
     if args.action != "initialize" and (not sys.stdin.isatty() or not sys.stdout.isatty()):
         parser.error("Use an interactive local terminal for private review.")
     settings = Settings.from_env()
+    if problem := settings.start_problem():  # off the Mac: the wrong disk, or no store for Aura's keys
+        parser.error(problem)
     try:
         service = Moments(settings.data_dir, settings.vault_dir)
         if args.action == "initialize":

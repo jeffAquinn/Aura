@@ -9,6 +9,7 @@ from collections.abc import Iterator
 import openai
 
 from aura.brain import ApprovalNeeded, Aura, Event, Status, Text
+from aura.config import Settings
 from aura.tools import vault_map
 
 _TTY = sys.stdout.isatty()
@@ -61,6 +62,8 @@ def _ask(request: ApprovalNeeded) -> list[bool]:
 
 
 def main() -> None:
+    if problem := Settings.from_env().start_problem():  # off the Mac: the wrong disk, or no store for its keys
+        sys.exit(f"aura: {problem}")
     try:
         # Its own conversation, not the Mac app's: /new here must never erase the app's chat.
         aura = Aura(role=TERMINAL_ROLE, publish_capabilities=True)  # keeps the vault's Capabilities.md current
