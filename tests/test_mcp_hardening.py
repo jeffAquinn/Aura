@@ -528,3 +528,167 @@ def test_a_card_is_answered_under_its_own_connections_id_only(settings):
     assert answer.status_code == 409 and aura.toolbox.pins.records() == []
     assert client.get(f"/v1/tasks/{task['id']}", headers=AUTH).json()["stage"] == "awaiting"
 
+
+# ── Aura's review of b15896f (2026-12-24): a token never outlives its connection ───────────────
+
+
+def keychain_that_wont_delete(aura):
+    """The Keychain refuses to delete (locked, or another failure): the entry stays."""
+    def refuses(service, name):
+        raise OSError("the Keychain is locked")
+
+    aura.toolbox.secrets.backend.delete_password = refuses
+
+
+def keychain_that_cant_be_read(aura):
+    def locked(service, name):
+        raise OSError("the Keychain is locked")
+
+    aura.toolbox.secrets.backend.get_password = locked
+
+
+def approved_with_a_session(settings, token=SECRET):
+    server = FakeServer()
+    aura, client = served(settings, server)
+    _, task = add(client, token=token)
+    approve(client, task)
+    (acme,) = aura.toolbox.pins.servers()
+    aura.toolbox.mcp.call(acme, "echo", {"text": "hi"})  # a session is kept, and it carries the token
+    assert "acme" in aura.toolbox.mcp._sessions
+    return server, aura, client
+
+
+def test_a_connection_whose_token_cant_be_removed_is_taken_out_of_use_and_kept_as_the_tokens_owner(settings):
+    """C2, and its code review: the delete's failure was swallowed and the route answered ok, so a token could be
+    left under an id with no connection. Now the connection is out of use at once, and its record stays, paused,
+    for as long as the token may still be there: the id still belongs to its host."""
+    _, aura, client = approved_with_a_session(settings)
+    keychain_that_wont_delete(aura)
+    answer = client.delete("/v1/mcp/acme", headers=AUTH)
+    assert answer.status_code == 503 and "paused and no longer used" in answer.json()["error"]
+    assert "couldn't be removed from the Keychain" in answer.json()["error"]
+    record = aura.toolbox.pins.get("acme")
+    assert record is not None and record.state == "paused" and aura.toolbox.secrets.get(NAME) == SECRET
+    assert "acme__echo" not in aura.toolbox.registered and "acme" not in aura.toolbox.mcp._sessions
+    status, refused = add(client, url="https://other.example/mcp")  # and the id can't be used for another host meanwhile
+    assert status == 409 and "Remove it first" in refused["error"]
+
+
+def test_a_keychain_that_cant_be_read_still_takes_the_connection_out_of_use(settings):
+    """Code review: a server the user no longer trusts must stop being used even when the Keychain is locked,
+    with or without a token."""
+    for token in (SECRET, None):
+        server = FakeServer()
+        aura, client = served(settings, server)
+        _, task = add(client, server_id="acme" if token else "beta", token=token)
+        approve(client, task)
+        name = task["skill"]
+        keychain_that_cant_be_read(aura)
+        answer = client.delete(f"/v1/mcp/{name}", headers=AUTH)
+        assert answer.status_code == 503 and "can't tell whether its token is gone" in answer.json()["error"]
+        assert aura.toolbox.pins.get(name).state == "paused" and f"{name}__echo" not in aura.toolbox.registered
+
+
+def test_when_the_token_is_gone_but_the_record_cant_be_removed_the_session_is_ended_all_the_same(settings, monkeypatch):
+    """Code review: the kept session carries the token in its headers. It ends before anything can fail."""
+    server, aura, client = approved_with_a_session(settings)
+
+    def full(server_id):
+        raise OSError("the drive is full")
+
+    monkeypatch.setattr(aura.toolbox.pins, "remove", full)
+    answer = client.delete("/v1/mcp/acme", headers=AUTH)
+    assert answer.status_code == 503 and "still listed" in answer.json()["error"] and "Nothing changed" not in answer.json()["error"]
+    assert aura.toolbox.secrets.get(NAME) is None and "acme" not in aura.toolbox.mcp._sessions
+    before = len(server.requests)
+    (acme,) = aura.toolbox.pins.servers()
+    aura.toolbox.mcp.call(acme, "echo", {"text": "again"})  # still approved: it connects again, without the token that is gone
+    time.sleep(0.2)
+    assert all("authorization" not in r.headers for r in server.requests[before:] if r.method == "POST")
+
+
+def test_an_audit_log_that_cant_be_written_doesnt_turn_a_removal_into_an_unworded_error(settings):
+    _, aura, client = approved_with_a_session(settings)
+    record = aura.toolbox.secrets.record
+
+    def full(event, **fields):
+        if event == "secret_deleted":
+            raise OSError("the drive is full")
+        return record(event, **fields)
+
+    aura.toolbox.secrets.record = full
+    answer = client.delete("/v1/mcp/acme", headers=AUTH)
+    assert answer.status_code == 200 and aura.toolbox.secrets.get(NAME) is None and aura.toolbox.pins.records() == []
+
+
+def test_a_server_isnt_looked_at_under_an_id_whose_old_token_cant_be_removed(settings):
+    server = FakeServer()
+    aura, client = served(settings, server)
+    aura.toolbox.secrets.set(NAME, SECRET)  # left under an id that has no connection
+    keychain_that_wont_delete(aura)
+    status, answer = add(client)
+    assert status == 409 and "another id" in answer["error"] and server.requests == []
+    assert aura.toolbox.workshop.tasks == {}
+    status, _ = add(client, server_id="beta")  # another id is fine
+    assert status == 202 and all("authorization" not in r.headers for r in server.requests)
+
+
+def test_a_keychain_that_cant_be_read_is_said_to_be_that_and_not_an_old_token(settings):
+    """Code review: with the Keychain locked, the refusal blamed an old token under the id and advised another
+    id, which got the same answer. It says what is true, and what to do."""
+    server = FakeServer()
+    aura, client = served(settings, server)
+    keychain_that_cant_be_read(aura)
+    status, answer = add(client)
+    assert status == 409 and "Keychain can't be read" in answer["error"] and "another id" not in answer["error"]
+    assert server.requests == [] and aura.toolbox.workshop.tasks == {}
+
+
+def test_forget_tells_gone_from_left_from_cant_tell(settings):
+    from aura.secrets import GONE, LEFT, UNKNOWN
+
+    aura, _ = make_aura(settings)
+    secrets = aura.toolbox.secrets
+    secrets.set(NAME, SECRET)
+    assert secrets.forget(NAME) == GONE and secrets.get(NAME) is None  # deleted, and seen to be gone
+    assert secrets.forget(NAME) == GONE  # nothing there is as good as gone
+    secrets.set(NAME, SECRET)
+    keychain_that_wont_delete(aura)
+    assert secrets.forget(NAME) == LEFT
+    keychain_that_cant_be_read(aura)
+    assert secrets.forget(NAME) == UNKNOWN  # it can't be seen to be gone
+
+
+def test_a_token_typed_for_a_review_that_never_started_is_dropped(settings):
+    """Code review: the token was held before the review was on record. When that record failed, no task
+    existed to drop it, and a later review of the same id at another host would have been sent it."""
+    server = FakeServer()
+    aura, client = served(settings, server)
+    record = aura.toolbox.workshop.audit.record
+
+    def full(event, **fields):
+        if event == "connection_requested":
+            raise OSError("the drive is full")
+        return record(event, **fields)
+
+    aura.toolbox.workshop.audit.record = full
+    try:
+        client.post("/v1/mcp", json={"id": "acme", "name": "Acme Notes", "url": URL, "token": SECRET}, headers=AUTH)
+    except OSError:
+        pass
+    assert aura.toolbox.secrets.held("acme") is None and aura.toolbox.workshop.tasks == {}
+    aura.toolbox.workshop.audit.record = record
+    aura.toolbox.secrets._held["acme"] = SECRET  # and one left behind some other way is nobody's once no review is open
+    status, _ = add(client, url="https://other.example/mcp")
+    assert status == 202 and all("authorization" not in r.headers for r in server.requests)
+
+
+def test_a_400_to_the_handshake_says_it_may_be_the_newer_protocol():
+    """Aura's review: a server that speaks only the 2026-07-28 revision may answer the handshake with a plain
+    400 and no error code. The words then point at the likely reason."""
+    server = FakeServer()
+    server.status = 400
+    with mh.Session(URL, inner=httpx.MockTransport(server), resolve=resolver(PUBLIC)) as s, pytest.raises(mh.McpError) as refused:
+        s.connect()
+    assert "400" in str(refused.value) and "newer protocol" in str(refused.value)
+

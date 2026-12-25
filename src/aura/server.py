@@ -116,7 +116,7 @@ from aura.personal_data import refusal as personal_refusal
 from aura.progress import Progress
 from aura.resolution import ResolutionError
 from aura.scout import ScoutError
-from aura.secrets import KEYS, SecretError, connection_token
+from aura.secrets import GONE, KEYS, LEFT, SecretError, connection_token
 from aura.ship_records import prepush_report
 from aura.skills import SkillError
 from aura.speech import Kokoro, SpeechUnavailable
@@ -4285,16 +4285,33 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     def remove_custom_server(server_id: str) -> Response:
         if not turn.acquire(blocking=False):
             return busy()
+        box = aura.toolbox
         try:
-            if not aura.toolbox.pins.remove(server_id):
+            if box.pins.get(server_id) is None:
                 return _error(404, "There is no such connection.")
-            aura.toolbox.secrets.delete(connection_token(server_id))  # its token goes with it (R6), before anything else
-            aura.toolbox.mcp.forget(server_id)  # its session is ended on another thread: this waits on no server
-            aura.reload_tools()
+            # Out of use first, whatever fails after: its session is ended (it carries the token; on another thread,
+            # so this waits on no server). Then its token, which must be seen to be gone before the record goes: a
+            # token never outlives its connection (R6; Aura's review). While it can't be, the record stays, paused,
+            # as the token's owner: the id then still belongs to its host.
+            box.mcp.forget(server_id)
+            found = box.secrets.forget(connection_token(server_id))
+            if found != GONE:
+                box.pins.pause(server_id, "its token couldn't be removed from the Keychain, so it is kept here, paused. "
+                                          "Unlock the Keychain and remove it again.")
+                return _error(503, "The connection is paused and no longer used, but " + (
+                    "its token couldn't be removed from the Keychain." if found == LEFT else
+                    "the Keychain can't be read now, so Aura can't tell whether its token is gone.")
+                    + " Unlock the Keychain and remove it again.")
+            box.pins.remove(server_id)
         except OSError:
-            return _error(503, "The connection couldn't be removed. Nothing changed.")
+            left = "still listed" if box.pins.get(server_id) is not None else "gone from the list"
+            return _error(503, f"The connection couldn't be removed cleanly: it is {left}. Look in Settings, Connections, and "
+                               "remove it again if it is there.")
         finally:
-            turn.release()
+            try:
+                aura.reload_tools()  # on every way out: what is loaded follows what is approved now
+            finally:
+                turn.release()
         return JSONResponse({"ok": True})
 
     @app.post("/v1/agents/{name}/audit", status_code=202)

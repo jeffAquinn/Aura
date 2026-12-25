@@ -38,6 +38,7 @@ class KeySpec:
 
 log = logging.getLogger(__name__)
 
+GONE, LEFT, UNKNOWN = "gone", "left", "unknown"  # what Secrets.forget found
 CONNECTION_ID = r"[a-z][a-z0-9]{0,15}"  # a custom server's id: also the front of its tools' names (mcp_host.SERVER_ID)
 CONNECTION_TOKEN = re.compile(rf"conn\.({CONNECTION_ID})\.token")
 
@@ -158,6 +159,20 @@ class Secrets:
             return False
         self.record("secret_deleted", name=name)
         return True
+
+    def forget(self, name: str) -> str:
+        """Delete a secret and look whether it is gone: GONE, LEFT (it is still there) or UNKNOWN (the Keychain
+        couldn't be read afterwards). `delete` and `get` both answer "not there" when the Keychain can't be
+        used, which is right for reading a key and wrong for this: a token that may still be there is treated
+        as there (Aura's review, 2026-12-24: a connection's token must never outlive it unseen)."""
+        try:
+            self.delete(name)
+        except OSError:  # the delete was made and only its audit line couldn't be written: the read below still tells
+            log.warning("a secret's removal couldn't be put in the audit log")
+        try:
+            return LEFT if self.backend.get_password(SERVICE, name) else GONE
+        except Exception:  # noqa: BLE001 - it can't be seen to be gone
+            return UNKNOWN
 
     def listing(self, group: str = "keys") -> list[dict[str, Any]]:
         """For Settings: which of a group's secrets are set, with a masked hint. Never the value,

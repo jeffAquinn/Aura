@@ -302,6 +302,11 @@ class Session:
                     raise McpError(f"The server refused the request ({status}): it may need a token, or a different one.")
                 if status == 404 and self.session_id and message.get("method") != "initialize":
                     raise Forgotten
+                if status == 400 and message.get("method") == "initialize":
+                    # A server that speaks only the stateless 2026-07-28 revision may refuse the handshake this
+                    # way, with no error code to tell it by (Aura's review, 2026-12-24).
+                    raise McpError("The server answered 400 to the handshake. It may speak only the newer protocol "
+                                   "(2026-07-28), which Aura doesn't speak yet.")
                 if status >= 400:
                     raise McpError(f"The server answered {status}.")
                 if message.get("method") == "initialize" and (given := response.headers.get("mcp-session-id")):

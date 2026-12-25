@@ -57,7 +57,7 @@ from aura.governor.modules import (
 from aura.governor.provenance import check_package, normalize, resolve
 from aura.governor.scan import FileUse, scan_skill
 from aura.holds import fresh_copy
-from aura.secrets import SecretError, connection_token
+from aura.secrets import GONE, LEFT, SecretError, connection_token
 from aura.skills import (
     HOL_RUNNER,
     LIVE_SKILLS,
@@ -425,12 +425,25 @@ class Workshop:
             raise WorkshopError("give the connection a name of up to 60 characters")
         if early := [f.message for f in connection_audit.preflight(server_id, name, url) if f.severity == "red"]:
             raise WorkshopError(early[0])
+        with self._connections_lock:  # the look and the new task as one step: two quick adds are one review
+            return self._start_connection(server_id, name, url, token)
+
+    def _start_connection(self, server_id: str, name: str, url: str, token: str | None) -> Task:
         if any(t.skill == server_id for t in self.connection_reviews()):
             raise WorkshopError(f"{server_id} is already being reviewed")
+        if self.secrets is not None:
+            self.secrets.drop(server_id)  # no review of this id is open: a token held for one that never started is nobody's
         existing = self.pins.get(server_id)
         if existing is None:
-            if self.secrets is not None:  # an id with no connection has no token: one left by an earlier life is removed
-                self.secrets.delete(connection_token(server_id))
+            # An id with no connection has no token. One left by an earlier life is removed, and seen to be gone:
+            # while it may still be there, nothing is asked under this id, or it would be sent before any card.
+            found = self.secrets.forget(connection_token(server_id)) if self.secrets is not None else GONE
+            if found == LEFT:
+                raise WorkshopError(f"An old token is still kept under the id '{server_id}' and couldn't be removed from the "
+                                    "Keychain. Give this server another id, or remove that entry in Keychain Access.")
+            if found != GONE:
+                raise WorkshopError("The Keychain can't be read now, so Aura can't tell whether an old token is kept under this "
+                                    "id. Unlock the Keychain and check the server again.")
         elif mcp_host.parse_address(existing.url)[1:] != mcp_host.parse_address(url)[1:]:
             # A connection's token belongs to its host. Looking at the same id again asks that host only; another
             # address under this id would be sent the token before any card (both reviews, 2026-12-24).
@@ -443,9 +456,14 @@ class Workshop:
                 self.secrets.hold(server_id, token)
             except SecretError as error:
                 raise WorkshopError(str(error)) from None  # its words name the kind of value, never the value
-        task = Task(id=self._new_id(), skill=server_id, kind="connection", stage="auditing")
-        self.audit.record("connection_requested", connection=server_id, task=task.id)
-        self.tasks[task.id] = task
+        try:
+            task = Task(id=self._new_id(), skill=server_id, kind="connection", stage="auditing")
+            self.audit.record("connection_requested", connection=server_id, task=task.id)
+            self.tasks[task.id] = task
+        except BaseException:  # no review started: the token typed for it is dropped, not left under the id
+            if self.secrets is not None:
+                self.secrets.drop(server_id)
+            raise
         if token and self.masker is not None:
             self.masker.refresh()  # masked from now, not from the masker's next look
         threading.Thread(target=lineage.in_background("job:workshop-connection", self._run_connection),
