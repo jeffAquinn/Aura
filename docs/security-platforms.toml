@@ -1,0 +1,123 @@
+# The security controls that are built differently on each platform, and what proves each one there.
+#
+# Aura's server runs on macOS and, for Windows, on Linux inside WSL2 (the Windows design, phase W0).
+# Most controls are the same code on both and are proved by the suite on both (scripts/verify.sh on
+# the Mac, scripts/verify-linux.sh on Linux). The ones below are not the same code, or exist on one
+# platform only. Each says, for each platform, exactly one of:
+#   proof          = the test or tests that prove it there ("tests/test_file.py::test_name")
+#   not_applicable = why there is nothing to prove there
+#   limit          = what the control doesn't do there, accepted and stated
+#   blocks         = why there is no proof yet. A control that blocks stops the Windows release:
+#                    it never passes quietly (Aura's ruling, 2026-12-24).
+# tests/test_security_platforms.py checks every entry, that each named test exists and runs on the
+# platform it is named for, and that the controls with a limit, with nothing to prove, and that
+# block are exactly the ones it lists: none can be added or dropped without that file changing.
+# It can't check that a test proves what its control says. That was read by a reviewer (2026-12-24).
+
+[controls.hold-line]
+what = "A hold's line starts when the held file began, not at its last save (decision 6)."
+macos = { proof = "tests/test_first_seen.py::test_on_the_mac_nothing_is_recorded_and_the_line_is_the_creation_time" }
+linux = { proof = "tests/test_first_seen.py::test_an_edit_today_doesnt_move_the_line" }
+
+[controls.hold-line-outside-saves]
+what = "A file whose beginning Aura didn't see never draws a line later than the truth."
+macos = { limit = "An outside editor that saves by replacing gives a note a new creation time, and a file system other than APFS doesn't carry one over Aura's own saves: the line is then that save, later than the truth (the documented limit in holds.keep_birth_time)." }
+linux = { proof = ["tests/test_first_seen.py::test_a_file_aura_never_made_starts_at_zero", "tests/test_first_seen.py::test_another_file_put_in_its_place_starts_at_zero"] }
+
+[controls.hold-owner-command]
+what = "Only the owner, after authenticating, places or releases a hold."
+macos = { proof = ["tests/test_holds.py::test_owner_only_and_overlapping_holds", "tests/test_holds.py::test_reauth_denial_never_releases"] }
+linux = { blocks = "The owner command refuses off the Mac (holds.main), so no hold can be placed or released there. Its stand-in is the design's section 7: a challenge and answer between a terminal in the distro and the app's Owner check, with a key Windows Hello protects. Not built; to be proved on the PC." }
+
+[controls.vault-disk]
+what = "Off the Mac the Vault, the data folder, the audit log and the Developer's workspaces are on the distro's own ext4 disk, or Aura doesn't start."
+macos = { limit = "Nothing is asked on the Mac. A Vault on a disk that isn't APFS loses the carried creation time (hold-line-outside-saves), and a Vault in a synced folder is handled file by file where files are read and written, not by the disk's kind." }
+linux = { proof = ["tests/test_linux_refusals.py::test_a_vault_under_mnt_is_refused_by_name_whatever_its_disk", "tests/test_linux_refusals.py::test_a_vault_on_another_kind_of_file_system_is_refused_with_its_kind", "tests/test_linux_refusals.py::test_the_server_refuses_to_start_and_builds_nothing", "tests/test_linux_refusals.py::test_every_other_command_that_builds_the_vaults_writers_refuses_too"] }
+
+[controls.secrets-store-pinned]
+what = "Aura's keys are only ever in a store Aura names, never in whatever a library finds."
+macos = { limit = "On the Mac the keyring library's own choice is used. That is the Keychain unless the user's keyring configuration names another backend: it isn't pinned by name, and the suite replaces it with a stand-in, so no test proves which store it is." }
+linux = { proof = ["tests/test_secrets_backend.py::test_off_the_mac_the_keyring_library_is_never_asked", "tests/test_secrets_backend.py::test_off_the_mac_a_store_aura_doesnt_name_is_refused_by_name"] }
+
+[controls.secrets-store-kept]
+what = "Aura's keys are kept between runs in the operating system's own store."
+macos = { limit = "The Keychain keeps them, through the keyring library. The suite never touches the real Keychain, so this is shown by use and not by a test." }
+linux = { blocks = "The only store named off the Mac is memory, for a scratch run. On Windows the app will hold the keys in Credential Manager and hand them to the server over its own pipe (the design's section 5). Not built; to be proved on the PC." }
+
+[controls.rename-never-replaces]
+what = "The cleanup's set-aside rename never replaces an entry that is already there."
+macos = { proof = "tests/test_platform_calls.py::test_the_rename_that_refuses_to_replace_works_on_this_system" }
+linux = { proof = "tests/test_platform_calls.py::test_the_rename_that_refuses_to_replace_works_on_this_system" }
+
+[controls.cleanup-only-unused]
+what = "Old temporary folders are removed only when nothing is using them."
+macos = { proof = "tests/test_temp_cleanup.py::test_anything_in_use_is_kept_whether_open_or_named_on_a_command_line" }
+linux = { proof = ["tests/test_temp_cleanup.py::test_on_a_system_with_no_reading_nothing_is_listed_or_removed", "tests/test_platform_calls.py::test_off_the_mac_there_is_no_reading_of_what_is_in_use_and_nothing_is_run"] }
+
+[controls.locked-file-copied-unlocked]
+what = "A locked file copied into a sandbox's input folder can be removed again after the run."
+macos = { proof = "tests/test_personal_data.py::test_a_clone_keeps_its_flags_and_a_locked_file_is_copied_unlocked" }
+linux = { not_applicable = "Linux has no file flags in a file's stat and no clone that could carry a lock over: every copy is made from the bytes (tests/test_platform_calls.py::test_with_no_flags_in_a_files_stat_the_copy_is_still_made)." }
+
+[controls.package-file-chosen-for-this-machine]
+what = "A package file is chosen for this machine's architecture and no other."
+macos = { proof = ["tests/test_provenance_arch.py::test_each_chooser_takes_this_machines_file_and_never_the_others", "tests/test_provenance_arch.py::test_this_machine_is_named_as_it_is"] }
+linux = { proof = ["tests/test_provenance_arch.py::test_each_chooser_takes_this_machines_file_and_never_the_others", "tests/test_provenance_arch.py::test_this_machine_is_named_as_it_is"] }
+
+[controls.removal-is-recoverable]
+what = "What Aura removes from the Vault goes to the Trash, where the user can get it back."
+macos = { proof = "tests/test_tidy.py::test_tidying_moves_to_the_trash_and_refuses_what_it_must_not_touch" }
+linux = { blocks = "Vault.trash, the Workshop's clean copy and AgentRegistry.retire move things to ~/.Trash, which Linux and WSL don't have: there a file's move fails and a folder lands in a hidden folder no Recycle Bin shows. Ticket T3 named this and did not build it. It needs a place the user can see from Windows, and Aura's ruling on which." }
+
+# Writers known to make or rewrite a Vault file in place, with no temporary file, and so never to pass
+# the step that records where a file began (holds.keep_birth_time). On Linux a hold on such a file
+# starts its line at 0: everything is withheld while lineage is uncertain. Cautious, and coarse
+# (Aura's ruling C). The list is what two reviews found, not a sweep: any writer that doesn't pass
+# that step behaves the same.
+[unknown_on_linux]
+reason = "Made or rewritten in place: no save by replacing, so the first-seen record never names the file, and its line starts at 0."
+writers = [
+    "neo_log.py:NeoLog.record",
+    "neo_log.py:NeoLog.summarize",
+    "outcomes.py:OutcomeLog.record",
+    "tools/web.py:stage_site",
+    "agents.py:AgentRegistry.create",
+    "agents.py:AgentRegistry._record_lifecycle",
+    "governor/quarantine.py:clean",
+    "tools/vault.py:Vault._seed_engineering_files",
+    "tools/vault_map.py:seed",
+    "hol.py:HolManager.ensure_builtin_candidate",
+    "hol.py:HolManager.prepare_session_candidate",
+    "hol.py:HolManager._save_savepoints",
+    "governor/workshop.py:Workshop._bump_improvement_version",
+    "governor/workshop.py:Workshop._replace_with_clean",
+    "vault_git.py:VaultRepo.ensure",
+    "source_mirror.py:write",
+]
+# Commands that save by replacing without having installed the record (holds.install is called
+# where the Toolbox is built: the server and the terminal chat). What they save is left unknown too,
+# a file the server had recorded included.
+commands = ["python -m aura.moments", "python -m aura.synthesis", "python -m aura.agency"]
+
+# Limits recorded, with no proof to give.
+[limits]
+first-seen-growth = "The first-seen record keeps the row of every file a save replaced: it grows by a row for each save and is never pruned (first_seen.py). Small, and nothing reads a stale row as another file's."
+first-seen-key = "The record names a file by its inode and creation time, which can't travel to another machine. An export has to carry the times by path, and the restore that sets them is a new writer needing its own architect review (W2)."
+approved-modules = "The approved-modules list keeps one hash for a name and version, so a file approved on one architecture can't be approved again on another, and the list is left out of an export until it is keyed by machine (W2)."
+memory-store = "Off the Mac the one store named for Aura's keys is memory, for a scratch run: each process has its own, so a second process (the terminal chat, a Synthesis run) masks none of the server's keys by value. Real keys wait for the app's store (secrets-store-kept, which blocks)."
+scripts = "The start-up refusals (a Vault on the wrong disk, no store for the keys) are asked by every command in src/aura that builds the Vault's writers. A script under scripts/ that builds them by itself doesn't pass there: those are the developer's tools, run with scratch folders."
+temp-cleanup = "Off the Mac the cleanup of old temporary folders removes nothing, because there is no reading of what is in use to trust there (temp_cleanup.READS_IN_USE). One built from /proc has to be proved on a PC, a file held open by a Windows program through \\\\wsl$ included."
+memory-reading = "Ticket T3 named reading the machine's memory among the calls only macOS has. It was not looked at: local models, which use it, are not in the first Windows release."
+
+# What can only be shown on the user's PC. Each is a log named for its commit on the Windows work
+# branch, and counts once the user confirms it (his decision, 2026-12-24). None is a ticket's Check.
+[prove_on_the_pc]
+suite = "The full non-live suite passes inside the WSL2 distro."
+machine = "provenance.MACHINE is x86_64 on the PC, and a package chosen there installs in its containers."
+creation-time = "statx gives a creation time on the distro's ext4 disk, as it does in the test container."
+device-number = "Whether a disk's device number stays the same across WSL restarts. It is left out of the first-seen record's key until this is known."
+loopback = "The server's forwarded port is reachable from Windows loopback only, and the Host check still passes."
+token = "wsl.exe passes the token on standard input with interop off."
+lifetime = "The server stops when the app exits or crashes, and WSL shuts the distro down afterwards and not before."
+outside-writers = "The tests for a change made by an outside writer pass for edits made through \\\\wsl$."
+containers = "The sandbox's own tests pass with Docker rootless or under gVisor in a distro of their own; otherwise web reading and run_python stay off."

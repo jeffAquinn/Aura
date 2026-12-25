@@ -23,6 +23,15 @@ def test_the_machine_is_named_as_linux_and_package_files_name_it(reported, name)
     assert provenance.linux_machine(reported) == name
 
 
+def test_this_machine_is_named_as_it_is():
+    # The suite pins provenance.MACHINE to an ARM machine (conftest.py), so this asks the function
+    # itself: on the machine the tests run on, the name is the one its package files carry.
+    import platform
+
+    named = provenance.linux_machine()
+    assert named == {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64", "amd64": "x86_64"}[platform.machine().lower()]
+
+
 def test_a_machine_that_cant_be_told_takes_no_built_file(monkeypatch):
     monkeypatch.setattr(provenance.platform, "machine", lambda: "")
     monkeypatch.setattr(provenance, "MACHINE", provenance.linux_machine())
