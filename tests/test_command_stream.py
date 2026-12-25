@@ -100,6 +100,25 @@ def test_a_slack_turn_is_recorded_with_its_origin(settings, tmp_path):
     assert turn.origin == "slack" and aura.toolbox.state.turn(turn.id)["origin"] == "slack" and turn.state == "done"
 
 
+def test_a_failed_slack_turn_is_recorded_with_its_error_masked(settings, tmp_path):
+    # Code review, 2026-12-25: the Mac's routes mask a failure's text before it is kept (the turn's record,
+    # and `last_failure` in /v1/health); the Slack path kept it as it came.
+    secret = "tvly-" + "s" * 28
+    aura, _ = make_aura(settings, AIMessage("Hi."))
+    aura.toolbox.secrets.set("tavily_api_key", secret)
+    lifecycle = Lifecycle(aura.toolbox.state, threading.Lock())
+    remote, _, dm = slack(aura, tmp_path, lifecycle=lifecycle, masker=aura.toolbox.masker)
+
+    def failing(*args, **kwargs):
+        raise OSError(f"the request with key {secret} was refused")
+
+    aura.stream = failing
+    with pytest.raises(OSError):
+        remote.handle(dm("hello"))
+    assert lifecycle.last_failure and "OSError" in lifecycle.last_failure and secret not in lifecycle.last_failure
+    assert not lifecycle.lock.locked()  # and the turn was ended
+
+
 def test_slack_never_answers_a_card_raised_at_the_mac(settings, tmp_path):
     from aura.connections.remote import MAC_CARD
 

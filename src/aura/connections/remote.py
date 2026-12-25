@@ -218,7 +218,7 @@ class RemoteChat:
                                      cancel=turn and turn.cancel, origin="slack", reply_to=ask.reply_to())  # fmt: skip
             self._finish(aura, events, ask, turn)
         except Exception as e:
-            outcome, error = "failed", f"{type(e).__name__}: {e}"
+            outcome, error = "failed", f"{type(e).__name__}: {self._mask(str(e))}"  # masked, as the Mac's routes record it
             raise
         finally:
             if turn is not None:

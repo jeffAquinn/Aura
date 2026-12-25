@@ -218,6 +218,9 @@ CUT_SHORT = ("This was cut short (the user stopped the turn, or Aura restarted) 
 # What the model reads for a tool call whose approval card couldn't be recorded: it never waited, and nothing ran.
 NOT_RECORDED = ("Aura couldn't record this request for the user's approval, so it was not asked and not carried out. "
                 "Say so, and ask again only if the user still wants it.")  # fmt: skip
+# What the model reads for a tool call whose approval was answered and then couldn't be acted on.
+NOT_CARRIED_OUT = ("The user answered this request, but Aura couldn't record the answer, so it was not carried out. "
+                   "Say so, and ask again only if the user still wants it.")  # fmt: skip
 DIRECT_FOLDER = re.compile(r"(?im)^\s*folder:\s*(\.|[A-Za-z0-9][A-Za-z0-9._/-]{0,199})\s*$")
 
 
@@ -1520,18 +1523,31 @@ class Aura:
         choice = choice.validate()
         if choice == self.active_model:
             return
-        if self._injected_model:
-            # Test and embedding callers deliberately supplied a model object. Do not replace it
-            # with a network model behind their back; retain the visible choice for the prompt.
-            self.active_model = choice
-            self._budget = self._resolve_budget(choice)
+        before = (self.llm, self.active_model, self._budget, self._budget_source, self.context_source)
+        agent = (self._agent, self._summarization, self._interrupt_on)
+        try:
+            if self._injected_model:
+                # Test and embedding callers deliberately supplied a model object. Do not replace it
+                # with a network model behind their back; retain the visible choice for the prompt.
+                self.active_model = choice
+                self._budget = self._resolve_budget(choice)
+            else:
+                self._build_llm(choice)
+                self.active_model = choice
             self._new_fit()
             self.reload_tools()
-            return
-        self._build_llm(choice)
-        self.active_model = choice
-        self._new_fit()
-        self.reload_tools()
+        except Exception:
+            # The switch didn't finish. Aura must not say she is on one model while her turns go to
+            # another: a message meant for a local model would be sent to a cloud one, with the records
+            # naming the local (code review, 2026-12-25). So everything goes back together: the model,
+            # its budget, and the agent, which the rebuild may already have replaced with one built
+            # around the new model before it failed. The agent's signature is forgotten, so the next
+            # turn rebuilds it around the model that is back, and the next choice starts again.
+            self.llm, self.active_model, self._budget, self._budget_source, self.context_source = before
+            self._agent, self._summarization, self._interrupt_on = agent
+            self._tool_signature = None
+            self._new_fit()
+            raise
 
     def refresh_model(self) -> None:
         """The active model's settings changed: rebuild it (and the agent around it) between turns."""
@@ -3012,6 +3028,26 @@ class Aura:
         self.turn_id = turn_id
         self.origin, self.reply_to = origin, reply_to
         self._pending, self.approval_id = None, None  # only once the answer is known to be valid
+        try:
+            decisions = self._decided(actions, approvals, edits, calls, answering)
+        except Exception:
+            # The answer is claimed, so it can't be given again, and its run never began: left like this
+            # the card would be gone with nothing run and nothing saying so (code review, 2026-12-25). It
+            # is settled as not carried out: each call gets that as its result, a search's grant is taken
+            # back, and the approval is marked stale. Where that can't be written either, the next
+            # message's own settling does the first two.
+            self.approval_id = answering
+            try:
+                self._settle(NOT_CARRIED_OUT)
+            finally:
+                self._pending, self.approval_id = None, None
+            raise
+        return self._run(Command(resume={pending.id: {"decisions": decisions}}), answering=answering, cancel=cancel)
+
+    def _decided(self, actions: list[dict[str, Any]], approvals: Sequence[bool | dict[str, Any]], edits: list[Any],
+                 calls: list[Any], answering: str | None) -> list[dict[str, Any]]:
+        """What a claimed answer does before its run: grants, the plan's steps, the audit entries, and
+        the decisions the run is resumed with."""
         # An approved continuation can legitimately need a follow-up capability that was not
         # relevant to the initial plain-language request. Restore every schema before resuming;
         # this affects only the post-approval turn, never the fast first response.
@@ -3042,7 +3078,7 @@ class Aura:
                 decisions.append({"type": "edit", "edited_action": {"name": action["name"], "args": {**action["args"], **edit}}})
             else:
                 decisions.append({"type": "approve"} if ok else {"type": "reject", "message": REJECTION_NOTE})
-        return self._run(Command(resume={pending.id: {"decisions": decisions}}), answering=answering, cancel=cancel)
+        return decisions
 
     def chat(self, text: str, approve: Callable[[Action], bool] = lambda _: False) -> str:
         """Non-interactive convenience: run a full turn, deciding approvals with `approve`

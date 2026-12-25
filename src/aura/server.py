@@ -29,7 +29,7 @@ import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from itertools import chain
 from pathlib import Path
@@ -2038,6 +2038,20 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
     def busy() -> JSONResponse:
         return _error(409, "Aura is busy with another turn.")
 
+    @contextmanager
+    def setting_up(t: Turn) -> Iterator[None]:
+        """From a turn's beginning until its stream takes it over (stream_turn ends it from there).
+        Whatever goes wrong in between ends the turn before the error goes on. A turn that was begun
+        and never ended holds the turn lock, and every later message is then refused as busy until
+        the server is restarted (code review, 2026-12-25: only the refusals each route names ended
+        it, so the state store failing as a message arrived did not). Ending a turn twice is a no-op,
+        so the refusals that end it themselves are unchanged."""
+        try:
+            yield
+        except Exception as e:
+            lifecycle.end(t, "failed", f"{type(e).__name__}: {masker.mask(str(e))}")
+            raise
+
     def lifecycle_state() -> dict:
         return {**lifecycle.status(), "recoverable": len(aura.toolbox.developer.recovery()),
                 "recovery_note": aura.recovery_note}  # fmt: skip
@@ -2183,6 +2197,11 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         t = lifecycle.begin("chat", "mac", aura.thread_id)
         if t is None:
             return busy()
+        with setting_up(t):
+            return chat_turn(body, t)
+
+    def chat_turn(body: ChatIn, t: Turn) -> Response:
+        """The message's turn, begun: set it up and hand it to its stream."""
         mark_active()
         if (body.trinity or body.plan) and not aura.trinity:
             lifecycle.end(t, "refused", "no Neo session")
@@ -2278,6 +2297,11 @@ def create_app(aura: Aura, token: str, keeper: Keeper | None = None, voices: Kok
         t = lifecycle.begin("approval", "mac", aura.thread_id)
         if t is None:
             return busy()
+        with setting_up(t):
+            return answer_turn(body, t)
+
+    def answer_turn(body: ApprovalsIn, t: Turn) -> Response:
+        """The answer's turn, begun: set it up and hand it to its stream."""
         mark_active()
         on_end = None
         origin, reply_to = aura.pending_origin()  # before resume() clears it

@@ -863,15 +863,17 @@ public final class ChatStore {
         }
     }
 
-    /// Whether an answer to a card failed with nothing decided: it was never sent (the card had no
-    /// id), or the server refused the request before deciding. Every refusal of the answer's route is
-    /// one of those: another turn is running or the card isn't the one that waits (409), the answer
-    /// wasn't one the route takes (422), the request was marked as Neo's while he acted (403). A
-    /// failure of the server itself (5xx) says nothing either way, so it isn't counted.
+    /// Whether an answer to a card failed before its turn began, so the card on screen can't be
+    /// trusted as answered: it was never sent (the card had no id), or the server answered the
+    /// request with an error and no stream. A refusal means nothing was decided: another turn is
+    /// running or the card isn't the one that waits (409), the answer wasn't one the route takes
+    /// (422), the request was marked as Neo's while he acted (403). A failure of the server (5xx)
+    /// means either that the card still waits or that its answer was taken and settled as not
+    /// carried out. `showAgain` asks the server which, so both are counted (code review, 2026-12-25:
+    /// a 500 left the card looking answered while the server still waited on it).
     static func nothingDecided(_ error: Error) -> Bool {
         switch error as? AuraClientError {
-        case .noCardID: true
-        case let .http(status, _): (400..<500).contains(status)
+        case .noCardID, .http: true
         default: false
         }
     }

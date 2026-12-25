@@ -469,6 +469,123 @@ def test_a_card_with_no_id_is_dropped_even_when_that_cant_be_written_down_either
     assert kinds(evs)[-1] == "done" and said(evs) == "Hello again." and not (settings.vault_dir / "Project Aura").exists()
 
 
+@pytest.mark.parametrize("breaks", ["stream", "validate_chat_input", "_holder"])
+def test_a_message_that_fails_while_its_turn_is_set_up_doesnt_leave_the_server_busy(settings, breaks):
+    # Found by code review on 2026-12-25: /v1/chat begins a turn, which takes the turn lock, and only some
+    # errors of the set-up ended it. Any other (the state store refusing a write) left the lock held, and
+    # every later message was refused as busy until the server was restarted.
+    import sqlite3
+    aura, _ = make_aura(settings, AIMessage("Hello again."))
+    client = TestClient(create_app(aura, TOKEN, FakeKeeper()), base_url="http://127.0.0.1", raise_server_exceptions=False)
+    real = getattr(aura, breaks)
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    setattr(aura, breaks, full)
+    assert post(client, "/v1/chat", {"text": "Hi"}).status_code == 500
+    setattr(aura, breaks, real)
+    health = client.get("/v1/health", headers=AUTH).json()
+    assert health["busy"] is False and health["active_turn"] is None
+    assert "OperationalError" in health["last_failure"]  # the turn is on record as failed, with why
+    evs = events(post(client, "/v1/chat", {"text": "Hi"}))  # and the next message is taken
+    assert kinds(evs)[-1] == "done" and said(evs) == "Hello again."
+
+
+@pytest.mark.parametrize("breaks", ["resume", "pending_origin", "_holder"])
+def test_an_answer_that_fails_while_its_turn_is_set_up_doesnt_leave_the_server_busy(settings, breaks):
+    import sqlite3
+    aura, _ = make_aura(settings, tool_turn(call("create_folder", path="Project Aura")), AIMessage("Created it."))
+    client = TestClient(create_app(aura, TOKEN, FakeKeeper()), base_url="http://127.0.0.1", raise_server_exceptions=False)
+    post(client, "/v1/chat", {"text": "Create a folder named Project Aura."})
+    card, real = waiting(client), getattr(aura, breaks)
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    setattr(aura, breaks, full)
+    assert post(client, "/v1/approvals", {"approvals": [True], "approval_id": card}).status_code == 500
+    setattr(aura, breaks, real)
+    health = client.get("/v1/health", headers=AUTH).json()
+    assert health["busy"] is False and "OperationalError" in health["last_failure"]
+    assert waiting(client) == card and not (settings.vault_dir / "Project Aura").exists()  # the card still waits; nothing ran
+    assert kinds(events(post(client, "/v1/approvals", {"approvals": [True], "approval_id": card})))[-1] == "done"
+    assert (settings.vault_dir / "Project Aura").is_dir()
+
+
+def test_an_answer_that_fails_after_it_was_claimed_is_settled_as_not_carried_out(settings):
+    # Code review, 2026-12-25: an answer is claimed (so it can't be given again) before its grants and its
+    # audit entry are written. Where one of those failed, the card was gone, the approval used up, nothing
+    # had run and nothing said so. Now it is settled: marked stale, and the model is told it never ran.
+    from langchain_core.messages import ToolMessage
+
+    from aura.brain import NOT_CARRIED_OUT
+    aura, _ = make_aura(settings, tool_turn(call("create_folder", path="Project Aura")), AIMessage("I couldn't do that."))
+    client = TestClient(create_app(aura, TOKEN, FakeKeeper()), base_url="http://127.0.0.1", raise_server_exceptions=False)
+    post(client, "/v1/chat", {"text": "Create a folder named Project Aura."})
+    card, real = waiting(client), aura.toolbox.audit.record
+
+    def full(event, *args, **kwargs):
+        if event == "approval":
+            raise OSError(28, "No space left on device")
+        return real(event, *args, **kwargs)
+
+    aura.toolbox.audit.record = full
+    assert post(client, "/v1/approvals", {"approvals": [True], "approval_id": card}).status_code == 500
+    aura.toolbox.audit.record = real
+    health = client.get("/v1/health", headers=AUTH).json()
+    assert health["busy"] is False and health["awaiting_approval"] is False and "OSError" in health["last_failure"]
+    assert client.get("/v1/approvals/pending", headers=AUTH).json() == {"pending": None}
+    assert aura.toolbox.state.approval(card)["state"] == "stale"  # not left claimed with nothing run
+    assert not (settings.vault_dir / "Project Aura").exists()
+    assert post(client, "/v1/approvals", {"approvals": [True], "approval_id": card}).status_code == 409  # it can't be given again
+    evs = events(post(client, "/v1/chat", {"text": "What happened?"}))
+    assert kinds(evs)[-1] == "done" and not (settings.vault_dir / "Project Aura").exists()
+    told = [m for m in aura._state().values["messages"] if isinstance(m, ToolMessage)]
+    assert told and told[0].content == NOT_CARRIED_OUT and told[0].status == "error"
+
+
+def test_a_model_switch_that_fails_leaves_aura_on_the_model_her_agent_still_runs(settings):
+    # Code review, 2026-12-25: the choice was recorded before the agent was rebuilt. Where the rebuild failed,
+    # Aura said she was on the new model while her turns still went to the old one, so a message meant for
+    # a local model could go to a cloud one with the records naming the local.
+    from aura.model_routing import ModelChoice
+    aura, _ = make_aura(settings)
+    before, llm, budget, choice = aura.active_model, aura.llm, aura._budget, ModelChoice("ollama", "another-model:latest")
+    real = aura.reload_tools
+
+    def full():
+        raise OSError(28, "No space left on device")
+
+    aura.reload_tools = full
+    with pytest.raises(OSError):
+        aura.select_model(choice)
+    assert aura.active_model == before and aura.llm is llm and aura._budget == budget
+    assert aura.fit.model == f"{before.provider}:{before.model}"
+    # The same where Aura builds the model's client herself (not a model a test handed her).
+    aura._injected_model, built, other = False, [], ScriptedModel()
+    aura._build_llm = lambda picked: (built.append(picked), setattr(aura, "llm", other))
+    with pytest.raises(OSError):
+        aura.select_model(choice)
+    assert built == [choice] and aura.active_model == before and aura.llm is llm and aura._budget == budget
+    aura.reload_tools = real
+    # The rebuild fails after it has already put the new agent in place (the step right after the build):
+    # the agent goes back too, or the name would be the old model's and the turns the new one's.
+    agent, signed = aura._agent, aura._signature
+
+    def after_the_build(tools):
+        assert aura._agent is not agent  # the new agent was in place when it failed
+        raise OSError(28, "No space left on device")
+
+    aura._signature = after_the_build
+    with pytest.raises(OSError):
+        aura.select_model(choice)
+    assert aura._agent is agent and aura.active_model == before and aura.llm is llm and aura._tool_signature is None
+    aura._signature = signed  # and the next choice starts again: it isn't taken for already made
+    aura.select_model(choice)
+    assert aura.active_model == choice and built == [choice, choice, choice] and aura.llm is other and aura._agent is not agent
+
+
 def test_one_turn_at_a_time(settings):
     client, _, _ = server(settings, AIMessage("x"))
     client.app.state.turn.acquire()

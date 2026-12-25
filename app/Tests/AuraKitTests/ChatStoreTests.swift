@@ -990,6 +990,7 @@ struct ChatStoreTests {
             AuraClientError.http(status: 409, message: "That approval card is out of date: it isn't the request Aura is waiting on."),
             AuraClientError.http(status: 422, message: "Expected 1 decisions, got 2."),
             AuraClientError.http(status: 403, message: "Neo can't answer this card."),  // the click was marked as Neo's while he acted
+            AuraClientError.http(status: 500, message: "Internal Server Error"),  // the server failed while it set the turn up
             AuraClientError.noCardID,
         ]
         for refusal in refusals {
@@ -1013,7 +1014,7 @@ struct ChatStoreTests {
             #expect(fake.answeredCards == ["a-1", "a-2"] && fake.approvals == [[true], [false]])
             #expect(s.items.first { $0.role == .approval }?.decisions == [false] && s.phase == .idle)
         }
-        #expect(!ChatStore.nothingDecided(AuraClientError.http(status: 500, message: "x")) && !ChatStore.nothingDecided(AuraClientError.badResponse))
+        #expect(ChatStore.nothingDecided(AuraClientError.http(status: 500, message: "x")) && !ChatStore.nothingDecided(AuraClientError.badResponse))
         #expect(ChatStore.nothingDecided(AuraClientError.http(status: 401, message: "x")) && !ChatStore.nothingDecided(URLError(.timedOut)))
     }
 
@@ -1053,6 +1054,16 @@ struct ChatStoreTests {
         s.decide([true])
         await s.turnTask?.value
         #expect(!s.items.contains { $0.role == .approval } && s.phase == .idle && s.items.contains { $0.role == .error })
+        // The same after a failure of the server that took the answer and settled it as not carried out: nothing waits.
+        let failed = FakeTransport(chat: [[.thinking, .approval([mine]), .done]], approve: [[]])
+        let u = store(failed)
+        u.send("Delete a.txt")
+        await u.turnTask?.value
+        failed.kept = ConversationInfo(messages: [], pending: nil, recoveryNote: nil)
+        failed.failChat = AuraClientError.http(status: 500, message: "Internal Server Error")
+        u.decide([true])
+        await u.turnTask?.value
+        #expect(!u.items.contains { $0.role == .approval } && u.phase == .idle && u.items.contains { $0.role == .error })
         // The server can't be asked: the card is only made answerable again, as it was.
         let offline = FakeTransport(chat: [[.thinking, .approval([mine]), .done]], approve: [[]])
         let t = store(offline)
