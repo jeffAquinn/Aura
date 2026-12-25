@@ -38,7 +38,7 @@ if [[ -z "$docker" ]] || ! "$docker" info >/dev/null 2>&1; then
   exit 2
 fi
 
-recipe=1  # raise it when the Dockerfile below changes
+recipe=2  # raise it when the Dockerfile below changes
 key="$({ cat "$repo/pyproject.toml" "$repo/uv.lock"; echo "$base $uv_version $recipe"; } | shasum -a 256 | cut -c1-16)"
 image="aura-linux-suite:$key"
 if ! "$docker" image inspect "$image" >/dev/null 2>&1; then
@@ -46,7 +46,7 @@ if ! "$docker" image inspect "$image" >/dev/null 2>&1; then
   cp "$repo/pyproject.toml" "$repo/uv.lock" "$context/"
   cat > "$context/Dockerfile" <<DOCKERFILE
 FROM $base
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git >/dev/null && rm -rf /var/lib/apt/lists/* \\
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends git procps >/dev/null && rm -rf /var/lib/apt/lists/* \\
     && pip install --no-cache-dir -q uv==$uv_version && useradd -m -u 1000 aura
 USER aura
 WORKDIR /deps

@@ -284,6 +284,7 @@ def _reader(lsof=(0, "p1\nn/private/tmp/aura-open/f\n"), docker_ps=(0, "", "")):
 
 def test_a_container_mounting_a_folder_above_an_item_keeps_it(tmp, monkeypatch):
     # Aura's HOLD, round 3: a container mounting /private/tmp can use /private/tmp/aura-old.
+    monkeypatch.setattr(tc, "ALIASES", {"/private/tmp": "/tmp"})  # the Mac's names below, whichever platform runs this
     item = Path("/private/tmp/aura-old")
     for mount in ("/private/tmp", "/tmp", "/private/tmp/", "/private", "/", "/private/tmp/aura-old",
                   "/private/tmp/aura-old/inner", "/tmp/aura-old/inner"):

@@ -8,6 +8,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from aura import platform_paths
+
 PROJECT_DIR = Path(__file__).resolve().parents[2]  # the repository: src/aura/config.py -> ../..
 # Where Homebrew puts llama.cpp's server (Apple silicon first). The app's PATH has neither.
 LLAMA_SERVER = next((p for p in ("/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server")
@@ -116,7 +118,7 @@ class Settings:
     skill_match_wait: float = 10.0  # seconds a run_skill request waits for its own actor's stream call
 
     # The only folder Aura's file tools can touch. Created on startup if missing.
-    vault_dir: Path = Path("~/Documents/Aura_Vault").expanduser()
+    vault_dir: Path = platform_paths.vault_dir()
     # Web search: Tavily when a key is set, otherwise (or on Tavily errors) DuckDuckGo. The key
     # belongs in the Keychain (Settings → Keys), which wins; this is only a legacy fallback.
     tavily_api_key: str | None = None
@@ -124,15 +126,15 @@ class Settings:
     sandbox_image: str = "aura-sandbox:1"
     sandbox_timeout: float = 30.0
     # Aura's own settings: persona.json (+ history) and voice.json.
-    data_dir: Path = Path("~/Library/Application Support/Aura").expanduser()
+    data_dir: Path = platform_paths.data_dir()
     # The read-only source checkout Aura runs from.  Its source is used to start the server and
     # run regressions, but Aura never deploys skills or writes Git state here.
     project_dir: Path = PROJECT_DIR
     # The Developer's scratch workspaces: outside the repository, so an engine never sees Aura's code.
-    dev_dir: Path = Path("~/Library/Caches/Aura/dev").expanduser()
+    dev_dir: Path = platform_paths.cache_dir() / "dev"
     # Append-only record of approvals, file changes, code runs and blocked paths. Kept
     # outside the vault so Aura's own tools cannot alter it.
-    audit_log: Path = Path("~/Library/Logs/Aura/actions.jsonl").expanduser()
+    audit_log: Path = platform_paths.log_dir() / "actions.jsonl"
 
     @classmethod
     def from_env(cls) -> Settings:

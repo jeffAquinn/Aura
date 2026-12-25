@@ -17,6 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from aura import platform_paths
+
 PREFIX = "kokoro:"
 REPO = "mlx-community/Kokoro-82M-bf16"
 
@@ -66,14 +68,17 @@ def _guard_espeak() -> None:
         return
     package = Path(espeakng_loader.__file__).parent
     library = Path(espeakng_loader.get_library_path()).name
-    copy = espeak_copy(package, Path("~/Library/Caches/Aura").expanduser(),
+    copy = espeak_copy(package, platform_paths.cache_dir(),
                        importlib.metadata.version("espeakng-loader"))  # fmt: skip
     espeakng_loader.get_library_path = lambda: str(copy / library)  # read by misaki when it loads
     espeakng_loader.get_data_path = lambda: str(copy / "espeak-ng-data")
 
 
 def available() -> bool:
-    return all(importlib.util.find_spec(m) is not None for m in ("mlx_audio", "misaki", "soundfile"))
+    """Whether the neural voices can speak here. They run on MLX, which Aura sets up on the Mac only:
+    elsewhere its packages can be installed and still have nothing to run on, so finding them isn't
+    enough."""
+    return platform_paths.MAC and all(importlib.util.find_spec(m) is not None for m in ("mlx_audio", "misaki", "soundfile"))
 
 
 def catalog() -> list[dict[str, Any]]:
@@ -101,7 +106,8 @@ class Kokoro:
     def synthesize(self, text: str, voice_id: str, speed: float = 1.0) -> bytes:
         """One sentence -> 24 kHz mono 16-bit WAV."""
         if not available():
-            raise SpeechUnavailable("neural voices aren't installed")
+            raise SpeechUnavailable("neural voices aren't installed" if platform_paths.MAC
+                                    else "neural voices aren't available on this platform")
         import numpy as np
         import soundfile as sf
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sys
 import time
 
 import pytest
@@ -86,6 +87,16 @@ def test_voices_endpoint_lists_neural_then_system(settings):
     assert names[:3] == ["Heart", "Bella", "Emma"] and names[-1] == "Samantha"
 
 
+def test_off_the_mac_the_neural_voices_say_they_arent_available(monkeypatch):
+    # MLX's packages install on Linux and then have nothing to run on (the baseline run: libmlx.so
+    # missing), so the voices would be listed and fail at the first sentence.
+    monkeypatch.setattr(speech.platform_paths, "MAC", False)
+    assert speech.available() is False and speech.catalog() == []
+    with pytest.raises(speech.SpeechUnavailable, match="this platform"):
+        Kokoro().synthesize("Hello.", "kokoro:af_heart")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Kokoro runs on MLX, which Aura sets up on the Mac only")
 def test_real_kokoro_speaks_a_sentence():
     import soundfile as sf
 

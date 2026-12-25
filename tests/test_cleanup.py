@@ -3,16 +3,18 @@
 import subprocess
 from pathlib import Path
 
-from conftest import FSEVENTSD_LIMIT_KB, removable_basetemp, restart_fseventsd
+from conftest import FSEVENTSD_LIMIT_KB, TEST_TMP, removable_basetemp, restart_fseventsd
 
 
 def test_only_our_basetemp_is_removable():
-    assert str(removable_basetemp("/private/tmp/aura-pytest-x")) == "/private/tmp/aura-pytest-x"
-    assert str(removable_basetemp("/tmp/aura-pytest-x")) == "/private/tmp/aura-pytest-x"
+    # TEST_TMP is this platform's temporary folder under its real name: /private/tmp on the Mac,
+    # where /tmp is a link to it and names the same folder.
+    assert removable_basetemp(f"{TEST_TMP}/aura-pytest-x") == TEST_TMP / "aura-pytest-x"
+    assert removable_basetemp("/tmp/aura-pytest-x") == TEST_TMP / "aura-pytest-x"
     assert removable_basetemp(None) is None
-    assert removable_basetemp("/private/tmp") is None
-    assert removable_basetemp("/private/tmp/other") is None
-    assert removable_basetemp("/private/tmp/aura-pytest-x/sub") is None
+    assert removable_basetemp(str(TEST_TMP)) is None
+    assert removable_basetemp(f"{TEST_TMP}/other") is None
+    assert removable_basetemp(f"{TEST_TMP}/aura-pytest-x/sub") is None
     assert removable_basetemp("/Users/someone/aura-pytest-x") is None
 
 
@@ -52,7 +54,7 @@ def test_a_runs_folder_is_removed_after_a_failure_too(monkeypatch):
 
     import conftest
 
-    folder = Path(f"/private/tmp/aura-pytest-cleanup-{uuid.uuid4().hex[:8]}")
+    folder = TEST_TMP / f"aura-pytest-cleanup-{uuid.uuid4().hex[:8]}"
     (folder / "inner").mkdir(parents=True)
     monkeypatch.setattr(conftest, "restart_fseventsd", lambda: "fseventsd: not checked (test)")
     config = SimpleNamespace(getoption=lambda name, default=None: str(folder))
@@ -193,7 +195,7 @@ def test_a_partly_removed_folder_keeps_its_lock_for_a_later_sweep(monkeypatch):
 
     import conftest
 
-    folder = Path(f"/private/tmp/aura-pytest-cleanup-{uuid.uuid4().hex[:8]}")
+    folder = TEST_TMP / f"aura-pytest-cleanup-{uuid.uuid4().hex[:8]}"
     (folder / "inner").mkdir(parents=True)
     fd = conftest.hold_run_lock(folder)
     monkeypatch.setattr(conftest, "_run_lock", (folder, fd))

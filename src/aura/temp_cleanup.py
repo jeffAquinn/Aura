@@ -38,8 +38,10 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-TMP = Path("/private/tmp")
-ALIASES = {"/private/tmp": "/tmp"}  # the same folder under another name, as command lines may use it
+from aura import platform_paths
+
+TMP = platform_paths.temp_dir()  # /private/tmp on the Mac
+ALIASES = platform_paths.temp_aliases()  # the same folder under another name, as command lines may use it
 STALE_AFTER_S = 30 * 60  # a left-behind test folder must also have been quiet this long
 OLD_AFTER_S = 24 * 3600  # other scratch must have been untouched this long (the user, 2026-12-15)
 CLAUDE_SHARED = {"bundled-skills", "bash-edit-diff"}

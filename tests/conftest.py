@@ -20,6 +20,7 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
 
+from aura import platform_paths
 from aura.audit import AuditLog
 from aura.brain import Aura
 from aura.config import Settings
@@ -36,7 +37,7 @@ from aura.temp_cleanup import (  # noqa: F401 (test_cleanup.py imports these fro
 from aura.tools import Toolbox
 from aura.tools.web import Hit, WebSearch
 
-TEST_TMP = Path("/private/tmp")
+TEST_TMP = platform_paths.temp_dir()  # /private/tmp on the Mac
 FSEVENTSD_LIMIT_KB = 1024 * 1024  # restart fseventsd once it holds more than 1 GB
 
 

@@ -373,7 +373,9 @@ class LlamaServer:
         if owner != os.getpid() and _running(owner):
             return  # its Aura still runs: not ours to stop
         try:
-            command = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "command="], capture_output=True,
+            # -ww: the whole command line. Linux's ps cuts it at 80 columns when it isn't writing to a
+            # terminal, which would lose the port at the end and leave the server running.
+            command = subprocess.run(["/bin/ps", "-ww", "-p", str(pid), "-o", "command="], capture_output=True,
                                      text=True, timeout=5).stdout
         except (OSError, subprocess.SubprocessError):
             command = ""
