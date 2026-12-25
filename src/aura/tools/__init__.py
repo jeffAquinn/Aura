@@ -230,6 +230,7 @@ class Toolbox:
         container: Any = None,
     ) -> Toolbox:
         from aura.holds import HoldStore
+        from aura.holds import install as install_first_seen
         from aura.lineage import Lineage
         from aura.secrets import Secrets
 
@@ -238,6 +239,7 @@ class Toolbox:
         masker = audit.masker = Masker.for_secrets(secrets)
         state = StateStore(settings.data_dir / "state.sqlite")
         holds = HoldStore(settings.data_dir, settings.vault_dir)
+        install_first_seen(holds.seen)  # decision 6 off the Mac: the writers record where their files begin
         holds.lineage = lineage = Lineage(settings.data_dir, settings.vault_dir)  # T4: holds reach descendants
         vault = Vault(settings.vault_dir, audit, project=settings.project_sandbox_dir.name, holds=holds)
         vault.own_traces = lambda: _open_chat_file(vault, state)

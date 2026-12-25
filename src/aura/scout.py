@@ -468,8 +468,7 @@ class Scout:
         try:
             with open(temporary, "x", encoding="utf-8") as handle:
                 handle.write(text)
-            if old is not None:
-                keep_birth_time(path, temporary)  # decision 6: a rewritten copy keeps its creation time
+            keep_birth_time(path, temporary)  # decision 6: a rewritten copy keeps where it began, a new one begins
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)

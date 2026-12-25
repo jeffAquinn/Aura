@@ -21,6 +21,7 @@ from typing import Any
 
 from aura import personal_data
 from aura.audit import AuditLog, acting_as, asked_by, current_actor
+from aura.first_seen import FirstSeen
 
 REFUSAL = "This material is unavailable."
 ROW = {"id", "path", "digest", "created", "released"}  # a case in the ledger; "since" as well from decision 6 on
@@ -127,8 +128,23 @@ def in_folder(path: Path, folder: Path) -> bool:
         return fold(path.parent) == fold(folder)
 
 
+# Whether the file system carries a file's creation time over a save (below). macOS does. Linux can't
+# set one, so there the server keeps its own record of where each file it wrote began (first_seen.py):
+# the hold store's, which the server installs for its writers as it does its other stores.
+CARRIES_BIRTH = sys.platform == "darwin"
+_seen: FirstSeen | None = None
+
+
+def install(seen: FirstSeen | None) -> None:
+    global _seen
+    _seen = seen
+
+
 def keep_birth_time(old: Path | str, new: Path | str, dir_fd: int | None = None) -> None:
-    """Before `new` replaces `old`: carry the creation time over. A save by replacing a file gives it a
+    """Before `new` replaces `old` (or with nothing at `old`: before `new` is published there). The
+    one step every save by replacing goes through, so it is called for a new file too. It carries
+    over where the file began: the creation time here, or the server's own record where the file
+    system can't carry one. A save by replacing a file gives it a
     new creation time, and a hold's line (decision 6) starts at the held file's creation, so without
     this an edit today would hide what was made from the file last month. On APFS, setting a file's
     modification time back moves its creation time back with it, and setting it forward again does
@@ -137,6 +153,10 @@ def keep_birth_time(old: Path | str, new: Path | str, dir_fd: int | None = None)
     now again, this raises OSError and the caller must not publish `new`, which would look older than
     it is and fall before the line (Aura's review 5). `dir_fd`: both names are in that open folder
     (the Moments store writes by folder handle)."""
+    if not CARRIES_BIRTH:
+        if _seen is not None:
+            _seen.follows(old, new, dir_fd)
+        return
     births = []
     for follow in (False, True):  # a link and what it leads to: the earlier of the two
         try:
@@ -194,6 +214,7 @@ class HoldStore:
         self.directory.parent.mkdir(parents=True, exist_ok=True)
         if not self.marker.exists():
             self._initialize()
+        self.seen = FirstSeen(self.directory)
         # Security T4: the lineage records, when the server has them. snapshot() then also blocks what
         # was written from held content, by its bytes, so every check that asks this store sees it.
         self.lineage = None
@@ -334,6 +355,7 @@ class OwnerCases(HoldStore):
             raise ValueError(REFUSAL)
         with personal_data.open_plain(target) as source:
             before = os.fstat(source.fileno())
+            seen = None if CARRIES_BIRTH else self.seen.first(source.fileno())  # of this very file, while it is open
             digest = hashlib.file_digest(source, "sha256").hexdigest()
             after = target.stat(follow_symlinks=False)
             if (not os.path.samestat(before, after) or before.st_ctime_ns != after.st_ctime_ns
@@ -345,8 +367,15 @@ class OwnerCases(HoldStore):
             rows = self._load()[1]
             # Decision 6: from when the held content could first have been read. The file's creation or
             # its last change, whichever is earlier (an edit today doesn't hide a summary made last month).
-            born = getattr(before, "st_birthtime", None)
-            since = min(before.st_mtime_ns, int(born * 1_000_000_000)) if born else before.st_mtime_ns
+            # Where the file system can't carry a creation time over a save, the server's record of the
+            # file stands in for it, and the line starts at 0 where there is none or the file's last
+            # change is earlier than it (Aura's rulings on the Windows design, 2026-12-24): a file Aura
+            # didn't see from its beginning. A later line could only hide more.
+            if CARRIES_BIRTH:
+                born = getattr(before, "st_birthtime", None)
+                since = min(before.st_mtime_ns, int(born * 1_000_000_000)) if born else before.st_mtime_ns
+            else:
+                since = seen if seen is not None and seen <= before.st_mtime_ns else 0
             for row in rows:
                 # The same file, unchanged, flagged before the time was stored: the time goes onto that
                 # hold. Nothing is released in between, so the hold never lapses (code review, 2026-12-22).

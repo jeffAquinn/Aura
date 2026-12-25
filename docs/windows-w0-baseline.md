@@ -20,7 +20,8 @@ Most of the server already runs on Linux. The failures come from a short list of
 | The Mac's ship gate: zsh scripts, and a git history the container doesn't have | 29 | `test_push_gate`, the `ship-from-clone.sh` and `verify-stamp.sh` tests, `test_spec_packets`, `test_source_mirror` | T9 |
 | macOS paths: `/private/tmp`, Homebrew and `~/Library` places, where Docker and the coding engines are looked for | about 30 | `test_temp_cleanup`, `test_disk_caches`, `test_cleanup`, `test_sandbox` ("Docker isn't installed"), the Neo tests that need a terminal engine (`KeyError: 'terminal'`, "not ready in this HOL snapshot") | T2 |
 | A tool the image lacks (`ps`), and the project not installed in it | 3 | `test_own_packages` and two more | T1's image, settled in T9 |
-| Still to be read | about 20 | `test_trinity_agent` (12), `test_chats` (5), and single tests in `test_models_tool`, `test_llama_server`, `test_speech`, `test_observer`, `test_skill_provenance` | T3 or T9, once read |
+| The disk tells letter case apart: `chats/x.md` is not `Chats/x.md`, as it is on the Mac | 6 | `test_chats` (5), `test_skill_provenance` (1) | T3: the private folders must stay private under any spelling |
+| Still to be read | about 15 | `test_trinity_agent` (12), and single tests in `test_models_tool`, `test_llama_server`, `test_speech`, `test_observer` | T3 or T9, once read |
 
 The counts by cause are from the error line of each failure and overlap a little at the edges; the count by file below is exact.
 

@@ -209,8 +209,7 @@ class ChatArchive:
         """Publish `tmp` as `path`. A chat's file is rewritten after every turn: it keeps its first
         creation time, where a hold on the chat draws its line (decision 6, Aura's review 5)."""
         try:
-            if path.exists():
-                keep_birth_time(path, tmp)
+            keep_birth_time(path, tmp)
             os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)

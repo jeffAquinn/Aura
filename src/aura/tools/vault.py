@@ -1303,11 +1303,11 @@ class Vault:
                     raise StaleWriteError("The file changed after approval; review it and ask Aura to propose the overwrite again.")
                 self._require(f, data, new=True)
                 self._record_output(f, data)  # T4: saved before the file is published, or nothing is written
+                try:
+                    keep_birth_time(f, temp)  # decision 6: a replaced file keeps where it began, a new one begins
+                except OSError as error:
+                    raise VaultError("The file's time couldn't be set, so nothing was written.") from error
                 if existed:
-                    try:
-                        keep_birth_time(f, temp)  # decision 6: a replaced file keeps its creation time
-                    except OSError as error:
-                        raise VaultError("The file's time couldn't be set, so nothing was written.") from error
                     os.replace(temp, f)
                 else:
                     # link() is an atomic, no-clobber publish for a new file. Unlike

@@ -151,6 +151,7 @@
 "hol_agent.py:HolAgent._save_record" = { where = "session root", from = "session.root/RECORD" }
 "hol_agent.py:HolAgent._save_test" = { where = "session root", from = "kept = root/ACCEPTANCE_FOLDER, root = session.root" }
 "hol_agent.py:HolAgent._save_ticket_start" = { where = "session root", from = "_ticket_start = session.root/starts/<ticket id>, root under settings.data_dir/hol-sessions" }
+"first_seen.py:FirstSeen._open" = { where = "data dir", from = "self.path = data_dir/security-holds/first-seen.db, beside the hold ledger and outside the Vault: where each file Aura wrote began, by the file's inode and creation time only (no names, no content). Made 0600. Used only where the file system can't carry a creation time over a save (Linux; never on the Mac). A record that is missing or wrong can only start a hold's line at 0" }
 "holds.py:HoldStore._initialize" = { where = "data dir", from = "marker = data_dir/.security-holds-initialized, data_dir = settings.data_dir" }
 "holds.py:HoldStore._save" = { where = "data dir", from = "path = data_dir/security-holds/cases.json" }
 "holds.py:fresh_copy" = { where = "wherever its caller says", from = "the one copy used for the Vault; every caller is listed under [vault] and the test checks they use it" }

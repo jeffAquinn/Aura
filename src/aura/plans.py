@@ -718,8 +718,7 @@ class PlanStore:
                 self.records.wrote(self.holder_of(plan.id), path, hashlib.sha256(text).hexdigest())
             tmp.write_bytes(text)
             try:
-                if path.exists():
-                    keep_birth_time(path, tmp)  # decision 6: a rewritten copy keeps its creation time
+                keep_birth_time(path, tmp)  # decision 6: a rewritten copy keeps where it began, a new one begins
                 os.replace(tmp, path)
             finally:
                 tmp.unlink(missing_ok=True)  # never left behind half-published, with a time that isn't its own
