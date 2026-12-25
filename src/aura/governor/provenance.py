@@ -7,6 +7,7 @@ unknown can only make the verdict worse, never better.
 from __future__ import annotations
 
 import difflib
+import platform
 import re
 import shutil
 import subprocess
@@ -191,6 +192,34 @@ def check_package(name: str, version: str | None = None, client: httpx.Client | 
     return report
 
 
+def linux_machine(reported: str | None = None) -> str:
+    """This machine's architecture as Linux and package files name it. Docker runs containers of the
+    machine's own kind: ARM on an Apple Silicon Mac (which calls itself arm64), x86-64 on most PCs
+    (AMD64 to Windows). A name not known here is kept as it is, and one that can't be told is
+    "unknown": no ready-built file carries either, so only files without compiled code can be chosen."""
+    name = (reported or platform.machine()).lower()
+    return {"arm64": "aarch64", "amd64": "x86_64"}.get(name, name) or "unknown"
+
+
+# What the resolver resolves for and what the choosers may pick (needs.py, module_audit.py). A file's
+# hash is in what the user approves, so an approval names files of one architecture: on another kind
+# of machine they can't be installed, and nothing here makes them fit. (The approved-modules list
+# keeps one hash for a name and version, so a data folder brought from a machine of another kind has
+# to have its compiled packages approved again there: built with the export, Windows design W2.)
+MACHINE = linux_machine()
+
+
+def for_machine(platform_tag: str) -> bool:
+    """Whether a file's platform tag (which may name several, joined by dots) is a ready-built Linux
+    file for this machine: each whole name is compared, so "ppc64" is not "ppc64le"."""
+    return any(part.startswith("manylinux") and part.endswith(f"_{MACHINE}") for part in platform_tag.split("."))
+
+
+def same_machine(docker_platform: str) -> bool:
+    """Whether an image's own platform, as Docker reports it ("linux/arm64"), is this machine's."""
+    return linux_machine(docker_platform.rpartition("/")[2] or "unknown") == MACHINE
+
+
 def resolve(requirements: list[str], uv: str | None = None, python: str = "3.12",
             constraints: list[str] | None = None) -> list[tuple[str, str]]:
     """Every package the requirements pull in (indirect ones too), for the sandbox's Linux image.
@@ -200,7 +229,7 @@ def resolve(requirements: list[str], uv: str | None = None, python: str = "3.12"
         return []
     uv = uv or shutil.which("uv") or str(Path("~/.local/bin/uv").expanduser())
     command = [uv, "pip", "compile", "-", "--no-build", "--python-version", python,
-               "--python-platform", "aarch64-manylinux_2_28", "--no-header", "--no-annotate", "-q"]  # fmt: skip
+               "--python-platform", f"{MACHINE}-manylinux_2_28", "--no-header", "--no-annotate", "-q"]  # fmt: skip
     with tempfile.NamedTemporaryFile("w", suffix=".txt") as held:
         if constraints:
             held.write("\n".join(constraints))

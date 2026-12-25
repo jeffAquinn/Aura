@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from aura.governor import Finding
+from aura.governor import Finding, provenance
 from aura.governor.modules import REFUSED
 from aura.governor.provenance import check_package, normalize
 from aura.governor.quarantine import hidden
@@ -164,8 +164,8 @@ def _scripts(files: dict[str, bytes]) -> list[str]:
 
 
 def for_sandbox(files: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The ready-built file the sandbox can use (Linux on ARM, Python 3.12). One without compiled code comes
-    first, because it can be read in full."""
+    """The ready-built file the sandbox can use (Linux on this machine's architecture, Python 3.12). One
+    without compiled code comes first, because it can be read in full."""
     plain, built = [], []
     for entry in files:
         tags = str(entry.get("filename") or "").removesuffix(".whl").split("-")[-3:]
@@ -174,7 +174,7 @@ def for_sandbox(files: list[dict[str, Any]]) -> dict[str, Any] | None:
         python, abi, platform = tags
         if (abi, platform) == ("none", "any") and {"py3", "py312", "cp312"} & set(python.split(".")):
             plain.append(entry)
-        elif "manylinux" in platform and "aarch64" in platform and (
+        elif provenance.for_machine(platform) and (
                 "cp312" in abi.split(".") or ("abi3" in abi and _until_312(python)) or (abi == "none" and "py3" in python.split("."))):
             built.append(entry)
     return next(iter(plain + built), None)

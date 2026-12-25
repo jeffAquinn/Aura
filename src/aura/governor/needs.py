@@ -12,6 +12,7 @@ Nothing is installed here and no code of a package runs: the files are read in m
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import subprocess
@@ -23,7 +24,7 @@ import httpx
 from packaging.metadata import parse_email
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
-from packaging.tags import compatible_tags, cpython_tags
+from packaging.tags import Tag, compatible_tags, cpython_tags
 from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from packaging.version import Version
 
@@ -34,18 +35,30 @@ from aura.developer.container import (
     SYSTEM_PACKAGES,
     already_there,
 )
-from aura.governor import AuditReport, Finding
+from aura.governor import AuditReport, Finding, provenance
 from aura.governor.module_audit import Result, audit_package
 from aura.governor.provenance import normalize, resolve
 from aura.governor.quarantine import FILLERS
 
 PYTHON = ".".join(map(str, PYTHON_VERSION))
 MAX_PACKAGES = 40  # each one is fetched and read whole
-# The same floor as the resolver's: what it resolves for is what may be chosen.
-PLATFORMS = [*(f"manylinux_2_{minor}_aarch64" for minor in range(28, 16, -1)), "manylinux2014_aarch64"]
-TAGS = {*cpython_tags(PYTHON_VERSION, platforms=PLATFORMS), *compatible_tags(PYTHON_VERSION, f"cp{PYTHON.replace('.', '')}", PLATFORMS)}
+
+
+@functools.cache
+def _tags(machine: str) -> frozenset[Tag]:
+    """The file tags Create's container can load on a machine of this architecture. The same range
+    as the resolver's: what it resolves for is what may be chosen. x86-64 files go back further than
+    ARM ones, to manylinux1, and are still published under those names."""
+    oldest, names = (5, ("manylinux2014", "manylinux2010", "manylinux1")) if machine == "x86_64" else (17, ("manylinux2014",))
+    platforms = [*(f"manylinux_2_{minor}_{machine}" for minor in range(28, oldest - 1, -1)), *(f"{name}_{machine}" for name in names)]
+    return frozenset({*cpython_tags(PYTHON_VERSION, platforms=platforms),
+                      *compatible_tags(PYTHON_VERSION, f"cp{PYTHON.replace('.', '')}", platforms)})
+
+
+# Where a package's "only on" conditions are judged: Create's container. Its machine is added where
+# they are judged (`_requires`), since that is this machine's and not a constant.
 RUNTIME = {"python_version": PYTHON, "python_full_version": f"{PYTHON}.2", "os_name": "posix", "sys_platform": "linux",
-           "platform_system": "Linux", "platform_machine": "aarch64", "platform_release": "", "platform_version": "",
+           "platform_system": "Linux", "platform_release": "", "platform_version": "",
            "implementation_name": "cpython", "implementation_version": f"{PYTHON}.2",
            "platform_python_implementation": "CPython", "extra": ""}
 
@@ -95,7 +108,7 @@ def wheel_for(files: list[dict[str, Any]]) -> dict[str, Any] | None:
             tags = parse_wheel_filename(str(entry.get("filename") or ""))[3]
         except InvalidWheelFilename:
             continue
-        if tags & TAGS:
+        if tags & _tags(provenance.MACHINE):
             (plain if all((t.abi, t.platform) == ("none", "any") for t in tags) else built).append(entry)
     return next(iter(plain + built), None)
 
@@ -156,7 +169,8 @@ class NeedsCheck:
 def _requires(found: Result) -> list[Requirement]:
     """What its file says it needs here. Raises ValueError or KeyError when that can't be read."""
     wanted = [Requirement(line) for line in parse_email(found.metadata)[0].get("requires_dist", [])]
-    return [r for r in wanted if r.marker is None or r.marker.evaluate(RUNTIME)]
+    here = {**RUNTIME, "platform_machine": provenance.MACHINE}
+    return [r for r in wanted if r.marker is None or r.marker.evaluate(here)]
 
 
 def _puller(name: str, results: list[Result]) -> str:

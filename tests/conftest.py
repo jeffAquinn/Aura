@@ -188,6 +188,16 @@ def _isolate_from_real_ollama(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _packages_for_an_arm_machine(monkeypatch):
+    # The Workshop chooses package files for this machine's architecture (governor/provenance.py). The
+    # suite's file names and its fake containers are an ARM machine's, so it says the same thing on an
+    # x86-64 one (Ubuntu in CI, a PC). tests/test_provenance_arch.py sets each machine itself.
+    import aura.governor.provenance
+
+    monkeypatch.setattr(aura.governor.provenance, "MACHINE", "aarch64")
+
+
+@pytest.fixture(autouse=True)
 def _no_shared_wisdom_index(monkeypatch):
     # The Toolbox installs one WisdomIndex per process for every prompt builder; it must not outlive a test.
     import aura.wisdom

@@ -97,6 +97,7 @@ from aura.developer.workflow import Developer
 from aura.display_names import names
 from aura.goal_budget import estimate, goal_budget, nothing_spent, used_up
 from aura.goal_chain import MAX_CYCLES, Goal, completion, outcome
+from aura.governor import provenance
 from aura.governor.needs import NeedsCheck, NeedsProblem
 from aura.governor.needs import fingerprint as needs_fingerprint
 from aura.integrity import ANCHOR, check
@@ -2938,6 +2939,9 @@ class HolAgent:
             found = self.needs.check(plan.needs, wanted)
             if found is not None and found["packages"]:  # the approval covers the image they are added to (N4)
                 found = dict(found, **dict(zip(("base", "platform"), self.developer.container.needs_base(), strict=True)))
+                if not provenance.same_machine(found["platform"]):  # the files were chosen for another kind of machine
+                    raise NeedsProblem(f"They can't be added to Create's container: it is a {found['platform']} container, and the "
+                                       f"packages were chosen for {provenance.MACHINE}. Check which Docker platform is in use.")
         except (NeedsProblem, SandboxUnavailable) as error:
             found, problem = None, str(error)
         except Exception:  # what can't be checked is refused, whatever the reason

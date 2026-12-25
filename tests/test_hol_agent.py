@@ -3494,6 +3494,20 @@ def test_needs_image_is_never_used_without_packages(settings):
     agent.stop("terminal")
 
 
+def test_needs_chosen_for_another_kind_of_machine_than_the_container_refuse_the_plan(settings, monkeypatch):
+    # The files are chosen for this machine's architecture; the container says its own (here ARM).
+    # Where the two differ (an x86-64 Python on an ARM Mac, a Docker platform set by hand) the plan
+    # is refused before the user is asked to approve files the container can't load.
+    from aura.governor import provenance
+
+    monkeypatch.setattr(provenance, "MACHINE", "x86_64")
+    agent, _, _, _ = needing(settings)
+    agent.needs.go.set()
+    problem = settled(agent, None)["problem"]
+    assert "linux/arm64 container" in problem and "chosen for x86_64" in problem
+    agent.stop("terminal")
+
+
 def test_needs_image_whose_base_cant_be_read_refuses_the_plan(settings, monkeypatch):
     agent, _, _, _ = needing(settings)
     def down(): raise SandboxUnavailable("Docker isn't running. Start Docker Desktop and try again.")
