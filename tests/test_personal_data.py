@@ -2,6 +2,7 @@
 keychains / personal data refused by default no matter what belief Neo is in." Names and contents."""
 
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -300,6 +301,7 @@ def test_the_sandbox_tools_copy_of_a_linked_vault_stops_before_the_run(tmp_path)
     assert ran == []
 
 
+@pytest.mark.skipif(not hasattr(os, "chflags"), reason="macOS file flags (uchg): Linux has no chflags, and no clone to carry them")
 def test_a_locked_file_is_screened_and_the_snapshot_can_be_removed(tmp_path):  # review: clones keep uchg
     import os as os_module
     import shutil
@@ -335,6 +337,7 @@ def test_a_short_write_never_leaves_a_truncated_copy(tmp_path, monkeypatch):  # 
     assert (tmp_path / "copy" / "long.md").read_text() == "x" * 10_000 + "END"
 
 
+@pytest.mark.skipif(not hasattr(os, "chflags"), reason="macOS file flags (uchg): Linux has no chflags, and no clone to carry them")
 def test_a_clone_keeps_its_flags_and_a_locked_file_is_copied_unlocked(tmp_path, monkeypatch):  # review rounds 2-3
     import os as os_module
     import stat as stat_module

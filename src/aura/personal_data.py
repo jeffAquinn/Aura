@@ -257,8 +257,9 @@ def _snapshot_file(source_dir: int, target_dir: int, name: str, linked_ok: bool 
         clone = _fclonefileat()
         # A clone keeps the source's flags, UF_COMPRESSED included, so a locked file (user or system lock)
         # is copied as bytes instead: a locked copy couldn't be removed if it is personal, nor its run's
-        # folder after the run (code review, 2026-12-13).
-        if not held.st_flags & _LOCKS and clone is not None and clone(fd, target_dir, os.fsencode(name), 0) == 0:
+        # folder after the run (code review, 2026-12-13). Linux has neither: no clone, and no flags in a
+        # file's stat (none, then, that a clone could carry over).
+        if clone is not None and not getattr(held, "st_flags", 0) & _LOCKS and clone(fd, target_dir, os.fsencode(name), 0) == 0:
             return True  # its own inode; shares no bytes with the source once either changes
         return _copy_bytes(fd, held, target_dir, name)
     finally:

@@ -46,6 +46,14 @@ def _idle() -> tc.InUse:
     return tc.InUse(open_paths=[], commands=[])
 
 
+
+@pytest.fixture(autouse=True)
+def _a_system_with_a_reading(monkeypatch):
+    # These tests feed the Mac's lsof and ps output to the reading. Off the Mac there is none
+    # (tc.READS_IN_USE): tests/test_platform_calls.py says what happens then.
+    monkeypatch.setattr(tc, "READS_IN_USE", True)
+
+
 @pytest.fixture
 def tmp(tmp_path) -> Path:
     root = tmp_path / "tmp"
@@ -95,6 +103,18 @@ def test_an_unreadable_usage_lists_nothing(tmp, monkeypatch):
     monkeypatch.setattr(tc.InUse, "read", classmethod(lambda cls, run=None: None))
 
     assert tc.candidates(tmp) == []
+
+
+def test_on_a_system_with_no_reading_nothing_is_listed_or_removed(tmp, monkeypatch):
+    # Off the Mac (tc.READS_IN_USE): an old folder nothing is using is still not listed, and an item
+    # someone listed with a reading is kept when the removal asks again and gets none.
+    old = _folder(tmp, "aura-old", 30 * 3600)
+    items = tc.candidates(tmp, usage=_idle())
+    assert _paths(items) == {"aura-old"}
+    monkeypatch.setattr(tc, "READS_IN_USE", False)
+    assert tc.candidates(tmp) == []
+    result = tc.remove(items, tmp)
+    assert old.is_dir() and any(old.iterdir()), result
 
 
 def test_entries_owned_by_another_user_are_never_listed(tmp):

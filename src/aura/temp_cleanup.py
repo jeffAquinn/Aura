@@ -25,6 +25,7 @@ is removed through its folder opened part by part without following links.
 from __future__ import annotations
 
 import ctypes
+import errno
 import fcntl
 import json
 import os
@@ -72,7 +73,15 @@ DOCKER_UNCLEAR = ("permission denied", "timeout", "timed out", "deadline exceede
 REMOVE_BUDGET_S = 120.0  # a clear stops here and keeps the rest, well inside the app's 300 s request
 ASIDE = "aura-removing-"  # an entry set aside to be removed; a leftover is listed and judged again
 KEPT = "aura-kept-"  # (hidden, with a leading dot) a swapped-in entry whose name was taken again: never removed
-RENAME_EXCL = 0x00000004  # renameatx_np: fail if the destination exists
+# Whether this system has a reading of what is in use that can be trusted: who has a file open, and
+# every process's command line with its environment. The Mac's lsof and ps give one. Linux's don't
+# as they stand (code review, 2026-12-24): lsof leaves out a process it can't read and still exits 0,
+# names a socket with a suffix, and can't see a file a Windows program holds open through \\wsl$; ps
+# masks bytes outside the locale and cuts a long environment, both silently. So off the Mac there is
+# no reading, and nothing is ever listed or removed, until one is built from /proc and proved on a PC.
+READS_IN_USE = platform_paths.MAC
+RENAME_EXCL = 0x00000004  # macOS renameatx_np: fail if the destination exists
+RENAME_NOREPLACE = 0x00000001  # Linux renameat2: the same
 
 
 def _docker_mounts(run, left=lambda cap: cap) -> list[str] | None:
@@ -176,7 +185,10 @@ class InUse:
     @classmethod
     def read(cls, run=subprocess.run, timeout: float = READ_TIMEOUT) -> InUse | None:
         """Read now; None if any reading fails or is incomplete (then nothing may be removed). The
-        whole reading, every command in it, ends within `timeout` seconds (code review, 2026-12-15)."""
+        whole reading, every command in it, ends within `timeout` seconds (code review, 2026-12-15).
+        None, with nothing run, on a system that has no reading to trust (READS_IN_USE)."""
+        if not READS_IN_USE:
+            return None
         end = time.monotonic() + timeout
 
         def left(cap: float) -> float:
@@ -515,9 +527,14 @@ def _open_folder(folder: Path) -> int:
 
 def _rename_exclusive(fd: int, src: str, dst: str) -> None:
     """Rename within the opened folder, failing if `dst` exists: never replaces anything (macOS
-    renameatx_np with RENAME_EXCL)."""
+    renameatx_np with RENAME_EXCL, Linux renameat2 with RENAME_NOREPLACE). Where the system has
+    neither it fails: an ordinary rename would replace, so there is no fallback."""
     libc = ctypes.CDLL(None, use_errno=True)
-    if libc.renameatx_np(fd, os.fsencode(src), fd, os.fsencode(dst), RENAME_EXCL) != 0:
+    name, flag = ("renameatx_np", RENAME_EXCL) if platform_paths.MAC else ("renameat2", RENAME_NOREPLACE)
+    call = getattr(libc, name, None)
+    if call is None:
+        raise OSError(errno.ENOSYS, "this system has no rename that refuses to replace", dst)
+    if call(fd, os.fsencode(src), fd, os.fsencode(dst), flag) != 0:
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err), dst)
 
