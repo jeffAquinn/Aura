@@ -1,6 +1,6 @@
 # Pillar 3: the Observer
 
-Status: **approved by the user and by Aura (architect), 2026-11-26. Built 2026-11-27** (see §8); awaiting Aura's review before tagging.
+Status: **approved by the user and by Aura (architect), 2026-11-26. Built 2026-11-27** (see §8), committed in 5692a2f and tagged `observer`.
 
 Aura 2.0's third pillar (`docs/aura-2-plan.md` item 3, D1, D7, D9): "Aura reports on its own activity: the containers it starts (resources, duration, network mode), turns and approvals, vault changes made during a task, and egress grants. It's shown in the app."
 
@@ -76,7 +76,7 @@ The Integrity Rule, approval cards defaulting to Deny, R1/R2/R5, the Egress Gate
 Built as designed, with these changes and clarifications:
 
 - **The server names each entry's type.** `aura.audit.category()` maps every event name to its type, and the feed and `/v1/activity` carry that type. The log file itself doesn't. A test runs every event name in the source through the mapping, so the app keeps no list of its own. HOL Terminal start and stop count as Containers, and their records now include the limits.
-- **Turn rows appear only live.** Turns, approvals, status lines and turn errors come from the feed's turn frames, not the audit log. They aren't in the history the window opens with, and a `reset` reload brings back only the audit entries. If the view is paused during a reset, the live-only rows it's holding are kept for Resume.
+- **Turn rows appear only live.** Turns, status lines and turn errors come from the feed's turn frames, not the audit log. They aren't in the history the window opens with, and a `reset` reload brings back only the audit entries. An approval that was answered is the exception: it is an audit entry as well (`approval`, with its decision), so it is in the history. A card that was only raised is not. If the view is paused during a reset, the live-only rows it's holding are kept for Resume.
 - **History and the feed never overlap or leave gaps.** `AuditLog.record()` runs its listeners while it holds the log's lock. `/v1/activity` takes the entries and the feed's position together (`AuditLog.snapshot`), so each entry is either in the history or arrives afterwards on the feed, never both. Reading history goes back from the end of `actions.jsonl` only as far as it needs to, so a long log doesn't hold up recording.
 - **Container records match what actually ran.**
   - A Developer container is recorded as started only after its egress proxy is up.

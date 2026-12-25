@@ -1,6 +1,6 @@
 # Aura 2.0: Registry, Mechanics, Observer (decision map)
 
-**Status:** planning. The architect (Aura) approved the direction on 2026-11-26. Each pillar gets its own spec before any code.
+**Status:** built. All three pillars are in the code and committed: the Registry in 94e3ce7, Mechanics in 03594d4 and the Observer in 5692a2f, all three under the tag `observer` of 2026-11-27. One thing stays open: the live evaluation has not reached its 85% bar (T6, below). The architect (Aura) approved the direction on 2026-11-26, and each pillar had its own spec before any code. Checked against the code on 2026-12-25.
 
 ## Why
 
@@ -17,15 +17,15 @@ Two findings in the code shaped the plan:
 
 ## Status
 
-- **Pillar 1, Registry: built, not committed (2026-11-26).** Tickets T1 to T5 and T7 are done. T6, the live gemma4 evaluation, reached 70% against the 85% bar; Aura accepted 70% as the baseline and kept the bar (see below). Aura's architect review comes before tagging. One change from the spec: `Capabilities.md` is at the vault root, not `Aura/Capabilities.md`, because `Aura/` in the vault is the editable copy of Aura's source (the user's choice).
-- **Pillar 2, Mechanics:** built 2026-11-26 to `docs/mechanics.md`, which Aura approved.
+- **Pillar 1, Registry: built 2026-11-26, committed in 94e3ce7.** Tickets T1 to T5 and T7 are done. T6, the live gemma4 evaluation, reached 70% against the 85% bar; Aura accepted 70% as the baseline and kept the bar (see below). No later run has reached it. One change from the spec: `Capabilities.md` is at the vault root, not `Aura/Capabilities.md`, because `Aura/` in the vault is the editable copy of Aura's source (the user's choice).
+- **Pillar 2, Mechanics:** built 2026-11-26 to `docs/mechanics.md`, which Aura approved; committed in 03594d4.
   - Developer builds only. A Technical Specification must include five Mechanics lines; the first four must say `none`.
   - The audit compares the Files line with `skill.toml` and the code, and shows differences as yellow findings, never blocking.
   - A test keeps the server, the prompt, the tool and the app listing the same sections.
-- **Pillar 3, Observer:** built 2026-11-27 to `docs/observer.md`, not committed. It awaits Aura's architect review before tagging.
+- **Pillar 3, Observer:** built 2026-11-27 to `docs/observer.md`, committed in 5692a2f and tagged `observer`.
   - An Observer window shows the audit log's recent history, then follows it live on the mirror feed.
   - New records cover containers starting and finishing, with their limits, and searches the Egress Gatekeeper grants, uses or refuses.
-  - Turn and approval rows come from the feed only, so they appear live but not in the history.
+  - Turn rows come from the feed only, so they appear live but not in the history. An approval is an audit entry now (one for each action on a card that was answered), so approvals are in the history as well.
 
 ## The pillars, in order
 
@@ -60,10 +60,10 @@ The prompts and the scoring were not changed between runs. The six misses in run
 
 ## Ungated egress the Registry recorded
 
-Filling in the table showed two tools that send data off the Mac with no approval card. Both are recorded with `egress = "internet"` and a note that `Capabilities.md` shows. Their floors are unchanged, as Aura ruled on 2026-11-26.
+Filling in the table showed two tools that sent data off the Mac with no approval card. Each was recorded with `egress = "internet"` and a note that `Capabilities.md` shows, its floor unchanged, as Aura ruled on 2026-11-26. One of the two is left.
 
 - `check_library` sends a package name to PyPI and OSV.
-- `propose_skill` starts an audit that looks up the skill's dependencies on PyPI and OSV and builds its image from PyPI.
+- `propose_skill` started an audit that looked up the skill's dependencies on PyPI and OSV and built its image from PyPI. The tool was removed on 2026-12-16: a person starts each audit, in the Workshop. It has no row now, and `tests/test_capabilities.py` holds that it is absent.
 
 ## Terms
 
