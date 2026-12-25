@@ -598,7 +598,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             connectionsWindow = window
         }
         if let id { connections.selectedID = id }
-        panel.hide()  // the floating panel would sit on top of it
+        // The chat panel stays where it is: it is an ordinary window now, and hiding it looked like Aura had gone (the user, 2026-12-24).
         NSApp.activate()
         connectionsWindow?.makeKeyAndOrderFront(nil)
         Task { await connections.refresh() }
@@ -625,7 +625,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if window.frame.origin == .zero { window.center() }
             permissionsWindow = window
         }
-        panel.hide()  // the floating panel would sit on top of it
         NSApp.activate()
         permissionsWindow?.makeKeyAndOrderFront(nil)
         Task { await permissions.load() }

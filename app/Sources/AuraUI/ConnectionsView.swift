@@ -32,7 +32,7 @@ public struct ConnectionsView: View {
                                       subtitle: custom.list.servers.isEmpty ? "Add a server by its address"
                                           : "\(custom.list.servers.count) added",
                                       connected: custom.list.servers.contains { !$0.isPaused })
-                            .tag(Optional(Self.customID))
+                            .tag(Self.customID)  // a plain id, as the list selects by: an optional one is never matched
                     }
                 }
             }
